@@ -43,6 +43,27 @@ fn normalize_exec_command(schema: &PortableToolSchemaV2, raw: &str) -> Option<St
     removed.then(|| Value::Object(arguments).to_string())
 }
 
+// Normalize only the two unambiguous compatibility forms. The same edit
+// schema validates the result; other inputs are validated as sent.
+fn normalize_pi_edit(raw: &str) -> Option<String> {
+    let parsed = SemanticJsonV1::parse(raw).ok()?;
+    let mut arguments = parsed.value().as_object()?.clone();
+    let edits = match arguments.get("edits") {
+        Some(value) if !arguments.contains_key("oldText") && !arguments.contains_key("newText") => {
+            let decoded = SemanticJsonV1::parse(value.as_str()?).ok()?;
+            Value::Array(decoded.value().as_array()?.clone())
+        }
+        None => {
+            let old = arguments.remove("oldText")?;
+            let new = arguments.remove("newText")?;
+            serde_json::json!([{"oldText": old, "newText": new}])
+        }
+        _ => return None,
+    };
+    arguments.insert("edits".to_owned(), edits);
+    Some(Value::Object(arguments).to_string())
+}
+
 /// Names only absent top-level keys from the already bounded, model-visible
 /// schema. Values from the rejected call are never copied into the error.
 pub(super) fn missing_required_fields(schema: &PortableToolSchemaV2, raw: &str) -> Option<String> {
@@ -984,6 +1005,8 @@ impl ToolProjectionMap {
                 // call is idempotent over that.
                 let raw = if entry.lowering() == ToolProjectionLoweringV2::CodexExecCommand {
                     normalize_exec_command(input_schema, request.raw_arguments())
+                } else if entry.lowering() == ToolProjectionLoweringV2::PiEdit {
+                    normalize_pi_edit(request.raw_arguments())
                 } else {
                     entry
                         .canonical_operations()

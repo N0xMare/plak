@@ -1012,15 +1012,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-chat.direct.root",
-            "61249eac191596cbb5d9bdd789dd23fc9df823a4dae3fb9df752798e09b4906c",
+            "c30699101c2c0cca848b0617c6bb07bf48e686cefc3d4fb35d737f95cdfd08bb",
         ),
         (
             "openrouter-responses.direct.root",
-            "ff9463ff68ee5dddfbc8186890209dd663c1f4df088b7e55919e4eb89b51ee53",
+            "9ec8074626c1b5b326f22556bab9672b50cff7dd354567123cca380c4fe4c094",
         ),
         (
             "openrouter-messages.direct.root",
-            "585a449864320a79dd56cec5300b32f40ed92019a10a4e59103cb8bc7482d143",
+            "fbf814d7624ee27c0cc16968822fe3a00e78e4f987717a411e3d7167632b35e6",
         ),
         (
             "openai-api.direct.root.single-agent",

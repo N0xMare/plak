@@ -208,10 +208,15 @@ fn file_permits_normalize_case_and_escape_names_and_bound_the_key_set()
 // The files pack.
 // ---------------------------------------------------------------------------
 
-// Adapted from pi 1.1.0's file tool descriptions (MIT); see the README License section.
-const PI_READ_DESCRIPTION: &str = "Read the contents of a text file; images and binary files are refused. Output is truncated to 2000 lines or 50 KiB (50 * 1024 bytes), whichever is hit first, and lines longer than 2000 characters are clipped. Use offset/limit for large files. When you need the full file, continue with offset until complete. path is relative to the workspace or absolute under it, or exactly a path a bash result or completion notice named on its `full output:` line.";
-const PI_EDIT_DESCRIPTION: &str = "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. The edits apply together or not at all. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
-const PI_WRITE_DESCRIPTION: &str = "Write content to a file. Creates missing files and parent directories. Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
+// Adapted from pi 1.8.0's file tool descriptions (MIT); see the README License section.
+const PI_READ_DESCRIPTION: &str = "Read a text file; images and binary files are refused. Output is capped at 2000 lines or 50 KiB per page and 2000 characters per line. Use offset/limit to page through large files.";
+const PI_EDIT_DESCRIPTION: &str = "Edit a single file with exact text replacements. Old text must match uniquely and without overlap in the original file; all edits apply together or none do.";
+const PI_WRITE_DESCRIPTION: &str = "Write content to a file, creating missing parent directories. To overwrite an existing file, read it with read in this session attachment and ensure it has not changed since.";
+
+// Version-one cells and exact reopen reconstruct these preceding descriptions.
+const CELL_PI_READ_DESCRIPTION: &str = "Read the contents of a text file; images and binary files are refused. Output is truncated to 2000 lines or 50 KiB (50 * 1024 bytes), whichever is hit first, and lines longer than 2000 characters are clipped. Use offset/limit for large files. When you need the full file, continue with offset until complete. path is relative to the workspace or absolute under it, or exactly a path a bash result or completion notice named on its `full output:` line.";
+const CELL_PI_EDIT_DESCRIPTION: &str = "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. The edits apply together or not at all. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
+const CELL_PI_WRITE_DESCRIPTION: &str = "Write content to a file. Creates missing files and parent directories. Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const CLAUDE_READ_DESCRIPTION: &str = "Reads a file from the local filesystem.\n\n- Reads up to 2000 lines by default.\n- If you already know which part of the file to read, only read that part. This is important for larger files/context efficiency.\n- `offset` is the 1-indexed first line (omit to start at line 1). `limit` is how many lines to return (default 2000, max 2000).\n- The result is cat -n text: a 6-character file line number, a tab, then the line. Numbers are the file's real line numbers (offset 10 starts at line 10).\n- If truncated, a last line `... more lines; next_offset=N` means call again with that offset.\n- Lines longer than 2000 characters are clipped.\n- PNG, JPEG, GIF and WebP are returned as an image when this route's model accepts image input. Other binary files are refused.\n- A model that does not accept images is refused with the route and model named.\n- `file_path` is an absolute path under the workspace root, a workspace-relative path without `..`, or exactly a path a Bash result or completion notice named on its `full output:` line; other paths are refused, as is a `full output:` path issued by an earlier process (before a restart or reload) or another agent.\n- A read of an output file whose writing failed ends with `[output file incomplete: write failed after N bytes]`; the file stops there.\n- An empty file succeeds with an empty body, missing file/directory returns an error.";
 const CLAUDE_EDIT_DESCRIPTION: &str = "Performs exact string replacement in a file.\n\n- `old_string` must be non-empty and match the file exactly, including indentation, and be unique — the edit fails otherwise.\n- `replace_all: true` replaces every occurrence instead.\n- Use Write to create a new file.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const CLAUDE_WRITE_DESCRIPTION: &str = "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
@@ -409,7 +414,7 @@ fn files_menu(
         "canonical coding capability name is invalid",
     )?;
     Ok(match presentation {
-        CodingPresentation::Pi => pi_menu(&read_file, &apply_patch),
+        CodingPresentation::Pi => pi_menu(&read_file, &apply_patch, cell),
         CodingPresentation::Codex => {
             let view_image = tool_name(
                 VIEW_IMAGE_CAPABILITY_NAME,
@@ -540,12 +545,25 @@ fn files_menu(
     })
 }
 
-/// Pi 1.1.0's `read`, `edit` and `write`, with pi's schemas and property
-/// descriptions; `read` is text only, as pi 1.1.0's is.
+/// The pi `read`, `edit` and `write` schemas; `read` remains text-only.
 fn pi_menu(
     read_file: &plakous_model::ToolName,
     apply_patch: &plakous_model::ToolName,
+    cell: bool,
 ) -> Vec<MenuEntry> {
+    let (read_description, edit_description, write_description) = if cell {
+        (
+            CELL_PI_READ_DESCRIPTION,
+            CELL_PI_EDIT_DESCRIPTION,
+            CELL_PI_WRITE_DESCRIPTION,
+        )
+    } else {
+        (
+            PI_READ_DESCRIPTION,
+            PI_EDIT_DESCRIPTION,
+            PI_WRITE_DESCRIPTION,
+        )
+    };
     let path = |verb: &str| {
         json!({
             "type": "string",
@@ -557,7 +575,7 @@ fn pi_menu(
             "read",
             vec![MenuBinding::by_effect(read_file.clone())],
             MenuShape::Structured {
-                description: Arc::from(PI_READ_DESCRIPTION),
+                description: Arc::from(read_description),
                 schema: object_schema(
                     json!({
                         "path": path("read"),
@@ -581,7 +599,7 @@ fn pi_menu(
             "edit",
             vec![MenuBinding::by_effect(apply_patch.clone())],
             MenuShape::Structured {
-                description: Arc::from(PI_EDIT_DESCRIPTION),
+                description: Arc::from(edit_description),
                 schema: object_schema(
                     json!({
                         "path": path("edit"),
@@ -615,7 +633,7 @@ fn pi_menu(
             "write",
             vec![MenuBinding::by_effect(apply_patch.clone())],
             MenuShape::Structured {
-                description: Arc::from(PI_WRITE_DESCRIPTION),
+                description: Arc::from(write_description),
                 schema: object_schema(
                     json!({
                         "path": path("write"),
@@ -756,17 +774,17 @@ static FILES_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "files.pi.read",
         PI_READ_DESCRIPTION,
-        "18782c69b7f8d7cd197a8128d81f7f6d4640e47ac2aa8fe381f4e6698e959bce",
+        "41a820245a58f039abd03732ef414dbf083534f090490416286579acb73c12eb",
     ),
     PromptPin::new(
         "files.pi.edit",
         PI_EDIT_DESCRIPTION,
-        "981680af66987fad9bee7feefb62d56c4793c895f2e618561d19bdd3173e899b",
+        "52a89b8922d7c7b4ac4a72c9735dfc0d6c47369dd66b03531fc76dd838711237",
     ),
     PromptPin::new(
         "files.pi.write",
         PI_WRITE_DESCRIPTION,
-        "8dded374dff3a1852971fac0a1493f91b04dea942d1fb21521a6ea7620aed093",
+        "0a2fab3e283d3cbe10c02b2117154e09e5e21c21809b8c7ac5b7c45c6e69cf79",
     ),
     PromptPin::new(
         "files.claude.Read",

@@ -4,7 +4,7 @@ Tool schemas adapted from xAI's Grok Build 1.0.46
 (https://github.com/xai-org/grok-build), under Apache License 2.0.
 The license text is in vendor/codex-prompt/LICENSE.
 
-Prompt text and tool descriptions adapted from pi 1.1.0
+Prompt text and tool descriptions adapted from pi 1.8.0
 (https://github.com/earendil-works/pi), under the MIT License.
 Copyright (c) 2025 Mario Zechner. The MIT terms are in LICENSE.
 

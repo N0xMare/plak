@@ -312,6 +312,70 @@ async fn search_repository_head_limit_survives_semantic_json_floats() -> TestRes
 
 #[cfg(unix)]
 #[tokio::test]
+async fn pi_legacy_edits_mutate_only_when_all_matches_are_valid() -> TestResult {
+    let workspace = tempfile::tempdir()?;
+    let file = workspace.path().join("a.txt");
+    fs::write(&file, "alpha beta gamma\n")?;
+    let registry = registry(Arc::new(InMemoryPlanState::new()))?;
+    let projection =
+        super::coding_menu::presentation_projection(plakous_tools::CodingPresentation::Pi)?;
+    let environment = Arc::new(ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(ids(0x71)?.run),
+        workspace.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?);
+    for (index, input, expected, accepted) in [
+        (
+            0x71,
+            serde_json::json!({"path": "a.txt", "edits": r#"[{"oldText":"alpha beta","newText":"ab"},{"oldText":"beta","newText":"B"}]"#}),
+            "alpha beta gamma\n",
+            false,
+        ),
+        (
+            0x72,
+            serde_json::json!({"path": "a.txt", "edits": r#"[{"oldText":"alpha","newText":"A"},{"oldText":"gamma","newText":"C"}]"#}),
+            "A beta C\n",
+            true,
+        ),
+        (
+            0x73,
+            serde_json::json!({"path": "a.txt", "oldText": " beta", "newText": ""}),
+            "A C\n",
+            true,
+        ),
+    ] {
+        let ids = ids(index)?;
+        let prepared = projection.prepare(ToolInvocationRequest::new(
+            ids.run,
+            ids.turn,
+            ids.attempt,
+            ids.call,
+            ToolName::new("edit")?,
+            ToolCorrelation::new(None, None, plakous_model::ToolCallerLineage::default())?,
+            Arc::<str>::from(input.to_string()),
+        ))?;
+        let outcome = execute_invocation(
+            &registry,
+            Arc::clone(&environment),
+            ids,
+            prepared.invocation().clone(),
+            CancellationToken::new(),
+        )
+        .await?;
+        if accepted {
+            assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
+        } else {
+            assert_eq!(outcome.kind(), ToolOutcomeKind::Failure);
+            assert!(text(&outcome)?.contains("edits[0] and edits[1] overlap"));
+        }
+        assert_eq!(fs::read_to_string(&file)?, expected);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn portable_read_search_image_patch_process_and_plan_executors() -> TestResult {
     let workspace = tempfile::tempdir()?;
     fs::create_dir(workspace.path().join("src"))?;

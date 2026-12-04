@@ -1170,7 +1170,7 @@ fn every_process_description_states_default_numeric_job_bounds() -> TestResult {
             if tool.name().as_str() == "bash" {
                 assert!(
                     tool.description()
-                        .contains("foreground budget (30 seconds)"),
+                        .contains("`wait` only when this turn needs the result"),
                     "{}",
                     tool.description()
                 );

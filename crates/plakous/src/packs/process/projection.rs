@@ -169,7 +169,11 @@ impl ProcessToolProjectionKind {
             Self::PiBash => Ok(vec![
                 ProjectedProcessTool::new(
                     "bash",
-                    &shell(text::PI_BASH_DESCRIPTION),
+                    &shell(if cell {
+                        text::CELL_PI_BASH_DESCRIPTION
+                    } else {
+                        text::PI_BASH_DESCRIPTION
+                    }),
                     pi::bash_schema(),
                 )?,
                 ProjectedProcessTool::new(

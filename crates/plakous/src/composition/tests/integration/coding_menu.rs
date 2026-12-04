@@ -1065,6 +1065,20 @@ fn pi_edit_lowers_every_replacement_onto_one_canonical_call()
         schema.document().value()["properties"]["edits"]["items"]["required"],
         json!(["oldText", "newText"])
     );
+    assert_eq!(
+        schema.document().value()["properties"]["edits"]["type"],
+        "array"
+    );
+    assert!(
+        schema.document().value()["properties"]
+            .get("oldText")
+            .is_none()
+    );
+    assert!(
+        schema.document().value()["properties"]
+            .get("newText")
+            .is_none()
+    );
     let prepared = projection.prepare(request(
         "00000000-0000-0000-0000-0000000004a0",
         "edit",
@@ -1106,6 +1120,44 @@ fn pi_edit_lowers_every_replacement_onto_one_canonical_call()
         write.invocation().arguments().value()["replace_all"],
         json!(true)
     );
+    Ok(())
+}
+
+#[test]
+fn pi_edit_refuses_malformed_or_ambiguous_legacy_calls() -> Result<(), Box<dyn std::error::Error>> {
+    let projection = presentation_projection(CodingPresentation::Pi)?;
+    for input in [
+        json!({"path": "a.txt", "edits": "["}),
+        json!({"path": "a.txt", "edits": "{}"}),
+        json!({"path": "a.txt", "edits": "[]"}),
+        json!({"path": "a.txt", "edits": r#"[{"oldText":"x","oldText":"y","newText":"z"}]"#}),
+        json!({"path": "a.txt", "edits": r#"[{"oldText":"","newText":"z"}]"#}),
+        json!({"path": "a.txt", "oldText": "one"}),
+        json!({"path": "a.txt", "oldText": "one", "newText": 1}),
+        json!({"path": "a.txt", "oldText": "", "newText": "x"}),
+        json!({
+            "path": "a.txt", "edits": r#"[{"oldText":"two","newText":"2"}]"#,
+            "oldText": "one", "newText": "1",
+        }),
+        json!({
+            "path": "a.txt", "edits": [{"oldText": "two", "newText": "2"}],
+            "oldText": "one", "newText": "1",
+        }),
+        json!({"path": "a.txt", "oldText": "one", "newText": "1", "replace_all": true}),
+    ] {
+        let error = projection
+            .prepare(request(
+                "00000000-0000-0000-0000-0000000004af",
+                "edit",
+                &input.to_string(),
+            )?)
+            .err()
+            .ok_or("an invalid legacy edit lowered")?;
+        assert_eq!(
+            error.kind(),
+            plakous_tools::ToolRuntimeErrorKind::InvalidArguments
+        );
+    }
     Ok(())
 }
 
@@ -1375,7 +1427,7 @@ fn documented_vendor_example(
     })
 }
 
-fn presentation_projection(
+pub(super) fn presentation_projection(
     presentation: CodingPresentation,
 ) -> Result<ToolProjectionMap, Box<dyn std::error::Error>> {
     let mut builder = ToolRegistryBuilder::default();

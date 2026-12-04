@@ -4561,7 +4561,8 @@ child is pending or an own process has ended unreported. Schemas, hints and
 rendering are in `crates/plakous/src/packs/process/pi.rs` and
 `crates/plakous/src/packs/files/read.rs`.
 
-Pi edit lowers to the canonical edit list: every nonempty old string
+Pi edit lowers to the canonical edit list, including the unadvertised
+compatibility forms in chapter 02 Section 6.3. Every nonempty old string
 matches exactly once in the original and edits must not overlap. They
 apply in one replacement or none does; refusal identifies the offending
 indices. Codex patch admits a move immediately after an update header,

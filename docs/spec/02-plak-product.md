@@ -4413,8 +4413,14 @@ promotion, completion, retention at quit/upgrade and reasons to
 close; wait and stop describe actual budgets, not the full lifecycle.
 
 Pi has no search, plan or image tool. Bash zero is background and a
-positive timeout observes, not kills. Pi multi-edit checks nonempty
-unique nonoverlapping matches against original before any write.
+positive timeout observes, not kills. Its short description points to
+the issued output path and says to wait only when the turn needs the
+result. Pi multi-edit checks nonempty unique nonoverlapping matches
+against the original before any write. The advertised schema takes
+only an edit array; lower a JSON-encoded array or an unambiguous flat
+`oldText`/`newText` pair before validating against that schema.
+Version-one cells retain their frozen tool text; exact reopen retains
+the text of the bound presentation.
 Create parents for new files. Wait returns on steer, timeout or first
 new terminal, including past unreported terminal; zero snapshots.
 Return status/exit/output and consume only terminal notices. Reported
@@ -4449,10 +4455,12 @@ first, including skipped-file count. Grok empty old_string creates
 only; edit errors name that field. list_dir lists immediate non-dot
 entries, even ignored. Grok todo_write lowers to canonical merge by ID,
 not update_plan. Claude presents no plan or search tool; use shell
-with grep, rg or find on PATH. Pi emits its compiled surface/rules, not
-vendor docs. OAuth Direct paragraphs name their pack and say to use
-only presented tools and not invent more. Prefer exposed edit to shell;
-do not claim the family pack exhausts topology.
+with grep, rg or find on PATH. The generic base uses a short preamble,
+one-line snippets for compiled tools, and rules for those tools. It
+does not name the upstream harness or include its docs. OAuth Direct
+paragraphs name their pack and say to use only presented tools and not
+invent more. Prefer exposed edit to shell; do not claim the family
+pack exhausts topology.
 
 Bind requested optionals before topology attach/compiler; unsupported,
 unqualified or unimplemented refuses with tool, route and remedy,

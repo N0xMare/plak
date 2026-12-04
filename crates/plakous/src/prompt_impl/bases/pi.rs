@@ -1,4 +1,4 @@
-//! The pi pack's base instruction, in pi 1.1.0's structure.
+//! The pi pack's base instruction, in pi 1.8.0's structure.
 //!
 //! pi assembles its system prompt from a one-sentence preamble, a `<tools>`
 //! list of one-line snippets for the tools it presents, and `<rules>` drawn
@@ -13,35 +13,8 @@
 
 use plakous_model::ToolName;
 
-/// pi's preamble when `read`, `bash`, `edit` and `write` are all presented.
-pub const PI_PREAMBLE: &str = "You are an expert coding assistant. You help users by reading files, executing commands, editing code, and writing new files.";
-
-/// The preamble for one surface: the capability clause names only tools that
-/// are presented. `PI_PREAMBLE` is that sentence when all four are.
-fn pi_preamble_for(presented: &[ToolName]) -> String {
-    let presents = |name: &str| presented.iter().any(|tool| tool.as_str() == name);
-    let mut capabilities = Vec::new();
-    if presents("read") {
-        capabilities.push("reading files");
-    }
-    if presents("bash") {
-        capabilities.push("executing commands");
-    }
-    if presents("edit") {
-        capabilities.push("editing code");
-    }
-    if presents("write") {
-        capabilities.push("writing new files");
-    }
-    let Some(last) = capabilities.pop() else {
-        return "You are an expert coding assistant.".to_owned();
-    };
-    let help = match capabilities.as_slice() {
-        [] => format!("You help users by {last}."),
-        head => format!("You help users by {}, and {last}.", head.join(", ")),
-    };
-    format!("You are an expert coding assistant. {help}")
-}
+/// The generic preamble; the tool list describes the actual capabilities.
+pub const PI_PREAMBLE: &str = "You are a coding assistant.";
 
 /// One presented tool's snippet and the rules it contributes, in pi's order.
 const PI_TOOLS: &[(&str, &str, &[&str])] = &[
@@ -55,10 +28,8 @@ const PI_TOOLS: &[(&str, &str, &[&str])] = &[
         "edit",
         "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
         &[
-            "Use edit for precise changes (edits[].oldText must match exactly)",
-            "When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls",
-            "Each edits[].oldText is matched against the original file, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit.",
-            "Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.",
+            "Use edit for targeted changes. Batch changes to one file in a single call.",
+            "Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
         ],
     ),
     (
@@ -79,7 +50,7 @@ const PI_TOOLS: &[(&str, &str, &[&str])] = &[
 const PI_BASH_RULE: &str = "Use bash for file operations like ls, rg, find";
 
 /// pi's line after the tool list: other tools (topology, extensions) may join.
-const PI_OTHER_TOOLS: &str = "In addition to the tools above, you may have access to other custom tools depending on the project.";
+const PI_OTHER_TOOLS: &str = "Additional tools may be available.";
 
 /// The rules pi closes every prompt with.
 const PI_CLOSING_RULES: &[&str] = &[
@@ -91,7 +62,6 @@ const PI_CLOSING_RULES: &[&str] = &[
 /// tools it presents and `<rules>` from those tools' guidelines.
 #[must_use]
 pub fn pi_base_instructions(presented: &[ToolName]) -> String {
-    let preamble = pi_preamble_for(presented);
     let presents = |name: &str| presented.iter().any(|tool| tool.as_str() == name);
     let tools = PI_TOOLS
         .iter()
@@ -102,6 +72,11 @@ pub fn pi_base_instructions(presented: &[ToolName]) -> String {
         .map(|(name, snippet, _)| format!("- {name}: {snippet}"))
         .collect::<Vec<_>>()
         .join("\n");
+    let snippets = if snippets.is_empty() {
+        "(none)"
+    } else {
+        &snippets
+    };
     let lead = presents("bash").then_some(&PI_BASH_RULE);
     let rules = lead
         .into_iter()
@@ -111,7 +86,7 @@ pub fn pi_base_instructions(presented: &[ToolName]) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "{preamble}\n\n<tools>\n{snippets}\n\n{PI_OTHER_TOOLS}\n</tools>\n\n<rules>\n{rules}\n</rules>"
+        "{PI_PREAMBLE}\n\n<tools>\n{snippets}\n\n{PI_OTHER_TOOLS}\n</tools>\n\n<rules>\n{rules}\n</rules>"
     )
 }
 
@@ -156,15 +131,13 @@ mod tests {
             "spawn_agent",
         ]));
         assert!(base.starts_with(PI_PREAMBLE));
-        assert_eq!(
-            pi_preamble_for(&names(&["read", "bash", "edit", "write", "wait", "stop"])),
-            PI_PREAMBLE
-        );
         assert!(base.contains(
             "<tools>\n- read: Read file contents\n- bash: Execute shell commands (ls, rg, find, etc.)\n- edit: "
         ));
         assert!(
-            base.contains("- stop: Stop a background process\n\nIn addition to the tools above")
+            base.contains(
+                "- stop: Stop a background process\n\nAdditional tools may be available."
+            )
         );
         assert!(base.contains(
             "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n"
@@ -185,9 +158,6 @@ mod tests {
         assert!(!base.contains("- edit:"));
         assert!(!base.contains("- write:"));
         assert!(!base.contains("edits[]"));
-        assert!(!base.contains("editing code"));
-        assert!(!base.contains("writing new files"));
-        assert!(base.contains("reading files, and executing commands"));
         assert!(base.contains("- Use bash for file operations like ls, rg, find"));
     }
 
@@ -196,7 +166,7 @@ mod tests {
         assert_eq!(
             plakous_tools::PromptDigest::of(&pinned_text()),
             plakous_tools::PromptDigest::from_hex(
-                "2ce838a74efe26f3920e3e7bc22792562da779c7ad4e8fdfaaec8c2da09ea8ec"
+                "24c6159e7bc97444f98408d53c4c773ca52cc5f0fc2575380adde135db00efe3"
             )
         );
     }

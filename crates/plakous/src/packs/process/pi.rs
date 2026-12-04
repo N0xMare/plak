@@ -1,6 +1,5 @@
-//! pi 1.1.0 process tool schemas: `bash` as pi ships it, plus the `wait` and
-//! `stop` tools pi does not have, in the same plain shape. Property
-//! descriptions are pi's where pi has the field, and state our bounds.
+//! Generic process tool schemas: `bash` adapted from pi 1.8.0, plus
+//! Plakous's `wait` and `stop`. The timeout is observation-only.
 //! pi is MIT; see the README License section.
 
 use plakous_tools::object_schema;
