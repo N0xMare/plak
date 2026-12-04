@@ -12,10 +12,12 @@ pub use plakous_providers::transport::relay::{
 
 mod api_canary;
 mod client;
+mod credential_probe;
 pub mod server;
 
 pub use api_canary::{ApiCanaryFailure, PreparedApiCanary};
 pub use client::{CustodiedKeySource, GatewayCustody};
+pub use credential_probe::CredentialProbeFailure;
 
 /// Each compiled provider's exact upstream pins and credential header names.
 pub mod pins {

@@ -57,6 +57,9 @@ pub(crate) fn try_remote_account(
         _ => None,
     };
     let link = AdminLink::for_cli(services.paths()?).map_err(CliFailure::new)?;
+    if let Command::StatusProbe(accounts) = command {
+        return probe(link, accounts, stdout).map(Some);
+    }
     let address = &link.address;
     let key = link.key();
     client::versions(address, key)?;
@@ -86,6 +89,7 @@ pub(crate) fn is_account_command(command: &Command) -> bool {
             | Command::AccountsList
             | Command::AccountsRemove { .. }
             | Command::StatusAll
+            | Command::StatusProbe(_)
             | Command::Usage {
                 session_id: None,
                 ..
@@ -160,6 +164,75 @@ fn listed_accounts(address: &GatewayAddress, key: Option<&str>) -> CliResult<Vec
     match ask(address, key, AdminRequest::List {})? {
         AdminResponse::Accounts { accounts } => Ok(accounts),
         other => unexpected(other),
+    }
+}
+
+fn probe(
+    link: AdminLink,
+    selected: &[AccountRef],
+    stdout: &mut dyn Write,
+) -> CliResult<ProcessOutcome> {
+    use plakous::gateway::CredentialProbeFailure as F;
+
+    let mut accounts = if selected.is_empty() {
+        listed_accounts(&link.address, link.key())?
+    } else {
+        selected
+            .iter()
+            .map(|account| account_of(account.as_str()))
+            .collect::<Result<_, _>>()?
+    };
+    accounts.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
+    accounts.dedup();
+    let host = super::HostCustody::from_admin(link)?;
+    let gateway = host
+        .gateway()
+        .ok_or_else(|| CliFailure::new("missing probe gateway"))?;
+    let runtime = plakous::application::ApplicationExecutor::new()
+        .map_err(|error| CliFailure::new(error.to_string()))?;
+    let mut failure = None;
+    for account in accounts {
+        let check = runtime
+            .block_on(gateway.probe_credential(account.as_str()))
+            .map_err(|error| CliFailure::new(error.to_string()))?;
+        let (status, reason) = match check {
+            Ok(()) => {
+                writeln!(stdout, "{account}\tok").map_err(|_| CliFailure::new("stdout failed"))?;
+                continue;
+            }
+            Err(F::NotConfigured) => ("not configured", "credential-missing".to_owned()),
+            Err(F::Expired) => ("expired", "credential-expired".to_owned()),
+            Err(F::Unauthorized) => ("unauthorized", "credential-rejected".to_owned()),
+            Err(F::LoginRequired) => ("unauthorized", "login-required".to_owned()),
+            Err(F::Upstream(code)) => ("unreachable", format!("upstream-http-{code}")),
+            Err(F::InvalidReply) => ("unreachable", "invalid-reply".to_owned()),
+            Err(F::Transport) => ("unreachable", "transport".to_owned()),
+            Err(F::Unsupported) => ("unreachable", "no-pinned-probe".to_owned()),
+            Err(_) => ("unreachable", "gateway".to_owned()),
+        };
+        let message = if status == "unreachable" {
+            failure.get_or_insert(CliFailureKind::GatewayUnavailable);
+            format!(
+                "retry `plakd status --probe {account}` after checking gateway and provider availability"
+            )
+        } else {
+            failure = Some(CliFailureKind::Auth);
+            let command = if crate::product_secrets::is_api_key_account(account.as_str()) {
+                "key set"
+            } else {
+                "login"
+            };
+            format!("run `plakd {command} {account}`")
+        };
+        writeln!(stdout, "{account}\t{status}\t{reason}; {message}")
+            .map_err(|_| CliFailure::new("stdout failed"))?;
+    }
+    match failure {
+        Some(kind) => Err(CliFailure::classified(
+            kind,
+            "credential health check did not pass",
+        )),
+        None => Ok(ProcessOutcome::Success),
     }
 }
 

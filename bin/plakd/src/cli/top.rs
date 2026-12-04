@@ -101,18 +101,27 @@ impl TopCommand {
                 provider: parse_oauth_account(&account)?,
                 local_only: local,
             }),
+            Self::Status { json: true, .. } => Ok(Command::StatusJson),
             Self::Status {
-                account: None,
-                json: true,
-            } => Ok(Command::StatusJson),
-            Self::Status {
-                account: None,
-                json: false,
-            } => Ok(Command::StatusAll),
-            Self::Status {
-                account: Some(account),
+                accounts,
+                probe: true,
                 ..
             } => {
+                let accounts = accounts
+                    .into_iter()
+                    .map(|account| {
+                        account.parse().map_err(
+                            |error: crate::hosted::capabilities::AccountAdmissionError| {
+                                error.to_string()
+                            },
+                        )
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Command::StatusProbe(accounts))
+            }
+            Self::Status { accounts, .. } if accounts.is_empty() => Ok(Command::StatusAll),
+            Self::Status { mut accounts, .. } if accounts.len() == 1 => {
+                let account = accounts.remove(0);
                 if crate::product_secrets::is_api_key_account(&account) {
                     Ok(Command::KeyStatus {
                         account: Some(account.parse().map_err(
@@ -124,6 +133,9 @@ impl TopCommand {
                 } else {
                     Ok(Command::AuthStatus(parse_oauth_account(&account)?))
                 }
+            }
+            Self::Status { .. } => {
+                Err("multiple accounts require `plakd status --probe`".to_owned())
             }
             Self::Refresh { account: None } => Ok(Command::CommandHelp {
                 command: "refresh".to_owned(),

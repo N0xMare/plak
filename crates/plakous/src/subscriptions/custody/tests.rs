@@ -67,6 +67,108 @@ fn fixture_reply(request: &[u8]) -> (&'static str, Vec<u8>) {
     }
 }
 
+#[cfg(feature = "openrouter")]
+#[tokio::test]
+async fn credential_probe_uses_the_key_read_and_classifies_upstream_outcomes() -> TestResult {
+    use crate::gateway::CredentialProbeFailure as F;
+    use crate::gateway::pins::openrouter::{
+        OPENROUTER_CREDENTIAL_HEADERS, OPENROUTER_UPSTREAM_PINS,
+    };
+    use plakous_providers::auth::api_key::{ApiKey, CredentialProviderTag};
+    use plakous_providers::auth::custody::{
+        CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey,
+        LocalKeyCustodian, LocalKeyStore,
+    };
+    use plakous_providers::transport::{Client, Limits, Origin};
+
+    struct Keys;
+    impl LocalKeyStore for Keys {
+        fn key(&self, slot: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
+            (slot.as_str() != "openrouter/missing")
+                .then(|| {
+                    Ok(LocalKey {
+                        key: ApiKey::new(slot.as_str().split('/').next_back().unwrap_or_default())
+                            .map_err(|_| CustodyError::Store)?,
+                        source: KeySource::File,
+                        env_var: None,
+                    })
+                })
+                .transpose()
+        }
+    }
+
+    let upstream = upstream_with(Arc::new(|request| {
+        let wire = String::from_utf8_lossy(request);
+        let (status, body) = if wire.starts_with("GET /api/v1/key ") {
+            match wire
+                .lines()
+                .find_map(|line| line.strip_prefix("authorization: Bearer "))
+            {
+                Some("ok") => ("200 OK", r#"{"data":{"label":"fixture"}}"#),
+                Some("expired") => (
+                    "401 Unauthorized",
+                    r#"{"error":{"code":"api_key_expired"}}"#,
+                ),
+                Some("bad") => (
+                    "401 Unauthorized",
+                    r#"{"error":{"message":"fixture-secret"}}"#,
+                ),
+                Some("down") => ("503 Service Unavailable", "{}"),
+                Some("invalid") => ("200 OK", "<html>sign in</html>"),
+                _ => ("400 Bad Request", "{}"),
+            }
+        } else {
+            // Catalog access can succeed even for an inference-invalid key.
+            ("200 OK", r#"{"data":[]}"#)
+        };
+        (status, "application/json", body.as_bytes().to_vec())
+    }))
+    .await?;
+    let keys = LocalKeyCustodian::new(Arc::new(Keys), |_| {
+        Some(KeyInjection {
+            provider: CredentialProviderTag::OpenRouterPlatform,
+            header: "authorization",
+            form: KeyHeaderForm::Bearer,
+        })
+    });
+    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
+        "openrouter",
+        Arc::new(keys),
+        OPENROUTER_UPSTREAM_PINS,
+    );
+    let client = Client::new_http1(Limits::default())?.with_test_dial_override(
+        Origin::parse("https://openrouter.ai")?,
+        upstream.origin.clone(),
+        upstream.client.clone(),
+    );
+    let gateway =
+        GatewayCustody::connect(InProcessGateway::endpoint(custody, client), None, |_| {
+            Some(OPENROUTER_CREDENTIAL_HEADERS)
+        })?;
+    for (account, outcome) in [
+        ("openrouter/ok", Ok(())),
+        ("openrouter/expired", Err(F::Expired)),
+        ("openrouter/bad", Err(F::Unauthorized)),
+        ("openrouter/down", Err(F::Upstream(503))),
+        ("openrouter/invalid", Err(F::InvalidReply)),
+        ("openrouter/missing", Err(F::NotConfigured)),
+    ] {
+        assert_eq!(
+            gateway.probe_credential(account).await,
+            outcome,
+            "{account}"
+        );
+    }
+    let requests = upstream.requests.lock().map_err(|_| "recorded requests")?;
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with(b"GET /api/v1/key "))
+    );
+    Ok(())
+}
+
 /// A loopback TLS upstream answering each whole request with `respond`.
 async fn upstream_with(respond: Respond) -> TestResult<Upstream> {
     let rcgen::CertifiedKey { cert, signing_key } =

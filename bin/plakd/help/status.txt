@@ -3,9 +3,12 @@ plakd status — credential readiness and runtime store headroom
 USAGE:
   plakd status [codex|grok|claude|openai|xai-api|anthropic|openrouter]
   plakd status --json
+  plakd status --probe [ACCOUNT...]
 
   Bare status reports an existing runtime store's headroom and feed totals on stderr.
   --json prints just the local store report and does not contact the gateway.
+  --probe checks listed or selected accounts upstream through the gateway
+  without inference. It can refresh OAuth tokens that are due.
 
   The SuperGrok subscription account answers to `grok` and `supergrok`.
   Bare `xai` is ambiguous and refused; use grok or xai-api.

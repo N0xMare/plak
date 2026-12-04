@@ -1751,3 +1751,17 @@ fn check_binding_scopes_are_exclusive_and_gating_takes_a_store_probe() {
         Command::CommandHelp { .. }
     ));
 }
+#[test]
+fn credential_probe_accepts_selected_accounts_without_changing_plain_status() {
+    assert!(matches!(
+        parse(args(&["status", "--probe"])),
+        Ok(Command::StatusProbe(accounts)) if accounts.is_empty()
+    ));
+    assert!(matches!(
+        parse(args(&["status", "--probe", "openrouter", "grok/work"])),
+        Ok(Command::StatusProbe(accounts))
+            if accounts.iter().map(AccountRef::as_str).eq(["openrouter", "grok/work"])
+    ));
+    assert!(parse(args(&["status", "--json", "--probe"])).is_err());
+    assert!(parse(args(&["status", "openrouter", "grok/work"])).is_err());
+}

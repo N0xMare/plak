@@ -1269,6 +1269,7 @@ fn execute_command<Backend: AccountOps>(
         | Command::KeyClear { .. }
         | Command::KeyStatus { .. }
         | Command::StatusAll
+        | Command::StatusProbe(_)
         | Command::AccountsList
         | Command::AccountsRemove { .. } => Err(CliFailure::new("internal account dispatch error")),
         Command::Run { .. }

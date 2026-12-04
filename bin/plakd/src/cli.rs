@@ -99,10 +99,10 @@ fn command_account(command: Option<&TopCommand>) -> Option<&str> {
         Some(
             TopCommand::Login { account, .. }
             | TopCommand::Logout { account, .. }
-            | TopCommand::Status { account, .. }
             | TopCommand::Refresh { account }
             | TopCommand::Usage { account, .. },
         ) => account.as_deref(),
+        Some(TopCommand::Status { accounts, .. }) => accounts.first().map(String::as_str),
         Some(
             TopCommand::Run {
                 account, provider, ..
@@ -304,10 +304,14 @@ enum TopCommand {
     },
     /// Runtime store headroom and credential readiness.
     Status {
-        account: Option<String>,
+        #[arg(value_name = "ACCOUNT")]
+        accounts: Vec<String>,
         /// Print local runtime store headroom as JSON without contacting the gateway.
-        #[arg(long, conflicts_with = "account")]
+        #[arg(long, conflicts_with_all = ["accounts", "probe"])]
         json: bool,
+        /// Check credential validity with the upstream provider without inference.
+        #[arg(long)]
+        probe: bool,
     },
     /// Refresh OAuth credential.
     Refresh {

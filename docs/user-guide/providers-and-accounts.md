@@ -225,6 +225,14 @@ start a new one.
 
 ## Reading `plakd status`
 
+Before a release or live run, use `plakd status --probe` to check the gateway's
+account roster, or select accounts, for example
+`plakd status --probe openrouter claude/work`. This contacts the providers
+through the gateway without running inference. It can renew OAuth tokens that
+are due. Non-OK rows include a reason and a command to retry or replace the
+credential. The command exits nonzero if a check fails. A passing check
+confirms acceptance at the checked endpoint, not model access or quota.
+
 `plakd status` reads local state only; it makes no provider request and prints no
 secrets. Up to two tables, `Ready` and `Setup needed`, with four columns. A
 table with no rows is omitted.

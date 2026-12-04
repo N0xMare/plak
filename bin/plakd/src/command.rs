@@ -263,6 +263,7 @@ pub(crate) enum Command {
     Gateway(GatewayCommand),
     StatusAll,
     StatusJson,
+    StatusProbe(Vec<AccountRef>),
     AccountsList,
     AccountsRemove {
         account: AccountRef,
@@ -627,7 +628,9 @@ impl Command {
             | Self::StoreStageCut { .. }
             | Self::StoreCut(_) => "store",
             Self::Gateway(_) => "gateway",
-            Self::StatusAll | Self::StatusJson | Self::AuthStatus(_) => "status",
+            Self::StatusAll | Self::StatusJson | Self::StatusProbe(_) | Self::AuthStatus(_) => {
+                "status"
+            }
             Self::AccountsList | Self::AccountsRemove { .. } => "accounts",
             Self::ConfigShow
             | Self::ConfigSet { .. }
@@ -735,6 +738,7 @@ pub(crate) fn command_is_read_only(command: &Command) -> bool {
         command,
         Command::StatusAll
             | Command::StatusJson
+            | Command::StatusProbe(_)
             | Command::StoreBackup { .. }
             | Command::WireSchema
             | Command::Host(HostCommand {

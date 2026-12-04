@@ -1615,6 +1615,14 @@ offline read fails, or whose credential is not ready, is a row in that table,
 not a command failure. `plakd status <account>` still exits 3 when that one
 account cannot be read.
 
+`plakd status --probe [ACCOUNT...]` opts into network credential checks.
+With no selections it uses the gateway's authorized account roster; otherwise
+it checks only the named slots. It reports one row per account with `ok`,
+`expired`, `unauthorized`, `unreachable` or `not configured`, a
+content-free reason on failure, and a retry or credential replacement command.
+It exits 0 if all reported accounts pass, 3 if any credential needs owner
+action, and 1 for other failures. It is mutually exclusive with `--json`.
+
 Failures print to stderr prefixed `plakd: `, passed through the multi-line
 terminal sanitizer of section 3.5. One-shot terminal failures are
 printed once by the CLI result path; operational notes remain immediate and
@@ -3946,6 +3954,13 @@ fence and after a clean fully drained exchange. An expired idle socket
 is not reused. A reused socket may be replaced once only before any
 request plaintext is accepted; this is still one exchange. Other rows
 are one-shot (chapter 01 section 13.1).
+
+Credential probes use existing pinned GET relays: the authenticated platform
+model lists for OpenAI, Anthropic and xAI, OpenRouter's key-info resource,
+Codex's versioned catalog, Claude's OAuth usage and SuperGrok's billing read.
+OAuth may conditionally refresh through the gateway before the read. A probe
+never opens a session, falls back to a public or cached catalog, or dispatches
+inference. A route without a pinned non-inference probe is not verified.
 
 Other admin verbs stay on the account bridge. The
 buffered dispatcher cannot stream a relay, so a relay it decodes is refused
