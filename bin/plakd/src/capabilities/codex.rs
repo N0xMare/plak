@@ -3,7 +3,7 @@ use super::{Recommendation, RouteDoctor};
 use crate::product_doctor::CheckKind;
 use crate::profiles::{Builtin, BuiltinFile};
 
-pub(super) const RECOMMENDED_MODEL: &str = "gpt-5.6-sol";
+pub(super) const RECOMMENDED_MODEL: &str = "gpt-6.2-astra";
 
 pub(super) static CODEX: ProductCapability = ProductCapability {
     route: &crate::hosted::capabilities::CODEX,

@@ -117,14 +117,37 @@ fn user_profile_catalog_rejects_unselectable_stems_with_diagnostics() {
 }
 
 #[test]
-fn grok_recommendation_matches_preset_and_prefers_an_offered_exact_model() {
+fn each_recommendation_matches_its_preset_root_model() {
     let (_root, paths) = home();
     let config = ProductConfig::load(&paths).unwrap();
-    let preset = prepare(&config, paths.home(), "grok-default").unwrap();
-    assert_eq!(
-        crate::presentation::prefer_product_model("grok", ["grok-4.5", "grok-4.6", "grok-4.7"]),
-        Some(preset.root.model.as_str())
-    );
+    for (account, preset_id, offered) in [
+        (
+            "grok",
+            "grok-default",
+            &["grok-4.5", "grok-4.6", "grok-4.7"][..],
+        ),
+        (
+            "codex",
+            "codex-default",
+            &["gpt-5.6-sol", "gpt-6.2-sol", "gpt-6.2-astra"][..],
+        ),
+        (
+            "claude",
+            "claude-default",
+            &["claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5"][..],
+        ),
+    ] {
+        let preset = prepare(&config, paths.home(), preset_id).unwrap();
+        assert_eq!(
+            crate::presentation::prefer_product_model(account, offered.iter().copied()),
+            Some(preset.root.model.as_str()),
+            "{account}"
+        );
+    }
+}
+
+#[test]
+fn grok_recommendation_prefers_an_offered_exact_model() {
     assert_eq!(
         crate::presentation::prefer_product_model("grok", ["grok-4.6", "grok-4.5"]),
         Some("grok-4.6")
