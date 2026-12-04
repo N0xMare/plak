@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -78,6 +79,64 @@ class QualificationTests(unittest.TestCase):
         result, reports = self.run_cell([live.HARNESS, live.PASS])
         self.assertEqual(result["outcome"], live.HARNESS)
         self.assertEqual(len(reports), 1)
+
+    def test_in_process_retry_releases_fixture_gateway_custody(self):
+        timeline = []
+        holder = None
+
+        @contextmanager
+        def gateway(_binary, home, _cwd, _env, **_options):
+            nonlocal holder
+            self.assertIsNone(holder, "the previous attempt still holds gateway custody")
+            holder = home
+            timeline.append(("start", home))
+            try:
+                yield
+            finally:
+                timeline.append(("stop", home))
+                holder = None
+
+        def driver_main(argv):
+            artifacts = Path(argv[argv.index("--artifacts") + 1])
+            artifacts.mkdir()
+            env = live.Env(Path("plakd"), artifacts / "home", artifacts)
+            env.gateway_env({"PLAK_HOME": str(env.home)})
+            outcome = live.PROVIDER if len(timeline) == 1 else live.PASS
+            (artifacts / "report.json").write_text(
+                json.dumps(
+                    {
+                        "capture_complete": True,
+                        "binary_sha256_start": "build",
+                        "binary_sha256_end": "build",
+                        "results": [{"outcome": outcome, "detail": "synthetic terminal"}],
+                    }
+                )
+            )
+            return int(outcome != live.PASS)
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("qualification.importlib.import_module", return_value=Mock(main=driver_main)),
+            patch.object(live, "running_gateway", side_effect=gateway),
+        ):
+            root = Path(directory) / "cell"
+            result = qualification.run_cell(
+                root,
+                lambda path: qualification.execute(
+                    "smoke", "deepseek", Path("plakd"), [], 17, path
+                ),
+            )
+        self.assertEqual(result["status"], "PASS after PROVIDER rerun")
+        self.assertEqual(
+            timeline,
+            [
+                ("start", root / "attempt-1/home"),
+                ("stop", root / "attempt-1/home"),
+                ("start", root / "attempt-2/home"),
+                ("stop", root / "attempt-2/home"),
+            ],
+        )
+        self.assertIsNone(holder)
 
     def test_pending_is_never_rerun(self):
         result, reports = self.run_cell([live.PENDING, live.PASS])

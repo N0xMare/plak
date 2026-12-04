@@ -27,6 +27,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Collection
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2449,6 +2451,20 @@ def session_usage(home: Path) -> TokenUsage:
     return total
 
 
+_GATEWAY_CLEANUP: ContextVar[ExitStack | None] = ContextVar("gateway_cleanup", default=None)
+
+
+@contextmanager
+def fixture_gateway_scope():
+    """Own the fixture gateways started during one in-process attempt."""
+    with ExitStack() as cleanup:
+        token = _GATEWAY_CLEANUP.set(cleanup)
+        try:
+            yield
+        finally:
+            _GATEWAY_CLEANUP.reset(token)
+
+
 class Env:
     """Where one run's binary, home and artifacts are."""
 
@@ -2582,7 +2598,11 @@ class Env:
                 HARNESS, f"could not start a separate gateway: {error}"
             ) from error
         if self._gateway_selection is None:
-            atexit.register(self.close_gateway)
+            cleanup = _GATEWAY_CLEANUP.get()
+            if cleanup is None:
+                atexit.register(self.close_gateway)
+            else:
+                cleanup.callback(self.close_gateway)
         self._gateway, self._gateway_selection = gateway, selection
         return env
 

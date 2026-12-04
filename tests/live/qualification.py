@@ -181,7 +181,8 @@ def execute(lane: str, route: str, binary: Path, argv: list[str], seed: int, pat
     args = [route, "--binary", str(binary), "--artifacts", str(path), *argv]
     if lane in ("smoke", "long-session", "jobs"):
         args += ["--fixture-seed", str(seed)]
-    code = driver.main(args)
+    with live.fixture_gateway_scope():
+        code = driver.main(args)
     return code, json.loads((path / "report.json").read_text())
 
 
