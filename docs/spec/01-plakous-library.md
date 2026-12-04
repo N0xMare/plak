@@ -4499,10 +4499,12 @@ job ledger is full (`crates/core/agent/src/manifest/jobs.rs:9`), keep observing
 the foreground process through its ordinary observation budget. Ledger
 saturation never kills it.
 
-The Grok start returns `pN` on promotion. Its await takes one shared
-deadline, snapshots on omission or zero, and otherwise waits for all
-named jobs under the pack's bound. Steer returns early without stopping
-them. Only top-level committed terminal tool results consume these notices;
+For Grok start, `block_until_ms: 0` requests backgrounding after the
+first 250 ms observation, returning a foreground result if the command
+already exited. The Grok start returns `pN` on promotion. Its await
+takes one shared deadline, snapshots on omission or zero, and otherwise
+waits for all named jobs under the pack's bound. Steer returns early
+without stopping them. Only top-level committed terminal tool results consume these notices;
 running snapshots and nested reads do not. `N`
 and `pN` name the same job and duplicate IDs are observed once. Await
 polls status without repeatedly copying output, then reads one bounded
