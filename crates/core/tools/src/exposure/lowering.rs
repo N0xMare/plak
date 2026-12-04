@@ -296,6 +296,11 @@ pub(super) fn lower_projection(
     let (operation, mut canonical) = match entry.lowering {
         ToolProjectionLoweringV2::CodexExecCommand => {
             let max_output_bytes = unified_exec_max_output_bytes(&arguments);
+            let frozen_poll_schema = entry.input_schema().is_some_and(|schema| {
+                schema.document().value()["properties"]
+                    .get("session_id")
+                    .is_some()
+            });
             let cmd = arguments
                 .get("cmd")
                 .and_then(Value::as_str)
@@ -311,7 +316,7 @@ pub(super) fn lower_projection(
                         "login": arguments.get("login").cloned().unwrap_or(Value::Bool(true)),
                         "tty": arguments.get("tty").cloned().unwrap_or(Value::Bool(false)),
                         "keep_stdin_open": arguments.get("tty").cloned().unwrap_or(Value::Bool(false)),
-                        "yield_time_ms": if !entry.canonical_operations.contains_key(&CanonicalProcessOperationV2::Poll) {
+                        "yield_time_ms": if !frozen_poll_schema {
                             unified_exec_yield_time_ms(&arguments).min(30_000)
                         } else if projected.get("yield_time_ms").is_some() {
                             unified_exec_yield_time_ms(&arguments).min(600_000)
@@ -321,10 +326,11 @@ pub(super) fn lower_projection(
                         "max_output_bytes": max_output_bytes,
                     }),
                 )
-            } else if arguments
-                .get("session_id")
-                .and_then(json_positive_u64)
-                .is_some()
+            } else if frozen_poll_schema
+                && arguments
+                    .get("session_id")
+                    .and_then(json_positive_u64)
+                    .is_some()
             {
                 (
                     CanonicalProcessOperationV2::Poll,

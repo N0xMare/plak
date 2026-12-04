@@ -360,6 +360,50 @@ pub(crate) fn codex_exec_command_schema() -> Value {
     )
 }
 
+pub(super) fn sealed_codex_process_tools(
+    job_config: plakous_tools::JobConfig,
+    permissions: bool,
+) -> Result<Vec<ProjectedProcessTool>, ToolRuntimeError> {
+    let mut exec = if permissions {
+        codex_cell_exec_command_schema()
+    } else {
+        codex_exec_command_schema()
+    };
+    exec["required"] = json!([]);
+    exec["properties"]["session_id"] = json!({
+        "type": "integer",
+        "minimum": 1,
+        "description": "Identifier of the running unified exec session; pass without cmd to poll output."
+    });
+    exec["properties"]["login"]["description"] =
+        json!("True runs the shell with -l semantics; false disables them. Defaults to true.");
+    exec["properties"]["yield_time_ms"] = json!({
+        "type": "number",
+        "description": format!("Foreground observation hint: defaults to {} ms; clamped to 600000 ms; zero observes for 250 ms first.", job_config.foreground_seconds() * 1000)
+    });
+    let mut write = write_stdin_schema();
+    write["required"] = json!(["session_id", "chars"]);
+    write["properties"]["chars"] = json!({"type": "string"});
+
+    let kind = ProcessToolProjectionKind::CodexUnifiedExec;
+    let exec_description = text::bound_description(
+        PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION, job_config, kind, true,
+    ).replace(
+        text::CODEX_PROCESS_ACTIONS,
+        " Read: exec_command with session_id, no cmd; wait/read: write_stdin with empty chars; stop: write_stdin with chars exactly \\u0003.",
+    );
+    let write_description = text::bound_description(
+        "Writes to exec_command's session_id and returns the output that follows. Empty chars waits 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000.",
+        job_config,
+        kind,
+        false,
+    );
+    Ok(vec![
+        ProjectedProcessTool::new("exec_command", &exec_description, exec)?,
+        ProjectedProcessTool::new("write_stdin", &write_description, write)?,
+    ])
+}
+
 fn projection_entry(
     kind: ProcessToolProjectionKind,
     canonical: Vec<(CanonicalProcessOperationV2, RegisteredToolIdentity)>,
@@ -390,7 +434,10 @@ fn projection_entry(
                 "yield_time_ms": 10000,
                 "max_output_tokens": CODEX_PROCESS_OUTPUT_TOKENS,
             }),
-            &[CanonicalProcessOperationV2::Start][..],
+            &[
+                CanonicalProcessOperationV2::Start,
+                CanonicalProcessOperationV2::Poll,
+            ][..],
         ),
         (ProcessToolProjectionKind::CodexUnifiedExec, "write_stdin") => (
             ToolProjectionLoweringV2::CodexWriteStdin,

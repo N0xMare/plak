@@ -1151,7 +1151,7 @@ fn every_process_description_states_default_numeric_job_bounds() -> TestResult {
                 tool.name().as_str(),
                 "bash" | "exec_command" | "run_terminal_command" | "Bash"
             );
-            let action = tool.description().contains("Read: exec_command")
+            let action = tool.description().contains("Wait/read: write_stdin")
                 || tool.description().contains("Wait by giving a long command")
                 || tool
                     .description()
@@ -1216,7 +1216,7 @@ fn every_process_description_states_non_default_numeric_job_bounds() -> TestResu
         codex[0].schema().document().value()["properties"]["yield_time_ms"]["description"]
             .as_str()
             .ok_or("hint description absent")?
-            .contains("defaults to 47000 ms")
+            .contains("Defaults to 10000 ms; effective range is 250-30000 ms.")
     );
     Ok(())
 }

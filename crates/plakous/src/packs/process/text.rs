@@ -52,6 +52,7 @@ pub fn output_omitted_marker(omitted: u64) -> String {
 }
 
 const LIFETIME_TAIL_LEAD: &str = "Construction-bound foreground budget:";
+pub(super) const CODEX_PROCESS_ACTIONS: &str = " Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003.";
 
 /// The bound job-lifetime tail [`bound_description`] appended to
 /// `description`, through the end, when it has one.
@@ -70,7 +71,7 @@ pub(crate) fn bound_description(
     let action_tail = if actions {
         match kind {
             crate::packs::process::ProcessToolProjectionKind::CodexUnifiedExec => {
-                " Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003."
+                CODEX_PROCESS_ACTIONS
             }
             crate::packs::process::ProcessToolProjectionKind::ClaudeOAuthBash => {
                 " Wait by giving a long command a timeout long enough to finish; stop with TaskStop using task_id."

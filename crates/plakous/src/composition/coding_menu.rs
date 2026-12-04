@@ -65,10 +65,14 @@ pub fn standard_coding_packs_with_files(
 /// the session's registry already exists.
 #[must_use]
 pub fn standard_coding_menus(job_config: plakous_tools::JobConfig) -> Vec<Arc<dyn ToolPack>> {
+    coding_menus(ProcessToolPack::menu_only(job_config))
+}
+
+fn coding_menus(process: ProcessToolPack) -> Vec<Arc<dyn ToolPack>> {
     vec![
         Arc::new(FilesToolPack::default()) as Arc<dyn ToolPack>,
         Arc::new(SearchToolPack),
-        Arc::new(ProcessToolPack::menu_only(job_config)),
+        Arc::new(process),
         Arc::new(PlanToolPack::menu_only()),
     ]
 }
@@ -100,6 +104,21 @@ impl ToolPack for CellMenu {
     fn pins(&self) -> &'static [plakous_tools::PromptPin] {
         self.0.pins()
     }
+}
+
+fn cell_alias_projection(
+    presentation: CodingPresentation,
+    process: ProcessToolPack,
+    registry: FrozenToolRegistry,
+    target: ProviderModelProjectionIdentityV2,
+    extensions: &[ToolName],
+) -> Result<ToolProjectionMap, ToolRuntimeError> {
+    let mut packs = coding_menus(process)
+        .into_iter()
+        .map(|pack| Arc::new(CellMenu(pack)) as Arc<dyn ToolPack>)
+        .collect::<Vec<_>>();
+    packs.push(Arc::new(PassthroughPack::new(extensions.iter().cloned())));
+    Ok(compile_over(&packs, presentation, registry, target, None)?.into_projection())
 }
 
 /// The four coding packs over process-local plan state and a POSIX shell
@@ -196,7 +215,7 @@ pub trait CodingPresentationExt {
         self,
         job_config: plakous_tools::JobConfig,
         registry: FrozenToolRegistry,
-        target: ProviderModelProjectionIdentityV2,
+        sealed: &ToolProjectionMap,
         extensions: &[ToolName],
         omit_exposed: &[&str],
     ) -> Result<ToolProjectionMap, ToolRuntimeError>;
@@ -293,17 +312,28 @@ impl CodingPresentationExt for CodingPresentation {
         self,
         job_config: plakous_tools::JobConfig,
         registry: FrozenToolRegistry,
-        target: ProviderModelProjectionIdentityV2,
+        sealed: &ToolProjectionMap,
         extensions: &[ToolName],
         omit_exposed: &[&str],
     ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-        let mut packs = standard_coding_menus(job_config)
-            .into_iter()
-            .map(|pack| Arc::new(CellMenu(pack)) as Arc<dyn ToolPack>)
-            .collect::<Vec<_>>();
-        packs.push(Arc::new(PassthroughPack::new(extensions.iter().cloned())));
+        let target = sealed.target().clone();
+        let process = if self == CodingPresentation::Codex {
+            let permissions = sealed
+                .entries()
+                .iter()
+                .find(|entry| entry.exposed_name().as_str() == "exec_command")
+                .and_then(ToolProjectionExposureV2::input_schema)
+                .is_some_and(|schema| {
+                    schema.document().value()["properties"]
+                        .get("sandbox_permissions")
+                        .is_some()
+                });
+            ProcessToolPack::sealed_codex_menu(job_config, permissions)
+        } else {
+            ProcessToolPack::menu_only(job_config)
+        };
         let map =
-            compile_over(&packs, self, registry.clone(), target.clone(), None)?.into_projection();
+            cell_alias_projection(self, process, registry.clone(), target.clone(), extensions)?;
         omit_projection(map, registry, target, omit_exposed)
     }
 
@@ -364,8 +394,13 @@ impl CodingPresentationExt for CodingPresentation {
                 extras.push(name.clone());
             }
         }
-        let direct =
-            self.preceding_projection(job_config, registry.clone(), target.clone(), &extras, &[])?;
+        let direct = cell_alias_projection(
+            self,
+            ProcessToolPack::menu_only(job_config),
+            registry.clone(),
+            target.clone(),
+            &extras,
+        )?;
         let mut seen = BTreeSet::new();
         let mut selected = Vec::with_capacity(ordered_exposed_names.len());
         for name in ordered_exposed_names {

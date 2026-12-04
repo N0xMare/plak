@@ -2413,7 +2413,7 @@ fn coding_selections_are_exact_durable_and_canonically_ordered() {
             assert!(names.contains(&"apply_patch"));
             assert!(names.contains(&"update_plan"));
         } else {
-            assert!(!names.contains(&"process_session_poll"));
+            assert!(names.contains(&"process_session_poll"));
             assert!(names.contains(&"process_session_write"));
             assert!(!names.contains(&"read_file"));
             assert!(!names.contains(&"search_repository"));
@@ -2442,6 +2442,7 @@ fn non_v1_codex_selection_retains_the_direct_canonical_surface() {
         names,
         [
             "patch_envelope",
+            "process_session_poll",
             "process_session_start",
             "process_session_write",
             "update_plan",
@@ -3995,8 +3996,7 @@ fn session_surfaces_rename_nothing_under_any_runtime() {
                         .exposed_names()
                         .iter()
                         .filter_map(|name| match name.as_str() {
-                            // A cell returns text, so the image tool stays Direct-only.
-                            "view_image" => None,
+                            "view_image" if runtime != CompositionRuntime::CodexNative => None,
                             "wait" if runtime == CompositionRuntime::CodexNative => {
                                 Some(ToolName::new("wait_jobs").expect("alternate"))
                             }

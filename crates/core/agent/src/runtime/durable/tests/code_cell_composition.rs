@@ -341,10 +341,7 @@ fn nested_view_image_delivers_a_data_url_object_without_rewriting_history() -> T
         Provenance::ModelOutput,
     )?;
     assert_eq!(
-        crate::runtime::composition::projection::local_composition_nested_result_value(
-            &item,
-            Some(projection)
-        )?,
+        local_composition_nested_result_value(&item, Some(projection))?,
         json!({"image_url":"data:image/png;base64,AQID","detail":"high"})
     );
     let [ContentBlock::ToolResult(result)] = item.blocks() else {

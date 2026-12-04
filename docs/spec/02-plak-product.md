@@ -4410,6 +4410,8 @@ Describe actual shell, workspace, observation deadline, tool names,
 omitted output and nonzero exits. Codex starts with a required `cmd`;
 `write_stdin` polls when `chars` is omitted or empty. The start yield
 hint is clamped to its presented range; it never kills the job.
+Exact reopen can re-qualify the preceding sealed process schemas, including
+their old poll form, only by reconstructing the identical projection.
 Wait yields on steer, consumes only
 terminal notices. Grok/pi process wait and stop names accept agent IDs
 only with topology grants; agent stop means interrupt, not close.

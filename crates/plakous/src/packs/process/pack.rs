@@ -29,6 +29,7 @@ pub struct ProcessPackConfig {
 pub struct ProcessToolPack {
     pub(crate) job_config: plakous_tools::JobConfig,
     pub(crate) process: Option<Arc<ProcessSessionTools>>,
+    sealed_codex_permissions: Option<bool>,
 }
 
 impl fmt::Debug for ProcessToolPack {
@@ -50,6 +51,7 @@ impl ProcessToolPack {
         Self {
             job_config,
             process: Some(process),
+            sealed_codex_permissions: None,
         }
     }
 
@@ -59,6 +61,17 @@ impl ProcessToolPack {
         Self {
             job_config,
             process: None,
+            sealed_codex_permissions: None,
+        }
+    }
+
+    pub(crate) fn sealed_codex_menu(
+        job_config: plakous_tools::JobConfig,
+        permissions: bool,
+    ) -> Self {
+        Self {
+            sealed_codex_permissions: Some(permissions),
+            ..Self::menu_only(job_config)
         }
     }
 
@@ -131,7 +144,14 @@ impl ProcessToolPack {
             PROCESS_SESSION_TERMINATE_NAME,
             "canonical process operation name is invalid",
         )?;
-        kind.tools_with_cell_schema(self.job_config, cell)?
+        let tools = if kind == ProcessToolProjectionKind::CodexUnifiedExec
+            && let Some(permissions) = self.sealed_codex_permissions
+        {
+            super::projection::sealed_codex_process_tools(self.job_config, permissions)?
+        } else {
+            kind.tools_with_cell_schema(self.job_config, cell)?
+        };
+        tools
             .into_iter()
             .map(|tool| {
                 let (lowering, defaults, bindings) = match (kind, tool.name().as_str()) {
@@ -162,10 +182,10 @@ impl ProcessToolPack {
                     (ProcessToolProjectionKind::CodexUnifiedExec, "exec_command") => (
                         ToolProjectionLoweringV2::CodexExecCommand,
                         exec_command_defaults(),
-                        vec![MenuBinding::exact(
-                            CanonicalProcessOperationV2::Start,
-                            start.clone(),
-                        )],
+                        vec![
+                            MenuBinding::exact(CanonicalProcessOperationV2::Start, start.clone()),
+                            MenuBinding::exact(CanonicalProcessOperationV2::Poll, poll.clone()),
+                        ],
                     ),
                     (ProcessToolProjectionKind::CodexUnifiedExec, "write_stdin") => (
                         ToolProjectionLoweringV2::CodexWriteStdin,

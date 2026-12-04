@@ -139,7 +139,7 @@ impl ProjectionCandidateAdmission for ProductProjectionAdmission {
             let preceding = presentation.preceding_projection(
                 job_config,
                 registry.clone(),
-                projection.target().clone(),
+                projection,
                 &extras,
                 omit,
             )?;
