@@ -112,7 +112,9 @@ mod tests {
 
     #[test]
     fn recommendation_aliases_do_not_expand_account_admission() {
-        assert_eq!(recommended_model("xai"), Some("grok-4.6"));
+        for account in ["grok", "supergrok", "xai"] {
+            assert_eq!(recommended_model(account), Some("grok-4.7"));
+        }
         assert_eq!(recommended_model("xai-oauth"), None);
         assert_eq!(recommended_model("chatgpt"), Some(RECOMMENDED_CODEX_MODEL));
         assert_eq!(recommended_model("openai"), None);

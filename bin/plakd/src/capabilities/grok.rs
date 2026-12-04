@@ -3,7 +3,7 @@ use super::{Recommendation, RouteDoctor};
 use crate::product_doctor::CheckKind;
 use crate::profiles::{Builtin, BuiltinFile};
 
-pub(super) const RECOMMENDED_MODEL: &str = "grok-4.6";
+pub(super) const RECOMMENDED_MODEL: &str = "grok-4.7";
 
 pub(super) static GROK: ProductCapability = ProductCapability {
     route: &crate::hosted::capabilities::GROK,

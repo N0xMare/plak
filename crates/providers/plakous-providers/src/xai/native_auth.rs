@@ -141,9 +141,9 @@ pub(in crate::xai) const XAI_OAUTH_SCOPE: &str = XAI_OAUTH.scopes;
 pub(in crate::xai) const XAI_GROK_COMPATIBILITY_NOTICE_REVISION: &str = XAI_PROFILE.notice_revision;
 /// Locally reviewable kill-switch revision bound into exact acceptance.
 pub(in crate::xai) const XAI_GROK_KILL_SWITCH_REVISION: &str = XAI_PROFILE.kill_switch_revision;
-/// Historical SuperGrok coding model still admitted when present in catalog.
+/// Historical SuperGrok model identifier, not an enrolled model.
 pub const XAI_GROK_BUILD_MODEL: &str = "grok-build-0.1";
-/// Primary SuperGrok agentic coding model for ordinary smoke and harness work.
+/// Reviewed Grok 4.5 subscription model, retained for exact-ID selection.
 pub const XAI_GROK_PRIMARY_CODING_MODEL: &str = "grok-4.5";
 /// Reviewed Grok 4.6 subscription model published by Grok Build.
 pub const XAI_GROK_46_CODING_MODEL: &str = "grok-4.6";

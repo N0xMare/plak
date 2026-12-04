@@ -116,6 +116,21 @@ fn user_profile_catalog_rejects_unselectable_stems_with_diagnostics() {
     }
 }
 
+#[test]
+fn grok_recommendation_matches_preset_and_prefers_an_offered_exact_model() {
+    let (_root, paths) = home();
+    let config = ProductConfig::load(&paths).unwrap();
+    let preset = prepare(&config, paths.home(), "grok-default").unwrap();
+    assert_eq!(
+        crate::presentation::prefer_product_model("grok", ["grok-4.5", "grok-4.6", "grok-4.7"]),
+        Some(preset.root.model.as_str())
+    );
+    assert_eq!(
+        crate::presentation::prefer_product_model("grok", ["grok-4.6", "grok-4.5"]),
+        Some("grok-4.6")
+    );
+}
+
 /// Every built-in applies and saves as a loadable home whose roles under
 /// the root are leaves: deeper trees are the user's to configure.
 #[test]
