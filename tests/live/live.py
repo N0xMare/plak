@@ -437,8 +437,8 @@ PROVIDER_ERROR_KINDS = frozenset(
     }
 )
 # Statuses that refuse before acceptance, or are the ambiguous 5xx the spec
-# already records as provider. 429 is the rate-limit case on every surface.
-PROVIDER_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
+# already records as provider. 401 and 429 are credential and rate refusals.
+PROVIDER_HTTP_STATUSES = frozenset({401, 429, 500, 502, 503, 504, 529})
 # A Chat gateway reports an upstream failure inside the stream it already
 # committed to; the product types it as a provider error and renders
 # "<provider> returned an in-band error after accepting the request: HTTP 504
@@ -489,6 +489,12 @@ def _blob(*parts: object) -> str:
 # label describes a physical request, never the terminal's own cause, so no
 # provider text match may read it.
 _ATTEMPT_SUMMARY = re.compile(r"\[\d+ requests;[^\]]*\]")
+# Messages carries a typed HTTP status but not an Authentication kind. On the
+# CLI surface only the terminal diagnostic remains, not the status field.
+_MESSAGES_AUTH_REFUSAL = re.compile(
+    r"^(?:plakd: )?(?:agent turn failed: )?OpenRouter Messages operation failed: "
+    r"OpenRouter Messages HTTP 401 \((?:rejected|post-acceptance)\)(?:$|\s)"
+)
 
 
 def without_attempt_summary(text: str) -> str:
@@ -505,6 +511,8 @@ def text_is_provider_refusal(text: str) -> bool:
     read.
     """
     lowered = without_attempt_summary(text).lower()
+    if _MESSAGES_AUTH_REFUSAL.match(last_line(text)):
+        return True
     if "server_is_overloaded" in lowered or "server is overloaded" in lowered:
         return True
     if "rejected-before-acceptance" in lowered or "rejected before acceptance" in lowered:

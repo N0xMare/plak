@@ -1284,6 +1284,26 @@ class LiveOracleTests(unittest.TestCase):
         self.assertEqual(raised.exception.outcome, live.HARNESS)
         self.assertEqual(live.provider_reason_from(None, 504, ""), "504")
 
+    def test_openrouter_messages_auth_refusal_is_provider_on_cli_and_jsonl(self):
+        terminal = (
+            "agent turn failed: OpenRouter Messages operation failed: "
+            "OpenRouter Messages HTTP 401 (post-acceptance) [1 requests; last: rejected] · HTTP 401"
+        )
+        turn = live.Turn(phase="failed", model_error_kind="Protocol", http_status=401)
+        with self.assertRaises(live.ScenarioFailure) as wire:
+            live.classify_incomplete(turn, "turn")
+        self.assertEqual(wire.exception.outcome, live.PROVIDER)
+        with self.assertRaises(live.ScenarioFailure) as cli:
+            live.classify_cli_failure(5, f"plakd: {terminal}\n", "cli_task")
+        self.assertEqual(cli.exception.outcome, live.PROVIDER)
+        for stderr in (
+            f"plakd: {terminal}\nplakd: runtime store refused\n",
+            "plakd: runtime store refused [1 requests; last: HTTP 401]\n",
+        ):
+            with self.assertRaises(live.ScenarioFailure) as refusal:
+                live.classify_cli_failure(5, stderr, "cli_task")
+            self.assertEqual(refusal.exception.outcome, live.HARNESS)
+
     def test_an_attempt_summary_label_never_relabels_a_product_failure(self):
         # A replay that met a rate limit and then ended on a 400: whatever the
         # summary says, the terminal is the 400.
