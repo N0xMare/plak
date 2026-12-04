@@ -3,7 +3,7 @@
 //! The parity base is the kept Codex sections, copied at
 //! `vendor/codex-prompt` and joined by [`super::codex_vendor`], followed by
 //! the Plakous paragraph that names the tools this composition actually
-//! presents. The GPT-6 family uses the separately pinned 0.163.0 template
+//! presents. The GPT-6 family uses the separately pinned 0.173.0 template
 //! with the recorded edits in its provenance. Source snapshots are unchanged;
 //! the final assembler omits
 //! the tool-specific editing bullet when `apply_patch` is absent. The
@@ -21,9 +21,9 @@ use super::codex_vendor::CODEX_VENDOR_BASE;
 use super::legacy;
 use super::variant::PromptVariant;
 
-/// GPT-6 family instructions from Codex `rust-v0.163.0`, commit
-/// `83086188ae0614bd882818ff1aa23f3194962012`, `gpt-6.1-sol` instructions_template.
-/// Source sha256: `e1bdd4f8f0df4b20f4a0ffc8a861ce819df45325d8cecdfb92e80379cf8d142e`.
+/// GPT-6 family instructions from Codex `rust-v0.173.0`, commit
+/// `fcff6f6317b59220fa4a928b10c8f75cc706960d`, `gpt-6.2-sol` instructions_template.
+/// Source sha256: `aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623`.
 /// The approved edits and omissions are recorded in the vendor provenance.
 pub(crate) const GPT6_NATIVE: &str =
     include_str!("../../../vendor/codex-prompt/gpt6/native-ptc.md");

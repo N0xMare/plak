@@ -408,10 +408,10 @@ fn projected_lowering_matches_portable_canonical_dispatch_and_raising() -> Resul
         ),
         (
             &codex,
-            "exec_command",
-            r#"{"cmd":"","session_id":7}"#,
-            CanonicalProcessOperationV2::Poll,
-            PROCESS_SESSION_POLL_NAME,
+            "write_stdin",
+            r#"{"session_id":7}"#,
+            CanonicalProcessOperationV2::Write,
+            PROCESS_SESSION_WRITE_NAME,
         ),
         (
             &codex,
@@ -471,18 +471,15 @@ fn projected_lowering_matches_portable_canonical_dispatch_and_raising() -> Resul
 }
 
 #[test]
-fn exec_command_omitting_cmd_with_session_id_lowers_to_poll() -> Result<(), TestError> {
+fn exec_command_requires_cmd_and_write_stdin_polls_without_chars() -> Result<(), TestError> {
     let (_, codex, _) = maps()?;
-    let projected = codex.prepare(request("exec_command", r#"{"session_id":7}"#)?)?;
-    let receipt = projected.receipt().ok_or("missing projection receipt")?;
-    assert_eq!(
-        receipt.canonical_operation(),
-        CanonicalProcessOperationV2::Poll
-    );
-    assert_eq!(
-        projected.invocation().identity().name().as_str(),
-        PROCESS_SESSION_POLL_NAME
-    );
+    let failure = codex
+        .prepare(request("exec_command", r#"{"session_id":7}"#)?)
+        .err()
+        .ok_or("exec_command without cmd was accepted")?;
+    assert_eq!(failure.kind(), ToolRuntimeErrorKind::InvalidArguments);
+    let projected = codex.prepare(request("write_stdin", r#"{"session_id":7}"#)?)?;
+    assert_eq!(projected.invocation().arguments().value()["input"], "");
     Ok(())
 }
 
@@ -1250,7 +1247,7 @@ async fn grok_grep_head_limit_executes_after_semantic_json() -> Result<(), TestE
 
 #[test]
 fn exec_command_yield_is_floored_and_capped_like_reference_unified_exec() -> Result<(), TestError> {
-    use plakous_tools::{UNIFIED_EXEC_MAX_YIELD_MS, UNIFIED_EXEC_MIN_YIELD_MS};
+    use plakous_tools::UNIFIED_EXEC_MIN_YIELD_MS;
 
     let (_, codex, _) = maps()?;
     let cases = [
@@ -1262,17 +1259,9 @@ fn exec_command_yield_is_floored_and_capped_like_reference_unified_exec() -> Res
             r#"{"cmd":"true","yield_time_ms":1}"#,
             UNIFIED_EXEC_MIN_YIELD_MS,
         ),
-        (r#"{"cmd":"true"}"#, 30_000),
+        (r#"{"cmd":"true"}"#, 10_000),
         (r#"{"cmd":"true","yield_time_ms":30000}"#, 30_000),
-        (
-            r#"{"cmd":"true","yield_time_ms":900000}"#,
-            UNIFIED_EXEC_MAX_YIELD_MS,
-        ),
-        (
-            r#"{"cmd":"","session_id":1,"yield_time_ms":0}"#,
-            UNIFIED_EXEC_MIN_YIELD_MS,
-        ),
-        (r#"{"cmd":"","session_id":1}"#, 10_000),
+        (r#"{"cmd":"true","yield_time_ms":900000}"#, 30_000),
     ];
     for (arguments, expected) in cases {
         let projected = codex.prepare(request("exec_command", arguments)?)?;

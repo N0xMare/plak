@@ -192,9 +192,9 @@ impl ProcessToolProjectionKind {
                     "exec_command",
                     &shell(PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION),
                     if cell {
-                        codex_cell_exec_command_schema(job_config)
+                        codex_cell_exec_command_schema()
                     } else {
-                        codex_exec_command_schema(job_config)
+                        codex_exec_command_schema()
                     },
                 )?,
                 ProjectedProcessTool::new(
@@ -291,8 +291,8 @@ impl ProcessToolProjectionKind {
     }
 }
 
-fn codex_cell_exec_command_schema(job_config: plakous_tools::JobConfig) -> Value {
-    let mut schema = codex_exec_command_schema(job_config);
+fn codex_cell_exec_command_schema() -> Value {
+    let mut schema = codex_exec_command_schema();
     schema["properties"]["justification"] = json!({
         "type": "string",
         "description": "Accepted for compatibility with require_escalated; ignored."
@@ -314,15 +314,15 @@ pub(crate) fn write_stdin_schema() -> Value {
     object_schema(
         json!({
             "session_id": {"type":"integer","minimum":1},
-            "chars": {"type":"string"},
+            "chars": {"type":"string","description":"Bytes to write to stdin. Defaults to empty, which polls without writing."},
             "yield_time_ms": {"type":"integer","minimum":0},
             "max_output_tokens": {"type":"integer","minimum":1,"maximum":10000}
         }),
-        &["session_id", "chars"],
+        &["session_id"],
     )
 }
 
-pub(crate) fn codex_exec_command_schema(job_config: plakous_tools::JobConfig) -> Value {
+pub(crate) fn codex_exec_command_schema() -> Value {
     object_schema(
         json!({
             "cmd": {
@@ -331,7 +331,7 @@ pub(crate) fn codex_exec_command_schema(job_config: plakous_tools::JobConfig) ->
             },
             "login": {
                 "type": "boolean",
-                "description": "True runs the shell with -l semantics; false disables them. Defaults to true."
+                "description": "Request login-shell startup. Omit to inherit."
             },
             "max_output_tokens": {
                 "type": "number",
@@ -352,15 +352,11 @@ pub(crate) fn codex_exec_command_schema(job_config: plakous_tools::JobConfig) ->
             },
             "yield_time_ms": {
                 "type": "number",
-                "description": format!("Foreground observation hint: defaults to {} ms; clamped to 600000 ms; zero observes for 250 ms first.", job_config.foreground_seconds() * 1000)
-            },
-            "session_id": {
-                "type": "integer",
-                "minimum": 1,
-                "description": "Identifier of the running unified exec session; pass without cmd to poll output."
+                "minimum": 0,
+                "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
             }
         }),
-        &[],
+        &["cmd"],
     )
 }
 
@@ -394,10 +390,7 @@ fn projection_entry(
                 "yield_time_ms": 10000,
                 "max_output_tokens": CODEX_PROCESS_OUTPUT_TOKENS,
             }),
-            &[
-                CanonicalProcessOperationV2::Start,
-                CanonicalProcessOperationV2::Poll,
-            ][..],
+            &[CanonicalProcessOperationV2::Start][..],
         ),
         (ProcessToolProjectionKind::CodexUnifiedExec, "write_stdin") => (
             ToolProjectionLoweringV2::CodexWriteStdin,

@@ -18,9 +18,8 @@ prompt module reads the files with `include_str!` and pins their digests.
 | Package version | `0.153.3` |
 | License | Apache-2.0 (`LICENSE`, with upstream `NOTICE`) |
 
-The revision is the same one `crates/plakous/vendor/codex-code-mode-protocol` pins, so the
-model-visible instruction text and the model-visible `exec`/`wait` tool
-descriptions come from one upstream snapshot.
+The earlier base and the vendored protocol crate pin the same revision. The
+GPT-6 base and the model-visible Code Mode description are refreshed separately.
 
 ## Files copied
 
@@ -80,52 +79,46 @@ review.
 
 ## GPT-6 family snapshot
 
-The GPT-6 parity base is separately pinned to tag `rust-v0.163.0`
-(annotated tag object `129b8ec7ee6f4511557a4856279f529025c25af4`), peeled
-commit `83086188ae0614bd882818ff1aa23f3194962012` of `openai/codex`.
-Source: `codex-rs/models-manager/models.json`, entry `slug == "gpt-6.1-sol"`,
+The GPT-6 parity base is separately pinned to tag `rust-v0.173.0`
+(annotated tag object `1920a2494b8717bb64337a9b49a3fac4af586109`), peeled
+commit `fcff6f6317b59220fa4a928b10c8f75cc706960d` of `openai/codex`.
+Source: `codex-rs/models-manager/models.json`, entry `slug == "gpt-6.2-sol"`,
 `model_messages.instructions_template`. Apache-2.0; the LICENSE and NOTICE
 in this directory apply. This does not move the Code Mode protocol pin.
 
-Verified directly against the commit URL and the upstream tag reference.
-The decoded UTF-8 template is **21,779 bytes**, not 21,769: the latter count
-in the review proposal was inaccurate. The source snapshot preserves every
-byte, including trailing spaces and the final newline.
+The decoded UTF-8 source snapshot preserves every byte, including trailing
+spaces and the final newline.
 
 | File | Bytes | sha256 |
 | --- | ---: | --- |
-| `gpt6/direct.md` | 11218 | `c59094ea776a953a05b0cde13880fa72bde1264ec970ed371039b8fb464e0c42` |
-| `gpt6/instructions-template.md` | 21779 | `e1bdd4f8f0df4b20f4a0ffc8a861ce819df45325d8cecdfb92e80379cf8d142e` |
-| `gpt6/native-ptc.md` | 11863 | `bbdcae63bfcdb39b9a1a20d2aa4d2259c976124b20c325191a79321f8ff7e120` |
+| `gpt6/direct.md` | 10753 | `5634a550047cb02d3fae37594b773c08fd9de79a79006ac0e51ef2d171992dee` |
+| `gpt6/instructions-template.md` | 25959 | `aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623` |
+| `gpt6/native-ptc.md` | 11172 | `40b341b4ec89ab6657b3ac648ac52e1354272b6806158cca442ca41f329df862` |
 
 `native-ptc.md` is the approved Code Mode base; `direct.md` is its Direct
 delta. Both trim upstream line-end spaces. The full source snapshot is not
 sent to the model. Line numbers below refer to that snapshot.
 
-### Recorded CHANGED edits
+### Selected ranges and recorded edits
 
-- L7: replace "skills" with "project instruction files".
-- L11: retain the no-messaging rule; remove skill/plugin authorization clauses.
-- L13: retain the confirmation explanation, with "AGENTS.md rule" as its only
-  example; remove automatic approval-review reporting.
-- L19: remove "creating draft PRs" from the reversible-work examples.
-- L23: ask in the final message after independent work, with stated assumptions.
-- L25: remove "and skill" from local-file exceptions.
-- L67: replace the async-question-tool paragraph with two sentences explaining
-  that questions end the turn after useful independent work.
-- L81: remove the claim that commentary is collapsed after the final answer.
-- L89-L100: describe terminal Markdown; replace clickable Markdown file-link
-  instructions with standalone backticked paths and optional 1-based lines;
-  omit L97, retaining the URI, range and grouping rules.
-- L117-L118 (Direct only): replace both Code Mode parallelism bullets with
-  independent tool calls in one response, keeping dependent work sequential.
-- L123: remove `$CODEX_HOME` from the reserved-variable examples.
+Keep L1–L12, L25–L30, L32–L41, L43–L46, L53, L55–L61, L65–L67,
+L70–L72, L75–L77, L92–L93, L96–L98, L101–L102, L104–L109, L112–L113,
+L116, L118, L122, L127–L131, L141, L143–L147, L149–L152. Trim line-end
+spaces and join retained paragraphs. Omitted material includes frontend,
+visualizations, skills, Apps, Plugins, and wording about unavailable
+approval and input mechanisms.
 
-### Omitted and authored text
-
-Omit L37, L41-L45, L49, L55-L59, L83, L97, L104-L112, L121, L126,
-and L130-L172 (skills, Apps, Plugins). Retain L47's heading. Direct additionally
-omits L124's JavaScript shell-escaping bullet. Other upstream wording is kept.
+- L39: remove the claim that earlier commentary is collapsed.
+- L57: replace the skill reference with project instruction files.
+- After L61: explain confirmation by its source, retaining the AGENTS.md
+  example but not the automatic approval-review language of L63.
+- After L109: say to finish independent work and ask in the final message
+  with assumptions, instead of naming asynchronous question tools.
+- L120–L126: describe terminal Markdown and standalone backticked files
+  with optional 1-based lines instead of clickable links.
+- L144–L145: condense the parallelism guidance into one bullet. Direct
+  uses independent tool calls; Code Mode uses one exec with awaited calls.
+- L150: remove `$CODEX_HOME`. Direct omits L151's JavaScript escaping bullet.
 
 Append two authored editing/worktree bullets: use apply_patch except for generated
 or multi-file replacements, preserve others' edits, prefer non-interactive git.
@@ -134,7 +127,8 @@ Code Mode; on Direct it retains the first and last sentences of the existing
 Direct tool paragraph (the apply_patch rule is already in the editing bullet).
 The assembler omits the editing bullet when apply_patch is absent.
 
-The Codex-family working agreements omit the no-narration and generic
+The environment tail still corrects sandbox and approval assumptions. The
+Codex-family working agreements omit the no-narration and generic
 parallelism sentences; the bases own that guidance. The Codex wake paragraph
 omits "Never sleep-poll"; the wait paragraph is unchanged. Identity, topology,
 assignment and enrolled project instructions remain separately owned.

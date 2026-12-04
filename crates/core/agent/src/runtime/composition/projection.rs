@@ -649,6 +649,25 @@ pub(in crate::runtime) fn local_composition_nested_result_value(
                 "nested result omitted tool content",
             )
         })?;
+    if result.kind() == ToolResultKind::Success
+        && projection.is_some_and(|entry| {
+            entry.exposed_name().as_str() == plakous_tools::VIEW_IMAGE_CAPABILITY_NAME
+                && entry.raising() == plakous_tools::ToolProjectionRaisingV2::ModelContentIdentityV1
+        })
+        && let [ToolResultPart::Image(image)] = result.parts()
+    {
+        let image_url = plakous_tools::internal::inline_image_data_url(image).ok_or_else(|| {
+            AgentError::new(AgentErrorKind::Internal, "nested image is not inline")
+        })?;
+        let detail = match image.detail() {
+            Some(ImageDetailHint::Auto) => Some("auto"),
+            Some(ImageDetailHint::Low) => Some("low"),
+            Some(ImageDetailHint::High) => Some("high"),
+            Some(ImageDetailHint::Original) => Some("original"),
+            _ => None,
+        };
+        return Ok(serde_json::json!({"image_url": image_url, "detail": detail}));
+    }
     let value = if let [ToolResultPart::Text(text)] = result.parts() {
         serde_json::Value::String(text.text().to_owned())
     } else {

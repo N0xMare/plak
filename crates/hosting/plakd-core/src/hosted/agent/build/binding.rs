@@ -1000,7 +1000,7 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
             &surface
                 .exposed_names()
                 .iter()
-                .filter(|name| !matches!(name.as_str(), "inspect_image" | "view_image"))
+                .filter(|name| name.as_str() != "inspect_image")
                 .cloned()
                 .collect::<Vec<_>>(),
         )

@@ -296,6 +296,64 @@ pub(super) fn neutral_composition_test_registry() -> TestResult<FrozenToolRegist
     neutral_composition_test_registry_with_notices(false)
 }
 
+#[test]
+fn nested_view_image_delivers_a_data_url_object_without_rewriting_history() -> TestResult {
+    use plakous::tools::CodexMinimalLocalCodeModeV1;
+    use plakous_model::{ImageBlock, ImageDetailHint, MediaSource};
+
+    let registry = neutral_composition_test_registry()?;
+    let model_descriptor = neutral_composition_test_descriptor()?;
+    let authority = artifact_authority(&model_descriptor, 1)?;
+    let model = Arc::new(ArtifactModel::new(
+        model_descriptor.clone(),
+        authority.clone(),
+        0,
+        0xc0de_6220,
+        false,
+    ));
+    let context = neutral_composition_for(&model, &model_descriptor, &authority, &registry)?;
+    let image_name = ToolName::new("view_image")?;
+    let descriptor = CodexMinimalLocalCodeModeV1::compile_with_extensions(
+        plakous_tools::JobConfig::default(),
+        registry,
+        context.nested_projection.target().clone(),
+        std::slice::from_ref(&image_name),
+    )?;
+    let projection = descriptor
+        .nested_projection()
+        .by_exposed(&image_name)
+        .ok_or("image projection")?;
+    let image = ImageBlock::with_detail(
+        "image/png",
+        MediaSource::bytes(vec![1, 2, 3])?,
+        Some(ImageDetailHint::High),
+    )?;
+    let item = ConversationItem::new(
+        EntryId::try_from(uuid::Uuid::from_u128(601))?,
+        Actor::Tool,
+        vec![ContentBlock::ToolResult(ToolResultBlock::new(
+            CallId::try_from(uuid::Uuid::from_u128(602))?,
+            ToolExecutionOwner::Local,
+            ToolResultKind::Success,
+            vec![ToolResultPart::Image(image.clone())],
+            ToolCorrelation::default(),
+        )?)],
+        Provenance::ModelOutput,
+    )?;
+    assert_eq!(
+        crate::runtime::composition::projection::local_composition_nested_result_value(
+            &item,
+            Some(projection)
+        )?,
+        json!({"image_url":"data:image/png;base64,AQID","detail":"high"})
+    );
+    let [ContentBlock::ToolResult(result)] = item.blocks() else {
+        return Err("missing canonical tool result".into());
+    };
+    assert_eq!(result.parts(), [ToolResultPart::Image(image)]);
+    Ok(())
+}
+
 pub(super) fn neutral_composition_test_registry_with_notices(
     completion_notices: bool,
 ) -> TestResult<FrozenToolRegistry> {

@@ -510,7 +510,8 @@ impl ProcessSessionTools {
             let yield_time_ms = args
                 .yield_time_ms
                 .and_then(non_negative_f64_to_u64)
-                .unwrap_or(10_000);
+                .unwrap_or(10_000)
+                .clamp(250, 30_000);
             let max_output_tokens = args.max_output_tokens.and_then(non_negative_f64_to_u64);
             let mut result = Self::observe_with_update(
                 environment,

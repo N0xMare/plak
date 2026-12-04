@@ -28,7 +28,12 @@ use crate::{
 const PROJECTION_MAP_DIGEST_VERSION: u32 = 4;
 
 fn normalize_exec_command(schema: &PortableToolSchemaV2, raw: &str) -> Option<String> {
-    const IGNORED: [&str; 3] = ["sandbox_permissions", "justification", "prefix_rule"];
+    const IGNORED: [&str; 4] = [
+        "sandbox_permissions",
+        "justification",
+        "prefix_rule",
+        "session_id",
+    ];
     let properties = schema.document().value().get("properties")?;
     let parsed = SemanticJsonV1::parse(raw).ok()?;
     let mut arguments = parsed.value().as_object()?.clone();

@@ -774,7 +774,7 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
     );
     assert_eq!(
         codex[0].schema().document().value().as_ref(),
-        &codex_exec_command_schema(plakous_tools::JobConfig::default())
+        &codex_exec_command_schema()
     );
     assert_eq!(
         codex[1].schema().document().value().as_ref(),
@@ -797,13 +797,13 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
         codex[1].output_schema().document().value().as_ref(),
         &exact_output
     );
-    assert_eq!(codex[0].schema().document().value()["required"], json!([]));
+    assert_eq!(
+        codex[0].schema().document().value()["required"],
+        json!(["cmd"])
+    );
     assert_eq!(
         codex[0].schema().document().value()["properties"]["yield_time_ms"]["description"],
-        format!(
-            "Foreground observation hint: defaults to {} ms; clamped to 600000 ms; zero observes for 250 ms first.",
-            plakous_tools::JobConfig::default().foreground_seconds() * 1000
-        )
+        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
     );
     assert_eq!(
         codex[0].schema().document().value()["properties"]["yield_time_ms"]["type"],
@@ -811,7 +811,7 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
     );
     assert_eq!(
         codex[1].schema().document().value()["required"],
-        json!(["session_id", "chars"])
+        json!(["session_id"])
     );
     codex[1]
         .schema()
@@ -831,20 +831,9 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
             .parse_instance(r#"{"cmd":"true"}"#)
             .is_ok()
     );
-    assert!(
-        codex[0]
-            .schema()
-            .parse_instance(r#"{"session_id":1}"#)
-            .is_ok()
-    );
-    assert!(
-        codex[0]
-            .schema()
-            .parse_instance(r#"{"cmd":"","session_id":1}"#)
-            .is_ok()
-    );
-    assert!(codex[0].schema().parse_instance(r"{}").is_ok());
     for invalid in [
+        r#"{"session_id":1}"#,
+        r"{}",
         r#"{"cmd":"true","sandbox_permissions":"use_default"}"#,
         r#"{"cmd":"true","justification":"ok"}"#,
         r#"{"cmd":"true","prefix_rule":["git","pull"]}"#,

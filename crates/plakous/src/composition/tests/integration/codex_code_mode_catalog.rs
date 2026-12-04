@@ -136,11 +136,11 @@ fn cell_descriptor_v3_identities_pin_every_presentation() -> Result<(), TestErro
         [
             (
                 "codex-native",
-                "1abbbdc686f3a4db2d4ffd35ddcedbba0467aa51e3bf3c375ab2bd04efca3e4e".to_owned()
+                "710c700554af21ef5ab964703593721d4b63eee1599e83526ac6a9791c698167".to_owned()
             ),
             (
                 "codex-minimal",
-                "a754977b38775b97d17692ba1b9c4292ead1d8786d0e2b6124113bedec9e939d".to_owned()
+                "79d9bc089f276ae635095bde8a9f07ab1ae95a2d4f78fd4548e4d1ebb2f63c48".to_owned()
             ),
             (
                 "javascript",
@@ -470,7 +470,7 @@ fn exact_reference_preserves_reviewed_exec_template_and_minimal_uses_authored_te
     // Pin the reviewed upstream-derived preamble, including every whitespace byte.
     assert_eq!(
         plakous_model::sha256_hex(&[preamble.as_bytes()]),
-        "c9584414de5212cf0dc808c779688fea7e8164577e933db6e2497c613d9bdb49"
+        "ccfe79dea88b7da1eb6c4e6b400af49c64fea045d20038e5cb69401450abcc4c"
     );
     let minimal = CodexMinimalLocalCodeModeV1::compile(
         plakous_tools::JobConfig::default(),
@@ -615,9 +615,9 @@ fn minimal_nested_process_names_lower_and_raise_through_only_the_canonical_regis
             "process_session_start",
         ),
         (
-            "exec_command",
-            r#"{"cmd":"","session_id":7}"#,
-            "process_session_poll",
+            "write_stdin",
+            r#"{"session_id":7}"#,
+            "process_session_write",
         ),
         (
             "write_stdin",
@@ -975,6 +975,45 @@ fn empty_product_extensions_preserve_four_tool_minimal_identity() -> Result<(), 
     assert_eq!(compiled.identity(), with_empty.identity());
     assert_eq!(compiled.nested_tools().len(), 4);
     assert_eq!(compiled.extra_nested_names(), [] as [ToolName; 0]);
+    Ok(())
+}
+
+#[test]
+fn native_image_catalog_preserves_image_results_and_keeps_outer_names() -> Result<(), TestError> {
+    use plakous_model::{ImageBlock, MediaSource, ToolResultPart};
+    let name = ToolName::new("view_image")?;
+    let descriptor = CodexMinimalLocalCodeModeV1::compile_with_extensions(
+        plakous_tools::JobConfig::default(),
+        registry()?,
+        target(b"native-image")?,
+        std::slice::from_ref(&name),
+    )?;
+    assert_eq!(descriptor.outer_projection().entries().len(), 2);
+    assert!(descriptor.outer_projection().by_exposed(&name).is_none());
+    assert!(
+        descriptor
+            .exec_description()
+            .contains("image(await tools.view_image(")
+    );
+    assert!(
+        descriptor
+            .exec_description()
+            .contains("Promise<{ image_url: string")
+    );
+    let projection = descriptor.nested_projection();
+    let prepared = projection.prepare(request("view_image", r#"{"path":"image.png"}"#)?)?;
+    assert_eq!(prepared.invocation().identity().name(), &name);
+    let receipt = prepared
+        .receipt()
+        .ok_or("missing image projection receipt")?;
+    let result = projection.raise(
+        receipt,
+        ToolOutcome::success(vec![ToolResultPart::Image(ImageBlock::new(
+            "image/png",
+            MediaSource::bytes(vec![1, 2, 3])?,
+        )?)])?,
+    )?;
+    assert!(matches!(result.parts(), [ToolResultPart::Image(_)]));
     Ok(())
 }
 

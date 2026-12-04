@@ -5598,8 +5598,11 @@ until the requested lines are held; any line within the workspace file
 bound (chapter 02) is reachable by offset.
 
 Nested delivery inspects the committed canonical tool result kind. Successful
-results preserve their existing values, including exact UTF-8 strings, except
-that the `exec_command` and `write_stdin` process projections deliver their
+results preserve their existing values, including exact UTF-8 strings. A
+model-content `view_image` projection delivers an object with an inline
+`image_url` and detail hint; JavaScript must explicitly append it with
+`image()` to return it to the model. The canonical image result is unchanged.
+The `exec_command` and `write_stdin` process projections deliver their
 raised JSON as objects (Python dictionaries), not JSON-encoded strings. This
 applies to native Code Mode and to js-ptc/py-ptc catalogs selecting those same
 projections; other vocabularies and provider-native Direct results do not
@@ -5643,14 +5646,14 @@ Host-window cells likewise retain output and their watch-based terminal
 independently of abandoned observations. True worker or host loss remains
 outcome-unknown; this does not change recovery classification.
 
-The native local Code Mode protocol is based on the pinned Codex `rust-v0.153.3`
-contract. The seven-tool `ExactReference` profile renders the reviewed
-upstream-derived exec template: upstream minus the unenrolled
-image/audio/generatedImage helpers and the MCP example. Trimming the minimal
-profile's footprint leaves that reviewed text byte-identical. Plak's separately
-identified minimal/native-PTC profile instead uses compact Plakous-authored exec
-text derived from upstream; it does not claim upstream prompt-byte identity. The
-host's wait schema and description additionally declare the observation clamp.
+The native local Code Mode parser remains pinned separately from the
+model-visible description. Both native profiles adapt upstream exec text
+to the admitted tools, runtime and observation defaults. The minimum
+profile uses compact wording and advertises the image helper when its
+catalog includes `view_image`. The host's wait schema and description
+declare the observation clamp. Each exec or wait has its own output
+budget; the projection budgets new output once, cutting text at UTF-8
+boundaries and keeping images whole subject to the outer result bounds.
 Content-filter guidance is a separate host-authored fragment, not a render
 change. The OpenAI provider module owns the exact OAuth enrollment list and tool
 modes. Fresh catalog evidence selects an identity-bearing Direct, CodeMode or
@@ -5674,7 +5677,10 @@ owns the exact and minimum catalogs in
 `crates/plakous/src/composition/cell/compile/codex.rs`. ExactReference MUST
 NOT expose itself, hosted PTC, MCP, subagents, dynamic discovery or private
 tools. Product catalogs admit MCP only as ordered, bounded, nested-eligible
-extensions and refuse overflow or normalized collisions. Hosted retrieval is
+extensions and refuse overflow or normalized collisions. An attachment
+binds the same ordered catalog through every cell and wait; upstream's
+`catalog_revision` negotiation is host-internal and not an exec pragma
+field. Hosted retrieval is
 direct-only. Nested MCP is a `LocalProgrammatic` child owned by `PlakMcp`.
 
 The normalized JavaScript key replaces non-identifier characters and leading

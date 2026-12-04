@@ -69,6 +69,15 @@ fn filtered_native_catalog_rebuild_keeps_file_writing_absent() {
 }
 
 #[test]
+fn exec_pragma_cannot_replace_the_attachment_catalog() {
+    let error = crate::composition::codex_exec::parse_exec_source(
+        "// @exec: {\"catalog_revision\": 2}\ntext(ALL_TOOLS)",
+    )
+    .expect_err("the model cannot select a different catalog");
+    assert!(error.contains("catalog_revision"));
+}
+
+#[test]
 fn code_mode_wait_clamps_to_ten_minutes_and_keeps_its_default() {
     let integration = CellIntegration {
         worker: "unused-test-worker".into(),

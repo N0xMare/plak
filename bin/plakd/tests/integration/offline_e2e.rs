@@ -4761,9 +4761,9 @@ fn a_code_mode_cell_runs_two_nested_calls_on_the_jsonl_face() {
 #[test]
 fn code_mode_process_objects_support_nested_polls_and_errors() {
     let source = r#"
-const running = await tools.exec_command({cmd: "read line; printf '%s' \"$line\"; exit 7", yield_time_ms: 0});
+const running = await tools.exec_command({cmd: "stty -echo; read line; printf '%s' \"$line\"; exit 7", tty: true, yield_time_ms: 0});
 if (typeof running.session_id !== "number" || running.exit_code !== undefined || typeof running.output !== "string") throw new Error("bad running object");
-const polled = await tools.exec_command({session_id: running.session_id, yield_time_ms: 0});
+const polled = await tools.write_stdin({session_id: running.session_id, yield_time_ms: 0});
 if (polled.session_id !== running.session_id || typeof polled.output !== "string") throw new Error("bad poll object");
 const joined = await tools.write_stdin({session_id: running.session_id, chars: "observed\n", yield_time_ms: 1000});
 if (joined.exit_code !== 7 || joined.output !== "observed" || joined.session_id !== undefined) throw new Error("bad joined object");

@@ -6,7 +6,8 @@ use plakous_tools::{
     INSPECT_IMAGE_CAPABILITY_NAME, PortableToolSchemaV2, ProviderModelProjectionIdentityV2,
     READ_FILE_CAPABILITY_NAME, SEARCH_REPOSITORY_CAPABILITY_NAME, ToolProjectionExposureV2,
     ToolProjectionLoweringV2, ToolProjectionMap, ToolProjectionRaisingV2, ToolRuntimeError,
-    ToolRuntimeErrorKind, UPDATE_PLAN_CAPABILITY_NAME, object_schema, resolve_entry,
+    ToolRuntimeErrorKind, UPDATE_PLAN_CAPABILITY_NAME, VIEW_IMAGE_CAPABILITY_NAME, object_schema,
+    resolve_entry,
 };
 use serde_json::json;
 pub(super) fn nested_projection(
@@ -121,7 +122,11 @@ fn capability_entry(
         nested_output_schema()?,
         // Nested lineage raises the raw text (G1-2): the descriptions promise
         // strings and the cell must not have to unwrap `{"result": ...}`.
-        ToolProjectionRaisingV2::RawUtf8V1,
+        if canonical_name == VIEW_IMAGE_CAPABILITY_NAME {
+            ToolProjectionRaisingV2::ModelContentIdentityV1
+        } else {
+            ToolProjectionRaisingV2::RawUtf8V1
+        },
         target.clone(),
     )
 }

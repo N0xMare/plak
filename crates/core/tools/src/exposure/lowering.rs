@@ -301,9 +301,7 @@ pub(super) fn lower_projection(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|command| !command.is_empty());
-            // Official unified-exec: cmd starts a process. session_id without
-            // cmd polls. Models often send a hallucinated session_id with cmd;
-            // treating that as Poll loops on "unknown or stale" forever.
+            // Only older sealed schemas allow exec_command to poll by id.
             if let Some(command) = cmd {
                 (
                     CanonicalProcessOperationV2::Start,
@@ -313,7 +311,9 @@ pub(super) fn lower_projection(
                         "login": arguments.get("login").cloned().unwrap_or(Value::Bool(true)),
                         "tty": arguments.get("tty").cloned().unwrap_or(Value::Bool(false)),
                         "keep_stdin_open": arguments.get("tty").cloned().unwrap_or(Value::Bool(false)),
-                        "yield_time_ms": if projected.get("yield_time_ms").is_some() {
+                        "yield_time_ms": if !entry.canonical_operations.contains_key(&CanonicalProcessOperationV2::Poll) {
+                            unified_exec_yield_time_ms(&arguments).min(30_000)
+                        } else if projected.get("yield_time_ms").is_some() {
                             unified_exec_yield_time_ms(&arguments).min(600_000)
                         } else {
                             environment.map_or(30_000, |environment| environment.config().limits().foreground_seconds() * 1000)
@@ -338,7 +338,7 @@ pub(super) fn lower_projection(
             } else {
                 return Err(ToolRuntimeError::new(
                     ToolRuntimeErrorKind::InvalidArguments,
-                    "exec_command requires cmd to start, or session_id to read more output",
+                    "exec_command requires a nonempty cmd; use write_stdin to poll output",
                 ));
             }
         }

@@ -162,10 +162,10 @@ impl ProcessToolPack {
                     (ProcessToolProjectionKind::CodexUnifiedExec, "exec_command") => (
                         ToolProjectionLoweringV2::CodexExecCommand,
                         exec_command_defaults(),
-                        vec![
-                            MenuBinding::exact(CanonicalProcessOperationV2::Start, start.clone()),
-                            MenuBinding::exact(CanonicalProcessOperationV2::Poll, poll.clone()),
-                        ],
+                        vec![MenuBinding::exact(
+                            CanonicalProcessOperationV2::Start,
+                            start.clone(),
+                        )],
                     ),
                     (ProcessToolProjectionKind::CodexUnifiedExec, "write_stdin") => (
                         ToolProjectionLoweringV2::CodexWriteStdin,
@@ -283,7 +283,7 @@ static PROCESS_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "process.write_stdin",
         PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION,
-        "c4007b923f93e4782f5944c35ba83d6ba4ea94cc0c4008eafa47960cad046ea0",
+        "799200e5ec23d6f5418bc6776115690f1f4a951a81a33839ebd5825a23a5f964",
     ),
     PromptPin::new(
         "process.codex.exec_command",

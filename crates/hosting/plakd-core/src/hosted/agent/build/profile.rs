@@ -41,6 +41,7 @@ pub(crate) fn selected_harness_profile(
             .map_err(|_| CliFailure::new("grok harness profile is invalid"))?,
         NativeProvider::Codex if code_mode => {
             let mut names = CodexMinimalLocalCodeModeV1::nested_names().to_vec();
+            names.push("view_image");
             names.retain(|name| {
                 surface
                     .exposed_names()

@@ -4369,8 +4369,10 @@ Chat use pi. Exact schemas and lowering live in
 `crates/core/tools/src/coding_presentation.rs` and hosted coding_routes.
 Vendor captures witness vocabulary, not byte parity. Fresh Codex
 omits no-op permissions; frozen fields confer nothing. Codex Direct
-registers view_image even for an unsupported model (refuse at call);
-Code Mode cannot return image results and omits view_image. Claude
+registers view_image even for an unsupported model (refuse at call).
+Native Code Mode exposes view_image only inside the cell, taking a
+`path`; `image(await tools.view_image({path}))` emits its result.
+Claude
 Direct Read emits an image only on an admitted model; otherwise it
 refuses rather than returning it as text, as do cell Read and pi read.
 PDF and output/skill path exceptions use text pagination. Apply the
@@ -4405,7 +4407,10 @@ split-call instruction naming the prepared maximum when known
 (chapter 01 sections 6.3, 6.7, 10.2 and 13.1).
 
 Describe actual shell, workspace, observation deadline, tool names,
-omitted output and nonzero exits. Wait yields on steer, consumes only
+omitted output and nonzero exits. Codex starts with a required `cmd`;
+`write_stdin` polls when `chars` is omitted or empty. The start yield
+hint is clamped to its presented range; it never kills the job.
+Wait yields on steer, consumes only
 terminal notices. Grok/pi process wait and stop names accept agent IDs
 only with topology grants; agent stop means interrupt, not close.
 Leaf IDs refuse before effects; Codex/Claude keep dedicated agent
@@ -4623,9 +4628,8 @@ budgets are **under 5,500** for a basic single node and **at most 8,000** for
 orchestration/children. Other families retain 4,000/8,000; this is not a global
 increase. The Codex native-PTC single-agent default additionally leaves at least
 150 approximate tokens below its family budget (at most 5,350 for GPT-6,
-3,850 for the earlier base). `view_image` is not offered on that outer
-surface or inside the cell: native Codex shows it only inside the cell, and
-this version does not, because a cell cannot return an image result. The
+3,850 for the earlier base). `view_image` is not offered on the outer
+surface; the image helper and declaration are in the cell catalog. The
 native-PTC compact cell wording keeps
 yield/output defaults and the process catalog's foreground/background lifetime
 facts. Non-mutating child catalogs omit file-writing presentations before

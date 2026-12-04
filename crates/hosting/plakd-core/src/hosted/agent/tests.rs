@@ -864,7 +864,7 @@ fn code_mode_selection_uses_the_outer_and_nested_tool_contract() {
     assert!(selected.base_instructions().contains("exec and wait"));
     assert!(selected.base_instructions().contains("tools object"));
     assert!(selected.base_instructions().contains(
-        "nested tools on its tools object: exec_command, write_stdin, apply_patch, update_plan."
+        "nested tools on its tools object: exec_command, write_stdin, apply_patch, update_plan, view_image."
     ));
     assert!(!selected.base_instructions().contains("read_file"));
     assert!(!selected.base_instructions().contains("inspect_image"));
@@ -2413,10 +2413,8 @@ fn coding_selections_are_exact_durable_and_canonically_ordered() {
             assert!(names.contains(&"apply_patch"));
             assert!(names.contains(&"update_plan"));
         } else {
-            assert!(
-                names.contains(&"process_session_poll"),
-                "Codex exec_command covers poll so the prefix must bind process_session_poll"
-            );
+            assert!(!names.contains(&"process_session_poll"));
+            assert!(names.contains(&"process_session_write"));
             assert!(!names.contains(&"read_file"));
             assert!(!names.contains(&"search_repository"));
         }
@@ -2444,7 +2442,6 @@ fn non_v1_codex_selection_retains_the_direct_canonical_surface() {
         names,
         [
             "patch_envelope",
-            "process_session_poll",
             "process_session_start",
             "process_session_write",
             "update_plan",

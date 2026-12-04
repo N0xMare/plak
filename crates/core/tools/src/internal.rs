@@ -20,6 +20,7 @@ pub mod changes {
     pub use crate::environment::changes::*;
 }
 
+pub use crate::outcome::images::inline_image_data_url;
 pub use plakous_model::redaction as preview;
 
 /// The runner seam: a backend whose operations run on a runner, and the

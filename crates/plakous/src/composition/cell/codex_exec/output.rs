@@ -2,14 +2,24 @@ use super::ContentItem;
 
 const BYTES_PER_TOKEN: usize = 4;
 
-/// Applies the exact Codex 0.153.3 Code Mode result truncation policy.
+/// Applies the Codex 0.173.0 per-observation text budget. Images are not
+/// charged to this budget; the outer result still applies its media bounds.
 #[must_use]
 pub fn truncate_content_items(items: Vec<ContentItem>, max_tokens: usize) -> Vec<ContentItem> {
     if items
         .iter()
         .all(|item| matches!(item, ContentItem::InputText { .. }))
     {
-        let mut combined = String::new();
+        let mut combined_len = 0_usize;
+        for item in &items {
+            if let ContentItem::InputText { text } = item {
+                combined_len += usize::from(combined_len != 0) + text.len();
+            }
+        }
+        if combined_len <= max_tokens.saturating_mul(BYTES_PER_TOKEN) {
+            return items;
+        }
+        let mut combined = String::with_capacity(combined_len);
         for text in items.iter().filter_map(|item| match item {
             ContentItem::InputText { text } => Some(text),
             _ => None,
@@ -18,9 +28,6 @@ pub fn truncate_content_items(items: Vec<ContentItem>, max_tokens: usize) -> Vec
                 combined.push('\n');
             }
             combined.push_str(text);
-        }
-        if combined.len() <= max_tokens.saturating_mul(BYTES_PER_TOKEN) {
-            return items;
         }
         let original_token_count = approximate_tokens(&combined);
         let total_lines = combined.lines().count();
@@ -91,39 +98,14 @@ fn approximate_tokens(text: &str) -> usize {
 }
 
 fn truncate_middle(text: &str, max_tokens: usize) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
     let max_bytes = max_tokens.saturating_mul(BYTES_PER_TOKEN);
-    if max_tokens > 0 && text.len() <= max_bytes {
+    if text.len() <= max_bytes {
         return text.to_owned();
     }
-    if max_bytes == 0 {
-        return format!("…{} tokens truncated…", approximate_tokens(text));
-    }
     let (left_budget, right_budget) = (max_bytes / 2, max_bytes - max_bytes / 2);
-    let mut left = 0;
-    let mut right = text.len();
-    let mut suffix_started = false;
-    for (index, character) in text.char_indices() {
-        let end = index + character.len_utf8();
-        if end <= left_budget {
-            left = end;
-            continue;
-        }
-        if index >= text.len().saturating_sub(right_budget) && !suffix_started {
-            right = index;
-            suffix_started = true;
-        }
-    }
-    if right < left {
-        right = left;
-    }
-    let removed = text
-        .len()
-        .saturating_sub(max_bytes)
-        .saturating_add(BYTES_PER_TOKEN - 1)
-        / BYTES_PER_TOKEN;
+    let left = text.floor_char_boundary(left_budget);
+    let right = text.ceil_char_boundary(text.len() - right_budget);
+    let removed = (text.len() - max_bytes).div_ceil(BYTES_PER_TOKEN);
     format!(
         "{}…{removed} tokens truncated…{}",
         &text[..left],
@@ -148,6 +130,35 @@ fn estimate_audio_tokens(audio_url: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_token_mixed_observation_keeps_image_and_reports_omitted_text() {
+        let image = ContentItem::InputImage {
+            image_url: "data:image/png;base64,AA==".to_owned(),
+            detail: None,
+        };
+        let result = truncate_content_items(
+            vec![
+                ContentItem::InputText {
+                    text: "before".to_owned(),
+                },
+                image.clone(),
+                ContentItem::InputText {
+                    text: "after".to_owned(),
+                },
+            ],
+            0,
+        );
+        assert_eq!(
+            result,
+            vec![
+                image,
+                ContentItem::InputText {
+                    text: "[omitted 2 text items ...]".to_owned()
+                }
+            ]
+        );
+    }
 
     #[test]
     fn multibyte_marker_uses_release_byte_budget_accounting() {

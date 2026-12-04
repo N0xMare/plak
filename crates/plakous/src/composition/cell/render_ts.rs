@@ -5,8 +5,9 @@ use crate::composition::text::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+// Description text adapted from Codex rust-v0.173.0; see the protocol provenance.
 const EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run JavaScript code to orchestrate/compose tool calls
-- Evaluates the provided JavaScript code in a fresh V8 isolate as an async module.
+- Evaluates the provided JavaScript code in a fresh isolate as an async module.
 - All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`. Tool names are exposed as normalized JavaScript identifiers.
 - Nested tool methods take either a string or an object as their input argument.
 - Nested tools return either an object or a string, based on the description.
@@ -14,7 +15,7 @@ const EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run JavaScript code t
 - Accepts raw JavaScript source text, not JSON, quoted strings, or markdown code fences.
 - You may optionally start the tool input with a first-line pragma like `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`.
 - `yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to 10000 ms.
-- `max_output_tokens` sets the token budget for direct `exec` results. Defaults to 10000 tokens.
+- `max_output_tokens` sets the token budget for this observation. Defaults to 10000 tokens. Large text output keeps its beginning and end.
 - When the JS code is fully evaluated, the isolate's lifetime ends and unawaited promises are silently discarded.
 
 - Global helpers:
@@ -27,25 +28,25 @@ const EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run JavaScript code t
 - `clearTimeout(timeoutId?: number)`: cancels a timeout created by `setTimeout`.
 - `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description }` entries.
 - `yield_control()`: yields the accumulated output to the model immediately while the script keeps running."#;
-const MINIMAL_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run raw JavaScript as an async module in a fresh isolate (no Node, filesystem, network, or console). Supply source, not JSON, quoted strings, or markdown fences.
-- All nested tools use the global `tools` object, e.g. `await tools.exec_command(...)`; names are normalized JavaScript identifiers. Inputs and results are strings or objects as documented.
-- Optional first-line pragma: `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`. `yield_time_ms` yields early while running (default 10000 ms); `max_output_tokens` bounds direct results (default 10000 tokens).
-- On completion the isolate ends; unawaited promises are discarded.
+const MINIMAL_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run raw JavaScript as an async module in a fresh isolate: no Node, filesystem, network, or console. No JSON wrapper or fences.
+- Await calls on the `tools` object, e.g. `await tools.exec_command(...)`. Use the declared names, inputs, and results.
+- Optional first line: `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`. Defaults: yield after 10000 ms; middle-cut text to 10000 tokens.
+- When the module ends, unawaited promises are discarded.
 
 Global helpers:
-- `exit()`: immediately end successfully.
-- `text(value: string | number | boolean | undefined | null)`: appends output. Non-string values are stringified with `JSON.stringify(...)` when possible.
-- `store(key: string, value: any)` / `load(key: string)`: save serializable session values across cells; missing keys return `undefined`.
-- `notify(value: string | number | boolean | undefined | null)`: immediately emits `custom_tool_call_output`, using `text` conversion.
-- `setTimeout(callback: () => void, delayMs?: number)`: schedule a callback and return its timer id. Pending timers do not keep the isolate alive; await an explicit promise.
-- `clearTimeout(timeoutId?: number)`: cancel a scheduled timer.
-- `ALL_TOOLS`: enabled nested tool metadata `{ name, description }`.
-- `yield_control()`: immediately yield accumulated output while the script continues."#;
+- `exit()`: finish successfully.
+- `text(value)`: append text; JSON-stringify nonstrings when possible.
+- `store(key, value)` / `load(key)`: share serializable values across cells; a missing key gives `undefined`.
+- `notify(value)`: immediately emit `custom_tool_call_output` using `text` conversion.
+- `setTimeout(callback, delayMs)` / `clearTimeout(id)`: schedule or cancel a timer. Await a promise to keep the isolate alive.
+- `ALL_TOOLS`: enabled tools' `{name, description}`.
+- `yield_control()`: send current output while the script continues."#;
 const EXEC_DECLARATION_HEADER: &str =
     "Nested tool declarations, all members of `declare const tools`:";
 
 const PROCESS_TOOL_RESULT_TYPE: &str =
     "Promise<{ output: string; exit_code?: number; session_id?: number; status?: string }>";
+const CODEX_IMAGE_HELPER: &str = "- `image(value: string | { image_url: string })`: Appends a data URL image to the cell output. To see a local image, call `image(await tools.view_image({path: \"...\"}))`.";
 
 fn render_schema_type(schema: &Value) -> String {
     let Some(object) = schema.as_object() else {
@@ -234,6 +235,14 @@ fn render_codex(api: &HostApi, exact_reference: bool) -> String {
     } else {
         MINIMAL_EXEC_DESCRIPTION_TEMPLATE
     };
+    let image_helper = if tools
+        .iter()
+        .any(|tool| tool.exposed_name.as_str() == "view_image")
+    {
+        format!("\n{CODEX_IMAGE_HELPER}")
+    } else {
+        String::new()
+    };
     let globals = javascript_globals(tools.iter().map(|tool| tool.exposed_name.as_str()));
     let nested = tools
         .iter()
@@ -267,17 +276,21 @@ fn render_codex(api: &HostApi, exact_reference: bool) -> String {
             };
             let return_type = if tool.returns_object() {
                 PROCESS_TOOL_RESULT_TYPE
+            } else if name == "view_image" {
+                "Promise<{ image_url: string; detail?: string | null }>"
             } else {
                 "Promise<unknown>"
             };
-            format!(
-                "{heading}\n{}\n\n```ts\n{signature}: {return_type};\n```",
-                tool.description
-            )
+            let description = if !exact_reference && name == "view_image" {
+                "Load a PNG, JPEG, GIF or WebP under the workspace root. Refuses if the model cannot receive images."
+            } else {
+                &tool.description
+            };
+            format!("{heading}\n{description}\n\n```ts\n{signature}: {return_type};\n```")
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    format!("{template}\n\n{EXEC_DECLARATION_HEADER}\n\n{nested}")
+    format!("{template}{image_helper}\n\n{EXEC_DECLARATION_HEADER}\n\n{nested}")
 }
 fn render_product(api: &HostApi) -> String {
     let tools = &api.namespaces[0].functions;

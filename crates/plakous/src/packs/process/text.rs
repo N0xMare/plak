@@ -7,7 +7,7 @@
 pub const PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT: &str = "A still-running command continues in the background with its session id after the foreground budget; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap.";
 
 /// Standard write_stdin process-projection tool description.
-pub const PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION: &str = "Writes to exec_command's session_id and returns the output that follows. Empty chars waits 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000. Background jobs survive the turn; completion is reported automatically.";
+pub const PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION: &str = "Writes to exec_command's session_id and returns the output that follows. Omitted or empty chars polls, waiting 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000. Background jobs survive the turn; completion is reported automatically.";
 
 /// Codex OAuth `exec_command` tool description (Codex CLI 0.153.x wire).
 ///
@@ -70,7 +70,7 @@ pub(crate) fn bound_description(
     let action_tail = if actions {
         match kind {
             crate::packs::process::ProcessToolProjectionKind::CodexUnifiedExec => {
-                " Read: exec_command with session_id, no cmd; wait/read: write_stdin with empty chars; stop: write_stdin with chars exactly \\u0003."
+                " Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003."
             }
             crate::packs::process::ProcessToolProjectionKind::ClaudeOAuthBash => {
                 " Wait by giving a long command a timeout long enough to finish; stop with TaskStop using task_id."

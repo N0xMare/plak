@@ -6,6 +6,19 @@ use plakous_model::{CancellationToken, ImageBlock, MediaSource, TextBlock, ToolR
 use super::{ToolOutcome, ToolOutcomeKind};
 use crate::{ExecutionEnvironment, ToolRuntimeError};
 
+/// The normalized image as an inline URL for a programmatic tool result.
+pub fn inline_image_data_url(image: &ImageBlock) -> Option<String> {
+    let source = image.source();
+    if let Some(bytes) = source.as_bytes() {
+        return Some(format!(
+            "data:{};base64,{}",
+            image.media_type(),
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ));
+    }
+    source.as_data_url().map(str::to_owned)
+}
+
 pub(crate) async fn prepare_tool_images(
     mut outcome: ToolOutcome,
     environment: &ExecutionEnvironment,

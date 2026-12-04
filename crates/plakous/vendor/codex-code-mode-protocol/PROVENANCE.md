@@ -5,8 +5,8 @@ OpenAI Codex repository. Upstream publishes it as `codex-code-mode-protocol`;
 the copy is renamed `plakous-codex-code-mode-protocol` (library
 `plakous_codex_code_mode_protocol`) so it can be published beside Plakous
 without claiming the upstream name, and keeps the upstream version number. It exists so that a Plakous consumer needs no
-`[patch]` table to build Code Mode, and so that the model-visible `exec` and
-`wait` descriptions stay byte-identical to the pinned upstream wording.
+`[patch]` table to build Code Mode. Production description text is adapted
+separately from this library's parser snapshot.
 
 ## Upstream identity
 
@@ -47,6 +47,25 @@ and runtime modules. Plakous calls none of them, and they are what pull
 `protoc-bin-vendored` into a consumer's build. They are deliberately not
 vendored. `tool_name.rs` replaces the former repository-only shim at
 `tests/support/codex-protocol-shim` with the real upstream type.
+
+## Production description and output
+
+The facade's `src/composition/cell/render_ts.rs` adapts
+`codex-rs/code-mode-protocol/src/description.rs` from `rust-v0.173.0`,
+commit `fcff6f6317b59220fa4a928b10c8f75cc706960d` (upstream file SHA-256
+`64ca095383c663d9ddfc7480ff43be5b25fc0fc5d99a1dd152d9360812b9e102`).
+Both presentations
+retain the project's evaluator, actual defaults, and enrolled tools. The
+compact version omits duplicate prose and names the image helper only when
+`view_image` is in the catalog. Experimental discovery and user-input
+tools are not copied. The Lark bytes and accepted pragma fields are unchanged.
+
+The per-observation formatter follows the release's text budget and mixed
+media ordering. Plakous keeps local engine, transport, and result bounds
+and does not implement the upstream gRPC output collector or its media
+accounting. Upstream's `catalog_revision` is an internal host negotiation,
+not a model argument; a Plakous descriptor already binds one catalog for
+its entire attachment and refuses drift.
 
 ## Updating
 

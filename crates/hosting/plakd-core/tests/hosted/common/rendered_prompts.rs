@@ -1350,9 +1350,6 @@ pub(crate) mod suite {
         match spec.composition {
             ProductCompositionSelection::NativePtc => {
                 let surface = route_surface(spec, extras);
-                // Production hides `view_image` and `inspect_image` from the
-                // cell: image results are not a cell's text catalog, and the
-                // native Code Mode outer surface does not list `view_image`.
                 let nested = crate::hosted::agent::build::api::code_mode_nested_names(&surface);
                 CodexMinimalLocalCodeModeV1::compile_for_catalog(
                     plakous::tools::JobConfig::default(),
@@ -1611,67 +1608,67 @@ pub(crate) mod suite {
         ),
         (
             "codex.direct.root.single-agent",
-            "aa27f283f6ee721d6a5ec2b07f421a222ca1e19c2db8f6a8360ee6b5f2095d8d",
+            "0ecd0f514424ee73dfaf05d5ce912ec3c96ce29e8f4544bc42ccf9217ce17c53",
         ),
         (
             "codex.direct.root",
-            "71d63816028f14a0c3f86e833e6d8074c4b6c8295b1fc3cc00bdf35e7e62ecc0",
+            "933f9d18ab3367fcb014ca9b91913014b2bb58bdfcaa4585c028095b2637f644",
         ),
         (
             "codex.direct.nested-parent",
-            "9e777422f385fc5c4f064f590655b69dbc8ab8c8ddbd6f5b568a5c281084efb2",
+            "6e8ab54881aa991d4a48f8bff59de1802c55c80914bb20f8c000797fd7d6e2b4",
         ),
         (
             "codex.direct.child",
-            "aff92b1a443ff7bf5afa3f8bbdba83988c47284017b2699750cf6a0f7822a00b",
+            "3177b9800a39820eb49f5da65383ccfd6cac91000e84454ffd84c9c12586cbff",
         ),
         (
             "codex.native-ptc.root.single-agent",
-            "277b7534c253d058f07e38f9f22cbe6cd776fbecff42e64f53b168caa768440f",
+            "f0a60c12123df128254cda43785fce7ed8bf83658463ac5b75b2024cccbc3daa",
         ),
         (
             "codex.native-ptc.root",
-            "ef7fce5c9bd8b2619d5000f70548c90b2db5926e508c4ca8114228af5a7aaee8",
+            "38699cd6a715a6c04d65881a0dec94348d8fc3e2802a4673a380a50809ef7ac3",
         ),
         (
             "codex.native-ptc.nested-parent",
-            "b7b5a2e2841c1d0af98f0844bf4f5ac437391f111c19abbe135e2183516267fb",
+            "3bc09e1f6f77292c27ee2707200fee29149a1a7cf7e8d52d888ef63fcec9c9eb",
         ),
         (
             "codex.native-ptc.child",
-            "b450a4d93d7fbee0e546ad77dd361f815d5e2b956d7bb8a1487d6d05470c6fd6",
+            "810fb3185538a5058cbc3fc97662a87154c60ad8bde9af575bfd0619a824b592",
         ),
         (
             "codex.js-ptc.root.single-agent",
-            "b20c3b5986917569c54ced0cc3bb93708379d8ec5317bf7d1523a620cf9bd12e",
+            "1c5fc7c557c8b39dcd114129c7558bad7c01c054cbc06bdca48afbb247f27dbf",
         ),
         (
             "codex.js-ptc.root",
-            "97ef60dae866dd3d469e47444ff1f810c9628c85741b4b57d337a8aff69d7232",
+            "3a2cebda77b5abe7a9f2ed87f44e7d3e585e56506389d990a88a213245693f68",
         ),
         (
             "codex.js-ptc.nested-parent",
-            "06274fd1f2e510f72c0763b0767ed05be51fd6a21a8b57e6e63064e8116f5eb9",
+            "311070a1bd8c1a977e52ce5eb4264a98ea9d837216ba64f7192c9f481d1fa5f3",
         ),
         (
             "codex.js-ptc.child",
-            "8a24aa9ca1f1349e1aeb2561fd0f8db00d1937dbf0796d9681f47fbd0d1f5f02",
+            "eeb30bee326ffdd2a2f569e4f6d423aee6bdab2cbea5da8782b4e35adcb16fab",
         ),
         (
             "codex.py-ptc.root.single-agent",
-            "e3b8960b98087ac599b01f015bbeabbb59598ba892f0cf2ab4db87c93fffa6c6",
+            "7df5ae8272f8aecfe1bc8060bcb5c8fba5777bd95c26e0853cf489b74d562562",
         ),
         (
             "codex.py-ptc.root",
-            "28b2146d1eae88d950521768cdeebe15e22397ceff07321a46760ff3520d21cc",
+            "8a28645a6d488c0baac068abe3653c5b8db4053ab420527eaa6a4fc73ae30ddf",
         ),
         (
             "codex.py-ptc.nested-parent",
-            "c1896edc7b738970783703ff28fde5d08a7a398486973951349e8fa8f06e7e27",
+            "63b16c2bae02e18f1abc77fe474a582ed8a4b8a6935593214c7ca7c347158fac",
         ),
         (
             "codex.py-ptc.child",
-            "fb750c2d4187139d2d8848f8819a90c3524b282c639133ffe50e47fedb913d5d",
+            "9d7fdb8d3eed62d45843d8979afa7dd6921cc0e9912f71fa5e963b4cebe02666",
         ),
         (
             "grok.direct.root.single-agent",
@@ -1915,19 +1912,19 @@ pub(crate) mod suite {
         ),
         (
             "openai-api.direct.root.single-agent",
-            "a5eae1b544b136fadfbdd8ad5d7750403564c5c023783e9147bab69012d349da",
+            "96b5358dd79bca60e2dbe3816e4f538b4d29c7a842c22dffee448ea531e0f905",
         ),
         (
             "openai-api.native-ptc.root.single-agent",
-            "3770b156c93b0122884e4af2f7f0dbd3586acacb2d8411363386ea8a4b7554a3",
+            "f2037de1c2c3e6933d9d15d16412463283a69a67aaa650a6d0ecf1a2ee50583f",
         ),
         (
             "openai-api.js-ptc.root.single-agent",
-            "5c1bc6bbd4f9fa15c00bcf91cbf20e793eed029ede502f4e50ee83a58141a21e",
+            "21e393e26672ff681049a08255ffc26b2e7bf55330dc3ae4a67e9e62e15acf0f",
         ),
         (
             "openai-api.py-ptc.root.single-agent",
-            "e337313cc4b7adb1362fe1ea8cb40f34d2a0e01146ddc254a60a8cdd55484878",
+            "22d9698873ea5b2bc27015a8fa87f738c31fa39d1b8a237496ff862aaea7d72a",
         ),
         (
             "xai-api.direct.root.single-agent",
@@ -2188,6 +2185,9 @@ pub(crate) mod suite {
                 );
                 assert!(!text.contains("JSON.parse(await tools.exec_command"));
                 assert!(!text.contains("Do not narrate tool calls"));
+                if spec.composition == ProductCompositionSelection::NativePtc {
+                    assert!(text.contains("view_image"), "{}", spec.file_stem);
+                }
                 let total =
                     wire::HarnessFootprint::approx_tokens(artifacts.footprint.total_bytes());
                 let budget = if spec.occupancy == Occupancy::SingleAgent {

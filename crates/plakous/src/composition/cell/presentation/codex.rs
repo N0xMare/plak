@@ -83,7 +83,7 @@ fn is_scripted_code_mode_target(target: &ProviderModelProjectionIdentityV2) -> b
         && target.requested_model() == SCRIPTED_CODE_MODE_MODEL_V1
 }
 
-/// Exact release 0.153.3 Lark grammar, including its leading and trailing newline.
+/// Exact Lark grammar, unchanged from Codex 0.153.3 through 0.173.0.
 pub const CODEX_NATIVE_CODE_MODE_EXEC_GRAMMAR_V1: &str = r"
 start: pragma_source | plain_source
 pragma_source: PRAGMA_LINE NEWLINE SOURCE

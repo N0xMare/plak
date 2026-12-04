@@ -488,9 +488,9 @@ pub(crate) fn product_surface_with_fence(
             })
             .collect();
     }
-    // A cell returns text. `view_image` stays on the Direct menu (runtime
-    // `None`) and is refused at call time when the model has no image input.
-    if runtime.is_some() {
+    // Native Code Mode can emit the image explicitly. Keep the existing
+    // text-only catalogs for the other cell runtimes.
+    if runtime.is_some_and(|runtime| runtime != plakous::tools::CompositionRuntime::CodexNative) {
         packs = packs
             .into_iter()
             .map(|pack| Arc::new(CellTextMenu { pack }) as Arc<dyn ToolPack>)
@@ -554,9 +554,7 @@ impl ToolPack for OccupancyMenu {
     }
 }
 
-/// Drops `view_image` from a program surface. Image results are not a cell's
-/// catalog, so the nested names and the prompt that lists them stay the Direct
-/// menu without that tool.
+/// Drops `view_image` from text-only program surfaces.
 struct CellTextMenu {
     pack: Arc<dyn ToolPack>,
 }
