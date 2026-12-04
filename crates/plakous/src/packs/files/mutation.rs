@@ -29,14 +29,24 @@ fn quoted_path(path: &Path) -> String {
     serde_json::Value::String(path.to_string_lossy().into_owned()).to_string()
 }
 
-pub(super) async fn blind_write_expected(
+pub(super) async fn overwrite_expected(
     context: &ToolContext,
     path: &Path,
+    write_without_read: bool,
 ) -> Result<WorkspaceExpectedFileState, ToolRuntimeError> {
+    let text_preflight = write_without_read
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"));
+    let page_size = if text_preflight {
+        plakous_tools::MAX_STANDARD_TEXT_BYTES
+    } else {
+        8_192
+    };
     let read = context
         .environment()
         .read_workspace(
-            WorkspaceReadSliceRequest::start(path, 8_192).map_err(backend_runtime_error)?,
+            WorkspaceReadSliceRequest::start(path, page_size).map_err(backend_runtime_error)?,
             operation_context(context),
         )
         .await;
@@ -47,6 +57,43 @@ pub(super) async fn blind_write_expected(
         }
         Err(error) => return Err(write_read_error(path, error)),
     };
+    if text_preflight {
+        let mut bytes = read.bytes().to_vec();
+        let mut cursor = read.next().cloned();
+        while let Some(next) = cursor {
+            context.check_cancelled()?;
+            let slice = context
+                .environment()
+                .read_workspace(
+                    WorkspaceReadSliceRequest::resume(next, page_size)
+                        .map_err(backend_runtime_error)?,
+                    operation_context(context),
+                )
+                .await
+                .map_err(|error| {
+                    if error.kind() == ExecutionBackendErrorKind::Conflict {
+                        ToolRuntimeError::new(
+                            ToolRuntimeErrorKind::WorkspacePolicy,
+                            write_refusal(path, true),
+                        )
+                    } else {
+                        write_read_error(path, error)
+                    }
+                })?;
+            bytes.extend_from_slice(slice.bytes());
+            cursor = slice.next().cloned();
+        }
+        if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+            return Err(binary_write_refusal(path));
+        }
+        if context
+            .environment()
+            .last_text_read(context.run_id(), path)
+            .is_none()
+        {
+            return Ok(WorkspaceExpectedFileState::Content(read.content()));
+        }
+    }
     require_read(context, path, read.content(), is_binary(read.bytes()))
 }
 
@@ -74,10 +121,7 @@ pub(super) fn require_read(
     binary: bool,
 ) -> Result<WorkspaceExpectedFileState, ToolRuntimeError> {
     if binary {
-        return Err(ToolRuntimeError::new(
-            ToolRuntimeErrorKind::WorkspacePolicy,
-            PLAKOUS_TOOL_WRITE_BINARY.replace("{path}", &quoted_path(path)),
-        ));
+        return Err(binary_write_refusal(path));
     }
     let observed = context.environment().last_text_read(context.run_id(), path);
     match observed {
@@ -87,6 +131,13 @@ pub(super) fn require_read(
             write_refusal(path, identity.is_some()),
         )),
     }
+}
+
+fn binary_write_refusal(path: &Path) -> ToolRuntimeError {
+    ToolRuntimeError::new(
+        ToolRuntimeErrorKind::WorkspacePolicy,
+        PLAKOUS_TOOL_WRITE_BINARY.replace("{path}", &quoted_path(path)),
+    )
 }
 
 pub(super) fn guarded_conflict(

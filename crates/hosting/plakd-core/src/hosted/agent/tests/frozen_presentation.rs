@@ -693,3 +693,103 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
     }
     Ok(())
 }
+
+/// Projection digests the preceding build sealed for a Claude Direct root and
+/// leaf with topology tools, before the Read hints and unread Write.
+const PRECEDING_CLAUDE_DIRECT: [(bool, &str); 2] = [
+    (
+        false,
+        "dc04ed79751fead45ea06ecec713f44768335b7948239d6280ea3f66212c1a74",
+    ),
+    (
+        true,
+        "c74021e2e6b0cc138a39632416996d9d7f2d84f3f0c2a328d3ad839fb58510ab",
+    ),
+];
+
+/// A Claude Direct root or leaf sealed by the preceding build still reopens
+/// exactly: the preceding projection is reconstructed byte for byte and the
+/// product admission accepts it, although the current projection differs.
+#[test]
+fn preceding_claude_direct_projections_are_reconstructed_and_admitted()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use plakous::tools::{CodingPresentationExt as _, ProjectionCandidateAdmission as _};
+    let directory = tempfile::tempdir()?;
+    let job = plakous::tools::JobConfig::default();
+    for (child, expected) in PRECEDING_CLAUDE_DIRECT {
+        let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+            "preceding-tree",
+            "root",
+            "owner",
+            directory.path().to_path_buf(),
+            "selected-tuple",
+            WriterMode::SingleLease,
+        )
+        .unwrap();
+        let caller = if child {
+            tree.spawn_agent(
+                "root",
+                &SpawnAgentRequest::test_named(
+                    "review",
+                    Tier::ReadOnly,
+                    "reviewer",
+                    "review the diff",
+                ),
+                None,
+            )
+            .unwrap()
+            .agent_id
+        } else {
+            "root".to_owned()
+        };
+        let extensions = crate::hosted::topology_extensions::topology_tool_extensions(
+            Arc::new(Mutex::new(tree)),
+            caller,
+        )?;
+        let registry = coding_tool_registry_with_extensions(
+            PLAN_AUTHORITY,
+            CompositionSelection::Direct,
+            false,
+            &extensions,
+        )?;
+        let selected = selected_coding_provider_configuration(
+            NativeProvider::Claude,
+            ModelId::new("claude-opus-5-5")?,
+            ReasoningEffort::High,
+            None,
+            CompositionSelection::Direct,
+        )?;
+        let extras = extensions.names().cloned().collect::<Vec<_>>();
+        let node = node_session(
+            job,
+            standard_claude_model(&selected)?,
+            &registry,
+            &extensions,
+            &extras,
+            SessionToolFence::Full,
+            None,
+        )?;
+        let current = node.surface.projection();
+        let preceding = plakous::tools::CodingPresentation::Claude.preceding_projection(
+            job,
+            registry.clone(),
+            current.target().clone(),
+            &plakous::tools::CodingPresentation::Claude.projection_extensions(
+                job,
+                registry.clone(),
+                current,
+            )?,
+            &[],
+        )?;
+        assert_ne!(preceding.digest(), current.digest(), "child {child}");
+        assert_eq!(preceding.digest().to_string(), expected, "child {child}");
+        crate::hosted::coding_routes::ProductProjectionAdmission.admit(
+            job,
+            &preceding,
+            &registry,
+            &node.configuration,
+        )?;
+    }
+    Ok(())
+}

@@ -219,7 +219,10 @@ const CELL_PI_EDIT_DESCRIPTION: &str = "Edit a single file using exact text repl
 const CELL_PI_WRITE_DESCRIPTION: &str = "Write content to a file. Creates missing files and parent directories. Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const CLAUDE_READ_DESCRIPTION: &str = "Reads a file from the local filesystem.\n\n- Reads up to 2000 lines by default.\n- If you already know which part of the file to read, only read that part. This is important for larger files/context efficiency.\n- `offset` is the 1-indexed first line (omit to start at line 1). `limit` is how many lines to return (default 2000, max 2000).\n- The result is cat -n text: a 6-character file line number, a tab, then the line. Numbers are the file's real line numbers (offset 10 starts at line 10).\n- If truncated, a last line `... more lines; next_offset=N` means call again with that offset.\n- Lines longer than 2000 characters are clipped.\n- PNG, JPEG, GIF and WebP are returned as an image when this route's model accepts image input. Other binary files are refused.\n- A model that does not accept images is refused with the route and model named.\n- `file_path` is an absolute path under the workspace root, a workspace-relative path without `..`, or exactly a path a Bash result or completion notice named on its `full output:` line; other paths are refused, as is a `full output:` path issued by an earlier process (before a restart or reload) or another agent.\n- A read of an output file whose writing failed ends with `[output file incomplete: write failed after N bytes]`; the file stops there.\n- An empty file succeeds with an empty body, missing file/directory returns an error.";
 const CLAUDE_EDIT_DESCRIPTION: &str = "Performs exact string replacement in a file.\n\n- `old_string` must be non-empty and match the file exactly, including indentation, and be unique — the edit fails otherwise.\n- `replace_all: true` replaces every occurrence instead.\n- Use Write to create a new file.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
-const CLAUDE_WRITE_DESCRIPTION: &str = "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
+const CLAUDE_WRITE_DESCRIPTION: &str = "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwrites fully readable text without a prior Read on enrolled Claude 5 models, except notebooks. Other overwrites require a Read in this attachment. A stale Read must be repeated.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
+/// The Claude `Write` text sealed before unread replacement; cells and exact
+/// reopen of those projections keep it.
+const PRECEDING_CLAUDE_WRITE_DESCRIPTION: &str = "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const VIEW_IMAGE_DESCRIPTION: &str = "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk. path is an absolute path under the workspace root or a workspace-relative path without `..`; other paths are refused. PNG, JPEG, GIF and WebP are returned as an image. A model that does not accept image input is refused with the route and model named.";
 
 /// The Codex freeform patch envelope: the same apply-patch executor under the
@@ -498,13 +501,16 @@ fn files_menu(
                 vec![MenuBinding::by_effect(read_file)],
                 MenuShape::Structured {
                     description: Arc::from(CLAUDE_READ_DESCRIPTION),
-                    schema: object_schema(
-                        json!({
-                            "file_path": {"type": "string"},
-                            "offset": {"type": "integer", "minimum": 1},
-                            "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
-                        }),
-                        &["file_path"],
+                    schema: claude_read_hints(
+                        object_schema(
+                            json!({
+                                "file_path": {"type": "string"},
+                                "offset": {"type": "integer", "minimum": 1},
+                                "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
+                            }),
+                            &["file_path"],
+                        ),
+                        cell,
                     ),
                 },
                 ToolProjectionLoweringV2::ClaudeReadFile,
@@ -530,7 +536,11 @@ fn files_menu(
                 "Write",
                 vec![MenuBinding::by_effect(apply_patch)],
                 MenuShape::Structured {
-                    description: Arc::from(CLAUDE_WRITE_DESCRIPTION),
+                    description: Arc::from(if cell {
+                        PRECEDING_CLAUDE_WRITE_DESCRIPTION
+                    } else {
+                        CLAUDE_WRITE_DESCRIPTION
+                    }),
                     schema: object_schema(
                         json!({
                             "file_path": {"type": "string"},
@@ -539,10 +549,30 @@ fn files_menu(
                         &["file_path", "content"],
                     ),
                 },
-                ToolProjectionLoweringV2::ClaudeWrite,
+                if cell {
+                    ToolProjectionLoweringV2::ClaudeWrite
+                } else {
+                    ToolProjectionLoweringV2::ClaudeWriteUnreadText
+                },
             ),
         ],
     })
+}
+
+/// Adds the Claude Code `Read` hints to the Direct schema. Cells keep the
+/// preceding schema, which exact reopen of earlier projections reconstructs.
+fn claude_read_hints(mut schema: serde_json::Value, cell: bool) -> serde_json::Value {
+    if !cell {
+        schema["properties"]["pages"] = json!({
+            "type": "string",
+            "description": "PDF page range; PDF page reads are not supported."
+        });
+        schema["properties"]["allow_large"] = json!({
+            "type": "boolean",
+            "description": "Large-file hint; does not bypass workspace or output limits."
+        });
+    }
+    schema
 }
 
 /// The pi `read`, `edit` and `write` schemas; `read` remains text-only.
@@ -804,6 +834,11 @@ static FILES_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "files.claude.Write",
         CLAUDE_WRITE_DESCRIPTION,
+        "0a412786841cabdc097c2245f9972b3908dcee791289d58e18b67f8df0280977",
+    ),
+    PromptPin::new(
+        "files.claude.Write.preceding",
+        PRECEDING_CLAUDE_WRITE_DESCRIPTION,
         "da2d0dd9555cc899559b2acb7026767964661a1c57cae321aee22ab252e35ef4",
     ),
 ];

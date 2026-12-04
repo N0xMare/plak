@@ -1580,7 +1580,7 @@ pub(crate) mod suite {
         ),
         (
             "claude.py-sdk.root.single-agent",
-            "a75651eb72c1d76b546d10a14716955688252b96298fdda6c4c12ce286039e90",
+            "fba2dc3218adb7c1cf3fa02aef7f859fe2ded499ee1653336c50decb3e5786f3",
         ),
         (
             "openrouter-chat.py-sdk.root.single-agent",
@@ -1720,51 +1720,51 @@ pub(crate) mod suite {
         ),
         (
             "claude.direct.root.single-agent",
-            "1475a30ade9fe03657824cddb4f868269bfff634714880c081fdbbcc3bec757e",
+            "548282fd940d8a37bb185a9fcbd3ccbbf18d08e5ec605f467b233c5e77352dc5",
         ),
         (
             "claude.direct.root",
-            "70b8cda6719b379f10023bd4e4adfacb9e77944205cbd74fc773cd2831a5d899",
+            "24c00c674b403f9ad86297d8dcf8734fe0254a79963624bc6dba3b0123b82c5f",
         ),
         (
             "claude.direct.nested-parent",
-            "dbe226bc80a7be19a449cc44b26b54601f3b33ff0a0f318b95432e6ec64151cd",
+            "10eee3b5b4bcd990b35b67df03e3db43a4bc7114cc2518a3cd668d1ef3ffa24f",
         ),
         (
             "claude.direct.child",
-            "fd1c1f24cdba7d93cdf5c20c1b14860d56fe110adf3f795f928a50c929b67e59",
+            "9dbc93fdffdde40d2f677f6a1890ba94ad96ff7c4f20d58f61db0c0159c0a105",
         ),
         (
             "claude.js-ptc.root.single-agent",
-            "e7aa60c6e0c452aba715dac2e8bdb4e811bf1055e5c84a8bac3acb05d38ab49c",
+            "8620563afb8abe109712804bc4604917a270e0f617eba9d8e03bef064e0fdfd0",
         ),
         (
             "claude.js-ptc.root",
-            "2fec11dcae1f79ac22f42ab923e790e350d036ad905a227b28c92c7fe18b88b3",
+            "7cd7477f55bf042da4188de08bc2ce14326f3415c82b8553c133af24eee3edb6",
         ),
         (
             "claude.js-ptc.nested-parent",
-            "0f2ae0f3182ed307eecc32a710762376c4e35763efa46476e1e263ec1e5c1c7b",
+            "bc3355d1062573ac11cc84c21c87abe57bd355f2c15bd23365c9ade4924907bc",
         ),
         (
             "claude.js-ptc.child",
-            "9111538c1f757b05d742ab1e5d40279563a7404280c89e9a7c262304de83b819",
+            "6c4f8d4f2ecc39beca91ffb140b54fbba00c44f28244f2361601877853a5f277",
         ),
         (
             "claude.py-ptc.root.single-agent",
-            "f81663299c5ba2c77b63a0891ac38a18ae7f841939caebfeee28c36edbcecfa0",
+            "5487c333c2bd45106988ee94c8d158d8c9cce0d2f2512710e239710a73521af6",
         ),
         (
             "claude.py-ptc.root",
-            "5109fb5e7105cc972aa66c494ed0ec1111ef1ed9785836d42c9cae722b62ccf2",
+            "0f4b5f4144ed23cf4ea9ed4fba96f32cd8f9d1eac500fc9470c4dad5bd96da9d",
         ),
         (
             "claude.py-ptc.nested-parent",
-            "1c0a7dac87d26e6677a3f378a009ad1497f02f4f4e2fd89104a3e61a6a255136",
+            "08b99d2046a2f0cd75ea7834e5e5bf81e3e3a988035f50dba9e0794e25a7458d",
         ),
         (
             "claude.py-ptc.child",
-            "714652a76a8baa834fbef9bd08b3c39749a4820eaa684522ac97549ce2cd2ba5",
+            "2f9287ac5b659df182f192ae43b4cbb68630189228d68474805da5951ac56b32",
         ),
         (
             "openrouter-chat.direct.root.single-agent",
@@ -1940,7 +1940,7 @@ pub(crate) mod suite {
         ),
         (
             "anthropic-api.direct.root.single-agent",
-            "edc6b9f9fb2722c85aef0c5ec6f8bc4b7f0dbc0ae009edc9b3c12a2011816450",
+            "ef265e646dd2ea63ba24c95012388a086d0502cca68110020dde9ae34a353794",
         ),
         (
             "anthropic-api.js-ptc.root.single-agent",

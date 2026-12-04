@@ -188,6 +188,7 @@ impl ToolExecutor for ApplyPatchTool {
                             args.old_string.as_deref().unwrap_or(""),
                             args.new_string.as_deref().unwrap_or(""),
                             args.replace_all.unwrap_or(false),
+                            claude_write_without_read(&invocation),
                         )
                         .await
                     }
@@ -439,17 +440,38 @@ pub(super) fn file_change_inputs(
     Ok(inputs)
 }
 
+fn claude_write_without_read(invocation: &ToolInvocation) -> bool {
+    matches!(
+        invocation
+            .exposure()
+            .and_then(plakous_tools::ToolExposureBinding::projection),
+        Some((
+            plakous_tools::ToolProjectionLoweringV2::ClaudeWriteUnreadText,
+            "claude-haiku-5-5"
+                | "claude-sonnet-5"
+                | "claude-sonnet-5-5"
+                | "claude-fable-5"
+                | "claude-fable-5-1"
+                | "claude-fable-5-2"
+                | "claude-opus-5"
+                | "claude-opus-5-5"
+        ))
+    )
+}
+
 async fn search_replace_mutation(
     context: &ToolContext,
     path: PathBuf,
     old_string: &str,
     new_string: &str,
     replace_all: bool,
+    write_without_read: bool,
 ) -> Result<WorkspaceMutation, ToolRuntimeError> {
     let path = relative_workspace_path(context, path)?;
     if old_string.is_empty() {
         let expected = if replace_all {
-            crate::packs::files::mutation::blind_write_expected(context, &path).await?
+            crate::packs::files::mutation::overwrite_expected(context, &path, write_without_read)
+                .await?
         } else {
             WorkspaceExpectedFileState::Missing
         };

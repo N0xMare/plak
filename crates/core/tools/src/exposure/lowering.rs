@@ -694,7 +694,9 @@ pub(super) fn lower_projection(
             )
         }
         // Claude Code's Write creates or overwrites, like Grok's `write`.
-        ToolProjectionLoweringV2::GrokWrite | ToolProjectionLoweringV2::ClaudeWrite => (
+        ToolProjectionLoweringV2::GrokWrite
+        | ToolProjectionLoweringV2::ClaudeWrite
+        | ToolProjectionLoweringV2::ClaudeWriteUnreadText => (
             capability_operation(entry)?,
             json!({
                 "file_path": arguments.get("file_path").cloned().unwrap_or(Value::Null),
@@ -714,6 +716,12 @@ pub(super) fn lower_projection(
             }),
         ),
         ToolProjectionLoweringV2::ClaudeReadFile => {
+            if arguments.get("pages").is_some_and(|pages| !pages.is_null()) {
+                return Err(ToolRuntimeError::new(
+                    ToolRuntimeErrorKind::UnsupportedCapability,
+                    "Read does not support PDF page ranges (pages); extract the pages to text first",
+                ));
+            }
             let mut read = Map::new();
             read.insert(
                 "path".to_owned(),

@@ -121,6 +121,9 @@ pub enum ToolProjectionLoweringV2 {
     ClaudeTaskStop,
     /// Claude OAuth `Write` into canonical file create or overwrite via `apply_patch`.
     ClaudeWrite,
+    /// Claude `Write` as [`Self::ClaudeWrite`]; on enrolled Claude 5 models it
+    /// may replace fully readable unread text other than a notebook.
+    ClaudeWriteUnreadText,
     /// Claude OAuth `Edit` into canonical mutate; empty `old_string` is refused.
     ClaudeEdit,
     /// Pi `read` into canonical read.
@@ -157,6 +160,7 @@ impl ToolProjectionLoweringV2 {
             Self::ClaudeBash => "claude-bash-to-joined-start",
             Self::ClaudeTaskStop => "claude-task-stop-to-terminate-v2",
             Self::ClaudeWrite => "claude-write-to-create-or-overwrite",
+            Self::ClaudeWriteUnreadText => "claude-write-to-create-or-overwrite-unread-text-v1",
             Self::ClaudeEdit => "claude-edit-to-mutate",
             Self::PiRead => "pi-read-to-read",
             Self::PiBash => "pi-bash-to-joined-start",
@@ -1075,7 +1079,8 @@ impl ToolProjectionMap {
         let invocation = self
             .registry
             .prepare(canonical_request)?
-            .with_exposure(exposed_name.clone(), self.digest);
+            .with_exposure(exposed_name.clone(), self.digest)
+            .with_projection(entry.lowering, entry.target().effective_model());
         Ok(ProjectedToolInvocationV2 {
             invocation,
             receipt: Some(ToolProjectionReceiptV2 {

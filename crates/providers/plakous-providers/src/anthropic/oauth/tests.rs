@@ -123,11 +123,11 @@ fn compatibility_envelope_is_pinned_to_claude_code_messages_costume() {
     assert!(CLAUDE_OAUTH_USER_AGENT.starts_with("plak/"));
     assert_eq!(
         CLAUDE_OAUTH_MESSAGES_USER_AGENT,
-        "claude-cli/2.1.325 (external, cli)"
+        "claude-cli/2.1.336 (external, cli)"
     );
     assert_eq!(
         crate::anthropic::cch::CLAUDE_OAUTH_BILLING_HEADER,
-        "x-anthropic-billing-header: cc_version=2.1.325.ff3; cc_entrypoint=cli; cch=00000;"
+        "x-anthropic-billing-header: cc_version=2.1.336.dd5; cc_entrypoint=cli; cch=00000;"
     );
     assert_eq!(
         CLAUDE_OAUTH_IDENTITY,

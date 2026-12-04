@@ -55325,6 +55325,7 @@ pub plakous_tools::ToolProjectionLoweringV2::ClaudeEdit
 pub plakous_tools::ToolProjectionLoweringV2::ClaudeReadFile
 pub plakous_tools::ToolProjectionLoweringV2::ClaudeTaskStop
 pub plakous_tools::ToolProjectionLoweringV2::ClaudeWrite
+pub plakous_tools::ToolProjectionLoweringV2::ClaudeWriteUnreadText
 pub plakous_tools::ToolProjectionLoweringV2::CodexApplyPatch
 pub plakous_tools::ToolProjectionLoweringV2::CodexExecCommand
 pub plakous_tools::ToolProjectionLoweringV2::CodexWriteStdin
@@ -58383,6 +58384,7 @@ impl plakous_tools::ToolExposureBinding
 pub const fn plakous_tools::ToolExposureBinding::canonical_identity(&self) -> &plakous_tools::RegisteredToolIdentity
 pub const fn plakous_tools::ToolExposureBinding::exposed_name(&self) -> &plakous_model::identity::ToolName
 pub const fn plakous_tools::ToolExposureBinding::map_digest(&self) -> plakous_model::digest::Digest
+pub fn plakous_tools::ToolExposureBinding::projection(&self) -> core::option::Option<(plakous_tools::ToolProjectionLoweringV2, &str)>
 impl core::clone::Clone for plakous_tools::ToolExposureBinding
 pub fn plakous_tools::ToolExposureBinding::clone(&self) -> Self
 impl core::cmp::Eq for plakous_tools::ToolExposureBinding

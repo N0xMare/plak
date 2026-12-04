@@ -158,7 +158,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "ClaudeOAuth",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "acd6e05d4e50085c08f65d219d4f7cc4cddac2b5c25b6ed789d17c333f3cd309",
+        "fc8ad92f9b447ab9da6a78c772ea4fe1f576c13f9f79e85a3f888dc9812582ca",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
@@ -182,7 +182,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "ClaudeOAuth+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "2fcecb747fc92e6438702a27227ec756644abf994bef6f3bc99efa06a6b34d23",
+        "0bd28f0c88947cef690ca8773fea1ec194b4ad354d7231cace592c600b222b16",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
 ];
@@ -474,6 +474,44 @@ fn preceding_pi_tool_descriptor_bytes_are_preserved() -> Result<(), TestError> {
         )?;
         let descriptor = FrozenToolProjectionDescriptorV2::capture(&preceding)?;
         assert_eq!(digest_hex(&descriptor.encode_v2()?), expected);
+    }
+    Ok(())
+}
+
+/// Claude sessions sealed before the Read hints and unread Write reopen only
+/// through the preceding projection, so it keeps their exact descriptor bytes.
+#[test]
+fn preceding_claude_tool_descriptor_bytes_are_preserved() -> Result<(), TestError> {
+    for (with_topology, expected) in [
+        (
+            false,
+            "acd6e05d4e50085c08f65d219d4f7cc4cddac2b5c25b6ed789d17c333f3cd309",
+        ),
+        (
+            true,
+            "2fcecb747fc92e6438702a27227ec756644abf994bef6f3bc99efa06a6b34d23",
+        ),
+    ] {
+        let extras = if with_topology {
+            vec![
+                ToolName::new("spawn_agent")?,
+                ToolName::new("send_message")?,
+            ]
+        } else {
+            Vec::new()
+        };
+        let frozen = registry(with_topology)?;
+        let preceding = CodingPresentation::Claude.preceding_projection(
+            plakous_tools::JobConfig::default(),
+            frozen.clone(),
+            target()?,
+            &extras,
+            &[],
+        )?;
+        let descriptor = FrozenToolProjectionDescriptorV2::capture(&preceding)?;
+        assert_eq!(digest_hex(&descriptor.encode_v2()?), expected);
+        let current = projection(CodingPresentation::Claude, frozen, with_topology)?;
+        assert_ne!(current.digest(), preceding.digest());
     }
     Ok(())
 }

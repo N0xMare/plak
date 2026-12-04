@@ -1008,7 +1008,7 @@ pub(crate) mod suite {
         ),
         (
             "claude.direct.root",
-            "b63d9a964b15c0a494e0cbb194fc2ff0acb84954987264a1734179f5fd0cac2e",
+            "a92de53524e4f357f036425a2e7c07126918d72e4e0b30c2b19a433edff72461",
         ),
         (
             "openrouter-chat.direct.root",
@@ -1032,7 +1032,7 @@ pub(crate) mod suite {
         ),
         (
             "anthropic-api.direct.root.single-agent",
-            "48407b5ba8b3a80782278e553feb6c6816ff64a2ad8bb0aa1f222ced2296c00d",
+            "c3d87b364ee4f16e3373d7dc615e93a5b6d5cb55784db7f31c34b9c4569c4039",
         ),
     ];
 

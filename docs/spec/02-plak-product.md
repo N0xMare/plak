@@ -4345,6 +4345,10 @@ path. Omit unchanged files, name both sides of moves, and preflight
 the full result before mutation. Whole-file overwrite requires an
 explicit successful attachment-local text read of the unchanged file,
 including paged reads. Compare whole-file content, not mtime.
+Claude Direct Write on enrolled Claude 5 models, on either route, may omit
+the Read for a fully readable text file other than a notebook. A stale
+observation still refuses, and publication still checks the exact preflight
+content. Cells and projections sealed before this keep the read guard.
 Context-checked patches and creation do not.
 SDK expect cannot bypass it; a file created in the same transaction
 does not need a prior read. Successful mutations including no-ops and
@@ -4352,7 +4356,7 @@ both sides of moves consume observations. Resume/reload/fork/import
 and other agents have none. Search, shell, images, process output and
 implicit patch reads do not count, direct or nested.
 
-Unread/stale writes (including races) fail before effects. Binary has
+Other unread writes, stale writes and races fail before effects. Binary has
 no text observation; advise separate remove/create. Over-limit files,
 directories and non-directory ancestors refuse with the matching
 remedy, indexed by operation for SDK. Preserve containment/I/O errors;
@@ -4373,7 +4377,11 @@ registers view_image even for an unsupported model (refuse at call).
 Native Code Mode nests view_image; only `image()` returns its result.
 Claude Direct Read emits an image only on an admitted model; otherwise it
 refuses rather than returning it as text, as do cell Read and pi read.
-PDF and output/skill path exceptions use text pagination. Apply the
+PDF and output/skill path exceptions use text pagination. Claude Direct Read
+accepts the PDF page-range field but refuses page extraction as unsupported.
+Its large-file hint does not bypass file or result bounds. Exact reopen
+re-qualifies the preceding Claude Read and Write only by reconstructing the
+identical cell-menu projection. Apply the
 workspace file bound before sniffing, with its resource-limit refusal;
 there is no separate image-source limit. Bound encoded result separately
 from attachments. Keep fitting valid image bytes, convert first GIF

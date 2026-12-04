@@ -12,7 +12,8 @@ use plakous_model::{
 
 use crate::registry::RegistryProvenance;
 use crate::{
-    RegisteredToolIdentity, ToolContext, ToolOutcome, ToolRuntimeError, ValidatedArguments,
+    RegisteredToolIdentity, ToolContext, ToolOutcome, ToolProjectionLoweringV2, ToolRuntimeError,
+    ValidatedArguments,
 };
 
 /// Owned future returned by an object-safe [`ToolExecutor`].
@@ -284,7 +285,19 @@ impl ToolInvocation {
             canonical_identity: self.identity.clone(),
             exposed_name,
             map_digest,
+            projection: None,
         });
+        self
+    }
+
+    pub(crate) fn with_projection(
+        mut self,
+        lowering: ToolProjectionLoweringV2,
+        model: &str,
+    ) -> Self {
+        if let Some(exposure) = &mut self.exposure {
+            exposure.projection = Some((lowering, Arc::from(model)));
+        }
         self
     }
 
@@ -349,9 +362,19 @@ pub struct ToolExposureBinding {
     canonical_identity: RegisteredToolIdentity,
     exposed_name: ToolName,
     map_digest: Digest,
+    projection: Option<(ToolProjectionLoweringV2, Arc<str>)>,
 }
 
 impl ToolExposureBinding {
+    /// Returns the lowering and model selected by the frozen projection, if any.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn projection(&self) -> Option<(ToolProjectionLoweringV2, &str)> {
+        self.projection
+            .as_ref()
+            .map(|(lowering, model)| (*lowering, model.as_ref()))
+    }
+
     /// Returns the exact registered identity selected for execution.
     #[must_use]
     pub const fn canonical_identity(&self) -> &RegisteredToolIdentity {
@@ -378,6 +401,7 @@ impl fmt::Debug for ToolExposureBinding {
             .field("canonical_identity", &self.canonical_identity)
             .field("exposed_name", &self.exposed_name)
             .field("map_digest", &self.map_digest)
+            .field("projection", &self.projection)
             .finish()
     }
 }

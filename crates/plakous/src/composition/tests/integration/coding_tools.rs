@@ -2990,6 +2990,21 @@ async fn search_reports_entries_it_could_not_traverse_instead_of_failing() -> Te
 fn claude_standard_projection(
     registry: plakous_tools::FrozenToolRegistry,
 ) -> TestResult<plakous_tools::ToolProjectionMap> {
+    claude_projection_for_model(registry, "claude-test")
+}
+
+fn claude_projection_for_model(
+    registry: plakous_tools::FrozenToolRegistry,
+    model: &str,
+) -> TestResult<plakous_tools::ToolProjectionMap> {
+    claude_projection_with(registry, model, false)
+}
+
+fn claude_projection_with(
+    registry: plakous_tools::FrozenToolRegistry,
+    model: &str,
+    preceding: bool,
+) -> TestResult<plakous_tools::ToolProjectionMap> {
     use crate::composition::CodingPresentationExt as _;
     let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
         DigestDomain::EffectiveProviderConfiguration,
@@ -3002,16 +3017,18 @@ fn claude_standard_projection(
         "anthropic.claude_subscription",
         "anthropic.claude.compat.test",
         "messages-family",
-        "claude-test",
-        "claude-test",
+        model,
+        model,
         effective,
         1,
     )?;
-    Ok(plakous_tools::CodingPresentation::Claude.projection_map(
-        plakous_tools::JobConfig::default(),
-        registry,
-        target,
-    )?)
+    let claude = plakous_tools::CodingPresentation::Claude;
+    let job = plakous_tools::JobConfig::default();
+    Ok(if preceding {
+        claude.preceding_projection(job, registry, target, &[], &[])?
+    } else {
+        claude.projection_map(job, registry, target)?
+    })
 }
 
 fn standard_coding_registry() -> TestResult<plakous_tools::FrozenToolRegistry> {
@@ -3021,6 +3038,161 @@ fn standard_coding_registry() -> TestResult<plakous_tools::FrozenToolRegistry> {
         &mut builder,
     )?;
     Ok(builder.freeze())
+}
+
+fn claude_request(
+    call: u8,
+    name: &str,
+    args: &serde_json::Value,
+) -> TestResult<ToolInvocationRequest> {
+    let ids = ids(call)?;
+    Ok(ToolInvocationRequest::new(
+        ids.run,
+        ids.turn,
+        ids.attempt,
+        ids.call,
+        ToolName::new(name)?,
+        ToolCorrelation::default(),
+        args.to_string(),
+    ))
+}
+
+async fn run_claude_tool(
+    registry: &plakous_tools::FrozenToolRegistry,
+    projection: &plakous_tools::ToolProjectionMap,
+    environment: &Arc<ExecutionEnvironment>,
+    call: u8,
+    name: &str,
+    args: &serde_json::Value,
+) -> TestResult<ToolOutcome> {
+    let (invocation, _) = projection
+        .prepare(claude_request(call, name, args)?)?
+        .into_parts();
+    execute_invocation(
+        registry,
+        Arc::clone(environment),
+        ids(call)?,
+        invocation,
+        CancellationToken::new(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn claude_read_accepts_large_hint_but_refuses_pdf_pages_as_unsupported() -> TestResult {
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("text"), "first\nsecond\n")?;
+    let registry = standard_coding_registry()?;
+    let projection = claude_standard_projection(registry.clone())?;
+    let environment = Arc::new(ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(ids(1)?.run),
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?);
+    let page = run_claude_tool(
+        &registry,
+        &projection,
+        &environment,
+        1,
+        "Read",
+        &json!({"file_path":"text", "allow_large":true, "limit":1}),
+    )
+    .await?;
+    let page: serde_json::Value = serde_json::from_str(text(&page)?)?;
+    assert_eq!(page["content"], "first\n");
+    assert_eq!(page["next_offset"], 2);
+    let request = claude_request(2, "Read", &json!({"file_path":"file.pdf", "pages":"2-4"}))?;
+    let Err(error) = projection.prepare(request) else {
+        return Err("PDF page reading unexpectedly prepared".into());
+    };
+    assert_eq!(error.kind(), ToolRuntimeErrorKind::UnsupportedCapability);
+    assert!(error.message().as_str().contains("PDF page ranges"));
+    // Projections sealed before the hints keep their closed schema.
+    let sealed = claude_projection_with(registry, "claude-test", true)?;
+    for hint in [json!({"pages": "1"}), json!({"allow_large": true})] {
+        let mut args = json!({"file_path": "text"});
+        args.as_object_mut()
+            .ok_or("object")?
+            .extend(hint.as_object().ok_or("object")?.clone());
+        let Err(error) = sealed.prepare(claude_request(3, "Read", &args)?) else {
+            return Err("sealed Read accepted a hint".into());
+        };
+        assert_eq!(error.kind(), ToolRuntimeErrorKind::InvalidArguments);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_five_write_can_replace_unread_text_but_not_unread_notebooks_or_binary() -> TestResult
+{
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("text"), "original")?;
+    fs::write(root.path().join("legacy"), "original")?;
+    fs::write(root.path().join("notes.IPYNB"), "{}")?;
+    let mut binary = vec![b'a'; 800_000];
+    binary.push(0);
+    fs::write(root.path().join("binary"), &binary)?;
+    let registry = standard_coding_registry()?;
+    let environment = Arc::new(ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(ids(1)?.run),
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?);
+    let modern = claude_projection_for_model(registry.clone(), "claude-opus-5")?;
+    let older = claude_projection_for_model(registry.clone(), "claude-opus-4-8")?;
+    let sealed = claude_projection_with(registry.clone(), "claude-opus-5", true)?;
+    for (call, projection, file, message) in [
+        (1, &modern, "text", None),
+        (2, &older, "legacy", Some("Read")),
+        (7, &sealed, "legacy", Some("Read")),
+        (3, &modern, "notes.IPYNB", Some("Read")),
+        (4, &modern, "binary", Some("is binary")),
+    ] {
+        let result = run_claude_tool(
+            &registry,
+            projection,
+            &environment,
+            call,
+            "Write",
+            &json!({"file_path":file, "content":"replacement"}),
+        )
+        .await?;
+        if let Some(message) = message {
+            assert_eq!(result.kind(), ToolOutcomeKind::Failure);
+            assert!(text(&result)?.contains(message), "{}", text(&result)?);
+        } else {
+            assert_eq!(result.kind(), ToolOutcomeKind::Success);
+        }
+    }
+    run_claude_tool(
+        &registry,
+        &modern,
+        &environment,
+        5,
+        "Read",
+        &json!({"file_path":"text"}),
+    )
+    .await?;
+    fs::write(root.path().join("text"), "changed after Read")?;
+    let stale = run_claude_tool(
+        &registry,
+        &modern,
+        &environment,
+        6,
+        "Write",
+        &json!({"file_path":"text","content":"not written"}),
+    )
+    .await?;
+    assert_eq!(stale.kind(), ToolOutcomeKind::Failure);
+    assert_eq!(fs::read(root.path().join("text"))?, b"changed after Read");
+    assert_eq!(fs::read(root.path().join("legacy"))?, b"original");
+    assert_eq!(fs::read(root.path().join("notes.IPYNB"))?, b"{}");
+    assert_eq!(fs::read(root.path().join("binary"))?, binary);
+    Ok(())
 }
 
 /// Claude `Read` reaches an issued job output file outside the workspace

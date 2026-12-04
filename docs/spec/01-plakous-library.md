@@ -2411,8 +2411,10 @@ vertical's tests bind its canonical OAuth pin fingerprint to profile, notice
 and kill switch. Changing a fingerprinted OAuth fact requires a new profile
 id, notice and kill-switch revision, fresh consent and replacement login.
 Changing notice or risk wording alone requires new acceptance and marker
-rebind, not new login. Changing inference wire facts alone changes
-adapter/reference revisions, not consent. Date-only review changes neither.
+rebind, not new login. Changing behavior-bearing inference wire facts
+alone changes adapter/reference revisions, not consent. Date-only review
+and a client-version refresh that changes only the costume User-Agent and
+billing version change neither, so sealed sessions reopen exactly.
 
 The OpenAI and xAI `oauth_pins.rs` and Anthropic `oauth.rs` modules own
 origins, client ids, scopes, redirects and grant details. All three use
