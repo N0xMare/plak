@@ -4429,24 +4429,30 @@ kills the foreground process. Promotion and the supervisor share one atomic
 foreground/promoted/cancelling decision; a cancellation winner refuses promotion
 and the call reports cancellation, never a running handle. The default
 foreground budget is 30 seconds, bound by `JobConfig` to the environment
-descriptor; explicit start hints clamp to 0..600 seconds with a 250 ms first
-observation. Projected start schemas accept hints above the ceiling so lowering,
-rather than schema validation, performs the clamp. Claude `timeout` is an
+descriptor. A fresh Codex `exec_command` start instead yields after its
+`yield_time_ms`, default 10000 ms and clamped to 250..30000 ms, independent of
+`JobConfig`. For the other vocabularies and for sealed Codex schemas, a start
+without a hint uses the bound default and explicit hints clamp to 0..600 seconds
+with a 250 ms first observation. Projected start schemas accept hints above the
+ceiling so lowering, rather than schema validation, performs the clamp. Claude `timeout` is an
 observation hint, not a kill timer; `run_in_background` selects hint zero. The
 hard session runtime cap defaults to ten hours and is separately bound at
 construction and rebind. Exact reopen uses stored values, not live config. Every
 process tool description, including read/await/stop tools and nested JavaScript,
-Python and native Code Mode catalogs, states the actual bound foreground budget
-in seconds and milliseconds and hard runtime cap in hours. Only the
+Python and native Code Mode catalogs, states the bound hard runtime cap in hours
+and, where the bound foreground budget governs, that budget in seconds and
+milliseconds. Fresh Codex descriptions omit the foreground budget. Only the
 process-starting description states job lifetime and names the route's read,
-await and stop actions. It says running commands promote with an ID, completion
+await and stop actions. It says running commands promote with an ID after the
+foreground budget, or after `yield_time_ms` for a fresh Codex start, completion
 is automatic, and jobs survive turns. Daemons retain work across quit (including
 escalated quit), same-build restart and upgrade; otherwise release stops it.
 Explicit stop, attempt end and hard cap also stop it. Read, await, stop and
 write do not repeat that lifetime or action sentence, including claimed
 descriptions. Compilation and admission use the bound JobConfig; reconstruction
-uses the restored values. Codex's hint description likewise uses the bound
-default, hint ceiling and first-observation minimum.
+uses the restored values. A fresh Codex hint description states its 10000 ms
+default and 250..30000 ms range; a sealed Codex hint description states the
+bound default, hint ceiling and first-observation minimum.
 
 Literal processes keep their 300-second execution duration. A session keeps a
 bounded window of its newest output (the environment's combined output limit,
@@ -4471,8 +4477,9 @@ earned `host_wakes`), the second and subsequent consecutive quiet empty polls
 hold until exit, new output, steer, another own job's terminal change, host
 notice, or a 900-second ceiling. Another own job means a newly terminal promoted
 job since admission, excluding the observed session and inline foreground exits.
-The hold applies to Codex `write_stdin`, `exec_command(session_id)` and the
-canonical plain single-id `process_session_poll`, top-level and nested. Grok
+The hold applies to Codex `write_stdin`, to `exec_command(session_id)` on sealed
+Codex schemas (the only schemas that present it) and to the canonical plain
+single-id `process_session_poll`, top-level and nested. Grok
 `get_command_or_subagent_output`, pi `wait`, canonical
 `read_so_far`/`wait_for_exit` and Claude Bash starts retain their own
 observation windows; they gain Notice preemption, not repeat holds. A canonical
@@ -5646,7 +5653,7 @@ Host-window cells likewise retain output and their watch-based terminal
 independently of abandoned observations. True worker or host loss remains
 outcome-unknown; this does not change recovery classification.
 
-The native local Code Mode parser remains pinned separately from the
+The native local Code Mode parser is pinned separately from the
 model-visible description. Both native profiles adapt upstream exec text
 to the admitted tools, runtime and observation defaults. The minimum
 profile uses compact wording and advertises the image helper when its

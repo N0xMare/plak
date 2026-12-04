@@ -91,9 +91,9 @@ spaces and the final newline.
 
 | File | Bytes | sha256 |
 | --- | ---: | --- |
-| `gpt6/direct.md` | 10753 | `5634a550047cb02d3fae37594b773c08fd9de79a79006ac0e51ef2d171992dee` |
+| `gpt6/direct.md` | 10752 | `1c5e9a6291e9308c616174fa0c57b573098d10c65ce8b47a21d780722276042a` |
 | `gpt6/instructions-template.md` | 25959 | `aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623` |
-| `gpt6/native-ptc.md` | 11172 | `40b341b4ec89ab6657b3ac648ac52e1354272b6806158cca442ca41f329df862` |
+| `gpt6/native-ptc.md` | 11171 | `3a0cb16910cd8598d415447655cd8875297b5e72482903c3fc8cdc0b24598b72` |
 
 `native-ptc.md` is the approved Code Mode base; `direct.md` is its Direct
 delta. Both trim upstream line-end spaces. The full source snapshot is not
@@ -105,8 +105,10 @@ Keep L1–L12, L25–L30, L32–L41, L43–L46, L53, L55–L61, L65–L67,
 L70–L72, L75–L77, L92–L93, L96–L98, L101–L102, L104–L109, L112–L113,
 L116, L118, L122, L127–L131, L141, L143–L147, L149–L152. Trim line-end
 spaces and join retained paragraphs. Omitted material includes frontend,
-visualizations, skills, Apps, Plugins, and wording about unavailable
-approval and input mechanisms.
+visualizations, skills, Apps, Plugins, the remaining writing-style rules
+(L13–L23), the compaction-context paragraph (L114), and wording about
+unavailable approval and input mechanisms. The Coding Style list keeps
+L96–L98 and L101–L102 and re-letters them (a) through (e).
 
 - L39: remove the claim that earlier commentary is collapsed.
 - L57: replace the skill reference with project instruction files.

@@ -88,7 +88,7 @@ max_model_rounds = 512
 # Session-owned process budgets and hard runtime caps.
 [jobs]
 
-# Default process foreground budget before promotion. Bound at session construction and rebind; exact reopen keeps the stored value.
+# Default process foreground budget before promotion. A fresh Codex exec_command start yields after its own yield_time_ms instead and is not governed by this setting. Bound at session construction and rebind; exact reopen keeps the stored value.
 # type: integer · default: 30 · 1..=600
 foreground_seconds = 30
 

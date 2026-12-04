@@ -4370,10 +4370,8 @@ Chat use pi. Exact schemas and lowering live in
 Vendor captures witness vocabulary, not byte parity. Fresh Codex
 omits no-op permissions; frozen fields confer nothing. Codex Direct
 registers view_image even for an unsupported model (refuse at call).
-Native Code Mode exposes view_image only inside the cell, taking a
-`path`; `image(await tools.view_image({path}))` emits its result.
-Claude
-Direct Read emits an image only on an admitted model; otherwise it
+Native Code Mode nests view_image; only `image()` returns its result.
+Claude Direct Read emits an image only on an admitted model; otherwise it
 refuses rather than returning it as text, as do cell Read and pi read.
 PDF and output/skill path exceptions use text pagination. Apply the
 workspace file bound before sniffing, with its resource-limit refusal;
@@ -4407,11 +4405,13 @@ split-call instruction naming the prepared maximum when known
 (chapter 01 sections 6.3, 6.7, 10.2 and 13.1).
 
 Describe actual shell, workspace, observation deadline, tool names,
-omitted output and nonzero exits. Codex starts with a required `cmd`;
+omitted output and nonzero exits. A fresh Codex start requires `cmd`;
 `write_stdin` polls when `chars` is omitted or empty. The start yield
-hint is clamped to its presented range; it never kills the job.
-Exact reopen can re-qualify the preceding sealed process schemas, including
-their old poll form, only by reconstructing the identical projection.
+hint is clamped to its presented range; it never kills the job. Exact
+reopen of a Codex Direct, native Code Mode, js-ptc or py-ptc session
+sealed with the earlier process schemas reconstructs those schemas,
+their `exec_command(session_id)` poll and their lowering, and admits
+them only when the reconstruction reproduces the recorded projection.
 Wait yields on steer, consumes only
 terminal notices. Grok/pi process wait and stop names accept agent IDs
 only with topology grants; agent stop means interrupt, not close.

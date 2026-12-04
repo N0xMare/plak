@@ -1000,7 +1000,7 @@ pub(crate) mod suite {
     const COMPACTION_WIRE_PINS: &[(&str, &str)] = &[
         (
             "codex.direct.root",
-            "9e1a0c171597a10392ffbf6c15e790709aefb9d4f9825efe9e51b344a2f5d9b0",
+            "8c855259ab4b113e69178943e7354177c8f2ebc8cb81fe2a305c6ef9c196f837",
         ),
         (
             "grok.direct.root",
@@ -1024,7 +1024,7 @@ pub(crate) mod suite {
         ),
         (
             "openai-api.direct.root.single-agent",
-            "8008b1fa38c82020b0c1639fe3f556a2566305215d66419f7efdd41d6808ed9c",
+            "bda4ecc369c3a2a808c7ab5f27bb362e463a5c5c18685365838c63297f2280a0",
         ),
         (
             "xai-api.direct.root.single-agent",

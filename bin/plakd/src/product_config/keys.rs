@@ -697,7 +697,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         kind: "integer",
         constraint: "1..=600",
         example: "30",
-        doc: "Default process foreground budget before promotion. Bound at session construction and rebind; exact reopen keeps the stored value.",
+        doc: "Default process foreground budget before promotion. A fresh Codex exec_command start yields after its own yield_time_ms instead and is not governed by this setting. Bound at session construction and rebind; exact reopen keeps the stored value.",
         scope: ConfigScope::Immediate,
     },
     ConfigKey {

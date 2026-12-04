@@ -52,6 +52,7 @@ pub fn output_omitted_marker(omitted: u64) -> String {
 }
 
 const LIFETIME_TAIL_LEAD: &str = "Construction-bound foreground budget:";
+const CODEX_LIFETIME_TAIL_LEAD: &str = "Hard runtime cap:";
 pub(super) const CODEX_PROCESS_ACTIONS: &str = " Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003.";
 
 /// The bound job-lifetime tail [`bound_description`] appended to
@@ -59,7 +60,37 @@ pub(super) const CODEX_PROCESS_ACTIONS: &str = " Wait/read: write_stdin with omi
 pub(crate) fn lifetime_tail(description: &str) -> Option<&str> {
     description
         .find(LIFETIME_TAIL_LEAD)
+        .or_else(|| description.find(CODEX_LIFETIME_TAIL_LEAD))
         .map(|index| description[index..].trim_end())
+}
+
+/// A fresh Codex start yields after its own `yield_time_ms`, never after the
+/// bound foreground budget, so only the hard runtime cap is stated.
+pub(crate) fn codex_bound_description(
+    description: &str,
+    config: plakous_tools::JobConfig,
+    actions: bool,
+) -> String {
+    let description = description
+        .replace(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT, "")
+        .replace(
+            "Background jobs survive the turn; completion is reported automatically.",
+            "",
+        );
+    let tail = if actions {
+        format!(
+            " {}{CODEX_PROCESS_ACTIONS}",
+            PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT
+                .replace("after the foreground budget", "after yield_time_ms")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{} {CODEX_LIFETIME_TAIL_LEAD} {} hours.{tail}",
+        description.trim_end(),
+        config.max_runtime_hours(),
+    )
 }
 
 pub(crate) fn bound_description(

@@ -1139,14 +1139,21 @@ fn every_process_description_states_default_numeric_job_bounds() -> TestResult {
         ProcessToolProjectionKind::ClaudeOAuthBash,
         ProcessToolProjectionKind::GrokTerminal,
     ] {
+        let codex = kind == ProcessToolProjectionKind::CodexUnifiedExec;
         for tool in kind.tools(plakous_tools::JobConfig::default())? {
-            assert!(
+            // A fresh Codex start yields after yield_time_ms, not the job budget.
+            assert_eq!(
                 tool.description().contains("foreground budget: 30 seconds"),
+                !codex,
                 "{}: {}",
                 tool.name(),
                 tool.description()
             );
-            assert!(tool.description().contains("hard runtime cap: 10 hours"));
+            assert!(
+                tool.description()
+                    .to_lowercase()
+                    .contains("hard runtime cap: 10 hours")
+            );
             let shell = matches!(
                 tool.name().as_str(),
                 "bash" | "exec_command" | "run_terminal_command" | "Bash"
@@ -1160,9 +1167,14 @@ fn every_process_description_states_default_numeric_job_bounds() -> TestResult {
                     .description()
                     .contains("Read with get_command_or_subagent_output");
             assert_eq!(action, shell, "{}: {}", tool.name(), tool.description());
+            let lifetime = if codex {
+                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT
+                    .replace("after the foreground budget", "after yield_time_ms")
+            } else {
+                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT.to_owned()
+            };
             assert_eq!(
-                tool.description()
-                    .contains(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT),
+                tool.description().contains(&lifetime),
                 shell,
                 "{} repeats the job-lifetime sentence",
                 tool.name()
@@ -1189,19 +1201,30 @@ fn every_process_description_states_non_default_numeric_job_bounds() -> TestResu
         ProcessToolProjectionKind::ClaudeOAuthBash,
         ProcessToolProjectionKind::GrokTerminal,
     ] {
+        let codex = kind == ProcessToolProjectionKind::CodexUnifiedExec;
         for tool in kind.tools(config)? {
+            assert_eq!(
+                tool.description()
+                    .contains("foreground budget: 47 seconds (47000 ms)"),
+                !codex
+            );
             assert!(
                 tool.description()
-                    .contains("foreground budget: 47 seconds (47000 ms)")
+                    .to_lowercase()
+                    .contains("hard runtime cap: 3 hours")
             );
-            assert!(tool.description().contains("hard runtime cap: 3 hours"));
             let starter = matches!(
                 tool.name().as_str(),
                 "bash" | "exec_command" | "run_terminal_command" | "Bash"
             );
+            let lifetime = if codex {
+                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT
+                    .replace("after the foreground budget", "after yield_time_ms")
+            } else {
+                PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT.to_owned()
+            };
             assert_eq!(
-                tool.description()
-                    .contains(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT),
+                tool.description().contains(&lifetime),
                 starter,
                 "{} repeats the job-lifetime sentence: {}",
                 tool.name(),

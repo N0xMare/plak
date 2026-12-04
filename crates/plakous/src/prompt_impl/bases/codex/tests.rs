@@ -12,12 +12,12 @@ fn gpt6_source_and_approved_bases_are_pinned() {
         PromptPin::new(
             "codex.gpt6.native",
             GPT6_NATIVE,
-            "f532cc32eb3e7161b5efa676d93c5346b2aa9bb56ef838753265fc3364bebabc",
+            "b1797ae380fa15c4509fdce2f20bef5dd05b2c20d4088ffe2375559d0ad2c609",
         ),
         PromptPin::new(
             "codex.gpt6.direct",
             GPT6_DIRECT,
-            "3944f955f350caa2b31c6e698e78752d9aad517e251508f3c7d55c00ababc7f2",
+            "4e08de394aaedf67449cd5a240c008e555f5d1892b60b7c3f2f96c7e6abbbaca",
         ),
     ];
     assert_eq!(drifted_pins(&pins), []);

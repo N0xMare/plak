@@ -744,31 +744,27 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
     assert_eq!(codex[1].name().as_str(), "write_stdin");
     assert_eq!(
         codex[0].description(),
-        text::bound_description(
+        text::codex_bound_description(
             PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION,
             plakous_tools::JobConfig::default(),
-            ProcessToolProjectionKind::CodexUnifiedExec,
             true,
         )
     );
-    assert!(
-        codex[0]
-            .description()
-            .contains(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT)
-    );
+    // A fresh start yields after yield_time_ms, so the job budget is absent.
+    assert!(codex[0].description().contains(
+        "A still-running command continues in the background with its session id after yield_time_ms;"
+    ));
+    assert!(!codex[0].description().contains("foreground budget"));
     assert_eq!(
         codex[1].description(),
-        text::bound_description(
+        text::codex_bound_description(
             PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION,
             plakous_tools::JobConfig::default(),
-            ProcessToolProjectionKind::CodexUnifiedExec,
             false,
         )
     );
     assert!(
-        !codex[1]
-            .description()
-            .contains(PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT),
+        !codex[1].description().contains("still-running command"),
         "write_stdin repeats the job-lifetime sentence: {}",
         codex[1].description()
     );

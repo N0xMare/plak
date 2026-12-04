@@ -1608,67 +1608,67 @@ pub(crate) mod suite {
         ),
         (
             "codex.direct.root.single-agent",
-            "0ecd0f514424ee73dfaf05d5ce912ec3c96ce29e8f4544bc42ccf9217ce17c53",
+            "674b4ad29e7aae145192bd9af44d5d64355d7e1d009e015119debd9fb92398b1",
         ),
         (
             "codex.direct.root",
-            "933f9d18ab3367fcb014ca9b91913014b2bb58bdfcaa4585c028095b2637f644",
+            "f588340074418bd2daa81108c740c569a9b50ce1f4290732616074235472acae",
         ),
         (
             "codex.direct.nested-parent",
-            "6e8ab54881aa991d4a48f8bff59de1802c55c80914bb20f8c000797fd7d6e2b4",
+            "6c38299c2b0e08c7464f08f0be662a8ac70567911437c46a82f142c7ed5ca7af",
         ),
         (
             "codex.direct.child",
-            "3177b9800a39820eb49f5da65383ccfd6cac91000e84454ffd84c9c12586cbff",
+            "a9efc60e1a0959d66fb66995191c500cd38640a67e507a906c6347e4f6e42e6c",
         ),
         (
             "codex.native-ptc.root.single-agent",
-            "f0a60c12123df128254cda43785fce7ed8bf83658463ac5b75b2024cccbc3daa",
+            "a1ffdd1fa19fe282dfeda16cf16bd10eb3c80baf53ff7b4a733fd245cb60297f",
         ),
         (
             "codex.native-ptc.root",
-            "38699cd6a715a6c04d65881a0dec94348d8fc3e2802a4673a380a50809ef7ac3",
+            "e1987c15494b2a49d2d43ad0cc56b13c6c8e20560f657e4ca677f4c7be291eb5",
         ),
         (
             "codex.native-ptc.nested-parent",
-            "3bc09e1f6f77292c27ee2707200fee29149a1a7cf7e8d52d888ef63fcec9c9eb",
+            "63f5da4da8a3fea12339516bcda7ebc260ee78ad8b74febfb9f97090502758fc",
         ),
         (
             "codex.native-ptc.child",
-            "810fb3185538a5058cbc3fc97662a87154c60ad8bde9af575bfd0619a824b592",
+            "6debb127140554089169c5aff2c7a498e43ba7fe42ffedecf6f6f90f92c6cb03",
         ),
         (
             "codex.js-ptc.root.single-agent",
-            "1c5fc7c557c8b39dcd114129c7558bad7c01c054cbc06bdca48afbb247f27dbf",
+            "06682f95519902e40f983b75ac7bcee439bbd243ad0b7ef31d1c0711d1d0ad5a",
         ),
         (
             "codex.js-ptc.root",
-            "3a2cebda77b5abe7a9f2ed87f44e7d3e585e56506389d990a88a213245693f68",
+            "54b9db5d461ab5e4f9f32698b19fe8ba8237c624440856e02803b660f92a53d1",
         ),
         (
             "codex.js-ptc.nested-parent",
-            "311070a1bd8c1a977e52ce5eb4264a98ea9d837216ba64f7192c9f481d1fa5f3",
+            "cd223a2065be76af55a839b3153300cf861fdc51551d29bbf3445eef0a1193a7",
         ),
         (
             "codex.js-ptc.child",
-            "eeb30bee326ffdd2a2f569e4f6d423aee6bdab2cbea5da8782b4e35adcb16fab",
+            "6c1d104c4773332bbb0c1e48bed25ff7e31e3b8cc5a47318593e926c137b183b",
         ),
         (
             "codex.py-ptc.root.single-agent",
-            "7df5ae8272f8aecfe1bc8060bcb5c8fba5777bd95c26e0853cf489b74d562562",
+            "0ac9565fcf3825694112fda7880a86687000bd684945ad1844f5f55953de19f7",
         ),
         (
             "codex.py-ptc.root",
-            "8a28645a6d488c0baac068abe3653c5b8db4053ab420527eaa6a4fc73ae30ddf",
+            "57cf1cd0ebeaef654e4e526af011498b2db7b3531ac06cf14228c946cc115e15",
         ),
         (
             "codex.py-ptc.nested-parent",
-            "63b16c2bae02e18f1abc77fe474a582ed8a4b8a6935593214c7ca7c347158fac",
+            "95cb993106c8bf8c5c5ddde410716e722ccf39d714c8b8668e853ee26d484657",
         ),
         (
             "codex.py-ptc.child",
-            "9d7fdb8d3eed62d45843d8979afa7dd6921cc0e9912f71fa5e963b4cebe02666",
+            "b3c9f72a3def0d463b0b462e7c7d0bf10b35efd797c1206e4bcfc3ad868ac201",
         ),
         (
             "grok.direct.root.single-agent",
@@ -1912,19 +1912,19 @@ pub(crate) mod suite {
         ),
         (
             "openai-api.direct.root.single-agent",
-            "96b5358dd79bca60e2dbe3816e4f538b4d29c7a842c22dffee448ea531e0f905",
+            "a620c4de939df88d318998afcefd7a95bb90e95eb0bd5c65e90ee976c7952f29",
         ),
         (
             "openai-api.native-ptc.root.single-agent",
-            "f2037de1c2c3e6933d9d15d16412463283a69a67aaa650a6d0ecf1a2ee50583f",
+            "69d8f5abcf4cacacad84fc139bba3289523f03fb9f683533ff597e92a4761cd8",
         ),
         (
             "openai-api.js-ptc.root.single-agent",
-            "21e393e26672ff681049a08255ffc26b2e7bf55330dc3ae4a67e9e62e15acf0f",
+            "a1014bb5b4607e38d2583123047b0e977345c38597684e66581f23048d3fd9da",
         ),
         (
             "openai-api.py-ptc.root.single-agent",
-            "22d9698873ea5b2bc27015a8fa87f738c31fa39d1b8a237496ff862aaea7d72a",
+            "698d6e67cf3411b644ecee80f350785fd49724c061152970d435d8c53b4cac58",
         ),
         (
             "xai-api.direct.root.single-agent",

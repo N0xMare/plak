@@ -146,7 +146,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "CodexOAuth",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "dfcf16cef9325d558a0210c0a5060af67132e446c55e259f38dbc6db33aca050",
+        "a8324b24e7923053c7eaa0fdc74ba6b0db919e9df495296da6b74f930d57d798",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
@@ -170,7 +170,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "CodexOAuth+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "77d3407ff96a83456c8899bd332cde9071d36373a57f1394dc24da0e907210da",
+        "3619bf9e5760b9307f138eb07c4562537b082b44051eab2bc1885e7e93e574f3",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
     (

@@ -190,7 +190,11 @@ impl ProcessToolProjectionKind {
             Self::CodexUnifiedExec => Ok(vec![
                 ProjectedProcessTool::new(
                     "exec_command",
-                    &shell(PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION),
+                    &text::codex_bound_description(
+                        PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION,
+                        job_config,
+                        true,
+                    ),
                     if cell {
                         codex_cell_exec_command_schema()
                     } else {
@@ -199,7 +203,11 @@ impl ProcessToolProjectionKind {
                 )?,
                 ProjectedProcessTool::new(
                     "write_stdin",
-                    &bound(PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION),
+                    &text::codex_bound_description(
+                        PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION,
+                        job_config,
+                        false,
+                    ),
                     write_stdin_schema(),
                 )?,
             ]),
@@ -357,7 +365,7 @@ pub(crate) fn codex_exec_command_schema() -> Value {
             },
             "login": {
                 "type": "boolean",
-                "description": "Request login-shell startup. Omit to inherit."
+                "description": "Whether to run the shell with login semantics. Defaults to true; false disables them."
             },
             "max_output_tokens": {
                 "type": "number",

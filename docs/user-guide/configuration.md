@@ -134,7 +134,9 @@ max_runtime_hours = 10
 ```
 
 `foreground_seconds` accepts 1..=600 seconds (default 30). Reaching this budget
-promotes the process to the background; it does not kill it.
+promotes the process to the background; it does not kill it. A fresh Codex
+`exec_command` start is not governed by it: it moves to the background after its
+own `yield_time_ms` (default 10000 ms, 250-30000 ms).
 `max_runtime_hours` accepts 1..=24 hours (default 10) and is the hard runtime cap
 for a background process. Set them with
 `plakd config set jobs.foreground_seconds 60` or

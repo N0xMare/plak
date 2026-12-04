@@ -136,11 +136,11 @@ fn cell_descriptor_v3_identities_pin_every_presentation() -> Result<(), TestErro
         [
             (
                 "codex-native",
-                "b23948d5a4960a63035cb7fa512f8ee4d117289e164ed53bf986cca8635fe4a4".to_owned()
+                "9160e38c38e84eb96948e0739e046c52433aa1ebdcf6e9ec57a325b70e0d1e38".to_owned()
             ),
             (
                 "codex-minimal",
-                "841239cbe93201a862adac1afef027a96c0f63bfa6fa82ddf2036144e3092545".to_owned()
+                "d5382783ac82413a7cd98cedf862877e1aed292d22e7f0fdc56b22fb7687a180".to_owned()
             ),
             (
                 "javascript",

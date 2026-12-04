@@ -101,7 +101,7 @@ requires a gateway restart and never retargets saved sessions.
 | `orchestration.require_review_evidence` | bool | `false` | true or false | When true, adopt_candidate refuses unless its evidence names a subtree attempt that referenced the candidate. |
 | `turn.auto_continue` | bool | `true` | true or false | Wake an idle interactive root when background processes finish or child results or questions arrive. Takes effect immediately; JSONL and children do not auto-continue. |
 | `turn.max_model_rounds` | integer | `512` | 1..=1024 | Model rounds one root turn may run; the next round must answer without tools. A turn has no wall clock, so this is what stops a runaway turn. Takes effect when a session next attaches; a running turn keeps the cap it was admitted under. |
-| `jobs.foreground_seconds` | integer | `30` | 1..=600 | Default process foreground budget before promotion. Bound at session construction and rebind; exact reopen keeps the stored value. |
+| `jobs.foreground_seconds` | integer | `30` | 1..=600 | Default process foreground budget before promotion. A fresh Codex exec_command start yields after its own yield_time_ms instead and is not governed by this setting. Bound at session construction and rebind; exact reopen keeps the stored value. |
 | `jobs.max_runtime_hours` | integer | `10` | 1..=24 | Hard runtime cap per background process. Bound at session construction and rebind; exact reopen keeps the stored value. |
 | `api.full_window` | bool | `false` | true or false | Admit direct API sessions (openai, anthropic, xai-api) under the model's full input window instead of the provider's price threshold. Bound at session construction and rebind; exact reopen keeps the stored value. |
 | `host.reload_requests` | bool | `false` | true or false; home-scoped | Permit this user's own processes to request a hosted-session reload (plakd session reload <session> --expect-binary <id>). The serving host records the outcome and points to the operator-managed host restart; replacing a client does not upgrade its sessions. |
@@ -155,8 +155,9 @@ defense in depth. Changing a ceiling requires a code and spec change.
 Per-account concurrency is home-scoped, launch-bound and not epoch identity.
 Writer mode and cell spawn budget are fixed, not config; retired keys reject.
 
-The `1..=600` foreground budget is promotion, not a kill timer. Render both job bounds
-in every process presentation from the stored construction/rebind values;
+The `1..=600` foreground budget is promotion, not a kill timer. A fresh Codex
+start yield is not governed by it (chapter 01 §8.5). Render the job bounds that
+govern each process presentation from the stored construction/rebind values;
 invalid reopen facts refuse. Separate start/poll/write observation bounds,
 including notice-aware quiet repeats, are in chapter 01 §8.5. JSONL
 `background` is a one-shot action, not a future-call default.
