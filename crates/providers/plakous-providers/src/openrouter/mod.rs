@@ -55,6 +55,8 @@ mod discovery;
 mod execution;
 mod hosted_support;
 mod key_usage;
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) use key_usage::key_usage_probe;
 mod messages;
 mod model;
 mod retrieval;

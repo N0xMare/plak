@@ -522,7 +522,7 @@ impl RelayClient {
             match exchange_hop(&hop, hop_request, limits, &control, fault).await? {
                 Answer::Relayed(response) => return Ok(*response),
                 Answer::Refused(GatewayRefusal::FenceMoved { facts })
-                    if attempt < MAX_FENCE_REPREPARATIONS =>
+                    if !control.exact_fence() && attempt < MAX_FENCE_REPREPARATIONS =>
                 {
                     let Some(moved) = facts.expected_fence().filter(|moved| {
                         moved.account_binding == expected.account_binding

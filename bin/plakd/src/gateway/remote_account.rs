@@ -172,8 +172,6 @@ fn probe(
     selected: &[AccountRef],
     stdout: &mut dyn Write,
 ) -> CliResult<ProcessOutcome> {
-    use plakous::gateway::CredentialProbeFailure as F;
-
     let mut accounts = if selected.is_empty() {
         listed_accounts(&link.address, link.key())?
     } else {
@@ -195,38 +193,15 @@ fn probe(
         let check = runtime
             .block_on(gateway.probe_credential(account.as_str()))
             .map_err(|error| CliFailure::new(error.to_string()))?;
-        let (status, reason) = match check {
-            Ok(()) => {
-                writeln!(stdout, "{account}\tok").map_err(|_| CliFailure::new("stdout failed"))?;
-                continue;
-            }
-            Err(F::NotConfigured) => ("not configured", "credential-missing".to_owned()),
-            Err(F::Expired) => ("expired", "credential-expired".to_owned()),
-            Err(F::Unauthorized) => ("unauthorized", "credential-rejected".to_owned()),
-            Err(F::LoginRequired) => ("unauthorized", "login-required".to_owned()),
-            Err(F::Upstream(code)) => ("unreachable", format!("upstream-http-{code}")),
-            Err(F::InvalidReply) => ("unreachable", "invalid-reply".to_owned()),
-            Err(F::Transport) => ("unreachable", "transport".to_owned()),
-            Err(F::Unsupported) => ("unreachable", "no-pinned-probe".to_owned()),
-            Err(_) => ("unreachable", "gateway".to_owned()),
-        };
-        let message = if status == "unreachable" {
-            failure.get_or_insert(CliFailureKind::GatewayUnavailable);
-            format!(
-                "retry `plakd status --probe {account}` after checking gateway and provider availability"
-            )
-        } else {
-            failure = Some(CliFailureKind::Auth);
-            let command = if crate::product_secrets::is_api_key_account(account.as_str()) {
-                "key set"
-            } else {
-                "login"
-            };
-            format!("run `plakd {command} {account}`")
-        };
-        writeln!(stdout, "{account}\t{status}\t{reason}; {message}")
-            .map_err(|_| CliFailure::new("stdout failed"))?;
+        let kind = render_probe(stdout, account.as_str(), !selected.is_empty(), check)?;
+        if kind.is_some() && failure != Some(CliFailureKind::Auth) {
+            failure = kind;
+        }
     }
+    probe_outcome(failure)
+}
+
+fn probe_outcome(failure: Option<CliFailureKind>) -> CliResult<ProcessOutcome> {
     match failure {
         Some(kind) => Err(CliFailure::classified(
             kind,
@@ -234,6 +209,137 @@ fn probe(
         )),
         None => Ok(ProcessOutcome::Success),
     }
+}
+
+fn render_probe(
+    stdout: &mut dyn Write,
+    account: &str,
+    selected: bool,
+    check: Result<(), plakous::gateway::CredentialProbeFailure>,
+) -> CliResult<Option<CliFailureKind>> {
+    use crate::commands::support::{
+        credential_not_ready_for, credential_status_name, custody_credential_state,
+    };
+    use crate::presentation::CredentialState as S;
+    use plakous::gateway::CredentialProbeFailure as F;
+
+    let Err(failure) = check else {
+        writeln!(stdout, "{account}\tok").map_err(|_| CliFailure::new("stdout failed"))?;
+        return Ok(None);
+    };
+    let repair = |environment| {
+        if environment && let Some(variable) = crate::home::secrets::env_var_for_account(account) {
+            return format!(
+                "{}; replace it, or unset it at the gateway and run `plakd key set {account}`",
+                environment_override_message(variable)
+            );
+        }
+        let command = if crate::product_secrets::is_api_key_account(account) {
+            "key set"
+        } else {
+            "login"
+        };
+        format!("run `plakd {command} {account}`")
+    };
+    let retry = || {
+        format!(
+            "retry `plakd status --probe {account}` after checking gateway and provider availability"
+        )
+    };
+    let auth = Some(CliFailureKind::Auth);
+    let unavailable = Some(CliFailureKind::GatewayUnavailable);
+    let (status, reason, message, kind) = match failure {
+        F::NotConfigured => (
+            "not configured",
+            "credential-missing".to_owned(),
+            repair(false),
+            selected.then_some(CliFailureKind::Auth),
+        ),
+        F::Unsupported => (
+            "not verifiable",
+            "no-pinned-probe".to_owned(),
+            "this route has no non-inference probe".to_owned(),
+            None,
+        ),
+        F::NotReady(state) => {
+            let state = custody_credential_state(state);
+            let (status, kind) = match state {
+                S::RefreshRequired => ("expired", auth),
+                S::Refreshing => ("unreachable", unavailable),
+                _ => ("unauthorized", auth),
+            };
+            (
+                status,
+                credential_status_name(state).to_owned(),
+                credential_not_ready_for(account, state)
+                    .message()
+                    .to_owned(),
+                kind,
+            )
+        }
+        F::Unauthorized { environment } => (
+            "unauthorized",
+            "credential-rejected".to_owned(),
+            repair(environment),
+            auth,
+        ),
+        F::ProvisioningKey { environment } => (
+            "unauthorized",
+            "provisioning-key".to_owned(),
+            format!("use an inference key; {}", repair(environment)),
+            auth,
+        ),
+        F::LimitExhausted => (
+            "unauthorized",
+            "key-limit-exhausted".to_owned(),
+            "raise the key limit in OpenRouter or wait for it to reset".to_owned(),
+            auth,
+        ),
+        F::ScopeNotVerifiable => (
+            "not verifiable",
+            "usage-scope-forbidden".to_owned(),
+            "the grant may still authorize inference; check its scopes before replacing it"
+                .to_owned(),
+            unavailable,
+        ),
+        F::ScopeDenied => (
+            "unreachable",
+            "gateway-scope-denied".to_owned(),
+            "use a gateway caller with relay scope for this account".to_owned(),
+            unavailable,
+        ),
+        F::FenceMoved | F::CredentialChanged => (
+            "unreachable",
+            "credential-changed".to_owned(),
+            format!("retry `plakd status --probe {account}` once the credential settles"),
+            unavailable,
+        ),
+        F::AccountChanged => (
+            "unreachable",
+            "account-changed".to_owned(),
+            format!(
+                "verify the account selection before retrying `plakd status --probe {account}`"
+            ),
+            unavailable,
+        ),
+        F::Upstream(code) => (
+            "unreachable",
+            format!("upstream-http-{code}"),
+            retry(),
+            unavailable,
+        ),
+        F::InvalidReply => (
+            "unreachable",
+            "invalid-reply".to_owned(),
+            retry(),
+            unavailable,
+        ),
+        F::Transport => ("unreachable", "transport".to_owned(), retry(), unavailable),
+        _ => ("unreachable", "gateway".to_owned(), retry(), unavailable),
+    };
+    writeln!(stdout, "{account}\t{status}\t{reason}; {message}")
+        .map_err(|_| CliFailure::new("stdout failed"))?;
+    Ok(kind)
 }
 
 fn remove_account(
@@ -813,16 +919,17 @@ fn unexpected<T>(response: AdminResponse) -> CliResult<T> {
 fn refusal_text(refusal: &AdminRefusal) -> String {
     match refusal {
         AdminRefusal::EnvironmentOverride { variable } => {
-            format!(
-                "the gateway environment variable {} overrides the stored key",
-                variable.as_str()
-            )
+            environment_override_message(variable.as_str())
         }
         AdminRefusal::LocalAdminRequired {} => {
             "replacing an account or this verb needs the local administrator".to_owned()
         }
         other => format!("{other:?}").to_lowercase().replace(' ', "_"),
     }
+}
+
+fn environment_override_message(variable: &str) -> String {
+    format!("the gateway environment variable {variable} overrides the stored key")
 }
 
 fn credential_word(status: CredentialStatus) -> &'static str {
@@ -838,3 +945,6 @@ fn credential_word(status: CredentialStatus) -> &'static str {
         CredentialStatus::Revoked => "revoked",
     }
 }
+
+#[cfg(test)]
+mod probe_tests;

@@ -414,17 +414,28 @@ fn platform_authorization(source: &XaiPlatformKeySource) -> Result<HeaderValue, 
         .map_err(|_| list_error("credential is unavailable"))
 }
 
+fn model_list_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    headers
+}
+
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) fn models_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        XAI_PLATFORM_API_KEY_ORIGIN,
+        XAI_MODELS_PATH,
+        model_list_headers(),
+    )
+}
+
 pub(in crate::xai) async fn get_models(
     client: &Client,
     origin: Origin,
     authorization: HeaderValue,
     deadline: Instant,
 ) -> Result<Vec<u8>, XaiApiModelError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("accept"),
-        HeaderValue::from_static("application/json"),
-    );
+    let mut headers = model_list_headers();
     headers.insert(HeaderName::from_static("authorization"), authorization);
     crate::exchange::catalog::get_page(
         client,

@@ -19,6 +19,15 @@ mod renewal;
 mod resolver;
 mod verify;
 
+#[cfg(feature = "gateway-client")]
+pub(crate) fn catalog_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        OPENAI_CHATGPT_ORIGIN,
+        catalog_source::catalog_path(),
+        base_headers(),
+    )
+}
+
 use crate::auth::native_auth::usage_credential_refusal;
 pub(in crate::openai) use authorization::NativeCodexAuthorization;
 pub(in crate::openai) use catalog_source::CodexCatalogSource;

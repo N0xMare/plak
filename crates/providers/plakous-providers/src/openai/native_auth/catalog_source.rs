@@ -25,6 +25,13 @@ use super::{
 };
 use crate::auth::custody::CredentialField;
 
+pub(super) fn catalog_path() -> String {
+    format!(
+        "{OPENAI_CODEX_MODELS_PATH}?client_version={}",
+        crate::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION
+    )
+}
+
 /// The exact catalog inputs a resolver and its models share, so a running
 /// model renews its receipt through the same resolution that admitted it.
 #[derive(Clone)]
@@ -165,10 +172,7 @@ impl CodexCatalogSource {
         // The backend versions the catalog projection from the exact native
         // client release. A fabricated future version can hide otherwise
         // admitted models, so this must remain bound to the reviewed profile.
-        let path = format!(
-            "{OPENAI_CODEX_MODELS_PATH}?client_version={}",
-            crate::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION
-        );
+        let path = catalog_path();
         let reply = execute_catalog_bounded(
             &self.client,
             &self.manager.endpoints.chatgpt_origin,

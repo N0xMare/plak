@@ -76,6 +76,8 @@ pub struct ExchangeControl {
     deadline: Instant,
     body_deadline: Option<Instant>,
     fresh_connection: bool,
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    exact_fence: bool,
 }
 
 impl ExchangeControl {
@@ -93,6 +95,8 @@ impl ExchangeControl {
             deadline,
             body_deadline: Some(deadline),
             fresh_connection: false,
+            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+            exact_fence: false,
         }
     }
 
@@ -106,6 +110,8 @@ impl ExchangeControl {
             deadline,
             body_deadline: None,
             fresh_connection: false,
+            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+            exact_fence: false,
         }
     }
 
@@ -114,6 +120,19 @@ impl ExchangeControl {
     pub const fn with_body_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.body_deadline = deadline;
         self
+    }
+
+    /// Refuse a changed gateway fence instead of using a newer generation.
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    #[must_use]
+    pub const fn with_exact_fence(mut self) -> Self {
+        self.exact_fence = true;
+        self
+    }
+
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    pub(in crate::transport) const fn exact_fence(&self) -> bool {
+        self.exact_fence
     }
 
     /// Bypasses idle pool checkout for this exchange without changing the

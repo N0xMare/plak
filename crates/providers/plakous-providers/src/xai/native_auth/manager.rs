@@ -6,18 +6,16 @@ use super::{
     Arc, AsyncMutex, AuthEndpoints, AuthTransportError, BrowserLoginFlow, Bytes, CallbackBinding,
     CatalogReceiptCore, Client, CredentialGeneration, CredentialRefreshObserver, CredentialSlotId,
     CredentialStatus, DeviceResponse, Duration, GrokCodingProfile, HEADER_AUTHORIZATION,
-    HEADER_GROK_CLIENT_MODE, HEADER_GROK_CLIENT_VERSION, HEADER_X_USER_ID, HEADER_XAI_TOKEN_AUTH,
-    HeaderMap, HeaderValue, Instant, JwksCache, JwksResolvePolicy, LOGIN_TIMEOUT, LanguageModel,
-    MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, ManagerCore, Method,
-    ModelFamilyId, ModelId, Mutex, Origin, PLAKOUS_XAI_CLIENT_MODE, PathBuf, PkceS256,
-    PrivateCredentialStore, PrivateStoreError, Request, SUPERGROK_CLIENT_COMPATIBILITY_VERSION,
-    SecretString, StandardXaiHttpConfig, StoredTokens, SubscriptionRequestGate,
-    SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
-    Timestamp, XAI_GROK_COMPATIBILITY_PROFILE, XAI_LOOPBACK_REDIRECT, XAI_OAUTH, XAI_OAUTH_SCOPE,
-    XAI_PUBLIC_CLIENT_ID, XAI_RESPONSES_ADAPTER_REVISION, XAI_TOKEN_AUTH_VALUE, XaiBrowserLogin,
-    XaiCompatibilityAcceptance, XaiDeviceLogin, XaiDialect, XaiGrokSubscriptionRoute,
-    XaiLanguageModel, XaiModel, XaiModelResolutionEvidence, XaiNativeAuthError,
-    XaiNativeCatalogReceipt, XaiRemoteBrowserLogin, XaiResolvedModel,
+    HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy, LOGIN_TIMEOUT,
+    LanguageModel, MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, ManagerCore,
+    Method, ModelFamilyId, ModelId, Mutex, Origin, PathBuf, PkceS256, PrivateCredentialStore,
+    PrivateStoreError, Request, SecretString, StandardXaiHttpConfig, StoredTokens,
+    SubscriptionRequestGate, SubscriptionUsageCredentialState, SubscriptionUsageRead,
+    SubscriptionUsageUnavailable, Timestamp, XAI_GROK_COMPATIBILITY_PROFILE, XAI_LOOPBACK_REDIRECT,
+    XAI_OAUTH, XAI_OAUTH_SCOPE, XAI_PUBLIC_CLIENT_ID, XAI_RESPONSES_ADAPTER_REVISION,
+    XaiBrowserLogin, XaiCompatibilityAcceptance, XaiDeviceLogin, XaiDialect,
+    XaiGrokSubscriptionRoute, XaiLanguageModel, XaiModel, XaiModelResolutionEvidence,
+    XaiNativeAuthError, XaiNativeCatalogReceipt, XaiRemoteBrowserLogin, XaiResolvedModel,
     XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus, auth_profile_id, authorization_url,
     bearer_header, bind_loopback_listener, decode_json, fmt, is_subscription_coding_model_id,
     native_route_authority, network_failure, refuse_retired_payload, sensitive_header_value,
@@ -420,21 +418,9 @@ impl XaiNativeAuthManager {
                 .unwrap_or_else(|_| unreachable!("Unix epoch is a valid timestamp")),
             reason,
         };
-        let mut headers = HeaderMap::new();
+        let mut headers = super::usage_base_headers();
         headers.insert(HEADER_AUTHORIZATION, authorization);
         headers.insert(HEADER_X_USER_ID, subject);
-        headers.insert(
-            HEADER_XAI_TOKEN_AUTH,
-            HeaderValue::from_static(XAI_TOKEN_AUTH_VALUE),
-        );
-        headers.insert(
-            HEADER_GROK_CLIENT_VERSION,
-            HeaderValue::from_static(SUPERGROK_CLIENT_COMPATIBILITY_VERSION),
-        );
-        headers.insert(
-            HEADER_GROK_CLIENT_MODE,
-            HeaderValue::from_static(PLAKOUS_XAI_CLIENT_MODE),
-        );
         let usage_endpoint = self.core.endpoints.usage();
         let Ok(request) = Request::new(
             Origin::parse(&usage_endpoint.origin)

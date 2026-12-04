@@ -43,10 +43,17 @@ pub struct OpenRouterKeyUsage {
     usage_monthly: Option<f64>,
     credit_decimals: [Option<String>; 6],
     is_free_tier: Option<bool>,
+    is_provisioning_key: bool,
     include_byok_in_limit: Option<bool>,
 }
 
 impl OpenRouterKeyUsage {
+    /// Whether the provider marks the key as provisioning/management-only.
+    #[must_use]
+    pub const fn is_provisioning_key(&self) -> bool {
+        self.is_provisioning_key
+    }
+
     /// Returns when the bounded response was fully observed.
     #[must_use]
     pub const fn observed_at(&self) -> Timestamp {
@@ -160,11 +167,15 @@ struct KeyEnvelope {
     data: KeyData,
 }
 
-/// Only the documented allowance fields are read. `rate_limit` is deprecated
+/// Only documented allowance and key-class fields are read. `rate_limit` is deprecated
 /// and `label` (which can carry a masked key fragment) is never decoded;
 /// unknown fields are ignored, not invented.
 #[derive(Deserialize)]
 struct KeyData {
+    #[serde(default)]
+    is_provisioning_key: Option<bool>,
+    #[serde(default)]
+    is_management_key: Option<bool>,
     #[serde(default)]
     limit: Option<Box<serde_json::value::RawValue>>,
     #[serde(default)]
@@ -241,6 +252,8 @@ pub fn decode_openrouter_key_usage(
         usage_monthly,
         credit_decimals,
         is_free_tier: data.is_free_tier,
+        is_provisioning_key: data.is_provisioning_key.unwrap_or(false)
+            || data.is_management_key.unwrap_or(false),
         include_byok_in_limit: data.include_byok_in_limit,
     })
 }
@@ -250,6 +263,21 @@ fn bounded_text(value: Option<String>) -> Option<String> {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty() && value.len() <= 128)
         .filter(|value| !value.chars().any(char::is_control))
+}
+
+fn key_usage_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    headers
+}
+
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) fn key_usage_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        crate::openrouter::route::OPENROUTER_PLATFORM_ORIGIN,
+        OPENROUTER_KEY_USAGE_PATH,
+        key_usage_headers(),
+    )
 }
 
 impl OpenRouterChatRoute {
@@ -282,11 +310,7 @@ impl OpenRouterChatRoute {
             .ok_or(OpenRouterKeyUsageError::InvalidPolicy)?;
         let origin = Origin::parse(self.identity().origin().as_str())
             .map_err(|_| OpenRouterKeyUsageError::InvalidPolicy)?;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("accept"),
-            HeaderValue::from_static("application/json"),
-        );
+        let mut headers = key_usage_headers();
         headers.insert(
             HeaderName::from_static("authorization"),
             sensitive_header_value(key.into_header_bytes())

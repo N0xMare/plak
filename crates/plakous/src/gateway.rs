@@ -14,6 +14,8 @@ mod api_canary;
 mod client;
 mod credential_probe;
 pub mod server;
+#[cfg(all(test, feature = "codex"))]
+pub(crate) mod test_upstream;
 
 pub use api_canary::{ApiCanaryFailure, PreparedApiCanary};
 pub use client::{CustodiedKeySource, GatewayCustody};

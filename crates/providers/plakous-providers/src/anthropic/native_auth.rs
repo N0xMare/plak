@@ -106,11 +106,16 @@ fn oauth_control_headers(stored: &StoredTokens) -> Result<HeaderMap, Subscriptio
 fn oauth_control_headers_with(
     field: CredentialField,
 ) -> Result<HeaderMap, SubscriptionUsageUnavailable> {
-    let mut headers = HeaderMap::new();
     let Ok(authorization) = sensitive_header_value(field.into_header_bytes()) else {
         return Err(SubscriptionUsageUnavailable::InvalidResponse);
     };
+    let mut headers = oauth_control_base_headers();
     headers.insert(HEADER_AUTHORIZATION, authorization);
+    Ok(headers)
+}
+
+fn oauth_control_base_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
     headers.insert(HEADER_ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(
         HEADER_CONTENT_TYPE,
@@ -132,7 +137,16 @@ fn oauth_control_headers_with(
         HeaderName::from_static("x-app"),
         HeaderValue::from_static("cli"),
     );
-    Ok(headers)
+    headers
+}
+
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) fn usage_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        CLAUDE_OAUTH_MESSAGES_ORIGIN,
+        CLAUDE_SUBSCRIPTION_USAGE_PATH,
+        oauth_control_base_headers(),
+    )
 }
 
 fn attach_claude_profile(

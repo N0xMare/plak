@@ -3,7 +3,7 @@
 //! store with an equal binding, and its exchanges (and a key-holding route's)
 //! reach the upstream byte for byte as they do directly.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use plakous_model::{
@@ -12,12 +12,15 @@ use plakous_model::{
     ModelOperationRoot, ModelPreparationContext, ModelRequest, Provenance, RequestMetadata, RunId,
     SessionId, SessionLineage, TextBlock, TurnId, ValidationMode,
 };
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
 use crate::gateway::GatewayCustody;
 use crate::gateway::pins::openai::{CODEX_CREDENTIAL_HEADERS, CODEX_UPSTREAM_PINS};
 use crate::gateway::server::{InProcessGateway, LocalCustody, new_instance};
+#[cfg(feature = "claude")]
+use crate::gateway::test_upstream::Respond;
+use crate::gateway::test_upstream::{Upstream, upstream_with};
 use crate::subscriptions::custody::SubscriptionCustodian;
 use crate::subscriptions::state::tests::child_catalog::{MODEL, seed, selection};
 use crate::subscriptions::{
@@ -28,19 +31,6 @@ use crate::subscriptions::{
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const CHATGPT: &str = "https://chatgpt.com/";
-
-/// A loopback TLS upstream recording each whole request: the Codex and
-/// SuperGrok catalog and usage reads answer their fixtures, every other
-/// request a final `400`.
-struct Upstream {
-    client: plakous_providers::transport::Client,
-    origin: plakous_providers::transport::Origin,
-    requests: Arc<Mutex<Vec<Vec<u8>>>>,
-}
-
-/// How a fixture upstream answers one whole request: status line,
-/// content type and body.
-type Respond = Arc<dyn Fn(&[u8]) -> (&'static str, &'static str, Vec<u8>) + Send + Sync>;
 
 async fn upstream() -> TestResult<Upstream> {
     upstream_with(Arc::new(|request: &[u8]| {
@@ -65,192 +55,6 @@ fn fixture_reply(request: &[u8]) -> (&'static str, Vec<u8>) {
             br#"{"error":{"message":"fixture refusal","type":"invalid_request_error"}}"#.to_vec(),
         )
     }
-}
-
-#[cfg(feature = "openrouter")]
-#[tokio::test]
-async fn credential_probe_uses_the_key_read_and_classifies_upstream_outcomes() -> TestResult {
-    use crate::gateway::CredentialProbeFailure as F;
-    use crate::gateway::pins::openrouter::{
-        OPENROUTER_CREDENTIAL_HEADERS, OPENROUTER_UPSTREAM_PINS,
-    };
-    use plakous_providers::auth::api_key::{ApiKey, CredentialProviderTag};
-    use plakous_providers::auth::custody::{
-        CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey,
-        LocalKeyCustodian, LocalKeyStore,
-    };
-    use plakous_providers::transport::{Client, Limits, Origin};
-
-    struct Keys;
-    impl LocalKeyStore for Keys {
-        fn key(&self, slot: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
-            (slot.as_str() != "openrouter/missing")
-                .then(|| {
-                    Ok(LocalKey {
-                        key: ApiKey::new(slot.as_str().split('/').next_back().unwrap_or_default())
-                            .map_err(|_| CustodyError::Store)?,
-                        source: KeySource::File,
-                        env_var: None,
-                    })
-                })
-                .transpose()
-        }
-    }
-
-    let upstream = upstream_with(Arc::new(|request| {
-        let wire = String::from_utf8_lossy(request);
-        let (status, body) = if wire.starts_with("GET /api/v1/key ") {
-            match wire
-                .lines()
-                .find_map(|line| line.strip_prefix("authorization: Bearer "))
-            {
-                Some("ok") => ("200 OK", r#"{"data":{"label":"fixture"}}"#),
-                Some("expired") => (
-                    "401 Unauthorized",
-                    r#"{"error":{"code":"api_key_expired"}}"#,
-                ),
-                Some("bad") => (
-                    "401 Unauthorized",
-                    r#"{"error":{"message":"fixture-secret"}}"#,
-                ),
-                Some("down") => ("503 Service Unavailable", "{}"),
-                Some("invalid") => ("200 OK", "<html>sign in</html>"),
-                _ => ("400 Bad Request", "{}"),
-            }
-        } else {
-            // Catalog access can succeed even for an inference-invalid key.
-            ("200 OK", r#"{"data":[]}"#)
-        };
-        (status, "application/json", body.as_bytes().to_vec())
-    }))
-    .await?;
-    let keys = LocalKeyCustodian::new(Arc::new(Keys), |_| {
-        Some(KeyInjection {
-            provider: CredentialProviderTag::OpenRouterPlatform,
-            header: "authorization",
-            form: KeyHeaderForm::Bearer,
-        })
-    });
-    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(
-        "openrouter",
-        Arc::new(keys),
-        OPENROUTER_UPSTREAM_PINS,
-    );
-    let client = Client::new_http1(Limits::default())?.with_test_dial_override(
-        Origin::parse("https://openrouter.ai")?,
-        upstream.origin.clone(),
-        upstream.client.clone(),
-    );
-    let gateway =
-        GatewayCustody::connect(InProcessGateway::endpoint(custody, client), None, |_| {
-            Some(OPENROUTER_CREDENTIAL_HEADERS)
-        })?;
-    for (account, outcome) in [
-        ("openrouter/ok", Ok(())),
-        ("openrouter/expired", Err(F::Expired)),
-        ("openrouter/bad", Err(F::Unauthorized)),
-        ("openrouter/down", Err(F::Upstream(503))),
-        ("openrouter/invalid", Err(F::InvalidReply)),
-        ("openrouter/missing", Err(F::NotConfigured)),
-    ] {
-        assert_eq!(
-            gateway.probe_credential(account).await,
-            outcome,
-            "{account}"
-        );
-    }
-    let requests = upstream.requests.lock().map_err(|_| "recorded requests")?;
-    assert_eq!(requests.len(), 5);
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.starts_with(b"GET /api/v1/key "))
-    );
-    Ok(())
-}
-
-/// A loopback TLS upstream answering each whole request with `respond`.
-async fn upstream_with(respond: Respond) -> TestResult<Upstream> {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
-    let certificate = cert.der().clone();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
-        signing_key.serialize_der(),
-    ));
-    let server = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], key)?;
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(certificate.clone())?;
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let identity =
-        plakous_providers::transport::TlsConfigIdentity::from_parts(1, &[certificate.as_ref()])?;
-    let client = plakous_providers::transport::Client::with_tls_config_and_identity(
-        plakous_providers::transport::Limits::default(),
-        tls,
-        identity,
-    )?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = plakous_providers::transport::Origin::parse(&format!(
-        "https://{}/",
-        listener.local_addr()?
-    ))?;
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let acceptor = acceptor.clone();
-            let recorded = Arc::clone(&recorded);
-            let respond = Arc::clone(&respond);
-            tokio::spawn(async move {
-                let Ok(mut stream) = acceptor.accept(stream).await else {
-                    return;
-                };
-                let mut request = Vec::new();
-                let mut buffer = [0_u8; 8192];
-                loop {
-                    if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-                        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                        let length = head
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length: "))
-                            .and_then(|value| value.trim().parse::<usize>().ok())
-                            .unwrap_or(0);
-                        if request.len() >= end + 4 + length {
-                            break;
-                        }
-                    }
-                    match stream.read(&mut buffer).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(read) => request.extend_from_slice(&buffer[..read]),
-                    }
-                }
-                let (status, content_type, body) = respond(&request);
-                recorded
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(request);
-                let head = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes()).await;
-                let _ = stream.write_all(&body).await;
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-    Ok(Upstream {
-        client,
-        origin,
-        requests,
-    })
 }
 
 fn catalog_body() -> Vec<u8> {
@@ -297,17 +101,6 @@ fn grok_usage_body() -> Vec<u8> {
 
 /// The SuperGrok model the fixture catalog admits.
 const GROK_MODEL: &str = "grok-4.5";
-
-impl Upstream {
-    fn take(&self) -> Vec<Vec<u8>> {
-        std::mem::take(
-            &mut *self
-                .requests
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
-}
 
 fn limits() -> TestResult<SubscriptionRequestLimits> {
     Ok(SubscriptionRequestLimits::new(

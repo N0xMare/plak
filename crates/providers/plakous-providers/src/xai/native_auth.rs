@@ -961,6 +961,32 @@ fn insert_subscription_catalog_headers(headers: &mut HeaderMap, subject: HeaderV
     );
 }
 
+fn usage_base_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        HEADER_XAI_TOKEN_AUTH,
+        HeaderValue::from_static(XAI_TOKEN_AUTH_VALUE),
+    );
+    headers.insert(
+        HEADER_GROK_CLIENT_VERSION,
+        HeaderValue::from_static(SUPERGROK_CLIENT_COMPATIBILITY_VERSION),
+    );
+    headers.insert(
+        HEADER_GROK_CLIENT_MODE,
+        HeaderValue::from_static(PLAKOUS_XAI_CLIENT_MODE),
+    );
+    headers
+}
+
+#[cfg(feature = "gateway-client")]
+pub(crate) fn usage_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        crate::xai::SUPERGROK_RESPONSES_ORIGIN,
+        crate::xai::subscription_usage::GROK_SUBSCRIPTION_USAGE_PATH,
+        usage_base_headers(),
+    )
+}
+
 fn bearer_header(token: &str) -> Result<HeaderValue, XaiNativeAuthError> {
     let field = crate::auth::custody::CredentialField::bearer(token.as_bytes());
     sensitive_header_value(field.into_header_bytes()).map_err(|_| XaiNativeAuthError::Request)

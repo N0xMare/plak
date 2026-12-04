@@ -229,9 +229,15 @@ Before a release or live run, use `plakd status --probe` to check the gateway's
 account roster, or select accounts, for example
 `plakd status --probe openrouter claude/work`. This contacts the providers
 through the gateway without running inference. It can renew OAuth tokens that
-are due. Non-OK rows include a reason and a command to retry or replace the
-credential. The command exits nonzero if a check fails. A passing check
-confirms acceptance at the checked endpoint, not model access or quota.
+are due. Non-OK rows include a reason and a remedy where applicable. Missing
+credentials are informational unless explicitly selected; routes without a
+pinned probe are also informational. Other failed checks exit nonzero.
+
+For OpenAI, Anthropic and xAI API keys, a passing model-list check proves the
+key authenticates, **not** that it can run inference. OpenRouter's key check
+also refuses provisioning keys and exhausted key limits. A Claude
+inference-only login may not permit the usage read; a usage-scope refusal
+reports `not verifiable`, not `unauthorized`.
 
 `plakd status` reads local state only; it makes no provider request and prints no
 secrets. Up to two tables, `Ready` and `Setup needed`, with four columns. A

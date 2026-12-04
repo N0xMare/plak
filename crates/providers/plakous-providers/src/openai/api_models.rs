@@ -226,17 +226,29 @@ fn platform_credential(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn model_list_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    headers
+}
+
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) fn models_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        OPENAI_PLATFORM_ORIGIN,
+        OPENAI_MODELS_PATH,
+        model_list_headers(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn get_models(
     client: &Client,
     origin: Origin,
     credential: crate::auth::custody::CredentialField,
     deadline: Instant,
 ) -> Result<Vec<u8>, OpenAiError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("accept"),
-        HeaderValue::from_static("application/json"),
-    );
+    let mut headers = model_list_headers();
     headers.insert(
         HeaderName::from_static("authorization"),
         sensitive_header_value(credential.into_header_bytes())

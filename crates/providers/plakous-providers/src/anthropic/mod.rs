@@ -29,6 +29,14 @@
 )]
 
 mod api_models;
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) use api_models::models_probe;
+#[cfg(all(
+    feature = "gateway-client",
+    feature = "anthropic-native-auth",
+    not(target_arch = "wasm32")
+))]
+pub(crate) use native_auth::usage_probe;
 mod cch;
 mod config;
 

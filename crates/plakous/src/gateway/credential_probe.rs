@@ -2,12 +2,16 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(any(feature = "openrouter", feature = "claude"))]
+use plakous_model::{Clock as _, SystemClock};
 use plakous_providers::auth::custody::{
-    CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, RefreshRequest,
+    CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, IdentityDigest, KeySource,
+    RefreshRequest,
 };
+use plakous_providers::gateway::probe::ProbeRead;
 use plakous_providers::transport::{
-    Bytes, Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin,
-    Request, sensitive_header_value,
+    Bytes, Client, ExchangeControl, HeaderName, Limits, Method, Origin, Request,
+    sensitive_header_value,
 };
 use serde_json::Value;
 
@@ -19,12 +23,30 @@ use super::GatewayCustody;
 pub enum CredentialProbeFailure {
     /// No key or OAuth login is configured for this slot.
     NotConfigured,
-    /// The access token expired and must be renewed.
-    Expired,
-    /// The provider refused the credential, or its grant is revoked.
-    Unauthorized,
-    /// The stored login needs replacement.
-    LoginRequired,
+    /// The gateway's classified OAuth credential state.
+    NotReady(CustodyStatus),
+    /// The provider refused the credential.
+    Unauthorized {
+        /// An environment variable overrides this account's stored key.
+        environment: bool,
+    },
+    /// The key is for provisioning, not inference.
+    ProvisioningKey {
+        /// An environment variable overrides this account's stored key.
+        environment: bool,
+    },
+    /// The provider reports that the key has no allowance remaining.
+    LimitExhausted,
+    /// The grant may authorize inference but not the read-only probe.
+    ScopeNotVerifiable,
+    /// The caller is not allowed to relay this account.
+    ScopeDenied,
+    /// A concurrent credential change prevented verification.
+    FenceMoved,
+    /// The slot now belongs to a different provider account.
+    AccountChanged,
+    /// The gateway declined the old credential without reporting its state.
+    CredentialChanged,
     /// The gateway could not safely supply the credential.
     Gateway,
     /// The request did not complete.
@@ -39,127 +61,65 @@ pub enum CredentialProbeFailure {
 
 use CredentialProbeFailure as Failure;
 
-struct Target {
-    origin: &'static str,
-    path: String,
-    resource: Resource,
-}
-
-#[derive(Clone, Copy)]
-enum Resource {
-    Models,
-    Key,
-    ClaudeUsage,
-    GrokBilling,
-    #[cfg(any(feature = "codex", feature = "openai"))]
-    CodexModels,
-}
-
-impl Target {
-    fn for_kind(kind: &str) -> Option<Self> {
-        use Resource as R;
-        let (origin, path, resource) = match kind {
-            "openai" => ("https://api.openai.com", "/v1/models", R::Models),
-            "anthropic" => ("https://api.anthropic.com", "/v1/models?limit=1", R::Models),
-            "xai-api" => ("https://api.x.ai", "/v1/models", R::Models),
-            "openrouter" => ("https://openrouter.ai", "/api/v1/key", R::Key),
-            "claude" => (
-                "https://api.anthropic.com",
-                "/api/oauth/usage",
-                R::ClaudeUsage,
-            ),
-            "grok" => (
-                "https://cli-chat-proxy.grok.com",
-                "/v1/billing?format=credits",
-                R::GrokBilling,
-            ),
-            #[cfg(any(feature = "codex", feature = "openai"))]
-            "codex" => {
-                let version = plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION;
-                return Some(Self {
-                    origin: "https://chatgpt.com",
-                    path: format!("/backend-api/codex/models?client_version={version}"),
-                    resource: R::CodexModels,
-                });
+fn check_reply(kind: &str, body: &[u8], environment: bool) -> Result<(), Failure> {
+    #[cfg(not(feature = "openrouter"))]
+    let _ = environment;
+    match kind {
+        #[cfg(feature = "openrouter")]
+        "openrouter" => {
+            let usage =
+                plakous_providers::openrouter::decode_openrouter_key_usage(body, SystemClock.now())
+                    .map_err(|_| Failure::InvalidReply)?;
+            if usage.is_provisioning_key() {
+                return Err(Failure::ProvisioningKey { environment });
             }
-            _ => return None,
-        };
-        Some(Self {
-            origin,
-            path: path.to_owned(),
-            resource,
-        })
-    }
-
-    fn headers(&self) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert("accept", HeaderValue::from_static("application/json"));
-        if self.origin == "https://api.anthropic.com" {
-            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+            if usage
+                .limit_remaining()
+                .is_some_and(|remaining| remaining <= 0.0)
+            {
+                return Err(Failure::LimitExhausted);
+            }
+            Ok(())
         }
         #[cfg(feature = "claude")]
-        if matches!(self.resource, Resource::ClaudeUsage) {
-            headers.insert(
-                "anthropic-beta",
-                HeaderValue::from_static("oauth-2025-04-20"),
-            );
-            headers.insert(
-                "user-agent",
-                HeaderValue::from_static(
-                    plakous_providers::anthropic::CLAUDE_OAUTH_MESSAGES_USER_AGENT,
-                ),
-            );
-            headers.insert("x-app", HeaderValue::from_static("cli"));
-            headers.insert("content-type", HeaderValue::from_static("application/json"));
-            headers.insert(
-                "anthropic-dangerous-direct-browser-access",
-                HeaderValue::from_static("true"),
-            );
-        }
-        headers
-    }
-
-    fn check_reply(&self, status: u16, body: &[u8]) -> Result<(), Failure> {
-        let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-        match status {
-            401 | 403 => {
-                let code = json["error"]["code"]
-                    .as_str()
-                    .or_else(|| json["error"]["type"].as_str());
-                Err(match code {
-                    Some("token_expired" | "expired_token" | "api_key_expired") => Failure::Expired,
-                    _ => Failure::Unauthorized,
-                })
-            }
-            200 => {
-                let valid = match self.resource {
-                    Resource::Models => json["data"].is_array(),
-                    Resource::Key => json["data"].is_object(),
-                    Resource::ClaudeUsage => json.as_object().is_some_and(|object| {
+        "claude" => {
+            plakous_providers::anthropic::decode_claude_subscription_usage(body, SystemClock.now())
+                .map_err(|_| Failure::InvalidReply)?;
+            // The allowance decoder deliberately accepts absent meters. For
+            // authentication, require recognizable usage data, not just {}.
+            serde_json::from_slice::<Value>(body)
+                .ok()
+                .and_then(|value| {
+                    value.as_object().map(|object| {
                         object.keys().any(|key| {
                             key.starts_with("five_hour")
                                 || key.starts_with("seven_day")
                                 || key == "limits"
                         })
-                    }),
-                    Resource::GrokBilling => json["config"].is_object(),
-                    #[cfg(any(feature = "codex", feature = "openai"))]
-                    Resource::CodexModels => json["models"].is_array(),
-                };
-                valid.then_some(()).ok_or(Failure::InvalidReply)
-            }
-            _ => Err(Failure::Upstream(status)),
+                    })
+                })
+                .filter(|valid| *valid)
+                .map(|_| ())
+                .ok_or(Failure::InvalidReply)
         }
+        "grok" | "codex" | "openai" | "anthropic" | "xai-api" => {
+            let json: Value = serde_json::from_slice(body).map_err(|_| Failure::InvalidReply)?;
+            let valid = match kind {
+                "grok" => json["config"].is_object(),
+                "codex" => json["models"].is_array(),
+                _ => json["data"].is_array(),
+            };
+            valid.then_some(()).ok_or(Failure::InvalidReply)
+        }
+        _ => Err(Failure::Unsupported),
     }
 }
 
 fn not_ready(status: CustodyStatus) -> Failure {
     match status {
         CustodyStatus::SignedOut => Failure::NotConfigured,
-        CustodyStatus::RefreshRequired => Failure::Expired,
-        CustodyStatus::Revoked => Failure::Unauthorized,
-        CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => Failure::LoginRequired,
-        _ => Failure::Gateway,
+        CustodyStatus::Ready => Failure::Gateway,
+        _ => Failure::NotReady(status),
     }
 }
 
@@ -167,8 +127,34 @@ fn custody_failure(error: CustodyError) -> Failure {
     match error {
         CustodyError::UnknownAccount => Failure::NotConfigured,
         CustodyError::NotReady { facts } => not_ready(facts.status),
+        CustodyError::FenceMoved { .. } => Failure::FenceMoved,
+        CustodyError::AccountChanged => Failure::AccountChanged,
+        CustodyError::ScopeDenied => Failure::ScopeDenied,
         _ => Failure::Gateway,
     }
+}
+
+fn relay_failure(error: plakous_providers::transport::Failure) -> Failure {
+    match error.cause() {
+        Some("gateway_scope_denied" | "gateway_unauthenticated") => Failure::ScopeDenied,
+        Some("gateway_fence_moved") => Failure::FenceMoved,
+        Some("gateway_account_changed") => Failure::AccountChanged,
+        Some("gateway_credential_not_ready") => Failure::CredentialChanged,
+        _ => Failure::Transport,
+    }
+}
+
+fn bind_account(
+    binding: &mut Option<IdentityDigest>,
+    current: Option<IdentityDigest>,
+) -> Result<(), Failure> {
+    if let Some(current) = current {
+        if binding.is_some_and(|previous| previous != current) {
+            return Err(Failure::AccountChanged);
+        }
+        *binding = Some(current);
+    }
+    Ok(())
 }
 
 impl GatewayCustody {
@@ -179,37 +165,79 @@ impl GatewayCustody {
     /// # Errors
     /// Returns a content-free reason when the credential cannot be verified.
     pub async fn probe_credential(&self, account: &str) -> Result<(), CredentialProbeFailure> {
-        tokio::time::timeout(Duration::from_secs(20), self.probe(account))
+        self.probe_with_timeout(account, Duration::from_secs(20))
             .await
-            .unwrap_or(Err(Failure::Transport))
     }
 
-    async fn probe(&self, account: &str) -> Result<(), Failure> {
+    async fn probe_with_timeout(&self, account: &str, timeout: Duration) -> Result<(), Failure> {
         let slot = CustodySlot::new(account).map_err(custody_failure)?;
-        let target = Target::for_kind(slot.kind()).ok_or(Failure::Unsupported)?;
+        let limits = Limits {
+            max_response_body_bytes: 4 * 1024 * 1024,
+            ..Limits::default()
+        };
+        let client = self
+            .transport()
+            .client(Client::new(limits).map_err(|_| Failure::Gateway)?);
+        let deadline = Instant::now() + timeout;
+        let mut binding = None;
+        tokio::time::timeout(timeout, async {
+            let first = self
+                .probe_once(&client, &slot, &mut binding, deadline)
+                .await;
+            if matches!(
+                first,
+                Err(Failure::FenceMoved
+                    | Failure::CredentialChanged
+                    | Failure::NotReady(CustodyStatus::Refreshing))
+            ) {
+                return self
+                    .probe_once(&client, &slot, &mut binding, deadline)
+                    .await;
+            }
+            first
+        })
+        .await
+        .unwrap_or(Err(Failure::Transport))
+    }
+
+    async fn probe_once(
+        &self,
+        client: &Client,
+        slot: &CustodySlot,
+        binding: &mut Option<IdentityDigest>,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        let kind = slot.kind();
+        let ProbeRead {
+            origin,
+            path,
+            mut headers,
+        } = ProbeRead::for_kind(kind).ok_or(Failure::Unsupported)?;
         let custodian = self.custodian();
-        let mut facts = custodian.facts(&slot).await.map_err(custody_failure)?;
-        if matches!(slot.kind(), "claude" | "codex" | "grok")
-            && matches!(
-                facts.status,
-                CustodyStatus::Ready | CustodyStatus::Refreshing
-            )
+        let mut facts = custodian.facts(slot).await.map_err(custody_failure)?;
+        bind_account(binding, facts.account_binding)?;
+        if matches!(kind, "claude" | "codex" | "grok")
+            && facts.status == CustodyStatus::Ready
             && let Some(expected) = facts.expected_fence()
         {
             facts = custodian
-                .refresh(&slot, RefreshRequest::IfDue { expected })
+                .refresh(slot, RefreshRequest::IfDue { expected })
                 .await
                 .map_err(custody_failure)?;
+            bind_account(binding, facts.account_binding)?;
         }
+        let environment = facts
+            .key
+            .as_ref()
+            .is_some_and(|key| key.source == KeySource::Environment);
         let fence = facts
             .expected_fence()
             .filter(|_| facts.status == CustodyStatus::Ready)
             .ok_or_else(|| not_ready(facts.status))?;
         let mut fields = custodian
-            .fields(&slot, &fence)
+            .fields(slot, &fence)
             .await
             .map_err(custody_failure)?;
-        let mut headers = target.headers();
         let names: Vec<_> = fields.names().collect();
         for name in names {
             let field = fields.take(name).ok_or(Failure::Gateway)?;
@@ -218,43 +246,48 @@ impl GatewayCustody {
                 sensitive_header_value(field.into_header_bytes()).map_err(|_| Failure::Gateway)?,
             );
         }
-        let limits = Limits {
-            max_response_body_bytes: 4 * 1024 * 1024,
-            ..Limits::default()
-        };
         let request = Request::new(
-            Origin::parse(target.origin).map_err(|_| Failure::Unsupported)?,
+            Origin::parse(origin).map_err(|_| Failure::Unsupported)?,
             Method::GET,
-            &target.path,
+            &path,
             headers,
             Bytes::new(),
-            &limits,
+            client.limits(),
         )
         .map_err(|_| Failure::Unsupported)?;
-        let client = self
-            .transport()
-            .client(Client::new(limits).map_err(|_| Failure::Gateway)?);
         let response = client
-            .execute(
-                request,
-                ExchangeControl::new(Instant::now() + Duration::from_secs(15)),
-            )
+            .execute(request, ExchangeControl::new(deadline).with_exact_fence())
             .await
-            .map_err(|_| Failure::Transport)?;
+            .map_err(relay_failure)?;
         let status = response.status().as_u16();
         let mut body = response.into_body();
-        if !matches!(status, 200 | 401 | 403) {
+        let failure = match status {
+            200 => None,
+            403 if kind == "claude" => Some(Failure::ScopeNotVerifiable),
+            401 | 403 => Some(Failure::Unauthorized { environment }),
+            _ => Some(Failure::Upstream(status)),
+        };
+        if let Some(failure) = failure {
             let _ = body.close().await;
-            return Err(Failure::Upstream(status));
+            return Err(failure);
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = body.next_chunk().await {
-            match chunk {
-                Ok(chunk) => bytes.extend_from_slice(&chunk),
-                Err(_) if status != 200 => return Err(Failure::Unauthorized),
-                Err(_) => return Err(Failure::Transport),
-            }
+            bytes.extend_from_slice(&chunk.map_err(|_| Failure::Transport)?);
         }
-        target.check_reply(status, &bytes)
+        check_reply(kind, &bytes, environment)
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "openai",
+    feature = "anthropic",
+    feature = "xai",
+    feature = "openrouter",
+    feature = "claude",
+    feature = "codex",
+    feature = "grok"
+))]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests;

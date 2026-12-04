@@ -437,7 +437,10 @@ fn newer_build_message(account: &str) -> String {
 
 /// A credential state that is not `Ready`, with the command that repairs it.
 fn credential_not_ready(provider: NativeProvider, status: CredentialState) -> CliFailure {
-    let account = cli_provider_name(provider);
+    credential_not_ready_for(cli_provider_name(provider), status)
+}
+
+pub(crate) fn credential_not_ready_for(account: &str, status: CredentialState) -> CliFailure {
     let message = match status {
         CredentialState::Ready => return CliFailure::new("credential readiness invariant failed"),
         CredentialState::SignedOut => {
@@ -467,6 +470,23 @@ fn credential_not_ready(provider: NativeProvider, status: CredentialState) -> Cl
         ),
     };
     CliFailure::classified(CliFailureKind::Auth, message)
+}
+
+pub(crate) const fn custody_credential_state(
+    status: plakous::gateway::custody::CustodyStatus,
+) -> CredentialState {
+    use plakous::gateway::custody::CustodyStatus as S;
+    match status {
+        S::SignedOut => CredentialState::SignedOut,
+        S::Ready => CredentialState::Ready,
+        S::RefreshRequired => CredentialState::RefreshRequired,
+        S::Refreshing => CredentialState::Refreshing,
+        S::Quarantined => CredentialState::Quarantined,
+        S::Revoked => CredentialState::Revoked,
+        S::LoginRequired => CredentialState::LoginRequired,
+        S::ProfileChanged => CredentialState::ProfileChanged,
+        S::WrittenByNewerBuild => CredentialState::WrittenByNewerBuild,
+    }
 }
 
 /// `CredentialUnavailable` from a credential operation, named by the state

@@ -358,6 +358,25 @@ async fn list_from(
     Err(list_error("exceeds the page bound"))
 }
 
+fn model_list_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    headers.insert(
+        "anthropic-version",
+        HeaderValue::from_static(ANTHROPIC_API_VERSION),
+    );
+    headers
+}
+
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub(crate) fn models_probe() -> crate::gateway::probe::ProbeRead {
+    crate::gateway::probe::ProbeRead::new(
+        ANTHROPIC_PLATFORM_ORIGIN,
+        format!("{ANTHROPIC_MODELS_PATH}?limit=1"),
+        model_list_headers(),
+    )
+}
+
 async fn get_page(
     client: &Client,
     origin: Origin,
@@ -365,15 +384,7 @@ async fn get_page(
     key_header: HeaderValue,
     deadline: crate::exchange::lookup::LookupBudget,
 ) -> Result<Vec<u8>, AnthropicError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("accept"),
-        HeaderValue::from_static("application/json"),
-    );
-    headers.insert(
-        HeaderName::from_static("anthropic-version"),
-        HeaderValue::from_static(ANTHROPIC_API_VERSION),
-    );
+    let mut headers = model_list_headers();
     headers.insert(HeaderName::from_static("x-api-key"), key_header);
     crate::exchange::catalog::get_page(client, origin, path, headers, deadline, MAX_BODY_BYTES)
         .await
