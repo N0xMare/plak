@@ -9,6 +9,7 @@ mod live 'tests/live/live.just'
 mod perf 'tools/perf/perf.just'
 mod prompts 'tools/prompts/prompts.just'
 mod dev 'tools/dev/dev.just'
+mod upstream 'tools/dev/upstream.just'
 mod harbor 'eval/harbor.just'
 
 # Global fmt/structure, affected-package clippy, then the touched packages' tests.

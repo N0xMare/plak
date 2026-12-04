@@ -1,0 +1,82 @@
+{
+  "observed_at": "2026-12-04T01:09:27.010535+00:00",
+  "verticals": {
+    "claude": {
+      "source": {
+        "kind": "npm",
+        "package": "@anthropic-ai/claude-code"
+      },
+      "releases": [
+        {
+          "version": "2.1.336",
+          "published_at": "2026-12-03T18:09:26.098000+00:00"
+        },
+        {
+          "version": "2.1.335",
+          "published_at": "2026-12-02T21:54:01.311000+00:00"
+        },
+        {
+          "version": "2.1.334",
+          "published_at": "2026-12-01T18:55:49.579000+00:00"
+        },
+        {
+          "version": "2.1.333",
+          "published_at": "2026-11-30T19:04:51.467000+00:00"
+        },
+        {
+          "version": "2.1.332",
+          "published_at": "2026-11-24T22:06:38.097000+00:00"
+        }
+      ]
+    },
+    "codex": {
+      "source": {
+        "kind": "github",
+        "repo": "openai/codex",
+        "tag_prefix": "rust-v"
+      },
+      "releases": [
+        {
+          "version": "0.173.0",
+          "published_at": "2026-12-02T02:16:28+00:00"
+        },
+        {
+          "version": "0.172.0",
+          "published_at": "2026-11-24T00:03:55+00:00"
+        }
+      ]
+    },
+    "grok": {
+      "source": {
+        "kind": "grok-channel",
+        "stable_url": "https://x.ai/cli/stable"
+      },
+      "releases": [
+        {
+          "version": "1.0.100",
+          "published_at": "2026-12-03T00:30:12+00:00"
+        }
+      ]
+    },
+    "pi": {
+      "source": {
+        "kind": "npm",
+        "package": "@earendil-works/pi-coding-agent"
+      },
+      "releases": [
+        {
+          "version": "1.8.0",
+          "published_at": "2026-12-03T12:40:45.354000+00:00"
+        },
+        {
+          "version": "1.7.0",
+          "published_at": "2026-11-27T16:58:41.018000+00:00"
+        },
+        {
+          "version": "1.6.1",
+          "published_at": "2026-11-25T13:41:09.982000+00:00"
+        }
+      ]
+    }
+  }
+}

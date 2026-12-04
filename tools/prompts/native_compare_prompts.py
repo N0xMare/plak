@@ -122,6 +122,9 @@ SPECS: dict[str, VendorSpec] = {
         "medium",
         "OpenRouter Chat Completions via project opencode.json baseURL",
     ),
+    "pi": VendorSpec(
+        "pi", "pi", "capture-model", None, "pi through a synthetic local chat endpoint"
+    ),
 }
 
 
@@ -2032,6 +2035,17 @@ def vendor_command(spec: VendorSpec, bin_path: Path, fixture: Path, origin: str)
             "--output-format",
             "json",
         ]
+    if spec.name == "pi":
+        return [
+            str(bin_path),
+            "--print",
+            "--no-session",
+            "--provider",
+            "capture",
+            "--model",
+            spec.model,
+            PROMPT,
+        ]
     if spec.name == "opencode":
         return [
             str(bin_path),
@@ -2102,6 +2116,7 @@ def write_capture(
                 "codex": "synthetic ChatGPT tokens",
                 "grok": "synthetic OIDC tokens",
                 "opencode": "synthetic API key",
+                "pi": "synthetic API key",
             }[spec.name]
         ),
         "evidence_limits": "Native request construction only; no provider acceptance or paid inference",
@@ -2216,6 +2231,22 @@ def run_vendor(
             ca_pem=None if mitm is None else mitm.bundle_pem,
             home=home,
         )
+        if spec.name == "pi":
+            env["PI_CODING_AGENT_DIR"] = str(home)
+            (home / "models.json").write_text(
+                json.dumps(
+                    {
+                        "providers": {
+                            "capture": {
+                                "baseUrl": f"{origin}/v1",
+                                "api": "openai-completions",
+                                "apiKey": "native-compare-synthetic-key",
+                                "models": [{"id": spec.model}],
+                            },
+                        },
+                    }
+                )
+            )
         version = version_text(bin_path, env)
         print(f"capturing {spec.name}: {' '.join(command)}", flush=True)
         stdout_path, stderr_path = home / "stdout", home / "stderr"
@@ -2747,8 +2778,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "vendors",
         nargs="*",
-        choices=VENDORS,
-        help="subset to capture (default: all four; Claude uses an interactive TUI)",
+        choices=tuple(SPECS),
+        help="subset to capture (default: Claude, Codex, Grok, OpenCode; Claude uses an interactive TUI)",
     )
     parser.add_argument(
         "--from",
