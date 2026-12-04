@@ -3,12 +3,10 @@
 The current qualification state of the opt-in real-provider runs. Scenario
 definitions and oracles are in [`README.md`](README.md); what a qualification
 run binds is spec 05 §3.4, and a pass there covers only the tuple it names.
-Raw reports stay private under the ignored `target/live/`. Each candidate
-needs blocking smoke on all full and first-rung direct API rows on both
-supported targets. New or changed tuples need smoke at class depth before
-they count. Record red long-session, jobs (including `crash_jobs`) and
-one-hour headless soak results here; they are scheduled, non-blocking
-defects to fix forward.
+Raw reports stay private under the ignored `target/live/`. What a candidate
+must pass is spec 05 §3.4. Scheduled long-session, jobs (including
+`crash_jobs`) and soak red results are recorded here as defects to fix
+forward.
 
 ## Qualification
 

@@ -331,7 +331,7 @@ ROUTES = {
     # Long-session stays informational on both DeepSeek rows: given Plak's
     # complete summary request, the earlier DeepSeek flash model's summary
     # dropped the earlier turn's fact once large tool results followed it, on
-    # Chat and on Messages. Smoke, jobs and soak stay blocking.
+    # Chat and on Messages. Smoke, jobs and soak keep full-row scoring.
     "deepseek": _route(
         "deepseek",
         "openrouter",

@@ -41,7 +41,7 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(route.lane_class("long-session"), live.INFORMATIONAL)
             for lane in ("smoke", "jobs", "crash-jobs", "soak"):
                 self.assertEqual(route.lane_class(lane), live.FULL, lane)
-        # No OpenRouter row has a blocking long-session lane.
+        # No OpenRouter row scores long-session as full.
         for route in live.ROUTES.values():
             if route.account == "openrouter":
                 self.assertNotEqual(route.lane_class("long-session"), live.FULL, route.name)

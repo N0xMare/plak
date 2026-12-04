@@ -196,7 +196,7 @@ def planned_cells(
     soak_row: str | None = None,
     confirm: tuple[str, ...] = (),
 ) -> list[Cell]:
-    """Lean pre-release plan; choose the least-used full row from daily use."""
+    """Planned matrix: blocking smoke plus scheduled lanes; soak on the least-used full row."""
     routes = routes if routes is not None else live.ROUTES
     full = {name for name, route in routes.items() if route.route_class == live.FULL}
     if full and soak_row is None:

@@ -577,8 +577,9 @@ bucket above does not waive it.
 
 ### Qualification attempts
 
-The commands above are single-attempt drivers. For qualification, use the
-cell driver to apply spec 05 §3.4's bounded rerun policy automatically:
+The commands above are single-attempt drivers. For qualification and
+scheduled cells, use the cell driver to apply spec 05 §3.4's bounded rerun
+policy automatically:
 
 ```text
 python3 tests/live/qualification.py smoke <route>

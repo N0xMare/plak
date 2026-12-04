@@ -663,7 +663,7 @@ independent client. No private client is a public gate/build prerequisite.
 Daily-use diagnostics are not a cell. The bar runs per release candidate,
 not each install; library evidence remains offline. The blocking live bar
 is smoke on all full rows and the first-rung direct API rows on both
-supported targets. Other enrolled rows smoke on Apple Silicon only. New
+supported targets. Other enrolled rows' class depth is Apple Silicon smoke. New
 or changed tuples need smoke at their class depth before they count.
 
 Bind revision/clean checkout, target/host, binary and worker hashes,
@@ -707,7 +707,7 @@ unrelated pins do not invalidate them. No earlier revision substitutes for
 a required smoke.
 
 Before spending, estimate with the local rate card and operator's
-OpenRouter window and cost ceiling. Price qualifying cells, one shared
+OpenRouter window and cost ceiling. Price planned cells, one shared
 possible rerun and contingency; report all even above ceiling. Missing
 window refuses when needed. Subscription quota and API rows without a
 price are explicitly unpriced. The estimate is neither evidence nor
