@@ -270,10 +270,9 @@ impl SqliteTreeStore {
                 .map_err(|error| {
                     sqlite_unavailable("could not begin settled child view repair", &error)
                 })?;
-            let cleared =
-                conversations::discard_settled_child_views(&tx, None).map_err(|error| {
-                    sqlite_unavailable("could not discard settled child views", &error)
-                })?;
+            let cleared = conversations::discard_settled_child_views(&tx).map_err(|error| {
+                sqlite_unavailable("could not discard settled child views", &error)
+            })?;
             tx.commit().map_err(|error| {
                 sqlite_unavailable("could not commit settled child view repair", &error)
             })?;
@@ -398,8 +397,17 @@ fn write_tree_in(
     };
     // A terminal, close or retirement in this save never reaches a child's
     // reader-folded views, so drop the ones it leaves holding an open turn.
-    crate::orchestration::store::conversations::discard_settled_child_views(tx, Some(tree_id))
-        .map_err(|error| sqlite_unavailable("could not discard settled child views", &error))?;
+    crate::orchestration::store::conversations::discard_settled_tree_child_views(
+        tx,
+        tree_id,
+        |agent| {
+            tree.node(agent).map_or(true, |node| {
+                !node.active_turn
+                    && node.status != crate::orchestration::protocol::NodeStatus::Sealing
+            })
+        },
+    )
+    .map_err(|error| sqlite_unavailable("could not discard settled child views", &error))?;
     Ok(image)
 }
 

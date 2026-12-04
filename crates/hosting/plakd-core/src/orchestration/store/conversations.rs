@@ -161,20 +161,44 @@ pub fn child_node_settled(connection: &rusqlite::Connection, id: &str) -> rusqli
 }
 
 /// Deletes the saved views of settled child conversations that still hold an
-/// open turn (spec 03 section 14), optionally of one tree, and returns the
-/// conversations cleared. A later read folds them again from the feed.
+/// open turn (spec 03 section 14), and returns the conversations cleared. A
+/// later read folds them again from the feed.
 #[doc(hidden)]
-pub fn discard_settled_child_views(
+pub fn discard_settled_child_views(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
+    let stale = settled_child_open_turns(tx, None)?;
+    discard_views(tx, &stale)?;
+    Ok(stale.len())
+}
+
+/// [`discard_settled_child_views`] for one tree whose saved nodes the
+/// caller already holds: `settled` answers for an agent id, and the save
+/// reads no node rows.
+pub(crate) fn discard_settled_tree_child_views(
     tx: &Transaction<'_>,
-    tree: Option<&str>,
-) -> rusqlite::Result<usize> {
-    let stale = settled_child_open_turns(tx, tree)?;
-    for id in &stale {
+    tree: &str,
+    settled: impl Fn(&str) -> bool,
+) -> rusqlite::Result<()> {
+    let mut statement = tx.prepare(
+        "SELECT DISTINCT c.id,c.agent_id FROM session_open_turn_views o
+         JOIN child_conversations c ON c.id=o.session_id WHERE c.tree_id=?1",
+    )?;
+    let stale = statement
+        .query_map([tree], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .filter(|row| row.as_ref().map_or(true, |(_, agent)| settled(agent)))
+        .map(|row| row.map(|(id, _)| id))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    discard_views(tx, &stale)
+}
+
+fn discard_views(tx: &Transaction<'_>, ids: &[String]) -> rusqlite::Result<()> {
+    for id in ids {
         for table in VIEW_TABLES {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?1"), [id])?;
         }
     }
-    Ok(stale.len())
+    Ok(())
 }
 
 #[doc(hidden)]
