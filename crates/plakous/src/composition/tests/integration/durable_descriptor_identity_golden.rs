@@ -140,7 +140,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "Pi",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "e13881a86b643fe080e6103050a58d87fbbb2b464a21262043d2ef234a850234",
+        "0ea126dc7321542005e213160619cb9b7ef4fc7560d03c10268f8021c6996039",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
@@ -164,7 +164,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "Pi+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "2edd4841e5608f506e715534f21f066cacf8c4b86a32089747395ddbdd69fbd7",
+        "536cdb18117c126fca57ff7bb097fd65b5d8ece8b440d86a90f1afab4989802b",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
     (
@@ -443,6 +443,39 @@ fn cases() -> [(&'static str, CodingPresentation, bool); 8] {
         ("SuperGrokOAuth+topology", CodingPresentation::Grok, true),
         ("ClaudeOAuth+topology", CodingPresentation::Claude, true),
     ]
+}
+
+#[test]
+fn preceding_pi_tool_descriptor_bytes_are_preserved() -> Result<(), TestError> {
+    for (with_topology, expected) in [
+        (
+            false,
+            "e13881a86b643fe080e6103050a58d87fbbb2b464a21262043d2ef234a850234",
+        ),
+        (
+            true,
+            "2edd4841e5608f506e715534f21f066cacf8c4b86a32089747395ddbdd69fbd7",
+        ),
+    ] {
+        let extras = if with_topology {
+            vec![
+                ToolName::new("spawn_agent")?,
+                ToolName::new("send_message")?,
+            ]
+        } else {
+            Vec::new()
+        };
+        let preceding = CodingPresentation::Pi.preceding_projection(
+            plakous_tools::JobConfig::default(),
+            registry(with_topology)?,
+            target()?,
+            &extras,
+            &[],
+        )?;
+        let descriptor = FrozenToolProjectionDescriptorV2::capture(&preceding)?;
+        assert_eq!(digest_hex(&descriptor.encode_v2()?), expected);
+    }
+    Ok(())
 }
 
 /// identity golden: a change here is a wire/durable-format change and needs the
