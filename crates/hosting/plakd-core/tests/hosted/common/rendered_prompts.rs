@@ -1579,7 +1579,7 @@ pub(crate) mod suite {
         ),
         (
             "grok.py-sdk.root.single-agent",
-            "8e64b1dd7a026370b1868aa5eeaee39cf7a6063d8b09a663473fed8ac15389f3",
+            "fe2f148522aa4024910dd018a0f6272845f9c87c7cecab4c015392398836b929",
         ),
         (
             "claude.py-sdk.root.single-agent",
@@ -1675,51 +1675,51 @@ pub(crate) mod suite {
         ),
         (
             "grok.direct.root.single-agent",
-            "cd3e23b6125ab25dedb040da72ad33700d43d77025b2d26e301e6bdd2fb02b1e",
+            "4036a58519b1ddd677cccc77b1637e0472e10eceed36c9b8eda7b7f14bb676bb",
         ),
         (
             "grok.direct.root",
-            "ee4d0dfffd81f122b18d7118137ee0918cd8f6331ee090be68da9a4c2a2c0e60",
+            "2e08fe8638a36c9710f7b01e2197ee43048acca4f18d11f904711224d5a726b0",
         ),
         (
             "grok.direct.nested-parent",
-            "7cedc6285e7f84aedf8c6a2b06bfa5d3263bf3e52b8c79b4a68dd10d6cdb9506",
+            "83a2066f1951cf01ee5a75a37fdd3ee4c322ef6de04bc65e0c89fdb54c5d408e",
         ),
         (
             "grok.direct.child",
-            "6edc653d13f87656108fd3c463a6eb98b7c2c22af1fc8facd41092142c221fa9",
+            "4f48513be4c028f4233e17682ed89596ff4c734c5f33b93ce643c8d8ee794426",
         ),
         (
             "grok.js-ptc.root.single-agent",
-            "c64336a94ff191512fbb1e3bfef842520f86d8e9fffd1edf68e34ec6286f8c9b",
+            "b68e7301e8cf6c6a712bafcc847c3a6728c6d778e8a656dbd31d6eb3a9d94c15",
         ),
         (
             "grok.js-ptc.root",
-            "3690d706fcee6cab9b517519ab05ad3c7415206c5902987e431c5570ec6ad3a0",
+            "e08f9991c1f2a4477e2283cf808eeb9625f50074701a13c3c53ff5ff743a6405",
         ),
         (
             "grok.js-ptc.nested-parent",
-            "97a5cbab734e5226cfa72201542177dc9873e2388cb9e4e7683be015db498198",
+            "0d9a6919d74c6db44179901a64074c22ac90b7c489acc6a2838bf8a2b177e986",
         ),
         (
             "grok.js-ptc.child",
-            "66b08b5eff10805085c59a5f4aed8b9d80a925c2dcf60bf2a2f5707faa5019a4",
+            "fab5cf26c4fd9199ca6a6f8b3940b187b67174acb4debaab454a38b00f8471a1",
         ),
         (
             "grok.py-ptc.root.single-agent",
-            "f4bb87abfab107af7f15798db6f0e4da17f2ef313d3679aa29e582dca3da46d2",
+            "655d1ddefd1169848116b01ec61c5a33fc8d06562dcd13bec74bd6623f9ceb77",
         ),
         (
             "grok.py-ptc.root",
-            "34be89eb13c3bc0dece644f30b7fbf4bb4bb7ad538a95d555ab913da3cf9a078",
+            "0a897d82c14ccf1b55d343405be65ced55ec85c597b6cf928ae8ace9f4e2b2bd",
         ),
         (
             "grok.py-ptc.nested-parent",
-            "8abb3fcf11134b2487af6ad3822e38439afc0171e137140bc4b84b0728d44c7f",
+            "541263e18d1299932313ad7f8d8b5bddf11f48a03645e3a93daa354691fbcd6c",
         ),
         (
             "grok.py-ptc.child",
-            "8d1cebc6ef4d9954381627767258b17413cab686bf8ffd3b964a79ee2e8e32b6",
+            "ef4adb1ea75420a61fee98618cbc7601d0dec7a7c587100f23d7ff2d46b320bd",
         ),
         (
             "claude.direct.root.single-agent",

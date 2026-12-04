@@ -2341,6 +2341,10 @@ Grok checks pinned OIDC discovery endpoints and issuer exactly; if supported
 scopes are present they must include all pinned requested scopes. Drift
 refuses before token/device dispatch, and discovery values never become
 destinations. Grok does not gate on granted scope at login or refresh.
+Grok's subscription client-version pin follows captured requests on the
+enrolled proxy protocol; a new major version needs its own capture on that
+protocol. That evidence does not change the OAuth consent
+profile or the product's login and token-exchange identity.
 Claude login requires `user:inference` membership, accepting reordered
 grants and supersets, not equality; refresh does not recheck login scopes.
 Codex JWKS at login/refresh ignores other algorithms and refuses drift
