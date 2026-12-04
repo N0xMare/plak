@@ -154,6 +154,7 @@ class QualificationTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch("smoke.selected_scenarios", return_value=(("compaction", "jsonl"),)),
+            patch("smoke.prepare_codex_catalog") as prepare,
             patch("smoke.run_named", side_effect=scenario),
             patch("smoke.capture_complete", return_value=True),
             patch("live.write_home"),
@@ -172,6 +173,9 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(seen[0][3:], seen[1][3:])
         self.assertEqual(seen[0][3], 17)
         self.assertNotEqual(seen[0][2], seen[1][2])
+        self.assertEqual(
+            [call.args[0].home for call in prepare.call_args_list], [s[2] for s in seen]
+        )
 
     def test_randomized_long_session_and_jobs_inputs_replay(self):
         route = live.ROUTES["grok"]
