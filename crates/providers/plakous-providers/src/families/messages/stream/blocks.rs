@@ -386,6 +386,10 @@ impl MessagesStreamProjector {
             return Err(self.fail("Messages content block exceeded the byte limit"));
         }
         self.visible_output = true;
+        self.answer_output |= !matches!(
+            block,
+            OpenBlock::Thinking { .. } | OpenBlock::Redacted { .. }
+        );
         if self.open_blocks.insert(event.index, block).is_some() {
             return Err(self.fail("Messages repeated an open content block index"));
         }
@@ -402,6 +406,7 @@ impl MessagesStreamProjector {
             return Err(self.fail("Messages content block exceeded the byte limit"));
         }
         self.visible_output = true;
+        self.answer_output = true;
         if self.open_blocks.insert(index, block).is_some() {
             return Err(self.fail("Messages repeated an open content block index"));
         }

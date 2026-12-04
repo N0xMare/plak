@@ -87,6 +87,7 @@ pub struct ChatStreamError {
     message: String,
     http_status: Option<u16>,
     usage_limit: bool,
+    server_error: bool,
     in_band_detail: Option<String>,
 }
 impl ChatStreamError {
@@ -102,6 +103,13 @@ impl ChatStreamError {
     #[must_use]
     pub const fn usage_limit(&self) -> bool {
         self.usage_limit
+    }
+
+    /// Whether the in-band error names a transient server-side failure by
+    /// its typed code or type label before any answer text or tool call.
+    #[must_use]
+    pub const fn server_error(&self) -> bool {
+        self.server_error
     }
 
     /// Returns the HTTP-shaped status an in-band provider error named.
@@ -138,6 +146,7 @@ fn err(kind: ChatStreamErrorKind, message: impl Into<String>) -> ChatStreamError
         message: message.into(),
         http_status: None,
         usage_limit: false,
+        server_error: false,
         in_band_detail: None,
     }
 }
@@ -552,6 +561,9 @@ impl ChatStreamProjector {
                 ),
                 http_status: status,
                 usage_limit,
+                server_error: crate::exchange::attempt::value_reports_server_error(error)
+                    && self.text_location.is_none()
+                    && self.tools.is_empty(),
                 in_band_detail: Some(detail),
             });
         }

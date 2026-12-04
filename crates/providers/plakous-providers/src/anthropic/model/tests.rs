@@ -1205,6 +1205,108 @@ async fn an_accepted_stream_that_only_refuses_is_replayed_for_the_turn() -> Test
     Ok(())
 }
 
+const API_ERROR_EVENT: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}\n\n";
+
+const MESSAGE_START_EVENT: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_local_00\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+);
+
+/// Runs one Sonnet turn against exactly `bodies`; returns the turn's error
+/// text or output text, and the number of requests the peer answered. A
+/// request beyond `bodies` finds no listener and would stall the turn.
+async fn api_error_turn(bodies: Vec<String>) -> TestResult<(Result<String, String>, usize)> {
+    let (client, origin, peer) = tls_exchange(
+        bodies.iter().map(|body| Some(response(body))).collect(),
+        false,
+    )
+    .await?;
+    let binding = configured(
+        client,
+        origin,
+        static_key_source("offline-only")?,
+        crate::anthropic::CLAUDE_SONNET_5_MODEL_ID,
+        ReasoningEffort::Low,
+    )?;
+    let root = tempfile::tempdir()?;
+    let agent = agent(binding, root.path(), ReasoningEffort::Low)?;
+    // A liveness bound only: room for the whole unadvised backoff.
+    let result = timeout(Duration::from_secs(60), async {
+        agent.prompt("hello").await?.result().await
+    })
+    .await??;
+    let outcome = match result.error() {
+        Some(error) => Err(error.to_string()),
+        None => Ok(result.response().ok_or("response")?.output_text()),
+    };
+    agent.shutdown().await?;
+    Ok((
+        outcome,
+        timeout(Duration::from_secs(30), peer).await???.len(),
+    ))
+}
+
+/// An in-band `api_error` before any answer output, alone or after
+/// `message_start`, is replayed and the turn completes with the replay.
+#[tokio::test]
+async fn an_in_band_api_error_before_answer_output_is_replayed() -> TestResult {
+    for failed in [
+        API_ERROR_EVENT.to_owned(),
+        format!("{MESSAGE_START_EVENT}{API_ERROR_EVENT}"),
+    ] {
+        let (outcome, sends) = api_error_turn(vec![failed, SUCCESS_SSE.to_owned()]).await?;
+        assert_eq!(outcome, Ok("local".to_owned()));
+        assert_eq!(sends, 2);
+    }
+    Ok(())
+}
+
+/// An in-band `api_error` after answer text or a tool call streamed fails
+/// the turn as before, without a replay.
+#[tokio::test]
+async fn an_in_band_api_error_after_answer_output_is_not_replayed() -> TestResult {
+    for (name, block) in [
+        (
+            "text",
+            concat!(
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\n",
+                "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
+                "event: content_block_stop\n",
+                "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            ),
+        ),
+        (
+            "tool call",
+            concat!(
+                "event: content_block_start\n",
+                "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"lookup\",\"input\":{}}}\n\n",
+            ),
+        ),
+    ] {
+        let failed = format!("{MESSAGE_START_EVENT}{block}{API_ERROR_EVENT}");
+        let (outcome, sends) = api_error_turn(vec![failed]).await?;
+        let error = outcome.expect_err(name);
+        assert!(
+            error.contains("Anthropic provider error"),
+            "{name}: {error}"
+        );
+        assert_eq!(sends, 1, "{name}");
+    }
+    Ok(())
+}
+
+/// Four in-band `api_error` terminals spend the whole physical budget.
+#[tokio::test]
+async fn in_band_api_errors_that_exhaust_the_budget_fail_the_turn() -> TestResult {
+    let (outcome, sends) = api_error_turn(vec![API_ERROR_EVENT.to_owned(); 4]).await?;
+    let error = outcome.expect_err("exhausted");
+    assert!(error.contains("4 requests"), "{error}");
+    assert_eq!(sends, 4);
+    Ok(())
+}
+
 #[tokio::test]
 async fn api_turn_replays_a_rate_limit_on_the_same_exact_route() -> TestResult {
     let body =

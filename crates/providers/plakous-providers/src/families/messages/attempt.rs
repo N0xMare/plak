@@ -85,6 +85,13 @@ impl FamilyWire for MessagesWire {
             .provider_payload()
             .is_some_and(crate::exchange::attempt::body_reports_usage_limit)
     }
+    fn server_error(error: &Self::StreamError) -> bool {
+        !error.answer_output()
+            && error
+                .provider_payload()
+                .and_then(|payload| serde_json::from_slice::<serde_json::Value>(payload).ok())
+                .is_some_and(|value| crate::exchange::attempt::value_reports_server_error(&value))
+    }
     fn into_parts(projection: Self::Projection) -> (ModelResponse, Self::Stop) {
         let (response, _, stop) = projection.into_parts();
         (response, stop)

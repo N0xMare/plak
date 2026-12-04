@@ -19431,6 +19431,7 @@ pub plakous_model::ModelTransportFault::Io
 pub plakous_model::ModelTransportFault::Overloaded
 pub plakous_model::ModelTransportFault::Protocol
 pub plakous_model::ModelTransportFault::RateLimited
+pub plakous_model::ModelTransportFault::ServerError
 pub plakous_model::ModelTransportFault::Timeout
 pub plakous_model::ModelTransportFault::Tls
 impl core::clone::Clone for plakous_model::ModelTransportFault

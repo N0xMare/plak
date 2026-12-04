@@ -19235,6 +19235,7 @@ pub plakous_model::ModelTransportFault::Io
 pub plakous_model::ModelTransportFault::Overloaded
 pub plakous_model::ModelTransportFault::Protocol
 pub plakous_model::ModelTransportFault::RateLimited
+pub plakous_model::ModelTransportFault::ServerError
 pub plakous_model::ModelTransportFault::Timeout
 pub plakous_model::ModelTransportFault::Tls
 impl core::clone::Clone for plakous_model::ModelTransportFault
@@ -29908,6 +29909,7 @@ pub fn plakous_providers::exchange::family::FamilyWire::projection(Self::Project
 pub fn plakous_providers::exchange::family::FamilyWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
+pub fn plakous_providers::exchange::family::FamilyWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::exchange::family::FamilyWire::usage_limit(&Self::StreamError) -> bool
 pub async fn plakous_providers::exchange::family::call_family_operation<W: plakous_providers::exchange::family::FamilyWire, S>(&mut S, plakous_providers::exchange::family::FamilyAttempt<W>) -> core::result::Result<plakous_providers::exchange::family::FamilyAttemptResponse<W>, plakous_providers::exchange::family::FamilyAttemptError<W>> where S: tower_service::Service<plakous_providers::exchange::family::FamilyAttempt<W>, Response = plakous_providers::exchange::family::FamilyAttemptResponse<W>, Error = plakous_providers::exchange::family::FamilyAttemptError<W>> + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::future::future::Future<Output = core::result::Result<plakous_providers::exchange::family::FamilyAttemptResponse<W>, plakous_providers::exchange::family::FamilyAttemptError<W>>> + core::marker::Send + 'static
 pub async fn plakous_providers::exchange::family::pull_body(&mut plakous_providers::exchange::family::ResponseBody, &plakous_model::model::cancellation::CancellationToken, core::option::Option<plakous_model::runtime::local::Instant>, &plakous_providers::transport::CancellationToken) -> plakous_providers::exchange::family::BodyPull

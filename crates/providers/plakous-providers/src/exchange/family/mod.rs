@@ -87,6 +87,9 @@ pub trait FamilyWire: Clone + Copy + Debug + Eq + Send + Sync + 'static {
     fn completed_items(projector: &Self::Projector) -> Option<u64>;
     /// Whether the grammar failure reports exhausted quota.
     fn usage_limit(error: &Self::StreamError) -> bool;
+    /// Whether the grammar failure is the provider's in-band transient server
+    /// error.
+    fn server_error(error: &Self::StreamError) -> bool;
     /// Removes the family wrapper without changing the response or stop facts.
     fn into_parts(projection: Self::Projection) -> (ModelResponse, Self::Stop);
 }

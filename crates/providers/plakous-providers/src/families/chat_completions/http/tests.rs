@@ -1026,3 +1026,123 @@ async fn accepted_malformed_stream_error_retains_outcome_unknown_facts() -> Test
     assert!(receiver.next().await.is_none());
     Ok(())
 }
+
+fn chat_chunk(choices: &str) -> String {
+    format!(
+        "data: {{\"id\":\"response-exact\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"model-literal\",\"choices\":{choices}}}\n\n"
+    )
+}
+
+fn chat_server_error(code: &str) -> String {
+    format!(
+        "data: {{\"error\":{{\"type\":\"server_error\",\"code\":\"{code}\",\"message\":\"An error occurred while processing your request.\"}}}}\n\n"
+    )
+}
+
+/// Runs one cost-only turn against `bodies` in order; returns the result and
+/// how many requests the peer answered.
+async fn serve_chat_server_errors(
+    label: &[u8],
+    bodies: Vec<Vec<u8>>,
+) -> TestResult<(
+    Result<crate::families::chat_completions::ChatAttemptResponse, ChatAttemptError>,
+    usize,
+)> {
+    let operation = fixture_operation(label)?;
+    let (attempt, _receiver) = fixture_attempt(operation.binding().clone())?;
+    let (client, origin, dispatches) =
+        loopback_responses(bodies.into_iter().map(|body| (200, body, false)).collect()).await?;
+    let mut service = ChatHttpAttemptService::new(
+        client,
+        origin,
+        operation,
+        FakeHooks::default(),
+        clock(),
+        Arc::new(SequenceIdGenerator::new(
+            (1_u128..=64).map(Uuid::from_u128),
+        )?),
+        Duration::from_secs(60),
+        1024,
+        false,
+    )
+    .with_turn_retry();
+    // Room for the whole unadvised backoff (at most 1s + 2s + 4s).
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        call_chat_operation(&mut service, attempt),
+    )
+    .await?;
+    Ok((result, dispatches.load(Ordering::SeqCst)))
+}
+
+/// An in-band typed server error after HTTP 200 and before any answer output
+/// is replayed under the turn budget.
+#[tokio::test]
+async fn an_in_band_server_error_before_answer_output_is_replayed() -> TestResult {
+    for code in ["server_error", "internal_error", "server_is_overloaded"] {
+        let failed = [
+            chat_chunk(r#"[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]"#),
+            chat_server_error(code),
+        ]
+        .concat()
+        .into_bytes();
+        let (result, dispatches) =
+            serve_chat_server_errors(b"server-error", vec![failed, successful_sse()]).await?;
+        let response = result.map_err(|error| format!("{code}: {error:?}"))?;
+        assert_eq!(response.facts().physical_attempts(), 2, "{code}");
+        assert_eq!(dispatches, 2, "{code}");
+    }
+    Ok(())
+}
+
+/// A server error after answer text or a tool call streamed keeps today's
+/// failure after one request.
+#[tokio::test]
+async fn an_in_band_server_error_after_answer_output_is_not_replayed() -> TestResult {
+    for (name, delta) in [
+        (
+            "text",
+            r#"[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]"#,
+        ),
+        (
+            "tool call",
+            r#"[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":""}}]},"finish_reason":null}]"#,
+        ),
+    ] {
+        let failed = [chat_chunk(delta), chat_server_error("server_error")]
+            .concat()
+            .into_bytes();
+        let (result, dispatches) =
+            serve_chat_server_errors(b"server-error-output", vec![failed, successful_sse()])
+                .await?;
+        let error = result.expect_err(name);
+        assert_eq!(
+            error.facts().ok_or("facts")?.physical_attempts(),
+            1,
+            "{name}"
+        );
+        assert_eq!(dispatches, 1, "{name}");
+    }
+    Ok(())
+}
+
+/// Four server errors spend the whole physical budget, never a fifth request.
+#[tokio::test]
+async fn in_band_server_errors_that_exhaust_the_budget_fail() -> TestResult {
+    let failed = chat_server_error("server_error").into_bytes();
+    let (result, dispatches) = serve_chat_server_errors(
+        b"server-error-exhausted",
+        vec![
+            failed.clone(),
+            failed.clone(),
+            failed.clone(),
+            failed,
+            successful_sse(),
+        ],
+    )
+    .await?;
+    let error = result.expect_err("the budget is exhausted");
+    assert_eq!(error.facts().ok_or("facts")?.physical_attempts(), 4);
+    assert_eq!(dispatches, 4);
+    Ok(())
+}

@@ -4472,7 +4472,7 @@ async fn retry_advice_decline_changes_shared_host_behavior_identity() -> TestRes
         ],
     )?;
     assert_ne!(current, prior);
-    assert_eq!(HOST_BEHAVIOR_IDENTITY_REVISION, 13);
+    assert_eq!(HOST_BEHAVIOR_IDENTITY_REVISION, 14);
     Ok(())
 }
 
@@ -5402,6 +5402,174 @@ async fn an_in_band_refusal_after_a_local_tool_call_began_is_replayed() -> TestR
             .any(|observation| matches!(observation, ResponsesObservation::Retry(retry) if retry.output_discarded()))
     );
     assert_eq!(sends, 2);
+    Ok(())
+}
+
+fn server_error_created() -> serde_json::Value {
+    serde_json::json!({"type":"response.created","sequence_number":0,
+        "response":{"id":"resp_server","object":"response","status":"in_progress","model":"gpt-test"}})
+}
+
+fn server_error_failure(sequence: u64, output: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type":"response.failed","sequence_number":sequence,
+        "response":{"id":"resp_server","object":"response","status":"failed","model":"gpt-test",
+            "output":output,
+            "error":{"code":"server_error","message":"An error occurred while processing your request."}}})
+}
+
+fn completed_server_text() -> serde_json::Value {
+    serde_json::json!({"id":"msg_server","type":"message","role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":"partial","annotations":[]}]})
+}
+
+fn server_error_retries(seen: &[ResponsesObservation]) -> Vec<ModelRetryCause> {
+    seen.iter()
+        .filter_map(|observation| match observation {
+            ResponsesObservation::Retry(retry) if retry.loss().declined_reason.is_none() => {
+                Some(retry.cause())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A typed terminal server error after HTTP 200 and before any answer output
+/// is replayed under the turn budget, whether it arrives as `response.failed`
+/// or as an `error` event, and after streamed reasoning alone.
+#[tokio::test]
+async fn a_terminal_server_error_before_any_answer_output_is_replayed() -> TestResult {
+    let reasoning_item = serde_json::json!({"id":"rs_1","type":"reasoning","summary":[]});
+    let failures = [
+        sse(&[
+            server_error_created(),
+            server_error_failure(1, &serde_json::json!([])),
+        ]),
+        sse(&[
+            server_error_created(),
+            serde_json::json!({"type":"error","sequence_number":1,
+                "error":{"type":"server_error","code":"server_error","message":"retry"}}),
+        ]),
+        sse(&[
+            server_error_created(),
+            serde_json::json!({"type":"response.output_item.added","sequence_number":1,
+                "output_index":0,"item":reasoning_item}),
+            serde_json::json!({"type":"response.output_item.done","sequence_number":2,
+                "output_index":0,"item":reasoning_item}),
+            server_error_failure(3, &serde_json::json!([reasoning_item])),
+        ]),
+        sse(&[
+            server_error_created(),
+            serde_json::json!({"type":"error","sequence_number":1,
+                "error":{"type":"server_error","code":"internal_error","message":"retry"}}),
+        ]),
+    ];
+    for (index, failed) in failures.into_iter().enumerate() {
+        let (response, seen, terminal, sends) =
+            serve_in_band_refusals(vec![failed, complete_sse_body()], b"server-error").await?;
+        assert!(response.terminal().is_completed(), "{index}");
+        assert_eq!(response.facts().physical_attempts(), 2, "{index}");
+        assert!(terminal, "{index}");
+        assert_eq!(
+            server_error_retries(&seen),
+            [ModelRetryCause::StreamInterrupted {
+                fault: ModelTransportFault::ServerError
+            }],
+            "{index}"
+        );
+        assert_eq!(sends, 2, "{index}");
+    }
+    Ok(())
+}
+
+/// A server error after answer text completed, after streamed text, or with a
+/// completed text item in the failed response keeps today's failed terminal.
+#[tokio::test]
+async fn a_terminal_server_error_after_answer_text_is_not_replayed() -> TestResult {
+    let message = completed_server_text();
+    let failures = [
+        sse(&[
+            server_error_created(),
+            serde_json::json!({"type":"response.output_item.added","sequence_number":1,
+                "output_index":0,"item":{"id":"msg_server","type":"message","role":"assistant","content":[]}}),
+            serde_json::json!({"type":"response.content_part.added","sequence_number":2,
+                "item_id":"msg_server","output_index":0,"content_index":0,
+                "part":{"type":"output_text","text":"","annotations":[]}}),
+            serde_json::json!({"type":"response.output_text.delta","sequence_number":3,
+                "item_id":"msg_server","output_index":0,"content_index":0,"delta":"partial"}),
+            serde_json::json!({"type":"response.output_text.done","sequence_number":4,
+                "item_id":"msg_server","output_index":0,"content_index":0,"text":"partial"}),
+            serde_json::json!({"type":"response.content_part.done","sequence_number":5,
+                "item_id":"msg_server","output_index":0,"content_index":0,
+                "part":{"type":"output_text","text":"partial","annotations":[]}}),
+            serde_json::json!({"type":"response.output_item.done","sequence_number":6,
+                "output_index":0,"item":message}),
+            server_error_failure(7, &serde_json::json!([message])),
+        ]),
+        sse(&[
+            server_error_created(),
+            serde_json::json!({"type":"response.output_item.added","sequence_number":1,
+                "output_index":0,"item":{"id":"msg_server","type":"message","role":"assistant","content":[]}}),
+            serde_json::json!({"type":"response.content_part.added","sequence_number":2,
+                "item_id":"msg_server","output_index":0,"content_index":0,
+                "part":{"type":"output_text","text":"","annotations":[]}}),
+            serde_json::json!({"type":"response.output_text.delta","sequence_number":3,
+                "item_id":"msg_server","output_index":0,"content_index":0,"delta":"partial"}),
+            serde_json::json!({"type":"error","sequence_number":4,
+                "error":{"type":"server_error","code":"server_error","message":"retry"}}),
+        ]),
+        sse(&[
+            server_error_created(),
+            server_error_failure(1, &serde_json::json!([message])),
+        ]),
+    ];
+    for (index, failed) in failures.into_iter().enumerate() {
+        let (response, seen, terminal, sends) =
+            serve_in_band_refusals(vec![failed, complete_sse_body()], b"server-error-text").await?;
+        assert!(!response.terminal().is_completed(), "{index}");
+        assert_eq!(response.facts().physical_attempts(), 1, "{index}");
+        assert!(terminal, "{index}");
+        assert_eq!(server_error_retries(&seen), [], "{index}");
+        assert_eq!(sends, 1, "{index}");
+    }
+    Ok(())
+}
+
+/// A server error after a tool call began is never replayed.
+#[tokio::test]
+async fn a_terminal_server_error_after_a_tool_call_is_not_replayed() -> TestResult {
+    let failed = sse(&[
+        server_error_created(),
+        serde_json::json!({"type":"response.output_item.added","sequence_number":1,
+            "output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1",
+                "name":"lookup","arguments":"","status":"in_progress"}}),
+        serde_json::json!({"type":"error","sequence_number":2,
+            "error":{"type":"server_error","code":"server_error","message":"retry"}}),
+    ]);
+    let (response, seen, terminal, sends) =
+        serve_in_band_refusals(vec![failed, complete_sse_body()], b"server-error-tool").await?;
+    assert!(!response.terminal().is_completed());
+    assert_eq!(response.facts().physical_attempts(), 1);
+    assert!(terminal);
+    assert_eq!(server_error_retries(&seen), []);
+    assert_eq!(sends, 1);
+    Ok(())
+}
+
+/// Four server errors spend the whole physical budget and end in one failed
+/// terminal, never a fifth request.
+#[tokio::test]
+async fn terminal_server_errors_that_exhaust_the_budget_end_in_one_failed_terminal() -> TestResult {
+    let failed = sse(&[
+        server_error_created(),
+        server_error_failure(1, &serde_json::json!([])),
+    ]);
+    let (response, seen, terminal, sends) =
+        serve_in_band_refusals(vec![failed; 4], b"server-error-exhausted").await?;
+    assert!(!response.terminal().is_completed());
+    assert_eq!(response.facts().physical_attempts(), 4);
+    assert!(terminal);
+    assert_eq!(server_error_retries(&seen).len(), 3);
+    assert_eq!(sends, 4);
     Ok(())
 }
 

@@ -93,6 +93,9 @@ impl FamilyWire for ChatWire {
     fn usage_limit(error: &Self::StreamError) -> bool {
         error.usage_limit()
     }
+    fn server_error(error: &Self::StreamError) -> bool {
+        error.server_error()
+    }
     fn into_parts(projection: Self::Projection) -> (ModelResponse, Self::Stop) {
         projection.into_parts()
     }

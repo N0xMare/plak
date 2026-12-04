@@ -59,12 +59,17 @@ pub enum MessagesStreamErrorPhase {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// Redaction-safe neutral projector error with bounded dialect evidence.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent stream facts that retry and failure classification read separately"
+)]
 pub struct MessagesStreamError {
     kind: MessagesStreamErrorKind,
     phase: MessagesStreamErrorPhase,
     message: String,
     provider_payload: Option<Vec<u8>>,
     visible_output: bool,
+    answer_output: bool,
     hosted_effects_possible: bool,
     context_overflow: bool,
 }
@@ -80,6 +85,7 @@ impl MessagesStreamError {
             message: message.into(),
             provider_payload: None,
             visible_output: false,
+            answer_output: false,
             hosted_effects_possible: false,
             context_overflow: false,
         }
@@ -88,13 +94,19 @@ impl MessagesStreamError {
         self.context_overflow = true;
         self
     }
-    fn provider(payload: &[u8], visible_output: bool, hosted_effects_possible: bool) -> Self {
+    fn provider(
+        payload: &[u8],
+        visible_output: bool,
+        answer_output: bool,
+        hosted_effects_possible: bool,
+    ) -> Self {
         Self {
             kind: MessagesStreamErrorKind::ProviderError,
             phase: MessagesStreamErrorPhase::Stream,
             message: "Messages stream contained an in-band provider error".into(),
             provider_payload: Some(payload.to_vec()),
             visible_output,
+            answer_output,
             hosted_effects_possible,
             context_overflow: false,
         }
@@ -125,6 +137,11 @@ impl MessagesStreamError {
     /// Reports whether visible output preceded the error.
     pub const fn visible_output(&self) -> bool {
         self.visible_output
+    }
+    /// Reports whether a non-thinking content block (answer text, refusal or
+    /// tool use) preceded the error.
+    pub const fn answer_output(&self) -> bool {
+        self.answer_output
     }
     /// Reports whether provider-hosted effects may have occurred.
     pub const fn hosted_effects_possible(&self) -> bool {
@@ -613,6 +630,10 @@ impl OpenBlock {
 }
 
 /// Incremental Messages state machine producing Messages-normalized events.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent stream facts that retry and failure classification read separately"
+)]
 pub struct MessagesStreamProjector {
     prepared: PreparedMessagesStreamBinding,
     clock: Arc<dyn Clock>,
@@ -648,6 +669,7 @@ pub struct MessagesStreamProjector {
     events_seen: usize,
     wire_bytes_seen: usize,
     visible_output: bool,
+    answer_output: bool,
     hosted_effects_possible: bool,
     eof_sealed: bool,
     limits: MessagesStreamLimits,
@@ -773,6 +795,7 @@ impl MessagesStreamProjector {
             events_seen: 0,
             wire_bytes_seen: 0,
             visible_output: false,
+            answer_output: false,
             hosted_effects_possible: false,
             eof_sealed: false,
             limits,
@@ -976,6 +999,7 @@ impl MessagesStreamProjector {
             MessagesEventKind::Error => Err(MessagesStreamError::provider(
                 frame.data().as_bytes(),
                 self.visible_output,
+                self.answer_output,
                 self.hosted_effects_possible,
             )),
             MessagesEventKind::Citation => Err(MessagesStreamError::new(

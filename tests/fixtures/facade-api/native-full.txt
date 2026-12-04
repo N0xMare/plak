@@ -24104,6 +24104,7 @@ pub plakous_model::ModelTransportFault::Io
 pub plakous_model::ModelTransportFault::Overloaded
 pub plakous_model::ModelTransportFault::Protocol
 pub plakous_model::ModelTransportFault::RateLimited
+pub plakous_model::ModelTransportFault::ServerError
 pub plakous_model::ModelTransportFault::Timeout
 pub plakous_model::ModelTransportFault::Tls
 impl core::clone::Clone for plakous_model::ModelTransportFault
@@ -37228,6 +37229,7 @@ pub fn plakous_providers::exchange::family::FamilyWire::projection(Self::Project
 pub fn plakous_providers::exchange::family::FamilyWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
+pub fn plakous_providers::exchange::family::FamilyWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::exchange::family::FamilyWire::usage_limit(&Self::StreamError) -> bool
 impl plakous_providers::exchange::family::FamilyWire for plakous_providers::families::chat_completions::ChatWire
 pub type plakous_providers::families::chat_completions::ChatWire::Projection = plakous_providers::families::chat_completions::ChatTerminalProjection
@@ -37249,6 +37251,7 @@ pub fn plakous_providers::families::chat_completions::ChatWire::projection(Self:
 pub fn plakous_providers::families::chat_completions::ChatWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::families::chat_completions::ChatWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::families::chat_completions::ChatWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
+pub fn plakous_providers::families::chat_completions::ChatWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::families::chat_completions::ChatWire::usage_limit(&Self::StreamError) -> bool
 impl plakous_providers::exchange::family::FamilyWire for plakous_providers::families::messages::MessagesWire
 pub type plakous_providers::families::messages::MessagesWire::Projection = plakous_providers::families::messages::MessagesTerminalProjection
@@ -37270,6 +37273,7 @@ pub fn plakous_providers::families::messages::MessagesWire::projection(Self::Pro
 pub fn plakous_providers::families::messages::MessagesWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::families::messages::MessagesWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::families::messages::MessagesWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
+pub fn plakous_providers::families::messages::MessagesWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::families::messages::MessagesWire::usage_limit(&Self::StreamError) -> bool
 pub async fn plakous_providers::exchange::family::call_family_operation<W: plakous_providers::exchange::family::FamilyWire, S>(&mut S, plakous_providers::exchange::family::FamilyAttempt<W>) -> core::result::Result<plakous_providers::exchange::family::FamilyAttemptResponse<W>, plakous_providers::exchange::family::FamilyAttemptError<W>> where S: tower_service::Service<plakous_providers::exchange::family::FamilyAttempt<W>, Response = plakous_providers::exchange::family::FamilyAttemptResponse<W>, Error = plakous_providers::exchange::family::FamilyAttemptError<W>> + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::future::future::Future<Output = core::result::Result<plakous_providers::exchange::family::FamilyAttemptResponse<W>, plakous_providers::exchange::family::FamilyAttemptError<W>>> + core::marker::Send + 'static
 pub async fn plakous_providers::exchange::family::pull_body(&mut plakous_providers::transport::ResponseBody, &plakous_model::model::cancellation::CancellationToken, core::option::Option<tokio::time::instant::Instant>, &plakous_providers::transport::CancellationToken) -> plakous_providers::exchange::family::BodyPull
@@ -38276,6 +38280,7 @@ pub const fn plakous_providers::families::chat_completions::ChatStreamError::htt
 pub fn plakous_providers::families::chat_completions::ChatStreamError::in_band_detail(&self) -> core::option::Option<&str>
 pub const fn plakous_providers::families::chat_completions::ChatStreamError::kind(&self) -> plakous_providers::families::chat_completions::ChatStreamErrorKind
 pub fn plakous_providers::families::chat_completions::ChatStreamError::message(&self) -> &str
+pub const fn plakous_providers::families::chat_completions::ChatStreamError::server_error(&self) -> bool
 pub const fn plakous_providers::families::chat_completions::ChatStreamError::usage_limit(&self) -> bool
 impl core::clone::Clone for plakous_providers::families::chat_completions::ChatStreamError
 pub fn plakous_providers::families::chat_completions::ChatStreamError::clone(&self) -> Self
@@ -38382,6 +38387,7 @@ pub fn plakous_providers::families::chat_completions::ChatWire::projection(Self:
 pub fn plakous_providers::families::chat_completions::ChatWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::families::chat_completions::ChatWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::families::chat_completions::ChatWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
+pub fn plakous_providers::families::chat_completions::ChatWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::families::chat_completions::ChatWire::usage_limit(&Self::StreamError) -> bool
 impl core::marker::Freeze for plakous_providers::families::chat_completions::ChatWire
 impl core::marker::Send for plakous_providers::families::chat_completions::ChatWire
@@ -39397,6 +39403,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::families::me
 impl core::panic::unwind_safe::UnwindSafe for plakous_providers::families::messages::MessagesStreamDialectHooks
 pub struct plakous_providers::families::messages::MessagesStreamError
 impl plakous_providers::families::messages::MessagesStreamError
+pub const fn plakous_providers::families::messages::MessagesStreamError::answer_output(&self) -> bool
 pub const fn plakous_providers::families::messages::MessagesStreamError::context_overflow(&self) -> bool
 pub const fn plakous_providers::families::messages::MessagesStreamError::hosted_effects_possible(&self) -> bool
 pub const fn plakous_providers::families::messages::MessagesStreamError::kind(&self) -> plakous_providers::families::messages::MessagesStreamErrorKind
@@ -39540,6 +39547,7 @@ pub fn plakous_providers::families::messages::MessagesWire::projection(Self::Pro
 pub fn plakous_providers::families::messages::MessagesWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::families::messages::MessagesWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::families::messages::MessagesWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
+pub fn plakous_providers::families::messages::MessagesWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::families::messages::MessagesWire::usage_limit(&Self::StreamError) -> bool
 impl core::marker::Freeze for plakous_providers::families::messages::MessagesWire
 impl core::marker::Send for plakous_providers::families::messages::MessagesWire

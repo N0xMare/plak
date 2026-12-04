@@ -493,7 +493,7 @@ pub(super) async fn decode_body(
             CollectorFailure::Stream(ResponsesFamilyStreamError::InvalidField("response.model")),
         ));
     }
-    let refused_in_band = in_band_refusal(&terminal);
+    let refused_in_band = in_band_refusal(&terminal, attempt.stream.activity.output_started);
     // Observation may name protocol completion only after aggregate and model
     // binding validation. Other early closes retain incomplete evidence.
     if stop_at_typed_terminal
@@ -787,18 +787,28 @@ pub(super) fn project_terminal(
 }
 
 /// An accepted stream that ended in the provider's own rate-limit or overload
-/// refusal. Whether replaying it can only cost inference is the retry
-/// policy's decision.
-pub(super) fn in_band_refusal(terminal: &RawTerminal) -> Option<ModelTransportFault> {
-    let error = match terminal {
-        RawTerminal::Failed(response) => response.error()?,
-        RawTerminal::ProviderError(error) => error,
+/// refusal, or in a server error before any answer output (text, refusal or
+/// tool call) streamed or appeared in the failed response. Whether replaying
+/// it can only cost inference is the retry policy's decision.
+pub(super) fn in_band_refusal(
+    terminal: &RawTerminal,
+    answer_started: bool,
+) -> Option<ModelTransportFault> {
+    let (error, output) = match terminal {
+        RawTerminal::Failed(response) => (response.error()?, response.output()),
+        RawTerminal::ProviderError(error) => (error, &[][..]),
         RawTerminal::Completed(_) | RawTerminal::Incomplete(_) => return None,
     };
     if error.class() == ResponsesProviderErrorClass::RateLimited {
         return Some(ModelTransportFault::RateLimited);
     }
-    (error.code() == Some("server_is_overloaded")).then_some(ModelTransportFault::Overloaded)
+    if error.code() == Some("server_is_overloaded") {
+        return Some(ModelTransportFault::Overloaded);
+    }
+    (error.class() == ResponsesProviderErrorClass::Server
+        && !answer_started
+        && !output.iter().any(output_item_is_answer))
+    .then_some(ModelTransportFault::ServerError)
 }
 
 /// Delivers one batch of events and records what the stream has shown.
@@ -1096,20 +1106,25 @@ pub(super) fn is_event_stream(headers: &crate::transport::Headers, allow_missing
         })
 }
 
+fn output_item_is_answer(item: &ResponsesOutputItem) -> bool {
+    match item {
+        ResponsesOutputItem::FunctionCall { .. } | ResponsesOutputItem::CustomToolCall { .. } => {
+            true
+        }
+        ResponsesOutputItem::Message { content, .. } => content.iter().any(|part| {
+            matches!(
+                part,
+                ResponsesContentPart::OutputText { .. } | ResponsesContentPart::Refusal { .. }
+            )
+        }),
+        _ => false,
+    }
+}
+
 pub(super) fn event_starts_visible_output(event: &ResponsesFamilyStreamEvent) -> bool {
     match event {
         ResponsesStreamEventKind::OutputItemAdded { item, .. }
-        | ResponsesStreamEventKind::OutputItemDone { item, .. } => match item {
-            ResponsesOutputItem::FunctionCall { .. }
-            | ResponsesOutputItem::CustomToolCall { .. } => true,
-            ResponsesOutputItem::Message { content, .. } => content.iter().any(|part| {
-                matches!(
-                    part,
-                    ResponsesContentPart::OutputText { .. } | ResponsesContentPart::Refusal { .. }
-                )
-            }),
-            _ => false,
-        },
+        | ResponsesStreamEventKind::OutputItemDone { item, .. } => output_item_is_answer(item),
         ResponsesStreamEventKind::ContentPartAdded { part, .. }
         | ResponsesStreamEventKind::ContentPartDone { part, .. } => matches!(
             part.get("type").and_then(serde_json::Value::as_str),

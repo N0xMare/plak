@@ -7989,6 +7989,7 @@ admission.
 | HTTP `500`, `502`, `504` or `408` with no stream, or a refusal status not proven refused, `CostOnly` | yes |
 | Mid-stream break, including after a local tool call began, no hosted event, `CostOnly`: reset, EOF or missing terminal, idle timeout, or an in-stream provider error naming overload or rate limit | yes; the partial output is discarded |
 | Chat in-band upstream deadline (`408`, `504`), no hosted effect, `CostOnly` | at most one replay within the existing physical/wait budgets; partial output is discarded |
+| Typed terminal in-stream server error (Responses Server class; Chat `server_error`, `internal_error` or `server_is_overloaded`; Messages `api_error` or `overloaded_error`) before the request streamed, or its failed response carried, any answer text, refusal, citation or tool call, no hosted event, `CostOnly` | yes; streamed reasoning is discarded. After answer output or a tool call, never |
 | `x-should-retry: false` on any response, authentication (`401` beyond its one refresh), `403`, quota/billing/usage-limit, other `4xx`, other in-stream provider errors, malformed frames, local limits, cancellation | never |
 
 Only a received TLS 1.3 bad_record_mac alert on HTTP/1.1 before any
@@ -8082,9 +8083,10 @@ the budget, becomes:
 - **Terminal refusals.** A definite authentication rejection keeps its HTTP
   status and phase with `Permanent` retryability. The Responses retry behavior
   is revision-bound in the Responses attempt host behavior identity, revision
-  13. It binds the separate incomplete-write outage allowance in addition to
+  14. It binds the separate incomplete-write outage allowance in addition to
   proven-unsent permit settlement and unreachable ride-out,
-  per-generation deadlines, the long-generation cap, semantic-stall handling,
+  per-generation deadlines, the long-generation cap, in-band server-error
+  replay, semantic-stall handling,
   activity/declined-retry observations and the immediate
   `advice_beyond_budget` decline of retry advice beyond the wait budget.
   This is an in-memory per-attempt execution consistency guard: a prepared

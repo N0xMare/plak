@@ -174,7 +174,7 @@ pub(in crate::exchange) const fn retry_cause_refusal(
     match cause {
         ModelRetryCause::HttpStatus { status } => ProviderRefusal::from_http_status(status),
         ModelRetryCause::StreamInterrupted {
-            fault: ModelTransportFault::Overloaded,
+            fault: ModelTransportFault::Overloaded | ModelTransportFault::ServerError,
         } => Some(ProviderRefusal::Overloaded),
         ModelRetryCause::StreamInterrupted {
             fault: ModelTransportFault::RateLimited,

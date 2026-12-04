@@ -725,7 +725,25 @@ struct Interrupted<W: FamilyWire> {
 #[derive(Default)]
 struct StreamProgress {
     delivered: bool,
+    /// Answer text, a refusal, a citation or a tool call has streamed.
+    answer_started: bool,
     loss: plakous_model::ModelRetryLoss,
+}
+
+/// Whether an event starts answer output, as against reasoning or metadata.
+fn event_starts_answer(event: &ModelEvent) -> bool {
+    match event {
+        ModelEvent::BlockStarted(started) => !matches!(
+            started.block(),
+            plakous_model::BlockStart::Reasoning { .. }
+                | plakous_model::BlockStart::ReasoningPending { .. }
+                | plakous_model::BlockStart::Complete(plakous_model::ContentBlock::Reasoning(_))
+        ),
+        ModelEvent::TextDelta(_) | ModelEvent::ToolInputDelta(_) | ModelEvent::CitationAdded(_) => {
+            true
+        }
+        _ => false,
+    }
 }
 
 enum StreamBreak<W: FamilyWire> {
@@ -810,13 +828,18 @@ async fn stream_body<W: FamilyWire, H: FamilyHttpHooks<W>>(
                     Ok(events) => events,
                     Err(error) => {
                         let usage_limit = W::usage_limit(&error);
+                        let server_error = W::server_error(&error);
                         let error = hooks.classify_stream_error(error);
                         let error = if usage_limit {
                             error.with_usage_limit()
                         } else {
                             error
                         };
-                        if let Some(fault) = stream_refusal_fault(&error) {
+                        let fault = stream_refusal_fault(&error).or_else(|| {
+                            (server_error && !usage_limit && !progress.answer_started)
+                                .then_some(ModelTransportFault::ServerError)
+                        });
+                        if let Some(fault) = fault {
                             return Err(StreamBreak::<W>::Interrupted {
                                 detail: error.message().to_owned(),
                                 error,
@@ -925,6 +948,7 @@ async fn deliver<W: FamilyWire>(
 ) -> Result<(), FamilyAttemptError<W>> {
     for event in events {
         progress.loss.observe(&event);
+        progress.answer_started |= event_starts_answer(&event);
         match event {
             ModelEvent::ResponseCompleted(response) => {
                 if !W::PROJECTOR_TERMINAL {

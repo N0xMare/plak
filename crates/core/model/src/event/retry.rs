@@ -59,6 +59,9 @@ pub enum ModelTransportFault {
     Overloaded,
     /// The provider reported a rate limit inside the stream.
     RateLimited,
+    /// The provider reported its own server error inside the stream before
+    /// any answer output.
+    ServerError,
 }
 
 impl fmt::Display for ModelTransportFault {
@@ -71,6 +74,7 @@ impl fmt::Display for ModelTransportFault {
             Self::EndOfStream => "stream ended early",
             Self::Overloaded => "provider overloaded",
             Self::RateLimited => "provider rate limited",
+            Self::ServerError => "provider server error",
         })
     }
 }
