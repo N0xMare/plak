@@ -35670,6 +35670,7 @@ pub fn plakous_tools::internal::effect_decision_disposition(plakous_tools::Effec
 pub fn plakous_tools::internal::enforce_completed_output_contract(plakous_tools::ToolOutcome, &plakous_model::request::tool::ToolOutputContract, plakous_model::request::tool::ToolEffect) -> plakous_tools::ToolOutcome
 pub fn plakous_tools::internal::enforce_outcome_limits(plakous_tools::ToolOutcome, plakous_tools::ToolOutcomeLimits) -> core::result::Result<plakous_tools::ToolOutcome, plakous_tools::ToolRuntimeError>
 pub fn plakous_tools::internal::executor(&plakous_tools::FrozenToolRegistry, &plakous_tools::ToolInvocation) -> core::result::Result<alloc::sync::Arc<dyn plakous_tools::ToolExecutor>, plakous_tools::ToolRuntimeError>
+pub fn plakous_tools::internal::inline_image_data_url(&plakous_model::content::media::ImageBlock) -> core::option::Option<alloc::string::String>
 pub fn plakous_tools::internal::inspection_process_sessions(&plakous_tools::ExecutionEnvironment) -> core::result::Result<plakous_tools::JoinedProcessSessions, plakous_tools::ExecutionBackendError>
 pub fn plakous_tools::internal::install_tool_result_images(plakous_tools::ExecutionEnvironment, bool) -> plakous_tools::ExecutionEnvironment
 pub fn plakous_tools::internal::install_visual_read(plakous_tools::ExecutionEnvironment, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, bool, core::option::Option<alloc::sync::Arc<dyn plakous_tools::ImageNormalizer>>) -> plakous_tools::ExecutionEnvironment
