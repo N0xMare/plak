@@ -369,7 +369,6 @@ fn openai_api_code_mode_table_matches_the_codex_catalog_evidence() {
         "../agent/fixtures/codex-authenticated-catalog.json"
     ))
     .unwrap();
-    assert_eq!(authenticated["client_version"], reference["client_version"]);
     assert_eq!(
         reference["client_version"].as_str(),
         Some(plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION),

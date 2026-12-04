@@ -67,8 +67,9 @@ async fn mixed_jwks_ignores_other_algorithms_on_login_and_refresh() -> TestResul
 }
 
 #[tokio::test]
-async fn reviewed_0169_catalog_extensions_do_not_change_enrollment() -> TestResult {
+async fn reviewed_0173_catalog_extensions_do_not_change_enrollment() -> TestResult {
     let mut extended = catalog_model_value("gpt-5.6-luna");
+    extended["minimal_client_version"] = serde_json::json!("0.173.0");
     extended["web_search_provider"] = serde_json::json!("search_mcp");
     extended["model_messages"] = serde_json::json!({
         "apps": {"usage_instructions": "Unenrolled Apps wording"},
@@ -86,7 +87,7 @@ async fn reviewed_0169_catalog_extensions_do_not_change_enrollment() -> TestResu
 #[tokio::test]
 async fn catalog_drift_refuses_only_the_changed_enrolled_row() -> TestResult {
     for (field, value) in [
-        ("minimal_client_version", serde_json::json!("0.170.0")),
+        ("minimal_client_version", serde_json::json!("0.174.0")),
         ("tool_mode", serde_json::json!("future_mode")),
         ("visibility", serde_json::json!("future_visibility")),
         ("use_responses_lite", serde_json::json!("future_wire")),
@@ -120,7 +121,7 @@ async fn catalog_drift_refuses_only_the_changed_enrolled_row() -> TestResult {
 #[tokio::test]
 async fn catalog_drift_refuses_route_when_no_enrolled_row_is_admissible() -> TestResult {
     let mut changed = catalog_model_value("gpt-5.6-luna");
-    changed["minimal_client_version"] = serde_json::json!("0.170.0");
+    changed["minimal_client_version"] = serde_json::json!("0.174.0");
     let failure = resolver_for_catalog_values("account-drift-only", vec![changed])
         .await
         .err()

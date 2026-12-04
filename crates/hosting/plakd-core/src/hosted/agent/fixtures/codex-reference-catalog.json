@@ -2,12 +2,40 @@
   "schema": "plak.provider-authority.reference-client-catalog.v1",
   "provider": "openai",
   "vertical": "codex-oauth",
-  "client_version": "0.169.0",
-  "source_tag": "rust-v0.169.0",
-  "source_revision": "d32063f96c2dff1dc96af839b3952abb6acfeda4",
+  "client_version": "0.173.0",
+  "source_tag": "rust-v0.173.0",
+  "source_revision": "fcff6f6317b59220fa4a928b10c8f75cc706960d",
   "source_path": "codex-rs/models-manager/models.json",
   "models": {
-    "gpt-6-astra": {
+    "gpt-6.2-sol": {
+      "tool_mode": "code_mode_only",
+      "reasoning": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "default_reasoning": "low",
+      "context_window": 500000,
+      "max_context_window": 872000,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "use_responses_lite": true,
+      "supports_parallel_tool_calls": true,
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Fast",
+          "description": "2x speed, increased usage"
+        }
+      ],
+      "default_service_tier": null
+    },
+    "gpt-6.2-astra": {
       "tool_mode": "code_mode_only",
       "reasoning": [
         "low",
@@ -19,6 +47,34 @@
       ],
       "default_reasoning": "low",
       "context_window": 272000,
+      "max_context_window": 872000,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "use_responses_lite": true,
+      "supports_parallel_tool_calls": true,
+      "service_tiers": [
+        {
+          "id": "priority",
+          "name": "Fast",
+          "description": "2x speed, increased usage"
+        }
+      ],
+      "default_service_tier": null
+    },
+    "gpt-6-astra": {
+      "tool_mode": "code_mode_only",
+      "reasoning": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "default_reasoning": "low",
+      "context_window": 500000,
       "max_context_window": 872000,
       "truncation_policy": {
         "mode": "tokens",

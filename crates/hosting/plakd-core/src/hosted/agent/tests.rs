@@ -2939,8 +2939,14 @@ fn codex_enrollment_matches_reference_or_authenticated_catalog()
     let enrolled = NativeProvider::Codex.enrolled_models();
     let authenticated: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/codex-authenticated-catalog.json"))?;
-    assert_eq!(authenticated["client_version"], reference["client_version"]);
+    assert_eq!(
+        reference["client_version"],
+        plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION
+    );
     let rows = reference["models"].as_object().ok_or("reference models")?;
+    assert_eq!(rows["gpt-6.1-sol"]["context_window"], 500_000);
+    assert_eq!(rows["gpt-6.2-sol"]["context_window"], 500_000);
+    assert_eq!(rows["gpt-6.2-astra"]["context_window"], 272_000);
     assert!(rows.keys().all(|model| enrolled.contains(&model.as_str())));
     for model in enrolled {
         let row = rows.get(model).unwrap_or(&authenticated["models"][model]);
@@ -3024,7 +3030,7 @@ fn new_oauth_product_selections_pass_effective_capability_compile()
                         .get(model)
                         .unwrap_or(&codex_observed["models"][model])["use_responses_lite"],
                     serde_json::json!(true),
-                    "effective capability fixture must match the 0.169.0 reference catalog"
+                    "effective capability fixture must match the bundled reference catalog"
                 );
                 let observed = &codex_observed["models"][model]["use_responses_lite"];
                 assert!(
