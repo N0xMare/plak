@@ -2685,6 +2685,60 @@ async fn an_unanswered_renewal_starts_a_dead_window_on_an_idle_link() {
     assert_eq!(sent.elapsed(), windows.dead);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_loopback_owner_call_survives_more_than_three_lease_periods() {
+    use plakous_tools::internal::runner::{RunnerExtension, RunnerVerb, ServeFuture};
+
+    struct Slow;
+    impl RunnerExtension for Slow {
+        fn serve(&self, _: RunnerVerb, _: Value) -> ServeFuture {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                Ok(Value::Null)
+            })
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let service = RunnerService::with_options(
+        host(root.path()),
+        RunnerIdentity {
+            runner_id: RunnerId::new("fixture").unwrap(),
+            version: version(),
+            boot_id: "boot".into(),
+            binary_id: None,
+        },
+        plakous_runner::RunnerOptions {
+            limits: RunnerLimits {
+                owner_lease: Duration::from_secs(3),
+                ..RunnerLimits::default()
+            },
+            lease_clock: Some(Arc::new(|| tokio::time::Instant::now().into_std())),
+            extension: Some(Arc::new(Slow)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (stream, peer) = tokio::io::duplex(65536);
+    tokio::spawn(async move { service.serve_connection(peer).await });
+    let (client, _) =
+        plakous_runner::RunnerClient::connect(stream, bind("holder"), ClientWindows::default())
+            .await
+            .unwrap();
+    for intent in ["first", "second"] {
+        assert!(
+            client
+                .call(RunnerCall::recorded_control(
+                    RunnerVerb::VcsEffect,
+                    Value::Null,
+                    owner(1, 1),
+                    intent.into(),
+                ))
+                .await
+                .is_ok()
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn conformance_after_restart_floor_owner_is_refused_from_a_sibling() {
     let root = tempfile::tempdir().unwrap();

@@ -234,7 +234,15 @@ struct Link {
 }
 impl Link {
     async fn new(service: &RunnerService, instance: &str) -> Self {
-        let (stream, relay) = transport(service);
+        Self::with_renewals(service, instance, None).await
+    }
+
+    async fn with_renewals(
+        service: &RunnerService,
+        instance: &str,
+        renewals: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    ) -> Self {
+        let (stream, relay) = transport(service, renewals);
         let (client, hello) = RunnerClient::connect(
             stream,
             Bind {
@@ -257,7 +265,7 @@ impl Link {
     }
     async fn reconnect(&mut self, service: &RunnerService) {
         self.relay.abort();
-        let (stream, relay) = transport(service);
+        let (stream, relay) = transport(service, None);
         self.relay = relay;
         self.client.reconnect(stream).await.unwrap();
     }
@@ -267,13 +275,41 @@ impl Drop for Link {
         self.relay.abort();
     }
 }
-fn transport(service: &RunnerService) -> (tokio::io::DuplexStream, AbortHandle) {
+fn transport(
+    service: &RunnerService,
+    renewals: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+) -> (tokio::io::DuplexStream, AbortHandle) {
     let (host, mut from_host) = tokio::io::duplex(65536);
     let (runner, mut from_runner) = tokio::io::duplex(65536);
     let service = service.clone();
     tokio::spawn(async move { service.serve_connection(runner).await });
     let relay = tokio::spawn(async move {
-        let _ = tokio::io::copy_bidirectional(&mut from_host, &mut from_runner).await;
+        if let Some(renewals) = renewals {
+            use plakous_runner::protocol::{RunnerFrame, frame};
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let (mut reader, mut host) = tokio::io::split(from_host);
+            let (mut runner, mut writer) = tokio::io::split(from_runner);
+            let replies = async {
+                while let Ok(length) = runner.read_u32().await {
+                    let mut body = vec![0; length as usize];
+                    runner.read_exact(&mut body).await.unwrap();
+                    host.write_u32(length).await.unwrap();
+                    host.write_all(&body).await.unwrap();
+                    if matches!(
+                        frame::decode::<RunnerFrame>(&body).unwrap(),
+                        RunnerFrame::OwnerLeaseRenewed { renewed: true, .. }
+                    ) {
+                        let _ = renewals.send(());
+                    }
+                }
+            };
+            tokio::select! {
+                () = replies => {}
+                _ = tokio::io::copy(&mut reader, &mut writer) => {}
+            }
+        } else {
+            let _ = tokio::io::copy_bidirectional(&mut from_host, &mut from_runner).await;
+        }
     });
     (host, relay.abort_handle())
 }
@@ -430,7 +466,7 @@ async fn a_link_blip_within_the_lease_preserves_the_foreground_call() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_link_renews_foreground_until_the_runner_clock_exhausts_the_lease() {
     use std::sync::atomic::{AtomicU64, Ordering};
     let ticks = Arc::new(AtomicU64::new(0));
@@ -439,9 +475,10 @@ async fn a_live_link_renews_foreground_until_the_runner_clock_exhausts_the_lease
         let ticks = ticks.clone();
         Arc::new(move || origin + Duration::from_millis(ticks.load(Ordering::SeqCst)))
     };
-    let lease = Duration::from_secs(3);
+    let lease = Duration::from_millis(300);
     let fixture = Fixture::with_clock(lease, Some(clock));
-    let link = Link::new(&fixture.service, "holder").await;
+    let (renewals, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let link = Link::with_renewals(&fixture.service, "holder", Some(renewals)).await;
     let (jobs, job) = fixture.start(&link).await;
     let promoted = fixture.pid();
     jobs.promote(job).await.unwrap();
@@ -454,10 +491,12 @@ async fn a_live_link_renews_foreground_until_the_runner_clock_exhausts_the_lease
         .await;
     let foreground = fixture.pid();
 
-    tokio::time::pause();
-    for second in 1..=12 {
-        ticks.store(second * 1000, Ordering::SeqCst);
-        tokio::time::sleep(lease / 3).await;
+    for renewal in 1..=12 {
+        ticks.store(renewal * 100, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(5), observed.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let lines = link.client.lines().await.unwrap();
         assert!(
             lines[0].adopted && lines[0].foreground,
@@ -466,9 +505,8 @@ async fn a_live_link_renews_foreground_until_the_runner_clock_exhausts_the_lease
     }
     // Advance just the runner's lease clock. The connected host has not
     // sent another renewal; subsequent renewal must refuse instead of reviving it.
-    ticks.store(16_000, Ordering::SeqCst);
+    ticks.store(1_600, Ordering::SeqCst);
     assert!(!link.client.lines().await.unwrap()[0].adopted);
-    tokio::time::resume();
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(foreground) {
         assert!(
