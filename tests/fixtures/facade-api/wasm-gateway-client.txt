@@ -27605,6 +27605,7 @@ pub enum plakous_providers::gateway::protocol::refusal::GatewayRefusal
 pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::AccountChanged
 pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::AccountDisabled
 pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::AccountUnknown
+pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::AlreadyClaimed
 pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::Busy
 pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::Busy::retry_after_ms: u64
 pub plakous_providers::gateway::protocol::refusal::GatewayRefusal::CredentialNotReady
