@@ -189,7 +189,7 @@ mod active {
         server: Server,
         ticket: Transmission,
         caller: tokio::io::DuplexStream,
-        connection: tokio::task::JoinHandle<()>,
+        connection: tokio::task::JoinHandle<Result<(), plakous::gateway::server::ServeError>>,
         release: oneshot::Sender<()>,
         upstream: tokio::task::JoinHandle<()>,
     }
@@ -303,7 +303,7 @@ mod active {
         });
         let (mut caller, io) = tokio::io::duplex(8192);
         let serving = server.clone();
-        let connection = tokio::spawn(async move { serving.serve(io, LOCAL).await.unwrap() });
+        let connection = tokio::spawn(async move { serving.serve(io, LOCAL).await });
         let head = format!(
             "POST /v3/relay HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\nContent-Type: {RELAY_REQUEST_CONTENT_TYPE}\r\nContent-Length: {}\r\n{TRANSMISSION_HEADER}: {}.{}\r\n\r\n",
             request.len(),
@@ -359,7 +359,7 @@ mod active {
         // Drain closes the keepalive connection after it flushes the cut.
         server.drain();
         caller.read_to_end(&mut Vec::new()).await.unwrap();
-        connection.await.unwrap();
+        connection.await.unwrap().unwrap();
         super::super::super::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
         drop(release);
         upstream.await.unwrap();
@@ -395,7 +395,9 @@ mod active {
             ..
         } = start(&paths, &state, &account, 1).await;
         drop(caller);
-        connection.await.unwrap();
+        // Hyper may report a truncated HTTP exchange when the caller drops
+        // its connection. The producer must remain active either way.
+        let _ = connection.await.unwrap();
         server.drain();
         let finish =
             super::super::super::service::finish_connections(tokio::task::JoinSet::new(), &state);
@@ -428,6 +430,7 @@ mod active {
         upstream.await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), connection)
             .await
+            .unwrap()
             .unwrap()
             .unwrap();
         drop(caller);
