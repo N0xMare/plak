@@ -177,7 +177,7 @@ fn a_refusing_obsolete_daemon_does_not_block_host_startup() {
     let Some(fixture) = fixture() else { return };
     let run = fixture.home().join("host/runner/v1/run");
     std::fs::create_dir_all(&run).unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(run.join("runner.sock")).unwrap();
+    let listener = bind_private_socket(&run.join("runner.sock"));
     let refusal = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream

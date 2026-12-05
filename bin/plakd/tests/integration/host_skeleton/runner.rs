@@ -3,6 +3,14 @@
 use super::*;
 use plakd::test_hooks::contracts::hosted::test_support_runner::HostCut;
 
+fn bind_private_socket(socket: &std::path::Path) -> std::os::unix::net::UnixListener {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    listener
+}
+
 /// Ready is published only after the ownership sweep, answered-key recovery,
 /// recorded stops and foreground cleanup have completed.
 pub(super) fn wait_local_runner_ready(host: &Host) {
@@ -96,7 +104,7 @@ fn a_reload_signal_during_runner_startup_is_retained() {
     let Some(fixture) = fixture() else { return };
     let directory = fixture.home().join("host/runner/v1/run");
     std::fs::create_dir_all(&directory).unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(directory.join("runner.sock")).unwrap();
+    let listener = bind_private_socket(&directory.join("runner.sock"));
     listener.set_nonblocking(true).unwrap();
     let (child, lines) = spawn(&fixture);
     let mut host = Host {
@@ -158,8 +166,6 @@ fn a_reload_signal_during_runner_startup_is_retained() {
 
 #[test]
 fn an_eof_before_the_local_runner_hello_is_retried() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     for protocol in [1, plakous::runner::protocol::PROTOCOL_VERSION] {
         let Some(fixture) = fixture() else { return };
         let directory = if protocol == 1 {
@@ -174,8 +180,7 @@ fn an_eof_before_the_local_runner_hello_is_retried() {
         } else {
             "r.sock"
         });
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let listener = bind_private_socket(&socket);
         let dropped = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             drop(listener);
@@ -213,7 +218,7 @@ fn an_upgraded_host_inspects_the_old_protocol_and_starts_a_separate_daemon() {
     let directory = fixture.home().join("host/runner/v1/run");
     std::fs::create_dir_all(&directory).unwrap();
     let socket = directory.join("runner.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let listener = bind_private_socket(&socket);
     listener.set_nonblocking(true).unwrap();
     let hello = obsolete_hello(&fixture);
     let inspect = std::thread::spawn(move || {
