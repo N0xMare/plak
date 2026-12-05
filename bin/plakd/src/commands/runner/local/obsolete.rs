@@ -27,7 +27,7 @@ pub(crate) async fn older(paths: &PlakPaths) -> Vec<LineStatus> {
         match inspect(paths, protocol, &socket, false).await {
             Ok(found) => lines.extend(found),
             Err(error) => {
-                tracing::warn!(target: "plak.runner", phase = "inspection", protocol, error = %error, "runner_recovery_failed")
+                tracing::warn!(target: "plak.runner", phase = "inspection", protocol, error = %error, "runner_recovery_failed");
             }
         }
     }
