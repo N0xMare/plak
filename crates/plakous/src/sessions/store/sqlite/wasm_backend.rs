@@ -113,15 +113,19 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
     bind_domain(sql, domain)?;
     // No lease deadline spans instance clocks. Retire the old tokens without
     // publishing a release or resetting the branch's last fence.
-    sql.run(
-        "UPDATE branches SET active_owner=NULL,active_fence=NULL,active_time=NULL,
+    let retired = sql
+        .run(
+            "UPDATE branches SET active_owner=NULL,active_fence=NULL,active_time=NULL,
             active_ns=NULL,active_duration=NULL,previous_time=NULL,previous_ns=NULL,
             released_owner=NULL,released_fence=NULL,released_time=NULL,released_ns=NULL,
             released_duration=NULL
          WHERE active_owner IS NOT NULL OR released_owner IS NOT NULL",
-        bind![],
-    )
-    .map_err(map_sqlite)?;
+            bind![],
+        )
+        .map_err(map_sqlite)?;
+    if retired != 0 {
+        bump(sql)?;
+    }
     exactly_one(
         sql.run(
             "UPDATE session_sql_proof SET generation=?1 WHERE id=1",

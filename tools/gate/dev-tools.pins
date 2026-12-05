@@ -8,6 +8,7 @@
 # tools/dev/jj-tools.py installs every jj line for its platform; the musl image
 # recipe reads the cargo-nextest, cargo-deny and ruff versions.
 cargo-public-api 0.53.0
+wasm-bindgen-cli 0.2.129
 just 1.58.0 x86_64-unknown-linux-musl 4a5cc2f53e6f0f8c59092a6cc38291eb729d46a7dd95d3ae582008881b84931d https://github.com/casey/just/releases/download/1.58.0/just-1.58.0-x86_64-unknown-linux-musl.tar.gz
 cargo-nextest 0.9.100 x86_64-unknown-linux-musl fbc4f0989a1b58bc23c335f8e1dc656f60efb854246aaa869a88543494e5b0ce https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.100/cargo-nextest-0.9.100-x86_64-unknown-linux-musl.tar.gz
 cargo-deny 0.19.0 x86_64-unknown-linux-musl 0e8c2aa59128612c90d9e09c02204e912f29a5b8d9a64671b94608cbe09e064f https://github.com/EmbarkStudios/cargo-deny/releases/download/0.19.0/cargo-deny-0.19.0-x86_64-unknown-linux-musl.tar.gz

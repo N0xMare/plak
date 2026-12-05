@@ -7646,8 +7646,8 @@ feature-independent; worker shutdown requires composition. Neither is supported
 API.
 
 The hidden repository-only `wasm-sql-test` fixture requires durability,
-refuses fork, archive, delete, prune and shutdown, and does not take over
-leases across instances.
+refuses fork, archive, delete, prune and shutdown, and fences predecessors
+by durable generation (§5.2).
 
 Only product rehearsal can use the hidden SQLite inspector; there is no facade
 maintainer feature. It loads one exact snapshot, the same graph, job budgets,

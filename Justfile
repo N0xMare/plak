@@ -36,7 +36,8 @@ steps GROUPS:
 
 [doc("opt-in offline wasm Worker memory and durable-session smoke")]
 wasm-worker:
-    sh examples/wasm-worker/tests/smoke.sh
+    source tools/gate/dev-tools-prefix.sh; \
+    PATH="$(plak_dev_tools_prefix "$(pwd -P)")/bin:$PATH" sh examples/wasm-worker/tests/smoke.sh
 
 [doc("compatibility no-op (placement ceilings retired)")]
 tighten-ceilings:

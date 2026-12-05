@@ -3,7 +3,8 @@ set -eu
 
 example=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
 worker_version=2026-11-29
-bindgen_version=0.2.129
+bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' "$example/../../tools/gate/dev-tools.pins")
+[ -n "$bindgen_version" ] || { printf '%s\n' 'Missing wasm-bindgen-cli pin' >&2; exit 2; }
 
 node=${PLAK_WASM_NODE:-node}
 workerd=${PLAK_WASM_WORKERD:-workerd}
@@ -14,8 +15,15 @@ case "$mode" in
     *) printf 'usage: %s [--node-only]\n' "$0" >&2; exit 2 ;;
 esac
 
-skip_both() {
+skip_node() {
     printf 'SKIP wasm-worker Node transport harness: %s\n' "$1"
+    if [ -n "${PLAK_WASM_SKIP_RECORD:-}" ]; then
+        printf 'wasm-worker Node transport harness: %s\n' "$1" >> "$PLAK_WASM_SKIP_RECORD"
+    fi
+}
+
+skip_both() {
+    skip_node "$1"
     if [ "$mode" != --node-only ]; then
         printf 'SKIP wasm-worker workerd smoke: %s\n' "$1"
     fi
@@ -43,7 +51,7 @@ printf '%s\n' '{"type":"module"}' > "$bundle/package.json"
 if [ "$node_sql" = true ]; then
     "$node" "$example/tests/sql-port.mjs" "$bundle"
 else
-    printf '%s\n' 'SKIP wasm-worker Node transport harness: node:sqlite with StatementSync.setReturnArrays is required'
+    skip_node 'node:sqlite with StatementSync.setReturnArrays is required'
 fi
 if [ "$mode" = --node-only ]; then exit 0; fi
 if command -v "$workerd" >/dev/null && [ "$("$workerd" --version)" = "workerd $worker_version" ]; then

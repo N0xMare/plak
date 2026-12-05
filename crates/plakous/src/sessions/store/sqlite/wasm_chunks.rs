@@ -32,13 +32,13 @@ pub(super) fn insert(c: &Connection, object: &RuntimeObject) -> Result<()> {
     let codec = i64::from(address.codec_revision());
     let digest = address.digest();
     let digest = digest.bytes().as_slice();
-    if c.one(
-        "SELECT EXISTS(SELECT 1 FROM runtime_object_chunks WHERE kind=?1 AND codec=?2 AND digest=?3)",
+    // The caller just inserted the object row. Any preexisting chunks for
+    // this address were unowned and must not be inherited by the new object.
+    c.run(
+        "DELETE FROM runtime_object_chunks WHERE kind=?1 AND codec=?2 AND digest=?3",
         bind![kind, codec, digest],
-        |row| row.get::<_, bool>(0),
-    ).map_err(map_sqlite)? {
-        return Err(SessionStoreError::corrupt());
-    }
+    )
+    .map_err(map_sqlite)?;
     for (position, bytes) in object.canonical_bytes().chunks(CHUNK_BYTES).enumerate() {
         exactly_one(
             c.run(

@@ -157,9 +157,18 @@ async function testSqlPort(bundle) {
             return upstream.fetch(request, {CASE: "durable-reset"});
         };
         let oldFence;
+        let mutationsBeforeRetirement, retirementDelta;
         const fence = () => interrupted.prepare("SELECT hex(last_fence) AS fence FROM branches").get()?.fence;
+        const mutations = () => interrupted.prepare("SELECT semantic_mutations AS n FROM store_meta").get().n;
         const takeover = sqlHost(inMemoryStorage(interrupted), sql => {
-            if (sql.startsWith("UPDATE session_sql_proof SET generation")) oldFence = fence();
+            if (sql.startsWith("UPDATE branches SET active_owner=NULL,active_fence=NULL,active_time=NULL,") &&
+                sql.includes("WHERE active_owner IS NOT NULL OR released_owner IS NOT NULL")) {
+                mutationsBeforeRetirement = mutations();
+            }
+            if (sql.startsWith("UPDATE session_sql_proof SET generation")) {
+                oldFence = fence();
+                retirementDelta = mutations() - mutationsBeforeRetirement;
+            }
         }, () => false);
         const recovered = JSON.parse(await new DurableProof(takeover.host).run("takeover"));
         assert.equal(recovered.stale_commit, true);
@@ -168,12 +177,25 @@ async function testSqlPort(bundle) {
         assert.equal(recovered.claim, "model_request");
         assert.equal(requests, 1);
         assert.equal(BigInt("0x" + fence()), BigInt("0x" + oldFence) + 1n);
+        assert.equal(retirementDelta, 1);
 
         const chunkStorage = inMemoryStorage(chunks);
-        const chunked = new DurableProof(sqlHost(chunkStorage, () => {}, () => false).host);
+        let orphanInjected = false;
+        const chunked = new DurableProof(sqlHost(chunkStorage, (sql, bindings) => {
+            if (!orphanInjected && sql.startsWith("INSERT INTO runtime_objects(")) {
+                const [kind, codec, digest] = bindings;
+                // Simulate leftover chunks for the address about to publish.
+                const insert = chunks.prepare("INSERT INTO runtime_object_chunks VALUES(?,?,?,?,zeroblob(1))");
+                for (const position of [0, 10_000]) {
+                    insert.run(kind, codec, new Uint8Array(digest), position);
+                }
+                orphanInjected = true;
+            }
+        }, () => false).host);
         const report = await checkChunks(chunkStorage.sql,
             async (stage, locator) => JSON.parse(await chunked.run(stage, locator)));
         assert.ok(report.objectBytes > 8 * 1024 * 1024);
+        assert.equal(orphanInjected, true);
         assert.equal(requests, 1);
 
         const full = inMemoryStorage(saturated);

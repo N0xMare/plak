@@ -11,25 +11,23 @@ Run from the repository root:
 just wasm-worker
 ```
 
-Both parts require Node.js 22+, the pinned Rust toolchain's
-`wasm32-unknown-unknown` target and wasm-bindgen CLI **0.2.129**.
-The Node SQL transport-limit and wide-integer harness runs first and needs
-Node.js 22.16+ with `node:sqlite`. The workerd smoke needs workerd
-**1.20261129.1** (`workerd 2026-11-29`). Missing prerequisites are reported
-separately. Install the
-extra tools into a scratch prefix, not the system:
+Both parts require Node.js, the pinned Rust toolchain's
+`wasm32-unknown-unknown` target and the pinned wasm-bindgen CLI.
+`just dev-tools install` installs the target and CLI. The Node SQL harness
+runs first and requires `node:sqlite` with `StatementSync.setReturnArrays`.
+The workerd smoke also needs workerd **1.20261129.1** (`workerd 2026-11-29`).
+Missing prerequisites are reported separately. Install workerd into a scratch
+prefix, not the system:
 
 ```sh
 scratch=$(mktemp -d)
 npm install --prefix "$scratch" --no-audit --no-fund --save-exact workerd@1.20261129.1
-cargo install --root "$scratch" --locked wasm-bindgen-cli --version 0.2.129
 PLAK_WASM_WORKERD="$scratch/node_modules/.bin/workerd" \
-PLAK_WASM_BINDGEN="$scratch/bin/wasm-bindgen" \
     just wasm-worker
 ```
 
-The matching release binary from the wasm-bindgen project can also be unpacked
-into the scratch prefix. Set `PLAK_WASM_NODE` if Node is not on PATH. The
+Set `PLAK_WASM_BINDGEN` to use an alternate copy of the pinned CLI, or
+`PLAK_WASM_NODE` if Node is not on PATH. The
 build honors `CARGO_TARGET_DIR`; the script stages its glue and runtime
 configuration in a temporary directory. The unbundled linked artifact remains
 in Cargo's target directory. The smoke reports the size of the wasm-bindgen
@@ -64,19 +62,26 @@ acknowledgement of a committed prompt checkpoint and checks that the runtime
 continues without a duplicate dispatch. It releases the branch, restarts
 workerd on the same scratch database, verifies history and the retained feed,
 then reauthenticates and drives the next prompt on that branch. A separate
-object checks stale-instance release refusal without changing the active
-lease. The Node harness exercises the Wasm adapter's transport limits
-(2 MB per string, BLOB or row, 100 KB of SQL, 100 binds) and stores a feed
-sequence above the JavaScript safe integer range; it does not emulate the
-Durable Object storage engine.
+object checks that stale release is refused after retirement, with no release
+published. A reset during a dispatched request leaves the lease unreleased;
+the new generation takes over and applies spec 01 §5.5 without redispatch.
+The proof checks the head and retained feed for a single terminal and rejects
+a late commit from the retired generation.
+
+The chunk stages round-trip an oversized checkpoint object, reject missing,
+corrupt or extra chunks, and reclaim unowned chunks. The settlement stage
+fills ordinary admission capacity after dispatch, verifies that the turn
+settles from its reserve, and refuses new work. The Node harness also checks
+the Wasm SQL transport's cell, write-row, statement, and binding limits and
+stores a feed sequence above JavaScript's safe integer range. It does not
+emulate the Durable Object storage engine.
 The durable report counts SQL port calls, excluding the host's `changes()`
 lookups and fixture assertions, and reports SQLite's live database size.
 
 Only the hidden Wasm test feature uses the synchronous JS receiver. It does
-not support taking over unreleased leases, recovering interrupted provider
-work, chunking oversized checkpoint objects, or completing retention,
-archive, fork, and rebind workflows. It does not import a native SQLite
-file or change the native file format.
+not support session retention (history pruning or deletion), archive, fork,
+rebind, or store shutdown. It does not import a native SQLite file or change
+the native file format.
 It also checks that an unpolled request and a foreign route do not dispatch.
 A second run tests that an HTTP 429 with an HTTP-date Retry-After delays the
 next dispatch by about three seconds or more. The malformed and truncated

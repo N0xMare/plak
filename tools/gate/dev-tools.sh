@@ -24,6 +24,7 @@ nextest_version="$(pin_version cargo-nextest)"
 deny_version="$(pin_version cargo-deny)"
 ruff_version="$(pin_version ruff)"
 public_api_version="$(pin_version cargo-public-api)"
+bindgen_version="$(pin_version wasm-bindgen-cli)"
 [[ -n "$nextest_version" && -n "$deny_version" && -n "$ruff_version" ]] \
   || fail 'tools/gate/dev-tools.pins does not pin cargo-nextest, cargo-deny and ruff'
 
@@ -64,8 +65,8 @@ require_jj() {
 # A prefix binary already at the pin stays: cargo install refuses to replace a
 # binary it did not install, such as the release archive `.agents/setup` unpacks.
 install_crate() {
-  local crate="$1" version="$2" installed
-  installed="$("$prefix/bin/$crate" --version 2>/dev/null)" || true
+  local crate="$1" version="$2" binary="${3:-$1}" installed
+  installed="$("$prefix/bin/$binary" --version 2>/dev/null)" || true
   read -r _ installed _ <<<"$installed"
   if [[ "$installed" == "$version" ]]; then
     printf '%s %s is already installed.\n' "$crate" "$version"
@@ -113,6 +114,8 @@ case "${1:-check}" in
     [[ -n "$public_api_version" ]] || fail 'tools/gate/dev-tools.pins does not pin cargo-public-api'
     install_crate cargo-public-api "$public_api_version"
     python3 tools/gate/check_public_compile.py --fetch
+    [[ -n "$bindgen_version" ]] || fail 'tools/gate/dev-tools.pins does not pin wasm-bindgen-cli'
+    install_crate wasm-bindgen-cli "$bindgen_version" wasm-bindgen
     python3 tools/dev/jj-tools.py install "$prefix"
     command -v rustup >/dev/null 2>&1 || fail 'rustup is required to install the wasm32-unknown-unknown target; install the repository-pinned Rust toolchain'
     rustup target add wasm32-unknown-unknown
@@ -120,7 +123,7 @@ case "${1:-check}" in
     ;;
   -h|--help)
     printf 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny\n'
-    printf 'Install pins: cargo-nextest %s, cargo-deny %s, ruff %s. Installation is explicit and repository-local.\n' "$nextest_version" "$deny_version" "$ruff_version"
+    printf 'Install pins: cargo-nextest %s, cargo-deny %s, ruff %s, wasm-bindgen-cli %s. Installation is explicit and repository-local.\n' "$nextest_version" "$deny_version" "$ruff_version" "$bindgen_version"
     ;;
   *) fail 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny' ;;
 esac
