@@ -3,7 +3,7 @@ use crate::gateway::product::ProductGateway;
 use plakous::gateway::protocol::HexDigest;
 use plakous::gateway::protocol::resume::{Attach, Cancelled, Reserve, Transmission};
 use plakous::gateway::server::{
-    GatewayService as _, Peer as ServerPeer, RelayServer, http1_upstream,
+    CancellationToken, GatewayService as _, Peer as ServerPeer, RelayServer, http1_upstream,
 };
 use plakous::gateway::{
     GatewayEndpoint, InMemoryGateway, RelayCallError, RelayClient, SensitiveBytes,
@@ -164,7 +164,7 @@ async fn disable_cuts_a_reservation_and_rechecks_after_cut_registration() {
     // Simulates the disable winning after preflight but before registration.
     assert!(
         gateway
-            .watch_relay_cut(&principal, &account, Default::default())
+            .watch_relay_cut(&principal, &account, CancellationToken::new())
             .is_err()
     );
     tokio::task::yield_now().await;
