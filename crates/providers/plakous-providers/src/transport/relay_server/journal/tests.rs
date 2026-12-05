@@ -107,7 +107,37 @@ async fn live_byte_charges_limit_append_and_are_reclaimed_after_end() {
     drop(reader.next().await.unwrap());
     drop(reader.next().await.unwrap());
     assert!(reader.next().await.is_none());
+    assert!(third.append(data.clone(), false).is_err());
+    assert!(
+        journals[0]
+            .attach(24 * 1024 * 1024 + 3)
+            .unwrap()
+            .next()
+            .await
+            .is_none()
+    );
     third.append(data, false).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn output_queued_to_a_lost_connection_can_be_reattached_before_end() {
+    let records = Records::default();
+    let journal = allocate(&records, "caller").unwrap();
+    let (producer, mut reader) = journal.claim().unwrap();
+    producer.append(Bytes::from_static(b"head"), false).unwrap();
+    producer.append(Bytes::from_static(b"end"), true).unwrap();
+    assert_eq!(reader.next().await.unwrap(), b"head"[..]);
+    assert_eq!(reader.next().await.unwrap(), b"end"[..]);
+    assert!(reader.next().await.is_none());
+    // The HTTP writer polled all bytes, but the caller only received Head.
+    drop(reader);
+    let mut resumed = journal.attach(4).unwrap();
+    assert_eq!(resumed.next().await.unwrap(), b"end"[..]);
+    assert!(resumed.next().await.is_none());
+    tokio::time::advance(DELIVERY_GRACE).await;
+    tokio::task::yield_now().await;
+    assert!(journal.attach(4).is_err());
+    assert_eq!(journal.output.bytes.load(Ordering::Acquire), 0);
 }
 
 #[tokio::test(start_paused = true)]

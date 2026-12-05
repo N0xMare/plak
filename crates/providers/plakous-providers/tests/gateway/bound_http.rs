@@ -686,21 +686,35 @@ async fn an_already_claimed_refusal_cannot_prove_the_original_unsent() -> TestRe
 
 #[tokio::test]
 async fn a_failed_reservation_has_its_own_cause_and_cannot_send_a_relay() -> TestResult {
-    let port = Arc::new(Script::default());
-    port.versions()?;
-    port.refusal(GatewayRefusal::Busy {
-        retry_after_ms: 500,
-    })?;
-    let failure = port
-        .caller(Limits::default())?
-        .execute(request()?, control().with_resumable_relay())
-        .await
-        .unwrap_err();
-    assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
-    assert_eq!(failure.cause(), Some("gateway_reservation"));
-    let requests = port.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[1].url().ends_with("/v3/reserve"));
+    for (refusal, cause) in [
+        (
+            Some(GatewayRefusal::AccountDisabled {}),
+            "gateway_account_disabled",
+        ),
+        (Some(GatewayRefusal::ScopeDenied {}), "gateway_scope_denied"),
+        (None, "gateway_reservation"),
+    ] {
+        let port = Arc::new(Script::default());
+        port.versions()?;
+        if let Some(refusal) = refusal {
+            port.refusal(refusal)?;
+        } else {
+            port.push(Err(HttpTransportError::new(
+                HttpTransportErrorKind::Exchange,
+                "fixture exchange failed",
+            )));
+        }
+        let failure = port
+            .caller(Limits::default())?
+            .execute(request()?, control().with_resumable_relay())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
+        assert_eq!(failure.cause(), Some(cause));
+        let requests = port.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].url().ends_with("/v3/reserve"));
+    }
     Ok(())
 }
 

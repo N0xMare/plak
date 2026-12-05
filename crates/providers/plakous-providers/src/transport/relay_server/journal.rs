@@ -26,6 +26,7 @@ const MAX_FRAMES: usize = 64 * 1024;
 const RESERVATION_LIFETIME: Duration = Duration::from_secs(30);
 pub(super) const PRODUCER_LIFETIME: Duration = Duration::from_secs(20 * 60);
 const RETENTION: Duration = Duration::from_secs(5 * 60);
+const DELIVERY_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct Records(Arc<Table>);
@@ -137,6 +138,7 @@ struct State {
     frames: Vec<(u64, Bytes)>,
     end: u64,
     terminal: Option<Charge>,
+    release_at: Option<Clock>,
 }
 
 #[derive(Default)]
@@ -231,11 +233,15 @@ impl Journal {
         let mut timed_out = false;
         loop {
             let changed = self.changed.notified();
-            let deadline = match lock(&self.state).phase {
-                StatePhase::Active => None,
-                StatePhase::Reserved | StatePhase::Cancelled => Some(self.expires),
-                StatePhase::Ended(at) | StatePhase::Delivered(at) => Some(at),
-                StatePhase::Purged => break,
+            let deadline = {
+                let state = lock(&self.state);
+                match state.phase {
+                    StatePhase::Active => None,
+                    StatePhase::Reserved | StatePhase::Cancelled => Some(self.expires),
+                    StatePhase::Ended(at) => Some(state.release_at.unwrap_or(at)),
+                    StatePhase::Delivered(at) => Some(at),
+                    StatePhase::Purged => break,
+                }
             };
             tokio::select! {
                 biased;
@@ -259,6 +265,11 @@ impl Journal {
                         Self::purge(&mut state);
                         break;
                     }
+                    if let StatePhase::Ended(at) = state.phase
+                        && state.release_at.is_some_and(|release| Clock::now() >= release)
+                    {
+                        Self::release_frames(&mut state, at);
+                    }
                 }
                 () = changed => {}
             }
@@ -272,6 +283,12 @@ impl Journal {
         state.phase = StatePhase::Purged;
         state.frames = Vec::new();
         state.terminal = None;
+    }
+
+    fn release_frames(state: &mut State, expires: Clock) {
+        state.frames = Vec::new();
+        state.release_at = None;
+        state.phase = StatePhase::Delivered(expires);
     }
 
     pub(super) fn authorized(&self, caller: &str, key: Key) -> bool {
@@ -367,6 +384,9 @@ impl Journal {
             return Err(refused());
         }
         let index = if cursor == state.end {
+            if let StatePhase::Ended(at) = state.phase {
+                Self::release_frames(&mut state, at);
+            }
             state.frames.len()
         } else {
             state
@@ -374,6 +394,7 @@ impl Journal {
                 .binary_search_by_key(&cursor, |(offset, _)| *offset)
                 .map_err(|_| refused())?
         };
+        state.release_at = None;
         let reader = self.reader(&mut state, index);
         drop(state);
         (self.audit)(DeliveryEvent::Reattach);
@@ -446,9 +467,12 @@ impl Reader {
                     self.index += 1;
                     return Some(bytes);
                 }
-                if let StatePhase::Ended(at) = state.phase {
-                    state.frames = Vec::new();
-                    state.phase = StatePhase::Delivered(at);
+                if let StatePhase::Ended(at) = state.phase
+                    && state.release_at.is_none()
+                {
+                    // Pulling End into the HTTP writer is not delivery proof.
+                    state.release_at = Some((Clock::now() + DELIVERY_GRACE).min(at));
+                    self.journal.changed.notify_waiters();
                 }
                 if !matches!(state.phase, StatePhase::Active) {
                     return None;

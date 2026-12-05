@@ -1,8 +1,9 @@
+use super::RelayCallError;
 use super::{
     Bytes, Carrier, Duration, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
     HeaderValue, HopResponse, Instant, Method, Origin, RelayClient, RelayEnvelope, Request,
-    StatusCode, call, call_failure, deadline_unix_ms, framed_response, read_all, refusal_code,
-    unsent,
+    StatusCode, call, call_failure, deadline_unix_ms, framed_response, read_all, refusal_cause,
+    refusal_code, unsent,
 };
 use crate::gateway::protocol::Endpoint;
 use crate::gateway::protocol::PROTOCOL_VERSION;
@@ -57,12 +58,16 @@ impl RelayClient {
             .await
             .map_err(|error| {
                 let failure = call_failure(&error);
+                let cause = match &error {
+                    RelayCallError::Refused(refusal) => refusal_cause(refusal),
+                    _ => "gateway_reservation",
+                };
                 Failure::new(
                     failure.phase(),
                     super::TransmissionFact::NotStarted,
                     failure.kind(),
                 )
-                .with_cause("gateway_reservation")
+                .with_cause(cause)
             })?;
         let id: Transmission = call::decode(&reply)
             .map_err(|_| unsent(ErrorKind::InvalidResponse, "gateway_reservation"))?;
