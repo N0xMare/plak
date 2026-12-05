@@ -123,10 +123,13 @@ impl GatewayCustodian {
         let control = RelayClient::call_control();
         let bound = self.relay.is_bound_http();
         if bound {
-            self.relay.version(&control).await.map_err(|error| CallFailure {
-                error,
-                discovery: true,
-            })?;
+            self.relay
+                .version(&control)
+                .await
+                .map_err(|error| CallFailure {
+                    error,
+                    discovery: true,
+                })?;
         }
         self.relay
             .call(endpoint, body, &control)
