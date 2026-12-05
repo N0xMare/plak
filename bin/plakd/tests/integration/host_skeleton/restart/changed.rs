@@ -227,7 +227,7 @@ fn local_and_paired_background_jobs_survive_a_changed_triple_restart() {
     let Some(fixture) = fixture() else { return };
     let _cleanup = HomeHost(fixture.home());
     let image = replacement_image(&fixture).canonicalize().unwrap();
-    let paired = Paired::new(&fixture);
+    let paired = Paired::with_idle_exit(&fixture, Some(30));
     source_script(&fixture);
     let mut environment = candidate_environment(&image).to_vec();
     environment.push(("PATH", paired.path.clone()));
@@ -321,7 +321,11 @@ struct Paired {
 
 impl Paired {
     fn new(fixture: &Fixture) -> Self {
-        let (runner, path, id) = runner::remote_fixture(fixture);
+        Self::with_idle_exit(fixture, None)
+    }
+
+    fn with_idle_exit(fixture: &Fixture, seconds: Option<u64>) -> Self {
+        let (runner, path, id) = runner::remote_fixture_with_idle_exit(fixture, seconds);
         let link = fixture.root.join("paired-command");
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_plakd"), &link).unwrap();
         let config = fixture.home().join("config.toml");

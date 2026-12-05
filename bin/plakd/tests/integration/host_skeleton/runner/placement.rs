@@ -40,7 +40,7 @@ impl Pair {
         let (launch, path, launch_id) = pending_stop::remote(&host);
         let copies = secondary_home.root.canonicalize().unwrap().join("copies");
         let (secondary, _, secondary_id) =
-            pending_stop::remote_with_copies(&secondary_home, Some(&copies));
+            pending_stop::remote_with_settings(&secondary_home, Some(&copies), None);
         let pin = host.home().join("runners/secondary");
         std::fs::create_dir(&pin).unwrap();
         std::fs::copy(

@@ -4,12 +4,13 @@ use super::foreground::Paused;
 use super::*;
 
 pub(super) fn remote(fixture: &Fixture) -> (ChildRunner, String, String) {
-    remote_with_copies(fixture, None)
+    remote_with_settings(fixture, None, None)
 }
 
-pub(super) fn remote_with_copies(
+pub(super) fn remote_with_settings(
     fixture: &Fixture,
     copies: Option<&std::path::Path>,
+    idle_exit_seconds: Option<u64>,
 ) -> (ChildRunner, String, String) {
     use std::fmt::Write as _;
     use std::io::Read as _;
@@ -17,16 +18,16 @@ pub(super) fn remote_with_copies(
     let script = job_script(fixture, false);
     fixture.write_script(&script);
     let runner = ChildRunner::of(fixture);
+    let file = runner.home.join("runner/runner.toml");
+    let mut config = std::fs::read_to_string(&file).unwrap();
     if let Some(copies) = copies {
-        let file = runner.home.join("runner/runner.toml");
-        let original = std::fs::read_to_string(&file).unwrap();
         std::fs::create_dir(copies).unwrap();
-        std::fs::write(
-            file,
-            format!("{original}copies = {:?}\n", copies.to_str().unwrap()),
-        )
-        .unwrap();
+        writeln!(config, "copies = {:?}", copies.to_str().unwrap()).unwrap();
     }
+    if let Some(seconds) = idle_exit_seconds {
+        writeln!(config, "idle_exit_seconds = {seconds}").unwrap();
+    }
+    std::fs::write(file, config).unwrap();
     let selected: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixture.script()).unwrap()).unwrap();
     let home = selected["child_runner"]["home"].as_str().unwrap();

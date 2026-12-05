@@ -61,6 +61,13 @@ pub(super) fn remote_fixture(fixture: &Fixture) -> (ChildRunner, String, String)
     pending_stop::remote(fixture)
 }
 
+pub(super) fn remote_fixture_with_idle_exit(
+    fixture: &Fixture,
+    seconds: Option<u64>,
+) -> (ChildRunner, String, String) {
+    pending_stop::remote_with_settings(fixture, None, seconds)
+}
+
 pub(super) fn remote_ready(client: &mut Client, id: &str) {
     pending_stop::ready(client, id);
 }
