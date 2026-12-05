@@ -362,7 +362,7 @@ async fn queued_start_loses_authority(change: u8) {
         let key = ("home".to_owned(), "before".to_owned());
         let mut leases = lock(&service.inner.leases);
         let lease = leases.get_mut(&key).unwrap();
-        *lease = Instant::now() - service.inner.owner_lease;
+        *lease = Instant::now().checked_sub(service.inner.owner_lease).unwrap();
     } else if change == 1 {
         let mut tables = lock(&service.inner.tables);
         let previous = tables.owner("home", &owner.line().to_string()).unwrap().0;
@@ -441,7 +441,10 @@ async fn pending_foreground_cleanup_prevents_idle_exit_and_releases_its_gate() {
     .await
     .unwrap();
     let key = ("home".to_owned(), "before".to_owned());
-    lock(&service.inner.leases).insert(key, Instant::now() - service.inner.owner_lease);
+    lock(&service.inner.leases).insert(
+        key,
+        Instant::now().checked_sub(service.inner.owner_lease).unwrap(),
+    );
     assert!(
         !service.is_idle(),
         "the cleanup is queued behind its line gate"
