@@ -30,9 +30,7 @@ pub(in super::super) fn create(
     if claimed && result.is_err() {
         b.holders.release(r.session());
     }
-    if claimed {
-        b.holders.sweep_if_pending();
-    }
+    b.holders.sweep_if_pending();
     let receipt = result?.receipt()?;
     #[cfg(test)]
     if claimed && r.continuation().is_some() {

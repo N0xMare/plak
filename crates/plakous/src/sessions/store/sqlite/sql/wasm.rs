@@ -6,7 +6,7 @@ use std::sync::Arc;
 use js_sys::{Array, ArrayBuffer, Function, Number, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::ScopedClosure};
 
-use super::limits::{MAX_SAFE_INTEGER, MAX_VALUE, exact_bindings, within_limits};
+use super::limits::{MAX_SAFE_INTEGER, RowBudget, bound_row_fits, exact_bindings, within_limits};
 use super::{Bindings, SessionStoreError, Sql, Value};
 
 thread_local! {
@@ -84,6 +84,11 @@ impl Connection {
 
 impl Sql for Connection {
     fn run(&self, sql: &str, bindings: Bindings<'_>) -> Result<usize, SqlError> {
+        // Session writes bind one row at a time. Include all binds in the
+        // estimate; SQLite is responsible for the final encoded record.
+        if !bound_row_fits(bindings) {
+            return Err(SqlError::Limit);
+        }
         let changed = self.call("run", sql, bindings)?;
         usize::try_from(integer(&changed)?).map_err(|_| SqlError::Shape)
     }
@@ -166,8 +171,9 @@ pub(in super::super) const fn invalid_integer(_index: usize) -> SqlError {
 pub(in super::super) fn map_error(error: SqlError) -> SessionStoreError {
     match error {
         SqlError::NoRows | SqlError::Shape => SessionStoreError::corrupt(),
-        SqlError::Limit => SessionStoreError::StorageFull,
-        SqlError::Host => SessionStoreError::BackendUnavailable,
+        // The fixture cannot classify host exceptions as precisely as rusqlite.
+        // Refuse limits like native SQLITE_TOOBIG, not as physical disk pressure.
+        SqlError::Limit | SqlError::Host => SessionStoreError::BackendUnavailable,
     }
 }
 
@@ -220,9 +226,10 @@ impl Rows<'_> {
             .map_err(|_| SqlError::Host)?
             .dyn_into()
             .map_err(|_| SqlError::Shape)?;
+        let mut budget = RowBudget::new();
         self.current.cells = row
             .iter()
-            .map(CellValue::decode)
+            .map(|cell| CellValue::decode(cell, &mut budget))
             .collect::<Result<_, _>>()?;
         Ok(Some(&self.current))
     }
@@ -264,24 +271,26 @@ pub(in super::super) enum CellValue {
 }
 
 impl CellValue {
-    fn decode(value: JsValue) -> Result<Self, SqlError> {
+    fn decode(value: JsValue, budget: &mut RowBudget) -> Result<Self, SqlError> {
         if value.is_null() {
+            reserve(budget, 0)?;
             Ok(Self::Null)
         } else if let Some(value) = value.as_string() {
-            if value.len() > MAX_VALUE {
-                return Err(SqlError::Limit);
-            }
+            reserve(budget, value.len())?;
             Ok(Self::Text(value))
         } else if let Some(value) = value.dyn_ref::<ArrayBuffer>() {
             let bytes = Uint8Array::new(value.as_ref());
-            if bytes.length() as usize > MAX_VALUE {
-                return Err(SqlError::Limit);
-            }
+            reserve(budget, bytes.length() as usize)?;
             Ok(Self::Blob(bytes.to_vec()))
         } else {
+            reserve(budget, 8)?;
             integer(&value).map(Self::Integer)
         }
     }
+}
+
+fn reserve(budget: &mut RowBudget, bytes: usize) -> Result<(), SqlError> {
+    budget.add(bytes).then_some(()).ok_or(SqlError::Limit)
 }
 
 fn integer(value: &JsValue) -> Result<i64, SqlError> {

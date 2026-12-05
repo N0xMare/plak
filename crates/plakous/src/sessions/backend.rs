@@ -25,6 +25,8 @@ pub struct SessionBackend {
 
 impl SessionBackend {
     /// Opens the repository's synchronous durable SQL session fixture.
+    /// Its external Worker supplies a callable JS function; the connection,
+    /// registry handle, and SQL value types stay private.
     ///
     /// # Errors
     /// Returns a redacted refusal if this fixture cannot admit its SQL store.

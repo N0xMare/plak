@@ -41,8 +41,12 @@ pub(in crate::sessions) fn open_sql_test_backend(
 }
 
 fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
+    // Native admission can build a reference catalog in a separate bundled
+    // SQLite connection. This fixture has only the supplied storage handle.
+    // Check our own markers without treating host-owned tables as our schema.
     let fresh = !sql.one(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*')",
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+            AND name IN ('session_sql_proof','store_meta','runtime_writer','sessions','runtime_objects'))",
         bind![],
         |row| row.get::<_, bool>(0),
     ).map_err(map_sqlite)?;
