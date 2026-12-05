@@ -59,6 +59,8 @@ mod dispatch;
 pub mod draft_wire;
 mod environment;
 mod gateway;
+mod hosted_settings;
+pub use hosted_settings::export_hosted_settings;
 mod host_status_text;
 mod log_text;
 mod lookup_status;

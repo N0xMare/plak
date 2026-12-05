@@ -121,6 +121,7 @@ impl RootTemplateFact {
     /// the session runs exactly that template's tuple, and none for a root
     /// bound by explicit `--account` / `--model` or with no `[root] agent`.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn root_tool_selection(
         configured: Option<&Self>,
         account: Option<&str>,
@@ -843,5 +844,5 @@ impl From<ProtocolSelection> for plakous_host_protocol::ProtocolSelection {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

@@ -2963,6 +2963,7 @@ dependencies = [
  "image",
  "jj-lib",
  "nix",
+ "plakd-wire-types",
  "plakous",
  "plakous-host-protocol",
  "plakous-image",

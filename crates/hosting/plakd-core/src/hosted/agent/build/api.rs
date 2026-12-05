@@ -5,11 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use plakous::agent::{
-    AgentBuilder, AgentConfig, AgentRequestPolicy, CachePreferenceStrategy, CapabilityRequirement,
-    ContinuationPreferenceStrategy, GenerationLimits, HarnessProfileProvenance,
-    HarnessProfileSpecBuilder, InstructionCompositionStrategy, ProfileSemanticVersion,
-    ReasoningEffort, ReasoningPolicy, ReasoningPreferenceStrategy, ToolExposureStrategy,
-    compile_explicit_runtime_profile,
+    AgentBuilder, AgentConfig, AgentRequestPolicy, CapabilityRequirement, GenerationLimits,
+    ReasoningEffort, ReasoningPolicy, compile_explicit_runtime_profile,
 };
 use plakous::model::{ConfiguredLanguageModel, ConfiguredTool, ContextAdmissionRequirement};
 use plakous::sessions::SessionRuntimeBinding;
@@ -24,12 +21,11 @@ use super::policy::{
     attach_codex_minimal, node_backend_descriptor, product_javascript_candidate_attachment,
     product_python_attachment, session_tool_policy, stamped_workspace_policy,
 };
-use super::profile::{enroll_product_instructions, subagent_catalog_profile_id};
+use super::profile::enroll_product_instructions;
 use super::tools::projection_target;
 use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use crate::hosted::error::{CliFailure, CliResult};
 use crate::hosted::tools::product_surface_with_fence;
-use plakous::prompts::plan::target_instructions;
 
 #[derive(Clone)]
 pub(crate) struct ApiRuntimeSpec<'a> {
@@ -426,98 +422,16 @@ pub(crate) fn api_product_profile(
     workspace: plakous::prompts::identity::PromptWorkspace<'_>,
     surface: &CompiledSurface,
 ) -> CliResult<plakous::agent::HarnessProfileSpec> {
-    let vertical = account.vertical();
-    let account = vertical.as_str();
-    let wire_name = match wire {
-        ResolvedProtocol::Chat => "chat",
-        ResolvedProtocol::Responses => "responses",
-        ResolvedProtocol::Messages => "messages",
+    let names = if composition == CompositionSelection::NativePtc {
+        code_mode_nested_names(surface)
+    } else {
+        Vec::new()
     };
-    let composition_name = match composition {
-        CompositionSelection::Direct | CompositionSelection::FollowCatalog => "direct",
-        CompositionSelection::JsPtc => "js-ptc",
-        CompositionSelection::PyPtc => "py-ptc",
-        CompositionSelection::PySdk => "py-sdk",
-        CompositionSelection::NativePtc => "native-ptc",
-    };
-    let id = subagent_catalog_profile_id(
-        &format!("plak.{account}.{wire_name}.{composition_name}.v1"),
-        subagents,
-    )?;
-    let selected_effort = effort.map(plakous::prompts::identity::product_effort_label);
-    let instructions = target_instructions(
-        &api_base_instructions(vertical, composition, surface)?,
-        crate::hosted::prompt_inputs::prompt_composition(composition),
-        surface,
-        workspace,
-        literal_model,
-        selected_effort.as_deref(),
-    );
-    HarnessProfileSpecBuilder::new()
-        .id(id)
-        .semantic_version(ProfileSemanticVersion::new(0, 1, 0))
-        .provenance(HarnessProfileProvenance::Operator)
-        .base_instructions(instructions)
-        .instruction_strategy(InstructionCompositionStrategy::BaseOnly)
-        .tool_exposure_strategy(ToolExposureStrategy::None)
-        .reasoning_strategy(if effort.is_some() {
-            ReasoningPreferenceStrategy::PreferEffort
-        } else {
-            ReasoningPreferenceStrategy::Disabled
-        })
-        .preferred_reasoning_effort(effort)
-        .continuation_strategy(ContinuationPreferenceStrategy::CanonicalReplayOnly)
-        .cache_strategy(CachePreferenceStrategy::Disabled)
-        .build()
-        .map_err(|error| CliFailure::new(format!("API product profile is invalid: {error}")))
-}
-
-/// The family base an API session starts from: the base of the OAuth pack the
-/// route wears (Codex, its Code Mode variant, Grok or Claude), or the pi base
-/// over the surface's pi tools.
-fn api_base_instructions(
-    vertical: crate::hosted::account::Vertical,
-    composition: CompositionSelection,
-    surface: &CompiledSurface,
-) -> CliResult<String> {
-    let variant = super::profile::product_prompt_variant();
-    let presentation = match vertical {
-        crate::hosted::account::Vertical::OpenAi => Some(CodingPresentation::Codex),
-        crate::hosted::account::Vertical::XaiApi => Some(CodingPresentation::Grok),
-        crate::hosted::account::Vertical::Anthropic => Some(CodingPresentation::Claude),
-        crate::hosted::account::Vertical::OpenRouter
-        | crate::hosted::account::Vertical::OpenAiCompat => None,
-        crate::hosted::account::Vertical::Claude
-        | crate::hosted::account::Vertical::Codex
-        | crate::hosted::account::Vertical::Grok => {
-            return Err(CliFailure::new("API profile requires an API account"));
-        }
-    };
-    let pack = match (presentation, composition) {
-        (Some(CodingPresentation::Codex), CompositionSelection::NativePtc) => {
-            let names = code_mode_nested_names(surface);
-            let names = names
-                .iter()
-                .map(plakous::model::ToolName::as_str)
-                .collect::<Vec<_>>();
-            plakous::profiles::codex::code_mode_for(variant, &names)
-        }
-        (_, CompositionSelection::NativePtc) => {
-            return Err(CliFailure::new("API native-ptc composition is unavailable"));
-        }
-        (Some(CodingPresentation::Codex), _) => plakous::profiles::codex::recommended_for(variant),
-        (Some(CodingPresentation::Grok), _) => plakous::profiles::grok::recommended_for(variant),
-        (Some(CodingPresentation::Claude), _) => {
-            plakous::profiles::claude::recommended_for(variant)
-        }
-        _ => {
-            return Ok(plakous::prompts::bases::pi_base_instructions(
-                surface.exposed_names(),
-            ));
-        }
-    };
-    let pack = pack.map_err(|_| CliFailure::new("API pack harness profile is invalid"))?;
-    Ok(pack.base_instructions().to_owned())
+    let names = names.iter().map(plakous::model::ToolName::as_str).collect::<Vec<_>>();
+    Ok(crate::hosted::line_profile::api_product_profile(
+        account, composition, effort, wire, literal_model, subagents, workspace, surface,
+        super::profile::product_prompt_variant(), &names,
+    )?)
 }
 
 /// The nested Code Mode catalog in Codex OAuth order: the minimal core
@@ -732,6 +646,9 @@ mod tests {
     /// Direct base under it.
     #[test]
     fn native_ptc_is_refused_before_a_non_codex_base() {
+        use crate::hosted::line_profile::api_base_instructions;
+        use plakous::prompts::bases::PromptVariant;
+
         for (account, presentation) in [
             ("anthropic", CodingPresentation::Claude),
             ("xai-api", CodingPresentation::Grok),
@@ -745,7 +662,9 @@ mod tests {
                         .unwrap()
                         .vertical(),
                     CompositionSelection::NativePtc,
-                    &surface
+                    &surface,
+                    PromptVariant::default(),
+                    &[],
                 )
                 .is_err(),
                 "{account}"
@@ -757,7 +676,9 @@ mod tests {
                         .unwrap()
                         .vertical(),
                     CompositionSelection::Direct,
-                    &surface
+                    &surface,
+                    PromptVariant::default(),
+                    &[],
                 )
                 .is_ok(),
                 "{account}"

@@ -4,11 +4,14 @@
 //! serialization or select a different route when an exact account is absent.
 
 use plakous::subscriptions::NativeProvider;
+use plakous::tools::CodingPresentation;
 
 use crate::hosted::binding::{PlatformProvider, ResolvedProtocol};
 
 mod build;
-pub use build::{CapabilityKind, CapabilityUnavailable, PRODUCT_CAPABILITIES};
+#[cfg(not(target_arch = "wasm32"))]
+pub use build::PRODUCT_CAPABILITIES;
+pub use build::{CapabilityKind, CapabilityUnavailable};
 
 mod anthropic;
 mod claude;
@@ -22,6 +25,7 @@ pub use anthropic::ANTHROPIC;
 pub use claude::CLAUDE;
 pub use codex::CODEX;
 pub use grok::GROK;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use grok::tool_result_images as supergrok_tool_result_images;
 pub use openai::OPENAI;
 pub use openrouter::OPENROUTER;
@@ -29,16 +33,21 @@ pub use xai::XAI;
 
 /// Operator-configured Chat route; it never uses a hosted catalog or gateway credential.
 pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
+    #[cfg(not(target_arch = "wasm32"))]
     review_deadline: || None,
+    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval: || None,
     account: "openai-compat",
     aliases: &["openai-compat"],
     kind: RouteKind::Platform(PlatformProvider::OpenAiCompat),
+    presentation: CodingPresentation::Pi,
     protocol: Some(ResolvedProtocol::Chat),
+    #[cfg(not(target_arch = "wasm32"))]
     catalog_label: "OpenAI-compatible Chat",
     native_ptc_refusal: "openai-compat supports only direct tools",
     native_protocol_vocabulary: false,
     usage_label: None,
+    #[cfg(not(target_arch = "wasm32"))]
     subscription_label: None,
 };
 
@@ -56,15 +65,20 @@ pub enum RouteKind {
 /// Static route registry entry.
 #[derive(Debug)]
 pub struct RouteCapability {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) review_deadline: fn() -> Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_retrieval: fn() -> Option<plakous::model::HostedRetrievalTable>,
     /// Canonical default-account prefix; named accounts retain this route.
     pub account: &'static str,
     pub(crate) aliases: &'static [&'static str],
     /// Authentication and model-construction family, never a fallback order.
     pub kind: RouteKind,
+    /// Coding vocabulary and tool names for this exact route.
+    pub presentation: CodingPresentation,
     /// `OpenRouter` resolves its wire from the explicit selection instead.
     pub(crate) protocol: Option<ResolvedProtocol>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) catalog_label: &'static str,
     pub(crate) native_ptc_refusal: &'static str,
     /// Whether `native-ptc` belongs to the route's binding vocabulary at all;
@@ -72,13 +86,21 @@ pub struct RouteCapability {
     pub(crate) native_protocol_vocabulary: bool,
     /// Subscription-usage presentation label, absent on routes without one.
     pub usage_label: Option<&'static str>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) subscription_label: Option<&'static str>,
 }
 
 impl RouteCapability {
+    /// The route's fixed wire, if the operator cannot select it.
+    #[must_use]
+    pub const fn protocol(&self) -> Option<ResolvedProtocol> {
+        self.protocol
+    }
+
     /// Advisory review due date as Unix seconds, absent when the route
     /// supplies no review deadline. Reading it neither refreshes nor admits it.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn review_deadline(&self) -> Option<u64> {
         (self.review_deadline)()
     }
@@ -270,7 +292,7 @@ pub fn require(account: &str) -> Result<(), AccountAdmissionError> {
 /// Check that a facade native identity has an entry in the hosted registry.
 ///
 /// This guards against registry drift when the facade adds a native identity;
-/// it is not a feature check. All registered routes are built in.
+/// it is not a check that this process owns the route's executor.
 ///
 /// # Errors
 /// Returns a capability refusal for an unregistered identity.

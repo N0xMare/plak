@@ -29,6 +29,22 @@ pub fn parse(value: &str) -> Option<&'static str> {
         .find(|level| level.eq_ignore_ascii_case(value))
 }
 
+/// Resolve a named effort without substituting a fallback.
+#[must_use]
+pub fn reasoning_effort(value: &str) -> Option<plakous::model::ReasoningEffort> {
+    use plakous::model::ReasoningEffort;
+    match parse(value)? {
+        "none" => Some(ReasoningEffort::None),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" => Some(ReasoningEffort::XHigh),
+        "max" => Some(ReasoningEffort::Max),
+        "ultra" => Some(ReasoningEffort::Ultra),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LEVELS, levels_pipe_list, parse};

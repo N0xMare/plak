@@ -156,7 +156,7 @@ plakous-tools = ["plakous-image"]
 plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
 plakd-cloudflare = ["plakd-core", "plakd-wire-types"]
 plakd-wire-types = ["plakous-host-protocol"]
-plakd-core = ["plakous-host-protocol", "plakous-image"]
+plakd-core = ["plakd-wire-types", "plakous-host-protocol", "plakous-image"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]

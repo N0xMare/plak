@@ -1574,6 +1574,7 @@ pub plakous::subscriptions::NativeProvider::Codex
 pub plakous::subscriptions::NativeProvider::Xai
 impl plakous::subscriptions::NativeProvider
 pub const fn plakous::subscriptions::NativeProvider::as_str(self) -> &'static str
+impl plakous::subscriptions::NativeProvider
 pub fn plakous::subscriptions::NativeProvider::enrolled_models(self) -> alloc::vec::Vec<&'static str>
 pub fn plakous::subscriptions::NativeProvider::enrolled_tool_mode(self, &str) -> core::option::Option<plakous::subscriptions::NativeToolMode>
 pub fn plakous::subscriptions::NativeProvider::enrolls(self, &str) -> bool

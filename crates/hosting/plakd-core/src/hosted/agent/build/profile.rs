@@ -3,7 +3,7 @@
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::{CliFailure, CliResult};
 use plakous::agent::{
-    ContextSourceCatalog, ContextSourceResolver, ContextSourceSelector, HarnessProfileId,
+    ContextSourceCatalog, ContextSourceResolver, ContextSourceSelector,
     HarnessProfileSpec, HarnessProfileSpecBuilder, InstructionCompositionStrategy, ReasoningEffort,
     RegisteredContextSource, ResolvedContextSourceFact,
 };
@@ -11,6 +11,17 @@ use plakous::model::ModelId;
 use plakous::subscriptions::NativeProvider;
 use plakous::tools::{CodexMinimalLocalCodeModeV1, CompiledSurface};
 use std::path::Path;
+
+#[cfg(test)]
+pub(in crate::hosted::agent) use crate::hosted::line_profile::product_identity_profile;
+
+#[cfg(test)]
+pub(crate) fn subagent_catalog_profile_id(
+    base: &str,
+    subagents: bool,
+) -> CliResult<plakous::agent::HarnessProfileId> {
+    Ok(crate::hosted::line_profile::subagent_catalog_profile_id(base, subagents)?)
+}
 
 /// `pub(crate)` so rendered prompt/wire goldens can compile the same harness
 /// spec offline. Production behaviour is unchanged.
@@ -26,161 +37,28 @@ pub(crate) fn selected_harness_profile(
     surface: &CompiledSurface,
     workspace: plakous::prompts::identity::PromptWorkspace<'_>,
 ) -> CliResult<Option<HarnessProfileSpec>> {
-    let effort = effort.into();
     if opening_durable_session {
         return Ok(None);
     }
-    if code_mode && provider != NativeProvider::Codex {
-        return Err(CliFailure::new(
-            "Code Mode harness profile is valid only for Codex",
-        ));
-    }
-    let variant = product_prompt_variant();
-    let profile = match provider {
-        NativeProvider::Xai => plakous::profiles::grok::recommended_for(variant)
-            .map_err(|_| CliFailure::new("grok harness profile is invalid"))?,
-        NativeProvider::Codex if code_mode => {
-            let mut names = CodexMinimalLocalCodeModeV1::nested_names().to_vec();
-            names.push("view_image");
-            names.retain(|name| {
-                surface
-                    .exposed_names()
-                    .iter()
-                    .any(|exposed| exposed.as_str() == *name)
-            });
-            names.extend(extra_nested.iter().map(plakous::model::ToolName::as_str));
-            plakous::profiles::codex::code_mode_for(variant, &names)
-                .map_err(|_| CliFailure::new("Codex Code Mode harness profile is invalid"))?
-        }
-        NativeProvider::Codex => plakous::profiles::codex::recommended_for(variant)
-            .map_err(|_| CliFailure::new("Codex harness profile is invalid"))?,
-        NativeProvider::Claude => plakous::profiles::claude::recommended_for(variant)
-            .map_err(|_| CliFailure::new("claude harness profile is invalid"))?,
-        _ => {
-            return Err(CliFailure::new("native provider is unsupported"));
-        }
-    };
-    let profile = match effort {
-        Some(effort) => profile
-            .with_preferred_reasoning_effort(effort)
-            .map_err(|_| CliFailure::new("harness profile effort override is invalid"))?,
-        None => profile,
-    };
-    product_identity_profile(
-        &profile,
-        provider,
-        selected_model,
-        subagents,
-        composition,
-        surface,
-        workspace,
-    )
-    .map(Some)
+    let nested = code_mode.then(|| {
+        let mut names = CodexMinimalLocalCodeModeV1::nested_names().to_vec();
+        names.push("view_image");
+        names.retain(|name| {
+            surface.exposed_names().iter().any(|exposed| exposed.as_str() == *name)
+        });
+        names.extend(extra_nested.iter().map(plakous::model::ToolName::as_str));
+        names
+    });
+    Ok(Some(crate::hosted::line_profile::subscription_profile(
+        provider, selected_model, effort.into(), nested.as_deref(), subagents,
+        composition, surface, workspace, product_prompt_variant(),
+    )?))
 }
 
-/// The one place `PLAK_PROMPT_VARIANT` is read. The facade prompt module takes
-/// the variant as an argument, so only the product consults the environment,
-/// never the construction path (spec 01 §2.1).
+/// Resolve the prompt variant for native execution. Hosted lines instead
+/// receive the variant captured when settings were exported.
 pub(crate) fn product_prompt_variant() -> plakous::prompts::bases::PromptVariant {
     plakous::prompts::bases::PromptVariant::from_env()
-}
-
-fn composition_profile_id(base: &HarnessProfileId, suffix: &str) -> CliResult<HarnessProfileId> {
-    HarnessProfileId::new(format!("{}{suffix}", base.as_str()))
-        .map_err(|_| CliFailure::new("product composition profile id is invalid"))
-}
-
-pub(crate) fn subagent_catalog_profile_id(
-    base: &str,
-    subagents: bool,
-) -> CliResult<HarnessProfileId> {
-    let id = if subagents {
-        format!("{base}.subagents.v1")
-    } else {
-        base.to_owned()
-    };
-    HarnessProfileId::new(id).map_err(|_| CliFailure::new("subagent catalog profile id is invalid"))
-}
-
-pub(in crate::hosted::agent) fn product_identity_profile(
-    profile: &HarnessProfileSpec,
-    provider: NativeProvider,
-    selected_model: &ModelId,
-    subagents: bool,
-    composition: CompositionSelection,
-    surface: &CompiledSurface,
-    workspace: plakous::prompts::identity::PromptWorkspace<'_>,
-) -> CliResult<HarnessProfileSpec> {
-    match provider {
-        NativeProvider::Codex | NativeProvider::Xai | NativeProvider::Claude => {}
-        _ => return Err(CliFailure::new("native provider is unsupported")),
-    }
-    product_target_identity_profile(
-        profile,
-        selected_model.as_str(),
-        subagents,
-        composition,
-        surface,
-        workspace,
-    )
-}
-
-/// The product's first-turn instruction profile for one target: the family
-/// base (or the PTC composition's replacement of it) with the identity tail
-/// and the paragraphs the compiled surface earned, assembled once by
-/// `prompts::plan::target_instructions`. A PTC composition also suffixes the
-/// profile id (`.js-ptc.v1` / `.py-ptc.v1`) so the checkpoint plan names the
-/// composition it was compiled for.
-pub(crate) fn product_target_identity_profile(
-    profile: &HarnessProfileSpec,
-    selected_model: &str,
-    subagents: bool,
-    composition: CompositionSelection,
-    surface: &CompiledSurface,
-    workspace: plakous::prompts::identity::PromptWorkspace<'_>,
-) -> CliResult<HarnessProfileSpec> {
-    let profile_id = subagent_catalog_profile_id(profile.id().as_str(), subagents)?;
-    let profile_id = match composition {
-        CompositionSelection::JsPtc => composition_profile_id(&profile_id, ".js-ptc.v1")?,
-        CompositionSelection::PyPtc => composition_profile_id(&profile_id, ".py-ptc.v1")?,
-        CompositionSelection::PySdk => composition_profile_id(&profile_id, ".py-sdk.v1")?,
-        CompositionSelection::Direct
-        | CompositionSelection::FollowCatalog
-        | CompositionSelection::NativePtc => profile_id,
-    };
-    // The environment block states the effort the profile asked for, the way
-    // Codex states it in its turn context. The label is the prompt module's
-    // word, not this crate's.
-    let selected_effort = profile
-        .preferred_reasoning_effort()
-        .map(plakous::prompts::identity::product_effort_label);
-    let base_instructions = plakous::prompts::plan::target_instructions(
-        profile.base_instructions(),
-        crate::hosted::prompt_inputs::prompt_composition(composition),
-        surface,
-        workspace,
-        selected_model,
-        selected_effort.as_deref(),
-    );
-    let mut builder = HarnessProfileSpecBuilder::new()
-        .id(profile_id)
-        .semantic_version(profile.semantic_version())
-        .provenance(profile.provenance())
-        .base_instructions(base_instructions)
-        .instruction_strategy(profile.instruction_strategy())
-        .instruction_sources(profile.instruction_sources().to_vec())
-        .tool_exposure_strategy(profile.tool_exposure_strategy())
-        .tool_overrides(profile.tool_overrides().to_vec())
-        .reasoning_strategy(profile.reasoning_strategy())
-        .preferred_reasoning_effort(profile.preferred_reasoning_effort())
-        .continuation_strategy(profile.continuation_strategy())
-        .cache_strategy(profile.cache_strategy());
-    if let Some(display_name) = profile.display_name() {
-        builder = builder.display_name(display_name);
-    }
-    builder
-        .build()
-        .map_err(|error| CliFailure::new(format!("product identity profile is invalid: {error}")))
 }
 
 /// Enrolls the discovered `AGENTS.md` files, then the node's skills listing

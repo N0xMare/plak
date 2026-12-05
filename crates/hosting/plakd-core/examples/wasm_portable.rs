@@ -1,9 +1,51 @@
-use plakd_core::hosted::{activity, effort};
+use plakd_core::hosted::{
+    activity,
+    child_prompts::ChildAssignmentStart,
+    effort,
+    line_settings::{resolve_line, resolve_profile},
+};
+use plakd_wire_types::HostedSettings;
+use plakous::agent::HarnessProfileSpec;
+use plakous::prompts::identity::PromptWorkspace;
+use plakous::tools::CompiledSurface;
 
 const _: fn(&str) -> bool = activity::is_topology_tool;
 const _: fn(&str) -> Option<&'static str> = effort::parse;
 
+fn check_line(
+    settings: &HostedSettings,
+    surface: &CompiledSurface,
+    workspace: PromptWorkspace<'_>,
+) -> Result<Option<HarnessProfileSpec>, String> {
+    use plakd_core::hosted::binding::CompositionSelection;
+    let profile = resolve_profile(settings, None)?;
+    profile
+        .root
+        .map(|(_, template)| {
+            let account = template.account.parse().map_err(|_| "invalid account")?;
+            resolve_line(
+                settings,
+                template,
+                account,
+                "paired",
+                profile.root_composition,
+                false,
+                CompositionSelection::Direct,
+                &[],
+            )?
+            .prompt_profile(settings.subagents, surface, workspace)
+        })
+        .transpose()
+}
+
 fn main() {}
+
+const _: fn(
+    &HostedSettings,
+    &CompiledSurface,
+    PromptWorkspace<'_>,
+) -> Result<Option<HarnessProfileSpec>, String> = check_line;
+const _: fn(&ChildAssignmentStart<'static>) -> String = ChildAssignmentStart::render;
 
 #[cfg(target_arch = "wasm32")]
 #[allow(dead_code, reason = "type-checked on wasm32 against any object SQL database")]

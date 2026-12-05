@@ -2,6 +2,18 @@ use super::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[test]
+fn hosted_plan_refuses_native_fetch_and_mcp_even_with_other_capabilities() -> TestResult {
+    for name in ["fetch_url", "web_fetch", "mcp:github"] {
+        let selection = TemplateToolSelection::parse(["web_search", name])?;
+        let refused = selection
+            .hosted_plan(&OptionalTool::ALL)
+            .expect_err("native tool cannot bind on a hosted line");
+        assert_eq!(refused.to_string(), name);
+    }
+    Ok(())
+}
+
 fn server(id: &str) -> TestResult<McpServerName> {
     Ok(McpServerName::new(id)?)
 }

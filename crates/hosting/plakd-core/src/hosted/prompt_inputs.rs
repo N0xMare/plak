@@ -26,7 +26,7 @@ pub const fn prompt_composition(selection: ProductCompositionSelection) -> Compo
 
 /// The authority a spawn tier grants over the shared checkout.
 #[must_use]
-pub(crate) const fn prompt_agent_tier(tier: Tier) -> AgentTier {
+pub const fn prompt_agent_tier(tier: Tier) -> AgentTier {
     match tier {
         Tier::ReadOnly => AgentTier::ReadOnly,
         Tier::Execute => AgentTier::Execute,

@@ -59,7 +59,6 @@ mod local_composition;
 mod composition;
 #[cfg(all(test, feature = "composition"))]
 extern crate self as plakous;
-#[cfg(not(target_arch = "wasm32"))]
 mod prompt_impl;
 
 /// An environmental fault at a recorded evaluator artifact.
@@ -398,7 +397,6 @@ pub mod agent {
 /// [`agent::compile_explicit_profile`].
 ///
 /// The profiles carry the base instructions they name.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod profiles {
     pub use crate::prompt_impl::profiles::{claude, codex, grok, neutral_coding};
 }
@@ -408,12 +406,13 @@ pub mod profiles {
 /// Tool descriptions are not here: a tool's text travels with its pack
 /// in the harness layer. This module owns single-agent instruction assembly
 /// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
-#[cfg(not(target_arch = "wasm32"))]
 pub mod prompts {
-    pub use crate::prompt_impl::{
-        bases, content_filter, identity, instructions, pins, plan, ptc, skills, vocabulary,
-    };
+    pub use crate::prompt_impl::{bases, identity, plan, ptc, vocabulary};
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::prompt_impl::{content_filter, instructions, pins, skills};
 }
+
+mod native_provider;
 
 /// Construction helpers that compute library-owned configuration facts.
 ///
@@ -509,6 +508,11 @@ pub mod application;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;
+/// Subscription route identity, without native credential or model machinery.
+#[cfg(target_arch = "wasm32")]
+pub mod subscriptions {
+    pub use crate::native_provider::NativeProvider;
+}
 
 /// Curated Anthropic integration configuration.
 ///
