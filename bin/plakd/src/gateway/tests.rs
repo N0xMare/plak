@@ -20,6 +20,8 @@ use super::http::Request;
 use super::server_config::ServerConfig;
 use crate::home::paths::PlakPaths;
 
+mod resume;
+
 fn home() -> (tempfile::TempDir, PlakPaths) {
     let dir = tempfile::tempdir().unwrap();
     let paths = PlakPaths::explicit(dir.path().join("plak"));

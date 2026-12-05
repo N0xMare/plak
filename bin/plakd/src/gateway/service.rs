@@ -273,7 +273,7 @@ async fn run(
     Ok(())
 }
 
-async fn finish_connections(mut connections: JoinSet<()>, state: &GatewayState) {
+pub(super) async fn finish_connections(mut connections: JoinSet<()>, state: &GatewayState) {
     // A call leaves the in-flight count before HTTP has flushed its reply.
     // Join the connections too, including the one that requested drain.
     while connections.join_next().await.is_some() {}
