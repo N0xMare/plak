@@ -1,0 +1,397 @@
+use super::*;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::sync::Arc;
+use tokio::io::{DuplexStream, duplex};
+
+const HOME: &str = "00000000-0000-4000-8000-000000000001";
+
+fn private_dir() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    temp
+}
+
+fn relay(machine: &str, home: &str) -> Relay {
+    Relay::parse(&format!(
+        "wss://edge.invalid/v1/test/{}/{home}",
+        crate::shipping_artifact::hex_digest(&Sha256::digest(machine))
+    ))
+    .unwrap()
+}
+
+type Key = Arc<rustls::sign::CertifiedKey>;
+
+fn two_keys() -> [Key; 2] {
+    let temp = private_dir();
+    ["one", "two"].map(|name| {
+        let path = temp.path().canonicalize().unwrap().join(name);
+        keys::generate(&path, false).unwrap();
+        keys::load(&path).unwrap()
+    })
+}
+
+fn pin(key: &Key) -> Vec<u8> {
+    key.cert[0].as_ref().to_vec()
+}
+
+#[test]
+fn key_commands_print_only_public_keys_and_require_safe_explicit_replacement() {
+    let directory = private_dir();
+    let path = directory.path().canonicalize().unwrap().join("key");
+    let mut generated = Vec::new();
+    key_command(&path, Some(false), &mut generated).unwrap();
+    let created = std::fs::read(&path).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    let mut shown = Vec::new();
+    key_command(&path, None, &mut shown).unwrap();
+    assert_eq!(generated, shown);
+    assert_eq!(
+        public_key(std::str::from_utf8(&shown).unwrap().trim()).unwrap(),
+        pin(&keys::load(&path).unwrap())
+    );
+    assert!(keys::generate(&path, false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), created);
+    let symlink = path.with_extension("symlink");
+    std::os::unix::fs::symlink(&path, &symlink).unwrap();
+    assert!(keys::generate(&symlink, true).is_err());
+    assert!(keys::public(&symlink).is_err());
+    assert_ne!(
+        keys::generate(&path, true).unwrap().as_bytes(),
+        &shown[..shown.len() - 1]
+    );
+}
+
+#[test]
+fn edge_transport_is_exclusive_of_ssh() {
+    use crate::product_config::{ProductConfig, RunnerConfig};
+    let temp = private_dir();
+    let public = keys::generate(&temp.path().canonicalize().unwrap().join("key"), false).unwrap();
+    let route = relay("fixture-machine", HOME);
+    let config = format!(
+        "[runners.build]\nedge_url = {:?}\nrunner_public_key = {public:?}\nedge_key_file = '/private/key'\nedge_token_file = '/private/token'\n",
+        route.url.as_str()
+    );
+    assert!(matches!(
+        ProductConfig::parse(&config).unwrap().runners["build"],
+        RunnerConfig::Edge(_)
+    ));
+    assert!(ProductConfig::parse(&(config.clone() + "ssh = 'fixture'\n")).is_err());
+    assert!(ProductConfig::parse(&config.replace("wss://", "ws://")).is_err());
+    assert!(ProductConfig::parse(&config.replace("/private/key", "relative")).is_err());
+}
+
+#[tokio::test]
+async fn shared_daemon_entry_starts_only_when_the_socket_is_absent() {
+    use std::cell::RefCell;
+    let dir = private_dir();
+    let path = dir.path().join("s.sock");
+    let listener = RefCell::new(None);
+    let start = || {
+        let server = tokio::net::UnixListener::bind(&path)?;
+        assert!(listener.replace(Some(server)).is_none());
+        Ok(())
+    };
+    let stream = plakous::runner::daemon::connect_or_start(&path, start, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let listening = listener.into_inner().unwrap();
+    let accepted = listening.accept().await.unwrap().0;
+    let second = plakous::runner::daemon::connect_or_start(
+        &path,
+        || panic!("already running"),
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap();
+    drop((stream, accepted, second));
+}
+
+#[tokio::test(start_paused = true)]
+async fn mutual_pins_roles_machine_and_home_are_required() {
+    let [host, runner] = two_keys();
+    let correct = relay("fixture-machine", HOME);
+    let different_machine = relay("different-machine", HOME);
+    let different_home = relay("fixture-machine", "00000000-0000-4000-8000-000000000002");
+    for (runner_role, runner_pin, host_pin, runner_relay, expected) in [
+        (Role::Runner, pin(&host), pin(&runner), &correct, true),
+        (Role::Runner, vec![0; 44], pin(&runner), &correct, false),
+        (Role::Runner, pin(&host), vec![0; 44], &correct, false),
+        (
+            Role::Runner,
+            pin(&host),
+            pin(&runner),
+            &different_machine,
+            false,
+        ),
+        (
+            Role::Runner,
+            pin(&host),
+            pin(&runner),
+            &different_home,
+            false,
+        ),
+        (Role::Host, pin(&host), pin(&runner), &correct, false),
+    ] {
+        let (a, b) = duplex(8192);
+        let joined = tokio::time::timeout(Duration::from_millis(250), async {
+            tokio::join!(
+                carrier::authenticate(a, &correct, Role::Host, host.clone(), host_pin),
+                carrier::authenticate(b, runner_relay, runner_role, runner.clone(), runner_pin),
+            )
+        })
+        .await;
+        assert_eq!(
+            joined.is_ok_and(|(host, runner)| host.is_ok() && runner.is_ok()),
+            expected
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn revocation_drops_an_idle_channel() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut host, runner) = duplex(8192);
+    let admitted = Arc::new(AtomicBool::new(true));
+    let live = admitted.clone();
+    let monitor = tokio::spawn(async move {
+        relay::revoked(tokio::time::interval(Duration::from_secs(1)), || {
+            live.load(Ordering::Relaxed)
+        })
+        .await;
+        drop(runner);
+    });
+    host.write_all(b"authenticated channel").await.unwrap();
+    admitted.store(false, Ordering::Relaxed);
+    let mut bytes = [0; 16];
+    assert_eq!(host.read(&mut bytes).await.unwrap(), 0);
+    monitor.await.unwrap();
+}
+
+#[tokio::test]
+async fn carrier_does_not_bypass_the_exact_native_triple() {
+    use plakous::runner::protocol::{Hello, VersionTriple};
+    use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
+    let [host, runner] = two_keys();
+    let route = relay("fixture-machine", HOME);
+    let (a, b) = duplex(8192);
+    let (host_tls, runner_tls) = tokio::join!(
+        carrier::authenticate(a, &route, Role::Host, host.clone(), pin(&runner)),
+        carrier::authenticate(b, &route, Role::Runner, runner, pin(&host)),
+    );
+    let mut runner_tls = runner_tls.unwrap();
+    let actual = VersionTriple::current("fixture", "other");
+    let hello = RunnerFrame::Hello(Hello {
+        version: actual.clone(),
+        binary_id: None,
+        runner_id: "fixture-runner".into(),
+        instance: "fixture-instance".into(),
+        boot_id: "fixture-boot".into(),
+        machine_id: Some("fixture-machine".into()),
+        descriptor: serde_json::Value::Null,
+        capabilities: vec![],
+        path: None,
+        home: None,
+        job_bound: 0,
+    });
+    runner_tls
+        .write_all(&frame::encode(&hello).unwrap())
+        .await
+        .unwrap();
+    runner_tls.flush().await.unwrap();
+    let mut bind = super::super::bind(HOME.into(), false);
+    bind.version = VersionTriple::current("fixture", "test");
+    let result = RunnerClient::connect(host_tls.unwrap(), bind, ClientWindows::default()).await;
+    assert!(matches!(result, Err(ConnectError::VersionMismatch { runner }) if runner == actual));
+    assert!(read_first(&mut runner_tls).await.is_err());
+}
+
+async fn next_tls_record(wire: &mut DuplexStream) -> Vec<u8> {
+    let mut header = [0u8; 5];
+    wire.read_exact(&mut header).await.unwrap();
+    let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
+    let mut record = vec![0; 5 + len];
+    record[..5].copy_from_slice(&header);
+    wire.read_exact(&mut record[5..]).await.unwrap();
+    record
+}
+
+#[tokio::test]
+async fn tamper_replay_and_reordering_are_terminal() {
+    let [host, runner] = two_keys();
+    let route = relay("fixture-machine", HOME);
+    for attack in ["tamper", "replay", "reorder"] {
+        let (a, mut into_host) = duplex(8192);
+        let (b, mut from_runner) = duplex(8192);
+        let (mut host_tls, mut runner_tls) = {
+            let handshakes = async {
+                tokio::join!(
+                    carrier::authenticate(a, &route, Role::Host, host.clone(), pin(&runner)),
+                    carrier::authenticate(b, &route, Role::Runner, runner.clone(), pin(&host)),
+                )
+            };
+            tokio::select! {
+                handshakes = handshakes => (handshakes.0.unwrap(), handshakes.1.unwrap()),
+                _ = tokio::io::copy_bidirectional(&mut into_host, &mut from_runner) => panic!("handshake closed"),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("handshake stalled"),
+            }
+        };
+        runner_tls.write_all(b"first").await.unwrap();
+        runner_tls.flush().await.unwrap();
+        let mut first = next_tls_record(&mut from_runner).await;
+        runner_tls.write_all(b"second").await.unwrap();
+        runner_tls.flush().await.unwrap();
+        let second = next_tls_record(&mut from_runner).await;
+        match attack {
+            "tamper" => {
+                let byte = first.last_mut().unwrap();
+                *byte ^= 1;
+                into_host.write_all(&first).await.unwrap();
+            }
+            "replay" => {
+                into_host.write_all(&first).await.unwrap();
+                let mut body = [0; 5];
+                host_tls.read_exact(&mut body).await.unwrap();
+                assert_eq!(&body, b"first");
+                into_host.write_all(&first).await.unwrap();
+            }
+            _ => into_host.write_all(&second).await.unwrap(),
+        }
+        let mut body = [0; 6];
+        assert!(host_tls.read(&mut body).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_consent() {
+    use plakous::runner::protocol::VersionTriple;
+    let (mut peer, mut link) = duplex(8192);
+    let (mut daemon, mut socket) = duplex(8192);
+    for (host, admitted) in [(HOME, true), ("other", true), (HOME, false)] {
+        let mut peer = &mut peer;
+        let mut daemon = &mut daemon;
+        let frame = HostFrame::Qualify {
+            host_id: host.into(),
+            version: VersionTriple::current("fixture", "test"),
+        };
+        let encoded = frame::encode(&frame).unwrap();
+        let bridge = forward(&mut link, &mut socket, HOME, || admitted);
+        let exchange = async {
+            daemon.write_all(&[0, 0, 0, 1, 42]).await.unwrap();
+            assert_eq!(read_first(&mut peer).await.unwrap(), [0, 0, 0, 1, 42]);
+            let mut spontaneous = [0; 1];
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), daemon.read(&mut spontaneous))
+                    .await
+                    .is_err()
+            );
+            peer.write_all(&encoded).await.unwrap();
+            assert_eq!(read_first(&mut daemon).await.unwrap(), encoded);
+        };
+        tokio::select! {
+            result = bridge => assert!(result.is_err() && !(admitted && host == HOME)),
+            () = exchange => assert!(admitted && host == HOME),
+        }
+    }
+}
+
+#[tokio::test]
+async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
+    use plakous::runner::protocol::VersionTriple;
+    use plakous::runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerService};
+    use plakous::tools::runner::RunnerSessions;
+    use plakous::tools::{
+        ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, JobStatus,
+        JobStopReason, JoinedProcessCommand, JoinedProcessStartRequest, JoinedProcessTerminalMode,
+        LineOwner, OperationClass, OperationContext, RunnerId,
+    };
+    let root = private_dir();
+    let scope = ExecutionEnvironmentScope::Run(HOME.parse().unwrap());
+    let environment = ExecutionEnvironment::host(
+        scope,
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )
+    .unwrap();
+    let version = VersionTriple::current("fixture", "test");
+    let service = RunnerService::new(
+        environment.clone(),
+        RunnerIdentity {
+            runner_id: RunnerId::new("edge-fixture").unwrap(),
+            version: version.clone(),
+            boot_id: "fixture-boot".into(),
+            binary_id: None,
+        },
+    )
+    .unwrap();
+    let [host, runner] = two_keys();
+    let route = relay("fixture-machine", HOME);
+    let connect = || async {
+        let (a, b) = duplex(64 * 1024);
+        let (host_tls, runner_tls) = tokio::join!(
+            carrier::authenticate(a, &route, Role::Host, host.clone(), pin(&runner)),
+            carrier::authenticate(b, &route, Role::Runner, runner.clone(), pin(&host)),
+        );
+        let mut runner_tls = runner_tls.unwrap();
+        let (mut bridge, daemon) = duplex(64 * 1024);
+        let service = service.clone();
+        let serve = tokio::spawn(async move { service.serve_connection(daemon).await });
+        let uplink = tokio::spawn(async move {
+            let _ = forward(&mut runner_tls, &mut bridge, HOME, || true).await;
+        });
+        (host_tls.unwrap(), uplink, serve)
+    };
+    let (stream, uplink, serve) = connect().await;
+    let mut bind = super::super::bind(HOME.into(), false);
+    bind.version = version;
+    let (client, hello) = RunnerClient::connect(stream, bind, ClientWindows::default())
+        .await
+        .unwrap();
+    let owner = LineOwner::new(
+        "00000000-0000-0000-0000-0000000000a1".parse().unwrap(),
+        1,
+        "00000000-0000-0000-0000-0000000000b1".parse().unwrap(),
+        1,
+    );
+    let sessions = RunnerSessions::from_link(Arc::new(client.clone()), &environment, owner);
+    let operation = OperationContext::new(plakous::model::CancellationToken::new()).with_class(
+        OperationClass::EffectCall {
+            call_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+            attempt_id: "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+        },
+    );
+    let start = JoinedProcessStartRequest::new(
+        JoinedProcessCommand::literal("/bin/cat", Vec::<String>::new()).unwrap(),
+        ".",
+        Vec::new(),
+        true,
+        JoinedProcessTerminalMode::Pipes,
+    )
+    .unwrap();
+    let job = sessions.start(start, operation).await.unwrap();
+    sessions.promote(job).await.unwrap();
+    let before = sessions.jobs().await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].status, JobStatus::Running);
+    uplink.abort();
+    assert!(uplink.await.unwrap_err().is_cancelled());
+    serve.await.unwrap();
+    let (stream, uplink, serve) = connect().await;
+    assert_eq!(
+        client.reconnect(stream).await.unwrap().instance,
+        hello.instance
+    );
+    client.transfer_owner(&owner).await.unwrap();
+    let after = sessions.jobs().await.unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].session_id, before[0].session_id);
+    assert_eq!(after[0].number, before[0].number);
+    assert_eq!(after[0].status, JobStatus::Running);
+    sessions
+        .stop_jobs(JobStopReason::User, Duration::ZERO)
+        .await
+        .unwrap();
+    uplink.abort();
+    let _ = uplink.await;
+    serve.await.unwrap();
+}

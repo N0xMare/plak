@@ -118,8 +118,7 @@ pub(crate) async fn dial(
             .paths()
             .map_err(|_| PlacementFailure::RunnerNotPaired)?,
         &remote.id,
-        &remote.config.ssh,
-        &remote.config.command,
+        super::dial::Target::paired(remote),
         false,
     )
     .await
@@ -382,6 +381,7 @@ mod tests {
                 source_revision: "review".into(),
                 flavor: "test".into(),
                 binary_id: None,
+                edge: None,
                 machine_id: machine.clone(),
                 roots: vec![root.to_str().unwrap().into()],
             };

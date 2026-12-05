@@ -35,6 +35,7 @@ pub(crate) struct RunnerToml {
     pub(crate) hosts: Vec<String>,
     /// How long the daemon stays up with nothing to keep, in seconds.
     pub(crate) idle_exit_seconds: Option<u64>,
+    pub(super) edge: Option<super::edge::UplinkConfig>,
 }
 
 impl RunnerToml {
@@ -144,28 +145,32 @@ impl RunnerHome {
                 )));
             }
         };
-        let config: RunnerToml = toml::from_str(&text).map_err(|error| {
-            CliFailure::new(format!(
-                "{} is invalid: {}",
-                path.display(),
-                error.message()
-            ))
-        })?;
-        for root in &config.roots {
-            if !root.is_absolute() {
-                return Err(CliFailure::new(format!(
-                    "{}: root {} is not an absolute path",
-                    path.display(),
-                    root.display()
-                )));
-            }
-        }
-        for host in &config.hosts {
-            validate_host_id(host)?;
-        }
-        Ok(config)
+        parse_config(&text)
     }
+}
 
+fn parse_config(text: &str) -> CliResult<RunnerToml> {
+    let config: RunnerToml =
+        toml::from_str(text).map_err(|_| CliFailure::new("runner.toml is invalid"))?;
+    for root in &config.roots {
+        if !root.is_absolute() {
+            return Err(CliFailure::new(format!(
+                "runner.toml: root {} is not an absolute path",
+                root.display()
+            )));
+        }
+    }
+    for host in &config.hosts {
+        validate_host_id(host)?;
+    }
+    if let Some(edge) = &config.edge {
+        edge.validate()
+            .map_err(|_| CliFailure::new("runner.toml: invalid edge configuration"))?;
+    }
+    Ok(config)
+}
+
+impl RunnerHome {
     /// This runner's stable identity, created on first use.
     pub(crate) fn runner_id(&self) -> CliResult<String> {
         read_or_create_id(&self.root, "runner-id", "r-")
@@ -173,9 +178,19 @@ impl RunnerHome {
 
     /// Adds `host_id` to the allowlist in `runner.toml`, keeping the rest of
     /// the file as written. Returns whether it was new.
-    pub(crate) fn allow(&self, host_id: &str) -> CliResult<bool> {
+    pub(super) fn allow(&self, host_id: &str, edge_key: Option<&str>) -> CliResult<bool> {
         validate_host_id(host_id)?;
+        if let Some(key) = edge_key {
+            super::edge::public_key(key)
+                .map_err(|_| CliFailure::new("invalid runner edge public key"))?;
+        }
         private_directory(&self.root)?;
+        let directory = std::fs::File::open(&self.root).map_err(|error| {
+            CliFailure::new(format!("runner consent could not be opened: {error}"))
+        })?;
+        directory.lock().map_err(|error| {
+            CliFailure::new(format!("runner consent could not be locked: {error}"))
+        })?;
         let path = self.config_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -189,20 +204,41 @@ impl RunnerHome {
         };
         let mut document: toml_edit::DocumentMut = text
             .parse()
-            .map_err(|error| CliFailure::new(format!("{} is invalid: {error}", path.display())))?;
+            .map_err(|_| CliFailure::new("runner.toml is invalid"))?;
         let hosts = document
             .entry("hosts")
             .or_insert_with(|| toml_edit::value(toml_edit::Array::new()))
             .as_array_mut()
             .ok_or_else(|| CliFailure::new(format!("{}: hosts is not an array", path.display())))?;
-        if hosts.iter().any(|value| value.as_str() == Some(host_id)) {
-            return Ok(false);
+        let mut changed = !hosts.iter().any(|value| value.as_str() == Some(host_id));
+        if changed {
+            hosts.push(host_id);
         }
-        hosts.push(host_id);
-        write_private(&path, document.to_string().as_bytes())?;
-        // The file must still load.
-        self.config()?;
-        Ok(true)
+        if let Some(key) = edge_key {
+            let edge = document
+                .get_mut("edge")
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .ok_or_else(|| {
+                    CliFailure::new("configure [edge] in runner.toml before granting edge consent")
+                })?;
+            if edge.get("host_keys").is_none() {
+                edge.insert("host_keys", toml_edit::Item::Table(toml_edit::Table::new()));
+            }
+            let keys = edge
+                .get_mut("host_keys")
+                .and_then(toml_edit::Item::as_table_like_mut)
+                .ok_or_else(|| CliFailure::new("runner.toml: edge.host_keys must be a table"))?;
+            if keys.get(host_id).and_then(toml_edit::Item::as_str) != Some(key) {
+                keys.insert(host_id, toml_edit::value(key));
+                changed = true;
+            }
+        }
+        if changed {
+            let updated = document.to_string();
+            parse_config(&updated)?;
+            write_private(&path, updated.as_bytes())?;
+        }
+        Ok(changed)
     }
 }
 
@@ -427,16 +463,17 @@ fn check_private_directory(directory: &Path) -> CliResult<()> {
 /// Writes `bytes` to `path` (mode 0600) through a temporary file in the
 /// same directory.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> CliResult<()> {
-    let temporary = path.with_extension("tmp");
     let write = || -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        std::fs::File::open(path.parent().unwrap_or_else(|| Path::new(".")))?.sync_all()
+        use std::os::unix::fs::PermissionsExt as _;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut staged = crate::home::private_temp::stage(parent, ".runner-write-")?;
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        staged.write_all(bytes)?;
+        staged.as_file().sync_all()?;
+        staged.persist(path).map_err(|failure| failure.error)?;
+        std::fs::File::open(parent)?.sync_all()
     };
     write().map_err(|error| {
         CliFailure::new(format!("{} could not be written: {error}", path.display()))

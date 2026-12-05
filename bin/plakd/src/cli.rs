@@ -742,8 +742,11 @@ enum RunnerAction {
     Connect {
         /// Bridge standard input and output to the daemon (what a host's
         /// ssh runs).
-        #[arg(long, action = ArgAction::SetTrue)]
+        #[arg(long, action = ArgAction::SetTrue, conflicts_with = "edge")]
         stdio: bool,
+        /// Run the outbound edge uplink for this machine.
+        #[arg(long, action = ArgAction::SetTrue)]
+        edge: bool,
         /// Select an already installed immutable runner binary before connecting.
         #[arg(long, requires = "stdio")]
         binary: Option<String>,
@@ -752,6 +755,14 @@ enum RunnerAction {
     },
     Allow {
         host_id: Option<String>,
+        /// Pin the host's edge public key for this home ID.
+        #[arg(long, requires = "host_id")]
+        edge_key: Option<String>,
+    },
+    /// Generate or display an endpoint's edge public key.
+    EdgeKey {
+        #[command(subcommand)]
+        action: EdgeKeyAction,
     },
     Ps {
         name: Option<String>,
@@ -794,17 +805,30 @@ impl RunnerAction {
                 stdio: true,
                 binary,
                 no_start,
+                ..
             } => RunnerCommand::Connect { binary, no_start },
+            Self::Connect { edge: true, .. } => RunnerCommand::ConnectEdge,
+            Self::EdgeKey { action } => match action {
+                EdgeKeyAction::Generate { file, replace } => RunnerCommand::EdgeKey {
+                    path: file,
+                    generate: Some(replace),
+                },
+                EdgeKeyAction::Public { file } => RunnerCommand::EdgeKey {
+                    path: file,
+                    generate: None,
+                },
+            },
             // A bare leaf routes to the parent group's help.
             Self::Connect { stdio: false, .. }
-            | Self::Allow { host_id: None }
+            | Self::Allow { host_id: None, .. }
             | Self::Pair { name: None }
             | Self::Unpair { name: None, .. } => {
                 return help();
             }
             Self::Allow {
                 host_id: Some(host_id),
-            } => RunnerCommand::Allow { host_id },
+                edge_key,
+            } => RunnerCommand::Allow { host_id, edge_key },
             Self::Ps { name } => {
                 if let Some(name) = &name {
                     crate::product_config::validate_runner_name(name)?;
@@ -824,6 +848,19 @@ impl RunnerAction {
             }
         }))
     }
+}
+
+#[derive(Debug, Subcommand)]
+enum EdgeKeyAction {
+    /// Exclusively create a private endpoint key and print its public key.
+    Generate {
+        file: std::path::PathBuf,
+        /// Atomically replace an existing safe key file.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Print only the public key of an existing pair.
+    Public { file: std::path::PathBuf },
 }
 
 #[derive(Debug, Subcommand)]

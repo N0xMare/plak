@@ -94,7 +94,7 @@ impl Placement {
             });
         }
         let remote = registry::paired_remote(services.paths()?, id).map_err(refused)?;
-        let command = commands.get(&remote.name).unwrap_or(&remote.config.command);
+        let command = commands.get(&remote.name);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -102,7 +102,7 @@ impl Placement {
             .map_err(|error| CliFailure::new(error.to_string()))?;
         let dialed = runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(25), async {
-                let dialed = dial::qualify(services.paths()?, &remote.config.ssh, command).await?;
+                let dialed = dial::qualify(services.paths()?, &remote, command).await?;
                 if dialed.hello.runner_id != remote.id || dialed.hello.machine_id.as_deref() != Some(remote.pin.machine_id.as_str()) {
                     return Err(CliFailure::new("check_reopen_runner_identity: re-pair the configured runner using the retained build"));
                 }

@@ -371,9 +371,10 @@ plakd mcp remove github
 
 ---
 
-### `plakd runner serve|connect|allow|ps|pair|unpair|secret`
+### `plakd runner serve|connect|allow|ps|pair|unpair|secret|edge-key`
 
-Runners run a placed session's tools on another machine you can ssh to.
+Runners run a placed session's tools on another machine over SSH or an
+authenticated edge relay.
 These commands set one up and show what it holds. Local remains the explicit default.
 
 On the runner machine, write `~/.plak/runner/runner.toml` with the workspace
@@ -404,7 +405,7 @@ maintainer install), matching the runner's protocol, source revision and flavor.
 Pairing records machine identity and admitted roots; re-pair older pins without
 machine evidence. On the same machine, runner roots must not overlap another
 runner's roots or any non-deleted local session workspace or minted copy.
-The host always dials, with fixed strict ssh options,
+For SSH, the host dials with fixed strict ssh options,
 `BatchMode` and `StrictHostKeyChecking=yes`, so the ssh key must work without a
 prompt and the runner's host key must already be in `known_hosts` (connect
 once with plain `ssh` to accept it). On the runner machine,
@@ -415,8 +416,65 @@ running, `plakd runner serve` runs it in the foreground, `plakd runner allow
 300) with nothing to keep. `plakd runner secret set|rm <name>` and `plakd runner
 secret list` manage the runner machine's own secrets, which an MCP server with
 `placement = "runner"` reads; they work like `plakd secret`, on a separate store.
-`plakd doctor` resolves each `[runners.<name>]` with `ssh -G` (no connection)
+`plakd doctor` resolves each SSH runner with `ssh -G` (no connection)
 and shows the user, host and port it would dial.
+
+#### Edge pairing
+
+Both endpoints dial the same WSS URL; the host does not open a listener.
+Use a relay path of the form `/v1/<deployment>/<machine-fingerprint>/<host-id>`.
+The fingerprint is the lowercase hexadecimal SHA-256 of the runner's
+lowercased OS machine ID without its trailing newline (Linux: `/etc/machine-id`;
+macOS: `IOPlatformUUID`). Use the host home's existing `host-id` as the
+last segment. The URL has no username, password, query or fragment.
+
+On **each** endpoint, generate a separate key for its role and deployment:
+
+```sh
+plakd runner edge-key generate /absolute/private-directory/edge.key
+plakd runner edge-key public /absolute/private-directory/edge.key
+```
+
+Both commands print only the public key. The directory must be owned by
+the invoking user and mode 0700; use paths without symlinks. The private
+key is created with mode 0600. Replacing it requires `generate --replace`
+and explicit re-pairing with the other endpoint. Verify the public keys out
+of band. Keep each role's separate Access service token in a private file
+in the same kind of directory: client ID on the first line and client secret
+on the second. Do not put either value in TOML or on the command line.
+
+On the runner, add this table to the existing `runner.toml` alongside its roots:
+
+```toml
+[edge]
+url = "wss://relay.example.invalid/v1/<deployment>/<machine-fingerprint>/<host-id>"
+key_file = "/absolute/private-directory/edge.key"
+token_file = "/absolute/private-directory/access.token"
+```
+
+```sh
+plakd runner allow <host-id> --edge-key <host-public-key>
+plakd runner connect --edge
+```
+
+The uplink starts the local daemon just as stdio does and reconnects while
+it is running. On the host, configure the edge table **instead of**
+`ssh` and `command`, then run `plakd runner pair build`:
+
+```toml
+[runners.build]
+edge_url = "wss://relay.example.invalid/v1/<deployment>/<machine-fingerprint>/<host-id>"
+runner_public_key = "<runner-public-key>"
+edge_key_file = "/absolute/private-directory/edge.key"
+edge_token_file = "/absolute/private-directory/access.token"
+```
+
+The native relay carries one host link per machine. Pair or run standalone
+`runner ps` when that link is not in use. Removing the runner's
+`edge.host_keys` entry or its matching `hosts` entry revokes that home;
+removing the host's pairing pin revokes the host side. Link loss never
+switches to SSH. To change transports, select the new transport in the
+home configuration and explicitly pair again.
 
 A running session waits when its saved runner loses its link or is still
 reconciling. It stays busy and needs attention; this is not proof that its

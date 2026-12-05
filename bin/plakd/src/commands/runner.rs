@@ -9,6 +9,7 @@
 //! `ps <name>` lists that runner's lines.
 
 pub(crate) mod dial;
+pub(crate) mod edge;
 #[cfg(feature = "web")]
 pub(crate) mod environment;
 mod home;
@@ -38,6 +39,7 @@ use plakous::tools::{
 };
 
 use crate::home::paths::{PlakPaths, SecretShelf};
+use crate::product_config::RunnerConfig;
 use dial::ssh_status;
 pub(crate) use dial::{STRICT_SSH_OPTIONS, version};
 use home::{LocalRunnerHome, RunnerHome};
@@ -77,8 +79,14 @@ pub(crate) enum RunnerCommand {
         binary: Option<String>,
         no_start: bool,
     },
+    ConnectEdge,
+    EdgeKey {
+        path: std::path::PathBuf,
+        generate: Option<bool>,
+    },
     Allow {
         host_id: String,
+        edge_key: Option<String>,
     },
     Ps {
         name: Option<String>,
@@ -130,7 +138,11 @@ pub(crate) fn run(
         } => {
             unreachable!("binary selection execs before runner runtime construction")
         }
-        RunnerCommand::Allow { host_id } => allow(paths, &host_id, stdout),
+        RunnerCommand::ConnectEdge => runtime.block_on(edge::uplink(paths)),
+        RunnerCommand::EdgeKey { path, generate } => edge::key_command(&path, generate, stdout),
+        RunnerCommand::Allow { host_id, edge_key } => {
+            allow(paths, &host_id, edge_key.as_deref(), stdout)
+        }
         RunnerCommand::Ps { name: None } => runtime.block_on(ps_local(paths, stdout)),
         RunnerCommand::Ps { name: Some(name) } => runtime.block_on(ps_remote(paths, &name, stdout)),
         RunnerCommand::Pair { name } => runtime.block_on(pair(paths, &name, stdout)),
@@ -594,9 +606,14 @@ fn login_shell_answer(shell: &str, deadline: Duration) -> Option<String> {
 }
 
 /// `plakd runner allow <host-id>`: pairs a host with this machine's runner.
-fn allow(paths: &PlakPaths, host_id: &str, stdout: &mut dyn std::io::Write) -> CliResult<()> {
+fn allow(
+    paths: &PlakPaths,
+    host_id: &str,
+    edge_key: Option<&str>,
+    stdout: &mut dyn std::io::Write,
+) -> CliResult<()> {
     let home = RunnerHome::of(paths);
-    let added = home.allow(host_id)?;
+    let added = home.allow(host_id, edge_key)?;
     let line = if added {
         format!("host {host_id} may use this runner")
     } else {
@@ -625,14 +642,22 @@ async fn ps_local(paths: &PlakPaths, stdout: &mut dyn std::io::Write) -> CliResu
     render_lines(&lines, stdout)
 }
 
-/// `plakd runner ps <name>`: what a configured runner holds, over ssh.
+/// `plakd runner ps <name>`: what a configured runner holds.
 async fn ps_remote(
     paths: &PlakPaths,
     name: &str,
     stdout: &mut dyn std::io::Write,
 ) -> CliResult<()> {
     let configured = configured(paths, name)?;
-    let dialed = dial::dial(paths, name, &configured.ssh, &configured.command, true).await?;
+    let pin = registry::read_pin(paths, name);
+    let target = dial::Target {
+        name,
+        config: &configured,
+        pin: pin.as_ref(),
+    };
+    let dialed = dial::dial_placed(paths, name, target, true)
+        .await
+        .map_err(|failure| CliFailure::new(format!("runner {name}: {failure:?}")))?;
     let lines = dialed
         .client
         .lines()
@@ -641,9 +666,7 @@ async fn ps_remote(
     render_lines(&lines, stdout)
 }
 
-/// `plakd runner pair <name>`: adds this host to `[runners.<name>]`'s
-/// allowlist over ssh, then binds to it to prove the pairing, and records
-/// the runner's identity.
+/// Proves consent over the selected transport before publishing the pin.
 async fn pair(paths: &PlakPaths, name: &str, stdout: &mut dyn std::io::Write) -> CliResult<()> {
     let ours = version();
     if ours.source_revision == "unknown" {
@@ -653,33 +676,50 @@ async fn pair(paths: &PlakPaths, name: &str, stdout: &mut dyn std::io::Write) ->
     }
     let configured = configured(paths, name)?;
     let host_id = host_id(paths)?;
-    let status = ssh_status(
-        &configured.ssh,
-        &[&configured.command, "runner", "allow", &host_id],
-        false,
-    )
-    .await
-    .map_err(|error| CliFailure::new(format!("ssh could not be started: {error}")))?;
-    if !status.success() {
-        return Err(CliFailure::new(format!(
-            "runner {name}: `plakd runner allow` did not succeed over ssh ({status})"
-        )));
-    }
-    let dialed = dial::dial(paths, name, &configured.ssh, &configured.command, false).await?;
-    // The bind is proved by an answer the runner gives only a paired host.
-    if let Err(error) = dialed.client.lines().await {
-        let reason = match dialed.client.refusal() {
-            Some(Refusal::NotPaired { .. }) => "the runner does not list this host".to_owned(),
-            Some(refusal) => format!("{refusal:?}"),
-            None => format!("{error:?}"),
-        };
-        return Err(CliFailure::new(format!("runner {name}: {reason}")));
-    }
+    let (dialed, edge) = match &configured {
+        RunnerConfig::Ssh { ssh, command } => {
+            let status = ssh_status(ssh, &[command, "runner", "allow", &host_id], false)
+                .await
+                .map_err(|error| CliFailure::new(format!("ssh could not be started: {error}")))?;
+            if !status.success() {
+                return Err(CliFailure::new(format!(
+                    "runner {name}: `plakd runner allow` did not succeed over ssh ({status})"
+                )));
+            }
+            let target = dial::Target {
+                name,
+                config: &configured,
+                pin: None,
+            };
+            let dialed = dial::dial_placed(paths, name, target, false)
+                .await
+                .map_err(|failure| CliFailure::new(format!("runner {name}: {failure:?}")))?;
+            if let Err(error) = dialed.client.lines().await {
+                let reason = match dialed.client.refusal() {
+                    Some(Refusal::NotPaired { .. }) => {
+                        "the runner does not list this host".to_owned()
+                    }
+                    Some(refusal) => format!("{refusal:?}"),
+                    None => format!("{error:?}"),
+                };
+                return Err(CliFailure::new(format!("runner {name}: {reason}")));
+            }
+            (dialed, None)
+        }
+        RunnerConfig::Edge(endpoint) => {
+            let pin = endpoint
+                .pin()
+                .map_err(|_| CliFailure::new("runner edge key could not be read"))?;
+            let dialed = dial::pair_edge(host_id.clone(), endpoint, &pin).await?;
+            (dialed, Some(pin))
+        }
+    };
     let record = PairedRunner {
         runner_id: dialed.hello.runner_id.clone(),
         source_revision: dialed.hello.version.source_revision.clone(),
         flavor: dialed.hello.version.flavor.clone(),
         binary_id: dialed.hello.binary_id.clone(),
+        edge,
         machine_id: dialed.hello.machine_id.clone().filter(|id| !id.is_empty()).ok_or_else(|| CliFailure::new("runner machine identity is unavailable; re-pair on a runner that can verify its machine identity"))?,
         roots: dialed.client.workspace_options().await.map_err(|error| CliFailure::new(format!("runner workspace options: {error:?}")))?.roots.ok_or_else(|| CliFailure::new("a machine runner must advertise effective roots"))?,
     };
@@ -790,16 +830,15 @@ pub(crate) struct PairedRunner {
     binary_id: Option<String>,
     pub(crate) machine_id: String,
     pub(crate) roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge: Option<edge::SavedPin>,
 }
 
-pub(crate) fn configured(
-    paths: &PlakPaths,
-    name: &str,
-) -> CliResult<crate::product_config::RunnerConfig> {
+pub(crate) fn configured(paths: &PlakPaths, name: &str) -> CliResult<RunnerConfig> {
     let config = crate::product_config::ProductConfig::load(paths).map_err(CliFailure::new)?;
     config.runners.get(name).cloned().ok_or_else(|| {
         CliFailure::new(format!(
-            "no [runners.{name}] in config.toml; add it with an ssh destination"
+            "no [runners.{name}] in config.toml; configure SSH or edge"
         ))
     })
 }

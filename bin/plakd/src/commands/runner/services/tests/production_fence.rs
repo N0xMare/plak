@@ -368,6 +368,7 @@ fn configure_remote(services: &Services, hello: &Hello) {
         source_revision: hello.version.source_revision.clone(),
         flavor: hello.version.flavor.clone(),
         binary_id: None,
+        edge: None,
         machine_id: hello.machine_id.clone().unwrap(),
         roots: vec![paths.workspace().unwrap().to_str().unwrap().into()],
     };

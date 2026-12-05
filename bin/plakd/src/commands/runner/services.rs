@@ -565,16 +565,20 @@ async fn bind_remote(
     use plakous::runner::{PlacementFailure, ProbePhase};
     let unavailable = |phase, timed_out| PlacementFailure::RunnerUnreachable { phase, timed_out };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
-    services.runners().progress(&remote.id, ProbePhase::Ssh);
-    check_ssh(&remote.config.ssh).await?;
+    if let crate::product_config::RunnerConfig::Ssh { ssh, .. } = &remote.config {
+        services.runners().progress(&remote.id, ProbePhase::Ssh);
+        check_ssh(ssh).await?;
+    }
     services.runners().progress(&remote.id, ProbePhase::Daemon);
     let dialed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         match client {
             Some(client) => {
                 crate::commands::runner::dial::reconnect_placed(
+                    services
+                        .paths()
+                        .map_err(|_| PlacementFailure::RunnerNotPaired)?,
                     client,
-                    &remote.config.ssh,
-                    &remote.config.command,
+                    remote,
                 )
                 .await
             }

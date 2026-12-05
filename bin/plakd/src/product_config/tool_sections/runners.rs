@@ -1,24 +1,26 @@
 //! `[runners.<name>]`: the machines a host may run a node's tools on, each
-//! reached as `ssh <alias>` (spec 07 §3.6). `plakd runner pair` and `ps`
+//! reached over SSH or edge (spec 07 §3.6). `plakd runner pair` and `ps`
 //! dial them; sessions retain the paired identity, not a mutable alias.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use super::{Entry, Reader};
+pub use crate::commands::runner::edge::{EdgeEndpoint, Relay};
+use crate::commands::runner::edge::{private_path, public_key};
 
 /// The name the host's own local runner answers to; no table may claim it.
 pub const LOCAL_RUNNER_NAME: &str = "local";
 
 /// One `[runners.<name>]` table.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunnerConfig {
-    /// The ssh destination the host dials: a `~/.ssh/config` alias or
-    /// `[user@]host`.
-    pub ssh: String,
-    /// Absolute remote stable-install-link executable, never shell source.
-    pub command: String,
+pub enum RunnerConfig {
+    /// Strict SSH to a configured destination and absolute stable executable.
+    Ssh { ssh: String, command: String },
+    /// Outbound WSS to an untrusted relay, with an end-to-end runner key pin.
+    Edge(EdgeEndpoint),
 }
 
 #[derive(Debug, Deserialize)]
@@ -26,6 +28,10 @@ pub struct RunnerConfig {
 pub(in crate::product_config) struct RunnerSection {
     ssh: Entry,
     command: Entry,
+    edge_url: Entry,
+    runner_public_key: Entry,
+    edge_key_file: Entry,
+    edge_token_file: Entry,
 }
 
 /// Every `[runners.<name>]` table, validated and located like the tool
@@ -45,6 +51,52 @@ pub(in crate::product_config) fn parse(
         if name == LOCAL_RUNNER_NAME {
             return Err(reader.header("names the host's own runner, which needs no table"));
         }
+        if [
+            &section.edge_url,
+            &section.runner_public_key,
+            &section.edge_key_file,
+            &section.edge_token_file,
+        ]
+        .into_iter()
+        .any(Option::is_some)
+        {
+            if section.ssh.is_some() || section.command.is_some() {
+                return Err(reader.header("must select either SSH or edge, not both"));
+            }
+            let get = |label, entry: &Entry| {
+                reader
+                    .string(label, entry)?
+                    .ok_or_else(|| reader.header(&format!("needs {label}")))
+            };
+            let relay = Relay::parse(&get("edge_url", &section.edge_url)?).map_err(|_| {
+                reader.at_entry(
+                    &section.edge_url,
+                    "edge_url must be a canonical WSS runner relay URL",
+                )
+            })?;
+            let peer = get("runner_public_key", &section.runner_public_key)?;
+            public_key(&peer).map_err(|_| {
+                reader.at_entry(
+                    &section.runner_public_key,
+                    "runner_public_key is not an edge public key",
+                )
+            })?;
+            let key_file = PathBuf::from(get("edge_key_file", &section.edge_key_file)?);
+            let token_file = PathBuf::from(get("edge_token_file", &section.edge_token_file)?);
+            if !private_path(&key_file) || !private_path(&token_file) {
+                return Err(reader.header("edge key and token references must be absolute file paths without parent traversal"));
+            }
+            parsed.insert(
+                name.clone(),
+                RunnerConfig::Edge(EdgeEndpoint {
+                    relay,
+                    key_file,
+                    token_file,
+                    peer,
+                }),
+            );
+            continue;
+        }
         let Some(ssh) = reader.string("ssh", &section.ssh)? else {
             return Err(reader.header("needs ssh = \"<alias>\""));
         };
@@ -60,7 +112,7 @@ pub(in crate::product_config) fn parse(
         if !is_runner_command(&command) {
             return Err(reader.at_entry(&section.command, "command must be an absolute executable path using only [A-Za-z0-9/._+-], not shell source"));
         }
-        parsed.insert(name.clone(), RunnerConfig { ssh, command });
+        parsed.insert(name.clone(), RunnerConfig::Ssh { ssh, command });
     }
     Ok(parsed)
 }

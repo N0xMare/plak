@@ -183,7 +183,12 @@ pub(crate) fn run_doctor(
             &selected
                 .runners
                 .iter()
-                .map(|(name, runner)| (name.clone(), runner.ssh.clone()))
+                .filter_map(|(name, runner)| match runner {
+                    product_config::RunnerConfig::Ssh { ssh, .. } => {
+                        Some((name.clone(), ssh.clone()))
+                    }
+                    product_config::RunnerConfig::Edge(_) => None,
+                })
                 .collect::<Vec<_>>(),
             &crate::commands::runner::STRICT_SSH_OPTIONS,
             path.as_deref(),

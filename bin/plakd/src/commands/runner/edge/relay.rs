@@ -1,0 +1,224 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt as _, StreamExt as _};
+use rustls::pki_types::ServerName;
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, timeout};
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
+
+use super::{Relay, Role, failed, keys};
+
+const CHUNK: usize = 32 * 1024;
+const CREDIT_WINDOW: usize = 8;
+const PROBE: &str = "edge-probe-v1";
+const PROBE_REPLY: &str = "edge-idle-v1";
+const READY: &str = "edge-ready-v1";
+const CONSUMED: &str = "edge-read-v1:";
+const CREDIT: &str = "edge-credit-v1";
+const RECEIPT_BYTES: usize = 36;
+const KEEPALIVE: Duration = Duration::from_secs(15);
+const DEAD: Duration = Duration::from_secs(45);
+const IO_WAIT: Duration = Duration::from_secs(10);
+
+type Socket = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+pub(super) async fn open(
+    url: &Relay,
+    role: Role,
+    token_path: &Path,
+    allowed: impl Fn() -> bool + Send + 'static,
+) -> io::Result<DuplexStream> {
+    let token = keys::read(token_path)?;
+    let fingerprint = Sha256::digest(&*token);
+    let mut socket = timeout(IO_WAIT, dial(url, role, &token))
+        .await
+        .map_err(|_| failed())??;
+    drop(token);
+    let path = token_path.to_path_buf();
+    let allowed = move || {
+        allowed() && keys::read(&path).is_ok_and(|token| Sha256::digest(&*token) == fingerprint)
+    };
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut probe = tokio::time::interval(KEEPALIVE);
+    probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                if !allowed() || heard.elapsed() >= DEAD {
+                    return Err(failed());
+                }
+            }
+            _ = probe.tick() => {
+                timeout(IO_WAIT, socket.send(Message::Text(PROBE.into())))
+                    .await.map_err(|_| failed())?.map_err(|_| failed())?;
+            }
+            message = socket.next() => match message {
+                Some(Ok(Message::Text(text))) if text == READY => break,
+                Some(Ok(Message::Text(text))) if text == PROBE_REPLY => heard = Instant::now(),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => return Err(failed()),
+            }
+        }
+    }
+    if !allowed() {
+        return Err(failed());
+    }
+    let (local, wire) = tokio::io::duplex(2 * CHUNK);
+    tokio::spawn(async move {
+        tokio::select! {
+            () = revoked(tick, allowed) => {}
+            _ = bridge(socket, wire, probe) => {}
+        }
+    });
+    Ok(local)
+}
+
+pub(super) async fn revoked(mut tick: tokio::time::Interval, allowed: impl Fn() -> bool) {
+    loop {
+        tick.tick().await;
+        if !allowed() {
+            break;
+        }
+    }
+}
+
+async fn dial(relay: &Relay, role: Role, token: &[u8]) -> io::Result<Socket> {
+    let host = relay
+        .url
+        .host_str()
+        .ok_or_else(failed)?
+        .trim_matches(['[', ']']);
+    let port = relay.url.port_or_known_default().ok_or_else(failed)?;
+    let mut request = relay
+        .url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| failed())?;
+    let text = std::str::from_utf8(token).map_err(|_| failed())?;
+    let (id, secret) = text
+        .trim_end_matches('\n')
+        .split_once('\n')
+        .ok_or_else(failed)?;
+    for (name, value) in [
+        ("cf-access-client-id", id),
+        ("cf-access-client-secret", secret),
+    ] {
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(failed());
+        }
+        let mut value = HeaderValue::from_str(value).map_err(|_| failed())?;
+        value.set_sensitive(true);
+        request.headers_mut().insert(name, value);
+    }
+    request
+        .headers_mut()
+        .insert("plak-runner-role", HeaderValue::from_static(role.name()));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| failed())?
+        .with_root_certificates(rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        })
+        .with_no_client_auth();
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| failed())?;
+    let tcp = TcpStream::connect((host, port))
+        .await
+        .map_err(|_| failed())?;
+    tcp.set_nodelay(true).map_err(|_| failed())?;
+    let tls = TlsConnector::from(Arc::new(tls))
+        .connect(name, tcp)
+        .await
+        .map_err(|_| failed())?;
+    let config = WebSocketConfig::default()
+        .read_buffer_size(CHUNK)
+        .write_buffer_size(0)
+        .max_write_buffer_size(CHUNK + 4096)
+        .max_frame_size(Some(CHUNK + RECEIPT_BYTES))
+        .max_message_size(Some(CHUNK + RECEIPT_BYTES));
+    let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
+        .await
+        .map_err(|_| failed())?;
+    Ok(socket)
+}
+
+enum RelayEvent {
+    Consumed(String),
+    Credit,
+}
+
+async fn bridge(
+    socket: Socket,
+    wire: DuplexStream,
+    mut probe: tokio::time::Interval,
+) -> io::Result<()> {
+    let (mut sink, mut source) = socket.split();
+    let (mut output, mut input) = tokio::io::split(wire);
+    let (notify, mut events) = mpsc::channel(CREDIT_WINDOW * 2);
+    let receive = async {
+        loop {
+            let event = match timeout(DEAD, source.next()).await.map_err(|_| failed())? {
+                Some(Ok(Message::Binary(bytes))) if bytes.len() > RECEIPT_BYTES => {
+                    let (receipt, payload) = bytes.split_at(RECEIPT_BYTES);
+                    let receipt = std::str::from_utf8(receipt).map_err(|_| failed())?;
+                    if uuid::Uuid::parse_str(receipt).is_err() {
+                        return Err(failed());
+                    }
+                    timeout(IO_WAIT, input.write_all(payload))
+                        .await
+                        .map_err(|_| failed())??;
+                    RelayEvent::Consumed(receipt.to_owned())
+                }
+                Some(Ok(Message::Text(text))) if text == CREDIT => RelayEvent::Credit,
+                Some(Ok(Message::Text(text))) if text == PROBE_REPLY => continue,
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                _ => return Err(failed()),
+            };
+            notify.try_send(event).map_err(|_| failed())?;
+        }
+    };
+    let send = async {
+        let mut outstanding = 0;
+        let mut bytes = vec![0; CHUNK];
+        loop {
+            let message = tokio::select! {
+                event = events.recv() => match event {
+                    Some(RelayEvent::Consumed(receipt)) => Message::Text(format!("{CONSUMED}{receipt}").into()),
+                    Some(RelayEvent::Credit) if outstanding > 0 => {
+                        outstanding -= 1;
+                        continue;
+                    }
+                    _ => return Err(failed()),
+                },
+                read = output.read(&mut bytes), if outstanding < CREDIT_WINDOW => {
+                    let n = read?;
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    outstanding += 1;
+                    Message::Binary(bytes[..n].to_vec().into())
+                }
+                _ = probe.tick() => Message::Text(PROBE.into()),
+            };
+            timeout(IO_WAIT, sink.send(message))
+                .await
+                .map_err(|_| failed())?
+                .map_err(|_| failed())?;
+        }
+    };
+    tokio::select! {
+        result = receive => result,
+        result = send => result,
+    }
+}

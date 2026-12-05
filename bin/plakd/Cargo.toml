@@ -54,7 +54,7 @@ time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 # Usage and credential refresh times resolve each stamp in the process zone.
 jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-futures-util = { workspace = true, features = ["std"] }
+futures-util = { workspace = true, features = ["std", "sink"] }
 # Configuration is real TOML: `toml` loads the typed schema with spans for
 # diagnostics, `toml_edit` makes a single-key save keep the file's comments.
 toml.workspace = true
@@ -63,14 +63,17 @@ unicode-width = "0.2.2"
 uuid = { workspace = true, features = ["v4", "v7"] }
 # `plakd wire schema`: the extension's half of the wire v2 schema.
 schemars.workspace = true
-# `web` only. Serve terminates TLS, so no TLS stack: the WebSocket protocol
-# alone, over hyper's upgraded HTTP/1.1 connection.
+# Native runner edge carrier and its separate relay-facing TLS connection.
+ring.workspace = true
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+webpki-roots.workspace = true
+# `web` only. Serve terminates HTTP/1.1 and upgrades its own WebSockets.
 bytes = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, features = ["http1", "server"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
-ring = { workspace = true, optional = true }
-tokio-tungstenite = { workspace = true, optional = true }
 
 [dev-dependencies]
 plakd-core = { workspace = true, features = ["test-support"] }
@@ -105,12 +108,9 @@ maintainer = ["jj", "web", "plakd-core/maintainer"]
 # private listener, the web UI's static files.
 web = [
     "dep:bytes",
-    "futures-util/sink",
     "dep:http-body-util",
     "dep:hyper",
     "dep:hyper-util",
-    "dep:ring",
-    "dep:tokio-tungstenite",
 ]
 # Repository gate only: isolated product fixtures and the offline model named
 # by `PLAK_TEST_SCRIPT`. Never in `default` or the published manifest.

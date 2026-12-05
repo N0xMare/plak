@@ -22,7 +22,7 @@ fn the_forward_keys_parse() {
     );
     assert_eq!(
         config.runners["buildbox"],
-        RunnerConfig {
+        RunnerConfig::Ssh {
             ssh: "me@buildbox".to_owned(),
             command: "/opt/bin/plakd".to_owned()
         }

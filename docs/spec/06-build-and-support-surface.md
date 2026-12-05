@@ -145,7 +145,8 @@ or enrollment fence is relaxed. All-store tracing requires
 chapter 05). No test seam is a supported embedder authority.
 
 Only OpenAI/xAI native auth requests JWT; auth, MCP and Anthropic
-closures exclude it. No-web excludes WebSocket dependencies.
+closures exclude it. No-web excludes the host's inbound web endpoint,
+not the outbound runner edge transport.
 The reviewed optional-feature ceiling is 24 per package. Ceilings are not
 raised without review. Use 2n+3 closure witnesses (none, single,
 all-minus-single, default, full/public union), not a cross-product.

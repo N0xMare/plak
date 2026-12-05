@@ -1151,6 +1151,33 @@ fn product_command_argv_matrix() {
             &["runner", "connect", "--stdio", "--binary", "abcdef012345"],
             |c| matches!(c, Command::Runner(crate::commands::runner::RunnerCommand::Connect { binary: Some(binary), no_start: false }) if binary == "abcdef012345"),
         ),
+        (&["runner", "connect", "--edge"], |c| {
+            matches!(
+                c,
+                Command::Runner(crate::commands::runner::RunnerCommand::ConnectEdge)
+            )
+        }),
+        (
+            &["runner", "edge-key", "generate", "private.key", "--replace"],
+            |c| {
+                matches!(
+                    c,
+                    Command::Runner(crate::commands::runner::RunnerCommand::EdgeKey {
+                        generate: Some(true),
+                        ..
+                    })
+                )
+            },
+        ),
+        (&["runner", "edge-key", "public", "private.key"], |c| {
+            matches!(
+                c,
+                Command::Runner(crate::commands::runner::RunnerCommand::EdgeKey {
+                    generate: None,
+                    ..
+                })
+            )
+        }),
         (
             &["runner", "connect"],
             |c| matches!(c, Command::CommandHelp { command } if command == "runner"),

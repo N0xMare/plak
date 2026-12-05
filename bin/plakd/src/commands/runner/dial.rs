@@ -1,6 +1,4 @@
-//! The host's side of a runner link (spec 04): the host dials its runner
-//! over ssh with fixed strict options and runs `plakd runner connect --stdio`
-//! there. It never listens: there is no dial-in.
+//! Outbound runner links: strict SSH or a mutually pinned edge carrier.
 
 pub(crate) mod children;
 
@@ -11,6 +9,12 @@ use plakous::runner::protocol::{Hello, VersionTriple};
 use plakous::runner::{CallJournal, FileCallJournal, RunnerClient};
 
 use crate::home::paths::PlakPaths;
+use crate::product_config::RunnerConfig;
+use plakous::runner::{PlacementFailure, ProbePhase};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+trait Link: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Link for T {}
 
 /// The options every runner dial passes to ssh, ahead of the destination,
 /// where they win over the user's ssh config: a known host key only, no
@@ -115,125 +119,189 @@ impl Dialed {
     }
 }
 
-/// Dials `destination` over ssh and binds as this host, or, with `inspect`,
+/// Opens the configured link and binds as this host, or, with `inspect`,
 /// as an inspecting connection. A bound host records its keyed calls in the
 /// runner's journal under the product home.
-pub(crate) async fn dial(
+pub(super) async fn dial_placed(
     paths: &PlakPaths,
-    name: &str,
-    destination: &str,
-    command: &str,
+    journal_name: &str,
+    target: Target<'_>,
     inspect: bool,
-) -> CliResult<Dialed> {
-    dial_placed(paths, name, destination, command, inspect)
-        .await
-        .map_err(|failure| CliFailure::new(format!("runner {name}: {failure:?}")))
-}
-
-pub(crate) async fn dial_placed(
-    paths: &PlakPaths,
-    name: &str,
-    destination: &str,
-    command: &str,
-    inspect: bool,
-) -> Result<Dialed, plakous::runner::PlacementFailure> {
-    use plakous::runner::{PlacementFailure, ProbePhase};
-    let unavailable = |phase| PlacementFailure::RunnerUnreachable {
-        phase,
-        timed_out: false,
-    };
-    let (child, stream) = ssh_stream(destination, command)?;
+) -> Result<Dialed, PlacementFailure> {
     let bind = super::bind(
         super::home::host_id(paths).map_err(|_| PlacementFailure::RunnerNotPaired)?,
         inspect,
     );
+    let (child, stream) = target.open(paths, &bind.host_id, None, false).await?;
     let journal: Option<std::sync::Arc<dyn CallJournal>> = if inspect {
         None
     } else {
         Some(std::sync::Arc::new(
-            FileCallJournal::open(paths.home().join("runners").join(name).join("calls"))
-                .map_err(|_| unavailable(ProbePhase::Reconcile))?,
+            FileCallJournal::open(
+                paths
+                    .home()
+                    .join("runners")
+                    .join(journal_name)
+                    .join("calls"),
+            )
+            .map_err(|_| unavailable(ProbePhase::Reconcile))?,
         ))
     };
     let (client, hello) =
         RunnerClient::connect_journaled(stream, bind, crate::test_hooks::runner_windows(), journal)
             .await
-            .map_err(|error| match error {
-                plakous::runner::ConnectError::VersionMismatch { runner } => {
-                    PlacementFailure::RunnerVersionMismatch {
-                        expected: version(),
-                        actual: runner,
-                    }
-                }
-                _ => unavailable(ProbePhase::Bind),
-            })?;
+            .map_err(bind_failed)?;
     Ok(Dialed {
         client,
         hello,
-        _ssh: Some(child),
+        _ssh: child,
     })
 }
 
 /// A paired, exact-triple read-only connection; never binds an owner instance.
 pub(crate) async fn qualify(
     paths: &PlakPaths,
-    destination: &str,
-    command: &str,
+    remote: &super::registry::Remote,
+    command: Option<&str>,
 ) -> CliResult<Dialed> {
     let host_id = super::existing_host_id(paths)?;
-    let (child, stream) = children::bridge(&mut ssh_command(
-        destination,
-        &[command, "runner", "connect", "--stdio", "--no-start"],
-    ))
-    .map_err(|_| CliFailure::new("runner qualification transport failed"))?;
+    let (child, stream) = Target::paired(remote)
+        .open(paths, &host_id, command, true)
+        .await
+        .map_err(|failure| {
+            CliFailure::new(format!(
+                "runner qualification transport failed: {failure:?}"
+            ))
+        })?;
+    qualify_stream(child, stream, host_id).await
+}
+
+pub(super) async fn pair_edge(
+    host_id: String,
+    endpoint: &super::edge::EdgeEndpoint,
+    pin: &super::edge::SavedPin,
+) -> CliResult<Dialed> {
+    let stream = super::edge::host_link(endpoint, &host_id, None, pin, || true)
+        .await
+        .map_err(|_| CliFailure::new("runner edge pairing transport failed"))?;
+    qualify_stream(None, Box::new(stream), host_id).await
+}
+
+async fn qualify_stream(
+    child: Option<children::SshChild>,
+    stream: Box<dyn Link>,
+    host_id: String,
+) -> CliResult<Dialed> {
     let (client, hello) = RunnerClient::connect_qualification(stream, host_id, version(), crate::test_hooks::runner_windows()).await
         .map_err(|failure| CliFailure::new(format!("check_reopen_runner_qualification: {failure:?}; point the runner link at the matching snapshot and start its daemon before checking reopen")))?;
     Ok(Dialed {
         client,
         hello,
-        _ssh: Some(child),
+        _ssh: child,
     })
 }
 
-fn ssh_stream(
-    destination: &str,
-    command: &str,
-) -> Result<(children::SshChild, children::SshStream), plakous::runner::PlacementFailure> {
-    let unavailable = || plakous::runner::PlacementFailure::RunnerUnreachable {
-        phase: plakous::runner::ProbePhase::Ssh,
-        timed_out: false,
-    };
-    children::bridge(&mut ssh_command(
-        destination,
-        &[command, "runner", "connect", "--stdio"],
-    ))
-    .map_err(|_| unavailable())
+pub(super) struct Target<'a> {
+    pub(super) name: &'a str,
+    pub(super) config: &'a RunnerConfig,
+    pub(super) pin: Option<&'a super::PairedRunner>,
 }
 
-pub(crate) async fn reconnect_placed(
-    client: &RunnerClient,
-    destination: &str,
-    command: &str,
-) -> Result<Dialed, plakous::runner::PlacementFailure> {
-    let (child, stream) = ssh_stream(destination, command)?;
-    let hello = client
-        .reconnect(stream)
-        .await
-        .map_err(|error| match error {
-            plakous::runner::ConnectError::VersionMismatch { runner } => {
-                plakous::runner::PlacementFailure::RunnerVersionMismatch {
-                    expected: version(),
-                    actual: runner,
+impl<'a> Target<'a> {
+    pub(super) fn paired(remote: &'a super::registry::Remote) -> Self {
+        Self {
+            name: &remote.name,
+            config: &remote.config,
+            pin: Some(&remote.pin),
+        }
+    }
+
+    async fn open(
+        self,
+        paths: &PlakPaths,
+        home_id: &str,
+        command_override: Option<&str>,
+        qualify: bool,
+    ) -> Result<(Option<children::SshChild>, Box<dyn Link>), PlacementFailure> {
+        match self.config {
+            RunnerConfig::Ssh { ssh, command } => {
+                if self.pin.is_some_and(|pin| pin.edge.is_some()) {
+                    return Err(PlacementFailure::RunnerNotPaired);
                 }
+                let mut args = vec![
+                    command_override.unwrap_or(command),
+                    "runner",
+                    "connect",
+                    "--stdio",
+                ];
+                if qualify {
+                    args.push("--no-start");
+                }
+                let (child, stream) = children::bridge(&mut ssh_command(ssh, &args))
+                    .map_err(|_| unavailable(ProbePhase::Ssh))?;
+                Ok((Some(child), Box::new(stream)))
             }
-            _ => plakous::runner::PlacementFailure::RunnerUnreachable {
-                phase: plakous::runner::ProbePhase::Bind,
-                timed_out: false,
-            },
-        })?;
+            RunnerConfig::Edge(endpoint) => {
+                let pin = self.pin.ok_or(PlacementFailure::RunnerNotPaired)?;
+                let saved = pin.edge.as_ref().ok_or(PlacementFailure::RunnerNotPaired)?;
+                if command_override.is_some() || endpoint.pin().ok().as_ref() != Some(saved) {
+                    return Err(PlacementFailure::RunnerNotPaired);
+                }
+                let paths = paths.clone();
+                let name = self.name.to_owned();
+                let runner = pin.runner_id.clone();
+                let machine = pin.machine_id.clone();
+                let current_pin = saved.clone();
+                let config = self.config.clone();
+                let admitted = move || {
+                    super::registry::read_pin(&paths, &name).is_some_and(|pin| {
+                        pin.edge.as_ref() == Some(&current_pin)
+                            && pin.runner_id == runner
+                            && pin.machine_id == machine
+                    }) && super::configured(&paths, &name).is_ok_and(|current| current == config)
+                        && matches!(&config, RunnerConfig::Edge(ep) if ep.pin().ok().as_ref() == Some(&current_pin))
+                };
+                let stream = super::edge::host_link(endpoint, home_id, Some(pin), saved, admitted)
+                    .await
+                    .map_err(|_| unavailable(ProbePhase::Bind))?;
+                Ok((None, Box::new(stream)))
+            }
+        }
+    }
+}
+
+pub(super) async fn reconnect_placed(
+    paths: &PlakPaths,
+    client: &RunnerClient,
+    remote: &super::registry::Remote,
+) -> Result<Dialed, PlacementFailure> {
+    let host_id = super::existing_host_id(paths).map_err(|_| PlacementFailure::RunnerNotPaired)?;
+    let (child, stream) = Target::paired(remote)
+        .open(paths, &host_id, None, false)
+        .await?;
+    let hello = client.reconnect(stream).await.map_err(bind_failed)?;
     Ok(Dialed {
         client: client.clone(),
         hello,
-        _ssh: Some(child),
+        _ssh: child,
     })
+}
+
+fn unavailable(phase: ProbePhase) -> PlacementFailure {
+    PlacementFailure::RunnerUnreachable {
+        phase,
+        timed_out: false,
+    }
+}
+
+fn bind_failed(error: plakous::runner::ConnectError) -> PlacementFailure {
+    match error {
+        plakous::runner::ConnectError::VersionMismatch { runner } => {
+            PlacementFailure::RunnerVersionMismatch {
+                expected: version(),
+                actual: runner,
+            }
+        }
+        _ => unavailable(ProbePhase::Bind),
+    }
 }

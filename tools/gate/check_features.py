@@ -267,7 +267,6 @@ EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ("claude",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous-providers", ("openai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous-providers", ("xai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
-    ("plakd", ()): ("tungstenite", "tokio-tungstenite"),
     ("plakous", ("composition",)): (
         "htmd",
         "micro-monty",
