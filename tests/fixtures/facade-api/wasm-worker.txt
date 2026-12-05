@@ -23246,7 +23246,9 @@ pub const fn plakous_model::ModelCallContext::cancellation(&self) -> &plakous_mo
 pub const fn plakous_model::ModelCallContext::deadline(&self) -> core::option::Option<plakous_model::Timestamp>
 pub const fn plakous_model::ModelCallContext::dispatch_timeout(&self) -> core::option::Option<core::time::Duration>
 pub fn plakous_model::ModelCallContext::new(plakous_model::AttemptId, plakous_model::CancellationToken, core::option::Option<plakous_model::Timestamp>) -> Self
+pub const fn plakous_model::ModelCallContext::ordinary_round(&self) -> bool
 pub const fn plakous_model::ModelCallContext::with_dispatch_timeout(self, core::time::Duration) -> Self
+pub const fn plakous_model::ModelCallContext::with_ordinary_round(self) -> Self
 impl core::clone::Clone for plakous_model::ModelCallContext
 pub fn plakous_model::ModelCallContext::clone(&self) -> Self
 impl core::fmt::Debug for plakous_model::ModelCallContext
