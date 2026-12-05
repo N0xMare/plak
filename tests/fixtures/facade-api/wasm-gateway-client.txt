@@ -21105,7 +21105,9 @@ pub const fn plakous_model::ModelCallContext::cancellation(&self) -> &plakous_mo
 pub const fn plakous_model::ModelCallContext::deadline(&self) -> core::option::Option<plakous_model::Timestamp>
 pub const fn plakous_model::ModelCallContext::dispatch_timeout(&self) -> core::option::Option<core::time::Duration>
 pub fn plakous_model::ModelCallContext::new(plakous_model::AttemptId, plakous_model::CancellationToken, core::option::Option<plakous_model::Timestamp>) -> Self
+pub const fn plakous_model::ModelCallContext::ordinary_round(&self) -> bool
 pub const fn plakous_model::ModelCallContext::with_dispatch_timeout(self, core::time::Duration) -> Self
+pub const fn plakous_model::ModelCallContext::with_ordinary_round(self) -> Self
 impl core::clone::Clone for plakous_model::ModelCallContext
 pub fn plakous_model::ModelCallContext::clone(&self) -> Self
 impl core::fmt::Debug for plakous_model::ModelCallContext
@@ -24891,7 +24893,6 @@ pub struct plakous_providers::auth::custody::gateway::GatewayCustodian
 impl plakous_providers::auth::custody::gateway::GatewayCustodian
 pub fn plakous_providers::auth::custody::gateway::GatewayCustodian::new(alloc::sync::Arc<plakous_providers::transport::relay::RelayClient>, fn(&str) -> core::option::Option<&'static [&'static str]>) -> Self
 pub fn plakous_providers::auth::custody::gateway::GatewayCustodian::relay(&self) -> &alloc::sync::Arc<plakous_providers::transport::relay::RelayClient>
-pub fn plakous_providers::auth::custody::gateway::GatewayCustodian::with_current_authority_for(self, &'static [&'static str]) -> Self
 impl core::clone::Clone for plakous_providers::auth::custody::gateway::GatewayCustodian
 pub fn plakous_providers::auth::custody::gateway::GatewayCustodian::clone(&self) -> Self
 impl core::fmt::Debug for plakous_providers::auth::custody::gateway::GatewayCustodian
@@ -27452,6 +27453,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::pro
 impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::protocol::frame::Data
 pub struct plakous_providers::gateway::protocol::frame::FrameDecoder
 impl plakous_providers::gateway::protocol::frame::FrameDecoder
+pub const fn plakous_providers::gateway::protocol::frame::FrameDecoder::cursor(&self) -> u64
+pub fn plakous_providers::gateway::protocol::frame::FrameDecoder::discard_partial(&mut self)
 pub fn plakous_providers::gateway::protocol::frame::FrameDecoder::finish(&self) -> core::result::Result<(), plakous_providers::gateway::protocol::frame::FrameError>
 pub fn plakous_providers::gateway::protocol::frame::FrameDecoder::is_ended(&self) -> bool
 pub const fn plakous_providers::gateway::protocol::frame::FrameDecoder::new(u64) -> Self
@@ -27664,6 +27667,95 @@ impl core::marker::Unpin for plakous_providers::gateway::protocol::refusal::Refu
 impl core::marker::UnsafeUnpin for plakous_providers::gateway::protocol::refusal::RefusalBody
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::protocol::refusal::RefusalBody
 impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::protocol::refusal::RefusalBody
+pub mod plakous_providers::gateway::protocol::resume
+pub enum plakous_providers::gateway::protocol::resume::Cancelled
+pub plakous_providers::gateway::protocol::resume::Cancelled::Claimed
+pub plakous_providers::gateway::protocol::resume::Cancelled::NotStarted
+impl core::clone::Clone for plakous_providers::gateway::protocol::resume::Cancelled
+pub fn plakous_providers::gateway::protocol::resume::Cancelled::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::cmp::Eq for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::cmp::PartialEq for plakous_providers::gateway::protocol::resume::Cancelled
+pub fn plakous_providers::gateway::protocol::resume::Cancelled::eq(&self, &Self) -> bool
+impl core::marker::Copy for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::marker::StructuralPartialEq for plakous_providers::gateway::protocol::resume::Cancelled
+impl serde_core::ser::Serialize for plakous_providers::gateway::protocol::resume::Cancelled
+pub fn plakous_providers::gateway::protocol::resume::Cancelled::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::gateway::protocol::resume::Cancelled
+pub fn plakous_providers::gateway::protocol::resume::Cancelled::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::marker::Send for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::marker::Sync for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::marker::Unpin for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::marker::UnsafeUnpin for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::protocol::resume::Cancelled
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::protocol::resume::Cancelled
+pub struct plakous_providers::gateway::protocol::resume::Attach
+pub plakous_providers::gateway::protocol::resume::Attach::cursor: u64
+pub plakous_providers::gateway::protocol::resume::Attach::transmission: plakous_providers::gateway::protocol::resume::Transmission
+impl core::cmp::Eq for plakous_providers::gateway::protocol::resume::Attach
+pub fn plakous_providers::gateway::protocol::resume::Attach::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::gateway::protocol::resume::Attach
+pub fn plakous_providers::gateway::protocol::resume::Attach::eq(&self, &Self) -> bool
+impl core::marker::StructuralPartialEq for plakous_providers::gateway::protocol::resume::Attach
+impl serde_core::ser::Serialize for plakous_providers::gateway::protocol::resume::Attach
+pub fn plakous_providers::gateway::protocol::resume::Attach::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::gateway::protocol::resume::Attach
+pub fn plakous_providers::gateway::protocol::resume::Attach::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::gateway::protocol::resume::Attach
+impl core::marker::Send for plakous_providers::gateway::protocol::resume::Attach
+impl core::marker::Sync for plakous_providers::gateway::protocol::resume::Attach
+impl core::marker::Unpin for plakous_providers::gateway::protocol::resume::Attach
+impl core::marker::UnsafeUnpin for plakous_providers::gateway::protocol::resume::Attach
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::protocol::resume::Attach
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::protocol::resume::Attach
+pub struct plakous_providers::gateway::protocol::resume::Reserve
+pub plakous_providers::gateway::protocol::resume::Reserve::account: plakous_providers::gateway::protocol::GatewayAccount
+pub plakous_providers::gateway::protocol::resume::Reserve::attempt: u32
+pub plakous_providers::gateway::protocol::resume::Reserve::deadline_unix_ms: u64
+pub plakous_providers::gateway::protocol::resume::Reserve::operation: plakous_providers::gateway::protocol::UuidText
+pub plakous_providers::gateway::protocol::resume::Reserve::relay_scope: plakous_providers::gateway::protocol::HexDigest
+impl core::clone::Clone for plakous_providers::gateway::protocol::resume::Reserve
+pub fn plakous_providers::gateway::protocol::resume::Reserve::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::gateway::protocol::resume::Reserve
+pub fn plakous_providers::gateway::protocol::resume::Reserve::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::gateway::protocol::resume::Reserve
+pub fn plakous_providers::gateway::protocol::resume::Reserve::eq(&self, &Self) -> bool
+impl core::marker::StructuralPartialEq for plakous_providers::gateway::protocol::resume::Reserve
+impl serde_core::ser::Serialize for plakous_providers::gateway::protocol::resume::Reserve
+pub fn plakous_providers::gateway::protocol::resume::Reserve::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::gateway::protocol::resume::Reserve
+pub fn plakous_providers::gateway::protocol::resume::Reserve::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::gateway::protocol::resume::Reserve
+impl core::marker::Send for plakous_providers::gateway::protocol::resume::Reserve
+impl core::marker::Sync for plakous_providers::gateway::protocol::resume::Reserve
+impl core::marker::Unpin for plakous_providers::gateway::protocol::resume::Reserve
+impl core::marker::UnsafeUnpin for plakous_providers::gateway::protocol::resume::Reserve
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::protocol::resume::Reserve
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::protocol::resume::Reserve
+pub struct plakous_providers::gateway::protocol::resume::Transmission
+pub plakous_providers::gateway::protocol::resume::Transmission::id: plakous_providers::gateway::protocol::UuidText
+pub plakous_providers::gateway::protocol::resume::Transmission::instance: plakous_providers::gateway::protocol::UuidText
+impl core::clone::Clone for plakous_providers::gateway::protocol::resume::Transmission
+pub fn plakous_providers::gateway::protocol::resume::Transmission::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::gateway::protocol::resume::Transmission
+pub fn plakous_providers::gateway::protocol::resume::Transmission::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::gateway::protocol::resume::Transmission
+pub fn plakous_providers::gateway::protocol::resume::Transmission::eq(&self, &Self) -> bool
+impl core::marker::StructuralPartialEq for plakous_providers::gateway::protocol::resume::Transmission
+impl serde_core::ser::Serialize for plakous_providers::gateway::protocol::resume::Transmission
+pub fn plakous_providers::gateway::protocol::resume::Transmission::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::gateway::protocol::resume::Transmission
+pub fn plakous_providers::gateway::protocol::resume::Transmission::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::gateway::protocol::resume::Transmission
+impl core::marker::Send for plakous_providers::gateway::protocol::resume::Transmission
+impl core::marker::Sync for plakous_providers::gateway::protocol::resume::Transmission
+impl core::marker::Unpin for plakous_providers::gateway::protocol::resume::Transmission
+impl core::marker::UnsafeUnpin for plakous_providers::gateway::protocol::resume::Transmission
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::protocol::resume::Transmission
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::protocol::resume::Transmission
+pub const plakous_providers::gateway::protocol::resume::CURSOR_HEADER: &str
+pub const plakous_providers::gateway::protocol::resume::TRANSMISSION_HEADER: &str
 pub mod plakous_providers::gateway::protocol::scope
 pub enum plakous_providers::gateway::protocol::scope::AccountGlob
 pub plakous_providers::gateway::protocol::scope::AccountGlob::Any
@@ -27872,13 +27964,17 @@ pub const plakous_providers::gateway::protocol::scope::CALLER_KEY_PREFIX: &str
 pub const plakous_providers::gateway::protocol::scope::MAX_SCOPES: usize
 pub enum plakous_providers::gateway::protocol::Endpoint
 pub plakous_providers::gateway::protocol::Endpoint::Admin
+pub plakous_providers::gateway::protocol::Endpoint::Attach
+pub plakous_providers::gateway::protocol::Endpoint::Cancel
 pub plakous_providers::gateway::protocol::Endpoint::Facts
 pub plakous_providers::gateway::protocol::Endpoint::Refresh
 pub plakous_providers::gateway::protocol::Endpoint::Relay
+pub plakous_providers::gateway::protocol::Endpoint::Reserve
 impl plakous_providers::gateway::protocol::Endpoint
-pub const plakous_providers::gateway::protocol::Endpoint::ALL: [Self; 4]
+pub const plakous_providers::gateway::protocol::Endpoint::ALL: [Self; 7]
 pub fn plakous_providers::gateway::protocol::Endpoint::parse(&str) -> core::option::Option<(u16, Self)>
 pub fn plakous_providers::gateway::protocol::Endpoint::path(self, u16) -> alloc::string::String
+pub const fn plakous_providers::gateway::protocol::Endpoint::resumable(self) -> bool
 impl core::clone::Clone for plakous_providers::gateway::protocol::Endpoint
 pub fn plakous_providers::gateway::protocol::Endpoint::clone(&self) -> Self
 impl core::clone::TrivialClone for plakous_providers::gateway::protocol::Endpoint
@@ -28188,7 +28284,6 @@ impl plakous_providers::transport::relay::RelayClient
 pub async fn plakous_providers::transport::relay::RelayClient::call(&self, plakous_providers::gateway::protocol::Endpoint, alloc::vec::Vec<u8>, &plakous_providers::transport::ExchangeControl) -> core::result::Result<alloc::vec::Vec<u8>, plakous_providers::transport::relay::RelayCallError>
 pub fn plakous_providers::transport::relay::RelayClient::call_control() -> plakous_providers::transport::ExchangeControl
 pub async fn plakous_providers::transport::relay::RelayClient::execute(&self, &plakous_providers::transport::Limits, plakous_providers::transport::Request, plakous_providers::transport::ExchangeControl) -> core::result::Result<plakous_providers::transport::relay::RelayResponse, plakous_providers::transport::Failure>
-pub async fn plakous_providers::transport::relay::RelayClient::require_version(&self, u16, &plakous_providers::transport::ExchangeControl) -> core::result::Result<(), plakous_providers::transport::relay::RelayCallError>
 pub async fn plakous_providers::transport::relay::RelayClient::version(&self, &plakous_providers::transport::ExchangeControl) -> core::result::Result<u16, plakous_providers::transport::relay::RelayCallError>
 pub fn plakous_providers::transport::relay::RelayClient::with_http_transport(alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, plakous_providers::transport::SensitiveBytes) -> core::result::Result<Self, plakous_providers::transport::ConfigError>
 impl core::fmt::Debug for plakous_providers::transport::relay::RelayClient
@@ -28202,6 +28297,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::transport::
 impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::transport::relay::RelayClient
 pub struct plakous_providers::transport::relay::RelayResponse
 impl plakous_providers::transport::relay::RelayResponse
+pub async fn plakous_providers::transport::relay::RelayResponse::close(self)
 pub const fn plakous_providers::transport::relay::RelayResponse::headers(&self) -> &http::header::map::HeaderMap
 pub async fn plakous_providers::transport::relay::RelayResponse::next_frame(&mut self) -> core::option::Option<core::result::Result<plakous_providers::transport::relay::RelayBodyFrame, plakous_providers::transport::Failure>>
 pub const fn plakous_providers::transport::relay::RelayResponse::status(&self) -> http::status::StatusCode
@@ -28633,6 +28729,7 @@ pub const fn plakous_providers::transport::ExchangeControl::with_body_deadline(s
 pub const fn plakous_providers::transport::ExchangeControl::with_cancellation(plakous_model::runtime::local::Instant, plakous_providers::transport::CancellationToken) -> Self
 pub const fn plakous_providers::transport::ExchangeControl::with_exact_fence(self) -> Self
 pub const fn plakous_providers::transport::ExchangeControl::with_fresh_connection(self, bool) -> Self
+pub const fn plakous_providers::transport::ExchangeControl::with_resumable_relay(self) -> Self
 impl core::clone::Clone for plakous_providers::transport::ExchangeControl
 pub fn plakous_providers::transport::ExchangeControl::clone(&self) -> Self
 impl core::fmt::Debug for plakous_providers::transport::ExchangeControl
