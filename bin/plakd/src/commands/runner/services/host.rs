@@ -107,11 +107,7 @@ async fn bind_local(
     services
         .runners()
         .progress("local", ProbePhase::ReconcileObsoleteLines);
-    let obsolete = crate::commands::runner::local::older(paths)
-        .await
-        .map_err(|error| {
-            super::reconcile_unavailable("local", ProbePhase::ReconcileObsoleteLines, &error)
-        })?;
+    let obsolete = crate::commands::runner::local::older(paths).await;
     crate::hosted::runner_adoption::report_obsolete_lines(&sessions, obsolete).await;
     finish_local_bind(services, catalog, client).await
 }

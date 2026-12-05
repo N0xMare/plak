@@ -14,13 +14,13 @@ use crate::{CliFailure, CliResult};
 use super::super::{START_WAIT, bind, home::existing_host_id, version};
 
 /// Startup diagnostics are best effort; they never transfer obsolete lines.
-pub(crate) async fn older(paths: &PlakPaths) -> CliResult<Vec<LineStatus>> {
+pub(crate) async fn older(paths: &PlakPaths) -> Vec<LineStatus> {
     let mut lines = Vec::new();
     let candidates = match sockets(paths, version().protocol) {
         Ok(candidates) => candidates,
         Err(error) => {
             tracing::warn!(target: "plak.runner", phase = "inspection", error = %error, "runner_recovery_failed");
-            return Ok(lines);
+            return lines;
         }
     };
     for (protocol, socket) in candidates {
@@ -31,7 +31,7 @@ pub(crate) async fn older(paths: &PlakPaths) -> CliResult<Vec<LineStatus>> {
             }
         }
     }
-    Ok(lines)
+    lines
 }
 
 /// Before installation or reopen qualification, prove that obsolete local
