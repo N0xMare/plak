@@ -5,8 +5,9 @@ opaque byte chunks. It does not terminate the runner carrier, authorize
 runner operations, store jobs, or remember raw stream data. One host leg
 and one runner leg may be live for a machine. Losing either leg resets both.
 An authenticated same-role replacement closes the old pair before admitting
-the replacement. A host qualification attempt requires a free host leg
-and does not displace a live pair.
+the replacement. Host pairing, inspection, and qualification send
+`Plak-Runner-No-Replace: 1` and receive HTTP 409 when the host leg is
+occupied. Owner binds and reconnects can replace the live pair.
 
 Copy this directory outside the repository and set the account,
 hostname and routes there. Protect the hostname with a Cloudflare Access

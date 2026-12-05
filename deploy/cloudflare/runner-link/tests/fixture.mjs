@@ -32,7 +32,6 @@ export default {
         const headers = new Headers(request.headers);
         headers.set("plak-runner-role", url.searchParams.get("role") ?? "");
         headers.set("cf-access-jwt-assertion", url.searchParams.get("assertion") ?? "");
-        if (url.searchParams.has("qualify")) headers.set("plak-runner-qualify", "1");
         if (request.method === "POST") headers.set("plak-runner-reset", "1");
         const generation = Number(url.searchParams.get("generation") ?? 1);
         url.search = "";

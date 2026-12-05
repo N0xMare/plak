@@ -42,7 +42,8 @@ USAGE:
   generate refuses to overwrite without --replace. On the runner, configure
   [edge] in runner.toml, grant consent with allow --edge-key, then run
   connect --edge. An authenticated bind starts the daemon if needed;
-  qualification never starts it and needs the host link to be free.
+  pair, remote ps, and qualification require a free host link.
+  Qualification never starts the daemon.
 
   runner.toml keys: roots (the workspace roots a host may name, outside the
   plakd home; required), path and home (the PATH and HOME its processes start

@@ -72,7 +72,7 @@ export default {
             const expires = await assertAccess(request, env, rule[role], rule.audience);
             admission = {
                 role, route: url.pathname, generation: rule.generation, reset,
-                expires, qualify: role === "host" && request.headers.get("plak-runner-qualify") === "1",
+                expires, noReplace: role === "host" && request.headers.get("plak-runner-no-replace") === "1",
             };
         } catch {
             return new Response(null, { status: 403 });
@@ -94,7 +94,7 @@ export class RunnerLink {
     async fetch(request) {
         const admission = JSON.parse(request.headers.get("plak-link-admission"));
         return this.ctx.blockConcurrencyWhile(async () => {
-            const { role, route, generation, expires, reset, qualify } = admission;
+            const { role, route, generation, expires, reset, noReplace } = admission;
             const scope = await this.ctx.storage.get("scope");
             if (expires <= Date.now() || generation < (scope?.generation ?? 0)
                 || (generation === scope?.generation && route !== scope.route)) {
@@ -103,7 +103,7 @@ export class RunnerLink {
             let current = this.ctx.getWebSockets().filter(socket => this.live(socket));
             const expired = current.some(socket => socket.deserializeAttachment().expires <= Date.now());
             const occupied = current.some(socket => socket.deserializeAttachment().role === role);
-            if (occupied && qualify && !expired && !reset) return new Response(null, { status: 409 });
+            if (occupied && noReplace && !expired && !reset) return new Response(null, { status: 409 });
             if (generation !== scope?.generation || reset) {
                 await this.ctx.storage.put("scope", { route, generation });
             }

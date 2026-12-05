@@ -1464,8 +1464,9 @@ SSH. For edge, the runner operator grants consent with
 `runner allow <host-id> --edge-key <public-key>` and starts the outbound
 `runner connect --edge` uplink on the runner. An authenticated bind starts
 the exact local daemon on demand, using the same startup path as
-`--stdio`. Qualification requires a free host leg and an already running
-daemon; it does not start one or displace an existing host link.
+`--stdio`. Pairing, inspection and qualification require a free host
+leg rather than displacing an existing host link. Qualification also
+requires an already running daemon; it does not start one.
 The host's `runner pair <name>` verifies the configured runner public
 key and saves it with machine identity and carrier in the private pairing
 record. Changing transport or endpoint pin requires explicit re-pair.

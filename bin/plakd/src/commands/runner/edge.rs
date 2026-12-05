@@ -184,12 +184,19 @@ pub(super) fn key_command(
     writeln!(stdout, "{public}").map_err(|_| CliFailure::new("stdout failed"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostMode {
+    Bind,
+    Inspect,
+    Qualify,
+}
+
 pub(super) async fn host_link(
     endpoint: &EdgeEndpoint,
     home_id: &str,
     paired: Option<&super::PairedRunner>,
     host_key: &SavedPin,
-    intent: Intent,
+    mode: HostMode,
     admitted: impl Fn() -> bool + Clone + Send + 'static,
 ) -> io::Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static> {
     if home_id != endpoint.relay.home {
@@ -209,7 +216,7 @@ pub(super) async fn host_link(
             &endpoint.relay,
             Role::Host,
             &endpoint.token_file,
-            intent == Intent::Qualify,
+            mode != HostMode::Bind,
             admitted.clone(),
         )
         .await?;
@@ -224,6 +231,10 @@ pub(super) async fn host_link(
     })
     .await
     .map_err(|_| failed())??;
+    let intent = match mode {
+        HostMode::Bind | HostMode::Inspect => Intent::Bind,
+        HostMode::Qualify => Intent::Qualify,
+    };
     let first = tokio::time::timeout(super::START_WAIT + HANDSHAKE_WAIT, async {
         stream.write_u8(intent as u8).await?;
         stream.flush().await?;
@@ -258,7 +269,7 @@ fn endpoint(home: &RunnerHome) -> io::Result<EdgeEndpoint> {
 // before the first native frame, not in the relay.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum Intent {
+enum Intent {
     Bind = 1,
     Qualify = 2,
 }

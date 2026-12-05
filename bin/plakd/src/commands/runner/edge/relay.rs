@@ -36,12 +36,12 @@ pub(super) async fn open(
     url: &Relay,
     role: Role,
     token_path: &Path,
-    qualify: bool,
+    no_replace: bool,
     allowed: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<DuplexStream> {
     let token = keys::read(token_path)?;
     let fingerprint = Sha256::digest(&*token);
-    let mut socket = timeout(IO_WAIT, dial(url, role, &token, qualify))
+    let mut socket = timeout(IO_WAIT, dial(url, role, &token, no_replace))
         .await
         .map_err(|_| failed())??;
     drop(token);
@@ -98,7 +98,7 @@ pub(super) async fn revoked(mut tick: tokio::time::Interval, allowed: impl Fn() 
     }
 }
 
-async fn dial(relay: &Relay, role: Role, token: &[u8], qualify: bool) -> io::Result<Socket> {
+async fn dial(relay: &Relay, role: Role, token: &[u8], no_replace: bool) -> io::Result<Socket> {
     let host = relay
         .url
         .host_str()
@@ -154,10 +154,10 @@ async fn dial(relay: &Relay, role: Role, token: &[u8], qualify: bool) -> io::Res
     request
         .headers_mut()
         .insert("plak-runner-role", HeaderValue::from_static(role.name()));
-    if qualify {
+    if no_replace {
         request
             .headers_mut()
-            .insert("plak-runner-qualify", HeaderValue::from_static("1"));
+            .insert("plak-runner-no-replace", HeaderValue::from_static("1"));
     }
     let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
         .await

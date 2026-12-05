@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -45,11 +46,9 @@ function event(source, name) {
 
 async function run(port) {
     const base = "127.0.0.1:" + port;
-    const connect = (role, generation = 1, auth = assertion(role), path = route, qualify = false) => {
-        const params = new URLSearchParams({ role, generation, assertion: auth });
-        if (qualify) params.set("qualify", "1");
+    const connect = (role, generation = 1, auth = assertion(role), path = route) => {
         const socket = new WebSocket("ws://" + base + path + "?" +
-            params);
+            new URLSearchParams({ role, generation, assertion: auth }));
         socket.binaryType = "arraybuffer";
         sockets.push(socket);
         return socket;
@@ -88,7 +87,26 @@ async function run(port) {
     assert.equal((await reset(1, assertion("runner"))).status, 403);
 
     let [host, runner] = await pair();
-    await event(connect("host", 1, assertion("host"), route, true), "error");
+    // Inspection, pairing and qualification use the same no-replace hint.
+    const busy = await new Promise((resolve, reject) => {
+        const request = get("http://" + base + route + "?" +
+            new URLSearchParams({ role: "host", assertion: assertion("host") }), {
+            headers: {
+                Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Plak-Runner-No-Replace": "1",
+            },
+        }, response => {
+            response.resume();
+            resolve(response.statusCode);
+        });
+        request.once("upgrade", (_, socket) => {
+            socket.destroy();
+            reject(new Error("no-replace attempt displaced the active pair"));
+        });
+        request.once("error", reject);
+        request.setTimeout(15_000, () => request.destroy(new Error("no-replace request timed out")));
+    });
+    assert.equal(busy, 409);
     await forward(host, runner, Buffer.from([0]));
     await Promise.all([probe(host), probe(runner)]);
     const before = await inspect();

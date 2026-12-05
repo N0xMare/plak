@@ -132,7 +132,12 @@ pub(super) async fn dial_placed(
         super::home::host_id(paths).map_err(|_| PlacementFailure::RunnerNotPaired)?,
         inspect,
     );
-    let (child, stream) = target.open(paths, &bind.host_id, None, false).await?;
+    let mode = if inspect {
+        super::edge::HostMode::Inspect
+    } else {
+        super::edge::HostMode::Bind
+    };
+    let (child, stream) = target.open(paths, &bind.host_id, None, mode).await?;
     let journal: Option<std::sync::Arc<dyn CallJournal>> = if inspect {
         None
     } else {
@@ -166,7 +171,7 @@ pub(crate) async fn qualify(
 ) -> CliResult<Dialed> {
     let host_id = super::existing_host_id(paths)?;
     let (child, stream) = Target::paired(remote)
-        .open(paths, &host_id, command, true)
+        .open(paths, &host_id, command, super::edge::HostMode::Qualify)
         .await
         .map_err(|failure| {
             CliFailure::new(format!(
@@ -186,11 +191,13 @@ pub(super) async fn pair_edge(
         &host_id,
         None,
         pin,
-        super::edge::Intent::Bind,
+        super::edge::HostMode::Inspect,
         || true,
     )
     .await
     .map_err(|_| CliFailure::new("runner edge pairing transport failed"))?;
+    // Pairing reads the advertised workspace options. It issues no keyed calls
+    // and does not need a call journal.
     let (client, hello) = RunnerClient::connect(
         stream,
         super::bind(host_id, false),
@@ -239,7 +246,7 @@ impl<'a> Target<'a> {
         paths: &PlakPaths,
         home_id: &str,
         command_override: Option<&str>,
-        qualify: bool,
+        mode: super::edge::HostMode,
     ) -> Result<(Option<children::SshChild>, Box<dyn Link>), PlacementFailure> {
         match self.config {
             RunnerConfig::Ssh { ssh, command } => {
@@ -252,7 +259,7 @@ impl<'a> Target<'a> {
                     "connect",
                     "--stdio",
                 ];
-                if qualify {
+                if mode == super::edge::HostMode::Qualify {
                     args.push("--no-start");
                 }
                 let (child, stream) = children::bridge(&mut ssh_command(ssh, &args))
@@ -279,13 +286,8 @@ impl<'a> Target<'a> {
                     }) && super::configured(&paths, &name).is_ok_and(|current| current == config)
                         && matches!(&config, RunnerConfig::Edge(ep) if ep.pin().ok().as_ref() == Some(&current_pin))
                 };
-                let intent = if qualify {
-                    super::edge::Intent::Qualify
-                } else {
-                    super::edge::Intent::Bind
-                };
                 let stream =
-                    super::edge::host_link(endpoint, home_id, Some(pin), saved, intent, admitted)
+                    super::edge::host_link(endpoint, home_id, Some(pin), saved, mode, admitted)
                         .await
                         .map_err(|_| unavailable(ProbePhase::Bind))?;
                 Ok((None, Box::new(stream)))
@@ -301,7 +303,7 @@ pub(super) async fn reconnect_placed(
 ) -> Result<Dialed, PlacementFailure> {
     let host_id = super::existing_host_id(paths).map_err(|_| PlacementFailure::RunnerNotPaired)?;
     let (child, stream) = Target::paired(remote)
-        .open(paths, &host_id, None, false)
+        .open(paths, &host_id, None, super::edge::HostMode::Bind)
         .await?;
     let hello = client.reconnect(stream).await.map_err(bind_failed)?;
     Ok(Dialed {
