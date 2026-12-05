@@ -158,26 +158,28 @@ rewrite named account references in templates to kinds, settle turns, live
 children and daemon jobs, then upgrade paired runners and advance their
 dedicated links. Upgrade the gateway **before** importing sessions:
 
-1. Run `plakd gateway drain` on the gateway machine and wait for the old
+1. If a host still speaks v1, first move its gateway to a 0.0.5 build that
+   serves v1 and v2. Then upgrade the host to a 0.0.5 build that speaks v2,
+   following the offline migration order above, and restart it to negotiate
+   v2. Complete this stage for every v1-only caller before installing v3.
+2. Run `plakd gateway drain` on the gateway machine and wait for the old
    process to exit.
-2. Create a temporary link to the new immutable snapshot in the same
+3. Create a temporary link to the v3 snapshot in the same
    directory as `~/.local/bin/plakd-gateway`, then rename it over that link.
    Leave the host link and the service definition alone.
-3. After confirming the old service has exited successfully, run
+4. After confirming the old service has exited successfully, run
    `systemctl --user start plak-gateway.service` or
    `launchctl kickstart "gui/$(id -u)/com.plakd.gateway"`, then run
    `plakd gateway check`. Do not stop or restart the Linux unit in place of
    the drain and start. No service-definition reload is needed, and the
    running host stays up.
 
-Stage v1-only callers through a v2-capable build before installing a v3
-gateway. Use a v2 gateway (which serves v1 and v2) during staging, and restart
-the callers so they negotiate v2. The v3 gateway serves v2 and v3, not v1.
-Upgrade the gateway before enabling callers that require v3, then restart
-callers to renegotiate. A native caller can keep using v2 while staged; a
-running caller does not switch versions in place. Re-pin clients to the
-new host build's exact host wire version. Once the new host has opened the
-stores, recovery is fix-forward only.
+5. Enable callers that require v3 only after the gateway passes the check.
+   Restart callers to renegotiate: the gateway serves v2 and v3, but a
+   running caller does not switch versions in place. Native callers can keep
+   using v2 during the rollout. Re-pin clients to the new host build's exact
+   host wire version. Once the new host has opened the stores, recovery is
+   fix-forward only.
 
 On v3, an ordinary model round can resume delivery after a broken connection
 while both processes stay alive and its in-memory output is still available.

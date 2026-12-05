@@ -49,6 +49,7 @@ ordinary v3 relay without a reservation; verify its frames through End.
 Repeat facts with the wrong key and with a key scoped to another source;
 neither may succeed.
 While a relay is open, request drain through the local operator socket;
-verify accepted streaming can finish and new work is refused. Do not enable
-hosted-line custody or use real provider credentials in this trial. The
-offline proof does not qualify any VPC deployment.
+verify an attached, active stream can finish within the drain deadline and
+new work is refused. Drain does not wait for retained output to be replayed.
+Do not enable hosted-line custody or use real provider credentials in this
+trial. The offline proof does not qualify any VPC deployment.
