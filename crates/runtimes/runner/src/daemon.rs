@@ -771,8 +771,8 @@ mod tests {
     /// runner alike: both serve through `serve_socket`.
     #[tokio::test]
     async fn a_socket_directory_of_another_user_is_refused() {
-        // Owned by root; a root test run proves nothing here.
-        let theirs = Path::new("/");
+        // The sandbox may own its root; the system directory is foreign.
+        let theirs = Path::new("/usr");
         if rustix::process::geteuid().is_root() {
             return;
         }
