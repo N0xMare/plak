@@ -296,6 +296,58 @@ async fn bound_custody_refuses_v2_before_sending_a_call() -> TestResult {
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn attach_hop_errors_back_off_without_repeating_the_relay() -> TestResult {
+    use std::time::Duration;
+
+    let port = live_script()?;
+    for _ in 0..2 {
+        port.push(Err(HttpTransportError::new(
+            HttpTransportErrorKind::Exchange,
+            "fixture exchange failed",
+        )));
+    }
+    let head = Frame::Head(Head {
+        status: 200,
+        headers: vec![],
+    })
+    .encode()?;
+    port.push(Ok(reply(
+        200,
+        vec![
+            (
+                "content-type",
+                RELAY_FRAMES_CONTENT_TYPE.as_bytes().to_vec(),
+            ),
+            (CURSOR_HEADER, b"0".to_vec()),
+        ],
+        vec![head, Frame::End(RelayEnd::Complete {}).encode()?],
+    )));
+    let client = port.caller(Limits::default())?;
+    let exchange = client.execute(request()?, control().with_resumable_relay());
+    tokio::pin!(exchange);
+    for elapsed in [Duration::ZERO, Duration::from_millis(24)] {
+        tokio::time::advance(elapsed).await;
+        std::future::poll_fn(|cx| {
+            assert!(exchange.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(port.requests.lock().unwrap().len(), 4);
+    }
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(exchange.await?.into_body().next_chunk().await.is_none());
+    let requests = port.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[2].url().ends_with("/v3/relay"));
+    assert!(
+        requests[3..]
+            .iter()
+            .all(|req| req.url().ends_with("/v3/attach"))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_delivered_unclaimed_cancel_proof_marks_ambiguous_submission_unsent() -> TestResult {
     for (proof, expected) in [

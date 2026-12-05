@@ -286,12 +286,12 @@ mod active {
                     break;
                 }
             }
-            let bytes = format!("{PAYLOAD:0<4096}");
+            let bytes = format!("data: {PAYLOAD}\n\n");
             reader
                 .get_mut()
                 .write_all(
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{bytes}",
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{bytes}",
                         bytes.len() + tail_bytes,
                     )
                     .as_bytes(),

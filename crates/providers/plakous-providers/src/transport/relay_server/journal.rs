@@ -105,8 +105,15 @@ struct OutputCharge {
 
 struct ChargedFrame {
     bytes: Bytes,
-    output: Arc<OutputCharge>,
     _charge: Charge,
+    // Drop last: the journal's reaper can discard the caller's quota once
+    // this counter reaches zero.
+    _usage: FrameUsage,
+}
+
+struct FrameUsage {
+    output: Arc<OutputCharge>,
+    bytes: usize,
 }
 
 impl AsRef<[u8]> for ChargedFrame {
@@ -115,10 +122,9 @@ impl AsRef<[u8]> for ChargedFrame {
     }
 }
 
-impl Drop for ChargedFrame {
+impl Drop for FrameUsage {
     fn drop(&mut self) {
-        let charge = self.bytes.len() + FRAME_OWNER_BYTES;
-        if self.output.bytes.fetch_sub(charge, Ordering::AcqRel) == charge {
+        if self.output.bytes.fetch_sub(self.bytes, Ordering::AcqRel) == self.bytes {
             self.output.released.notify_one();
         }
     }
@@ -520,8 +526,11 @@ impl Producer {
             start,
             Bytes::from_owner(ChargedFrame {
                 bytes,
-                output: self.0.output.clone(),
                 _charge: charge,
+                _usage: FrameUsage {
+                    output: self.0.output.clone(),
+                    bytes: frame_charge,
+                },
             }),
         ));
         if terminal {
