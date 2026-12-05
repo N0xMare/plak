@@ -21,6 +21,10 @@ neutral = false
 plakous-host-protocol.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 plakous = { workspace = true, features = [
     "anthropic", "auth", "claude", "codex", "composition", "composition-python",

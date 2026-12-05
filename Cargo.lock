@@ -2951,6 +2951,7 @@ dependencies = [
  "gix",
  "image",
  "jj-lib",
+ "js-sys",
  "nix",
  "plakous",
  "plakous-host-protocol",
@@ -2981,6 +2982,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "wasm-bindgen",
  "zeroize",
 ]
 

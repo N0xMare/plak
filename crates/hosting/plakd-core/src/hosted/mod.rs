@@ -42,6 +42,8 @@ product, outside the host loop's authority.
 
 /// How the host classifies and renders one tool call's activity.
 pub mod activity;
+/// Shared storage and coordination for hosted objects.
+pub mod cloud;
 /// The closed reasoning-effort vocabulary.
 pub mod effort;
 

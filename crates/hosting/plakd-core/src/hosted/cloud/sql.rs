@@ -1,0 +1,298 @@
+//! Synchronous SQLite transactions within one hosted object.
+
+mod admission;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+pub use admission::{Admission, admit};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{NativeDatabase, NativeTransaction};
+#[cfg(target_arch = "wasm32")]
+pub use wasm::{DoDatabase, DoTransaction};
+
+/// A typed, redacted SQL failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// The statement, binding count, or encoded row exceeds the DO budget.
+    Limit,
+    /// A statement or a returned row did not have the expected shape.
+    Shape,
+    /// The engine did not acknowledge the operation.
+    Unavailable,
+    /// This store or schema revision cannot be opened.
+    Admission,
+    /// The instance no longer owns this database.
+    Fenced,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hosted SQLite: {self:?}")
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A bound value. Full-range unsigned integers use ordered big-endian BLOBs;
+/// signed integers use SQLite INTEGER, never a JavaScript Number bind.
+#[derive(Clone, Copy, Debug)]
+pub enum Bind<'a> {
+    /// SQL NULL.
+    Null,
+    /// Signed SQLite integer.
+    I64(i64),
+    /// Ordered eight-byte unsigned integer.
+    U64(u64),
+    /// UTF-8 text.
+    Text(&'a str),
+    /// Binary data.
+    Blob(&'a [u8]),
+}
+
+impl Bind<'_> {
+    const fn bytes(self) -> usize {
+        match self {
+            Self::Null => 1,
+            Self::I64(_) | Self::U64(_) => 8,
+            Self::Text(text) => text.len(),
+            Self::Blob(bytes) => bytes.len(),
+        }
+    }
+}
+
+enum Cell {
+    Null,
+    #[cfg(not(target_arch = "wasm32"))]
+    Integer(i64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+/// A positional row, valid only for the duration of its visit.
+pub struct Row(Vec<Cell>);
+
+impl Row {
+    /// Whether a column holds SQL NULL.
+    pub fn is_null(&self, index: usize) -> Result<bool, Error> {
+        self.0
+            .get(index)
+            .map(|cell| matches!(cell, Cell::Null))
+            .ok_or(Error::Shape)
+    }
+
+    /// Reads a TEXT column.
+    pub fn text(&self, index: usize) -> Result<&str, Error> {
+        match self.0.get(index) {
+            Some(Cell::Text(text)) => Ok(text),
+            _ => Err(Error::Shape),
+        }
+    }
+
+    /// Reads an INTEGER projected through [`sql_i64!`](crate::sql_i64).
+    pub fn i64(&self, index: usize) -> Result<i64, Error> {
+        match self.0.get(index) {
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Cell::Integer(value)) => Ok(*value),
+            Some(Cell::Text(value)) => value.parse().map_err(|_| Error::Shape),
+            _ => Err(Error::Shape),
+        }
+    }
+
+    /// Reads an unsigned integer written with [`Bind::U64`].
+    pub fn u64(&self, index: usize) -> Result<u64, Error> {
+        self.blob(index)?
+            .try_into()
+            .map(u64::from_be_bytes)
+            .map_err(|_| Error::Shape)
+    }
+
+    /// Reads a BLOB column.
+    pub fn blob(&self, index: usize) -> Result<&[u8], Error> {
+        match self.0.get(index) {
+            Some(Cell::Blob(bytes)) => Ok(bytes),
+            _ => Err(Error::Shape),
+        }
+    }
+}
+
+/// Projects a trusted INTEGER SQL expression as exact signed decimal text.
+/// The storage-class check prevents coercing malformed data to zero.
+#[macro_export]
+macro_rules! sql_i64 {
+    ($column:literal) => {
+        concat!(
+            "CASE typeof(",
+            $column,
+            ") WHEN 'integer' THEN CAST(",
+            $column,
+            " AS TEXT) WHEN 'null' THEN NULL ELSE 0.5 END"
+        )
+    };
+}
+
+pub use crate::sql_i64;
+
+/// Operations available inside a synchronous transaction. Statements are
+/// trusted single statements, with numbered bindings and no transaction SQL.
+pub trait Sql {
+    /// Runs one statement, returning SQLite's immediate affected-row count.
+    fn run(&self, statement: &str, binds: &[Bind<'_>]) -> Result<usize, Error>;
+
+    /// Visits rows from one statement (including RETURNING) in order.
+    /// The visitor must not reenter SQL while the cursor is open.
+    fn visit(
+        &self,
+        statement: &str,
+        binds: &[Bind<'_>],
+        visit: impl FnMut(&Row) -> Result<(), Error>,
+    ) -> Result<(), Error>;
+
+    /// Reads zero or one row. More than one row is a shape error.
+    fn optional<T>(
+        &self,
+        statement: &str,
+        binds: &[Bind<'_>],
+        decode: impl FnOnce(&Row) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        let mut decode = Some(decode);
+        let mut found = None;
+        self.visit(statement, binds, |row| {
+            found = Some(decode.take().ok_or(Error::Shape)?(row)?);
+            Ok(())
+        })?;
+        Ok(found)
+    }
+}
+
+/// The authority for transactions on one local database.
+pub trait Database {
+    /// Adapter transaction; cannot outlive the calling closure.
+    type Tx<'a>: Sql
+    where
+        Self: 'a;
+
+    /// Runs a synchronous operation. Returning an error rolls back everything
+    /// it wrote; a successful value is returned only after acknowledgement.
+    fn transaction<T, E: From<Error>>(
+        &self,
+        operation: impl FnOnce(&Self::Tx<'_>) -> Result<T, E>,
+    ) -> Result<T, E>;
+}
+
+const CELL_LIMIT: usize = 2_000_000;
+const ROW_BUDGET: usize = CELL_LIMIT - 1024;
+
+fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
+    let body = statement.trim().trim_end_matches(';');
+    if body.contains(';') || body.starts_with("--") || body.starts_with("/*") {
+        return Err(Error::Shape);
+    }
+    let first = statement
+        .trim_start()
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .next();
+    if first.is_some_and(|first| {
+        ["BEGIN", "END", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"]
+            .iter()
+            .any(|word| first.eq_ignore_ascii_case(word))
+    }) {
+        return Err(Error::Shape);
+    }
+    if statement.len() > 100_000
+        || binds.len() > 100
+        || binds.iter().map(|bind| bind.bytes()).sum::<usize>() > ROW_BUDGET
+    {
+        return Err(Error::Limit);
+    }
+    if !statement.contains('?') {
+        return Ok(statement.to_owned());
+    }
+    // Bound statements use numbered parameters and no '?' in SQL literals.
+    let mut parts = statement.split('?');
+    let mut exact = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let length = part.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, suffix) = part.split_at(length);
+        let index = number
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or(Error::Shape)?;
+        if matches!(binds.get(index).ok_or(Error::Shape)?, Bind::I64(_)) {
+            exact.push_str("CAST(?");
+            exact.push_str(number);
+            exact.push_str(" AS INTEGER)");
+        } else {
+            exact.push('?');
+            exact.push_str(number);
+        }
+        exact.push_str(suffix);
+    }
+    if exact.len() > 100_000 {
+        return Err(Error::Limit);
+    }
+    Ok(exact)
+}
+
+fn check_cell(bytes: usize) -> Result<(), Error> {
+    if bytes > CELL_LIMIT {
+        Err(Error::Limit)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{Bind, Database, Error, NativeDatabase, Sql, admit};
+
+    #[test]
+    fn admits_exact_integers_and_fences_old_transactions() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let first = admit::<_, Error>(&db, "test", 1, |tx, prior| {
+            assert_eq!(prior, None);
+            tx.run("CREATE TABLE entries(n INTEGER, u BLOB)", &[])?;
+            Ok(())
+        })
+        .unwrap();
+        let second = admit::<_, Error>(&db, "test", 1, |_, prior| {
+            assert_eq!(prior, Some(1));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(first.generation(), 1);
+        assert_eq!(second.generation(), 2);
+        assert_eq!(
+            db.transaction(|tx| first.require_current(tx)),
+            Err(Error::Fenced)
+        );
+        let signed = -9_007_199_254_740_993;
+        let refused = db.transaction(|tx| {
+            second.require_current(tx)?;
+            assert_eq!(
+                tx.run(
+                    "INSERT INTO entries VALUES(?1,?2)",
+                    &[Bind::I64(signed), Bind::U64(u64::MAX)]
+                )?,
+                1
+            );
+            assert_eq!(
+                tx.optional(
+                    concat!("SELECT ", sql_i64!("n"), ", u FROM entries"),
+                    &[],
+                    |row| Ok((row.i64(0)?, row.u64(1)?))
+                )?,
+                Some((signed, u64::MAX))
+            );
+            Err::<(), _>(Error::Admission)
+        });
+        assert_eq!(refused, Err(Error::Admission));
+        assert_eq!(
+            db.transaction(|tx| tx.optional("SELECT u FROM entries", &[], |row| row.u64(0)))
+                .unwrap(),
+            None
+        );
+    }
+}
