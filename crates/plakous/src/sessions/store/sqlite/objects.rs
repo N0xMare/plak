@@ -190,11 +190,14 @@ fn insert_object_row(tx: &Connection, o: &RuntimeObject) -> Result<(), SessionSt
         ],
     )
     .map_err(map_sqlite)?;
+    #[cfg(not(target_arch = "wasm32"))]
     tx.run(
         "INSERT INTO runtime_object_bytes(id,bytes) VALUES(last_insert_rowid(),?1)",
         bind![o.canonical_bytes()],
     )
     .map_err(map_sqlite)?;
+    #[cfg(target_arch = "wasm32")]
+    wasm_chunks::insert(tx, o)?;
     Ok(())
 }
 
@@ -417,7 +420,8 @@ pub(super) fn load_object(
     c: &Connection,
     a: RuntimeObjectAddress,
 ) -> Result<Option<RuntimeObject>, SessionStoreError> {
-    c.one(
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = c.one(
         "SELECT p.bytes FROM runtime_objects o JOIN runtime_object_bytes p USING(id) WHERE kind=?1 AND codec=?2 AND digest=?3",
         bind![
             kind_tag(a.kind()),
@@ -427,9 +431,12 @@ pub(super) fn load_object(
         |r| r.get::<_, Vec<u8>>(0),
     )
     .optional()
-    .map_err(map_sqlite)?
-    .map(|b| RuntimeObject::from_store(a, b, load_children(c, a)?).map_err(bundle_error))
-    .transpose()
+    .map_err(map_sqlite)?;
+    #[cfg(target_arch = "wasm32")]
+    let bytes = wasm_chunks::load(c, a)?;
+    bytes
+        .map(|b| RuntimeObject::from_store(a, b, load_children(c, a)?).map_err(bundle_error))
+        .transpose()
 }
 
 pub(super) fn object_exists(

@@ -43,7 +43,7 @@ export function sqlHost(storage, afterRun, loseAck) {
         if (kind === "batch") return null;
         if (kind !== "run") throw new Error("unknown SQL operation");
         const changed = sql.exec("SELECT changes() AS changed").one().changed;
-        afterRun(statement);
+        afterRun(statement, bindings);
         if (statement.startsWith("INSERT INTO commit_receipts")) committedCheckpoint = bindings[0];
         return changed;
     };

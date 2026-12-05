@@ -2,11 +2,13 @@
 
 use plakous_agent::internal::{
     LineId, LineJobTerminal, LineRecord, LineTerminalsReceipt, RecordLineJobTerminals,
+    StoreReclaimMode, StoreReclaimReport,
 };
 
 use super::*;
 
 type Result<T> = std::result::Result<T, SessionStoreError>;
+const FIXTURE_LAYOUT: i64 = 1;
 
 struct ProofStore {
     connection: Connection,
@@ -35,23 +37,44 @@ pub(in crate::sessions) fn open_sql_test_backend(
     Ok(Arc::new(ProofStore {
         connection,
         clock: ProofClock { runtime, domain },
-        limits: MemoryStoreLimits::default(),
+        // This fixture holds one line. Keep its logical hard bounds well
+        // below the platform quota to leave room for feed, indexes and
+        // transaction overhead as well as authoritative settlement writes.
+        limits: MemoryStoreLimits::new(
+            NonZeroUsize::MIN,
+            NonZeroUsize::MIN,
+            fixture_bound(8_192),
+            fixture_bound(131_072),
+            fixture_bound(256 * 1024 * 1024),
+            MemoryStoreLimits::default().max_page_size(),
+        ),
     }))
+}
+
+const fn fixture_bound(value: usize) -> NonZeroUsize {
+    match NonZeroUsize::new(value) {
+        Some(bound) => bound,
+        None => unreachable!(),
+    }
 }
 
 fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
     // Native admission can build a reference catalog in a separate bundled
     // SQLite connection. This fixture has only the supplied storage handle.
     // Check our own markers without treating host-owned tables as our schema.
-    let fresh = !sql.one(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
-            AND name IN ('session_sql_proof','store_meta','runtime_writer','sessions','runtime_objects'))",
-        bind![],
-        |row| row.get::<_, bool>(0),
-    ).map_err(map_sqlite)?;
+    let fresh = !sql
+        .one(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
+            AND name IN ('session_sql_proof','store_meta','runtime_writer','sessions',
+                'runtime_objects','runtime_object_chunks'))",
+            bind![],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(map_sqlite)?;
     if fresh {
         sql.batch(SCHEMA).map_err(map_sqlite)?;
         sql.batch(ADMISSION_REVISION).map_err(map_sqlite)?;
+        wasm_chunks::initialize(sql)?;
         initialize_writer_epoch(sql)?;
         sql.batch(
             "CREATE TABLE session_sql_proof(id INTEGER PRIMARY KEY CHECK(id=1),
@@ -59,7 +82,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
         ).map_err(map_sqlite)?;
         sql.run(
             "INSERT INTO session_sql_proof VALUES(1,?1,zeroblob(8))",
-            bind![SCHEMA_VERSION],
+            bind![FIXTURE_LAYOUT],
         )
         .map_err(map_sqlite)?;
     }
@@ -70,7 +93,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
         )
         .map_err(map_sqlite)?;
-    if version != SCHEMA_VERSION {
+    if version != FIXTURE_LAYOUT {
         return Err(SessionStoreError::UnsupportedSchema);
     }
     require_writer_epoch(sql)?;
@@ -266,6 +289,21 @@ impl SessionStore for ProofStore {
 
     fn usage(&self) -> StoreFuture<'_, StoreUsage> {
         Box::pin(async move { usage(&self.connection, self.limits) })
+    }
+
+    fn reclaim(&self, mode: StoreReclaimMode) -> StoreFuture<'_, StoreReclaimReport> {
+        Box::pin(async move {
+            let mut bytes = 0_u64;
+            loop {
+                let (freed, pending) = self.mutate(|sql, _| wasm_chunks::reclaim(sql))?;
+                bytes = bytes
+                    .checked_add(freed)
+                    .ok_or_else(SessionStoreError::corrupt)?;
+                if !pending || mode == StoreReclaimMode::Bounded {
+                    return Ok(StoreReclaimReport::from_store(0, bytes, pending));
+                }
+            }
+        })
     }
 
     fn read_feed(

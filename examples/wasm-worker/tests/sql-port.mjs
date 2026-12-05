@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { sqlHost } from "../sql.mjs";
 import upstream from "./upstream.mjs";
+import { checkChunks, fillOrdinaryBudget } from "../chunk-proof.mjs";
 
 // Transport-limit and wide-integer harness, not an emulation of the DO engine.
 const maxValue = 2_000_000;
@@ -80,6 +81,8 @@ async function testSqlPort(bundle) {
     globalThis.fetch = () => { requests++; throw new Error("unexpected dispatch"); };
     const db = new DatabaseSync(":memory:");
     const interrupted = new DatabaseSync(":memory:");
+    const chunks = new DatabaseSync(":memory:");
+    const saturated = new DatabaseSync(":memory:");
     try {
         const storage = inMemoryStorage(db);
         // Host-owned tables must not prevent fresh session-schema admission.
@@ -127,7 +130,7 @@ async function testSqlPort(bundle) {
         assert.ok(oversizedReads > 0);
         assert.ok(oversize.metrics.rollbacks > 0);
         for (const table of ["sessions", "branches", "checkpoints", "runtime_objects",
-            "runtime_object_bytes", "create_receipts", "session_feed"]) {
+            "runtime_object_chunks", "create_receipts", "session_feed"]) {
             assert.equal(db.prepare("SELECT count(*) AS count FROM " + table).get().count, 0);
         }
         // SQLite schema counters and the feed sequence cross the JS precision
@@ -166,12 +169,38 @@ async function testSqlPort(bundle) {
         assert.equal(requests, 1);
         assert.equal(BigInt("0x" + fence()), BigInt("0x" + oldFence) + 1n);
 
+        const chunkStorage = inMemoryStorage(chunks);
+        const chunked = new DurableProof(sqlHost(chunkStorage, () => {}, () => false).host);
+        const report = await checkChunks(chunkStorage.sql,
+            async (stage, locator) => JSON.parse(await chunked.run(stage, locator)));
+        assert.ok(report.objectBytes > 8 * 1024 * 1024);
+        assert.equal(requests, 1);
+
+        const full = inMemoryStorage(saturated);
+        let threshold, pressured;
+        const settlement = new DurableProof(sqlHost(full, (statement, bindings) => {
+            if (fillOrdinaryBudget(full.sql, statement, bindings, threshold)) {
+                threshold = undefined;
+                pressured = true;
+            }
+        }, () => false).host);
+        threshold = JSON.parse(await settlement.run("limits")).ordinary;
+        globalThis.fetch = request => {
+            requests++;
+            return upstream.fetch(request, {CASE: "durable-settle"});
+        };
+        const settled = JSON.parse(await settlement.run("settlement"));
+        assert.ok(settled.feed >= 3);
+        assert.equal(pressured, true);
+        assert.equal(requests, 2);
     } finally {
         globalThis.fetch = originalFetch;
         db.close();
         interrupted.close();
+        chunks.close();
+        saturated.close();
     }
 }
 
 await testSqlPort(process.argv[2]);
-console.log("Node SQL transport, rollback, stale lease fencing, and interrupted turn recovery passed");
+console.log("Node SQL transport, recovery, checkpoint chunks, and settlement reserve passed");

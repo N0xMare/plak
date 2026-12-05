@@ -824,6 +824,16 @@ MUST verify the current generation in their write transaction. A replacement
 can acquire the head without waiting on the predecessor's clock and recovers
 interrupted work under §5.5; takeover does not authorize another paid dispatch.
 
+The fixture stores checkpoint object payloads as bounded, ordered chunks in the
+same transaction as object and checkpoint publication. Chunking does not change
+the canonical bytes, content address or digest. Reads MUST reject missing,
+extra or corrupt chunks before accepting an object. Reclaim removes chunks
+without a published object without altering retained authority or logical capacity
+accounting. Settlement and recovery retain their separate admission reserves;
+the fixture sets logical bounds below the platform quota to leave storage
+headroom for metadata and publication. The fixture layout is not a native
+schema or runtime epoch.
+
 Failed operations emit redacted SQLite or static error categories. Expected
 absence reads optionally; unexpected missing rows mean corruption. Bounded
 housekeeping progresses even under foreground load. Usage reads a shared

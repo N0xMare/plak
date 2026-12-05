@@ -9,6 +9,7 @@ const [workerd, bundle] = process.argv.slice(2);
 const example = new URL("../", import.meta.url);
 await copyFile(new URL("worker.mjs", example), join(bundle, "worker.mjs"));
 await copyFile(new URL("sql.mjs", example), join(bundle, "sql.mjs"));
+await copyFile(new URL("chunk-proof.mjs", example), join(bundle, "chunk-proof.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
 const wasm = "plakous_wasm_worker_bg.wasm";
 const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
@@ -17,6 +18,7 @@ const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
 const modules = [
     ["worker.mjs", "esModule"],
     ["sql.mjs", "esModule"],
+    ["chunk-proof.mjs", "esModule"],
     ["plakous_wasm_worker.js", "esModule"],
     [wasm, "wasm"],
     ...snippets.map(name => ["snippets/" + name, "esModule"]),
@@ -176,5 +178,14 @@ await run("durable-reset", async (request, counts) => {
     assert.equal(takeover.feed, recovered.feed);
     assert.equal(takeover.terminal, recovered.terminal);
     assert.equal(takeover.claim, recovered.claim);
+    assert.equal((await counts()).requests, 1);
+});
+await run("durable-settle", async (request, counts) => {
+    const chunks = await request("chunks");
+    assert.ok(chunks.objectBytes > 8 * 1024 * 1024);
+    assert.equal(chunks.orphanBytes, 51);
+    assert.equal((await counts()).requests, 0);
+    const settled = await request("settlement");
+    assert.ok(settled.feed >= 3);
     assert.equal((await counts()).requests, 1);
 });

@@ -15,6 +15,7 @@ pub(super) const APPLICATION_ID: i64 = 0x504c_4b35;
 #[cfg(not(target_arch = "wasm32"))]
 const INCREMENTAL_AUTO_VACUUM: i64 = 2;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const SCHEMA_VERSION: i64 = SQLITE_SCHEMA_VERSION;
 
 pub(super) const ADMISSION_REVISION: &str = include_str!("admission.sql");

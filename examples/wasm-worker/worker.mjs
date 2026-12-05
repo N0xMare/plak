@@ -1,6 +1,7 @@
 import { DurableProof, initSync, run_proof } from "./plakous_wasm_worker.js";
 import wasm from "./plakous_wasm_worker_bg.wasm";
 import { sqlHost } from "./sql.mjs";
+import { checkChunks, fillOrdinaryBudget } from "./chunk-proof.mjs";
 
 export default {
     async fetch(request, env) {
@@ -30,10 +31,16 @@ export class DurableSessionProof {
     constructor(state) {
         this.storage = state.storage;
         this.injectedCheckpointFailures = 0;
-        const {host, metrics} = sqlHost(this.storage, statement => {
+        const {host, metrics} = sqlHost(this.storage, (statement, bindings) => {
             if (this.stage === "rollback" && statement.startsWith("INSERT INTO checkpoints")) {
                 this.injectedCheckpointFailures++;
                 throw new Error("injected checkpoint write failure");
+            }
+            if (this.stage === "settlement" && fillOrdinaryBudget(
+                this.storage.sql, statement, bindings, this.threshold
+            )) {
+                this.threshold = undefined;
+                this.saturated = true;
             }
         }, () => this.stage === "create");
         this.metrics = metrics;
@@ -52,10 +59,17 @@ export class DurableSessionProof {
         try {
             const proof = await this.ready;
             const run = async (stage, locator) => JSON.parse(await proof.run(stage, locator));
+            if (stage === "chunks") {
+                return Response.json(await checkChunks(sql, run));
+            }
+            if (stage === "settlement") {
+                this.threshold = (await run("limits")).ordinary;
+            }
             const result = await run(stage, query.get("locator") ?? undefined);
+            if (stage === "settlement" && !this.saturated) throw new Error("settlement pressure cut was not reached");
             if (stage === "rollback") {
                 if (this.injectedCheckpointFailures === 0) throw new Error("checkpoint rollback cut was not reached");
-                for (const table of ["sessions", "branches", "runtime_objects", "runtime_object_bytes", "checkpoints", "create_receipts", "session_feed"]) {
+                for (const table of ["sessions", "branches", "runtime_objects", "runtime_object_chunks", "checkpoints", "create_receipts", "session_feed"]) {
                     if (sql.exec("SELECT count(*) AS count FROM " + table).one().count !== 0) {
                         throw new Error("rollback published rows in " + table);
                     }

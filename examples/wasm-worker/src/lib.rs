@@ -21,10 +21,11 @@ use plakous::sessions::feed::{
     FeedPageRequest, FeedRecord, FeedTerminalOutcome, FeedTerminalRequest,
 };
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, OpenedSession,
+    AgentSessions, AgentSessionsErrorKind, CreateSessionOutcome, CreateSessionRequest,
+    OpenSessionOutcome, OpenSessionRequest, OpenedSession, PortableSessionHistory,
     SESSION_HISTORY_VISIBILITY_REVISION, SessionBackend, SessionHistoryDirection,
     SessionHistoryPageOutcome, SessionHistoryPageRequest, SessionHistoryVisibility, SessionLocator,
-    SessionOperationId, SessionRuntimeBinding,
+    SessionOperationId, SessionRuntimeBinding, SessionStoreBound, SessionStorePressure,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 use wasm_bindgen::prelude::*;
@@ -265,6 +266,32 @@ async fn durable(
     locator: Option<String>,
     interrupted: &RefCell<Option<OpenedSession>>,
 ) -> Result<serde_json::Value> {
+    if stage == "limits" {
+        let bytes = sessions
+            .store_usage()
+            .await?
+            .into_iter()
+            .find(|usage| usage.bound() == SessionStoreBound::ObjectBytes)
+            .ok_or("missing byte bound")?;
+        return Ok(serde_json::json!({"ordinary": bytes.ordinary_threshold()}));
+    }
+    if stage == "chunk-read" {
+        let locator = locator.ok_or("missing locator")?.parse()?;
+        return match sessions.head_is_quiescent(locator).await {
+            Ok(true) => Ok(serde_json::json!({"quiescent": true})),
+            Err(error) if error.kind() == AgentSessionsErrorKind::Integrity => {
+                Ok(serde_json::json!({"quiescent": false}))
+            }
+            Err(error) => Err(error.into()),
+            Ok(false) => Err("chunked checkpoint was not quiescent".into()),
+        };
+    }
+    if stage == "chunk-reclaim" {
+        let reclaimed = sessions.reclaim().await?;
+        return Ok(
+            serde_json::json!({"objects": reclaimed.objects(), "bytes": reclaimed.object_bytes()}),
+        );
+    }
     let builder = configured_builder(
         runtime.clone(),
         utc.clone(),
@@ -278,6 +305,37 @@ async fn durable(
             locator.ok_or("missing locator")?.parse()?,
         )
         .await;
+    }
+    if stage == "chunk-seed" {
+        let history = PortableSessionHistory::new(
+            vec![HistorySegment::new(
+                HistorySegmentKind::Conversation,
+                vec![ConversationItem::new(
+                    "00000000-0000-4000-8000-000000000001".parse()?,
+                    Actor::User,
+                    vec![ContentBlock::Text(TextBlock::new(
+                        format!("starté{}終", "x".repeat(9 * 1024 * 1024)),
+                        None,
+                    )?)],
+                    Provenance::UserInput,
+                )?],
+            )?],
+            String::new(),
+            ModelId::new("gpt-5.6-luna")?,
+        );
+        let CreateSessionOutcome::Created { session, .. } = sessions
+            .create(
+                CreateSessionRequest::new(
+                    SessionOperationId::new("chunk-seed")?,
+                    SessionRuntimeBinding::new(builder),
+                )
+                .with_history(history),
+            )
+            .await?
+        else {
+            return Err("chunked genesis did not attach".into());
+        };
+        return Ok(serde_json::json!({"locator": session.release().await?.to_string()}));
     }
     if stage == "reopen" {
         let locator: SessionLocator = locator.ok_or("missing locator")?.parse()?;
@@ -378,6 +436,19 @@ async fn durable(
             .result()
             .await?,
     )?;
+    if stage == "settlement" {
+        let error = session
+            .agent()
+            .prompt("must not dispatch")
+            .await
+            .err()
+            .ok_or("ordinary work was admitted beyond its threshold")?;
+        require(
+            SessionStorePressure::from_agent_error(&error)
+                .is_some_and(|pressure| pressure.bound() == SessionStoreBound::ObjectBytes),
+            "ordinary work was not refused for the saturated byte bound",
+        )?;
+    }
     let locator = session.release().await?;
     let count = released_feed(sessions, locator).await?;
     Ok(serde_json::json!({"locator": locator.to_string(), "feed": count}))

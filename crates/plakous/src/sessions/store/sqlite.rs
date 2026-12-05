@@ -102,6 +102,8 @@ mod sql;
 #[cfg(target_arch = "wasm32")]
 mod wasm_backend;
 #[cfg(target_arch = "wasm32")]
+mod wasm_chunks;
+#[cfg(target_arch = "wasm32")]
 pub(in crate::sessions) use wasm_backend::open_sql_test_backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod spawn_genesis;
@@ -141,6 +143,7 @@ use sql::{Connection, OptionalExtension, map_error as map_sqlite};
 use sql::{Sql, bind};
 
 /// The runtime store's schema version. Only this exact version opens.
+#[cfg(not(target_arch = "wasm32"))]
 pub const SQLITE_SCHEMA_VERSION: i64 = 28;
 /// Reviewed `SQLite` release statically embedded by the workspace dependency.
 #[cfg(not(target_arch = "wasm32"))]

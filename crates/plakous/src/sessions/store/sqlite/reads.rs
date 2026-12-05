@@ -55,6 +55,44 @@ pub(super) fn load_checkpoint_contents(
     row: &CheckpointRow,
 ) -> Result<StoredCheckpoint, SessionStoreError> {
     let root = row.reference.root();
+    let objects = load_checkpoint_objects(c, root)?;
+    let bundle = CheckpointObjectBundle::from_store(idv, row.reference.integrity(), root, objects)
+        .map_err(bundle_error)?;
+    let checkpoint = bundle.validated_checkpoint().map_err(bundle_error)?;
+    let t = checkpoint.manifest().topology();
+    let key = semantic_key(checkpoint.manifest(), bundle.supplied_objects())?;
+    // A parent reclaimed by retention leaves the sealed base as the only
+    // record of what this checkpoint was built on.
+    let expected_base = match row.parent {
+        Some(parent) => match checkpoint_row(c, parent)? {
+            Some(parent) => Some(parent.reference.root()),
+            None if pruned_checkpoint(c, parent)? => row.base,
+            None => return Err(SessionStoreError::corrupt()),
+        },
+        None => None,
+    };
+    if t.session_id != row.selector.session_id()
+        || t.branch_id != row.selector.branch_id()
+        || t.branch_revision != row.revision.get()
+        || t.parent_checkpoint_id != row.parent
+        || t.fork != row.lineage
+        || t.lease_fence != row.fence
+        || checkpoint.kind() != row.kind
+        || checkpoint.manifest().durability() != row.durability
+        || checkpoint.checkpoint_commit_identity() != row.commit
+        || key != row.key
+        || row.base != expected_base
+    {
+        return Err(SessionStoreError::corrupt());
+    }
+    StoredCheckpoint::from_store(row.reference, bundle).map_err(bundle_error)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_checkpoint_objects(
+    c: &Connection,
+    root: RuntimeObjectAddress,
+) -> Result<Vec<RuntimeObject>, SessionStoreError> {
     let mut children = load_reachable_children(c, root)?;
     let mut s=c.select("WITH RECURSIVE reach(kind,codec,digest) AS(
         VALUES(?1,?2,?3) UNION SELECT e.child_kind,e.child_codec,e.child_digest
@@ -90,36 +128,30 @@ pub(super) fn load_checkpoint_contents(
     // Sort the verified handles, not the payloads: a SQLite sort of the result
     // copies checkpoint bytes through its temporary sorter.
     objects.sort_unstable_by_key(RuntimeObject::address);
-    let bundle = CheckpointObjectBundle::from_store(idv, row.reference.integrity(), root, objects)
-        .map_err(bundle_error)?;
-    let checkpoint = bundle.validated_checkpoint().map_err(bundle_error)?;
-    let t = checkpoint.manifest().topology();
-    let key = semantic_key(checkpoint.manifest(), bundle.supplied_objects())?;
-    // A parent reclaimed by retention leaves the sealed base as the only
-    // record of what this checkpoint was built on.
-    let expected_base = match row.parent {
-        Some(parent) => match checkpoint_row(c, parent)? {
-            Some(parent) => Some(parent.reference.root()),
-            None if pruned_checkpoint(c, parent)? => row.base,
-            None => return Err(SessionStoreError::corrupt()),
-        },
-        None => None,
-    };
-    if t.session_id != row.selector.session_id()
-        || t.branch_id != row.selector.branch_id()
-        || t.branch_revision != row.revision.get()
-        || t.parent_checkpoint_id != row.parent
-        || t.fork != row.lineage
-        || t.lease_fence != row.fence
-        || checkpoint.kind() != row.kind
-        || checkpoint.manifest().durability() != row.durability
-        || checkpoint.checkpoint_commit_identity() != row.commit
-        || key != row.key
-        || row.base != expected_base
-    {
-        return Err(SessionStoreError::corrupt());
-    }
-    StoredCheckpoint::from_store(row.reference, bundle).map_err(bundle_error)
+    Ok(objects)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_checkpoint_objects(
+    c: &Connection,
+    root: RuntimeObjectAddress,
+) -> Result<Vec<RuntimeObject>, SessionStoreError> {
+    let mut children = load_reachable_children(c, root)?;
+    let addresses: BTreeSet<_> = std::iter::once(root)
+        .chain(children.values().flatten().copied())
+        .collect();
+    addresses
+        .into_iter()
+        .map(|address| {
+            let bytes = wasm_chunks::load(c, address)?.ok_or_else(SessionStoreError::corrupt)?;
+            RuntimeObject::from_store(
+                address,
+                bytes,
+                children.remove(&address).unwrap_or_default(),
+            )
+            .map_err(bundle_error)
+        })
+        .collect()
 }
 
 pub(super) fn list(
