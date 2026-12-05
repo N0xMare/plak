@@ -362,7 +362,9 @@ async fn queued_start_loses_authority(change: u8) {
         let key = ("home".to_owned(), "before".to_owned());
         let mut leases = lock(&service.inner.leases);
         let lease = leases.get_mut(&key).unwrap();
-        *lease = Instant::now().checked_sub(service.inner.owner_lease).unwrap();
+        *lease = Instant::now()
+            .checked_sub(service.inner.owner_lease)
+            .unwrap();
     } else if change == 1 {
         let mut tables = lock(&service.inner.tables);
         let previous = tables.owner("home", &owner.line().to_string()).unwrap().0;
