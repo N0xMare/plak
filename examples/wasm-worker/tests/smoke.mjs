@@ -90,12 +90,14 @@ async function run(mode, checkDurable) {
             }, async () => (await fetch(local("fixture", "/counts"))).json());
         }
         if (mode === "normal") {
-            const gateway = await fetch(local("proof", "/gateway-proof"), { signal: AbortSignal.timeout(15000) });
-            const report = await gateway.text();
-            assert.ok(!report.includes("offline-gateway-fixture"), "proof exposed a caller key");
-            assert.equal(gateway.status, 200, report);
-            assert.deepEqual(JSON.parse(report), { version: 3, relayed: true });
-            console.log("workerd gateway binding passed: " + report);
+            for (let i = 0; i < 2; i += 1) {
+                const gateway = await fetch(local("proof", "/gateway-proof"), { signal: AbortSignal.timeout(15000) });
+                const report = await gateway.text();
+                assert.ok(!report.includes("offline-gateway-fixture"), "proof exposed a caller key");
+                assert.equal(gateway.status, 200, report);
+                assert.deepEqual(JSON.parse(report), { version: 3, relayed: true });
+            }
+            console.log("workerd gateway binding passed twice (v3, streamed relay)");
         }
         const response = await fetch(local("proof", "/proof"), { signal: AbortSignal.timeout(15000) });
         const report = await response.text();

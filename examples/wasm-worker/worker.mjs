@@ -4,6 +4,8 @@ import { sqlHost } from "./sql.mjs";
 import { checkChunks, fillOrdinaryBudget } from "./chunk-proof.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
 
+let gatewayInstalled = false;
+
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
@@ -23,7 +25,10 @@ export default {
         try {
             initSync({module: wasm});
             if (path === "/gateway-proof") {
-                installGatewayBinding(env.GATEWAY);
+                if (!gatewayInstalled) {
+                    installGatewayBinding(env.GATEWAY);
+                    gatewayInstalled = true;
+                }
                 const key = "offline-gateway-fixture";
                 const version = await gateway_version(key);
                 await run_gateway_proof(key);
