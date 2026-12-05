@@ -493,10 +493,14 @@ async fn a_live_link_renews_foreground_until_the_runner_clock_exhausts_the_lease
 
     for renewal in 1..=12 {
         ticks.store(renewal * 100, Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(5), observed.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        while observed.try_recv().is_ok() {}
+        // At most one grant can still be in flight from before this step.
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(5), observed.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        }
         let lines = link.client.lines().await.unwrap();
         assert!(
             lines[0].adopted && lines[0].foreground,
