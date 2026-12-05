@@ -232,7 +232,7 @@ async fn tamper_replay_and_reordering_are_terminal() {
             tokio::select! {
                 handshakes = handshakes => (handshakes.0.unwrap(), handshakes.1.unwrap()),
                 _ = tokio::io::copy_bidirectional(&mut into_host, &mut from_runner) => panic!("handshake closed"),
-                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("handshake stalled"),
+                () = tokio::time::sleep(Duration::from_secs(2)) => panic!("handshake stalled"),
             }
         };
         runner_tls.write_all(b"first").await.unwrap();
@@ -267,8 +267,8 @@ async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_conse
     let (mut peer, mut link) = duplex(8192);
     let (mut daemon, mut socket) = duplex(8192);
     for (host, admitted) in [(HOME, true), ("other", true), (HOME, false)] {
-        let mut peer = &mut peer;
-        let mut daemon = &mut daemon;
+        let peer = &mut peer;
+        let daemon = &mut daemon;
         let frame = HostFrame::Qualify {
             host_id: host.into(),
             version: VersionTriple::current("fixture", "test"),
@@ -277,7 +277,7 @@ async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_conse
         let bridge = forward(&mut link, &mut socket, HOME, || admitted);
         let exchange = async {
             daemon.write_all(&[0, 0, 0, 1, 42]).await.unwrap();
-            assert_eq!(read_first(&mut peer).await.unwrap(), [0, 0, 0, 1, 42]);
+            assert_eq!(read_first(peer).await.unwrap(), [0, 0, 0, 1, 42]);
             let mut spontaneous = [0; 1];
             assert!(
                 tokio::time::timeout(Duration::from_millis(10), daemon.read(&mut spontaneous))
@@ -285,7 +285,7 @@ async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_conse
                     .is_err()
             );
             peer.write_all(&encoded).await.unwrap();
-            assert_eq!(read_first(&mut daemon).await.unwrap(), encoded);
+            assert_eq!(read_first(daemon).await.unwrap(), encoded);
         };
         tokio::select! {
             result = bridge => assert!(result.is_err() && !(admitted && host == HOME)),
