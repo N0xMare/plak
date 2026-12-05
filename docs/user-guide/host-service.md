@@ -682,8 +682,12 @@ runner, not the host's private home-local runner. Use the v10
 `plakd session check-reopen <session>` before switching builds to check
 home-local settlement without activating the install. Both reopen
 qualification and install activation refuse unsettled work on the obsolete
-home-local runner or its local retention endpoints. That check cannot
-substitute for checking each paired machine.
+home-local or machine runner and their retention endpoints in the local
+product home. Run the install preflight on each paired runner machine as
+well; the host cannot check those homes locally.
+Before the final check and link, quiesce the source host: let all running
+turns finish and do not start new turns or background jobs. Keep it
+quiescent, and repeat the preflight immediately before handing off to v10.
 Upgrade the host and paired runners to the matching v10 protocol, revision
 and flavor before reopening their placements. If activation or transfer
 refuses because an obsolete protocol still holds work, use the retained v9

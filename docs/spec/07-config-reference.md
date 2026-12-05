@@ -347,8 +347,9 @@ VCS uses those same roots; absent `copies` refuses incoming carried copies.
 Use configured HOME/PATH or runner defaults, not host values. With no
 `path`, connect probes a login shell once for up to five seconds in a
 separate process group, killed on answer or deadline. There is no shell key.
-`idle_exit_seconds` defaults to 300; idle requires no connection, job,
-orphan, service, unacknowledged answer or live operator terminal. Starting,
+`idle_exit_seconds` defaults to 300; idle requires no connection with active
+work, live service or stream, job, orphan, unacknowledged answer or live
+operator terminal. Starting,
 closing and termination-unknown terminals count as live, even on the
 home-local daemon. Explicit Lost is not cleanup proof. Chapter 04 §2.9
 owns the retention, quota and terminal rules.
