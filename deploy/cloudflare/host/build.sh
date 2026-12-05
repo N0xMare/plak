@@ -22,3 +22,5 @@ wasm-bindgen --target web --omit-default-module-path --out-dir "$bundle" \
 wasm-opt -Os --all-features "$bundle/plakd_cloudflare_bg.wasm" \
     -o "$bundle/plakd_cloudflare_bg.wasm"
 cp "$host/worker.mjs" "$host/adapters.mjs" "$bundle/"
+mkdir -p "$bundle/src"
+cp "$host/src/ingress.mjs" "$bundle/src/"

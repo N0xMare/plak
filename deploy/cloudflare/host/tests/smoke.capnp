@@ -20,6 +20,7 @@ const config :Workerd.Config = (
                 (name = "smoke.mjs", esModule = embed "smoke.mjs"),
                 (name = "worker.mjs", esModule = embed "worker.mjs"),
                 (name = "adapters.mjs", esModule = embed "adapters.mjs"),
+                (name = "src/ingress.mjs", esModule = embed "src/ingress.mjs"),
                 (name = "plakd_cloudflare.js", esModule = embed "plakd_cloudflare.js"),
                 (name = "plakd_cloudflare_bg.wasm", wasm = embed "plakd_cloudflare_bg.wasm"),
             ],

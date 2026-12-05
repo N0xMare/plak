@@ -4181,6 +4181,9 @@ the native host on a different substrate; it is not a second runtime.
   runners, and every hosted session names a paired runner; there is no
   `local` placement.
 
+The Worker authenticates and routes requests and serves the web client
+build (chapter 04 §2.12).
+
 ## 5. External client boundary
 
 The public product ships no terminal or web application client. Independently

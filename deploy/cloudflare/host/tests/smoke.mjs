@@ -49,6 +49,10 @@ async function admitted(env, generation, revision, stageRevision) {
         check(reply.kind === "admitted" && reply.generation === generation, name + " admission");
         check(reply.revision === revision, name + " admitted revision");
         check((await rpc(stub)).kind === "unsupported", name + " stub");
+        if (name === "HOME") {
+            const admin = await stub.admin({ principal: "test", exp: 0 }, { kind: "getSettings" }, null);
+            check(admin.kind === "unsupported", "Home admin stub");
+        }
         check((await stub.admission()).generation === generation, name + " repeated admission lookup");
         const row = await stub.row();
         check(row.app === name.toLowerCase() && row.generation === generation &&
@@ -59,7 +63,8 @@ async function admitted(env, generation, revision, stageRevision) {
 
 export const initial = {
     async test(_ctrl, env) {
-        check(worker.fetch().status === 404, "Worker must fail closed before ingress");
+        check((await worker.fetch(new Request("https://host.invalid"), env)).status === 403,
+            "unconfigured ingress must fail closed");
         await admitted(env, 1n, 1n);
     },
 };

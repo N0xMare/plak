@@ -8,13 +8,32 @@ gate. With the pinned tools on PATH, build only the bundle with
 the default bundle under `target/worker` relative to this package. Use default
 deferred code updates.
 
-This entry does not serve assets, expose routes or run sessions yet. W12–W16
-will connect line, tree, home, wire and authenticated ingress to these bindings.
-The `cloud_admission` table is owned by `plakd-core`; each new instance advances its
-generation before answering RPC. This build writes and reads revision 1, whose
-catalog holds only that table; an object is created only when it has no other
-tables. A newer unreadable revision returns `retry_later` without a write.
+The Cloudflare gate also runs offline ingress tests with Node and pinned
+workerd. To run only ingress, use `sh deploy/cloudflare/host/tests/ingress.sh`.
+
+The Worker authenticates all served assets and routes, but the Home RPCs for
+wire and admin return not implemented until their handlers are connected.
+The `cloud_admission` table is owned by `plakd-core`; each new instance advances
+its generation before answering RPC. This build writes and reads revision 1,
+whose catalog holds only that table; an object is created only when it has no
+other tables. A newer unreadable revision returns `retry_later` without a write.
 A later build that adds revision 2 reads it before any build writes it.
+
+Configure a browser Access application and a separate Access application for
+`/admin/*` with a Service Auth policy allowing only the owner's service token.
+Set the two distinct audiences, team issuer, exact HTTPS browser origin and
+owner service-token Client ID as described in the Wrangler template. Keep
+the service-token Client Secret on the operator side. Mount the external web
+build with `run_worker_first = true` so assets never bypass the JWT check.
+
+The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
+For a successful `openWire`, Home must issue a short-lived, single-use UUID
+ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private
+Home fetch binding because workerd cannot serialize a WebSocket over RPC.
+Home must consume the ticket and recheck admission before opening the
+socket; the private request carries no identity header. For settings
+`PUT`, ingress requires one strong `If-Match: "<revision>"` tag and passes its
+decimal revision as a string to Home, where the write must be an atomic CAS.
 
 The relay from `deploy/cloudflare/runner-link` remains a separate Worker
 script. When available, configure its class and script in the cross-script

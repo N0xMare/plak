@@ -1,0 +1,49 @@
+import { DurableObject } from "cloudflare:workers";
+import { check, fixtures, testIngress } from "./ingress.mjs";
+
+export class TestHome extends DurableObject {
+    #ticket;
+    #identity;
+
+    openWire(identity) {
+        this.#identity = identity;
+        this.#ticket = crypto.randomUUID();
+        return { kind: "upgrade", ticket: this.#ticket };
+    }
+
+    async fetch(request) {
+        check(request.headers.get("upgrade") === "websocket", "private upgrade");
+        check(!request.headers.has("cf-access-jwt-assertion") && !request.headers.has("plak-principal"),
+            "private request carries no identity headers");
+        check(this.#ticket && new URL(request.url).pathname === "/wire/" + this.#ticket, "valid ticket");
+        this.#ticket = undefined;
+        const [client, server] = Object.values(new WebSocketPair());
+        this.ctx.acceptWebSocket(server);
+        server.send(JSON.stringify(this.#identity));
+        return new Response(null, { status: 101, webSocket: client });
+    }
+
+    async admin(identity, operation, body) {
+        return Response.json({ identity, operation, body: await new Response(body).text() });
+    }
+}
+
+export const ingress = {
+    async test(_ctrl, env) {
+        await testIngress();
+        const { browser, admin, human, service, exp, send, origin } = await fixtures();
+        const upgrade = await send("/wire", browser, { headers: { upgrade: "websocket", origin } }, env);
+        check(upgrade.status === 101 && upgrade.webSocket, "WebSocket from private Home fetch");
+        const socket = upgrade.webSocket;
+        const identity = new Promise(resolve => socket.addEventListener("message", event => resolve(JSON.parse(event.data))));
+        socket.accept();
+        const received = await identity;
+        check(received.principal === human.email && received.exp === exp, "signed identity crossed RPC");
+        socket.close();
+        const reply = await send("/admin/settings", admin, { method: "PUT", body: "{}", headers: { "if-match": '"7"' } }, env);
+        check(reply.status === 200, "admin stream and response crossed RPC");
+        const data = await reply.json();
+        check(data.identity.principal === service.common_name && data.identity.exp === exp
+            && data.operation.expectedRevision === "7" && data.body === "{}", "typed owner CAS");
+    },
+};

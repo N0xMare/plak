@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { ObjectKind, admit_object, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 import { sqlHost } from "./adapters.mjs";
+import { serveIngress } from "./src/ingress.mjs";
 
 /** @typedef {{kind: "admitted", revision: bigint, generation: bigint}} Admitted */
 /** @typedef {{kind: "retry_later", revision: bigint, supportedRevision: bigint}} RetryLater */
@@ -50,8 +51,15 @@ export class Home extends HostedObject {
     /** @param {Stream} stream @param {Envelope[]} batch */
     deliver(stream, batch) { return unsupported(this); }
 
-    /** @param {{principal: string, exp: number}} identity */
+    /** @param {{principal: string, exp: number}} identity Verified Access expiry in Unix seconds. */
     openWire(identity) { return unsupported(this); }
+
+    /**
+     * @param {{principal: string, exp: number}} identity Verified owner service-token admission.
+     * @param {object} operation Parsed operation and expected revision, when required.
+     * @param {ReadableStream | null} body Untrusted document stream.
+     */
+    admin(identity, operation, body) { return unsupported(this); }
 }
 
 export class Tree extends HostedObject {
@@ -72,8 +80,7 @@ export class Line extends HostedObject {
 }
 
 export default {
-    fetch() {
-        // W16 owns authenticated ingress. Do not route any request yet.
-        return new Response(null, { status: 404 });
+    fetch(request, env) {
+        return serveIngress(request, env);
     },
 };

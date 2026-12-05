@@ -855,7 +855,7 @@ run_group() {
       PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
       return "$((tooling_status ? tooling_status : binding_status))" ;;
     cloudflare)
-      nice -n 5 sh deploy/cloudflare/host/tests/smoke.sh ;;
+      PLAK_WASM_SKIP_RECORD="$skip_record" nice -n 5 sh deploy/cloudflare/host/tests/smoke.sh ;;
     test-build)
       prepare_tests "$test_build_mode" ;;
     *) echo "unimplemented step group: $1" >&2; exit 2 ;;
