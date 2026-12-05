@@ -669,12 +669,14 @@ flavor; follow the runner upgrade rules rather than substituting another build.
 On macOS, the UI-only reload command is
 `launchctl kill SIGUSR1 "gui/$(id -u)/com.plakd.host"`.
 
-Before an upgrade that changes the runner protocol, finish or stop all
-home-local background jobs using the old build. This build uses runner
-protocol 9 and does not see another native protocol's home-local daemon or its jobs,
-including during the embedded startup check. Settle those jobs before
-installing and restarting onto the new build; restart does not transfer them
-across protocol directories.
+Before upgrading from runner protocol 9 to 10, use the protocol 9 source build
+to finish or stop live jobs on the home-local runner and on every paired runner.
+Let the source host observe and record their final outcomes before switching
+builds. Do not rely on the new host's embedded startup check to find a v9
+home-local daemon, or on retention to readopt v9 jobs. Upgrade the host and
+paired runners to the matching v10 protocol, revision and flavor before reopening
+their placements. If a v9 runner still holds jobs, settle them with the source
+build; do not start replacements based on the v10 runner's inventory.
 
 For a change of revision or flavor within the same runner protocol,
 runner job retention keeps promoted jobs on their original daemon.
@@ -687,7 +689,7 @@ both. Once a host/line becomes retention-only, reinstalling or downgrading
 cannot restore native control. An incompatible endpoint requires its matching
 build to settle the original jobs; if the original process is proved lost,
 follow the reported lost-job remedy rather than starting or replaying it.
-Retention endpoint 1, native runner protocol 9, host wire 14 and JSONL 1 are
+Retention endpoint 1, native runner protocol 10, host wire 14 and JSONL 1 are
 independent versions. Retention cannot transfer jobs across a state-key cut.
 
 The Linux unit leaves WorkingDirectory unset, using systemd's user-service
