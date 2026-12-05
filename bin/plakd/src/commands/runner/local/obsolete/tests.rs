@@ -10,22 +10,39 @@ use super::*;
 
 #[test]
 fn upgrade_preflight_refuses_a_terminal_on_a_triple_keyed_old_socket() {
+    preflight_checks_old_socket(false);
+}
+
+#[test]
+fn upgrade_preflight_refuses_another_hosts_terminal_on_the_machine_runner() {
+    preflight_checks_old_socket(true);
+}
+
+fn preflight_checks_old_socket(machine: bool) {
+    const LOCAL_ID: &str = "00000000-0000-0000-0000-000000000001";
     let root = tempfile::tempdir().unwrap();
     let paths = PlakPaths::resolve(Some(root.path().as_os_str()), None).unwrap();
-    std::fs::write(
-        paths.home().join("host-id"),
-        "00000000-0000-0000-0000-000000000001",
-    )
-    .unwrap();
+    std::fs::write(paths.home().join("host-id"), LOCAL_ID).unwrap();
     let mut version = VersionTriple::current("source", "fixture");
     version.protocol = 9;
     let directory = root
         .path()
-        .join("host/runner")
+        .join(if machine {
+            "runner/builds"
+        } else {
+            "host/runner"
+        })
         .join(daemon::triple_key(&version))
         .join("run");
     std::fs::create_dir_all(&directory).unwrap();
-    let socket = directory.join("r.sock");
+    if machine {
+        std::fs::write(
+            directory.join("../version.json"),
+            serde_json::to_vec(&version).unwrap(),
+        )
+        .unwrap();
+    }
+    let socket = directory.join(if machine { "s.sock" } else { "r.sock" });
     let listener = UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
     let peer = std::thread::spawn(move || {
@@ -51,7 +68,8 @@ fn upgrade_preflight_refuses_a_terminal_on_a_triple_keyed_old_socket() {
                 }),
             );
             assert!(
-                matches!(receive(&mut stream), HostFrame::Bind(Bind { inspect: true, version, .. }) if version.protocol == 9)
+                matches!(receive(&mut stream), HostFrame::Bind(Bind { inspect: true, version: requested, host_id, .. })
+                    if host_id == LOCAL_ID && requested.protocol == 9 && (!machine || requested == version))
             );
             let HostFrame::Lines { request_id } = receive(&mut stream) else {
                 panic!("expected inspection")
@@ -61,7 +79,7 @@ fn upgrade_preflight_refuses_a_terminal_on_a_triple_keyed_old_socket() {
                 &RunnerFrame::Lines {
                     request_id,
                     lines: vec![LineStatus {
-                        host_id: "home".into(),
+                        host_id: if machine { "other-host" } else { LOCAL_ID }.into(),
                         line: "line".into(),
                         owner: None,
                         adopted: false,

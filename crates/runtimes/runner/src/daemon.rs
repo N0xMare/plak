@@ -94,7 +94,29 @@ pub async fn obsolete_retained_jobs(
     host: Option<&str>,
     current_protocol: u32,
 ) -> io::Result<bool> {
-    crate::retention::obsolete_jobs(builds, host, current_protocol).await
+    crate::retention::obsolete_jobs(
+        builds,
+        crate::retention::Inspection::Home(host),
+        current_protocol,
+    )
+    .await
+}
+
+/// Whether any host has retained jobs or unconsumed terminals on an
+/// obsolete machine runner. Uses only read-only inventory requests.
+///
+/// # Errors
+/// The endpoint or its host inventory could not be verified.
+pub async fn obsolete_machine_retained_jobs(
+    builds: &Path,
+    current_protocol: u32,
+) -> io::Result<bool> {
+    crate::retention::obsolete_jobs(
+        builds,
+        crate::retention::Inspection::Machine,
+        current_protocol,
+    )
+    .await
 }
 
 #[cfg(test)]

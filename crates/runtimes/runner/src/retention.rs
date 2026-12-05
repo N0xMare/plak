@@ -318,9 +318,14 @@ impl NativeBuild {
     }
 }
 
+pub(super) enum Inspection<'a> {
+    Home(Option<&'a str>),
+    Machine,
+}
+
 pub(super) async fn obsolete_jobs(
     builds: &Path,
-    host: Option<&str>,
+    inspection: Inspection<'_>,
     current_protocol: u32,
 ) -> io::Result<bool> {
     let directories = match std::fs::read_dir(builds) {
@@ -339,42 +344,64 @@ pub(super) async fn obsolete_jobs(
             .path()
             .join(format!("retention-v{}.sock", wire::VERSION));
         match std::fs::symlink_metadata(path) {
-            Ok(_) => {}
+            Ok(metadata) => check_socket(&metadata)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         }
-        let scope = Bind {
-            version: wire::VERSION,
-            host_id: wire::Id::try_from(
-                host.ok_or_else(|| invalid("missing host identity"))?
-                    .to_owned(),
-            )
-            .map_err(invalid)?,
-            host_instance: wire::Id::try_from("upgrade-inspection".to_owned()).map_err(invalid)?,
+        let hosts = match inspection {
+            Inspection::Home(host) => {
+                vec![
+                    host.ok_or_else(|| invalid("missing host identity"))?
+                        .to_owned(),
+                ]
+            }
+            Inspection::Machine => machine_retention_hosts(&directory.path())?,
         };
         let build = wire::Id::try_from(name.to_owned()).map_err(invalid)?;
-        let mut client =
-            match Client::inspect(builds, &build, &scope, wire::VERSION, wire::VERSION).await {
-                Ok(client) => client,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                    ) && loss::native_lock_free(builds, name) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
+        for host in hosts {
+            let scope = Bind {
+                version: wire::VERSION,
+                host_id: wire::Id::try_from(host).map_err(invalid)?,
+                host_instance: wire::Id::try_from("upgrade-inspection".to_owned())
+                    .map_err(invalid)?,
             };
-        if registry::inspect_lines(&mut client)
-            .await?
-            .iter()
-            .any(|line| !line.jobs.is_empty())
-        {
-            return Ok(true);
+            let mut client =
+                match Client::inspect(builds, &build, &scope, wire::VERSION, wire::VERSION).await {
+                    Ok(client) => client,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                        ) && loss::native_lock_free(builds, name) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
+            if registry::inspect_lines(&mut client)
+                .await?
+                .iter()
+                .any(|line| !line.jobs.is_empty())
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
+}
+
+fn machine_retention_hosts(directory: &Path) -> io::Result<Vec<String>> {
+    use crate::{FileOwnerFloors, OwnerFloors as _};
+    // v1 has only host-scoped Lines. A machine retains local jobs behind
+    // durable owner floors and delegated jobs behind durable registry entries.
+    private_parent(directory)?;
+    let floors = FileOwnerFloors::open(directory.join("owners.json"))?;
+    let registry = registry::Registry::open(directory)?;
+    let mut hosts: Vec<_> = floors.load().into_iter().map(|(host, _)| host).collect();
+    hosts.extend(registry.all_entries().into_iter().map(|entry| entry.host));
+    hosts.sort_unstable();
+    hosts.dedup();
+    Ok(hosts)
 }
 
 pub(crate) async fn send<W: AsyncWrite + Unpin>(

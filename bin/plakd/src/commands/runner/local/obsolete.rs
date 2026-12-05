@@ -5,18 +5,22 @@ use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use plakous::runner::daemon;
-use plakous::runner::protocol::LineStatus;
+use plakous::runner::protocol::{LineStatus, VersionTriple};
 use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
 
 use crate::home::paths::PlakPaths;
 use crate::{CliFailure, CliResult};
 
-use super::super::{START_WAIT, bind, home::existing_host_id, version};
+use super::super::{
+    START_WAIT, bind,
+    home::{RunnerHome, existing_host_id},
+    version,
+};
 
 /// Startup diagnostics are best effort; they never transfer obsolete lines.
 pub(crate) async fn older(paths: &PlakPaths) -> Vec<LineStatus> {
     let mut lines = Vec::new();
-    let candidates = match sockets(paths, version().protocol) {
+    let candidates = match sockets(&paths.home().join("host/runner"), false, version().protocol) {
         Ok(candidates) => candidates,
         Err(error) => {
             tracing::warn!(target: "plak.runner", phase = "inspection", error = %error, "runner_recovery_failed");
@@ -24,7 +28,7 @@ pub(crate) async fn older(paths: &PlakPaths) -> Vec<LineStatus> {
         }
     };
     for (protocol, socket) in candidates {
-        match inspect(paths, protocol, &socket, false).await {
+        match inspect(paths, protocol, &socket, false, false).await {
             Ok(found) => lines.extend(found),
             Err(error) => {
                 tracing::warn!(target: "plak.runner", phase = "inspection", protocol, error = %error, "runner_recovery_failed");
@@ -43,16 +47,23 @@ pub(crate) fn refuse_obsolete_jobs(paths: &PlakPaths) -> CliResult<()> {
         .build()
         .map_err(|error| preflight(&error))?;
     runtime.block_on(async {
-        for (old_protocol, socket) in sockets(paths, protocol)? {
-            let lines = inspect(paths, old_protocol, &socket, true).await?;
-            for line in lines {
-                let jobs = line
-                    .jobs
-                    .get("jobs")
-                    .and_then(serde_json::Value::as_array)
-                    .ok_or_else(|| preflight(&"obsolete runner did not report job inventory"))?;
-                if line.foreground || !jobs.is_empty() {
-                    return Err(unsettled());
+        let machine_builds = RunnerHome::of(paths).root().join("builds");
+        for (builds, machine) in [
+            (paths.home().join("host/runner"), false),
+            (machine_builds.clone(), true),
+        ] {
+            for (old_protocol, socket) in sockets(&builds, machine, protocol)? {
+                for line in inspect(paths, old_protocol, &socket, machine, true).await? {
+                    let jobs = line
+                        .jobs
+                        .get("jobs")
+                        .and_then(serde_json::Value::as_array)
+                        .ok_or_else(|| {
+                            preflight(&"obsolete runner did not report job inventory")
+                        })?;
+                    if line.foreground || !jobs.is_empty() {
+                        return Err(unsettled());
+                    }
                 }
             }
         }
@@ -60,6 +71,9 @@ pub(crate) fn refuse_obsolete_jobs(paths: &PlakPaths) -> CliResult<()> {
         if daemon::obsolete_retained_jobs(&paths.home().join("builds"), host.as_deref(), protocol)
             .await
             .map_err(|error| preflight(&error))?
+            || daemon::obsolete_machine_retained_jobs(&machine_builds, protocol)
+                .await
+                .map_err(|error| preflight(&error))?
         {
             return Err(unsettled());
         }
@@ -67,8 +81,8 @@ pub(crate) fn refuse_obsolete_jobs(paths: &PlakPaths) -> CliResult<()> {
     })
 }
 
-fn sockets(paths: &PlakPaths, current: u32) -> CliResult<Vec<(u32, PathBuf)>> {
-    let directories = match std::fs::read_dir(paths.home().join("host/runner")) {
+fn sockets(builds: &Path, machine: bool, current: u32) -> CliResult<Vec<(u32, PathBuf)>> {
+    let directories = match std::fs::read_dir(builds) {
         Ok(directories) => directories,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(preflight(&error)),
@@ -79,10 +93,11 @@ fn sockets(paths: &PlakPaths, current: u32) -> CliResult<Vec<(u32, PathBuf)>> {
         let name = directory.file_name();
         let Some(name) = name.to_str() else { continue };
         let (protocol, relative) = if let Some(protocol) = daemon::build_protocol(name) {
-            (protocol, "run/r.sock")
+            (protocol, if machine { "run/s.sock" } else { "run/r.sock" })
         } else if let Some(protocol) = name
             .strip_prefix('v')
             .and_then(|version| version.parse().ok())
+            .filter(|_| !machine)
         {
             (protocol, "run/runner.sock")
         } else {
@@ -108,6 +123,7 @@ async fn inspect(
     paths: &PlakPaths,
     protocol: u32,
     socket: &Path,
+    machine: bool,
     strict: bool,
 ) -> CliResult<Vec<LineStatus>> {
     let metadata = match std::fs::symlink_metadata(socket) {
@@ -140,15 +156,18 @@ async fn inspect(
             return Err(preflight(&"obsolete runner peer UID differs"));
         }
         let mut bind = bind(existing_host_id(paths)?, true);
-        bind.version.protocol = protocol;
-        let (client, _) =
-            match RunnerClient::connect_home_local(stream, bind, ClientWindows::default(), None)
-                .await
-            {
-                Ok(client) => client,
-                Err(ConnectError::Closed) if !strict => return Ok(Vec::new()),
-                Err(error) => return Err(preflight(&error)),
-            };
+        let connected = if machine {
+            bind.version = machine_version(socket, protocol)?;
+            RunnerClient::connect(stream, bind, ClientWindows::default()).await
+        } else {
+            bind.version.protocol = protocol;
+            RunnerClient::connect_home_local(stream, bind, ClientWindows::default(), None).await
+        };
+        let (client, _) = match connected {
+            Ok(client) => client,
+            Err(ConnectError::Closed) if !strict => return Ok(Vec::new()),
+            Err(error) => return Err(preflight(&error)),
+        };
         let result = client.lines().await;
         client.disconnect();
         result.map_err(|error| preflight(&format_args!("{error:?}")))
@@ -156,6 +175,23 @@ async fn inspect(
     tokio::time::timeout(START_WAIT, read)
         .await
         .map_err(|error| preflight(&error))?
+}
+
+fn machine_version(socket: &Path, protocol: u32) -> CliResult<VersionTriple> {
+    let directory = socket
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| preflight(&"missing runner build directory"))?;
+    let bytes = std::fs::read(directory.join("version.json")).map_err(|error| preflight(&error))?;
+    let version: VersionTriple =
+        serde_json::from_slice(&bytes).map_err(|error| preflight(&error))?;
+    if version.protocol != protocol
+        || directory.file_name().and_then(|name| name.to_str())
+            != Some(daemon::triple_key(&version).as_str())
+    {
+        return Err(preflight(&"obsolete runner build identity differs"));
+    }
+    Ok(version)
 }
 
 fn preflight(error: &impl std::fmt::Display) -> CliFailure {
