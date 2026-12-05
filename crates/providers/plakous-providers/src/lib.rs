@@ -2,7 +2,10 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "anthropic")]
+#[cfg(all(
+    any(not(target_arch = "wasm32"), feature = "gateway-client"),
+    feature = "anthropic"
+))]
 pub mod anthropic;
 #[cfg(feature = "auth")]
 pub mod auth;
@@ -25,11 +28,20 @@ pub mod hosted_retrieval;
 mod native_auth_fixture;
 #[cfg(feature = "openai")]
 pub mod openai;
-#[cfg(feature = "openai-compat")]
+#[cfg(all(
+    any(not(target_arch = "wasm32"), feature = "gateway-client"),
+    feature = "openai-compat"
+))]
 pub mod openai_compat;
-#[cfg(feature = "openrouter")]
+#[cfg(all(
+    any(not(target_arch = "wasm32"), feature = "gateway-client"),
+    feature = "openrouter"
+))]
 pub mod openrouter;
 #[cfg(feature = "transport")]
 pub mod transport;
-#[cfg(feature = "xai")]
+#[cfg(all(
+    any(not(target_arch = "wasm32"), feature = "gateway-client"),
+    feature = "xai"
+))]
 pub mod xai;

@@ -482,6 +482,7 @@ impl AnthropicPlatformRoute {
 
     /// The route's raw key field after checking it is still the source's
     /// current key: the one credential path of an isolated side request.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) fn current_key_credential(
         &self,
         source: &AnthropicKeySource,

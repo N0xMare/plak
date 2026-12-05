@@ -4,6 +4,7 @@
 pub(in crate::anthropic) mod compatibility;
 mod usage_limit;
 
+use crate::exchange::family::Client;
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
@@ -21,8 +22,8 @@ use crate::families::messages::{
     PreparedMessagesHttpOperation, ProviderAcceptance, call_messages_operation,
 };
 use crate::transport::{
-    Client, ErrorKind as HttpErrorKind, Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue,
-    Method, Origin, Phase as HttpPhase, Request as HttpRequest, SensitiveBytes, StatusCode,
+    ErrorKind as HttpErrorKind, Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method,
+    Origin, Phase as HttpPhase, Request as HttpRequest, SensitiveBytes, StatusCode,
     sensitive_header_value,
 };
 use futures_util::Stream;
@@ -789,7 +790,7 @@ impl MessagesHttpHooks<crate::families::messages::MessagesWire> for AnthropicHtt
 
     fn classify_response_head(
         &self,
-        response: &crate::transport::Response,
+        response: &crate::exchange::family::Response,
     ) -> Result<MessagesHttpResponseHead<Self::ErrorMetadata>, MessagesAttemptProtocolError> {
         let status = response.status();
         let request_id = optional_ascii_header(response.headers(), &REQUEST_ID);
@@ -1045,6 +1046,7 @@ fn http_phase_name(phase: HttpPhase) -> &'static str {
 
 /// Binds a credential-free probe to the executor's exact origin and route.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::anthropic) fn bind_reachability_probe(
     client: Client,
     origin: Origin,

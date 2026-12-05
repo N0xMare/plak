@@ -6,11 +6,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use crate::auth::api_key::ApiKey;
-use crate::auth::{
-    api_key::{CredentialProviderTag, ExposeApiKey},
-    custody::CredentialField,
-};
-use crate::transport::{Client, HeaderValue, Limits, Origin, sensitive_header_value};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::api_key::{CredentialProviderTag, ExposeApiKey};
+use crate::auth::custody::CredentialField;
+use crate::exchange::family::Client;
+use crate::transport::{HeaderValue, Limits, Origin, sensitive_header_value};
 use plakous_model::{
     CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
     CapacityRule, Clock, ConfiguredLanguageModel, ConfiguredTool, ContextAdmissionRequirement,
@@ -174,6 +174,7 @@ pub struct ChatClient {
 }
 
 enum CredentialBinding {
+    #[cfg(not(target_arch = "wasm32"))]
     Local(String),
     Gateway(String),
 }
@@ -183,6 +184,7 @@ impl ChatClient {
     ///
     /// # Errors
     /// Returns an error for an invalid bearer header or HTTP client configuration.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(endpoint: Endpoint, key: Option<ApiKey>) -> Result<Self, BuildError> {
         let (authorization, generation, credential_binding) = key
             .map(|key| {
@@ -245,11 +247,18 @@ impl ChatClient {
         generation: u64,
         credential_binding: Option<CredentialBinding>,
     ) -> Result<Self, BuildError> {
+        #[cfg(target_arch = "wasm32")]
+        let client = Client::relayed(transport, Limits::for_streaming_inference())
+            .ok_or(BuildError::Transport)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let client = Client::new_http1(Limits::for_streaming_inference())
             .map_err(|_| BuildError::Transport)?;
         Ok(Self {
             endpoint,
+            #[cfg(not(target_arch = "wasm32"))]
             client: transport.client(client),
+            #[cfg(target_arch = "wasm32")]
+            client,
             authorization,
             generation,
             credential_binding,
@@ -277,6 +286,7 @@ impl ChatClient {
         let route_identity = self.endpoint.identity()?;
         let (auth, credential_binding) = match &self.credential_binding {
             Some(CredentialBinding::Gateway(binding)) => ("gateway-bearer", Some(binding)),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(CredentialBinding::Local(binding)) => ("local-bearer", Some(binding)),
             None => ("unauthenticated", None),
         };

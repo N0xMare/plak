@@ -58,11 +58,13 @@ mod key_usage;
 pub use key_usage::key_usage_probe;
 mod messages;
 mod model;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod route;
 mod upstream_pins;
 mod wire;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::chat_completions::{
     ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits, ChatRetrievalOutcome,
     ChatRetrievalRequest, ChatRetrievalSource, ChatRetrievalUsage,
@@ -95,6 +97,7 @@ pub use model::{
     OPENROUTER_RESPONSES_PROFILE, OpenRouterResponsesBuildError, OpenRouterResponsesRoutingPolicy,
     OpenRouterResponsesTarget, compile_openrouter_responses_configuration,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::OpenRouterRetrieval;
 pub use route::{
     ApiKey, OpenRouterApiKeySelection, OpenRouterAttribution, OpenRouterAuthError,

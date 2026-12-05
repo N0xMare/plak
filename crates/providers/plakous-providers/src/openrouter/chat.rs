@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::exchange::attempt::FailureRisk;
+use crate::exchange::family::{Client, Response};
 use crate::families::chat_completions::{
     ChatAttempt, ChatAttemptError, ChatAttemptProtocolError, ChatDisabledReasoningWire,
     ChatHttpHooks, ChatHttpResponseHead, ChatHttpSafety, ChatOutputLimitField,
@@ -14,8 +15,8 @@ use crate::families::chat_completions::{
     PreparedChatStreamBinding, ReasoningAliasPolicy, lower_request,
 };
 use crate::transport::{
-    Client, Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
-    Response, SensitiveBytes, sensitive_header_value,
+    Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
+    SensitiveBytes, sensitive_header_value,
 };
 use plakous_model::{
     CapabilityConstraints, CapabilitySet, CapacityRule, Clock, CompiledProviderConfiguration,
@@ -904,6 +905,7 @@ impl OpenRouterChatLanguageModel {
 }
 
 impl LanguageModel for OpenRouterChatLanguageModel {
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
         Some(crate::families::responses::bind_reachability_probe(

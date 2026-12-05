@@ -35,7 +35,7 @@ pub use plakous_providers::transport::relay_server::{
 use super::{GatewayEndpoint, InMemoryGateway};
 
 /// The wire-identity entry for the operator binding of an exact POST pin.
-pub const CONFIGURED_POST_BINDING: &str = "configured_post_binding";
+pub const CONFIGURED_POST_BINDING: &str = super::CONFIGURED_POST_BINDING;
 
 struct Kind {
     name: String,

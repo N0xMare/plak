@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::exchange::attempt::PhysicalRequestBinding;
+use crate::exchange::family::{Client, Response};
 use crate::families::messages::{
     MessagesAttempt, MessagesAttemptError, MessagesAttemptProtocolError, MessagesHttpHooks,
     MessagesHttpResponseHead, MessagesHttpSafety, MessagesRequestErrorKind, MessagesRequestPolicy,
@@ -16,8 +17,8 @@ use crate::families::messages::{
     ToolOwnership, lower_request_with_active_artifact,
 };
 use crate::transport::{
-    Client, Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
-    Response, SensitiveBytes, sensitive_header_value,
+    Failure as HttpFailure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
+    SensitiveBytes, sensitive_header_value,
 };
 use plakous_model::{
     CapabilitySet, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ContextContract,
@@ -410,6 +411,7 @@ impl OpenRouterMessagesLanguageModel {
 }
 
 impl LanguageModel for OpenRouterMessagesLanguageModel {
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
         Some(crate::families::responses::bind_reachability_probe(

@@ -1,13 +1,11 @@
 //! Bounded retries for exact-URL, read-only model lookup GETs.
 
+use crate::exchange::family::Client;
+use crate::exchange::time::{FamilyInstant, Instant, from_model, sleep, to_model};
 use crate::transport::{
-    Client, ErrorKind, ExchangeControl, Failure, HeaderName, Headers, Method, Phase, Request,
-    StatusCode,
+    ErrorKind, ExchangeControl, Failure, HeaderName, Headers, Method, Phase, Request, StatusCode,
 };
-use std::{
-    fmt,
-    time::{Duration, Instant},
-};
+use std::{fmt, time::Duration};
 use zeroize::Zeroizing;
 
 const ATTEMPT_CAP: Duration = Duration::from_secs(30);
@@ -131,7 +129,7 @@ pub struct LookupReply {
 #[derive(Clone, Copy)]
 pub struct LookupBudget {
     attempt_timeout: Duration,
-    deadline: tokio::time::Instant,
+    deadline: FamilyInstant,
     maximum_attempts: u8,
 }
 
@@ -141,7 +139,7 @@ impl LookupBudget {
     pub fn from_deadline(deadline: Instant) -> Self {
         Self {
             attempt_timeout: ATTEMPT_CAP,
-            deadline: tokio::time::Instant::from_std(deadline),
+            deadline: from_model(deadline),
             maximum_attempts: 3,
         }
     }
@@ -229,12 +227,13 @@ async fn get_inner(
     if request.method() != Method::GET {
         return Err(LookupError::NotGet);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let _status = LookupStatus(client);
     Box::pin(run(
         budget.attempt_timeout,
         budget
             .deadline
-            .saturating_duration_since(tokio::time::Instant::now()),
+            .saturating_duration_since(FamilyInstant::now()),
         |deadline| {
             once(
                 client,
@@ -244,7 +243,12 @@ async fn get_inner(
                 require_json,
             )
         },
-        |attempt, cause| client.observe_lookup_retry(attempt, cause),
+        |attempt, cause| {
+            #[cfg(not(target_arch = "wasm32"))]
+            client.observe_lookup_retry(attempt, cause);
+            #[cfg(target_arch = "wasm32")]
+            let _ = (attempt, cause);
+        },
         dispatch,
         budget.maximum_attempts,
     ))
@@ -263,15 +267,15 @@ where
     F: FnMut(Instant) -> Fut,
     Fut: Future<Output = Result<LookupReply, LookupError>>,
 {
-    let cap = tokio::time::Instant::now() + overall_cap;
+    let cap = FamilyInstant::now() + overall_cap;
     if timeout.is_zero() || overall_cap.is_zero() {
-        let deadline = (tokio::time::Instant::now() + timeout).min(cap);
-        return exchange(deadline.into_std()).await;
+        let deadline = (FamilyInstant::now() + timeout).min(cap);
+        return exchange(to_model(deadline)).await;
     }
     for attempt in 1..=maximum_attempts {
-        let now = tokio::time::Instant::now();
+        let now = FamilyInstant::now();
         dispatch(None)?;
-        let result = exchange((now + timeout).min(cap).into_std()).await;
+        let result = exchange(to_model((now + timeout).min(cap))).await;
         if let Err(LookupError::Transport(failure)) = &result {
             dispatch(Some(*failure))?;
         }
@@ -290,14 +294,14 @@ where
             result => return result,
         };
         let delay = retry_backoff(attempt, retry_after);
-        let remaining = cap.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = cap.saturating_duration_since(FamilyInstant::now());
         let useful_attempt = timeout.min(Duration::from_secs(5));
         if attempt >= maximum_attempts
             || (retry_after.is_some() && remaining.saturating_sub(delay) < useful_attempt)
             || !can_retry(
                 attempt,
                 delay,
-                cap.saturating_duration_since(tokio::time::Instant::now()),
+                cap.saturating_duration_since(FamilyInstant::now()),
             )
         {
             return Err(LookupError::Exhausted {
@@ -307,8 +311,8 @@ where
             });
         }
         notify(attempt + 1, &cause.to_string());
-        tokio::time::sleep(delay).await;
-        if tokio::time::Instant::now() >= cap {
+        sleep(delay).await;
+        if FamilyInstant::now() >= cap {
             return Err(LookupError::Exhausted {
                 attempts: attempt,
                 cause,
@@ -398,8 +402,10 @@ pub(super) fn retryable_transport(phase: Phase, kind: ErrorKind) -> bool {
     ) || (phase == Phase::ResponseBody && kind == ErrorKind::Protocol)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct LookupStatus<'a>(&'a Client);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for LookupStatus<'_> {
     fn drop(&mut self) {
         self.0.observe_lookup_finished();

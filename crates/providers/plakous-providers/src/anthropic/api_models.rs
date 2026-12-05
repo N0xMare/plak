@@ -7,13 +7,12 @@
 //! rule's decision, and pricing thresholds and hosted-feature support come
 //! only from the bundled table a reviewer checked in.
 
-use std::time::Instant;
+use crate::exchange::family::Client;
+use crate::exchange::time::Instant;
 
 use crate::auth::api_key::ExposeApiKey as _;
 
-use crate::transport::{
-    Client, HeaderMap, HeaderName, HeaderValue, Origin, sensitive_header_value,
-};
+use crate::transport::{HeaderMap, HeaderName, HeaderValue, Origin, sensitive_header_value};
 use plakous_model::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,6 +230,7 @@ fn safe_id(id: &str) -> bool {
     crate::exchange::catalog::safe_id(id, MAX_ID_BYTES, b"-._")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn transport_error<E>(_: E) -> AnthropicError {
     list_error("request failed")
 }
@@ -279,14 +279,20 @@ pub fn anthropic_api_key_fingerprint(
 /// keeps its cache or the bundled table.
 pub async fn list_anthropic_api_models(
     source: &AnthropicKeySource,
-    observer: Option<std::sync::Arc<dyn crate::transport::ExchangeObserver>>,
+    #[cfg(not(target_arch = "wasm32"))] observer: Option<
+        std::sync::Arc<dyn crate::transport::ExchangeObserver>,
+    >,
     transport: &crate::transport::RouteTransport,
 ) -> Result<Vec<AnthropicListedModel>, AnthropicError> {
+    #[cfg(not(target_arch = "wasm32"))]
     let client = transport.client(
         Client::new_http1(crate::transport::Limits::default())
             .map_err(transport_error)?
             .with_observer(observer),
     );
+    #[cfg(target_arch = "wasm32")]
+    let client = Client::relayed(transport, crate::transport::Limits::default())
+        .ok_or_else(|| list_error("requires gateway custody"))?;
     list_anthropic_api_models_over(source, &client).await
 }
 
@@ -614,8 +620,8 @@ impl AnthropicApiModel {
     /// Returns an invalid-configuration error when the id is not a usable
     /// bundled row.
     pub fn bundled(id: &str) -> Result<Self, AnthropicError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = crate::exchange::time::wall_now()
+            .and_then(|now| now.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |elapsed| elapsed.as_secs());
         let model = anthropic_api_models(&anthropic_api_bundled_listing()?, now)?
             .into_iter()

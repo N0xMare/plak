@@ -25,9 +25,11 @@ pub use native_auth::usage_probe;
 #[cfg(feature = "xai-native-auth")]
 mod context;
 mod dialect;
+#[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod model;
 #[cfg(feature = "xai-native-auth")]
+#[cfg(not(target_arch = "wasm32"))]
 mod native_auth;
 #[cfg(feature = "xai-native-auth")]
 mod oauth_pins;
@@ -35,14 +37,17 @@ mod platform;
 mod platform_binding;
 mod platform_model;
 mod responses_dialect;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod route;
 mod subscription_usage;
 mod upstream_pins;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::responses::{
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::responses::{
     ResponsesRetrievalError, ResponsesRetrievalErrorKind, ResponsesRetrievalLimits,
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
@@ -57,6 +62,7 @@ pub use api_models::{
 pub(in crate::xai) use api_models::{xai_platform_capacity_admitted, xai_platform_effort_admitted};
 pub use dialect::{XaiAccessMode, XaiDialect, XaiRouteKind};
 pub use hosted_support::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
+#[cfg(not(target_arch = "wasm32"))]
 pub use images::{XAI_IMAGE_EDITS_PATH, XAI_IMAGE_GENERATIONS_PATH, XAI_IMAGE_MODEL, XaiImages};
 pub use model::{
     GrokCodingProfile, XaiModel, XaiModelError, XaiResolvedModel, dialect_matches_route,
@@ -110,6 +116,7 @@ pub use responses_dialect::{
     SuperGrokEventDelta, SuperGrokResponsesDialect, XAI_RESPONSES_ADAPTER_REVISION,
     supergrok_tool_image_adapter_revision,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::XaiRetrieval;
 pub use route::{
     XaiAuthError, XaiCredentialBinding, XaiGrokSubscriptionRoute, XaiOrigin, XaiRouteError,

@@ -1,13 +1,14 @@
 //! Bounded authenticated OpenRouter catalog listing and exact Chat discovery.
 
+use crate::exchange::{family::Client, time::Instant};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt;
 use std::num::NonZeroU32;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::transport::{
-    Client, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
-    StatusCode, sensitive_header_value,
+    HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes, StatusCode,
+    sensitive_header_value,
 };
 use plakous_model::{Digest, DigestDomain, ModelId, Timestamp};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};

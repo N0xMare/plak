@@ -14,6 +14,7 @@ await copyFile(new URL("chunk-proof.mjs", example), join(bundle, "chunk-proof.mj
 await copyFile(new URL("tree-proof.mjs", example), join(bundle, "tree-proof.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
 await copyFile(new URL("tests/gateway.mjs", example), join(bundle, "gateway-fixture.mjs"));
+await copyFile(new URL("tests/provider.mjs", example), join(bundle, "provider-fixture.mjs"));
 const wasm = "plakous_wasm_worker_bg.wasm";
 const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
     .filter(name => name.endsWith(".mjs") || name.endsWith(".js"))
@@ -44,7 +45,8 @@ async function run(mode, checkDurable) {
         '(name = "proof", worker = (compatibilityDate = "2026-11-29", globalOutbound = "fixture", ' +
         storage + 'bindings = [(name = "OFFLINE_PROOF", text = "enabled"), (name = "GATEWAY", service = "gateway")' + binding + '], modules = [' + modules + '])), ' +
         '(name = "gateway", worker = (compatibilityDate = "2026-11-29", ' +
-        'modules = [(name = "gateway-fixture.mjs", esModule = embed "gateway-fixture.mjs")])), ' +
+        'modules = [(name = "gateway-fixture.mjs", esModule = embed "gateway-fixture.mjs"), ' +
+        '(name = "provider-fixture.mjs", esModule = embed "provider-fixture.mjs")])), ' +
         '(name = "fixture", worker = (compatibilityDate = "2026-11-29", ' +
         'bindings = [(name = "CASE", text = "' + mode + '")], ' +
         'modules = [(name = "upstream.mjs", esModule = embed "upstream.mjs")]))], ' +
@@ -108,6 +110,13 @@ async function run(mode, checkDurable) {
                 assert.deepEqual(JSON.parse(report), { version: 3, relayed: true });
             }
             console.log("workerd gateway binding passed twice (v3, streamed relay)");
+            const providers = await fetch(local("proof", "/provider-proof"), { signal: AbortSignal.timeout(30000) });
+            const providerReport = await providers.text();
+            assert.equal(providers.status, 200, providerReport);
+            assert.deepEqual(JSON.parse(providerReport), {
+                completed: 6, refused: 6, cancelled: 6, deadline: 2, wrongUrl: 1, invalid: 0,
+            });
+            console.log("workerd gateway-custodied routes passed: " + providerReport);
         }
         const response = await fetch(local("proof", "/proof"), { signal: AbortSignal.timeout(15000) });
         const report = await response.text();

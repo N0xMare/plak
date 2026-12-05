@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::exchange::attempt::{
     ExchangeBreak, FailureRisk, PhysicalRequestOutcome, ProviderRefusal,
 };
+use crate::exchange::family::{Client, Response};
 use crate::families::chat_completions::{
     ChatAttempt, ChatAttemptError, ChatAttemptProtocolError, ChatHttpAttemptService,
     ChatHttpErrorHead, ChatHttpHooks, ChatHttpResponseHead, ChatHttpSafety, ChatOperationBinding,
@@ -15,7 +16,7 @@ use crate::families::chat_completions::{
     ReasoningAliasPolicy, call_chat_operation, lower_request,
 };
 use crate::transport::{
-    Client, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, Response, SensitiveBytes,
+    HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
 };
 use futures_util::{Stream, stream};
 use plakous_model::{

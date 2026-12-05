@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-gateway-binding-proof = ["plakous/gateway-client"]
+gateway-binding-proof = ["plakous/gateway-client", "plakous/anthropic", "plakous/openai-compat", "plakous/openrouter", "plakous/xai"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

@@ -7,6 +7,8 @@ mod fetch;
 mod gateway;
 #[cfg(feature = "gateway-binding-proof")]
 mod gateway_proof;
+#[cfg(feature = "gateway-binding-proof")]
+mod provider_proof;
 mod runtime;
 mod tree;
 

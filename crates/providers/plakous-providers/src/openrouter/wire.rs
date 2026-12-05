@@ -25,7 +25,7 @@ use plakous_model::{
 use crate::openrouter::{OpenRouterChatRouteIdentity, OpenRouterKeyGeneration};
 
 pub(in crate::openrouter) struct GatewayExecution {
-    pub(in crate::openrouter) client: crate::transport::Client,
+    pub(in crate::openrouter) client: crate::exchange::family::Client,
     pub(in crate::openrouter) origin: crate::transport::Origin,
     pub(in crate::openrouter) clock: std::sync::Arc<dyn plakous_model::Clock>,
     pub(in crate::openrouter) timeout: std::time::Duration,
@@ -184,7 +184,7 @@ pub(in crate::openrouter) fn retry_delay(
 }
 
 pub(in crate::openrouter) fn classify_response_head<W: crate::exchange::family::FamilyWire>(
-    response: &crate::transport::Response,
+    response: &crate::exchange::family::Response,
     request_id: impl FnOnce() -> Result<
         Option<plakous_model::ModelProviderRequestId>,
         crate::exchange::family::FamilyAttemptProtocolError<W>,

@@ -476,12 +476,12 @@ exactly in Cargo.
 
 ### 7.5 Portable crates
 
-The portable wasm libraries and the locked external Worker are checked
-standalone. The public-API wasm profile pins `openai,store`; the standalone
-Worker check also compiles the repository-only `wasm-sql-test` seam.
-Static fences portable closures against native-only dependencies. The Worker
-example supplies its own scheduling and time and does not require a native
-Tokio runtime. Missing wasm support fails except a recorded
+The portable wasm library selections and the locked external Worker's default
+and gateway-custody configurations are checked standalone. The Worker check
+includes the repository-only SQL fixture seam, which is not part of the public
+API profiles. Static fences portable closures against native-only dependencies.
+The Worker example supplies its own scheduling and time and does not require a
+native Tokio runtime. Missing wasm support fails except a recorded
 qualification-container skip. Wasm is not a product platform.
 
 ## 8. Repository settings

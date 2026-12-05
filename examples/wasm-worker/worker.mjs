@@ -1,4 +1,4 @@
-import { DurableProof, TreeProof, gateway_version, initSync, run_gateway_proof, run_proof } from "./plakous_wasm_worker.js";
+import { DurableProof, TreeProof, gateway_version, initSync, run_gateway_proof, run_proof, run_provider_proof } from "./plakous_wasm_worker.js";
 import wasm from "./plakous_wasm_worker_bg.wasm";
 import { sqlHost } from "./sql.mjs";
 import { checkChunks, fillOrdinaryBudget } from "./chunk-proof.mjs";
@@ -23,17 +23,23 @@ export default {
             return env.TREES.get(env.TREES.idFromName("tree")).fetch(request);
         }
         const path = url.pathname;
-        if (!["/proof", "/gateway-proof"].includes(path)) {
+        if (!["/proof", "/gateway-proof", "/provider-proof"].includes(path)) {
             return new Response(null, { status: 404 });
         }
         try {
             initSync({module: wasm});
-            if (path === "/gateway-proof") {
+            if (path !== "/proof") {
                 if (!gatewayInstalled) {
                     installGatewayBinding(env.GATEWAY);
                     gatewayInstalled = true;
                 }
                 const key = "offline-gateway-fixture";
+                if (path === "/provider-proof") {
+                    await run_provider_proof(key);
+                    return env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+                        redirect: "manual", headers: { "plak-gateway-key": key },
+                    });
+                }
                 const version = await gateway_version(key);
                 await run_gateway_proof(key);
                 return Response.json({ version, relayed: true });

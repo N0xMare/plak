@@ -38,6 +38,11 @@ impl RelayResponse {
         &self.headers
     }
 
+    #[cfg(feature = "exchange")]
+    pub(crate) fn redacted_headers(&self) -> crate::transport::Headers {
+        crate::transport::Headers::new(self.headers.clone())
+    }
+
     /// Reads one frame. EOF is successful only after a complete End.
     pub async fn next_frame(&mut self) -> Option<Result<RelayBodyFrame, Failure>> {
         if self.frames.is_closed() {

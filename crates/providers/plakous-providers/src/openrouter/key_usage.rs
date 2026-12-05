@@ -7,11 +7,12 @@
 //! operation`. The deprecated `rate_limit` object in the `/api/v1/key` response
 //! is ignored, and `X-RateLimit-*` headers (429-only) are not a meter source.
 
-use std::time::{Duration, Instant};
+use crate::exchange::{family::Client, time::Instant};
+use std::time::Duration;
 
 use crate::transport::{
-    Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
-    SensitiveBytes, StatusCode, sensitive_header_value,
+    ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
+    StatusCode, sensitive_header_value,
 };
 use plakous_model::{Clock as _, Digest, DigestDomain, SystemClock, Timestamp};
 use serde::Deserialize;

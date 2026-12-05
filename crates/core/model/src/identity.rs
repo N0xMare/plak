@@ -129,11 +129,12 @@ pub trait Clock: Send + Sync + 'static {
     fn now(&self) -> Timestamp;
 }
 
-/// A clock backed by [`SystemTime`].
+/// The system wall clock, or the scoped host wall clock on WebAssembly.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[cfg(not(target_arch = "wasm32"))]
     fn now(&self) -> Timestamp {
         let duration = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -142,6 +143,14 @@ impl Clock for SystemClock {
             seconds: duration.as_secs(),
             nanoseconds: duration.subsec_nanos(),
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn now(&self) -> Timestamp {
+        crate::local_runtime::wall_now().unwrap_or(Timestamp {
+            seconds: 0,
+            nanoseconds: 0,
+        })
     }
 }
 

@@ -30126,7 +30126,7 @@ impl core::marker::Unpin for plakous_providers::exchange::family::Response
 impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::Response
 impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::Response
 impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::Response
-pub struct plakous_providers::exchange::family::ResponseBody
+pub struct plakous_providers::exchange::family::ResponseBody(_)
 impl plakous_providers::exchange::family::ResponseBody
 pub async fn plakous_providers::exchange::family::ResponseBody::close(self) -> core::result::Result<(), plakous_providers::transport::Failure>
 pub async fn plakous_providers::exchange::family::ResponseBody::close_after_protocol_terminal(self) -> core::result::Result<(), plakous_providers::transport::Failure>

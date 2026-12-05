@@ -1,4 +1,4 @@
-//! Shared admitted-operation await core with cancellation cleanup polls.
+//! Shared admitted-operation await core with bounded cancellation cleanup.
 //!
 //! Dialects supply admission seals, cancellation futures, and error-mapping
 //! hooks. This module owns only the fail-closed poll/cleanup/seal ordering.
@@ -104,9 +104,10 @@ impl<F> Drop for AdmittedOperation<F> {
     }
 }
 
-/// Awaits one admitted service future with cancellation cleanup polls.
+/// Awaits one admitted service future with bounded cancellation cleanup.
 ///
-/// Mid-call cancellation grants `policy.max_cleanup_polls` cooperative polls.
+/// Cancellation grants `policy.max_cleanup_polls` cooperative polls.
+/// On wasm, polls wait for host I/O with a short deadline instead of self-waking.
 /// Exhaustion, poll panic, and drop panic are mapped through `hooks`. Admission
 /// is sealed before the service future is dropped.
 pub async fn await_admitted_operation<F, C, S, H>(
@@ -124,6 +125,8 @@ where
 {
     let mut operation = AdmittedOperation::new(future, Box::new(admission));
     let mut cleanup_polls_remaining = None;
+    #[cfg(target_arch = "wasm32")]
+    let mut cleanup_timer = None;
     let mut saw_cancel = false;
     let result = poll_fn(|context| {
         match catch_unwind(AssertUnwindSafe(|| operation.poll_future(context))) {
@@ -134,9 +137,18 @@ where
         if let Some(error) = hooks.check_while_pending() {
             return Poll::Ready(Err(error));
         }
-        if cleanup_polls_remaining.is_none() && Pin::new(&mut cancelled).poll(context).is_ready() {
+        if !saw_cancel && Pin::new(&mut cancelled).poll(context).is_ready() {
             saw_cancel = true;
             cleanup_polls_remaining = Some(policy.max_cleanup_polls);
+            #[cfg(target_arch = "wasm32")]
+            {
+                // The relay's own cancellation RPC has a two-second bound.
+                // Self-waking would exhaust the poll budget before the host
+                // can deliver its response or even finish aborting Fetch.
+                cleanup_timer = Some(Box::pin(crate::exchange::time::sleep(
+                    std::time::Duration::from_secs(3),
+                )));
+            }
         }
         let Some(remaining) = cleanup_polls_remaining.as_mut() else {
             return Poll::Pending;
@@ -144,7 +156,15 @@ where
         if *remaining == 0 {
             return Poll::Ready(Err(hooks.on_cleanup_exhausted()));
         }
+        #[cfg(target_arch = "wasm32")]
+        if cleanup_timer
+            .as_mut()
+            .is_some_and(|timer| timer.as_mut().poll(context).is_ready())
+        {
+            return Poll::Ready(Err(hooks.on_cleanup_exhausted()));
+        }
         *remaining -= 1;
+        #[cfg(not(target_arch = "wasm32"))]
         context.waker().wake_by_ref();
         Poll::Pending
     })

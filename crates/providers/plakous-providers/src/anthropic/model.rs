@@ -13,7 +13,8 @@ use crate::anthropic::{
     ResolvedAnthropicMessages, ThinkingSupport, ToolOwnership,
     config::ANTHROPIC_PLATFORM_ADMISSION_REVISION, start_anthropic_messages_model_call,
 };
-use crate::transport::{Client, Limits, Origin};
+use crate::exchange::family::Client;
+use crate::transport::{Limits, Origin};
 use plakous_model::{
     Capability, CapacityCertificate, CapacityRule, Clock, ConfiguredLanguageModel, ContextContract,
     ContextEvidenceSource, CountCertificateKind, CountObservation, CredentialSelectionId, Digest,
@@ -50,7 +51,41 @@ pub struct AnthropicLanguageModel {
 }
 
 impl AnthropicLanguageModel {
+    /// Binds the exact Platform route through the host's credential gateway.
+    /// # Errors
+    /// Returns a safe error if custody, the model facts, or behavior cannot be bound.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn configured_with_gateway(
+        source: Arc<AnthropicKeySource>,
+        account: &str,
+        model: &crate::anthropic::AnthropicApiModel,
+        admitted_facts: &[u8],
+        behavior: ProviderBehaviorConfiguration,
+        maximum_projected_input: NonZeroU64,
+        transport: &crate::transport::RouteTransport,
+    ) -> Result<ConfiguredLanguageModel, AnthropicError> {
+        let client = Client::relayed(transport, Limits::for_streaming_inference())
+            .ok_or_else(|| configuration_error("Anthropic Platform requires gateway custody"))?;
+        source
+            .prepare()
+            .await
+            .map_err(crate::anthropic::route::api_key_error)?;
+        Self::build(
+            source,
+            account,
+            model,
+            admitted_facts,
+            behavior,
+            maximum_projected_input,
+            client,
+            None,
+            Arc::new(SystemClock),
+        )
+        .map(|(configured, _)| configured)
+    }
+
     /// Builds a stable API-key binding with no OAuth or origin fallback.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn configured(
         source: Arc<AnthropicKeySource>,
         account: &str,
@@ -77,6 +112,7 @@ impl AnthropicLanguageModel {
     ///
     /// # Errors
     /// Returns a configuration error when the client cannot be built.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn platform_client(
         observer: Option<Arc<dyn crate::transport::ExchangeObserver>>,
         transport: &crate::transport::RouteTransport,
@@ -92,6 +128,7 @@ impl AnthropicLanguageModel {
     /// Builds the exact-origin executor and its hosted-retrieval side-request
     /// port on the same route, key, model and `client`
     /// ([`Self::platform_client`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn configured_with_retrieval(
         source: Arc<AnthropicKeySource>,
         account: &str,
@@ -126,6 +163,7 @@ impl AnthropicLanguageModel {
     }
 
     /// Builds the same exact-origin executor with an explicit transport client.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn configured_with_client(
         source: Arc<AnthropicKeySource>,
         account: &str,
@@ -152,6 +190,7 @@ impl AnthropicLanguageModel {
     /// Runs the production executor through an explicitly trusted HTTPS loopback transport.
     /// Credential authority and request headers remain bound to the official API route.
     #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn configured_with_local_transport(
         source: Arc<AnthropicKeySource>,
         account: &str,
@@ -244,6 +283,7 @@ impl AnthropicLanguageModel {
             .stable_binding()
             .ok_or_else(|| configuration_error("Anthropic account binding unavailable"))?;
         let credential_binding = route.credential_binding()?;
+        #[cfg(not(target_arch = "wasm32"))]
         let client = client.with_credential_scope(
             "anthropic.platform.messages",
             account_binding.bytes(),
@@ -371,6 +411,7 @@ impl AnthropicLanguageModel {
 impl AnthropicLanguageModel {
     /// Revalidates admission exactly as before a model round, then returns
     /// the current key as its request header.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) async fn side_request_credential(
         self: &Arc<Self>,
     ) -> Result<crate::transport::HeaderValue, AnthropicError> {
@@ -388,10 +429,12 @@ impl AnthropicLanguageModel {
             .and_then(crate::anthropic::http::anthropic_api_key_header)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) const fn client(&self) -> &Client {
         &self.client
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) fn dial_origin(&self) -> Result<Origin, AnthropicError> {
         match &self.dial_origin {
             Some(origin) => Ok(origin.clone()),
@@ -409,6 +452,7 @@ impl fmt::Debug for AnthropicLanguageModel {
 }
 
 impl LanguageModel for AnthropicLanguageModel {
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = self
             .dial_origin

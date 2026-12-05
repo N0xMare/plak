@@ -1,22 +1,11 @@
+import { frame, dataFrame, providerFixture } from "./provider-fixture.mjs";
+
 const encoder = new TextEncoder();
 const json = (value) => encoder.encode(JSON.stringify(value));
 const caller = "offline-gateway-fixture";
 
-function frame(kind, payload) {
-    const bytes = new Uint8Array(5 + payload.length);
-    bytes[0] = kind;
-    new DataView(bytes.buffer).setUint32(1, payload.length);
-    bytes.set(payload, 5);
-    return bytes;
-}
-
 function data(seq, offset, text) {
-    const payload = new Uint8Array(16 + text.length);
-    const view = new DataView(payload.buffer);
-    view.setBigUint64(0, BigInt(seq));
-    view.setBigUint64(8, BigInt(offset));
-    payload.set(encoder.encode(text), 16);
-    return frame(2, payload);
+    return dataFrame(seq, offset, encoder.encode(text));
 }
 
 export default {
@@ -29,6 +18,7 @@ export default {
         if (request.method === "GET" && url.pathname === "/versions") {
             return Response.json({ versions: [2, 3], instance: "00000000-0000-0000-0000-000000000001" });
         }
+        if (url.pathname !== "/v3/relay") return providerFixture(request, url);
         if (request.method !== "POST" || url.pathname !== "/v3/relay") {
             return new Response(null, { status: 404 });
         }
@@ -37,6 +27,7 @@ export default {
         const decoder = new TextDecoder();
         const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
         const mode = decoder.decode(bytes.slice(4 + size));
+        if (envelope.account !== "fixture") return providerFixture(request, url, envelope, mode);
         if (envelope.account !== "fixture" || envelope.expected.account_binding !== "11".repeat(32)
             || envelope.expected.generation !== 1 || envelope.method !== "POST"
             || envelope.url !== "https://upstream.invalid/stream" || envelope.body_len !== mode.length

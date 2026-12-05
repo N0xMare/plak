@@ -202,10 +202,12 @@ PORTABLE_CRATES = (
     "plakous-agent",
 )
 PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner",)
-PORTABLE_FEATURE_LIBRARIES = {
-    "plakous-providers": "gateway-protocol",
-    "plakous": "gateway-client",
-}
+PORTABLE_FEATURE_LIBRARIES = (
+    ("plakous-providers", "gateway-protocol"),
+    ("plakous", "gateway-client"),
+    ("plakous-providers", "gateway-client,anthropic,openai-compat,openrouter,xai"),
+    ("plakous", "gateway-client,anthropic,openai-compat,openrouter,xai"),
+)
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(
     {
@@ -1869,7 +1871,7 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
                 (package, resolution, portable_tree_args(package, all_features=all_features))
             )
 
-    for package, feature in PORTABLE_FEATURE_LIBRARIES.items():
+    for package, feature in PORTABLE_FEATURE_LIBRARIES:
         jobs.append(
             (
                 package,
@@ -2663,7 +2665,7 @@ def main() -> int:
     if sys.argv[1:] == ["--wasm-libraries"]:
         for name in (*PORTABLE_CRATES, *PORTABLE_DEFAULT_LIBRARIES):
             print(name)
-        for name, feature in PORTABLE_FEATURE_LIBRARIES.items():
+        for name, feature in PORTABLE_FEATURE_LIBRARIES:
             print(name, feature)
         return 0
     if sys.argv[1:] == ["--tighten-ceilings"]:

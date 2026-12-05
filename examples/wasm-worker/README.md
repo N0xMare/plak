@@ -35,7 +35,14 @@ artifact actually loaded by workerd.
 
 The gateway portion uses a local service binding and synthetic caller key.
 It checks v3 negotiation, response-head validation, streamed data, frame
-limits, and stream completion at End. It does not test a deployed VPC tunnel.
+limits, and stream completion at End. It also exercises Anthropic Messages,
+configured Chat Completions, xAI Platform Responses, and all three OpenRouter
+families over that binding. The relay fixture checks exact request URLs,
+retention and output settings, and that every credential field is a gateway
+placeholder. It serves bounded catalog fixtures, splits UTF-8 across relay data
+frames, returns provider authentication failures, and checks explicit
+cancellation of each live transmission as well as Anthropic and xAI deadlines.
+It does not test a deployed VPC tunnel.
 
 When workspace package versions change, refresh the example lockfile from the
 repository root without updating unrelated dependencies:

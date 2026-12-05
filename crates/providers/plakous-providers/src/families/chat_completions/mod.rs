@@ -13,6 +13,7 @@
 mod attempt;
 mod http;
 mod request;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod stream;
 
@@ -33,6 +34,7 @@ pub use request::{
     ChatRequestErrorKind, ChatRequestPlugin, ChatRequestPolicy, ChatRouterPolicy,
     LoweredChatRequest, OPENROUTER_DISABLE_CONTEXT_COMPRESSION_PLUGINS, lower_request,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::{
     CHAT_RETRIEVAL_MAX_TOKENS, CHAT_WEB_PLUGIN_ID, CHAT_WEB_PLUGIN_MAX_RESULTS,
     ChatRetrievalAuthorization, ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits,

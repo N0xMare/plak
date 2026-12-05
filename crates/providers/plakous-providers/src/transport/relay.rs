@@ -616,6 +616,10 @@ impl Prepared {
                 custody = Some(placeholder);
                 entries.push(RequestHeader::custodied(name.as_str()).map_err(|_| invalid())?);
             } else {
+                #[cfg(target_arch = "wasm32")]
+                if matches!(name.as_str(), "authorization" | "x-api-key") {
+                    return Err(invalid());
+                }
                 entries.push(RequestHeader::Value(
                     WireHeader::new(name.as_str(), value.as_bytes().to_vec())
                         .map_err(|_| invalid())?,
