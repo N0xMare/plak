@@ -2785,13 +2785,12 @@ refusal.
 
 Facts include bounded provider-keyed wire identities and exact account,
 credential and selection facts (Section 7.1), never custody location.
-Protocol v1 derives Codex and Grok credential authority from slot/record
-paths; v2 uses profile/slot and Grok source scope. Grok authority ID,
-both providers' authority bindings and selection digests follow the version
-in facts, refresh and fence-moved replies. A wrong selection digest, including
-the other version's, returns that version's current facts without claiming
-refresh. Both views share the store and writer lock; other encodings do
-not change. Current Codex and Grok require v2, never v1 authority.
+V2 and v3 use profile/slot and Grok source scope for Codex and Grok
+credential authority, sharing the store and writer lock. A wrong
+selection digest returns current facts without claiming refresh. Native
+socket custody accepts v2; a custody over a bound HTTP carrier requires v3 or refuses with
+`gateway protocol too old; upgrade the gateway`. A custody never
+downgrades its negotiated version.
 
 `transport::Client::execute` remains the sole send point. Relay retains its
 limits, policy and behavior identity over Unix, TCP, in-memory or bound HTTP
@@ -2803,7 +2802,36 @@ authentication, authorization and field injection; performs exactly one
 upstream exchange without retry or redirect; strips hop-by-hop response fields
 and sends each SSE event at its boundary, splitting only at the frame limit
 (other bodies stream chunkwise). Narrow gateway head, idle and body limits by
-caller bounds. Drop of the relay or its response cancels upstream.
+caller bounds. Drop of the relay or its response cancels an ordinary relay.
+
+V3 resumable delivery applies only to ordinary model rounds, not paid
+compaction or account calls. Reserve a short-lived, single-use identity
+before dispatch. Reserve binds the gateway instance, caller principal,
+exact caller-key generation, authorized account and relay scope, and
+original absolute deadline.
+After full request, pin and fence validation, claim it atomically before
+upstream I/O. Duplicate, expired, wrong-instance and unreserved identities
+never dispatch. The producer journals complete encoded frames through
+explicit End independent of the response reader; EOF is not End. Bound
+active producers, records, bytes, readers and lifetimes per caller and in
+aggregate; refuse before
+dispatch when capacity cannot be reserved. Successful output requires
+both the ordinary provider terminal and a validated relay End.
+
+Reattach is bounded delivery of an admitted transmission, not a
+preparation wait or retry. A live decoder may continue from its last
+complete encoded frame boundary without a durable locator. After a
+restart without a locator, uncertain work closes as unknown (§5.5). Attach and
+cancel require the exact reservation binding and current checks (chapter
+04 §2.11). An attach to an unclaimed Reserved identity waits for claim
+only within the original absolute deadline and reservation lifetime, or
+refuses uniformly. Attach uniformly refuses bad, future or interior offsets
+without exposing journal extent and atomically supersedes the one prior
+reader. Drop only detaches. Authorized cancel atomically consumes an
+unclaimed reservation or stops its producer; a typed result proving
+Reserved became Cancelled proves non-dispatch. Detach and missing cancel
+delivery prove nothing. Cancellation does not overwrite a recorded
+terminal. Missing output never authorizes sending the request again.
 
 For ordinary preparation and final pre-dispatch checks, wait only on the
 same gateway/account with bounded exponential backoff: proven unsent refused
@@ -2820,10 +2848,12 @@ failures do not prove a refused dial and do not enter that wait. Do not rerun th
 whole authority check, change routes or relax exact-URL authorization. Never
 wait on inference relays, after dispatch or during paid compaction.
 
-FenceMoved returns current facts. An unsent FenceMoved can reprepare the same
-request at most twice within one logical attempt only on unchanged account and
-increasing generation. Otherwise refuse unsent; changed binding is
-AccountChanged.
+FenceMoved returns current facts. Outside exact-fence mode (the exchange
+control forbids accepting a different prepared fence), a proven-unsent
+FenceMoved can reprepare the same request within the code-owned bound
+only on unchanged account and increasing generation. A resumable
+repreparation uses a new reservation. Otherwise refuse unsent; changed
+binding is AccountChanged.
 
 LocalCustody matches logical origin, method, path, query rule, exact
 custodied names and credential fence against provider-owned upstream pins.
@@ -7752,7 +7782,8 @@ fresh dial refused locally fails at `Connect` with `NotStarted`, before any
 relay request can be sent. A gateway hop that failed before the gateway could
 hold the whole relay request (`NotStarted` or `RequestIncomplete`) is an
 upstream `NotStarted`: the gateway dials only after a full read. A gateway
-refusal (a non-200 answer with `plak-gateway-error`) is unsent: `busy` is a
+initial relay admission refusal (a non-200 answer with `plak-gateway-error`)
+is unsent: `busy` is a
 `Connect`/`NotStarted` I/O failure that enters the unreachable budget, and every
 other refusal is an unsent `InvalidResponse` with a `gateway_<code>` cause that
 no turn replays (`fence_moved` first re-prepares, above). A hop lost after the
@@ -7770,6 +7801,18 @@ decode, sequence or offset error, an oversized body) is the ordinary mid-stream
 `Trailers`, is a clean end. The incomplete-write ride-out never applies to the
 gateway hop; it reaches the kernel only as a measured upstream
 `request_incomplete`.
+
+On exhausted reattachment, report the same phase and transmission fact
+as v2 for the interrupted original relay: an opaque bound-carrier submission
+failure stays `RequestWriteOrResponseHead`/`MayHaveTransmitted`; loss while
+awaiting decoded Head is `ResponseHead`/`MayHaveTransmitted`; loss after
+Head is `ResponseBody`/`MayHaveTransmitted`. An attach refusal, including
+missing or expired output, proves nothing about original submission.
+An authorized cancel with typed proof it consumed an unclaimed
+reservation maps to `NotStarted` (proven unsent). Exact upstream End
+or other affirmative transmission proof keeps its
+existing mapping. Retry policy is unchanged; unknown-outcome recovery
+belongs to §5.5, not the attachment transport.
 
 `ModelNetworkFailure` preserves content-free phase, transmission and timeout
 facts; display names the phase without endpoints or credentials. Native

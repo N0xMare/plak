@@ -454,6 +454,16 @@ recovery controls. Cut saves disable first, cancels matching relays and
 rechecks concurrent registrations. Drain closes listeners before waiting
 for accepted work and retains store custody until writers finish or exit.
 
+Claim, attach and cancel require the originating gateway instance,
+principal, exact caller-key generation and originally authorized
+account/relay scope. Recheck current caller key, source, account scope
+and disable state on each operation. An attach or cancel cannot change the
+admitted account, route or prepared fence. Cut cancels producers, closes
+matching readers and drops retained output. Journals are memory-only
+private session data; do not write, log or export journal contents. Audit
+dispatch outcome, detach, reattach, cancel and expiry as bounded metadata
+only, not authority.
+
 ## 3. Credentials
 
 Authentic provider facts, not caller labels, identify accounts. Claude
@@ -616,7 +626,10 @@ configured carrier without redirects or fallback (chapter 01 §7.5).
 A lost reply after possible admission
 is not proof of an unsent request and does not authorize a relay-client
 resend. The gateway follows no redirect (a 3xx is relayed unchanged) and
-never retries an upstream request. An idle upstream socket may be reused
+never retries an upstream request. Reattachment reads only the exact
+admitted response, under both original binding and current caller
+checks (Section 2.11). It acquires no provider credentials; a generation
+refresh does not replace that admission. An idle upstream socket may be reused
 only for a marked inference row, after the same caller,
 scope, disable, pin and credential checks as on a fresh connection. The pool
 adds the exact logical origin, gateway protocol version, custody slot, account

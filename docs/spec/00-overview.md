@@ -228,16 +228,14 @@ The third exception is the credential gateway protocol (chapter 01 §7.5): a
 gateway MUST serve, and the next build's callers MUST speak, the gateway
 protocol of its own version and of the immediately previous version, so that
 a planned upgrade of either side keeps inference and account operations
-working. Its endpoints are fixed and path-versioned; it relays one upstream
-exchange per request and grants no session or store authority. It never
+working. Its endpoints are fixed and path-versioned; the gateway serves
+v3 and v2. It relays at most one upstream exchange per relay request or
+v3 transmission and grants no session or store authority. It never
 retries, translates or fails over; the pre-plaintext idle-socket replacement
 rule (chapters 02 §4.7 and 04 §3.4) stays within that exchange. Changes to
 endpoints, encodings or binding facts bump its version; the previous version's
-speaker is kept for one bump only. The gateway serves v2 and v1. Only v1
-reports the former path-based Codex and SuperGrok credential authority and
-selection digests.
-Upgrade the gateway first so the old host can keep speaking v1 and the new
-host can use v2 authority when carrying its sessions.
+speaker is kept for one bump only. Reattachment and cancellation never send
+upstream.
 
 The fourth exception is in-place product store revisions. A build
 can advance an older revision of its own generation by additive changes only,

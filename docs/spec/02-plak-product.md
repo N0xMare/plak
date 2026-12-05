@@ -3959,16 +3959,12 @@ and socket are private. Chapter 04 section 2.11 owns listener authentication,
 source scopes and local administration; section 2.3 owns exact state-root
 and API-key shelf resolution.
 
-The service advertises gateway protocols 1 and 2. Both use the same
-credential store and leases. V1 serves the former path-based Codex and
-SuperGrok binding and selection facts; v2 serves location-independent
-authority (chapter 01 section 7.5). The host negotiates the highest common version,
-and Codex and SuperGrok cannot use a v1-only gateway for new-build admission
-or revalidation. Upgrade the gateway before offline migration so the source
-can still speak v1 and the destination can bind with v2. A serving host
-keeps its custody and negotiated version for its lifetime. If the destination
-is already serving, restart it after the gateway upgrade so it negotiates v2.
-The refusal is `gateway protocol too old; upgrade the gateway`.
+The service advertises gateway protocols 2 and 3, with the same
+credential store, leases and binding facts (chapter 01 section 7.5).
+Upgrade a v1-only host through v2 before removing v1 from the gateway.
+Upgrade the gateway before enabling a caller that requires v3. Restart
+already-serving hosts to renegotiate; a serving host keeps its custody
+and negotiated version for its lifetime.
 
 The closed gateway configuration and defaults are owned by
 `bin/plakd/src/gateway/`. Unknown keys refuse; only serve, init and
@@ -3995,6 +3991,11 @@ acknowledgement. Refresh claims outlive caller disconnect. Bounded
 listener shutdown and account-worker join follow; worker overrun
 fails exit and keeps the holder lock until process exit. Report audit
 drops and compare audit time filters by instant.
+
+For resumable exchanges, drain waits for active producers only, including
+detached producers, within its ordinary deadline. Queued journal delivery
+and retained unread output do not delay exit. Drop journals on exit;
+there is no gateway-restart resume.
 
 The account bridge runs off listener runtime under existing exclusive
 custody. Status reads posture without provider I/O; list/status refuse
