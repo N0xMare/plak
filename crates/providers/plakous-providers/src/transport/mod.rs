@@ -19,24 +19,36 @@ accepting any request byte is replaced once by a fresh one. An optional
 #[cfg(not(target_arch = "wasm32"))]
 mod address;
 mod control;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(
+    not(target_arch = "wasm32"),
+    feature = "gateway-client",
+    feature = "exchange"
+))]
 mod custodied;
 mod error;
-#[cfg(any(feature = "gateway-client", feature = "gateway-server"))]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(
+    feature = "gateway-client",
+    all(feature = "gateway-server", not(target_arch = "wasm32"))
+))]
 mod gateway_wire;
+#[cfg(any(
+    feature = "gateway-client",
+    all(feature = "exchange", target_arch = "wasm32")
+))]
+pub(crate) mod host_http;
 mod limits;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod observation;
 #[cfg(feature = "gateway-client")]
-#[cfg(not(target_arch = "wasm32"))]
 pub mod relay;
 #[cfg(feature = "gateway-server")]
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay_server;
 mod request;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
+mod response_fields;
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 mod route_transport;
 mod sensitive;
 pub mod sse;
@@ -73,7 +85,7 @@ pub use native::{
 };
 pub use observation::{ExchangeObservation, ExchangeObserver, ExchangeTerminal};
 pub use request::{Headers, Origin, Request};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub use route_transport::RouteTransport;
 pub use sensitive::{SensitiveBytes, sensitive_header_value};
 pub use sse::{SseDecoder, SseError, SseLimits, SseMessage};

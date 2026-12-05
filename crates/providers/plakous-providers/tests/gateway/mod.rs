@@ -11,6 +11,8 @@ mod service;
 mod upstream;
 
 #[cfg(test)]
+mod bound_http;
+#[cfg(test)]
 mod durability;
 #[cfg(test)]
 mod tests;
@@ -247,6 +249,13 @@ impl FixtureGateway {
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        self.serve_peer(io, Peer::InProcess).await
+    }
+
+    async fn serve_peer<IO>(&self, io: IO, peer: Peer) -> Result<ServeReport, FixtureError>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         self.ensure_upstream().await?;
         let before = self.dials();
         let gate = Arc::new(Notify::new());
@@ -255,7 +264,7 @@ impl FixtureGateway {
         tokio::select! {
             biased;
             () = gate.notified() => {}
-            result = server.serve(io, Peer::InProcess) => {
+            result = server.serve(io, peer) => {
                 let _ = result;
             }
         }

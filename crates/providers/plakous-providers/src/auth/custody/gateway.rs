@@ -9,12 +9,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crate::gateway::protocol;
 use crate::gateway::protocol::refusal::GatewayRefusal;
 use crate::transport::relay::{RelayCallError, RelayClient};
+#[cfg(target_arch = "wasm32")]
+use plakous_model::local_runtime::Instant;
 use plakous_model::{RuntimeModelAuthorityError, authority_acquisition};
-use tokio::time::{Instant, timeout_at};
 
 use super::{
     AccountFacts, Consent, CredentialCustodian, CredentialField, CredentialFields, CustodyError,
@@ -23,7 +26,7 @@ use super::{
 };
 use crate::auth::CredentialGeneration;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 impl CredentialField {
@@ -92,13 +95,10 @@ impl GatewayCustodian {
         let mut result = self.call_once(slot, endpoint, body.clone()).await;
         if result
             .as_ref()
-            .is_err_and(|error| waitable(endpoint, error))
-            && let Some(deadline) = authority_acquisition::wait_deadline(Instant::now().into_std())
+            .is_err_and(|failure| failure.waitable(endpoint))
+            && let Some(deadline) = authority_acquisition::wait_deadline(now())
         {
-            let Some(reply) = self
-                .wait_for_call(slot, endpoint, &body, Instant::from_std(deadline))
-                .await
-            else {
+            let Some(reply) = self.wait_for_call(slot, endpoint, &body, deadline).await else {
                 authority_acquisition::refuse(RuntimeModelAuthorityError::AcquisitionTimedOut)
                     .await;
                 return Err(CustodyError::Unavailable);
@@ -107,8 +107,8 @@ impl GatewayCustodian {
         }
         let reply = match result {
             Ok(reply) => reply,
-            Err(error) => {
-                let error = call_error(&error, slot);
+            Err(failure) => {
+                let error = call_error(&failure.error, slot);
                 if matches!(
                     error,
                     CustodyError::ScopeDenied
@@ -132,14 +132,30 @@ impl GatewayCustodian {
         slot: &CustodySlot,
         endpoint: protocol::Endpoint,
         body: Vec<u8>,
-    ) -> Result<Vec<u8>, RelayCallError> {
+    ) -> Result<Vec<u8>, CallFailure> {
         let control = RelayClient::call_control();
-        if self.current_authority_kinds.contains(&slot.kind()) {
+        let minimum = self.current_authority_kinds.contains(&slot.kind());
+        let bound = self.relay.is_bound_http();
+        let discovery = if minimum {
             self.relay
                 .require_version(protocol::PROTOCOL_VERSION, &control)
-                .await?;
-        }
-        self.relay.call(endpoint, body, &control).await
+                .await
+        } else if bound {
+            self.relay.version(&control).await.map(|_| ())
+        } else {
+            Ok(())
+        };
+        discovery.map_err(|error| CallFailure {
+            error,
+            discovery: bound,
+        })?;
+        self.relay
+            .call(endpoint, body, &control)
+            .await
+            .map_err(|error| CallFailure {
+                error,
+                discovery: false,
+            })
     }
 
     async fn wait_for_call(
@@ -148,41 +164,63 @@ impl GatewayCustodian {
         endpoint: protocol::Endpoint,
         body: &[u8],
         deadline: Instant,
-    ) -> Option<Result<Vec<u8>, RelayCallError>> {
-        timeout_at(deadline, async {
+    ) -> Option<Result<Vec<u8>, CallFailure>> {
+        let retry = async {
             let mut delay = Duration::from_millis(250);
             loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = deadline.saturating_duration_since(now());
                 authority_acquisition::backoff(delay.min(remaining), remaining).await;
-                if Instant::now() >= deadline {
+                if now() >= deadline {
                     return None;
                 }
                 let result = self.call_once(slot, endpoint, body.to_vec()).await;
                 if !result
                     .as_ref()
-                    .is_err_and(|error| waitable(endpoint, error))
+                    .is_err_and(|failure| failure.waitable(endpoint))
                 {
                     return Some(result);
                 }
                 delay = (delay * 2).min(Duration::from_secs(2));
             }
-        })
-        .await
-        .ok()
-        .flatten()
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let reply = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), retry).await;
+        #[cfg(target_arch = "wasm32")]
+        let reply =
+            plakous_model::local_runtime::timeout(deadline.saturating_duration_since(now()), retry)
+                .await;
+        reply.ok().flatten()
     }
 }
 
-fn waitable(endpoint: protocol::Endpoint, error: &RelayCallError) -> bool {
-    use protocol::Endpoint::{Facts, Refresh};
-    match error {
-        // The deployed gateway returns Busy both while draining and at
-        // capacity. Facts (and version discovery) cannot exchange upstream.
-        RelayCallError::Refused(GatewayRefusal::Busy { .. }) => endpoint == Facts,
-        RelayCallError::Transport(failure) if matches!(endpoint, Facts | Refresh) => {
-            failure.gateway_unreachable_before_send()
+#[cfg(not(target_arch = "wasm32"))]
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn now() -> Instant {
+    Instant::now()
+}
+
+struct CallFailure {
+    error: RelayCallError,
+    discovery: bool,
+}
+
+impl CallFailure {
+    fn waitable(&self, endpoint: protocol::Endpoint) -> bool {
+        use protocol::Endpoint::{Facts, Refresh};
+        match &self.error {
+            // Only read-only preparation is safe to repeat after a Busy reply.
+            RelayCallError::Refused(GatewayRefusal::Busy { .. }) => {
+                self.discovery || endpoint == Facts
+            }
+            RelayCallError::Transport(failure) if matches!(endpoint, Facts | Refresh) => {
+                failure.gateway_unreachable_before_send()
+            }
+            _ => false,
         }
-        _ => false,
     }
 }
 

@@ -16,7 +16,9 @@ use plakous_providers::auth::custody::{
 };
 use plakous_providers::transport::{RouteTransport, SensitiveBytes};
 
-use super::{GatewayEndpoint, RelayClient};
+#[cfg(not(target_arch = "wasm32"))]
+use super::GatewayEndpoint;
+use super::RelayClient;
 
 /// Custody through one credential gateway: every route exchange relays
 /// through it, and its facts answer every credential question.
@@ -40,17 +42,45 @@ impl GatewayCustody {
     ///
     /// # Errors
     /// Returns [`plakous_providers::transport::ConfigError`] when the key is not a header value.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn connect(
         endpoint: GatewayEndpoint,
         caller_key: Option<SensitiveBytes>,
         credential_headers: fn(&str) -> Option<&'static [&'static str]>,
     ) -> Result<Self, plakous_providers::transport::ConfigError> {
-        let relay = Arc::new(RelayClient::new(endpoint, caller_key)?);
+        Ok(Self::new(
+            RelayClient::new(endpoint, caller_key)?,
+            credential_headers,
+        ))
+    }
+
+    /// Custody through one host HTTP port dedicated to the gateway, presenting
+    /// the required caller key. See [`RelayClient::with_http_transport`] for
+    /// the port's fixed-origin and redirect policy.
+    ///
+    /// # Errors
+    /// Returns a configuration error when the key is not a header value.
+    pub fn with_http_transport(
+        port: Arc<dyn crate::runtime::HttpTransport + Send + Sync>,
+        caller_key: SensitiveBytes,
+        credential_headers: fn(&str) -> Option<&'static [&'static str]>,
+    ) -> Result<Self, plakous_providers::transport::ConfigError> {
+        Ok(Self::new(
+            RelayClient::with_http_transport(port, caller_key)?,
+            credential_headers,
+        ))
+    }
+
+    fn new(
+        relay: RelayClient,
+        credential_headers: fn(&str) -> Option<&'static [&'static str]>,
+    ) -> Self {
+        let relay = Arc::new(relay);
         let custodian = Arc::new(
             GatewayCustodian::new(Arc::clone(&relay), credential_headers)
                 .with_current_authority_for(&["codex", "grok"]),
         );
-        Ok(Self { relay, custodian })
+        Self { relay, custodian }
     }
 
     /// Where route clients send their exchanges: through the gateway.
@@ -250,6 +280,6 @@ where
     }
 }
 
-#[cfg(all(test, feature = "openai"))]
+#[cfg(all(test, feature = "gateway", feature = "openai"))]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;

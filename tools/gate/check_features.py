@@ -18,9 +18,9 @@ closure Cargo reports, the packages a named feature profile must not reach.
 This is what makes the facade's evaluator decoupling provable: `composition`
 buys Code Mode and the JavaScript sidecar and nothing else.
 
-Normally, thirteen `cargo check --lib` profiles prove feature-conditioned
-code: eleven facade resolutions and hosted without optional features and
-with `--all-features`. A rustc warning or error fails the run. Every public
+Named `cargo check --lib` profiles prove feature-conditioned code for the
+facade and hosted library, including their minimal and full selections.
+A rustc warning or error fails the run. Every public
 feature still has its closure witness.
 """
 
@@ -194,7 +194,8 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "claude", "plakous-providers/anthropic-native-auth"),
     ("plakous", "codex", "plakous-providers/openai-native-auth"),
     ("plakous", "grok", "plakous-providers/xai-native-auth"),
-    ("plakous", "gateway", "plakous-providers/auth-gateway"),
+    ("plakous", "gateway-client", "plakous-providers/auth-gateway"),
+    ("plakous", "gateway", "plakous-providers/auth-refresh"),
     ("plakous", "gateway", "plakous-providers/gateway-server"),
     ("plakous", "auth", "plakous-providers/auth"),
     ("plakous", "web-fetch", "plakous-providers/transport"),
@@ -344,6 +345,7 @@ FACADE_PROVIDER_SELECTIONS = {
     "grok": "xai",
     "auth": None,
     "gateway": None,
+    "gateway-client": None,
     "web-fetch": None,
     "mcp": None,
 }
@@ -873,6 +875,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
                 ("openai", ("openai",)),
                 ("openai-compat", ("openai-compat",)),
                 ("gateway", ("gateway",)),
+                ("gateway-client", ("gateway-client",)),
                 (
                     "api",
                     ("openai", "xai", "anthropic", "openrouter", "gateway", "sessions-sqlite"),

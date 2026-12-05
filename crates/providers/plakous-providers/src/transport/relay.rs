@@ -1,19 +1,20 @@
 //! The credential gateway relay client (spec 01 §7.5, §13.1).
 //!
-//! A [`Client`] made with [`Client::with_relay`] sends each exchange to a
+//! A relay client sends each exchange to a
 //! credential gateway as one relay request instead of to the provider. The
 //! request's custodied credential fields go out as `[name, null]` at their
 //! own position, the gateway fills them and makes the upstream exchange, and
-//! its frames come back as an ordinary [`Response`], so every protocol
+//! its frames come back as an ordinary provider response, so every protocol
 //! kernel parses relayed bytes with its usual code. How far each hop got is
 //! composed into one transmission fact (§13.1): the gateway reads the whole
 //! request before it dials upstream, so a relay request that was not sent
 //! whole was never sent upstream either.
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::gateway::protocol::envelope::{ExpectedFence, RelayEnvelope, RelayLimits};
 use crate::gateway::protocol::frame::{Frame, FrameDecoder, MAX_DATA_BYTES, RelayEnd};
@@ -28,14 +29,17 @@ use tokio::sync::OnceCell;
 
 use crate::gateway::protocol::frame::{WireFailureKind, WirePhase, WireTransmission};
 use crate::transport::{
-    Client, ConfigError, ErrorKind, ExchangeControl, Failure, Headers, LimitKind, Limits, Origin,
-    Phase, Request, Response, ResponseBody, SensitiveBytes, StatusCode, TransmissionFact,
+    ConfigError, ErrorKind, ExchangeControl, Failure, Headers, LimitKind, Limits, Origin, Phase,
+    Request, SensitiveBytes, StatusCode, TransmissionFact,
 };
 
 mod frames;
 
-use crate::transport::native::test_hop::{self, BeforeSend};
 use frames::RelayFrames;
+#[cfg(not(target_arch = "wasm32"))]
+use frames::RelayResponse;
+#[cfg(target_arch = "wasm32")]
+pub use frames::{RelayBodyFrame, RelayResponse};
 
 /// How many times one relay request is prepared again after the gateway
 /// proves it unsent because the credential's generation moved.
@@ -43,120 +47,116 @@ pub const MAX_FENCE_REPREPARATIONS: u32 = 2;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Where a credential gateway listens.
-#[derive(Clone)]
-pub enum GatewayEndpoint {
-    /// A same-user Unix socket.
-    Unix(PathBuf),
-    /// A TCP address (loopback or tailnet).
-    Tcp(SocketAddr),
-    /// An in-process gateway over an in-memory duplex.
-    InMemory(InMemoryGateway),
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{GatewayEndpoint, InMemoryGateway};
+
+use super::control::Instant;
+use super::host_http;
+#[cfg(target_arch = "wasm32")]
+use super::response_fields::{content_length, validate_response_headers};
+use plakous_model::HttpTransport;
+
+enum Carrier {
+    #[cfg(not(target_arch = "wasm32"))]
+    Native(super::Client),
+    Http {
+        port: Arc<dyn HttpTransport + Send + Sync>,
+        limits: Limits,
+    },
 }
 
-impl std::fmt::Debug for GatewayEndpoint {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Unix(_) => "GatewayEndpoint::Unix(<path>)",
-            Self::Tcp(_) => "GatewayEndpoint::Tcp(<address>)",
-            Self::InMemory(_) => "GatewayEndpoint::InMemory",
+impl Carrier {
+    fn with_limits(&self, limits: Limits) -> Result<Self, ConfigError> {
+        Ok(match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(client) => Self::Native(client.with_limits(limits)?),
+            Self::Http { port, .. } => Self::Http {
+                port: port.clone(),
+                limits,
+            },
         })
     }
-}
 
-/// An in-process gateway: each connection is one end of a fresh in-memory
-/// duplex, and the gateway is handed the other end to serve.
-#[derive(Clone)]
-pub struct InMemoryGateway {
-    accept: Arc<dyn Fn(tokio::io::DuplexStream) + Send + Sync>,
-}
+    fn limits(&self) -> &Limits {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(client) => client.limits(),
+            Self::Http { limits, .. } => limits,
+        }
+    }
 
-impl InMemoryGateway {
-    /// Bytes buffered in each direction of one in-memory connection.
-    pub const BUFFER_BYTES: usize = 256 * 1024;
-
-    /// A gateway that serves each new connection with `accept`, which must
-    /// not block (spawn the connection's server task).
-    #[must_use]
-    pub fn new(accept: impl Fn(tokio::io::DuplexStream) + Send + Sync + 'static) -> Self {
-        Self {
-            accept: Arc::new(accept),
+    async fn execute(
+        &self,
+        request: Request,
+        control: ExchangeControl,
+    ) -> Result<HopResponse, Failure> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(client) => client
+                .execute(request, control)
+                .await
+                .map(HopResponse::from_native),
+            Self::Http { port, limits } => {
+                // Each gateway request is a new HTTP exchange; the bound
+                // port does not expose socket checkout or reuse.
+                let control = control.with_fresh_connection(false);
+                let response = host_http::execute(port, limits, request, control).await?;
+                let status = response.status();
+                let marked = refusal_code(response.headers()).is_some();
+                let valid_head = if status == StatusCode::OK {
+                    !marked
+                } else {
+                    marked && (status.is_client_error() || status.is_server_error())
+                };
+                // A connector's error page cannot prove that a POST was
+                // refused before the gateway acted on it.
+                if !valid_head {
+                    let _ = response.into_body().close().await;
+                    return Err(lost(ErrorKind::InvalidResponse).with_cause("gateway_unmarked"));
+                }
+                Ok(HopResponse {
+                    status,
+                    headers: response.headers().clone(),
+                    body: HopBody::Http(response.into_body()),
+                })
+            }
         }
     }
 }
 
-/// What a gateway hop's connection dials instead of resolving its origin.
-struct Dial(GatewayEndpoint);
-
-impl crate::transport::native::hooks::Dialer for Dial {
-    fn dial(
-        &self,
-    ) -> crate::transport::native::hooks::HookFuture<
-        'static,
-        Result<Box<dyn crate::transport::native::hooks::DialedIo>, Failure>,
-    > {
-        let endpoint = self.0.clone();
-        Box::pin(async move {
-            let failed = |error: std::io::Error| {
-                let unreachable = matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                );
-                Failure::new(Phase::Connect, TransmissionFact::NotStarted, ErrorKind::Io)
-                    .with_io_cause_and_dial_proof(&error, unreachable)
-            };
-            Ok(match endpoint {
-                GatewayEndpoint::Unix(path) => Box::new(
-                    tokio::net::UnixStream::connect(path)
-                        .await
-                        .map_err(failed)?,
-                )
-                    as Box<dyn crate::transport::native::hooks::DialedIo>,
-                GatewayEndpoint::Tcp(address) => {
-                    let stream = tokio::net::TcpStream::connect(address)
-                        .await
-                        .map_err(failed)?;
-                    stream.set_nodelay(true).map_err(|error| {
-                        Failure::new(Phase::Connect, TransmissionFact::NotStarted, ErrorKind::Io)
-                            .with_io_cause(&error)
-                    })?;
-                    Box::new(stream)
-                }
-                GatewayEndpoint::InMemory(gateway) => Box::new(gateway.open()),
-            })
-        })
-    }
+struct HopResponse {
+    status: StatusCode,
+    headers: Headers,
+    body: HopBody,
 }
 
-impl Client {
-    /// Returns this client relaying every exchange through a credential
-    /// gateway (spec 01 §13.1), keeping its limits, policy, identity and
-    /// observer. Custodied credential fields ([`custodied_placeholder`]) go
-    /// out as `[name, null]` for the gateway to fill; a request without one
-    /// is refused unsent.
-    #[must_use]
-    pub fn with_relay(&self, relay: Arc<RelayClient>) -> Self {
-        self.with_relay_hook(relay)
-    }
+enum HopBody {
+    #[cfg(not(target_arch = "wasm32"))]
+    Native(Box<super::ResponseBody>),
+    Http(host_http::ResponseBody),
 }
 
-impl crate::transport::RouteTransport {
-    /// Through the credential gateway `relay` serves.
-    #[must_use]
-    pub fn relayed(relay: Arc<RelayClient>) -> Self {
-        Self(Some(relay))
+impl HopBody {
+    async fn next_chunk(&mut self) -> Option<Result<Bytes, Failure>> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(body) => body.next_chunk().await,
+            Self::Http(body) => body.next_chunk().await,
+        }
     }
-}
 
-impl crate::transport::native::hooks::Relay for RelayClient {
-    fn execute<'a>(
-        &'a self,
-        limits: &'a Limits,
-        request: Request,
-        control: ExchangeControl,
-        faults: test_hop::HopFaults,
-    ) -> crate::transport::native::hooks::HookFuture<'a, Result<Response, Failure>> {
-        Box::pin(self.relay(limits, request, control, faults))
+    async fn close(self) {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(body) => {
+                let _ = body.close().await;
+            }
+            Self::Http(body) => {
+                let _ = body.close().await;
+            }
+        }
     }
 }
 
@@ -201,15 +201,6 @@ impl Placeholder {
     }
 }
 
-impl InMemoryGateway {
-    /// Opens one in-memory connection and hands the gateway its far end.
-    pub(in crate::transport) fn open(&self) -> tokio::io::DuplexStream {
-        let (ours, theirs) = tokio::io::duplex(Self::BUFFER_BYTES);
-        (self.accept)(theirs);
-        ours
-    }
-}
-
 /// Why a facts, refresh, admin or versions call failed.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum RelayCallError {
@@ -233,7 +224,7 @@ pub enum RelayCallError {
 /// A client of one credential gateway: its endpoint, the caller key and the
 /// negotiated protocol version.
 pub struct RelayClient {
-    hop: Client,
+    hop: Carrier,
     key: Option<HeaderValue>,
     version: OnceCell<NegotiatedVersion>,
 }
@@ -268,16 +259,33 @@ mod test_support {
 }
 
 impl RelayClient {
-    /// A client of the gateway at `endpoint`, presenting `key` (a caller key,
-    /// `plakgw1.<id>.<secret>`) when one is given. A same-user Unix socket
-    /// peer without a key is the gateway's local administrator.
+    pub(crate) const fn is_bound_http(&self) -> bool {
+        matches!(self.hop, Carrier::Http { .. })
+    }
+
+    /// Binds a caller key to a host HTTP port dedicated to the gateway.
+    ///
+    /// The port receives only protocol requests at `http://gateway.invalid`.
+    /// It must route that origin to the selected gateway binding, without
+    /// redirects, retries, DNS fallback or caching. On wasm32 calls must be
+    /// polled in the host's local runtime scope.
     ///
     /// # Errors
-    /// Returns [`ConfigError`] when the key is not a header value.
-    pub fn new(
-        endpoint: GatewayEndpoint,
-        key: Option<SensitiveBytes>,
+    /// Returns [`ConfigError::InvalidCallerKey`] for an invalid header value.
+    pub fn with_http_transport(
+        port: Arc<dyn HttpTransport + Send + Sync>,
+        caller_key: SensitiveBytes,
     ) -> Result<Self, ConfigError> {
+        Self::for_carrier(
+            Carrier::Http {
+                port,
+                limits: hop_limits(&Limits::default()),
+            },
+            Some(caller_key),
+        )
+    }
+
+    fn for_carrier(hop: Carrier, key: Option<SensitiveBytes>) -> Result<Self, ConfigError> {
         let key = key
             .map(|key| {
                 let mut value = HeaderValue::from_maybe_shared(key.into_bytes())
@@ -286,12 +294,8 @@ impl RelayClient {
                 Ok(value)
             })
             .transpose()?;
-        let hop = Client::new_http1(hop_limits(&Limits::default()))?;
         Ok(Self {
-            // A carried version is not a live connection to that instance.
-            // Never dispatch a new call into a gateway socket that may be
-            // closing; a missing reply cannot prove the gateway did not act.
-            hop: hop.with_dialer(Arc::new(Dial(endpoint))),
+            hop,
             key,
             version: OnceCell::new(),
         })
@@ -385,7 +389,11 @@ impl RelayClient {
     /// A control for one call with the default call timeout.
     #[must_use]
     pub fn call_control() -> ExchangeControl {
-        ExchangeControl::new((tokio::time::Instant::now() + CALL_TIMEOUT).into_std())
+        #[cfg(not(target_arch = "wasm32"))]
+        let now = tokio::time::Instant::now().into_std();
+        #[cfg(target_arch = "wasm32")]
+        let now = Instant::now();
+        ExchangeControl::new(now + CALL_TIMEOUT)
     }
 
     async fn send(
@@ -410,13 +418,13 @@ impl RelayClient {
             .execute(request, control.clone())
             .await
             .map_err(RelayCallError::Transport)?;
-        let status = response.status();
-        let refused = refusal_code(response.headers());
+        let status = response.status;
+        let refused = refusal_code(&response.headers);
         if refused.as_deref() == Some("busy") && status == StatusCode::REQUEST_TIMEOUT {
-            let _ = response.into_body().close().await;
+            response.body.close().await;
             return Err(RelayCallError::Transport(request_body_timeout()));
         }
-        let body = read_all(response.into_body(), call::MAX_CALL_BYTES)
+        let body = read_all(response.body, call::MAX_CALL_BYTES)
             .await
             .map_err(RelayCallError::Transport)?;
         if let Some(code) = refused {
@@ -448,16 +456,34 @@ impl RelayClient {
         headers
     }
 
-    /// Relays one exchange; see the module documentation. Each relay
-    /// request takes the gateway-hop fault `faults` selects for the logical
-    /// upstream, through the same hop mapping as a real hop event.
-    async fn relay(
+    #[cfg(target_arch = "wasm32")]
+    /// Relays a prepared request through this gateway, with no direct fallback.
+    ///
+    /// # Errors
+    /// Returns the gateway refusal or measured transport failure.
+    pub async fn execute(
         &self,
         limits: &Limits,
         request: Request,
         control: ExchangeControl,
-        faults: test_hop::HopFaults,
-    ) -> Result<Response, Failure> {
+    ) -> Result<RelayResponse, Failure> {
+        request.validate(limits).map_err(|error| {
+            let kind = match error {
+                super::RequestError::LimitExceeded(kind) => ErrorKind::LimitExceeded(kind),
+                _ => ErrorKind::Protocol,
+            };
+            unsent(kind, "relay_request")
+        })?;
+        self.relay(limits, request, control, BoundExchange).await
+    }
+
+    async fn relay<E: RelayExchange>(
+        &self,
+        limits: &Limits,
+        request: Request,
+        control: ExchangeControl,
+        exchange: E,
+    ) -> Result<E::Response, Failure> {
         let (origin, method, path_and_query, headers, body) = request.into_parts();
         let prepared = Prepared::new(&headers)?;
         let scheme = if origin.is_loopback_http() {
@@ -511,18 +537,22 @@ impl RelayClient {
                     "relay_request",
                 )
             })?;
-            let fault = test_hop::select(
-                &faults,
-                origin.host(),
-                path_and_query.as_str(),
-                &control,
-                hop.limits(),
-            )
-            .await?;
-            match exchange_hop(&hop, hop_request, limits, &control, fault).await? {
-                Answer::Relayed(response) => return Ok(*response),
+            let exchange_attempt = RelayAttempt {
+                hop: &hop,
+                request: hop_request,
+                limits,
+                control: &control,
+                #[cfg(not(target_arch = "wasm32"))]
+                upstream_host: origin.host(),
+                #[cfg(not(target_arch = "wasm32"))]
+                upstream_path: path_and_query.as_str(),
+            };
+            match exchange.send(exchange_attempt).await? {
+                Answer::Relayed(response) => return Ok(response),
                 Answer::Refused(GatewayRefusal::FenceMoved { facts })
-                    if !control.exact_fence() && attempt < MAX_FENCE_REPREPARATIONS =>
+                    if !control.exact_fence()
+                        && attempt < MAX_FENCE_REPREPARATIONS
+                        && facts.account == prepared.account =>
                 {
                     let Some(moved) = facts.expected_fence().filter(|moved| {
                         moved.account_binding == expected.account_binding
@@ -536,6 +566,43 @@ impl RelayClient {
                 Answer::Refused(refusal) => return Err(refusal_failure(&refusal)),
             }
         }
+    }
+}
+
+struct RelayAttempt<'a> {
+    hop: &'a Carrier,
+    request: Request,
+    limits: &'a Limits,
+    control: &'a ExchangeControl,
+    #[cfg(not(target_arch = "wasm32"))]
+    upstream_host: &'a str,
+    #[cfg(not(target_arch = "wasm32"))]
+    upstream_path: &'a str,
+}
+
+trait RelayExchange {
+    type Response;
+
+    fn send(
+        &self,
+        attempt: RelayAttempt<'_>,
+    ) -> impl Future<Output = Result<Answer<Self::Response>, Failure>> + Send;
+}
+
+#[cfg(target_arch = "wasm32")]
+struct BoundExchange;
+
+#[cfg(target_arch = "wasm32")]
+impl RelayExchange for BoundExchange {
+    type Response = RelayResponse;
+
+    async fn send(&self, attempt: RelayAttempt<'_>) -> Result<Answer<Self::Response>, Failure> {
+        let response = attempt
+            .hop
+            .execute(attempt.request, attempt.control.clone())
+            .await
+            .map_err(hop_failure)?;
+        answer(response, attempt.limits, attempt.control, false).await
     }
 }
 
@@ -579,85 +646,51 @@ impl Prepared {
     }
 }
 
-enum Answer {
-    Relayed(Box<Response>),
+enum Answer<T> {
+    Relayed(T),
     Refused(GatewayRefusal),
-}
-
-/// Sends one relay request on `hop` and reads the gateway's answer, with
-/// the gateway-hop fault `fault` in place of, or on top of, the real event.
-async fn exchange_hop(
-    hop: &Client,
-    request: Request,
-    limits: &Limits,
-    control: &ExchangeControl,
-    mut fault: test_hop::Selection,
-) -> Result<Answer, Failure> {
-    let response = match test_hop::before_send(&mut fault) {
-        BeforeSend::Fail(failure) => return Err(hop_failure(failure)),
-        BeforeSend::Answer(answer) => *answer,
-        BeforeSend::Send => hop
-            .execute(request, control.clone())
-            .await
-            .map_err(hop_failure)?,
-    };
-    if test_hop::lost_before_head(&fault) {
-        let _ = response.into_body().close().await;
-        return Err(lost(ErrorKind::Io).with_cause("gateway_lost"));
-    }
-    Ok(
-        match answer(response, limits, control, test_hop::cut_after_head(&fault)).await? {
-            Answer::Relayed(response) => {
-                Answer::Relayed(Box::new(test_hop::relayed(fault, *response)))
-            }
-            refused @ Answer::Refused(_) => refused,
-        },
-    )
 }
 
 /// Reads the gateway's answer to one relay request: frames up to the
 /// upstream head, or its refusal. `cut_after_head` drops the hop right after
 /// the head (a gateway-hop fault).
 async fn answer(
-    response: Response,
+    response: HopResponse,
     limits: &Limits,
     control: &ExchangeControl,
     cut_after_head: bool,
-) -> Result<Answer, Failure> {
-    if let Some(code) = refusal_code(response.headers()) {
-        if code == "busy" && response.status() == StatusCode::REQUEST_TIMEOUT {
-            let _ = response.into_body().close().await;
+) -> Result<Answer<RelayResponse>, Failure> {
+    if let Some(code) = refusal_code(&response.headers) {
+        if code == "busy" && response.status == StatusCode::REQUEST_TIMEOUT {
+            response.body.close().await;
             return Err(request_body_timeout());
         }
-        let body = read_all(response.into_body(), call::MAX_CALL_BYTES)
+        let body = read_all(response.body, call::MAX_CALL_BYTES)
             .await
             .ok()
             .flatten()
             .unwrap_or_default();
         return Ok(Answer::Refused(decode_refusal(&code, &body)));
     }
-    let relayed_frames = response.status() == StatusCode::OK
+    let relayed_frames = response.status == StatusCode::OK
         && response
-            .headers()
+            .headers
             .get(&http::header::CONTENT_TYPE)
             .is_some_and(|value| {
                 value.as_bytes() == crate::gateway::protocol::RELAY_FRAMES_CONTENT_TYPE.as_bytes()
             });
     if !relayed_frames {
-        let _ = response.into_body().close().await;
+        response.body.close().await;
         return Err(lost(ErrorKind::InvalidResponse).with_cause("gateway_unmarked"));
     }
     let mut frames = RelayFrames::new(
-        response.into_body(),
+        response.body,
         FrameDecoder::new(u64::try_from(limits.max_response_body_bytes).unwrap_or(u64::MAX)),
     );
     let head_deadline = (Instant::now() + limits.response_head_timeout).min(control.deadline());
-    let first = tokio::time::timeout_at(
-        tokio::time::Instant::from_std(head_deadline),
-        frames.first(),
-    )
-    .await
-    .map_err(|_| lost(ErrorKind::DeadlineExceeded))??;
+    let first = timeout_at(head_deadline, frames.first())
+        .await
+        .ok_or_else(|| lost(ErrorKind::DeadlineExceeded))??;
     match first {
         Frame::Head(head) => {
             if cut_after_head {
@@ -667,14 +700,27 @@ async fn answer(
                 StatusCode::from_u16(head.status).map_err(|_| lost(ErrorKind::InvalidResponse))?;
             let headers =
                 header_map(&head.headers).ok_or_else(|| lost(ErrorKind::InvalidResponse))?;
-            crate::transport::native::hooks::hooked_response(
+            #[cfg(target_arch = "wasm32")]
+            {
+                validate_response_headers(&headers, limits).map_err(lost)?;
+                if status == StatusCode::SWITCHING_PROTOCOLS {
+                    return Err(lost(ErrorKind::InvalidResponse));
+                }
+                if content_length(&headers).is_some_and(|length| {
+                    length > u64::try_from(limits.max_response_body_bytes).unwrap_or(u64::MAX)
+                }) {
+                    return Err(lost(ErrorKind::LimitExceeded(LimitKind::ResponseBodyBytes)));
+                }
+            }
+            Ok(Answer::Relayed(RelayResponse {
                 status,
                 headers,
-                Box::new(frames),
-                control.clone(),
-                limits,
-            )
-            .map(|response| Answer::Relayed(Box::new(response)))
+                frames,
+                #[cfg(target_arch = "wasm32")]
+                control: control.clone(),
+                #[cfg(target_arch = "wasm32")]
+                limits: limits.clone(),
+            }))
         }
         Frame::End(RelayEnd::UpstreamFailed {
             phase,
@@ -722,12 +768,12 @@ fn decode_refusal(code: &str, body: &[u8]) -> GatewayRefusal {
 }
 
 /// Reads a whole bounded body; `None` when it is longer than `limit`.
-async fn read_all(mut body: ResponseBody, limit: usize) -> Result<Option<Vec<u8>>, Failure> {
+async fn read_all(mut body: HopBody, limit: usize) -> Result<Option<Vec<u8>>, Failure> {
     let mut bytes = Vec::new();
     while let Some(chunk) = body.next_chunk().await {
         let chunk = chunk?;
         if bytes.len() + chunk.len() > limit {
-            let _ = body.close().await;
+            body.close().await;
             return Ok(None);
         }
         bytes.extend_from_slice(&chunk);
@@ -777,6 +823,35 @@ fn relay_limits(limits: &Limits) -> RelayLimits {
     }
 }
 
+async fn timeout_at<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokio::time::timeout_at(deadline.into(), future).await.ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        plakous_model::local_runtime::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            future,
+        )
+        .await
+        .ok()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn deadline_unix_ms(deadline: Instant) -> Option<u64> {
+    let now = plakous_model::local_runtime::wall_now()?;
+    let elapsed = Duration::new(now.seconds(), now.nanoseconds());
+    u64::try_from(
+        elapsed
+            .checked_add(deadline.saturating_duration_since(Instant::now()))?
+            .as_millis(),
+    )
+    .ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn deadline_unix_ms(deadline: Instant) -> Option<u64> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     let at = SystemTime::now().checked_add(remaining)?;
@@ -913,11 +988,17 @@ pub(in crate::transport) const fn kind_from_wire(kind: WireFailureKind) -> Error
 
 /// A wire header list as a header map, in order. `None` when a name or
 /// value is not a valid HTTP field.
-pub(in crate::transport) fn header_map(headers: &[WireHeader]) -> Option<HeaderMap> {
+fn header_map(headers: &[WireHeader]) -> Option<HeaderMap> {
     let mut map = HeaderMap::with_capacity(headers.len());
     for header in headers {
         let name = HeaderName::from_bytes(header.name().as_bytes()).ok()?;
         let value = HeaderValue::from_bytes(header.value()).ok()?;
+        #[cfg(target_arch = "wasm32")]
+        let value = {
+            let mut value = value;
+            value.set_sensitive(true);
+            value
+        };
         map.append(name, value);
     }
     Some(map)

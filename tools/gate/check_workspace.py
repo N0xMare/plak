@@ -55,6 +55,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "default",
         "full",
         "gateway",
+        "gateway-client",
         "mcp",
         "codex",
         "grok",
@@ -200,7 +201,10 @@ PORTABLE_CRATES = (
     "plakous-agent",
 )
 PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner",)
-PORTABLE_FEATURE_LIBRARIES = {"plakous-providers": "gateway-protocol"}
+PORTABLE_FEATURE_LIBRARIES = {
+    "plakous-providers": "gateway-protocol",
+    "plakous": "gateway-client",
+}
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(
     {

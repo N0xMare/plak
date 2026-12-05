@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{HeaderMap, Response as WireResponse, Version};
+use http::{Response as WireResponse, Version};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 
@@ -19,7 +19,7 @@ const PROTOCOL_TERMINAL_DRAIN_MAX_BYTES: usize = 16 * 1024;
 
 use crate::transport::ExchangeTerminal;
 use crate::transport::observation::Observation;
-use crate::transport::request::header_bytes;
+use crate::transport::response_fields::{content_length, validate_response_headers};
 use crate::transport::{
     Bytes as PublicBytes, ConnectionUse, ErrorKind, ExchangeControl, Failure, Headers, LimitKind,
     Phase, RequestError, StatusCode, TransmissionFact, WireProtocol,
@@ -703,13 +703,6 @@ impl ResponseBody {
     }
 }
 
-pub(super) fn content_length(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get(http::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
-}
-
 fn validate_response_version(version: Version) -> Result<(), Failure> {
     if matches!(
         version,
@@ -723,19 +716,6 @@ fn validate_response_version(version: Version) -> Result<(), Failure> {
             ErrorKind::InvalidResponse,
         ))
     }
-}
-
-pub(super) fn validate_response_headers(
-    headers: &HeaderMap,
-    limits: &Limits,
-) -> Result<(), ErrorKind> {
-    if headers.len() > limits.max_response_headers {
-        return Err(ErrorKind::LimitExceeded(LimitKind::ResponseHeaderCount));
-    }
-    if header_bytes(headers).is_none_or(|bytes| bytes > limits.max_response_header_bytes) {
-        return Err(ErrorKind::LimitExceeded(LimitKind::ResponseHeaderBytes));
-    }
-    Ok(())
 }
 
 pub(super) fn request_error_kind(error: &RequestError) -> ErrorKind {

@@ -1,7 +1,10 @@
+#[cfg(target_arch = "wasm32")]
+pub(crate) use plakous_model::local_runtime::Instant;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use std::time::Instant;
 
 use tokio::sync::Notify;
 
@@ -76,7 +79,7 @@ pub struct ExchangeControl {
     deadline: Instant,
     body_deadline: Option<Instant>,
     fresh_connection: bool,
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    #[cfg(feature = "gateway-client")]
     exact_fence: bool,
 }
 
@@ -95,7 +98,7 @@ impl ExchangeControl {
             deadline,
             body_deadline: Some(deadline),
             fresh_connection: false,
-            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+            #[cfg(feature = "gateway-client")]
             exact_fence: false,
         }
     }
@@ -110,7 +113,7 @@ impl ExchangeControl {
             deadline,
             body_deadline: None,
             fresh_connection: false,
-            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+            #[cfg(feature = "gateway-client")]
             exact_fence: false,
         }
     }
@@ -123,14 +126,14 @@ impl ExchangeControl {
     }
 
     /// Refuse a changed gateway fence instead of using a newer generation.
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    #[cfg(feature = "gateway-client")]
     #[must_use]
     pub const fn with_exact_fence(mut self) -> Self {
         self.exact_fence = true;
         self
     }
 
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    #[cfg(feature = "gateway-client")]
     pub(in crate::transport) const fn exact_fence(&self) -> bool {
         self.exact_fence
     }
@@ -143,7 +146,11 @@ impl ExchangeControl {
         self
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(
+        not(target_arch = "wasm32"),
+        feature = "gateway-client",
+        feature = "exchange"
+    ))]
     pub(in crate::transport) const fn fresh_connection(&self) -> bool {
         self.fresh_connection
     }

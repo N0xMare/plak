@@ -4046,8 +4046,15 @@ the old host serves, then carry the host and replace its unit (see the
 gateway user guide).
 
 An already-serving host's ordinary turn can wait out the listener gap while
-acquiring authority before dispatch, up to the caller-side bound in chapter
-01 section 7.5. The wait does not restart a relayed request that went upstream.
+acquiring authority over a native socket before dispatch, up to the
+caller-side bound in chapter 01 section 7.5. A bound Workers VPC caller
+cannot infer that listener gap from a failed fetch; only marked Busy on
+read-only facts or version discovery enters its preparation wait. Neither
+wait restarts a relayed request.
+
+A Workers VPC binding carries the same HTTP account and relay exchanges
+(chapter 04 section 2.11). Once its single TCP listener is on loopback,
+a VPC-exposed gateway cannot also serve remote native hosts over tailnet TCP.
 
 The host reads its own `config.toml` once at startup; project overlays cannot
 select the gateway. Every route, subscription, console operation, carry probe

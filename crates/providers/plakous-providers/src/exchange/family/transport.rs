@@ -11,26 +11,12 @@ use crate::exchange::{Cancellable, cancellable};
 
 use super::host::wait_deadline;
 use super::{Client, Generation, Response, ResponseBody};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::ExchangeControl;
-
-#[cfg(not(target_arch = "wasm32"))]
-type Control = ExchangeControl;
-#[cfg(target_arch = "wasm32")]
-type Control = LocalControl;
-
-#[cfg(target_arch = "wasm32")]
-pub(super) struct LocalControl {
-    pub(super) head_deadline: Instant,
-    pub(super) body_deadline: Option<Instant>,
-    pub(super) fresh_connection: bool,
-    pub(super) cancellation: HttpCancellationToken,
-}
 
 /// One physical HTTP dispatch and its joined cancellation token.
 pub struct GenerationTransport {
     deadline: Instant,
-    control: Control,
+    control: ExchangeControl,
     cancellation: HttpCancellationToken,
 }
 
@@ -39,22 +25,17 @@ impl GenerationTransport {
     #[must_use]
     pub fn new(generation: &Generation, body_deadline: Option<Instant>) -> Self {
         let cancellation = HttpCancellationToken::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let head_deadline = generation.deadline.into_std();
+        #[cfg(target_arch = "wasm32")]
+        let head_deadline = generation.deadline;
+        #[cfg(not(target_arch = "wasm32"))]
+        let body_deadline = body_deadline.map(Instant::into_std);
         Self {
             deadline: generation.deadline,
-            #[cfg(target_arch = "wasm32")]
-            control: LocalControl {
-                head_deadline: generation.deadline,
-                body_deadline,
-                fresh_connection: generation.fresh_connection,
-                cancellation: cancellation.clone(),
-            },
-            #[cfg(not(target_arch = "wasm32"))]
-            control: ExchangeControl::streaming(
-                generation.deadline.into_std(),
-                cancellation.clone(),
-            )
-            .with_body_deadline(body_deadline.map(Instant::into_std))
-            .with_fresh_connection(generation.fresh_connection),
+            control: ExchangeControl::streaming(head_deadline, cancellation.clone())
+                .with_body_deadline(body_deadline)
+                .with_fresh_connection(generation.fresh_connection),
             cancellation,
         }
     }

@@ -440,16 +440,16 @@ pub mod runner {
     feature = "codex",
     feature = "grok",
     feature = "claude",
-    feature = "gateway"
+    feature = "gateway-client"
 ))]
 #[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod custody;
 
 /// Unsupported credential gateway seam for official hosting (spec 01 §7.1,
 /// §7.5, §13.1): the custody seam, the wire protocol, the relay client and
 /// remote custodian, and the relay server core over local custody.
-#[cfg(feature = "gateway")]
+#[cfg(feature = "gateway-client")]
 #[doc(hidden)]
 pub mod gateway;
 
@@ -552,11 +552,12 @@ pub mod auth {
     pub use plakous_providers::auth::private_temps;
     pub use plakous_providers::auth::{
         AccountBinding, AuthSingleFlight, CallbackBinding, CredentialFence, CredentialGeneration,
-        CredentialRecord, CredentialSlotId, CredentialStatus, ExposeSecret,
-        OfflineCredentialLifecycle, PkceS256, PrivateCredentialStore, SecretBytes, SecretString,
-        SecretStringExt, SubscriptionIntegrationProfileId, generate_oauth_correlation_token,
-        oauth_pins, oauth_workflow,
+        CredentialSlotId, CredentialStatus, ExposeSecret, OfflineCredentialLifecycle, PkceS256,
+        SecretBytes, SecretString, SecretStringExt, SubscriptionIntegrationProfileId,
+        generate_oauth_correlation_token, oauth_pins, oauth_workflow,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use plakous_providers::auth::{CredentialRecord, PrivateCredentialStore};
 }
 
 /// Shared injected API-key secrets and exact-route generation sources.

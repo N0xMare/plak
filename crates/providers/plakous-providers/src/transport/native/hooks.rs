@@ -10,8 +10,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use http::{HeaderMap, Version};
 
-use super::response::{content_length, validate_response_headers};
 use super::{BodySource, ConnectionTask, ResponseBody};
+use crate::transport::response_fields::{content_length, validate_response_headers};
 use crate::transport::{
     ErrorKind, ExchangeControl, Failure, Headers, LimitKind, Limits, Phase, Request, Response,
     StatusCode, TransmissionFact, WireProtocol,

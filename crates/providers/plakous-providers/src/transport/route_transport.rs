@@ -3,15 +3,22 @@
 
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::Client;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::native::hooks::Relay;
+#[cfg(target_arch = "wasm32")]
+use crate::transport::relay::RelayClient;
 
 /// How a route's client reaches upstream. The route still builds its own
 /// client with its own limits, policy and identity; the transport decides
 /// only whether its exchanges go directly upstream or through a credential
 /// gateway, which then fills the custodied credential fields.
 #[derive(Clone, Default)]
-pub struct RouteTransport(pub(in crate::transport) Option<Arc<dyn Relay>>);
+pub struct RouteTransport(
+    #[cfg(not(target_arch = "wasm32"))] pub(in crate::transport) Option<Arc<dyn Relay>>,
+    #[cfg(target_arch = "wasm32")] pub(in crate::transport) Option<Arc<RelayClient>>,
+);
 
 impl RouteTransport {
     /// Directly upstream: the route's client unchanged.
@@ -27,6 +34,7 @@ impl RouteTransport {
     }
 
     /// `client` taking this transport.
+    #[cfg(not(target_arch = "wasm32"))]
     #[doc(hidden)]
     #[must_use]
     pub fn client(&self, client: Client) -> Client {
@@ -34,6 +42,20 @@ impl RouteTransport {
             None => client,
             Some(relay) => client.with_relay_hook(Arc::clone(relay)),
         }
+    }
+
+    /// Through the bound HTTP gateway.
+    #[cfg(target_arch = "wasm32")]
+    #[must_use]
+    pub fn relayed(relay: Arc<RelayClient>) -> Self {
+        Self(Some(relay))
+    }
+
+    /// Gateway used by the portable route, if any.
+    #[cfg(target_arch = "wasm32")]
+    #[must_use]
+    pub const fn gateway(&self) -> Option<&Arc<RelayClient>> {
+        self.0.as_ref()
     }
 }
 

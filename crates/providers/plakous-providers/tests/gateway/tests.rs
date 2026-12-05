@@ -401,7 +401,7 @@ fn digest() -> TestResult<plakous_providers::gateway::protocol::HexDigest> {
     )?)
 }
 
-fn facts() -> TestResult<AccountFacts> {
+pub(super) fn facts() -> TestResult<AccountFacts> {
     Ok(AccountFacts {
         account: plakous_providers::gateway::protocol::GatewayAccount::new(ACCOUNT)?,
         instance: plakous_providers::gateway::protocol::UuidText::new(

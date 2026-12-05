@@ -280,7 +280,7 @@ impl Request {
         &self.body
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
     pub(in crate::transport) fn validate(&self, limits: &Limits) -> Result<(), RequestError> {
         validate_headers(&self.headers.0, &self.origin, self.body.len(), limits)?;
         if self.body.len() > limits.max_request_body_bytes {
@@ -289,7 +289,7 @@ impl Request {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
     pub(in crate::transport) fn into_parts(self) -> (Origin, Method, PathAndQuery, Headers, Bytes) {
         (
             self.origin,

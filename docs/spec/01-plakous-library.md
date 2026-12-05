@@ -2753,8 +2753,11 @@ only through `plakous_providers::auth::custody` and `RouteTransport`.
 Caller and gateway speak
 current and immediately previous versions; changes to endpoint, encoding or
 binding facts bump the version. Code and golden files pin both encodings.
-Open a fresh HTTP/1.1 connection per gateway exchange and negotiate the
-highest common version once.
+Negotiate the highest common version once per custody. Native socket carriers
+open a fresh HTTP/1.1 connection per exchange. A bound HTTP carrier sends the
+same method, path, headers and body and exposes a streaming response without
+requiring caller-owned sockets. No redirect, carrier-level retry or fallback;
+only the preparation wait below repeats a call.
 The protocol owns endpoint, key/header, scope and frame values. Caller
 scopes restrict operation and account shapes independent of provider and
 keys restrict arriving networks. Secret admin input/output is zeroized
@@ -2791,7 +2794,8 @@ refresh. Both views share the store and writer lock; other encodings do
 not change. Current Codex and Grok require v2, never v1 authority.
 
 `transport::Client::execute` remains the sole send point. Relay retains its
-limits, policy and behavior identity over Unix, TCP or in-memory carrier.
+limits, policy and behavior identity over Unix, TCP, in-memory or bound HTTP
+carrier.
 Fetch gateway facts and refresh per call; credential placeholders bind the
 account and fence. Direct placeholder or a relay without one refuses unsent.
 The provider-blind server checks version, then delegates caller
@@ -2809,7 +2813,10 @@ Failed write, missing reply or ambiguous send cannot retry. Auth and policy
 refusals stop immediately; missing native credentials can park (Section
 5.4). Between attempts release shared slot and per-session gate, reacquiring
 before the same acquisition resumes. Cancel, shutdown or lease loss interrupts.
-Exhaustion is Unavailable at Preparation without dispatch. Do not rerun the
+Exhaustion is Unavailable at Preparation without dispatch. On a bound
+carrier, the same preparation wait applies only to authenticated, marked
+Busy for read-only facts or version discovery; opaque connector or binding
+failures do not prove a refused dial and do not enter that wait. Do not rerun the
 whole authority check, change routes or relax exact-URL authorization. Never
 wait on inference relays, after dispatch or during paid compaction.
 
@@ -7733,11 +7740,14 @@ a bare label alone does not trigger assignment redaction.
 Sanitization stays idempotent through decode and encode.
 
 A relayed exchange (Section 7.5) composes the two hops into one transmission
-fact on facts, not phases. The caller opens a fresh HTTP/1.1 connection for each
-gateway request, including version negotiation, JSON calls and relay envelopes.
-A negotiated version is cached, not a connection. A new request never uses a
-caller socket left idle by a previous call or gateway instance. TCP gateway
-dials set `TCP_NODELAY`. When the gateway closes its listeners at drain start, a
+fact on facts, not phases. Native socket callers open a fresh HTTP/1.1
+connection per gateway request, including version negotiation, JSON calls and
+relay envelopes. A negotiated version is cached, not a connection. TCP gateway
+dials set `TCP_NODELAY`. A bound carrier failure proven local before submission
+is `NotStarted`; an opaque connector or binding failure after submission is
+`RequestWriteOrResponseHead`/`MayHaveTransmitted`. It cannot report partial
+write evidence. An interruption after the provider Head remains a response
+body failure. When the gateway closes its listeners at drain start, a
 fresh dial refused locally fails at `Connect` with `NotStarted`, before any
 relay request can be sent. A gateway hop that failed before the gateway could
 hold the whole relay request (`NotStarted` or `RequestIncomplete`) is an

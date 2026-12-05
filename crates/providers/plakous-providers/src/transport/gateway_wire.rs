@@ -7,6 +7,9 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// A fresh random version 4 UUID.
 pub(in crate::transport) fn random_uuid() -> Option<UuidText> {
     let mut bytes = [0_u8; 16];
+    #[cfg(target_arch = "wasm32")]
+    getrandom::fill(&mut bytes).ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
     rustls::crypto::ring::default_provider()
         .secure_random
         .fill(&mut bytes)

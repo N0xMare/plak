@@ -323,7 +323,7 @@ impl Failure {
     }
 
     /// Names a closed cause category the transport itself decided.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
     pub(in crate::transport) const fn with_cause(mut self, cause: &'static str) -> Self {
         self.cause = Some(cause);
         self

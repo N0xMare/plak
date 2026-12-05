@@ -20,7 +20,7 @@ class = "published-internal"
 default = []
 transport = [
     "dep:bytes", "dep:futures-util", "futures-util/std", "dep:http", "dep:thiserror",
-    "dep:tokio", "tokio/sync", "dep:zeroize",
+    "dep:tokio", "tokio/sync", "dep:zeroize", "dep:plakous-model",
     "dep:h2", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util",
     "dep:rustls", "dep:sha2", "dep:tokio-rustls", "dep:webpki-roots",
 ]
@@ -31,9 +31,9 @@ auth = [
 ]
 auth-refresh = ["auth", "transport", "tokio/io-util", "tokio/net", "tokio/rt", "tokio/time"]
 auth-jwt = ["auth-refresh", "dep:jsonwebtoken", "dep:ring"]
-auth-gateway = ["auth-refresh", "gateway-client"]
+auth-gateway = ["auth", "gateway-client"]
 gateway-protocol = ["dep:base64", "dep:serde", "dep:serde_json", "dep:zeroize"]
-gateway-client = ["transport", "gateway-protocol", "tokio/io-util"]
+gateway-client = ["transport", "gateway-protocol", "dep:getrandom", "futures-util/async-await", "tokio/macros", "tokio/io-util"]
 gateway-server = ["transport", "gateway-protocol", "hyper/server", "tokio/io-util"]
 exchange = [
     "transport", "dep:plakous-model", "dep:futures-channel", "futures-util/sink",
@@ -91,6 +91,9 @@ unicode-general-category = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 h2 = { workspace = true, optional = true }

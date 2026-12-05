@@ -422,10 +422,17 @@ terminal content. Process display follows §5.
 
 ### 2.11 Gateway listeners
 
-No TLS. Unix verifies same UID; absent caller key there means local
+The native listeners do not terminate TLS. Unix verifies same UID; absent caller key there means local
 admin. TCP requires an assigned loopback/tailnet address unless explicitly
 allowed, never wildcard, and always a source-scoped caller key. Hash
 caller keys and compare in constant time; unauthenticated errors are bare.
+A Workers VPC service binding reaches the gateway through a private
+Cloudflare Tunnel without a public gateway hostname. The connector MUST
+target the gateway's single TCP listener on loopback, never its Unix
+socket. The distinct hosted caller key is the sole caller authority on
+that path. Scope it to the actual loopback peer and permitted operations
+and accounts. Loopback does not identify the connector; forwarded headers,
+tunnel access and the service binding confer no caller or local-admin authority.
 Remote admin may log in a vacant slot or re-login the same provider
 account only. Non-vacant unreadable state is not vacant. Pin the account
 at start, compare under store lock and fence at completion; a replacement
@@ -604,8 +611,9 @@ an off-table origin, path, method or query, a reserved or hop-by-hop header,
 a plain entry reusing a custodied name and a malformed header are refused
 before any upstream byte. Token, device, JWKS, userinfo and OAuth discovery
 endpoints are never relayable. The only profile pin is the Claude
-subscription allowance's read-only account profile. The caller opens a fresh
-HTTP/1.1 connection for each gateway request; a lost reply after possible admission
+subscription allowance's read-only account profile. The caller uses the
+configured carrier without redirects or fallback (chapter 01 §7.5).
+A lost reply after possible admission
 is not proof of an unsent request and does not authorize a relay-client
 resend. The gateway follows no redirect (a 3xx is relayed unchanged) and
 never retries an upstream request. An idle upstream socket may be reused
