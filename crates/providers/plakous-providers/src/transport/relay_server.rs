@@ -928,7 +928,7 @@ impl<S: GatewayService> ServerInner<S> {
         drop(buffer_hold);
         record.outcome = match outcome {
             None => RelayOutcome::Abandoned,
-            Some(None) => sink.stop_outcome(),
+            Some(None) => sink.interrupted(cut.as_ref()).unwrap_or(RelayOutcome::Cut),
             Some(Some(Err(failure))) => {
                 record.upstream_failure = Some(failure);
                 let _ = send(&sink, &upstream_failed(failure)).await;
@@ -944,7 +944,7 @@ impl<S: GatewayService> ServerInner<S> {
                 stream(response, max_chunk, &control, &mut record).await
             }
         };
-        if sink.owner_cancelled() {
+        if sink.owner_cancelled() && record.outcome != RelayOutcome::Cut {
             record.outcome = RelayOutcome::Cancelled;
         }
         record.duration = started.elapsed();
@@ -1010,7 +1010,7 @@ async fn stream(
     };
     if sender.send(Bytes::from(head), false).await.is_err() {
         cancellation.cancel();
-        return RelayOutcome::Abandoned;
+        return sender.interrupted(cut).unwrap_or(RelayOutcome::Abandoned);
     }
     let mut body = response.into_body();
     let mut chunker = Chunker::new(event_stream, max_chunk);
@@ -1028,7 +1028,7 @@ async fn stream(
             () = sender.stopped(cut) => {
                 cancellation.cancel();
                 let _ = send(sender, &Frame::End(RelayEnd::Cancelled {})).await;
-                return sender.stop_outcome();
+                return sender.interrupted(cut).unwrap_or(RelayOutcome::Cut);
             }
             next = body.next_chunk() => next,
         };
@@ -1053,6 +1053,9 @@ async fn stream(
             if send(sender, &frame).await.is_err() {
                 if matches!(sender, Sink::Journal(_)) {
                     cancellation.cancel();
+                    if let Some(outcome) = sender.interrupted(cut) {
+                        return outcome;
+                    }
                     let failure = Failure::new(
                         Phase::ResponseBody,
                         TransmissionFact::MayHaveTransmitted,

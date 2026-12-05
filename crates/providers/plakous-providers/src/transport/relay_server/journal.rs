@@ -393,7 +393,10 @@ impl Producer {
         if self.0.cut.is_cancelled() || !matches!(state.phase, StatePhase::Active) {
             return Err(());
         }
-        if terminal && self.0.cancel.is_cancelled() {
+        if self.0.cancel.is_cancelled() {
+            if !terminal {
+                return Err(());
+            }
             bytes = Bytes::from(
                 Frame::End(RelayEnd::Cancelled {})
                     .encode()

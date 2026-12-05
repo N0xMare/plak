@@ -100,3 +100,18 @@ async fn cut_purges_frames_and_reservations_charge_bounded_capacity() {
     assert!(allocate(&records, "caller").is_ok());
     assert!(unclaimed.claim().is_err());
 }
+
+#[tokio::test(start_paused = true)]
+async fn active_cancel_cannot_deliver_new_data_or_record_complete() {
+    let records = Records::default();
+    let journal = allocate(&records, "caller").unwrap();
+    let (producer, mut reader) = journal.claim().unwrap();
+    assert!(matches!(journal.cancel(), Ok(Cancelled::Claimed)));
+    assert!(producer.append(Bytes::from_static(b"late"), false).is_err());
+    producer
+        .append(Bytes::from_static(b"complete"), true)
+        .unwrap();
+    let cancelled = Frame::End(RelayEnd::Cancelled {}).encode().unwrap();
+    assert_eq!(reader.next().await.unwrap(), cancelled);
+    assert!(reader.next().await.is_none());
+}

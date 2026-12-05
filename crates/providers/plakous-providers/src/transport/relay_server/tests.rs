@@ -542,6 +542,11 @@ async fn live_relay_drop_detaches_but_explicit_cancellation_stops_the_producer()
     )
     .with_dial_override(LOGICAL, fixture.origin.clone());
     let gateway = endpoint(server.clone(), Peer::InProcess);
+    let rotated = RelayClient::new(
+        gateway.clone(),
+        Some(SensitiveBytes::new(b"rotated-fixture-key".to_vec())),
+    )
+    .unwrap();
     let relay = Arc::new(RelayClient::new(gateway, None).unwrap());
     let client = Client::new_http1(Limits::default())
         .unwrap()
@@ -562,6 +567,12 @@ async fn live_relay_drop_detaches_but_explicit_cancellation_stops_the_producer()
         id,
     };
     let body = call::encode(&identity).unwrap();
+    assert!(matches!(
+        rotated
+            .call(Endpoint::Cancel, body.clone(), &control())
+            .await,
+        Err(RelayCallError::Refused(GatewayRefusal::ScopeDenied {}))
+    ));
 
     identity.instance = super::new_instance().unwrap();
     assert!(matches!(

@@ -170,11 +170,15 @@ impl Sink {
         matches!(self, Self::Journal(producer) if producer.0.cancel.is_cancelled())
     }
 
-    pub(super) fn stop_outcome(&self) -> RelayOutcome {
-        if self.owner_cancelled() {
-            RelayOutcome::Cancelled
+    pub(super) fn interrupted(&self, cut: Option<&CancellationToken>) -> Option<RelayOutcome> {
+        if cut.is_some_and(CancellationToken::is_cancelled)
+            || matches!(self, Self::Journal(producer) if producer.0.cut.is_cancelled())
+        {
+            Some(RelayOutcome::Cut)
+        } else if self.owner_cancelled() {
+            Some(RelayOutcome::Cancelled)
         } else {
-            RelayOutcome::Cut
+            None
         }
     }
 
