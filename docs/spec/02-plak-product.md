@@ -3841,7 +3841,11 @@ returning failures.
 Daemon-backed release other than explicit Stop transfers jobs, including
 held children materialized after loss and paired placements. Graceful
 same-key replacement preserves promoted jobs on compatible triples;
-never turn handoff into a SessionExit stop. Embedded direct exit stops
+never turn handoff into a SessionExit stop. Before a runner protocol
+change, including v9 to v10, settle old-protocol jobs using the source
+build and advance the host and paired runner to a matching triple before
+reopening their placements. Retention v1 does not make old native jobs
+re-adoptable across a protocol change. Embedded direct exit stops
 its jobs. An embedded open checks live holders first, then inspects
 every recorded root and child head line on live current-protocol
 local daemons, including pre-transfer originals. It opens no sessions

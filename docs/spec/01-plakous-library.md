@@ -3228,7 +3228,7 @@ named on its execution environment at construction
 (`ExecutionEnvironment::with_line_owner`, from the job owner of Section 8.5).
 The direct local backend carries the owner, class and budget without reading
 them; they are the fence and idempotency key a runner checks once execution
-leaves the process (runner protocol v9, below). The owner a runner checks comes
+leaves the process (runner protocol v10, below). The owner a runner checks comes
 from the session's current job owner (Section 8.5), not from an owner a joined
 process service stored when it started. `LineOwner` lives in `plakous-tools`; it
 never enters `plakous-model`.
@@ -3540,10 +3540,14 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   Unpaired inspection remains Lines/Ping only. Normal bind and the full
   first-bind barrier still precede effects. The allowlist is in
   `crates/runtimes/runner/src/service/qualification.rs`.
-- **Liveness.** The host pings every 5 s. Either end treats a link it heard
-  nothing on for 15 s as lost and closes it: the runner stops answering on
-  it, ends its services and shuts its write half once what is queued is
-  written; the host fails or keeps its pending calls as on any lost link.
+- **Liveness.** All links apply the dead window only during active calls
+  or streams. Start a fresh window when work begins after idle; only the
+  host sends application Ping and only during active work. An idle
+  connection holds no authority of its own. After negotiation, transport
+  or carrier keepalive, not the application dead window, reaps dead idle
+  links. The daemon neither receives nor infers a link kind. Loss closes
+  connection services and settles or retains pending calls under the
+  existing reconnect rules.
 - Requests carry class, owner where applicable, remaining budget as a duration
   (no shared clock), replay flag and lowercase SHA-256 of the operation's RFC
   8785 JSON. `EffectCall` needs an owner. Its effect verbs key by host, line,
@@ -3692,28 +3696,39 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   together, cannot stop a promoted job or record a job terminal, and
   serializes with settlement before any next non-read. Prune gates with no
   live operation.
-- Leases are per host instance: holding continues while connected and through
-  the owner lease after its last close, unaffected by other instances.
-  Services end with their connection. Lapse orphans its lines but retains
-  floors and promoted jobs within their caps; calls refuse until the same
-  holder renews or a newer owner of that home transfers. List orphaned lines
+- Leases are per host instance. Transfer establishes a lease deadline; an
+  explicit v10 renewal and matching reply fence renewal to the authenticated
+  current connection and exact holder instance. The host sends renewals
+  only while it holds owner authority. Bind, reconnect, Ping, carrier
+  keepalive, other frame traffic and merely remaining connected do not
+  renew or reset the deadline. Inspection and qualification cannot renew.
+  The runner checks expiry before renewal; a lapsed or superseded holder
+  cannot revive a lease with a renewal. A matching refusal ends renewal until
+  adoption proves authority again. Services end with their
+  connection. Lapse orphans its lines but retains floors and promoted
+  jobs within their caps; calls refuse until a same-owner re-adoption or
+  newer-owner transfer proves authority under the normal bind barrier.
+  List orphaned lines
   as such. A crash successor holding the durable head lease may transfer
   immediately, even before runner lease expiry. A different home cannot adopt.
   Same-instance link loss within lease does not terminate foreground work.
   Failed termination remains pending; no idle exit while foreground or cleanup
   remains. The nondecreasing lease clock excludes suspend; production uses
-  `Instant` unless the embedding supplies `RunnerOptions::lease_clock`. This
-  changes no wire or binding bytes.
+  `Instant` unless the embedding supplies `RunnerOptions::lease_clock`.
 - One service listens on a same-user socket (0600) under a private directory
   (0700), keyed by version and triple hash. Close connections from a peer with
   another user credential before reading its hello. Take the exclusive lifetime
   lock and record the PID before touching the socket. A second same-triple
   daemon cannot unlink or replace the incumbent's socket; under the lock, a
   stale socket is replaceable. After its idle grace, exit only with no
-  connection, service, running or orphaned job, or unacknowledged answer or
-  tombstone. Socket loss independently initiates shutdown: only missing path or
-  changed device/inode proves it; other inspection errors report once and keep
-  serving. Retry transient accept failures without stopping jobs. Create the
+  connection with active work, live service or stream, running or orphaned
+  job, or unacknowledged answer or tombstone. Idle links, including links
+  awaiting bind and idle bound, qualification or inspection links, do not
+  reset the idle grace or prevent exit. They close as ordinary link loss
+  when the daemon exits. Socket loss independently initiates shutdown: only a
+  missing path or changed device/inode proves it; other inspection errors
+  report once and keep serving. Retry transient accept failures without
+  stopping jobs. Create the
   socket directory only under an existing parent; never recreate home. On
   shutdown close connections, fence starts, cancel and boundedly drain calls,
   then resnapshot cleanup. Remove only its own socket. Host link loss alone does
@@ -3866,10 +3881,13 @@ executor.
 Floors, socket, lock and log are exact-triple scoped; no floors
 migration crosses protocol, revision or flavor.
 
-**Job-retention endpoint (version 1).** Native runner protocol 9 remains an
+**Job-retention endpoint (version 1).** Native runner protocol 10 is an
 exact-triple protocol. Separately, each daemon serves the frozen same-user,
 same-machine `builds/<triple>/retention-v1.sock` endpoint. The next build speaks
 its current and immediately previous endpoint versions (initially only v1).
+Native adoption of retained jobs works only within the same native protocol.
+For obsolete native builds the endpoint provides inspection, not adoption;
+settle their jobs and terminal receipts with the source build before upgrading.
 The closed verbs are lines, transfer, jobs snapshot/watch, read/poll, write,
 stop, disown and ack. It never starts a process, performs workspace effects,
 looks up arbitrary effects or replays source effects. Strict JSON fixtures pin

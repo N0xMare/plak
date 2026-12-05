@@ -216,7 +216,8 @@ sessions (chapter 02 §2.5.1).
 The second exception is the runner job-retention endpoint: a runner daemon MUST
 serve, and the next build's daemon MUST speak, the retention endpoint of its own
 version and of the immediately previous version, so that jobs started by the
-previous build survive a planned upgrade. The endpoint is a same-user,
+previous build survive a planned upgrade within the same native runner protocol.
+Across native protocols it provides inspection, not adoption. The endpoint is a same-user,
 same-machine private socket with a fixed verb set (lines, transfer, jobs
 snapshot/watch, read/poll, write, stop, disown, ack); it never starts work,
 performs workspace effects or replays effects. Any change to its verbs or
