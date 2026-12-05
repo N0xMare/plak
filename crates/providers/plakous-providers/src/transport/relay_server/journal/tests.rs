@@ -94,7 +94,7 @@ async fn cut_purges_frames_and_reservations_charge_bounded_capacity() {
     assert!(reader.next().await.is_none());
     assert!(journal.attach(0).is_err());
     tokio::task::yield_now().await;
-    assert!(lock(&journal.state).frames.is_empty());
+    assert_eq!(lock(&journal.state).frames.capacity(), 0);
     tokio::time::advance(RESERVATION_LIFETIME).await;
     tokio::task::yield_now().await;
     assert!(allocate(&records, "caller").is_ok());
