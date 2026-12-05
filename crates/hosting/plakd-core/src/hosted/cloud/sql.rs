@@ -132,7 +132,7 @@ macro_rules! sql_i64 {
     };
 }
 
-pub use crate::sql_i64;
+pub use sql_i64;
 
 /// Operations available inside a synchronous transaction. Statements are
 /// trusted single statements, with numbered bindings and no transaction SQL.
