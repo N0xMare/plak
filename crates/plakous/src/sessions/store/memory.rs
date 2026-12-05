@@ -173,7 +173,10 @@ impl MemoryStoreLimits {
         }
     }
 
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(any(
+        feature = "sessions-sqlite",
+        all(target_arch = "wasm32", feature = "wasm-sql-test")
+    ))]
     pub(crate) const fn feed_limits(self) -> MemoryFeedLimits {
         self.feed
     }

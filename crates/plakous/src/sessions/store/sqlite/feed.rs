@@ -4,21 +4,19 @@
 
 use std::num::NonZeroUsize;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::Backend;
+use super::{
+    Connection, LeaseDomain, OptionalExtension, Sql, bind, branch_row, exactly_one, i64n, id,
+    map_sqlite, nonnegative, parse, receipt_integrity, require_bound_domain, require_writer_epoch,
+    sql, text_bytes, u64n,
+};
+use crate::sessions::store::memory_feed::{self, MemoryFeedLimits};
 use plakous_agent::internal::{
     BranchHead, CheckpointId, FeedChange, FeedCodecError, FeedFact, FeedHeadKind, FeedHeader,
     FeedPage, FeedRecord, FeedSeq, FeedTail, MAX_FEED_PAGE_BYTES, RuntimeCheckpointKind, SessionId,
     SessionRef, SessionStoreError, StoreCapacityBound,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use rusqlite::{TransactionBehavior, params};
-
-#[cfg(not(target_arch = "wasm32"))]
-use super::{Backend, require_bound_domain, require_writer_epoch};
-use super::{
-    Connection, OptionalExtension, Sql, bind, branch_row, exactly_one, i64n, id, map_sqlite,
-    nonnegative, parse, receipt_integrity, sql, text_bytes, u64n,
-};
-use crate::sessions::store::memory_feed;
 
 /// One session's retained window as its `sessions` row records it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,7 +39,6 @@ impl Window {
         Ok(window)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     const fn records(self) -> u64 {
         self.tail + 1 - self.retained_from
     }
@@ -368,13 +365,21 @@ pub(super) fn totals(c: &Connection) -> Result<(u64, u64), SessionStoreError> {
 pub(super) fn trim(b: &mut Backend, session_id: SessionId) {
     #[cfg(feature = "test-support")]
     let _label = crate::sessions::store::commit_trace::label("feed_trim");
-    let _ = trim_batches(b, session_id);
+    let _ = trim_batches(
+        &mut b.connection,
+        b.domain,
+        b.limits.feed_limits(),
+        session_id,
+    );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn trim_batches(b: &mut Backend, session_id: SessionId) -> Result<(), SessionStoreError> {
-    let limits = b.limits.feed_limits();
-    let Some(window) = load_window(&b.connection, session_id)? else {
+pub(super) fn trim_batches(
+    c: &mut Connection,
+    domain: LeaseDomain,
+    limits: MemoryFeedLimits,
+    session_id: SessionId,
+) -> Result<(), SessionStoreError> {
+    let Some(window) = load_window(c, session_id)? else {
         return Ok(());
     };
     let Some((records_target, bytes_target)) = limits.trim_target(window.records(), window.bytes)
@@ -384,60 +389,58 @@ fn trim_batches(b: &mut Backend, session_id: SessionId) -> Result<(), SessionSto
     let above = |records: u64, bytes: u64| records > records_target || bytes > bytes_target;
     let batch = i64::try_from(limits.trim_batch().get()).unwrap_or(i64::MAX);
     loop {
-        let tx = b
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sqlite)?;
-        require_writer_epoch(&tx)?;
-        require_bound_domain(&tx, b.domain)?;
-        let Some(window) = load_window(&tx, session_id)? else {
-            return Ok(());
-        };
-        let mut records = window.records();
-        let mut bytes = window.bytes;
-        let mut next = window.retained_from;
-        {
-            let mut statement = tx
-                .prepare(
-                    "SELECT seq,length(record) FROM session_feed
+        let more = c.write(|tx| {
+            require_writer_epoch(tx)?;
+            require_bound_domain(tx, domain)?;
+            let Some(window) = load_window(tx, session_id)? else {
+                return Ok(false);
+            };
+            let mut records = window.records();
+            let mut bytes = window.bytes;
+            let mut next = window.retained_from;
+            {
+                let mut statement = tx
+                    .select(
+                        "SELECT CAST(seq AS TEXT),length(record) FROM session_feed
                      WHERE session_id=?1 AND seq>=?2 ORDER BY seq LIMIT ?3",
-                )
-                .map_err(map_sqlite)?;
-            let mut rows = statement
-                .query(params![id(session_id), i64n(next)?, batch])
-                .map_err(map_sqlite)?;
-            while above(records, bytes) {
-                let Some(row) = rows.next().map_err(map_sqlite)? else {
-                    break;
-                };
-                if nonnegative(row.get(0).map_err(map_sqlite)?)? != next {
-                    return Err(SessionStoreError::corrupt());
+                    )
+                    .map_err(map_sqlite)?;
+                let mut rows = statement
+                    .scan(bind![id(session_id), i64n(next)?, batch])
+                    .map_err(map_sqlite)?;
+                while above(records, bytes) {
+                    let Some(row) = rows.next().map_err(map_sqlite)? else {
+                        break;
+                    };
+                    if nonnegative(sql::exact_integer(row, 0).map_err(map_sqlite)?)? != next {
+                        return Err(SessionStoreError::corrupt());
+                    }
+                    let size = nonnegative(row.get(1).map_err(map_sqlite)?)?;
+                    bytes = bytes
+                        .checked_sub(size)
+                        .ok_or(SessionStoreError::corrupt())?;
+                    records -= 1;
+                    next += 1;
                 }
-                let size = nonnegative(row.get(1).map_err(map_sqlite)?)?;
-                bytes = bytes
-                    .checked_sub(size)
-                    .ok_or(SessionStoreError::corrupt())?;
-                records -= 1;
-                next += 1;
             }
-        }
-        if next == window.retained_from {
-            return Ok(());
-        }
-        tx.execute(
-            "DELETE FROM session_feed WHERE session_id=?1 AND seq<?2",
-            params![id(session_id), i64n(next)?],
-        )
-        .map_err(map_sqlite)?;
-        exactly_one(
-            tx.execute(
-                "UPDATE sessions SET feed_retained_from=?2,feed_bytes=?3 WHERE session_id=?1",
-                params![id(session_id), i64n(next)?, i64n(bytes)?],
+            if next == window.retained_from {
+                return Ok(false);
+            }
+            tx.run(
+                "DELETE FROM session_feed WHERE session_id=?1 AND seq<?2",
+                bind![id(session_id), i64n(next)?],
             )
-            .map_err(map_sqlite)?,
-        )?;
-        tx.commit().map_err(map_sqlite)?;
-        if !above(records, bytes) {
+            .map_err(map_sqlite)?;
+            exactly_one(
+                tx.run(
+                    "UPDATE sessions SET feed_retained_from=?2,feed_bytes=?3 WHERE session_id=?1",
+                    bind![id(session_id), i64n(next)?, i64n(bytes)?],
+                )
+                .map_err(map_sqlite)?,
+            )?;
+            Ok(above(records, bytes))
+        })?;
+        if !more {
             return Ok(());
         }
     }

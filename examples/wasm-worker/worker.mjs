@@ -1,4 +1,4 @@
-import init, { run_durable, run_proof } from "./plakous_wasm_worker.js";
+import { DurableProof, initSync, run_proof } from "./plakous_wasm_worker.js";
 import wasm from "./plakous_wasm_worker_bg.wasm";
 import { sqlHost } from "./sql.mjs";
 
@@ -9,14 +9,16 @@ export default {
             return new Response(null, { status: 404 });
         }
         if (url.pathname === "/durable" && env.SESSIONS) {
-            const name = url.searchParams.get("stage") === "stale" ? "stale" : "session";
+            const stage = url.searchParams.get("stage");
+            const name = stage === "recover" ? "interrupt" :
+                stage === "create" || stage === "reopen" ? "session" : stage;
             return env.SESSIONS.get(env.SESSIONS.idFromName(name)).fetch(request);
         }
         if (url.pathname !== "/proof") {
             return new Response(null, { status: 404 });
         }
         try {
-            await init({module_or_path: wasm});
+            initSync({module: wasm});
             return new Response(await run_proof(), { headers: { "content-type": "application/json" } });
         } catch (error) {
             return new Response(String(error), { status: typeof error === "string" ? 500 : 503 });
@@ -27,32 +29,43 @@ export default {
 export class DurableSessionProof {
     constructor(state) {
         this.storage = state.storage;
+        this.injectedCheckpointFailures = 0;
+        const {host, metrics} = sqlHost(this.storage, statement => {
+            if (this.stage === "rollback" && statement.startsWith("INSERT INTO checkpoints")) {
+                this.injectedCheckpointFailures++;
+                throw new Error("injected checkpoint write failure");
+            }
+        }, () => this.stage === "create");
+        this.metrics = metrics;
+        this.ready = state.blockConcurrencyWhile(async () => {
+            initSync({module: wasm});
+            return new DurableProof(host);
+        });
     }
 
     async fetch(request) {
-        await init({module_or_path: wasm});
         const query = new URL(request.url).searchParams;
         const stage = query.get("stage");
         const {sql} = this.storage;
-        let injectedCheckpointFailures = 0;
-        const {host, metrics} = sqlHost(this.storage, statement => {
-            if (stage === "rollback" && statement.startsWith("INSERT INTO checkpoints")) {
-                injectedCheckpointFailures++;
-                throw new Error("injected checkpoint write failure");
-            }
-        }, stage === "create");
+        if (this.stage !== undefined) return new Response(null, {status: 409});
+        this.stage = stage;
         try {
-            const result = JSON.parse(await run_durable(host, stage, query.get("locator") ?? undefined));
+            const proof = await this.ready;
+            const run = async (stage, locator) => JSON.parse(await proof.run(stage, locator));
+            const result = await run(stage, query.get("locator") ?? undefined);
             if (stage === "rollback") {
-                if (injectedCheckpointFailures === 0) throw new Error("checkpoint rollback cut was not reached");
-                for (const table of ["sessions", "branches", "runtime_objects", "checkpoints", "create_receipts", "session_feed"]) {
+                if (this.injectedCheckpointFailures === 0) throw new Error("checkpoint rollback cut was not reached");
+                for (const table of ["sessions", "branches", "runtime_objects", "runtime_object_bytes", "checkpoints", "create_receipts", "session_feed"]) {
                     if (sql.exec("SELECT count(*) AS count FROM " + table).one().count !== 0) {
                         throw new Error("rollback published rows in " + table);
                     }
                 }
             }
-            if (stage === "stale" && sql.exec("SELECT count(*) AS count FROM branches WHERE active_owner IS NOT NULL").one().count !== 1) {
-                throw new Error("stale release changed the active lease");
+            if (stage === "interrupt" && sql.exec("SELECT count(*) AS count FROM branches WHERE active_owner IS NOT NULL").one().count !== 1) {
+                throw new Error("interruption did not leave an unreleased lease");
+            }
+            if (stage === "interrupt" || stage === "recover") {
+                result.fence = sql.exec("SELECT hex(last_fence) AS fence FROM branches").one().fence;
             }
             if (stage === "create" && [...sql.exec(`
                 SELECT 1 FROM commit_receipts c
@@ -61,9 +74,12 @@ export class DurableSessionProof {
             `)].length !== 0) {
                 throw new Error("receipt recovery duplicated a checkpoint's feed publication");
             }
-            return Response.json({...result, ...metrics, injectedCheckpointFailures, bytes: sql.databaseSize});
+            return Response.json({...result, ...this.metrics,
+                injectedCheckpointFailures: this.injectedCheckpointFailures, bytes: sql.databaseSize});
         } catch (error) {
             return new Response(String(error), {status: 500});
+        } finally {
+            this.stage = undefined;
         }
     }
 }

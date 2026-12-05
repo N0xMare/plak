@@ -1,5 +1,4 @@
-//! Repository-only durable fixture. A new instance fences the old one, but
-//! cannot take over an unreleased lease or recover its unfinished work.
+//! Repository-only durable fixture backed by one object's SQLite storage.
 
 use plakous_agent::internal::{
     LineId, LineJobTerminal, LineRecord, LineTerminalsReceipt, RecordLineJobTerminals,
@@ -75,17 +74,31 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
         return Err(SessionStoreError::UnsupportedSchema);
     }
     require_writer_epoch(sql)?;
-    let generation = read_u64(&generation)?
+    let generation = read_u64(&generation)?;
+    let previous = bound_domain(sql)?;
+    if previous.epoch() != u128::from(generation).to_be_bytes() {
+        return Err(SessionStoreError::corrupt());
+    }
+    let generation = generation
         .checked_add(1)
         .ok_or(SessionStoreError::BackendUnavailable)?;
-    let mut scope = bound_domain(sql)?.scope();
+    let mut scope = previous.scope();
     if fresh {
         getrandom::fill(&mut scope).map_err(|_| SessionStoreError::BackendUnavailable)?;
     }
-    let mut epoch = [0; 16];
-    epoch[8..].copy_from_slice(&generation.to_be_bytes());
-    let domain = LeaseDomain::new(epoch, scope);
+    let domain = LeaseDomain::new(u128::from(generation).to_be_bytes(), scope);
     bind_domain(sql, domain)?;
+    // No lease deadline spans instance clocks. Retire the old tokens without
+    // publishing a release or resetting the branch's last fence.
+    sql.run(
+        "UPDATE branches SET active_owner=NULL,active_fence=NULL,active_time=NULL,
+            active_ns=NULL,active_duration=NULL,previous_time=NULL,previous_ns=NULL,
+            released_owner=NULL,released_fence=NULL,released_time=NULL,released_ns=NULL,
+            released_duration=NULL
+         WHERE active_owner IS NOT NULL OR released_owner IS NOT NULL",
+        bind![],
+    )
+    .map_err(map_sqlite)?;
     exactly_one(
         sql.run(
             "UPDATE session_sql_proof SET generation=?1 WHERE id=1",
@@ -97,6 +110,15 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
 }
 
 impl ProofStore {
+    fn trim_feed(&self, session: SessionId) {
+        let _ = feed::trim_batches(
+            &mut self.connection.clone(),
+            self.clock.domain,
+            self.limits.feed_limits(),
+            session,
+        );
+    }
+
     fn mutate<T>(
         &self,
         operation: impl FnOnce(&Connection, LeaseInstant) -> Result<T>,
@@ -124,7 +146,8 @@ impl SessionStore for ProofStore {
                 return Err(SessionStoreError::BackendUnavailable);
             }
             let candidate = ops::prepare_create(&request)?;
-            self.connection
+            let receipt = self
+                .connection
                 .clone()
                 .write(|sql| {
                     ops::create_in(
@@ -136,7 +159,9 @@ impl SessionStore for ProofStore {
                         self.clock.domain,
                     )
                 })?
-                .receipt()
+                .receipt()?;
+            self.trim_feed(request.session().session_id());
+            Ok(receipt)
         })
     }
 
@@ -193,14 +218,23 @@ impl SessionStore for ProofStore {
                     bump(sql)?;
                 }
                 Ok(())
-            })
+            })?;
+            for session in leases
+                .iter()
+                .map(|l| l.session().session_id())
+                .collect::<BTreeSet<_>>()
+            {
+                self.trim_feed(session);
+            }
+            Ok(())
         })
     }
 
     fn commit(&self, request: CommitCheckpoint) -> StoreFuture<'_, CommitReceipt> {
         Box::pin(async move {
             let candidate = candidate(request.checkpoint())?;
-            self.connection
+            let receipt = self
+                .connection
                 .clone()
                 .write(|sql| {
                     ops::commit_in(
@@ -211,8 +245,14 @@ impl SessionStore for ProofStore {
                         &self.clock,
                         self.clock.domain,
                     )
+                })
+                .map_err(|error| match error {
+                    SessionStoreError::LeaseDomainMismatch => SessionStoreError::FenceSuperseded,
+                    other => other,
                 })?
-                .receipt()
+                .receipt()?;
+            self.trim_feed(request.expected().session().session_id());
+            Ok(receipt)
         })
     }
 

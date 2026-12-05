@@ -19,7 +19,7 @@ export function sqlHost(storage, afterRun, loseAck) {
                     }
                     return true;
                 });
-                if (loseAck && committedCheckpoint && metrics.lostAcknowledgements === 0) {
+                if (committedCheckpoint && metrics.lostAcknowledgements === 0 && loseAck()) {
                     lostCheckpoint = committedCheckpoint;
                     metrics.lostAcknowledgements++;
                     throw new Error("injected lost acknowledgement");

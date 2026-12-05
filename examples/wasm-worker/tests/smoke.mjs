@@ -158,3 +158,23 @@ await run("durable-reopen", async (request, counts) => {
     assert.equal(stale.stale_release, "Ownership");
     assert.equal((await counts()).requests, 1);
 });
+const interrupted = await run("durable-reset", async (request, counts) => {
+    const cut = await request("interrupt");
+    assert.equal((await counts()).requests, 1);
+    return cut;
+});
+await run("durable-reset", async (request, counts) => {
+    const recovered = await request("recover", interrupted.locator);
+    assert.equal(recovered.terminal, "cancelled");
+    assert.equal(recovered.claim, "model_request");
+    assert.equal(BigInt("0x" + recovered.fence), BigInt("0x" + interrupted.fence) + 1n);
+    assert.equal((await counts()).requests, 0);
+
+    const takeover = await request("takeover");
+    assert.equal(takeover.stale_commit, true);
+    assert.ok(takeover.rollbacks > 0);
+    assert.equal(takeover.feed, recovered.feed);
+    assert.equal(takeover.terminal, recovered.terminal);
+    assert.equal(takeover.claim, recovered.claim);
+    assert.equal((await counts()).requests, 1);
+});

@@ -74,14 +74,15 @@ export default {
                 "content-type": "text/event-stream", "x-should-retry": "false",
             }});
         }
-        const frames = events(body.model, ["first café", "second answer", "waiting"][index - 1], index);
+        const interrupted = index === 3 || env.CASE === "durable-reset";
+        const frames = events(body.model, interrupted ? "waiting" : ["first café", "second answer"][index - 1], index);
         if (env.CASE === "truncated") frames.length = 1;
-        if (index === 3) frames.length = 4;
+        if (interrupted) frames.length = 4;
         let pending;
         const bodyStream = new ReadableStream({
             async pull(controller) {
                 if (frames.length === 0) {
-                    if (index === 3) {
+                    if (interrupted) {
                         await new Promise(resolve => { pending = resolve; });
                     } else {
                         controller.close();
@@ -100,7 +101,7 @@ export default {
                 await pause(4);
             },
             cancel() {
-                if (index === 3) cancelled++;
+                if (interrupted) cancelled++;
                 pending?.();
             },
         });

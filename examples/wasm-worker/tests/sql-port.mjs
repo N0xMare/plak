@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { sqlHost } from "../sql.mjs";
+import upstream from "./upstream.mjs";
 
 // Transport-limit and wide-integer harness, not an emulation of the DO engine.
 const maxValue = 2_000_000;
@@ -71,13 +72,14 @@ function inMemoryStorage(db) {
 }
 
 async function testSqlPort(bundle) {
-    const {default: init, run_durable} = await import(pathToFileURL(join(bundle, "plakous_wasm_worker.js")));
+    const {default: init, DurableProof} = await import(pathToFileURL(join(bundle, "plakous_wasm_worker.js")));
     await init({module_or_path: await readFile(join(bundle, "plakous_wasm_worker_bg.wasm"))});
     // Any dispatch here is a fixture failure, not permission to use Fetch.
     const originalFetch = globalThis.fetch;
     let requests = 0;
     globalThis.fetch = () => { requests++; throw new Error("unexpected dispatch"); };
     const db = new DatabaseSync(":memory:");
+    const interrupted = new DatabaseSync(":memory:");
     try {
         const storage = inMemoryStorage(db);
         // Host-owned tables must not prevent fresh session-schema admission.
@@ -91,8 +93,8 @@ async function testSqlPort(bundle) {
                 injectedCheckpointFailures++;
                 throw new Error("injected failure");
             }
-        }, false);
-        assert.deepEqual(JSON.parse(await run_durable(rollback.host, "rollback")), {refused: true});
+        }, () => false);
+        assert.deepEqual(JSON.parse(await new DurableProof(rollback.host).run("rollback")), {refused: true});
         assert.ok(rollback.metrics.rollbacks > 0);
         assert.ok(injectedCheckpointFailures > 0);
         for (const table of ["sessions", "checkpoints", "runtime_objects", "create_receipts", "session_feed"]) {
@@ -102,7 +104,7 @@ async function testSqlPort(bundle) {
         let oversizedReads = 0;
         const oversize = sqlHost(storage, sql => {
             if (sql.startsWith("INSERT INTO checkpoints")) checkpointWritten = true;
-        }, false);
+        }, () => false);
         function oversizedCell(kind, statement, bindings) {
             const result = oversize.host(kind, statement, bindings);
             if (kind === "select" && statement.includes("CAST(sessions AS TEXT)")) {
@@ -121,7 +123,7 @@ async function testSqlPort(bundle) {
             }
             return result;
         }
-        assert.deepEqual(JSON.parse(await run_durable(oversizedCell, "rollback")), {refused: true});
+        assert.deepEqual(JSON.parse(await new DurableProof(oversizedCell).run("rollback")), {refused: true});
         assert.ok(oversizedReads > 0);
         assert.ok(oversize.metrics.rollbacks > 0);
         for (const table of ["sessions", "branches", "checkpoints", "runtime_objects",
@@ -137,8 +139,8 @@ async function testSqlPort(bundle) {
                 db.exec("UPDATE sessions SET feed_retained_from=9007199254740993,feed_tail=9007199254740992");
             }
             if (sql.startsWith("UPDATE session_sql_proof SET generation")) releaseCountBeforeReset = releases();
-        }, false);
-        const {stale_release} = JSON.parse(await run_durable(wide.host, "stale"));
+        }, () => false);
+        const {stale_release} = JSON.parse(await new DurableProof(wide.host).run("stale"));
         assert.equal(stale_release, "Ownership");
         const sequence = db.prepare("SELECT CAST(seq AS TEXT) AS seq FROM session_feed ORDER BY seq LIMIT 1").get().seq;
         assert.equal(sequence, "9007199254740993");
@@ -146,11 +148,30 @@ async function testSqlPort(bundle) {
         assert.equal(releases(), releaseCountBeforeReset);
         assert.equal(db.prepare("SELECT CAST(feed_seq AS TEXT) AS seq FROM create_receipts").get().seq, sequence);
         assert.equal(requests, 0);
+
+        globalThis.fetch = request => {
+            requests++;
+            return upstream.fetch(request, {CASE: "durable-reset"});
+        };
+        let oldFence;
+        const fence = () => interrupted.prepare("SELECT hex(last_fence) AS fence FROM branches").get()?.fence;
+        const takeover = sqlHost(inMemoryStorage(interrupted), sql => {
+            if (sql.startsWith("UPDATE session_sql_proof SET generation")) oldFence = fence();
+        }, () => false);
+        const recovered = JSON.parse(await new DurableProof(takeover.host).run("takeover"));
+        assert.equal(recovered.stale_commit, true);
+        assert.ok(takeover.metrics.rollbacks > 0);
+        assert.equal(recovered.terminal, "cancelled");
+        assert.equal(recovered.claim, "model_request");
+        assert.equal(requests, 1);
+        assert.equal(BigInt("0x" + fence()), BigInt("0x" + oldFence) + 1n);
+
     } finally {
         globalThis.fetch = originalFetch;
         db.close();
+        interrupted.close();
     }
 }
 
 await testSqlPort(process.argv[2]);
-console.log("Node SQL transport limits, wide integers, rollback, and stale release passed");
+console.log("Node SQL transport, rollback, stale lease fencing, and interrupted turn recovery passed");

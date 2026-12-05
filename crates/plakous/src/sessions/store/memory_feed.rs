@@ -50,7 +50,10 @@ impl MemoryFeedLimits {
     }
 
     /// The most records one trim transaction deletes.
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(any(
+        feature = "sessions-sqlite",
+        all(target_arch = "wasm32", feature = "wasm-sql-test")
+    ))]
     pub(crate) const fn trim_batch(self) -> NonZeroUsize {
         self.trim_batch
     }

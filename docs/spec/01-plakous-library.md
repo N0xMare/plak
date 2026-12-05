@@ -817,6 +817,13 @@ returns `BackendBusy`. Queue, slow-job and disconnect diagnostics are
 content-free. Exact-head status reads authenticate metadata and obligation paths
 only, not history or deletion/reopen authority.
 
+The repository-only Durable Object fixture advances a durable generation at
+instance admission. In the same transaction it retires the predecessor's lease
+tokens without publishing a release or resetting branch fences. Mutations
+MUST verify the current generation in their write transaction. A replacement
+can acquire the head without waiting on the predecessor's clock and recovers
+interrupted work under §5.5; takeover does not authorize another paid dispatch.
+
 Failed operations emit redacted SQLite or static error categories. Expected
 absence reads optionally; unexpected missing rows mean corruption. Bounded
 housekeeping progresses even under foreground load. Usage reads a shared

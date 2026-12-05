@@ -2,19 +2,26 @@
 mod fetch;
 mod runtime;
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
-use plakous::agent::{AgentBuilder, AgentEventKind, AgentRequestPolicy, TurnResultOutcome};
+use plakous::agent::{
+    AbandonedTurnClaim, AgentBuilder, AgentErrorKind, AgentEventKind, AgentRequestPolicy, Turn,
+    TurnResultOutcome,
+};
 use plakous::construction::AgentBuilderSessionExt;
 use plakous::model::*;
 use plakous::openai::*;
 use plakous::runtime::Runtime as _;
-use plakous::sessions::feed::{FeedChange, FeedCursor, FeedPage, FeedPageRequest};
+use plakous::sessions::feed::{
+    FeedChange, FeedCursor, FeedFact, FeedOperationKind, FeedOperationState, FeedPage,
+    FeedPageRequest, FeedRecord, FeedTerminalOutcome, FeedTerminalRequest,
+};
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest,
+    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, OpenedSession,
     SESSION_HISTORY_VISIBILITY_REVISION, SessionBackend, SessionHistoryDirection,
     SessionHistoryPageOutcome, SessionHistoryPageRequest, SessionHistoryVisibility, SessionLocator,
     SessionOperationId, SessionRuntimeBinding,
@@ -81,18 +88,7 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
     completed(&second)?;
 
     let turn = agent.prompt("cancel this stream").await?;
-    let mut events = turn.subscribe()?;
-    loop {
-        let event = events.recv().await?;
-        if let AgentEventKind::Model {
-            event: Some(event), ..
-        } = event.kind()
-            && let ModelEvent::TextDelta(delta) = event.as_ref()
-            && delta.bytes() == b"waiting"
-        {
-            break;
-        }
-    }
+    wait_for_dispatch(&turn).await?;
     turn.control().cancel().await?;
     let cancelled = turn.result().await?;
     require(
@@ -211,45 +207,82 @@ async fn first_history(sessions: &AgentSessions, locator: SessionLocator) -> Res
 }
 
 #[wasm_bindgen]
-pub async fn run_durable(
+pub struct DurableProof {
+    runtime: Arc<WorkerRuntime>,
     host: js_sys::Function,
-    stage: String,
-    locator: Option<String>,
-) -> std::result::Result<JsValue, JsValue> {
-    std::panic::set_hook(Box::new(|error| report_panic(&error.to_string())));
-    let runtime = Arc::new(WorkerRuntime::new());
-    let utc: Arc<dyn Clock> = Arc::new(UtcClock);
-    plakous::runtime::scope(
-        runtime.clone(),
-        utc.clone(),
-        durable(runtime, utc, host, &stage, locator),
-    )
-    .await
-    .map(|report| JsValue::from_str(&report.to_string()))
-    .map_err(|error| JsValue::from_str(&error.to_string()))
+    sessions: AgentSessions,
+    interrupted: RefCell<Option<OpenedSession>>,
+}
+
+#[wasm_bindgen]
+impl DurableProof {
+    #[wasm_bindgen(constructor)]
+    pub fn new(host: js_sys::Function) -> std::result::Result<DurableProof, JsValue> {
+        std::panic::set_hook(Box::new(|error| report_panic(&error.to_string())));
+        let runtime = Arc::new(WorkerRuntime::new());
+        let sessions = SessionBackend::open_wasm_sql_fixture(runtime.clone(), host.clone())
+            .and_then(AgentSessions::new)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        Ok(Self {
+            runtime,
+            host,
+            sessions,
+            interrupted: RefCell::new(None),
+        })
+    }
+
+    pub async fn run(
+        &self,
+        stage: String,
+        locator: Option<String>,
+    ) -> std::result::Result<JsValue, JsValue> {
+        let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+        plakous::runtime::scope(
+            self.runtime.clone(),
+            utc.clone(),
+            durable(
+                &self.sessions,
+                self.runtime.clone(),
+                utc,
+                self.host.clone(),
+                &stage,
+                locator,
+                &self.interrupted,
+            ),
+        )
+        .await
+        .map(|report| JsValue::from_str(&report.to_string()))
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
 }
 
 async fn durable(
+    sessions: &AgentSessions,
     runtime: Arc<WorkerRuntime>,
     utc: Arc<dyn Clock>,
     host: js_sys::Function,
     stage: &str,
     locator: Option<String>,
+    interrupted: &RefCell<Option<OpenedSession>>,
 ) -> Result<serde_json::Value> {
-    let sessions = AgentSessions::new(SessionBackend::open_wasm_sql_fixture(
-        runtime.clone(),
-        host.clone(),
-    )?)?;
     let builder = configured_builder(
         runtime.clone(),
-        utc,
+        utc.clone(),
         LocalDurabilityDisposition::DurableRequired,
     )
     .await?;
+    if stage == "recover" {
+        return recover_interrupted(
+            sessions,
+            builder,
+            locator.ok_or("missing locator")?.parse()?,
+        )
+        .await;
+    }
     if stage == "reopen" {
         let locator: SessionLocator = locator.ok_or("missing locator")?.parse()?;
-        let readback = first_history(&sessions, locator).await?;
-        let count = released_feed(&sessions, locator).await?;
+        let readback = first_history(sessions, locator).await?;
+        let count = released_feed(sessions, locator).await?;
         let OpenSessionOutcome::Opened { session, .. } = sessions
             .open(OpenSessionRequest::new(
                 SessionOperationId::new("worker-reopen")?,
@@ -270,11 +303,11 @@ async fn durable(
         )?;
         let released = session.release().await?;
         return Ok(
-            serde_json::json!({"readback": readback, "before": count, "after": released_feed(&sessions, released).await?}),
+            serde_json::json!({"readback": readback, "before": count, "after": released_feed(sessions, released).await?}),
         );
     }
     let created = builder
-        .create_session(&sessions, SessionOperationId::new("worker-create")?)
+        .create_session(sessions, SessionOperationId::new("worker-create")?)
         .await;
     if stage == "rollback" {
         require(
@@ -286,6 +319,46 @@ async fn durable(
     let CreateSessionOutcome::Created { session, .. } = created? else {
         return Err("durable genesis did not attach a driver".into());
     };
+    if matches!(stage, "interrupt" | "takeover") {
+        let turn = session.agent().prompt("first question").await?;
+        wait_for_dispatch(&turn).await?;
+        let turn_id = turn.id();
+        let cut = session.locator();
+        require(
+            sessions.head_running_turn(cut).await? == Some(turn_id),
+            "dispatch cut did not retain the original running turn",
+        )?;
+        if stage == "interrupt" {
+            // Keep ownership alive until the harness stops workerd. Dropping
+            // the final agent handle would ask the live driver to shut down.
+            *interrupted.borrow_mut() = Some(session);
+            return Ok(serde_json::json!({"locator": cut.to_string()}));
+        }
+        let replacement = AgentSessions::new(SessionBackend::open_wasm_sql_fixture(
+            runtime.clone(),
+            host,
+        )?)?;
+        // Force the old driver to attempt to publish at the cut after takeover.
+        let _ = turn.control().cancel().await;
+        let stale = turn.result().await?;
+        require(
+            matches!(stale.outcome(), TurnResultOutcome::RecoveryRequired(error)
+                if error.kind() == AgentErrorKind::OutcomeUnknown),
+            "stale driver did not fail its required commit",
+        )?;
+        require(
+            replacement.head_running_turn(cut).await? == Some(turn_id),
+            "stale driver changed the head",
+        )?;
+        let mut recovered = recover_interrupted(
+            &replacement,
+            configured_builder(runtime, utc, LocalDurabilityDisposition::DurableRequired).await?,
+            cut,
+        )
+        .await?;
+        recovered["stale_commit"] = serde_json::json!(true);
+        return Ok(recovered);
+    }
     if stage == "stale" {
         let locator = session.release().await?;
         let hold = sessions
@@ -306,11 +379,134 @@ async fn durable(
             .await?,
     )?;
     let locator = session.release().await?;
-    let count = released_feed(&sessions, locator).await?;
+    let count = released_feed(sessions, locator).await?;
     Ok(serde_json::json!({"locator": locator.to_string(), "feed": count}))
 }
 
+async fn wait_for_dispatch(turn: &Turn) -> Result<()> {
+    let mut events = turn.subscribe()?;
+    loop {
+        let event = events.recv().await?;
+        if let AgentEventKind::Model {
+            event: Some(event), ..
+        } = event.kind()
+            && let ModelEvent::TextDelta(delta) = event.as_ref()
+            && delta.bytes() == b"waiting"
+        {
+            return Ok(());
+        }
+    }
+}
+
+async fn recover_interrupted(
+    sessions: &AgentSessions,
+    builder: AgentBuilder,
+    cut: SessionLocator,
+) -> Result<serde_json::Value> {
+    let turn_id = sessions
+        .head_running_turn(cut)
+        .await?
+        .ok_or("missing running turn")?;
+    let before = retained_feed(sessions, cut).await?;
+    let OpenSessionOutcome::Opened { session, .. } = sessions
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("worker-recover")?,
+            cut,
+            SessionRuntimeBinding::new(builder),
+        ))
+        .await?
+    else {
+        return Err("replacement did not acquire and recover the head".into());
+    };
+    let head = session.locator();
+    require(
+        head != cut && sessions.head_is_quiescent(head).await?,
+        "recovery did not advance to a quiescent head",
+    )?;
+    let report = session
+        .agent()
+        .abandoned_turn()
+        .cloned()
+        .ok_or("missing recovery report")?;
+    require(
+        report.claim() == AbandonedTurnClaim::ModelRequest,
+        "recovery did not close the unobserved model request",
+    )?;
+    let FeedTerminalOutcome::Terminal(terminal) = sessions
+        .feed_terminal(FeedTerminalRequest {
+            session: head.session_id(),
+            branch: head.branch_id(),
+            checkpoint: head.checkpoint_id(),
+            turn_id,
+        })
+        .await?
+    else {
+        return Err("recovery did not retain the original turn terminal".into());
+    };
+    require(
+        terminal.abandoned_turn() == Some(&report)
+            && matches!(terminal.result().outcome(), TurnResultOutcome::Cancelled(_)),
+        "wrong terminal for an interrupted request under §5.5",
+    )?;
+    session.release().await?;
+    let records = retained_feed(sessions, head).await?;
+    let suffix = records
+        .strip_prefix(before.as_slice())
+        .ok_or("recovery rewrote retained feed")?;
+    require(
+        matches!(suffix, [advance, release]
+            if matches!(advance.header().change, FeedChange::Advanced { parent, checkpoint, .. }
+                if parent == cut.checkpoint_id() && checkpoint == head.checkpoint_id())
+            && matches!(release.header().change, FeedChange::LeaseReleased { head: released, .. }
+                if released == head.checkpoint_id())),
+        "recovery did not append exactly one advance and one release",
+    )?;
+    require(
+        suffix.iter().flat_map(|record| record.facts()).any(|fact| {
+            matches!(
+                fact,
+                FeedFact::OperationAdvanced {
+                    kind: FeedOperationKind::ProviderAttempt { .. },
+                    state: FeedOperationState::OutcomeUnknown,
+                    ..
+                }
+            )
+        }),
+        "recovery feed omitted the unknown paid outcome",
+    )?;
+    let terminals = records
+        .iter()
+        .flat_map(|r| r.facts())
+        .filter(|fact| {
+            matches!(
+                fact, FeedFact::TurnTerminal { turn_id: id, .. } if *id == turn_id
+            )
+        })
+        .count();
+    require(
+        terminals == 1,
+        "recovery duplicated or omitted the turn terminal",
+    )?;
+    let feed = records.len();
+    Ok(serde_json::json!({"feed": feed, "terminal": "cancelled", "claim": report.claim().as_str()}))
+}
+
 async fn released_feed(sessions: &AgentSessions, locator: SessionLocator) -> Result<usize> {
+    let records = retained_feed(sessions, locator).await?;
+    require(
+        matches!(
+            records.last().map(|record| record.header().change),
+            Some(FeedChange::LeaseReleased { .. })
+        ),
+        "durable feed did not end at lease release",
+    )?;
+    Ok(records.len())
+}
+
+async fn retained_feed(
+    sessions: &AgentSessions,
+    locator: SessionLocator,
+) -> Result<Vec<FeedRecord>> {
     let page = sessions
         .feed_page(FeedPageRequest::after(FeedCursor::start(
             locator.session_id(),
@@ -323,13 +519,10 @@ async fn released_feed(sessions: &AgentSessions, locator: SessionLocator) -> Res
         matches!(
             records.first().map(|record| record.header().change),
             Some(FeedChange::Created { .. })
-        ) && matches!(
-            records.last().map(|record| record.header().change),
-            Some(FeedChange::LeaseReleased { .. })
         ),
-        "durable feed did not span genesis through release",
+        "durable feed did not start at genesis",
     )?;
-    Ok(records.len())
+    Ok(records)
 }
 
 fn completed(result: &plakous::agent::TurnResult) -> Result<()> {
