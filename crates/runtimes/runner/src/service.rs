@@ -641,7 +641,8 @@ impl RunnerService {
                     let _ = sender.send(RunnerFrame::Pong { nonce });
                 }
                 (ReadOnly::Inspection(host), HostFrame::Lines { request_id }) => {
-                    let (host, sender, service) = (host.map(str::to_owned), sender.clone(), self.clone());
+                    let (host, sender, service) =
+                        (host.map(str::to_owned), sender.clone(), self.clone());
                     tasks.spawn(async move {
                         let mut lines = service.lines(host.as_deref()).await;
                         if host.is_some() {

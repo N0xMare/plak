@@ -363,7 +363,10 @@ impl RunnerService {
                     let _guard = gate.lock().await;
                     if lock(&service.inner.tables).owner(&host, &owner.line)
                         == Some((owner.clone(), false))
-                        && service.stop_line_foreground(&host, &owner.line).await.is_err()
+                        && service
+                            .stop_line_foreground(&host, &owner.line)
+                            .await
+                            .is_err()
                     {
                         failed.push(owner);
                     }
