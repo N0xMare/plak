@@ -15,6 +15,53 @@ use std::time::Duration;
 
 mod job_terminal_tests;
 
+#[tokio::test(start_paused = true)]
+async fn renewal_refuses_an_old_connection_of_the_current_holder() {
+    let root = tempfile::tempdir().unwrap();
+    let scope =
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());
+    let (service, _link) = queued_link(root.path(), scope).await;
+    let host = "home";
+    let instance = "holder";
+    let (sender, _frames) = tokio::sync::mpsc::unbounded_channel();
+    let old = service.enter(
+        host,
+        instance,
+        &sender,
+        &plakous_model::CancellationToken::new(),
+        Arc::default(),
+    );
+    let owner = LineOwner {
+        line: "line".into(),
+        branch: "branch".into(),
+        generation: 1,
+        fence: 1,
+    };
+    assert!(matches!(
+        service
+            .transfer_foreground(
+                host,
+                instance,
+                TransferOwner {
+                    control_id: "transfer".into(),
+                    from: None,
+                    to: owner,
+                }
+            )
+            .await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    let new = service.enter(
+        host,
+        instance,
+        &sender,
+        &plakous_model::CancellationToken::new(),
+        Arc::default(),
+    );
+    assert!(!service.renew_owner_lease(host, instance, old));
+    assert!(service.renew_owner_lease(host, instance, new));
+}
+
 #[tokio::test]
 async fn wire_transfer_returns_foreign_witness_and_recovers_a_lost_acknowledgement() {
     let root = tempfile::tempdir().unwrap();
@@ -431,12 +478,7 @@ async fn pending_foreground_cleanup_prevents_idle_exit_and_releases_its_gate() {
     let guard = gate.lock().await;
     link.sever();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while service
-            .inner
-            .open
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0
-        {
+        while !lock(&service.inner.hosts).is_empty() {
             tokio::task::yield_now().await;
         }
     })

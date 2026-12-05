@@ -304,6 +304,79 @@ pub(crate) fn build_key(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
+pub(crate) struct NativeBuild {
+    pub(crate) protocol: u32,
+}
+
+impl NativeBuild {
+    pub(crate) fn parse(key: &str) -> Option<Self> {
+        if !build_key(key) {
+            return None;
+        }
+        let protocol = key.strip_prefix('v')?.split('-').next()?.parse().ok()?;
+        Some(Self { protocol })
+    }
+}
+
+pub(super) async fn obsolete_jobs(
+    builds: &Path,
+    host: Option<&str>,
+    current_protocol: u32,
+) -> io::Result<bool> {
+    let directories = match std::fs::read_dir(builds) {
+        Ok(directories) => directories,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for directory in directories {
+        let directory = directory?;
+        let name = directory.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if NativeBuild::parse(name).is_none_or(|build| build.protocol >= current_protocol) {
+            continue;
+        }
+        let path = directory
+            .path()
+            .join(format!("retention-v{}.sock", wire::VERSION));
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        let scope = Bind {
+            version: wire::VERSION,
+            host_id: wire::Id::try_from(
+                host.ok_or_else(|| invalid("missing host identity"))?
+                    .to_owned(),
+            )
+            .map_err(invalid)?,
+            host_instance: wire::Id::try_from("upgrade-inspection".to_owned()).map_err(invalid)?,
+        };
+        let build = wire::Id::try_from(name.to_owned()).map_err(invalid)?;
+        let mut client =
+            match Client::inspect(builds, &build, &scope, wire::VERSION, wire::VERSION).await {
+                Ok(client) => client,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                    ) && loss::native_lock_free(builds, name) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+        if registry::inspect_lines(&mut client)
+            .await?
+            .iter()
+            .any(|line| !line.jobs.is_empty())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn send<W: AsyncWrite + Unpin>(
     writer: &mut W,
     value: &impl Serialize,

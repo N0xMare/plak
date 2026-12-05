@@ -1912,6 +1912,18 @@ async fn only_active_work_is_subject_to_the_dead_window_on_both_ends() {
         raw.ask(HostFrame::Ping { nonce: 1 }).await,
         RunnerFrame::Pong { nonce: 1 }
     );
+    let (mut inspection, _) = Raw::open(&runner).await;
+    let mut inspector = bind("inspector");
+    inspector.inspect = true;
+    inspection.send(&HostFrame::Bind(inspector)).await;
+    assert_eq!(
+        inspection.ask(HostFrame::Ping { nonce: 1 }).await,
+        RunnerFrame::Pong { nonce: 1 }
+    );
+    assert!(
+        runner.is_idle(),
+        "an idle bind and idle inspection do not prevent exit"
+    );
     let operation = Operation {
         verb: RunnerVerb::ReadInstructions.as_str().into(),
         payload: Value::Null,
@@ -1923,6 +1935,7 @@ async fn only_active_work_is_subject_to_the_dead_window_on_both_ends() {
             raw.ask(HostFrame::Ping { nonce }).await,
             RunnerFrame::Pong { nonce }
         );
+        assert!(!runner.is_idle(), "an active call prevents idle exit");
     }
     let started = tokio::time::Instant::now();
     let mut byte = [0];
@@ -2586,24 +2599,90 @@ async fn an_obsolete_v9_peer_can_only_inspect() {
         RunnerFrame::Refused {
             request_id: None,
             refusal: Refusal::VersionMismatch {
-                runner: hello.version
+                runner: hello.version.clone()
             },
         }
     );
-    let (mut inspect, _) = Raw::open(&service).await;
     obsolete.inspect = true;
-    inspect.send(&HostFrame::Bind(obsolete)).await;
-    assert!(matches!(
-        inspect.ask(HostFrame::Lines { request_id: "lines".into() }).await,
-        RunnerFrame::Lines { lines, .. } if lines.is_empty()
-    ));
+    let (mut mismatch, _) = Raw::open(&service).await;
     assert_eq!(
-        inspect.ask(transfer("obsolete", None, wire_owner())).await,
+        mismatch.ask(HostFrame::Bind(obsolete.clone())).await,
         RunnerFrame::Refused {
             request_id: None,
-            refusal: Refusal::InspectOnly
+            refusal: Refusal::VersionMismatch {
+                runner: hello.version.clone()
+            },
         }
     );
+    let mut old_hello = hello;
+    old_hello.version.protocol = 9;
+    let (stream, _peer) = fake_runner(&old_hello).await;
+    assert!(matches!(
+        plakous_runner::RunnerClient::connect(stream, bind("current"), ClientWindows::default()).await,
+        Err(ConnectError::VersionMismatch { runner }) if runner.protocol == 9
+    ));
+    let (stream, mut peer) = fake_runner(&old_hello).await;
+    let (client, _) = plakous_runner::RunnerClient::connect_home_local(
+        stream,
+        obsolete,
+        ClientWindows::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        peer.next_host().await,
+        HostFrame::Bind(Bind { inspect: true, .. })
+    ));
+    let read = tokio::spawn(async move { client.lines().await });
+    let HostFrame::Lines { request_id } = peer.next_host().await else {
+        panic!("inspect lines")
+    };
+    peer.answer(&RunnerFrame::Lines {
+        request_id,
+        lines: Vec::new(),
+    })
+    .await;
+    assert!(read.await.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_renewal_starts_a_dead_window_on_an_idle_link() {
+    let root = tempfile::tempdir().unwrap();
+    let hello = service(root.path()).hello().clone();
+    let (stream, mut peer) = fake_runner(&hello).await;
+    let windows = ClientWindows {
+        ping: Duration::from_secs(1),
+        dead: Duration::from_secs(4),
+        ..ClientWindows::default()
+    };
+    let (client, _) = plakous_runner::RunnerClient::connect(stream, bind("instance"), windows)
+        .await
+        .unwrap();
+    let transfer = tokio::spawn({
+        let client = client.clone();
+        async move { client.transfer_owner(&owner(1, 1)).await }
+    });
+    let _ = peer.next_host().await; // Bind.
+    let HostFrame::TransferOwner(request) = peer.next_host().await else {
+        panic!("transfer")
+    };
+    peer.answer(&RunnerFrame::TransferAccepted {
+        control_id: request.control_id,
+        owner_lease_ms: 90_000,
+        stopped: Vec::new(),
+        unpromoted: Vec::new(),
+    })
+    .await;
+    transfer.await.unwrap().unwrap();
+    assert!(matches!(
+        peer.next_host().await,
+        HostFrame::RenewOwnerLease { .. }
+    ));
+    let sent = tokio::time::Instant::now();
+    assert!(matches!(peer.next_host().await, HostFrame::Ping { .. }));
+    client.closed().await;
+    assert_eq!(sent.elapsed(), windows.dead);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2756,6 +2835,46 @@ async fn line_inspection_distinguishes_unsent_interrupted_and_refused_reads() {
             Err(RunnerFailure::NotSent(_))
         ));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_inspection_waiter_can_expire_before_the_wire_call_ends() {
+    let root = tempfile::tempdir().unwrap();
+    let hello = service(root.path()).hello().clone();
+    let (stream, mut peer) = fake_runner(&hello).await;
+    let windows = ClientWindows {
+        read: Duration::from_secs(1),
+        ping: Duration::from_secs(2),
+        dead: Duration::from_secs(5),
+        ..ClientWindows::default()
+    };
+    let (client, _) = plakous_runner::RunnerClient::connect(stream, bind("instance"), windows)
+        .await
+        .unwrap();
+    let _ = peer.next_host().await;
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.lines().await }
+    });
+    let HostFrame::Lines { request_id } = peer.next_host().await else {
+        panic!("inspection")
+    };
+    assert!(matches!(
+        waiting.await.unwrap(),
+        Err(RunnerFailure::ReadInterrupted(_))
+    ));
+    assert!(matches!(peer.next_host().await, HostFrame::Ping { .. }));
+    peer.answer(&RunnerFrame::Lines {
+        request_id,
+        lines: Vec::new(),
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(windows.dead * 2, peer.next_host())
+            .await
+            .is_err()
+    );
+    assert!(client.is_connected());
 }
 
 impl Raw {

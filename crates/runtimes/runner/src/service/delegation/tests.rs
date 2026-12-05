@@ -177,6 +177,15 @@ async fn retention_v1_does_not_let_a_v10_runner_adopt_v9_jobs() {
     let (_source, old) = predecessor.port(root.path(), "source", 1).await;
     let process = old.start(command(), control(2)).await.unwrap();
     old.promote(process).await.unwrap();
+    assert!(
+        crate::daemon::obsolete_retained_jobs(
+            &root.path().join("builds"),
+            Some("home"),
+            crate::protocol::PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap()
+    );
 
     let successor = Worker::new(root.path(), "successor").await;
     let (_target, new) = successor.port(root.path(), "target", 2).await;

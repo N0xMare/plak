@@ -28,6 +28,11 @@ fn call(origin: &wire::Origin, id: &str, request: wire::Request) -> Result<wire:
     })
 }
 
+fn compatible(origin: &wire::Origin, protocol: u32) -> bool {
+    crate::retention::NativeBuild::parse(origin.build.as_str())
+        .is_some_and(|build| build.protocol == protocol)
+}
+
 impl RunnerService {
     pub(super) async fn delegate_line(
         &self,
@@ -52,23 +57,10 @@ impl RunnerService {
             .await
             .map_err(|error| refuse(format!("retained job inventory unavailable: {error}")))?;
         let existing = context.registry.entries(host, Some(&transfer.to.line));
-        let protocol = context
-            .origin
-            .build
-            .as_str()
-            .split_once('-')
-            .map(|(version, _)| version);
-        let compatible = |line: &wire::Line| {
-            line.origin
-                .build
-                .as_str()
-                .split_once('-')
-                .map(|(version, _)| version)
-                == protocol
-        };
+        let protocol = self.hello().version.protocol;
         if observed
             .iter()
-            .any(|line| !compatible(line) && !line.jobs.is_empty())
+            .any(|line| !compatible(&line.origin, protocol) && !line.jobs.is_empty())
         {
             return Err(refuse(
                 "settle jobs on the obsolete runner protocol with the source build".into(),
@@ -77,7 +69,7 @@ impl RunnerService {
         let mut intents = Vec::new();
         for inventory in observed
             .into_iter()
-            .filter(|line| line.owner.line == to.line && compatible(line))
+            .filter(|line| line.owner.line == to.line && compatible(&line.origin, protocol))
         {
             if inventory.origin == context.origin {
                 continue;

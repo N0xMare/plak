@@ -120,6 +120,9 @@ fn install(options: &Install) -> CliResult<PathBuf> {
         .ok_or_else(|| fail("cannot identify the installer image"))?;
     expected["plakd"].verify(running)?;
     let layout = Layout::resolve(options.flavor)?;
+    if !options.no_link {
+        preflight_runner_upgrade()?;
+    }
     let id = shipping::snapshot_id(&expected);
     let manifest = if options.flavor == Flavor::Maintainer {
         maintainer::Manifest::from_build(verified.path(), &expected, &id)?
@@ -176,7 +179,18 @@ fn admit_build(manifest: &Manifest, source_build: bool) -> CliResult<()> {
 }
 
 pub(crate) fn link_snapshot(id: &str) -> CliResult<()> {
+    preflight_runner_upgrade()?;
     Layout::resolve(Flavor::Release)?.link_verified(id)
+}
+
+fn preflight_runner_upgrade() -> CliResult<()> {
+    use crate::home::paths::PlakPaths;
+    let paths = PlakPaths::resolve(
+        std::env::var_os("PLAK_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+    .map_err(|error| fail(&error))?;
+    crate::commands::runner::local::refuse_obsolete_jobs(&paths)
 }
 
 struct Layout {

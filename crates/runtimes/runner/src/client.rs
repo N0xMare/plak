@@ -197,6 +197,8 @@ struct State {
     connected_at: Instant,
     instance: String,
     pending: HashMap<String, Pending>,
+    /// Sent on this link; a caller's timeout does not complete a wire call.
+    sent: HashSet<String>,
     transfers: HashMap<String, oneshot::Sender<RunnerFrame>>,
     questions: HashMap<String, oneshot::Sender<Result<InspectionAnswer, RunnerFailure>>>,
     /// Why the runner refused the connection itself, such as an unpaired
@@ -435,6 +437,7 @@ impl RunnerClient {
                     connected_at: Instant::now(),
                     instance: String::new(),
                     pending: HashMap::new(),
+                    sent: HashSet::new(),
                     transfers: HashMap::new(),
                     questions: HashMap::new(),
                     refusal: None,
@@ -594,7 +597,7 @@ impl RunnerClient {
                 }
                 return Err(RunnerFailure::NotSent("the runner is not connected".into()));
             }
-            self.inner.start_work(&mut state);
+            self.inner.record_work(&mut state, &request_id);
             state.questions.insert(request_id.clone(), waiter);
         }
         if let Ok(Ok(lines)) = tokio::time::timeout(self.inner.windows.read, answer).await {
@@ -710,6 +713,7 @@ impl RunnerClient {
                     Some(plakous_model::now_unix_millis().saturating_sub(pending.claimed_at_ms));
                 let _ = sender.send(HostFrame::Request(request));
             }
+            state.sent = state.pending.keys().cloned().collect();
             state.sender = Some(sender);
             state.connection
         };
@@ -739,6 +743,7 @@ impl State {
     /// Ends the current connection's transfers and streams, and fails each
     /// pending call `lost` selects as of unknown outcome.
     fn lose(&mut self, lost: impl Fn(&Request) -> bool, restarted: bool) {
+        self.sent.clear();
         self.operator_streams.clear();
         self.reclamation_streams.clear();
         self.transfers.clear();
@@ -835,7 +840,9 @@ impl Inner {
     }
 
     fn answer_inspection(&self, id: &str, answer: InspectionAnswer) {
-        if let Some(waiter) = lock(&self.state).questions.remove(id) {
+        let mut state = lock(&self.state);
+        state.sent.remove(id);
+        if let Some(waiter) = state.questions.remove(id) {
             let _ = waiter.send(Ok(answer));
         }
     }
@@ -884,10 +891,12 @@ impl Inner {
             if state.connection != connection {
                 return;
             }
+            if state.sent.remove(&control)
+                && let RunnerFrame::TransferAccepted { owner_lease_ms, .. } = &frame
+            {
+                self.owner_granted(&mut state, *owner_lease_ms);
+            }
             if let Some(waiter) = state.transfers.remove(&control) {
-                if let RunnerFrame::TransferAccepted { owner_lease_ms, .. } = &frame {
-                    self.owner_granted(&mut state, *owner_lease_ms);
-                }
                 let _ = waiter.send(frame);
             }
             return;
@@ -952,7 +961,11 @@ impl Inner {
                 (request_id, answer)
             }
         };
-        let Some(pending) = lock(&self.state).pending.remove(&request_id) else {
+        let mut state = lock(&self.state);
+        state.sent.remove(&request_id);
+        let pending = state.pending.remove(&request_id);
+        drop(state);
+        let Some(pending) = pending else {
             return;
         };
         if pending.journaled
@@ -973,6 +986,7 @@ impl Inner {
         state.refusal = Some(refusal);
         state.sender = None;
         state.closer.cancel();
+        state.sent.clear();
         state.transfers.clear();
         state.questions.clear();
         for (_, mut stream) in state.streams.drain() {
@@ -1029,9 +1043,8 @@ impl Inner {
         let (waiter, answer) = oneshot::channel();
         let sent = {
             let mut state = lock(&self.state);
-            self.start_work(&mut state);
             state.transfers.insert(control_id.clone(), waiter);
-            state.sender.as_ref().is_some_and(|sender| {
+            let sent = state.sender.as_ref().is_some_and(|sender| {
                 sender
                     .send(HostFrame::TransferOwner(TransferOwner {
                         control_id: control_id.clone(),
@@ -1039,7 +1052,11 @@ impl Inner {
                         to: to.clone(),
                     }))
                     .is_ok()
-            })
+            });
+            if sent {
+                self.record_work(&mut state, &control_id);
+            }
+            sent
         };
         // The call the transfer precedes is not sent either way: a later
         // attempt transfers again, which the runner answers idempotently.
@@ -1073,7 +1090,6 @@ impl Inner {
             };
             let frame = HostFrame::Request(request.clone());
             let connection = state.connection;
-            self.start_work(&mut state);
             state.pending.insert(
                 request_id.clone(),
                 Pending {
@@ -1088,6 +1104,7 @@ impl Inner {
                 state.pending.remove(&request_id);
                 return Err(RunnerFailure::OutcomeUnknown(LINK_LOST.into()));
             }
+            self.record_work(&mut state, &request_id);
         }
         if let Ok(Ok(answer)) = tokio::time::timeout(window, answered).await {
             return answer;
@@ -1320,7 +1337,6 @@ impl Inner {
                 "the runner link closed or rebound before the call was sent".into(),
             ));
         }
-        self.start_work(&mut state);
         state.pending.insert(
             request_id.clone(),
             Pending {
@@ -1337,6 +1353,7 @@ impl Inner {
             self.unclaim(journaled, &request_id);
             return Err(not_connected());
         }
+        self.record_work(&mut state, &request_id);
         Ok(state.connection)
     }
 

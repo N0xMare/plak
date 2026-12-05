@@ -146,6 +146,8 @@ pub(crate) fn check_reopen(
 ) -> CheckReopenReport {
     let probe = || -> Result<CheckReopenReport, String> {
         let (paths, record) = probe_session(services, id)?;
+        crate::commands::runner::local::refuse_obsolete_jobs(paths)
+            .map_err(|error| error.message().to_owned())?;
         commands.refuse_unconfigured(paths)?;
         crate::test_hooks::gate_upgrade_reopen(&record.id)?;
         let children = inspect_children(paths, &record)?;

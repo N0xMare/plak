@@ -81,6 +81,22 @@ pub fn triple_key(version: &VersionTriple) -> String {
     name
 }
 
+/// Native protocol from a triple-keyed build directory; not a retention codec version.
+#[must_use]
+pub fn build_protocol(key: &str) -> Option<u32> {
+    crate::retention::NativeBuild::parse(key).map(|build| build.protocol)
+}
+
+/// Whether the home owns jobs or unconsumed terminals on old native protocols.
+/// Reads only the frozen job-retention endpoint, and never adopts a line.
+pub async fn obsolete_retained_jobs(
+    builds: &Path,
+    host: Option<&str>,
+    current_protocol: u32,
+) -> io::Result<bool> {
+    crate::retention::obsolete_jobs(builds, host, current_protocol).await
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "isolated daemon-state fixtures")]
 mod triple_tests {
@@ -288,6 +304,7 @@ async fn serve_socket_inner(
     };
     // The socket goes before the lock: a daemon that takes the lock next
     // finds no socket of this one.
+    service.close_links();
     connections.abort_all();
     while connections.join_next().await.is_some() {}
     retained.abort_all();

@@ -429,3 +429,70 @@ async fn a_link_blip_within_the_lease_preserves_the_foreground_call() {
         plakous_tools::JoinedProcessStatus::Exited(Some(0))
     );
 }
+
+#[tokio::test]
+async fn a_live_link_renews_foreground_until_the_runner_clock_exhausts_the_lease() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let ticks = Arc::new(AtomicU64::new(0));
+    let origin = Instant::now();
+    let clock = {
+        let ticks = ticks.clone();
+        Arc::new(move || origin + Duration::from_millis(ticks.load(Ordering::SeqCst)))
+    };
+    let lease = Duration::from_secs(3);
+    let fixture = Fixture::with_clock(lease, Some(clock));
+    let link = Link::new(&fixture.service, "holder").await;
+    let (jobs, job) = fixture.start(&link).await;
+    let promoted = fixture.pid();
+    jobs.promote(job).await.unwrap();
+    std::fs::remove_file(fixture.marker()).unwrap();
+    fixture
+        .start_call(
+            &link,
+            "00000000-0000-0000-0000-000000000003".parse().unwrap(),
+        )
+        .await;
+    let foreground = fixture.pid();
+
+    tokio::time::pause();
+    for second in 1..=12 {
+        ticks.store(second * 1000, Ordering::SeqCst);
+        tokio::time::sleep(lease / 3).await;
+        let lines = link.client.lines().await.unwrap();
+        assert!(
+            lines[0].adopted && lines[0].foreground,
+            "renewal keeps foreground authority"
+        );
+    }
+    // Advance just the runner's lease clock. The connected host has not
+    // sent another renewal; subsequent renewal must refuse instead of reviving it.
+    ticks.store(16_000, Ordering::SeqCst);
+    assert!(!link.client.lines().await.unwrap()[0].adopted);
+    tokio::time::resume();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(foreground) {
+        assert!(
+            Instant::now() < deadline,
+            "the orphaned foreground survived"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(link.client.is_connected());
+    assert!(alive(promoted));
+    let reports = loop {
+        let reports = link.client.transfer_owner(&owner(1)).await.unwrap();
+        if !reports.is_empty() {
+            break reports;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the rejected renewal did not invalidate the transfer cache"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(reports[0].pid, foreground.cast_unsigned());
+    assert_eq!(jobs.jobs().await.unwrap().len(), 1);
+    jobs.stop_jobs(plakous_tools::JobStopReason::User, Duration::ZERO)
+        .await
+        .unwrap();
+}

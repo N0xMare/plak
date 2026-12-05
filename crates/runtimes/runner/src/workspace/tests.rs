@@ -3,7 +3,7 @@ use super::*;
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
-fn protocol_nine_workspace_payloads_are_pinned() {
+fn current_workspace_payloads_are_pinned() {
     assert_eq!(crate::protocol::PROTOCOL_VERSION, 10);
     let mut samples = vec![
         serde_json::to_value(WorkspaceOptions {

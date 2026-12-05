@@ -2,20 +2,37 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{HostFrame, RunnerFrame, lock};
 
 #[derive(Default)]
-pub(super) struct Calls(Mutex<(HashSet<String>, HashSet<String>)>);
+pub(super) struct Calls {
+    pub(super) closer: super::CancellationToken,
+    handshake: AtomicBool,
+    requests: Mutex<HashSet<String>>,
+    transfers: Mutex<HashSet<String>>,
+    renewals: Mutex<HashSet<u64>>,
+}
 
 impl Calls {
     pub(super) fn active(&self) -> bool {
-        let calls = lock(&self.0);
-        !calls.0.is_empty() || !calls.1.is_empty()
+        self.handshake.load(Ordering::Acquire)
+            || !lock(&self.requests).is_empty()
+            || !lock(&self.transfers).is_empty()
+            || !lock(&self.renewals).is_empty()
+    }
+
+    pub(super) fn begin_handshake(&self) {
+        self.handshake.store(true, Ordering::Release);
+    }
+
+    pub(super) fn end_handshake(&self) {
+        self.handshake.store(false, Ordering::Release);
     }
 
     pub(super) fn forget_request(&self, id: &str) {
-        lock(&self.0).0.remove(id);
+        lock(&self.requests).remove(id);
     }
 
     pub(super) fn received(&self, frame: &HostFrame) {
@@ -27,12 +44,16 @@ impl Calls {
             | HostFrame::JobTerminals { request_id, .. }
             | HostFrame::ForgetOwnerWitnesses { request_id, .. } => request_id,
             HostFrame::TransferOwner(transfer) => {
-                lock(&self.0).1.insert(transfer.control_id.clone());
+                lock(&self.transfers).insert(transfer.control_id.clone());
+                return;
+            }
+            HostFrame::RenewOwnerLease { nonce } => {
+                lock(&self.renewals).insert(*nonce);
                 return;
             }
             _ => return,
         };
-        lock(&self.0).0.insert(id.clone());
+        lock(&self.requests).insert(id.clone());
     }
 
     pub(super) fn answered(&self, frame: &RunnerFrame) {
@@ -61,7 +82,11 @@ impl Calls {
                 control_id: Some(control_id),
                 ..
             } => {
-                lock(&self.0).1.remove(control_id);
+                lock(&self.transfers).remove(control_id);
+                return;
+            }
+            RunnerFrame::OwnerLeaseRenewed { nonce, .. } => {
+                lock(&self.renewals).remove(nonce);
                 return;
             }
             _ => return,

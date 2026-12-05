@@ -21,9 +21,11 @@ impl Renewal {
 
 impl State {
     fn active(&self) -> bool {
-        !self.pending.is_empty()
-            || !self.transfers.is_empty()
-            || !self.questions.is_empty()
+        !self.sent.is_empty()
+            || self
+                .renewal
+                .as_ref()
+                .is_some_and(|renewal| renewal.awaiting.is_some())
             || self
                 .streams
                 .values()
@@ -34,6 +36,11 @@ impl State {
 }
 
 impl Inner {
+    pub(super) fn record_work(&self, state: &mut State, id: &str) {
+        self.start_work(state);
+        state.sent.insert(id.to_owned());
+    }
+
     pub(super) fn start_work(&self, state: &mut State) {
         if !state.active() {
             state.last_heard = Instant::now();
@@ -104,17 +111,22 @@ impl Inner {
                     }
                     wake = Some(dead.min(state.next_ping));
                 }
-                if let Some(renewal) = &mut state.renewal
-                    && renewal.awaiting.is_none()
-                {
-                    if now >= renewal.due {
+                let renewal_due = state
+                    .renewal
+                    .as_ref()
+                    .filter(|renewal| renewal.awaiting.is_none())
+                    .map(|renewal| renewal.due);
+                if renewal_due.is_some_and(|due| now >= due) {
+                    self.start_work(&mut state);
+                    if let Some(renewal) = &mut state.renewal {
                         nonce += 1;
                         let _ = sender.send(HostFrame::RenewOwnerLease { nonce });
                         renewal.awaiting = Some(nonce);
                         renewal.due = now + renewal.interval;
-                    } else {
-                        wake = Some(wake.map_or(renewal.due, |at| at.min(renewal.due)));
                     }
+                    wake = Some(now);
+                } else if let Some(due) = renewal_due {
+                    wake = Some(wake.map_or(due, |at| at.min(due)));
                 }
                 (wake, state.closer.clone())
             };

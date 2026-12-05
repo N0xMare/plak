@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 impl Inner {
     pub(super) fn refuse_inspection(&self, id: &str, refusal: &crate::protocol::Refusal) -> bool {
-        if let Some(waiter) = lock(&self.state).questions.remove(id) {
+        let mut state = lock(&self.state);
+        if let Some(waiter) = state.questions.remove(id) {
+            state.sent.remove(id);
             let _ = waiter.send(Err(RunnerFailure::Unavailable(format!(
                 "the runner refused the inspection: {refusal:?}"
             ))));

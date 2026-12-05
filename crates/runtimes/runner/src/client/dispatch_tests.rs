@@ -74,6 +74,7 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
                 connected_at: Instant::now(),
                 instance: "runner-instance".into(),
                 pending: HashMap::new(),
+                sent: HashSet::new(),
                 transfers: HashMap::new(),
                 questions: HashMap::new(),
                 refusal: None,

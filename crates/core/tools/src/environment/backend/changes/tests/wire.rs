@@ -40,7 +40,7 @@ fn sample_status() -> ChangesStatus {
 }
 
 #[test]
-fn protocol_nine_changes_payloads_are_pinned() {
+fn current_changes_payloads_are_pinned() {
     assert_eq!(plakous_runner::protocol::PROTOCOL_VERSION, 10);
     let status = sample_status();
     let mut samples = vec![

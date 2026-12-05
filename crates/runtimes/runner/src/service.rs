@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crate::protocol::frame::FrameError;
@@ -100,8 +100,7 @@ struct Inner {
     foreground: foreground::Authority,
     workspace_catalog: Option<Arc<crate::WorkspaceCatalog>>,
     next_connection: AtomicU64,
-    /// Connections open now, bound or not.
-    open: AtomicU64,
+    links: Mutex<Vec<Weak<link_activity::Calls>>>,
     closing: AtomicBool,
     next_stream: AtomicU64,
     /// Each running request's cancellation and yield, by its op key when it
@@ -342,7 +341,7 @@ impl RunnerService {
                 foreground: foreground::Authority::default(),
                 workspace_catalog: options.workspace_catalog,
                 next_connection: AtomicU64::new(0),
-                open: AtomicU64::new(0),
+                links: Mutex::default(),
                 closing: AtomicBool::new(false),
                 next_stream: AtomicU64::new(0),
                 running: Mutex::default(),
@@ -367,9 +366,7 @@ impl RunnerService {
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
-        self.inner.open.fetch_add(1, Ordering::AcqRel);
         self.serve_open_connection(stream).await;
-        self.inner.open.fetch_sub(1, Ordering::AcqRel);
     }
 
     async fn serve_open_connection<S>(&self, stream: S)
@@ -379,8 +376,14 @@ impl RunnerService {
         let (reader, writer) = tokio::io::split(stream);
         let (sender, frames) = mpsc::unbounded_channel();
         let (terminal_sender, terminal_frames) = mpsc::channel(64);
-        let closer = CancellationToken::new();
         let calls = Arc::new(link_activity::Calls::default());
+        let closer = calls.closer.clone();
+        calls.begin_handshake();
+        {
+            let mut links = lock(&self.inner.links);
+            links.retain(|link| link.strong_count() != 0);
+            links.push(Arc::downgrade(&calls));
+        }
         let written = Arc::clone(&calls);
         tokio::spawn(write_prioritized(
             writer,
@@ -399,6 +402,7 @@ impl RunnerService {
         let bind = match bind {
             Ok(Some(Ok(HostFrame::Bind(bind)))) => bind,
             Ok(Some(Ok(HostFrame::Qualify { host_id, version }))) => {
+                calls.end_handshake();
                 if let Some(refusal) = self.qualification_refusal(&host_id, &version) {
                     let _ = sender.send(refused(None, refusal));
                 } else {
@@ -425,6 +429,7 @@ impl RunnerService {
             closer.cancel();
             return;
         }
+        calls.end_handshake();
         if bind.inspect {
             let everyone = self.inner.local_host.as_deref() == Some(bind.host_id.as_str());
             self.serve_read_only(
@@ -477,17 +482,14 @@ impl RunnerService {
                     operator.link_activity(host, instance, connection)
                 });
             let readable = terminal_sender.capacity() >= reserve;
-            let active = || {
-                calls.active()
-                    || operator_active
-                    || lock(&self.inner.services)
-                        .values()
-                        .any(|service| service.connection == connection && service.ends.active())
-            };
+            let active = || calls.active() || self.active_stream(Some(connection));
             let frame = tokio::select! {
                 frame = reader.next::<HostFrame>(), if readable => frame,
-                () = tokio::time::sleep_until(read_deadline), if active() => {
-                    if active() { break; }
+                () = tokio::time::sleep_until(read_deadline), if operator_active || active() => {
+                    let operator_active = self.inner.operator.as_ref().is_some_and(|operator| {
+                        operator.link_activity(host, instance, connection).1
+                    });
+                    if operator_active || active() { break; }
                     continue;
                 }
                 room = terminal_sender.reserve_many(reserve), if !readable => {
@@ -531,15 +533,14 @@ impl RunnerService {
         closer.cancel();
     }
 
-    /// Only an explicit inspection may use an obsolete protocol. A home-local
-    /// runner never serves another home, even for inspection.
+    /// A home-local runner admits any build of its own protocol, but never
+    /// another home. Paired runners always require the exact triple.
     fn bind_refusal(&self, bind: &Bind) -> Option<Refusal> {
         let ours = &self.inner.hello.version;
-        let version_bound = (bind.inspect && bind.version.protocol < ours.protocol)
-            || match &self.inner.home_local {
-                Some(_) => bind.version.protocol == ours.protocol,
-                None => bind.version == *ours,
-            };
+        let version_bound = match &self.inner.home_local {
+            Some(_) => bind.version.protocol == ours.protocol,
+            None => bind.version == *ours,
+        };
         if !version_bound {
             return Some(Refusal::VersionMismatch {
                 runner: ours.clone(),
@@ -658,9 +659,18 @@ impl RunnerService {
                         return;
                     }
                     let (sender, service) = (sender.clone(), self.clone());
+                    let closer = closer.clone();
                     tasks.spawn(async move {
-                        let answer = service.qualification_read(request).await;
-                        let _ = sender.send(answer_frame(id, answer));
+                        if let Ok(answer) = tokio::time::timeout(
+                            service.inner.dead,
+                            service.qualification_read(request),
+                        )
+                        .await
+                        {
+                            let _ = sender.send(answer_frame(id, answer));
+                        } else {
+                            closer.cancel();
+                        }
                     });
                 }
                 _ => {
@@ -757,7 +767,7 @@ impl RunnerService {
         lines
     }
 
-    /// Whether the runner may exit: no connection, no service, no job
+    /// Whether the runner may exit: no active connection or stream, no job
     /// running or orphaned on any line, and no answer or tombstone a host
     /// has not acknowledged (spec 01 §8.4).
     #[must_use]
@@ -776,7 +786,15 @@ impl RunnerService {
         {
             return false;
         }
-        if self.inner.open.load(Ordering::Acquire) != 0 || !lock(&self.inner.services).is_empty() {
+        let active_link = {
+            let mut links = lock(&self.inner.links);
+            links.retain(|link| link.strong_count() != 0);
+            links
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|link| link.active())
+        };
+        if active_link || self.active_stream(None) {
             return false;
         }
         let running = lock(&self.inner.lines).values().any(|(sessions, _)| {
@@ -788,6 +806,18 @@ impl RunnerService {
         !running
             && !self.inner.foreground.pending()
             && !lock(&self.inner.tables).holds_unacknowledged(now)
+    }
+
+    fn active_stream(&self, connection: Option<u64>) -> bool {
+        lock(&self.inner.services).values().any(|stream| {
+            connection.is_none_or(|id| stream.connection == id) && stream.ends.active()
+        })
+    }
+
+    pub(crate) fn close_links(&self) {
+        for link in lock(&self.inner.links).iter().filter_map(Weak::upgrade) {
+            link.closer.cancel();
+        }
     }
 
     fn receive(

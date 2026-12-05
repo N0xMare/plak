@@ -59,7 +59,9 @@ impl RunnerService {
         // This is only a startup/recovery candidate, not native adoption or
         // proof of a terminal. The sweep must still acquire the head lease and
         // transfer before using its jobs.
-        for row in retained.into_iter().filter(|row| !row.jobs.is_empty()) {
+        for row in retained.into_iter().filter(|row| {
+            !row.jobs.is_empty() && super::compatible(&row.origin, self.hello().version.protocol)
+        }) {
             let line = row.owner.line.as_str();
             if !lines.iter().any(|status| status.line == line) {
                 lines.push(LineStatus {

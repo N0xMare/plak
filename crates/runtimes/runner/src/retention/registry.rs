@@ -770,7 +770,7 @@ fn append(originals: &mut Originals, line: Line, direct: bool) {
     }
 }
 
-async fn inspect_lines(client: &mut super::Client) -> io::Result<Vec<Line>> {
+pub(super) async fn inspect_lines(client: &mut super::Client) -> io::Result<Vec<Line>> {
     use crate::protocol::retention::{Answer, Call, Id, Request};
     let mut inventory = Vec::new();
     let mut after = 0;

@@ -39,20 +39,25 @@ impl RunnerClient {
         let (waiter, answer) = tokio::sync::oneshot::channel();
         {
             let mut state = lock(&self.inner.state);
-            self.inner.start_work(&mut state);
+            let frame = crate::protocol::HostFrame::JobTerminals {
+                request_id: id.clone(),
+                owner: expected.clone(),
+                after,
+            };
+            if state
+                .sender
+                .as_ref()
+                .is_none_or(|sender| sender.send(frame).is_err())
+            {
+                return Err(incomplete());
+            }
+            self.inner.record_work(&mut state, &id);
             state.questions.insert(id.clone(), waiter);
         }
         let _question = Question {
             client: self,
             id: &id,
         };
-        if !self.inner.send(crate::protocol::HostFrame::JobTerminals {
-            request_id: id.clone(),
-            owner: expected.clone(),
-            after,
-        }) {
-            return Err(incomplete());
-        }
         match tokio::time::timeout(self.inner.windows.read, answer).await {
             Ok(Ok(Ok(InspectionAnswer::JobTerminals { owner, jobs, next })))
                 if owner == *expected =>

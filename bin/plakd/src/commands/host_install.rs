@@ -86,6 +86,7 @@ pub(crate) fn run(
     } else {
         home.join(".config/systemd/user/plakd-host.service")
     };
+    crate::commands::runner::local::refuse_obsolete_jobs(paths)?;
     matching_unit(&path, &unit, "host").map_err(failed)?;
     gateway.check("host").map_err(failed)?;
     #[cfg(target_os = "macos")]
