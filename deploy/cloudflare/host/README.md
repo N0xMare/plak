@@ -1,6 +1,6 @@
 # Private gateway binding
 
-This adapter is for v2 validation. It does not enable production hosted-line
+This adapter requires v3 for custody. It does not enable production hosted-line
 custody. See the [gateway guide](../../../docs/user-guide/gateway.md#private-workers-vpc-binding)
 for provisioning and the effect on remote native TCP callers.
 
@@ -42,10 +42,10 @@ synthetic upstream and a separately issued scoped key. Build
 `examples/wasm-worker` with `gateway-binding-proof`; its `gateway_version`
 export exercises the same Rust adapter. In a private harness (no public
 route), install the binding and call that export with the deployment secret.
-Verify v2 is selected. For the remaining cases, use the JS adapter directly:
-submit a v2 facts call with `prepareGateway` and inspect the status and body
-with `gatewayHead` and `gatewayChunk`. Use the returned fence to build a v2
-relay envelope; verify its response frames through End. Repeat facts with
+Verify v3 is selected. For the remaining cases, use the JS adapter directly:
+submit a v3 facts call with `prepareGateway` and inspect the status and body
+with `gatewayHead` and `gatewayChunk`. Use the returned fence to build an
+ordinary v3 relay without a reservation; verify its frames through End. Repeat facts with
 the wrong key and with a key scoped to another source; neither may succeed.
 While a relay is open, request drain through the local operator socket;
 verify accepted streaming can finish and new work is refused. Do not enable

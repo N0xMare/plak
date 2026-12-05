@@ -45,8 +45,9 @@ administration and local native callers.
    grant no authority.
 
 Use the [binding harness](../../deploy/cloudflare/host/README.md) with a
-synthetic upstream before relying on a deployment. V2 over the binding is
-for validation, not production hosted-line custody.
+synthetic upstream before relying on a deployment. Bound HTTP custody
+requires gateway protocol v3; it refuses a v2-only gateway without sending
+inference.
 
 ## Caller keys
 
@@ -61,9 +62,11 @@ with one or more exact accounts. Add `--admin <account>` for admin scope.
 matching relays already in flight. `enable` and `drain` are local only. A
 global disable still lets the local administrator run `enable`, `disable`,
 `drain`, `caller list` and `status`, so it can always be cleared; relays, facts and
-refreshes stay blocked for everyone until then.
+refreshes stay blocked for everyone until then. A cut also discards
+retained v3 output for matching relays.
 `drain` stops accepting and waits up to 30 seconds for in-flight relays and
-refresh claims; the service exits and only then releases the store.
+refresh claims, including detached v3 producers. It does not wait for
+retained output to be read. The service exits and only then releases the store.
 The CLI acknowledgement is not proof that the process exited. On Linux,
 check the unit with `systemctl --user show -p ActiveState -p Result -p MainPID
 plak-gateway.service` (use the legacy unit's name when migrating). Wait for
@@ -167,14 +170,21 @@ dedicated links. Upgrade the gateway **before** importing sessions:
    the drain and start. No service-definition reload is needed, and the
    running host stays up.
 
-The new gateway serves v1 to the old host and v2 to the new host. Then
-restart the host onto the new build ([upgrade](host-service.md#upgrade-reload-and-logs))
-and re-pin clients to that build's exact host wire version. Other versions
-receive a typed `version_mismatch` refusal. Once the new host has opened the
+Stage v1-only callers through a v2-capable build before installing a v3
+gateway. Use a v2 gateway (which serves v1 and v2) during staging, and restart
+the callers so they negotiate v2. The v3 gateway serves v2 and v3, not v1.
+Upgrade the gateway before enabling callers that require v3, then restart
+callers to renegotiate. A native caller can keep using v2 while staged; a
+running caller does not switch versions in place. Re-pin clients to the
+new host build's exact host wire version. Once the new host has opened the
 stores, recovery is fix-forward only.
-If the host was restarted first, upgrade the gateway, then restart the host.
-The running host keeps its negotiated protocol; Codex and SuperGrok refuse
-until it negotiates v2.
+
+On v3, an ordinary model round can resume delivery after a broken connection
+while both processes stay alive and its in-memory output is still available.
+Reattachment reads the same exchange; it never resends the upstream request.
+Dropping the response detaches it; explicit cancellation is a separate call.
+Paid compaction and account operations are not resumable. A restart does not
+recover a live relay; with no proof of completion, the outcome stays unknown.
 
 ## Client configuration
 
