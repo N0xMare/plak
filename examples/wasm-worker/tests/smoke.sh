@@ -12,12 +12,12 @@ skip() {
     printf 'SKIP wasm-worker: %s; see examples/wasm-worker/README.md\n' "$1"
     exit 0
 }
-command -v "$node" >/dev/null || skip "Node.js 22+ is not on PATH"
+command -v "$node" >/dev/null || skip "Node.js 22.16+ is not on PATH"
 command -v "$workerd" >/dev/null || skip "workerd $worker_version is not on PATH"
 command -v "$bindgen" >/dev/null || skip "wasm-bindgen $bindgen_version is not on PATH"
 [ "$("$workerd" --version)" = "workerd $worker_version" ] || skip "workerd $worker_version is required"
 [ "$("$bindgen" --version)" = "wasm-bindgen $bindgen_version" ] || skip "wasm-bindgen $bindgen_version is required"
-"$node" -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)' || skip "Node.js 22+ is required"
+"$node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 16)) process.exit(1)' || skip "Node.js 22.16+ is required"
 cd "$example"
 rustup target list --installed | grep -qx wasm32-unknown-unknown || skip "the pinned Rust toolchain needs wasm32-unknown-unknown"
 

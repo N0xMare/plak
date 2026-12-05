@@ -703,6 +703,7 @@ dependencies = [
  "filedescriptor",
  "futures-util",
  "getrandom 0.4.3",
+ "js-sys",
  "nix",
  "plakous-agent",
  "plakous-codex-code-mode-protocol",
@@ -716,6 +717,7 @@ dependencies = [
  "sysctl",
  "thiserror 2.0.21",
  "tokio",
+ "wasm-bindgen",
 ]
 
 [[package]]

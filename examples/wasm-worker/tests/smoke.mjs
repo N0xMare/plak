@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFile, readdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { testSqlPort } from "./sql-port.mjs";
 
 const [workerd, bundle] = process.argv.slice(2);
 const example = new URL("../", import.meta.url);
+await writeFile(join(bundle, "package.json"), '{"type":"module"}\n');
 await copyFile(new URL("worker.mjs", example), join(bundle, "worker.mjs"));
+await copyFile(new URL("sql.mjs", example), join(bundle, "sql.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
 const wasm = "plakous_wasm_worker_bg.wasm";
 const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
@@ -15,17 +18,24 @@ const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
     .map(name => name.replaceAll("\\", "/"));
 const modules = [
     ["worker.mjs", "esModule"],
+    ["sql.mjs", "esModule"],
     ["plakous_wasm_worker.js", "esModule"],
     [wasm, "wasm"],
     ...snippets.map(name => ["snippets/" + name, "esModule"]),
 ].map(([name, type]) => '(' + type + ' = embed "' + name + '", name = "' + name + '")').join(", ");
 
-async function run(mode) {
+async function run(mode, checkDurable) {
+    const storage = checkDurable
+        ? 'durableObjectStorage = (localDisk = "disk"), durableObjectNamespaces = [' +
+            '(className = "DurableSessionProof", uniqueKey = "offline-durable-session", enableSql = true)], '
+        : "";
+    const binding = checkDurable ? ', (name = "SESSIONS", durableObjectNamespace = "DurableSessionProof")' : "";
+    const disk = checkDurable ? '(name = "disk", disk = (path = "durable", writable = true)), ' : "";
     const config = 'using Workerd = import "/workerd/workerd.capnp";\n' +
         "const config :Workerd.Config = (" +
-        "services = [" +
+        "services = [" + disk +
         '(name = "proof", worker = (compatibilityDate = "2026-11-29", globalOutbound = "fixture", ' +
-        'bindings = [(name = "OFFLINE_PROOF", text = "enabled")], modules = [' + modules + '])), ' +
+        storage + 'bindings = [(name = "OFFLINE_PROOF", text = "enabled")' + binding + '], modules = [' + modules + '])), ' +
         '(name = "fixture", worker = (compatibilityDate = "2026-11-29", ' +
         'bindings = [(name = "CASE", text = "' + mode + '")], ' +
         'modules = [(name = "upstream.mjs", esModule = embed "upstream.mjs")]))], ' +
@@ -61,6 +71,19 @@ async function run(mode) {
         ]);
         startup.abort();
         const local = (service, pathname) => "http://127.0.0.1:" + ports.get(service) + pathname;
+        if (checkDurable) {
+            return await checkDurable(async (stage, locator) => {
+                const query = new URLSearchParams({stage});
+                if (locator) query.set("locator", locator);
+                const response = await fetch(local("proof", "/durable?" + query), {signal: AbortSignal.timeout(15000)});
+                const report = await response.text();
+                assert.equal(response.status, 200, report);
+                const value = JSON.parse(report);
+                const {locator: _, ...evidence} = value;
+                console.log("workerd durable " + stage + " passed: " + JSON.stringify(evidence));
+                return value;
+            }, async () => (await fetch(local("fixture", "/counts"))).json());
+        }
         const response = await fetch(local("proof", "/proof"), { signal: AbortSignal.timeout(15000) });
         const report = await response.text();
         assert.ok(!report.includes("offline-fixture-only"), "proof exposed credential material");
@@ -111,4 +134,31 @@ async function run(mode) {
     }
 }
 
+await testSqlPort(bundle);
+console.log("in-memory SQL port rollback, exact integer, and stale release passed");
 for (const mode of ["normal", "retry", "malformed", "truncated", "redirect"]) await run(mode);
+await mkdir(join(bundle, "durable"));
+const created = await run("durable-create", async (request, counts) => {
+    const rolledBack = await request("rollback");
+    assert.equal(rolledBack.refused, true);
+    assert.ok(rolledBack.rollbacks >= 1);
+    assert.ok(rolledBack.injectedCheckpointFailures >= 1);
+    const created = await request("create");
+    assert.ok(created.feed >= 3);
+    assert.equal(created.lostAcknowledgements, 1);
+    assert.ok(created.receiptLookupsAfterLoss >= 1);
+    assert.equal((await counts()).requests, 1);
+    return created;
+});
+// The previous workerd process is gone. Reuse only the persisted database and
+// the locator returned by the first request, never a JS or Wasm store handle.
+await run("durable-reopen", async (request, counts) => {
+    const reopened = await request("reopen", created.locator);
+    assert.deepEqual(reopened.readback, ["first question", "first café"]);
+    assert.equal(reopened.before, created.feed);
+    assert.ok(reopened.after > reopened.before);
+    assert.equal((await counts()).requests, 1);
+    const stale = await request("stale");
+    assert.equal(stale.stale_release, "Ownership");
+    assert.equal((await counts()).requests, 1);
+});

@@ -12,10 +12,12 @@ use plakous::construction::AgentBuilderSessionExt;
 use plakous::model::*;
 use plakous::openai::*;
 use plakous::runtime::Runtime as _;
+use plakous::sessions::feed::{FeedChange, FeedCursor, FeedPage, FeedPageRequest};
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, SESSION_HISTORY_VISIBILITY_REVISION, SessionBackend,
-    SessionHistoryDirection, SessionHistoryPageOutcome, SessionHistoryPageRequest,
-    SessionHistoryVisibility, SessionOperationId,
+    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest,
+    SESSION_HISTORY_VISIBILITY_REVISION, SessionBackend, SessionHistoryDirection,
+    SessionHistoryPageOutcome, SessionHistoryPageRequest, SessionHistoryVisibility, SessionLocator,
+    SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 use wasm_bindgen::prelude::*;
@@ -54,6 +56,61 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
         fetch::verify_no_dispatch().await,
         "Fetch did not refuse a foreign route before dispatch",
     )?;
+    let builder = configured_builder(
+        runtime.clone(),
+        utc.clone(),
+        LocalDurabilityDisposition::Ephemeral,
+    )
+    .await?;
+    let sessions = AgentSessions::new(SessionBackend::memory_with_clocks(runtime, utc)?)?;
+    let CreateSessionOutcome::Created { session, .. } = builder
+        .create_session(&sessions, SessionOperationId::new("worker-create")?)
+        .await?
+    else {
+        return Err("initial create did not attach a new session".into());
+    };
+    let agent = session.agent();
+
+    let first = agent.prompt("first question").await?.result().await?;
+    completed(&first)?;
+    let readback = first_history(&sessions, session.locator()).await?;
+
+    // The fixture returns a terminal only if the next request includes the
+    // first answer as an assistant item and both user questions in order.
+    let second = agent.prompt("follow-up question").await?.result().await?;
+    completed(&second)?;
+
+    let turn = agent.prompt("cancel this stream").await?;
+    let mut events = turn.subscribe()?;
+    loop {
+        let event = events.recv().await?;
+        if let AgentEventKind::Model {
+            event: Some(event), ..
+        } = event.kind()
+            && let ModelEvent::TextDelta(delta) = event.as_ref()
+            && delta.bytes() == b"waiting"
+        {
+            break;
+        }
+    }
+    turn.control().cancel().await?;
+    let cancelled = turn.result().await?;
+    require(
+        matches!(cancelled.outcome(), TurnResultOutcome::Cancelled(_)),
+        "cancellation did not reach the exact turn's terminal",
+    )?;
+    session.release().await?;
+    Ok(
+        serde_json::json!({"created": true, "completed": 2, "readback": readback,
+        "usage_reports": 2, "cancelled": 1, "observed_stream_before_cancel": true}),
+    )
+}
+
+async fn configured_builder(
+    runtime: Arc<WorkerRuntime>,
+    utc: Arc<dyn Clock>,
+    local_durability: LocalDurabilityDisposition,
+) -> Result<AgentBuilder> {
     let credential = CredentialReference::application("offline-worker-fixture")?;
     let source = Arc::new(static_openai_api_key_source(
         ApiKey::new("offline-fixture-only")?,
@@ -93,7 +150,7 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
         },
         response_state: ResponseStateDisposition::Stateless,
         context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
-        local_durability: LocalDurabilityDisposition::Ephemeral,
+        local_durability,
     };
     let selected = authority.selected_configuration(behavior)?;
     let configured = Arc::new(OpenAiPlatformModel::with_http_transport(
@@ -113,31 +170,23 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
         },
     )
     .with_context_admission_requirement(effective.context_evidence_requirement);
-    let builder = AgentBuilder::new(
+    Ok(AgentBuilder::new(
         configured,
         ToolRegistryBuilder::default().freeze(),
         Arc::new(WorkspacePolicy::without_workspace()),
     )
     .request_policy(request_policy)
-    .runtime(runtime.clone())
-    .clock(utc.clone());
-    let sessions = AgentSessions::new(SessionBackend::memory_with_clocks(runtime, utc)?)?;
-    let CreateSessionOutcome::Created { session, .. } = builder
-        .create_session(&sessions, SessionOperationId::new("worker-create")?)
-        .await?
-    else {
-        return Err("initial create did not attach a new session".into());
-    };
-    let agent = session.agent();
+    .runtime(runtime)
+    .clock(utc))
+}
 
-    let first = agent.prompt("first question").await?.result().await?;
-    completed(&first)?;
+async fn first_history(sessions: &AgentSessions, locator: SessionLocator) -> Result<Vec<String>> {
     let SessionHistoryPageOutcome::Page {
         items, next: None, ..
     } = sessions
         .history_page(SessionHistoryPageRequest::new(
-            session.locator(),
-            first.checkpoint_id(),
+            locator,
+            locator.checkpoint_id(),
             SessionHistoryVisibility::Content,
             SESSION_HISTORY_VISIBILITY_REVISION,
             SessionHistoryDirection::Forward,
@@ -149,44 +198,138 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
     else {
         return Err("first checkpoint could not be read back".into());
     };
-    let readback: Vec<&str> = items
+    let readback: Vec<String> = items
         .iter()
-        .filter_map(|item| item.display_text())
+        .filter_map(|item| item.display_text().map(str::to_owned))
         .collect();
     require(
         readback == ["first question", "first café"],
         "committed first-turn history did not match",
     )?;
 
-    // The fixture returns a terminal only if the next request includes the
-    // first answer as an assistant item and both user questions in order.
-    let second = agent.prompt("follow-up question").await?.result().await?;
-    completed(&second)?;
+    Ok(readback)
+}
 
-    let turn = agent.prompt("cancel this stream").await?;
-    let mut events = turn.subscribe()?;
-    loop {
-        let event = events.recv().await?;
-        if let AgentEventKind::Model {
-            event: Some(event), ..
-        } = event.kind()
-            && let ModelEvent::TextDelta(delta) = event.as_ref()
-            && delta.bytes() == b"waiting"
-        {
-            break;
-        }
-    }
-    turn.control().cancel().await?;
-    let cancelled = turn.result().await?;
-    require(
-        matches!(cancelled.outcome(), TurnResultOutcome::Cancelled(_)),
-        "cancellation did not reach the exact turn's terminal",
-    )?;
-    session.release().await?;
-    Ok(
-        serde_json::json!({"created": true, "completed": 2, "readback": readback,
-        "usage_reports": 2, "cancelled": 1, "observed_stream_before_cancel": true}),
+#[wasm_bindgen]
+pub async fn run_durable(
+    host: js_sys::Function,
+    stage: String,
+    locator: Option<String>,
+) -> std::result::Result<JsValue, JsValue> {
+    std::panic::set_hook(Box::new(|error| report_panic(&error.to_string())));
+    let runtime = Arc::new(WorkerRuntime::new());
+    let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+    plakous::runtime::scope(
+        runtime.clone(),
+        utc.clone(),
+        durable(runtime, utc, host, &stage, locator),
     )
+    .await
+    .map(|report| JsValue::from_str(&report.to_string()))
+    .map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+async fn durable(
+    runtime: Arc<WorkerRuntime>,
+    utc: Arc<dyn Clock>,
+    host: js_sys::Function,
+    stage: &str,
+    locator: Option<String>,
+) -> Result<serde_json::Value> {
+    let sessions = AgentSessions::new(SessionBackend::open_wasm_sql_fixture(
+        runtime.clone(),
+        host.clone(),
+    )?)?;
+    let builder = configured_builder(
+        runtime.clone(),
+        utc,
+        LocalDurabilityDisposition::DurableRequired,
+    )
+    .await?;
+    if stage == "reopen" {
+        let locator: SessionLocator = locator.ok_or("missing locator")?.parse()?;
+        let readback = first_history(&sessions, locator).await?;
+        let count = released_feed(&sessions, locator).await?;
+        let OpenSessionOutcome::Opened { session, .. } = sessions
+            .open(OpenSessionRequest::new(
+                SessionOperationId::new("worker-reopen")?,
+                locator,
+                SessionRuntimeBinding::new(builder),
+            ))
+            .await?
+        else {
+            return Err("durable reopen did not attach a new driver".into());
+        };
+        completed(
+            &session
+                .agent()
+                .prompt("follow-up question")
+                .await?
+                .result()
+                .await?,
+        )?;
+        let released = session.release().await?;
+        return Ok(
+            serde_json::json!({"readback": readback, "before": count, "after": released_feed(&sessions, released).await?}),
+        );
+    }
+    let created = builder
+        .create_session(&sessions, SessionOperationId::new("worker-create")?)
+        .await;
+    if stage == "rollback" {
+        require(
+            created.is_err(),
+            "injected write was unexpectedly acknowledged",
+        )?;
+        return Ok(serde_json::json!({"refused": true}));
+    }
+    let CreateSessionOutcome::Created { session, .. } = created? else {
+        return Err("durable genesis did not attach a driver".into());
+    };
+    if stage == "stale" {
+        let locator = session.release().await?;
+        let hold = sessions
+            .hold_branch(&SessionOperationId::new("worker-hold")?, locator)
+            .await?;
+        let _replacement = SessionBackend::open_wasm_sql_fixture(runtime, host)?;
+        let Err(error) = hold.release().await else {
+            return Err("stale instance unexpectedly released a lease".into());
+        };
+        return Ok(serde_json::json!({"stale_release": format!("{:?}", error.kind())}));
+    }
+    completed(
+        &session
+            .agent()
+            .prompt("first question")
+            .await?
+            .result()
+            .await?,
+    )?;
+    let locator = session.release().await?;
+    let count = released_feed(&sessions, locator).await?;
+    Ok(serde_json::json!({"locator": locator.to_string(), "feed": count}))
+}
+
+async fn released_feed(sessions: &AgentSessions, locator: SessionLocator) -> Result<usize> {
+    let page = sessions
+        .feed_page(FeedPageRequest::after(FeedCursor::start(
+            locator.session_id(),
+        )))
+        .await?;
+    let FeedPage::Records { records, .. } = page else {
+        return Err("fixture feed was trimmed".into());
+    };
+    require(
+        matches!(
+            records.first().map(|record| record.header().change),
+            Some(FeedChange::Created { .. })
+        ) && matches!(
+            records.last().map(|record| record.header().change),
+            Some(FeedChange::LeaseReleased { .. })
+        ),
+        "durable feed did not span genesis through release",
+    )?;
+    Ok(records.len())
 }
 
 fn completed(result: &plakous::agent::TurnResult) -> Result<()> {

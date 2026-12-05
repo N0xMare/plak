@@ -1,8 +1,8 @@
-# Offline Worker memory-session proof
+# Offline Worker session proofs
 
 This external facade consumer links and runs under local workerd. It is not a
-supported Plakous product target, a Worker deployment recipe, or a durable
-host. It grants no process, filesystem, local tool, hosted tool, or subscription
+supported Plakous product target, a Worker deployment recipe, or a production
+durable host. It grants no process, filesystem, local tool, hosted tool, or subscription
 authority. It never makes a paid call.
 
 Run from the repository root:
@@ -11,7 +11,7 @@ Run from the repository root:
 just wasm-worker
 ```
 
-The recipe skips with a reason unless it finds Node.js 22+, the pinned Rust
+The recipe skips with a reason unless it finds Node.js 22.16+, the pinned Rust
 toolchain's `wasm32-unknown-unknown` target, workerd **1.20261129.1**
 (`workerd 2026-11-29`), and wasm-bindgen CLI **0.2.129**. Install the
 extra tools into a scratch prefix, not the system:
@@ -53,6 +53,25 @@ refuses a follow-up without the committed assistant and user history. The test
 reads the first checkpoint through the session API, verifies both usage
 reports, waits for a live text delta before cancelling the third turn, and
 requires exactly three upstream requests and one upstream stream cancellation.
+
+The durable proof uses the same facade, checkpoint SQL, and fake provider.
+It injects failure after a checkpoint insert and checks that neither the
+objects nor the session, receipt, or feed are visible. It loses the
+acknowledgement of a committed prompt checkpoint and checks that the runtime
+continues without a duplicate dispatch. It releases the branch, restarts
+workerd on the same scratch database, verifies history and the retained feed,
+then reauthenticates and drives the next prompt on that branch. A separate
+object checks stale-instance release refusal without changing the active
+lease. The in-memory SQL fixture exercises the Wasm adapter with transport
+limits and stores a feed sequence above the JavaScript safe integer range.
+The durable report counts SQL port calls, excluding the host's `changes()`
+lookups and fixture assertions, and reports SQLite's live database size.
+
+Only the hidden Wasm test feature uses the synchronous JS receiver. It does
+not support taking over unreleased leases, recovering interrupted provider
+work, chunking oversized checkpoint objects, or completing retention,
+archive, fork, and rebind workflows. It does not import a native SQLite
+file or change the native file format.
 It also checks that an unpolled request and a foreign route do not dispatch.
 A second run tests that an HTTP 429 with an HTTP-date Retry-After delays the
 next dispatch by about three seconds or more. The malformed and truncated

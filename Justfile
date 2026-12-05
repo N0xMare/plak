@@ -34,7 +34,7 @@ install-checks:
 steps GROUPS:
     tools/gate/dev-check.sh --steps {{quote(GROUPS)}}
 
-[doc("opt-in offline wasm Worker memory-session smoke")]
+[doc("opt-in offline wasm Worker memory and durable-session smoke")]
 wasm-worker:
     sh examples/wasm-worker/tests/smoke.sh
 
