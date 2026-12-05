@@ -27,6 +27,7 @@ zeroize.workspace = true
 schemars.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 
+# uuid needs a wasm RNG for v4; js selects WebCrypto without changing native entropy.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 uuid = { workspace = true, features = ["js"] }
 

@@ -579,7 +579,7 @@ wasm_target_installed() {
 
 run_wasm_portability_checks() {
   local triple="$wasm_portability_target" crates crate feature
-  local feature_args
+  local -a feature_args targets
   if ! wasm_target_installed "$triple"; then
     if [[ "$qual_container" == true ]]; then
       echo "skip ${triple}: the preloaded musl qualification image does not include this rustc target (spec 06 section 7.5)"
@@ -598,11 +598,13 @@ run_wasm_portability_checks() {
     [[ -n "$crate" ]] || continue
     feature_args=()
     if [[ -n "$feature" ]]; then feature_args=(--no-default-features --features "$feature"); fi
+    targets=(--lib)
+    if [[ "$crate" == plakd-core ]]; then targets+=(--example wasm_portable); fi
     echo "== wasm: ${crate}${feature:+/${feature}} (${triple}) =="
     # Override the process target for this command only, including the rustflags
     # the warning-denial helper selects for that triple.
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-      nice -n 5 cargo check --locked -p "$crate" --lib --target "$triple" "${feature_args[@]}" || return 1
+      nice -n 5 cargo check --locked -p "$crate" "${targets[@]}" --target "$triple" "${feature_args[@]}" || return 1
   done <<<"$crates"
   echo "== wasm: plakous-wasm-worker (${triple}) =="
   CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
