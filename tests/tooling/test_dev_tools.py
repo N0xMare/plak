@@ -242,11 +242,21 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                     "cargo-public-api",
                 ],
                 ["tools/gate/check_public_compile.py", "--fetch"],
+                [
+                    "install",
+                    "--locked",
+                    "--root",
+                    prefix,
+                    "--version",
+                    "0.2.129",
+                    "wasm-bindgen-cli",
+                ],
                 ["tools/dev/jj-tools.py", "install", prefix],
                 ["target", "add", "wasm32-unknown-unknown"],
             ],
         )
         self.assertTrue(all(call["env_names"] == ["CARGO_TARGET_DIR"] for call in calls[:4]))
+        self.assertEqual(calls[5]["env_names"], ["CARGO_TARGET_DIR"])
         self.assertEqual(calls[-1]["env_names"], [])
         self.assertNotIn("--force", result.stdout + result.stderr + json.dumps(calls))
         self.assertTrue((self.root / ".dev-tools/build").is_dir())
@@ -272,6 +282,15 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                     "--version",
                     "0.53.0",
                     "cargo-public-api",
+                ],
+                [
+                    "install",
+                    "--locked",
+                    "--root",
+                    prefix,
+                    "--version",
+                    "0.2.129",
+                    "wasm-bindgen-cli",
                 ],
             ],
         )

@@ -138,6 +138,9 @@ class DevCheckWorkerTests(unittest.TestCase):
         shutil.copyfile(
             ROOT / "tools/gate/test-processes.py", self.root / "tools/gate/test-processes.py"
         )
+        smoke = self.root / "examples/wasm-worker/tests/smoke.sh"
+        smoke.parent.mkdir(parents=True)
+        smoke.write_text("exit 0\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "calls.jsonl"
