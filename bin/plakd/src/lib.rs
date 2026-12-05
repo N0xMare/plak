@@ -355,10 +355,6 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
             return wire_schema::print(&mut io::stdout().lock());
         }
         Command::BuildInfo => return build_identity::print_build_info(&mut io::stdout().lock()),
-        Command::Snapshot(action) => {
-            let home = shell::home::Home::from_env(None);
-            return snapshot_install::run(action, home.paths(), &mut io::stdout().lock());
-        }
         _ => {}
     }
 
@@ -405,6 +401,9 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
     // exactly once here, and every command
     // borrows them. Nothing below reads the environment for a path again.
     let services = Services::from_env(launch.as_deref());
+    if let Command::Snapshot(action) = command {
+        return snapshot_install::run(action, services.paths(), &mut io::stdout().lock());
+    }
     let services = match &command {
         Command::SessionCheckBinding {
             store_probe: Some(path),
