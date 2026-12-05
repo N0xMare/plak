@@ -356,7 +356,8 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
         }
         Command::BuildInfo => return build_identity::print_build_info(&mut io::stdout().lock()),
         Command::Snapshot(action) => {
-            return snapshot_install::run(action, &mut io::stdout().lock());
+            let home = shell::home::Home::from_env(None);
+            return snapshot_install::run(action, home.paths(), &mut io::stdout().lock());
         }
         _ => {}
     }

@@ -58,20 +58,28 @@ pub(crate) struct Install {
     release_download: bool,
 }
 
-pub(crate) fn run(action: Action, stdout: &mut dyn Write) -> CliResult<ProcessOutcome> {
+pub(crate) fn run(
+    action: Action,
+    paths: CliResult<&crate::home::paths::PlakPaths>,
+    stdout: &mut dyn Write,
+) -> CliResult<ProcessOutcome> {
     match action {
         Action::Install(options) => {
-            let path = install(&options)?;
+            let path = install(&options, paths)?;
             writeln!(stdout, "{}", path.display()).map_err(io)?;
         }
         Action::Link { id } => {
-            link_snapshot(&id)?;
+            crate::commands::runner::local::refuse_obsolete_jobs(paths?)?;
+            Layout::resolve(Flavor::Release)?.link_verified(&id)?;
         }
     }
     Ok(ProcessOutcome::Success)
 }
 
-fn install(options: &Install) -> CliResult<PathBuf> {
+fn install(
+    options: &Install,
+    paths: CliResult<&crate::home::paths::PlakPaths>,
+) -> CliResult<PathBuf> {
     check(
         options.flavor != Flavor::Maintainer || options.source_build.is_some(),
         "maintainer install requires the source build recipe",
@@ -121,7 +129,7 @@ fn install(options: &Install) -> CliResult<PathBuf> {
     expected["plakd"].verify(running)?;
     let layout = Layout::resolve(options.flavor)?;
     if !options.no_link {
-        preflight_runner_upgrade()?;
+        crate::commands::runner::local::refuse_obsolete_jobs(paths?)?;
     }
     let id = shipping::snapshot_id(&expected);
     let manifest = if options.flavor == Flavor::Maintainer {
@@ -176,21 +184,6 @@ fn admit_build(manifest: &Manifest, source_build: bool) -> CliResult<()> {
         current == manifest.build_info,
         "artifact and manifest build info differ",
     )
-}
-
-pub(crate) fn link_snapshot(id: &str) -> CliResult<()> {
-    preflight_runner_upgrade()?;
-    Layout::resolve(Flavor::Release)?.link_verified(id)
-}
-
-fn preflight_runner_upgrade() -> CliResult<()> {
-    use crate::home::paths::PlakPaths;
-    let paths = PlakPaths::resolve(
-        std::env::var_os("PLAK_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
-    .map_err(|error| fail(&error))?;
-    crate::commands::runner::local::refuse_obsolete_jobs(&paths)
 }
 
 struct Layout {
