@@ -16,8 +16,8 @@ function cellBytes(value) {
     return value === null ? 0 : 8;
 }
 
-function checkRow(cells) {
-    assert.ok(cells.reduce((size, value) => size + cellBytes(value) + 9, 9) <= maxValue);
+function checkCells(cells) {
+    assert.ok(cells.every(value => cellBytes(value) <= maxValue));
 }
 
 function inMemoryStorage(db) {
@@ -54,13 +54,13 @@ function inMemoryStorage(db) {
                 return {
                     one() {
                         const row = stmt.get(...args);
-                        checkRow(Object.values(row));
+                        checkCells(Object.values(row));
                         return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, readCell(value)]));
                     },
                     *raw() {
                         stmt.setReturnArrays(true);
                         for (const row of stmt.iterate(...args)) {
-                            checkRow(row);
+                            checkCells(row);
                             yield row.map(readCell);
                         }
                     },
@@ -82,9 +82,9 @@ async function testSqlPort(bundle) {
         const storage = inMemoryStorage(db);
         // Host-owned tables must not prevent fresh session-schema admission.
         db.exec('CREATE TABLE "_cf_KV"(key TEXT PRIMARY KEY);');
-        assert.throws(() => Array.from(storage.sql.exec(
+        assert.equal(Array.from(storage.sql.exec(
             "SELECT zeroblob(1000000), zeroblob(1000000)"
-        ).raw()), {code: "ERR_ASSERTION"});
+        ).raw()).length, 1);
         let injectedCheckpointFailures = 0;
         const rollback = sqlHost(storage, sql => {
             if (sql.startsWith("INSERT INTO checkpoints")) {
@@ -96,6 +96,36 @@ async function testSqlPort(bundle) {
         assert.ok(rollback.metrics.rollbacks > 0);
         assert.ok(injectedCheckpointFailures > 0);
         for (const table of ["sessions", "checkpoints", "runtime_objects", "create_receipts", "session_feed"]) {
+            assert.equal(db.prepare("SELECT count(*) AS count FROM " + table).get().count, 0);
+        }
+        let checkpointWritten = false;
+        let oversizedReads = 0;
+        const oversize = sqlHost(storage, sql => {
+            if (sql.startsWith("INSERT INTO checkpoints")) checkpointWritten = true;
+        }, false);
+        function oversizedCell(kind, statement, bindings) {
+            const result = oversize.host(kind, statement, bindings);
+            if (kind === "select" && statement.includes("CAST(sessions AS TEXT)")) {
+                // This projected row exceeds the write budget, but every cell fits.
+                return (function* () {
+                    for (const row of result) yield [...row, new ArrayBuffer(maxValue)];
+                })();
+            }
+            if (checkpointWritten && kind === "select" && statement.includes("CAST(feed_retained_from AS TEXT)")) {
+                return (function* () {
+                    for (const row of result) {
+                        oversizedReads++;
+                        yield [...row, new ArrayBuffer(maxValue + 1)];
+                    }
+                })();
+            }
+            return result;
+        }
+        assert.deepEqual(JSON.parse(await run_durable(oversizedCell, "rollback")), {refused: true});
+        assert.ok(oversizedReads > 0);
+        assert.ok(oversize.metrics.rollbacks > 0);
+        for (const table of ["sessions", "branches", "checkpoints", "runtime_objects",
+            "runtime_object_bytes", "create_receipts", "session_feed"]) {
             assert.equal(db.prepare("SELECT count(*) AS count FROM " + table).get().count, 0);
         }
         // SQLite schema counters and the feed sequence cross the JS precision

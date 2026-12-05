@@ -6,7 +6,7 @@ use std::sync::Arc;
 use js_sys::{Array, ArrayBuffer, Function, Number, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::ScopedClosure};
 
-use super::limits::{MAX_SAFE_INTEGER, RowBudget, bound_row_fits, exact_bindings, within_limits};
+use super::limits::{MAX_SAFE_INTEGER, bound_row_fits, cell_fits, exact_bindings, within_limits};
 use super::{Bindings, SessionStoreError, Sql, Value};
 
 thread_local! {
@@ -226,10 +226,9 @@ impl Rows<'_> {
             .map_err(|_| SqlError::Host)?
             .dyn_into()
             .map_err(|_| SqlError::Shape)?;
-        let mut budget = RowBudget::new();
         self.current.cells = row
             .iter()
-            .map(|cell| CellValue::decode(cell, &mut budget))
+            .map(CellValue::decode)
             .collect::<Result<_, _>>()?;
         Ok(Some(&self.current))
     }
@@ -271,26 +270,24 @@ pub(in super::super) enum CellValue {
 }
 
 impl CellValue {
-    fn decode(value: JsValue, budget: &mut RowBudget) -> Result<Self, SqlError> {
+    fn decode(value: JsValue) -> Result<Self, SqlError> {
         if value.is_null() {
-            reserve(budget, 0)?;
             Ok(Self::Null)
         } else if let Some(value) = value.as_string() {
-            reserve(budget, value.len())?;
+            require_cell_limit(value.len())?;
             Ok(Self::Text(value))
         } else if let Some(value) = value.dyn_ref::<ArrayBuffer>() {
             let bytes = Uint8Array::new(value.as_ref());
-            reserve(budget, bytes.length() as usize)?;
+            require_cell_limit(bytes.length() as usize)?;
             Ok(Self::Blob(bytes.to_vec()))
         } else {
-            reserve(budget, 8)?;
             integer(&value).map(Self::Integer)
         }
     }
 }
 
-fn reserve(budget: &mut RowBudget, bytes: usize) -> Result<(), SqlError> {
-    budget.add(bytes).then_some(()).ok_or(SqlError::Limit)
+fn require_cell_limit(bytes: usize) -> Result<(), SqlError> {
+    cell_fits(bytes).then_some(()).ok_or(SqlError::Limit)
 }
 
 fn integer(value: &JsValue) -> Result<i64, SqlError> {

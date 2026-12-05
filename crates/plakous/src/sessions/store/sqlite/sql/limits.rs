@@ -8,6 +8,10 @@ const MAX_SQL: usize = 100_000;
 const MAX_BINDINGS: usize = 100;
 pub(super) const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
+pub(super) const fn cell_fits(payload: usize) -> bool {
+    payload <= MAX_VALUE
+}
+
 // Conservatively allow up to one SQLite varint per serial type and one for
 // the record header length. The engine enforces the actual encoded row limit.
 pub(super) struct RowBudget(usize);
@@ -42,8 +46,8 @@ pub(super) fn within_limits(sql: &str, bindings: Bindings<'_>) -> bool {
     sql.len() <= MAX_SQL
         && bindings.len() <= MAX_BINDINGS
         && bindings.iter().all(|bind| match bind.value() {
-            Value::Text(text) => text.len() <= MAX_VALUE,
-            Value::Blob(bytes) => bytes.len() <= MAX_VALUE,
+            Value::Text(text) => cell_fits(text.len()),
+            Value::Blob(bytes) => cell_fits(bytes.len()),
             _ => true,
         })
 }
@@ -120,7 +124,7 @@ pub(super) fn exact_bindings<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_BINDINGS, MAX_SAFE_INTEGER, MAX_SQL, MAX_VALUE, RowBudget, bound_row_fits,
+        MAX_BINDINGS, MAX_SAFE_INTEGER, MAX_SQL, MAX_VALUE, RowBudget, bound_row_fits, cell_fits,
         exact_bindings, within_limits,
     };
     use crate::sessions::store::sqlite::sql::{Bind, bind};
@@ -151,6 +155,26 @@ mod tests {
         let half = vec![0_u8; MAX_VALUE / 2];
         assert!(bound_row_fits(bind![half.as_slice()]));
         assert!(!bound_row_fits(bind![half.as_slice(), half.as_slice()]));
+    }
+
+    #[test]
+    fn result_cells_do_not_share_the_stored_row_budget() {
+        let payload = vec![0; MAX_VALUE - 18];
+        let digest = [0; 32];
+        assert!(bound_row_fits(bind![payload.as_slice()]));
+        assert!(!bound_row_fits(bind![
+            1,
+            39,
+            digest.as_slice(),
+            payload.as_slice()
+        ]));
+        assert!(
+            [8, 8, digest.len(), payload.len()]
+                .into_iter()
+                .all(cell_fits)
+        );
+        assert!(cell_fits(MAX_VALUE));
+        assert!(!cell_fits(MAX_VALUE + 1));
     }
 
     #[test]
