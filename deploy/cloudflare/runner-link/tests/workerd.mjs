@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+
+const [workerd] = process.argv.slice(2);
+const tmp = await mkdtemp(join(tmpdir(), "runner-link-"));
+const route = "/v1/test/" + "a".repeat(64) + "/00000000-0000-4000-8000-000000000001";
+const key = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = { ...key.publicKey.export({ format: "jwk" }), kid: "fixture", alg: "RS256" };
+const sockets = [];
+const tasks = new AbortController();
+let child;
+let exited;
+
+function assertion(role, opts = {}) {
+    const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+        iss: "https://fixture.cloudflareaccess.com", aud: ["test-audience"],
+        type: "app", common_name: "test-" + role, exp: now + 120, iat: now, ...opts,
+    };
+    const body = b64({ alg: "RS256", kid: "fixture" }) + "." + b64(claims);
+    return body + "." + sign("RSA-SHA256", Buffer.from(body), key.privateKey).toString("base64url");
+}
+
+function event(source, name) {
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            clearTimeout(timer);
+            source.removeEventListener(name, receive);
+            source.removeEventListener("error", failed);
+        };
+        const receive = event => { cleanup(); resolve(event); };
+        const failed = () => { cleanup(); reject(new Error("socket failed waiting for " + name)); };
+        const timer = setTimeout(failed, 5000);
+        source.addEventListener(name, receive, { once: true });
+        if (name !== "error") source.addEventListener("error", failed, { once: true });
+    });
+}
+
+async function run(port) {
+    const base = "127.0.0.1:" + port;
+    const connect = (role, generation = 1, auth = assertion(role), path = route) => {
+        const socket = new WebSocket("ws://" + base + path + "?" +
+            new URLSearchParams({ role, generation, assertion: auth }));
+        socket.binaryType = "arraybuffer";
+        sockets.push(socket);
+        return socket;
+    };
+    const inspect = async () => (await fetch("http://" + base + route + "?inspect")).json();
+    const reset = async (generation, auth = assertion("host")) => fetch("http://" + base + route + "?" +
+        new URLSearchParams({ role: "host", generation, assertion: auth }), { method: "POST" });
+    const pair = async (generation = 1, runnerAuth) => {
+        const runner = connect("runner", generation, runnerAuth);
+        await event(runner, "open");
+        const waiting = event(runner, "message");
+        const host = connect("host", generation);
+        const ready = await Promise.all([waiting, event(host, "message")])
+            .catch(error => { throw new Error("pair did not become ready", { cause: error }); });
+        assert.deepEqual(ready.map(message => message.data), ["edge-ready-v1", "edge-ready-v1"]);
+        return [host, runner];
+    };
+    const probe = async socket => {
+        const reply = event(socket, "message");
+        socket.send("edge-probe-v1");
+        assert.equal((await reply.catch(error => { throw new Error("probe did not get an auto-response", { cause: error }); })).data, "edge-idle-v1");
+    };
+    const forward = async (sender, receiver, bytes) => {
+        const delivered = event(receiver, "message");
+        sender.send(bytes);
+        const chunk = Buffer.from((await delivered.catch(error => { throw new Error("relay did not forward data", { cause: error }); })).data);
+        assert.deepEqual(chunk.subarray(36), bytes);
+        const credit = event(sender, "message");
+        receiver.send("edge-read-v1:" + chunk.subarray(0, 36).toString());
+        assert.equal((await credit.catch(error => { throw new Error("relay did not return credit", { cause: error }); })).data, "edge-credit-v1");
+    };
+
+    await event(connect("host", 1, assertion("runner")), "error");
+    await event(connect("host", 1, assertion("host", { aud: ["wrong"] })), "error");
+    await event(connect("host", 1, assertion("host"), route.replace("test/", "other/")), "error");
+    assert.equal((await reset(1, assertion("runner"))).status, 403);
+
+    let [host, runner] = await pair();
+    await event(connect("host"), "error");
+    await forward(host, runner, Buffer.from([0]));
+    await Promise.all([probe(host), probe(runner)]);
+    const before = await inspect();
+    assert.equal(before.probes.length, 2);
+    assert.ok(before.probes.every(Number.isSafeInteger));
+    // The runtime owns the sockets while the object evicts; auto-response
+    // still answers the first probe before the next event wakes the object.
+    await delay(12_000);
+    await probe(host);
+    await forward(host, runner, Buffer.from([1, 2, 3]));
+    const after = await inspect();
+    assert.ok(after.incarnation > before.incarnation, "the object did not hibernate");
+
+    const oldClosed = [event(host, "close"), event(runner, "close")];
+    assert.equal((await reset(2)).status, 204);
+    [[host, runner]] = await Promise.all([pair(2), ...oldClosed])
+        .catch(error => { throw new Error("generation reset did not close both old legs", { cause: error }); });
+    await event(connect("runner", 1), "error");
+    // Reconciliation is initiated by fresh endpoint traffic, not by replay
+    // from the relay. The fake runner still holds its application evidence.
+    const retained = Buffer.from("retained-job-fixture");
+    await forward(host, runner, Buffer.from("inspect-retained"));
+    await forward(runner, host, retained);
+
+    const overflow = [event(host, "close"), event(runner, "close")];
+    for (let n = 0; n < 9; n++) host.send(Buffer.from([n]));
+    await Promise.all(overflow)
+        .catch(error => { throw new Error("overflow did not close both legs", { cause: error }); });
+    [host, runner] = await pair(2);
+    await forward(runner, host, Buffer.from([4, 5, 6]));
+    const lost = event(runner, "close");
+    host.close();
+    await lost.catch(error => { throw new Error("peer did not close on link loss", { cause: error }); });
+    const expires = Math.floor(Date.now() / 1000) + 4;
+    await pair(2, assertion("runner", { exp: expires }));
+    // The alarm must retire both attachments even without application traffic.
+    await delay(Math.max(0, expires * 1000 - Date.now()));
+    let attached;
+    for (let n = 0; n < 30; n++) {
+        attached = (await inspect()).probes.length;
+        if (!attached) break;
+        await delay(100);
+    }
+    assert.equal(attached, 0);
+    await event(connect("runner", 2, assertion("runner", { exp: expires })), "error");
+    console.log("workerd runner-link: ingress, hibernation, credit limits, reset, and fresh reconciliation traffic passed");
+}
+
+try {
+    await copyFile(new URL("../src/worker.mjs", import.meta.url), join(tmp, "worker.mjs"));
+    await copyFile(new URL("fixture.mjs", import.meta.url), join(tmp, "fixture.mjs"));
+    await mkdir(join(tmp, "relay-state"));
+    await writeFile(join(tmp, "access.mjs"),
+        'export default { fetch() { return Response.json(' + JSON.stringify({ keys: [jwk] }) + '); } };');
+    await writeFile(join(tmp, "local.capnp"), `
+using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+    services = [
+        (name = "relay", worker = (
+            compatibilityDate = "2026-11-29", globalOutbound = "access",
+            modules = [(name = "fixture.mjs", esModule = embed "fixture.mjs"), (name = "worker.mjs", esModule = embed "worker.mjs")],
+            bindings = [(name = "RUNNER_LINK", durableObjectNamespace = "RunnerLink"), (name = "ROUTE", text = "${route}")],
+            durableObjectNamespaces = [(className = "RunnerLink", uniqueKey = "runner-link-test")],
+            durableObjectStorage = (localDisk = "relay-state")
+        )),
+        (name = "relay-state", disk = (path = "relay-state", writable = true)),
+        (name = "access", worker = (compatibilityDate = "2026-11-29", modules = [(name = "access.mjs", esModule = embed "access.mjs")]))
+    ],
+    sockets = [(name = "relay", address = "127.0.0.1:0", http = (), service = "relay")]
+);
+`);
+    child = spawn(workerd, ["serve", "--experimental", "--control-fd", "3", "local.capnp"], {
+        cwd: tmp, stdio: ["ignore", "ignore", "inherit", "pipe"],
+    });
+    exited = new Promise((resolve, reject) => {
+        child.once("exit", resolve);
+        child.once("error", reject);
+    });
+    const port = await Promise.race([
+        (async () => {
+            for await (const line of createInterface({ input: child.stdio[3] })) {
+                const event = JSON.parse(line);
+                if (event.event === "listen") return event.port;
+            }
+            throw new Error("workerd closed its control pipe");
+        })(),
+        exited.then(code => { throw new Error("workerd exited: " + code); }),
+        delay(5000, null, { signal: tasks.signal }).then(() => { throw new Error("workerd startup timeout"); }),
+    ]);
+    tasks.abort();
+    await run(port);
+} finally {
+    tasks.abort();
+    for (const socket of sockets) socket.close();
+    if (child && child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        const stopped = await Promise.race([exited.then(() => true), delay(500, false)]);
+        if (!stopped) {
+            child.kill("SIGKILL");
+            await exited;
+        }
+    }
+    await rm(tmp, { recursive: true, force: true });
+}

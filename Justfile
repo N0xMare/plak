@@ -39,6 +39,10 @@ wasm-worker:
     source tools/gate/dev-tools-prefix.sh; \
     PATH="$(plak_dev_tools_prefix "$(pwd -P)")/bin:$PATH" sh examples/wasm-worker/tests/smoke.sh
 
+[doc("offline authenticated edge runner relay tests")]
+runner-link:
+    sh deploy/cloudflare/runner-link/tests/offline.sh
+
 [doc("compatibility no-op (placement ceilings retired)")]
 tighten-ceilings:
     python3 tools/gate/check_workspace.py --tighten-ceilings
