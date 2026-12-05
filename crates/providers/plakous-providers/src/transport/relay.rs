@@ -319,7 +319,7 @@ impl RelayClient {
                 .await?,
         )
         .map_err(|_| RelayCallError::InvalidReply)?;
-        let minimum = if matches!(self.hop, Carrier::Http { .. }) {
+        let minimum = if self.is_bound_http() {
             crate::gateway::protocol::PROTOCOL_VERSION
         } else {
             crate::gateway::protocol::PREVIOUS_VERSION
