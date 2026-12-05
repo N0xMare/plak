@@ -35,6 +35,7 @@ const HISTORY: [&str; 3] = [
 const STREAM: &str = "predecessor streaming";
 const FINAL: &str = "predecessor stream completed";
 const RESUMED: &str = "candidate reply";
+const SETTLED: &str = "predecessor job joined";
 
 #[test]
 fn production_predecessor_restart_upgrade_preserves_live_work() {
@@ -78,7 +79,8 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
         stop(&mut source);
         return;
     }
-    seed_script(&fixture, &script);
+    let same_runner_protocol = old_facts["runner"]["protocol"] == new_facts["runner"]["protocol"];
+    seed_script(&fixture, &script, !same_runner_protocol);
 
     run(fixture
         .base_command_from(&old)
@@ -111,8 +113,7 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
 
     let document = fixture.root.join("predecessor-export.json");
     let root = seed(&fixture, &mut client, &workspace, &old, &document);
-    let prior = lifecycles(&fixture, &root);
-    assert_terminals(&prior, HISTORY.len());
+    assert_terminals(&lifecycles(&fixture, &root), HISTORY.len());
     assert!(
         std::fs::read_to_string(fixture.root.join("mcp-list.log"))
             .unwrap()
@@ -121,6 +122,10 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
         "the predecessor did not negotiate tools with the offline MCP server"
     );
     let original_job = check_job(&fixture, i32::try_from(runner_pids.0).unwrap());
+    if !same_runner_protocol {
+        settle_obsolete_job(&fixture, &candidate, &root);
+    }
+    let prior = lifecycles(&fixture, &root);
 
     let old_generation = web.welcome.host_generation;
     web.attach(&root.node);
@@ -174,7 +179,7 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
         &root,
         &prior,
         successor_pid,
-        original_job,
+        same_runner_protocol.then_some(original_job),
     );
     verify_predecessor_fork(&fixture, &mut client, &root);
     let imported = import(&fixture, &candidate, &workspace, &document);
@@ -264,7 +269,7 @@ fn verify_resumed_root(
     root: &Root,
     prior: &[Value],
     pid: u32,
-    original_job: (i32, i32),
+    retained_job: Option<(i32, i32)>,
 ) {
     web.attach(&root.node);
     web.history_contains(&[HISTORY[0], HISTORY[1]]);
@@ -275,19 +280,62 @@ fn verify_resumed_root(
     let reopened = locator(fixture, &root.id);
     assert_eq!(reopened.session_id(), root.locator.session_id());
     assert_eq!(reopened.branch_id(), root.locator.branch_id());
-    root_wake::idle_turns(fixture, &root.id, 4);
+    let expected_turns = if retained_job.is_some() { 4 } else { 5 };
+    root_wake::idle_turns(fixture, &root.id, expected_turns);
     let finished = lifecycles(fixture, root);
-    assert_terminals(&finished, HISTORY.len() + 1);
+    assert_terminals(&finished, prior.len() + 1);
     assert_eq!(&finished[..prior.len()], prior);
 
-    assert_eq!(check_job(fixture, original_job.1), original_job);
-    std::fs::write(fixture.root.join("job.release"), []).unwrap();
+    if let Some(original_job) = retained_job {
+        assert_eq!(check_job(fixture, original_job.1), original_job);
+        std::fs::write(fixture.root.join("job.release"), []).unwrap();
+    }
     assert_retained_output(fixture, root);
+    let marker = std::fs::read_to_string(fixture.root.join("job.marker")).unwrap();
+    assert_eq!(marker.lines().count(), 1, "the original job was replayed");
     eventually("candidate did not continue the child", || {
         child_dispatches(fixture) == 2
     });
     std::fs::write(fixture.root.join("release-child"), []).unwrap();
     root_wake::submitted_result(fixture, &root.node);
+}
+
+fn settle_obsolete_job(fixture: &Fixture, candidate: &Path, root: &Root) {
+    let probe = || -> Value {
+        serde_json::from_str(&run(fixture.base_command_from(candidate).args([
+            "session",
+            "check-reopen",
+            &root.id,
+        ])))
+        .unwrap()
+    };
+    let report = probe();
+    assert_eq!(report["verdict"], "refused", "{report}");
+    assert!(
+        report["reason"]
+            .as_str()
+            .unwrap()
+            .contains("obsolete runner protocol still has work or unconsumed terminals"),
+        "{report}"
+    );
+    std::fs::write(fixture.root.join("job.release"), []).unwrap();
+    assert_retained_output(fixture, root);
+    root_wake::idle_turns(fixture, &root.id, u64::try_from(HISTORY.len() + 1).unwrap());
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let report = probe();
+        if report["reason"].as_str().is_none_or(|reason| {
+            !reason.starts_with("obsolete runner protocol still has work")
+                && !reason.starts_with("cannot verify obsolete runner settlement")
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the source job did not clear the upgrade preflight: {report}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn assert_child_continued_once(fixture: &Fixture, node: &NodeAddress) {
@@ -513,7 +561,7 @@ fn configure(fixture: &Fixture, paired: &Paired) -> PathBuf {
     fixture.root.join("w.sock")
 }
 
-fn seed_script(fixture: &Fixture, original: &Value) {
+fn seed_script(fixture: &Fixture, original: &Value, settle_job: bool) {
     let mut script = original.clone();
     let marker = fixture.root.join("job.marker");
     let marker = shell_words::quote(marker.to_str().unwrap());
@@ -535,6 +583,21 @@ fn seed_script(fixture: &Fixture, original: &Value) {
         stream_step(fixture),
         {"output":{"text":RESUMED}},
     ]);
+    if settle_job {
+        script["steps"].as_array_mut().unwrap().splice(
+            4..4,
+            [
+                json!({"output":{"tool":{"name":"process_session_poll","arguments":{
+                    "session_id":"$session_id","cursor":"$cursor","yield_time_ms":0,
+                    "max_output_bytes":4096,"max_output_records":64
+                }}}, "finish":"tool_calls"}),
+                json!({"output":{"tool":{"name":"process_session_terminate","arguments":{
+                    "session_id":"$session_id"
+                }}}, "finish":"tool_calls"}),
+                json!({"output":{"text":SETTLED}}),
+            ],
+        );
+    }
     fixture.write_script(&script);
 }
 
@@ -733,7 +796,7 @@ fn check_job(fixture: &Fixture, daemon: i32) -> (i32, i32) {
 fn assert_retained_output(fixture: &Fixture, root: &Root) {
     let db = PlakPaths::explicit(fixture.home()).runtime_database();
     eventually(
-        "the original runner's job notice did not reach the new host",
+        "the original runner's job notice did not reach the host",
         || inspect_process_notices(&db, root.locator).unwrap() == [1],
     );
     let checkpoint = inspect_branch_checkpoint(&db, root.locator).unwrap();
