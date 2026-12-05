@@ -27,6 +27,9 @@ zeroize.workspace = true
 schemars.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+uuid = { workspace = true, features = ["js"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "time"] }
 

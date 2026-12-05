@@ -18,12 +18,15 @@ class = "repository-only"
 neutral = false
 
 [dependencies]
+plakous-host-protocol.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 plakous = { workspace = true, features = [
     "anthropic", "auth", "claude", "codex", "composition", "composition-python",
     "gateway", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner", "sessions-sqlite",
     "web-fetch", "xai",
 ] }
-plakous-host-protocol.workspace = true
 plakous-image = { workspace = true, features = ["normalize"] }
 nix = { workspace = true, features = ["signal"] }
 rusqlite = { workspace = true, features = ["backup", "hooks"] }
@@ -32,7 +35,6 @@ base64 = { workspace = true }
 url.workspace = true
 tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 sha2.workspace = true
 shell-words = "1.1"
 toml.workspace = true
@@ -51,7 +53,7 @@ prost = { version = "=0.14.4", default-features = false, features = ["std"], opt
 rayon = { version = "=1.12.0", optional = true }
 uuid = { workspace = true, features = ["v4", "v7"] }
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 plakous = { workspace = true, features = ["test-support"] }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
