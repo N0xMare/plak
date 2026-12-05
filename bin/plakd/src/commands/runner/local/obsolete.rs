@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use plakous::runner::daemon;
 use plakous::runner::protocol::LineStatus;
-use plakous::runner::{ClientWindows, RunnerClient};
+use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
 
 use crate::home::paths::PlakPaths;
 use crate::{CliFailure, CliResult};
@@ -24,7 +24,7 @@ pub(crate) async fn older(paths: &PlakPaths) -> Vec<LineStatus> {
         }
     };
     for (protocol, socket) in candidates {
-        match inspect(paths, protocol, &socket).await {
+        match inspect(paths, protocol, &socket, false).await {
             Ok(found) => lines.extend(found),
             Err(error) => {
                 tracing::warn!(target: "plak.runner", phase = "inspection", protocol, error = %error, "runner_recovery_failed")
@@ -44,7 +44,7 @@ pub(crate) fn refuse_obsolete_jobs(paths: &PlakPaths) -> CliResult<()> {
         .map_err(|error| preflight(&error))?;
     runtime.block_on(async {
         for (old_protocol, socket) in sockets(paths, protocol)? {
-            let lines = inspect(paths, old_protocol, &socket).await?;
+            let lines = inspect(paths, old_protocol, &socket, true).await?;
             for line in lines {
                 let jobs = line
                     .jobs
@@ -104,7 +104,12 @@ fn sockets(paths: &PlakPaths, current: u32) -> CliResult<Vec<(u32, PathBuf)>> {
     Ok(sockets)
 }
 
-async fn inspect(paths: &PlakPaths, protocol: u32, socket: &Path) -> CliResult<Vec<LineStatus>> {
+async fn inspect(
+    paths: &PlakPaths,
+    protocol: u32,
+    socket: &Path,
+    strict: bool,
+) -> CliResult<Vec<LineStatus>> {
     let metadata = match std::fs::symlink_metadata(socket) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -137,9 +142,13 @@ async fn inspect(paths: &PlakPaths, protocol: u32, socket: &Path) -> CliResult<V
         let mut bind = bind(existing_host_id(paths)?, true);
         bind.version.protocol = protocol;
         let (client, _) =
-            RunnerClient::connect_home_local(stream, bind, ClientWindows::default(), None)
+            match RunnerClient::connect_home_local(stream, bind, ClientWindows::default(), None)
                 .await
-                .map_err(|error| preflight(&error))?;
+            {
+                Ok(client) => client,
+                Err(ConnectError::Closed) if !strict => return Ok(Vec::new()),
+                Err(error) => return Err(preflight(&error)),
+            };
         let result = client.lines().await;
         client.disconnect();
         result.map_err(|error| preflight(&format_args!("{error:?}")))
