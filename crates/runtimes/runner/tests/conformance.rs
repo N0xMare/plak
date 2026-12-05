@@ -1918,7 +1918,7 @@ async fn only_active_work_is_subject_to_the_dead_window_on_both_ends() {
     };
     raw.send(&unkeyed_request("work", &operation)).await;
     for nonce in 2..=4 {
-        tokio::time::advance(dead - ping).await;
+        tokio::time::advance(dead.saturating_sub(ping)).await;
         assert_eq!(
             raw.ask(HostFrame::Ping { nonce }).await,
             RunnerFrame::Pong { nonce }
