@@ -378,7 +378,6 @@ impl RunnerService {
         let (terminal_sender, terminal_frames) = mpsc::channel(64);
         let calls = Arc::new(link_activity::Calls::default());
         let closer = calls.closer.clone();
-        calls.begin_handshake();
         {
             let mut links = lock(&self.inner.links);
             links.retain(|link| link.strong_count() != 0);
@@ -402,7 +401,6 @@ impl RunnerService {
         let bind = match bind {
             Ok(Some(Ok(HostFrame::Bind(bind)))) => bind,
             Ok(Some(Ok(HostFrame::Qualify { host_id, version }))) => {
-                calls.end_handshake();
                 if let Some(refusal) = self.qualification_refusal(&host_id, &version) {
                     let _ = sender.send(refused(None, refusal));
                 } else {
@@ -429,7 +427,6 @@ impl RunnerService {
             closer.cancel();
             return;
         }
-        calls.end_handshake();
         if bind.inspect {
             let everyone = self.inner.local_host.as_deref() == Some(bind.host_id.as_str());
             self.serve_read_only(

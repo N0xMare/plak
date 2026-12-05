@@ -169,7 +169,7 @@ mod triple_tests {
 }
 
 /// Serves `service` on `socket` until the runner is idle for `idle_grace`:
-/// no connection, no job or orphan, no service and no unacknowledged answer
+/// no connection with active work, no job or orphan, no service and no unacknowledged answer
 /// (spec 01 §8.4). The socket is removed on the way out.
 ///
 /// The daemon holds an exclusive lock on the socket's lock file beside it
@@ -240,7 +240,7 @@ async fn serve_socket_inner(
     let retention = retention_endpoint(retention_directory, &service, socket).await?;
     let mut retained = tokio::task::JoinSet::new();
     let mut connections = tokio::task::JoinSet::new();
-    let mut idle_since: Option<Instant> = None;
+    let mut idle_since: Option<tokio::time::Instant> = None;
     let mut reported_unknown = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let result = loop {
@@ -278,7 +278,6 @@ async fn serve_socket_inner(
                 };
                 // Only the runner's own user may speak to it.
                 if stream.peer_cred().is_ok_and(|peer| peer.uid() == owner) {
-                    idle_since = None;
                     let service = service.clone();
                     connections.spawn(async move { service.serve_connection(stream).await });
                 }
@@ -296,7 +295,7 @@ async fn serve_socket_inner(
                 }
                 if !service.is_idle() {
                     idle_since = None;
-                } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= idle_grace {
+                } else if idle_since.get_or_insert_with(tokio::time::Instant::now).elapsed() >= idle_grace {
                     break Ok(());
                 }
             }
@@ -603,6 +602,86 @@ mod tests {
         assert!(!parent.exists());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn idle_links_neither_reset_the_grace_nor_delay_daemon_exit() {
+        use crate::connection::FrameStream;
+        use crate::protocol::{Bind, RunnerFrame};
+        use crate::{ClientWindows, RunnerClient};
+
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("run/runner.sock");
+        let grace = Duration::from_secs(8);
+        let runner = service(root.path());
+        let version = runner.hello().version.clone();
+        let serving = tokio::spawn({
+            let socket = socket.clone();
+            async move { serve_socket(runner, &socket, grace).await }
+        });
+        while !socket.exists() {
+            assert!(!serving.is_finished());
+            tokio::task::yield_now().await;
+        }
+        let (client, _) = RunnerClient::connect(
+            UnixStream::connect(&socket).await.unwrap(),
+            Bind {
+                host_id: "home".into(),
+                host_instance: "fixture".into(),
+                version,
+                inspect: false,
+            },
+            ClientWindows::default(),
+        )
+        .await
+        .unwrap();
+        assert!(client.lines().await.unwrap().is_empty());
+        tokio::time::sleep(grace / 2).await;
+        assert!(client.is_connected());
+        let mut unbound = FrameStream::new(UnixStream::connect(&socket).await.unwrap());
+        assert!(matches!(
+            unbound.next::<RunnerFrame>().await,
+            Some(Ok(RunnerFrame::Hello(_)))
+        ));
+
+        tokio::time::timeout(grace * 3 / 4, serving)
+            .await
+            .expect("a late idle connection must not restart the idle grace")
+            .unwrap()
+            .unwrap();
+        assert!(!socket.exists());
+        client.closed().await;
+        assert!(unbound.next::<RunnerFrame>().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn carrier_eof_ends_an_idle_bound_link() {
+        use crate::protocol::Bind;
+        use crate::{ClientWindows, RunnerClient};
+
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        let version = service.hello().version.clone();
+        let (carrier, runner) = UnixStream::pair().unwrap();
+        let serving = tokio::spawn(async move { service.serve_connection(runner).await });
+        let (client, _) = RunnerClient::connect(
+            carrier,
+            Bind {
+                host_id: "home".into(),
+                host_instance: "fixture".into(),
+                version,
+                inspect: false,
+            },
+            ClientWindows::default(),
+        )
+        .await
+        .unwrap();
+        assert!(client.lines().await.unwrap().is_empty());
+        client.disconnect();
+        tokio::time::timeout(Duration::from_secs(1), serving)
+            .await
+            .expect("carrier EOF must not wait for a liveness deadline")
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn a_daemon_exits_when_its_endpoint_disappears_or_is_replaced() {
         for replacement in [false, true] {
@@ -615,7 +694,6 @@ mod tests {
                 result = &mut serving => panic!("daemon ended before binding: {result:?}"),
                 () = async { while !socket.exists() { tokio::task::yield_now().await; } } => {}
             }
-            // An open connection prevents ordinary idle exit, even with no jobs.
             let _connection = UnixStream::connect(&socket).await.unwrap();
             let successor = if replacement {
                 std::fs::remove_file(&socket).unwrap();

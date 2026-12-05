@@ -2,14 +2,12 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{HostFrame, RunnerFrame, lock};
 
 #[derive(Default)]
 pub(super) struct Calls {
     pub(super) closer: super::CancellationToken,
-    handshake: AtomicBool,
     requests: Mutex<HashSet<String>>,
     transfers: Mutex<HashSet<String>>,
     renewals: Mutex<HashSet<u64>>,
@@ -17,18 +15,9 @@ pub(super) struct Calls {
 
 impl Calls {
     pub(super) fn active(&self) -> bool {
-        self.handshake.load(Ordering::Acquire)
-            || !lock(&self.requests).is_empty()
+        !lock(&self.requests).is_empty()
             || !lock(&self.transfers).is_empty()
             || !lock(&self.renewals).is_empty()
-    }
-
-    pub(super) fn begin_handshake(&self) {
-        self.handshake.store(true, Ordering::Release);
-    }
-
-    pub(super) fn end_handshake(&self) {
-        self.handshake.store(false, Ordering::Release);
     }
 
     pub(super) fn forget_request(&self, id: &str) {
