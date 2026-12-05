@@ -78,9 +78,10 @@ in `plakous-providers`, which depends only on the model among workspace
 libraries. Network packs share transport and auth; transport and gateway
 framing cannot depend on auth or provider dialects. The provider crate's
 agent, facade session fixture and shared fixture edges are dev-only. The
-facade owns both session backends and exports raw store fixtures only under
-`test-support`. API-key providers re-export one common secret type, not
-compatibility aliases.
+facade owns the session backends and exports raw store fixtures only under
+`test-support`; `wasm-sql-test` gates the repository-only durable Worker
+fixture without exposing the store. API-key providers re-export one common
+secret type, not compatibility aliases.
 
 ### 3.1 What each supported package promises
 
@@ -465,12 +466,13 @@ exactly in Cargo.
 
 ### 7.5 Portable crates
 
-The portable wasm libraries and the locked external Worker's exact
-`openai,store` facade selection are checked standalone. Static fences those
-closures against native-only dependencies. The Worker example supplies its
-own scheduling and time and does not require a native Tokio runtime. Missing wasm support fails
-except a recorded qualification-container skip. Wasm is not a product
-platform.
+The portable wasm libraries and the locked external Worker are checked
+standalone. The public-API wasm profile pins `openai,store`; the standalone
+Worker check also compiles the repository-only `wasm-sql-test` seam.
+Static fences portable closures against native-only dependencies. The Worker
+example supplies its own scheduling and time and does not require a native
+Tokio runtime. Missing wasm support fails except a recorded
+qualification-container skip. Wasm is not a product platform.
 
 ## 8. Repository settings
 

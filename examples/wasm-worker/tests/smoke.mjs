@@ -4,11 +4,9 @@ import { copyFile, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { testSqlPort } from "./sql-port.mjs";
 
 const [workerd, bundle] = process.argv.slice(2);
 const example = new URL("../", import.meta.url);
-await writeFile(join(bundle, "package.json"), '{"type":"module"}\n');
 await copyFile(new URL("worker.mjs", example), join(bundle, "worker.mjs"));
 await copyFile(new URL("sql.mjs", example), join(bundle, "sql.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
@@ -134,8 +132,6 @@ async function run(mode, checkDurable) {
     }
 }
 
-await testSqlPort(bundle);
-console.log("in-memory SQL port rollback, exact integer, and stale release passed");
 for (const mode of ["normal", "retry", "malformed", "truncated", "redirect"]) await run(mode);
 await mkdir(join(bundle, "durable"));
 const created = await run("durable-create", async (request, counts) => {

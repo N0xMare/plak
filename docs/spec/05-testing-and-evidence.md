@@ -123,9 +123,11 @@ paperwork or source-size quota. Canonical groups:
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
 
-The opt-in `just wasm-worker` smoke links and runs the fixture-backed
-Responses API-key memory session under local workerd. It is not live-provider
-or product-platform evidence.
+The opt-in `just wasm-worker` smoke links the fixture, runs the Node SQL
+transport-limit and wide-integer harness, and exercises fixture-backed
+Responses API-key memory and durable sessions under local workerd.
+Missing tools are reported separately for the two parts. Neither is
+live-provider or product-platform evidence.
 
 Tiers are not nested. Fast is static and scoped parallel for touched
 packages; batch is static, standalone, contracts, scoped tooling/parallel,
@@ -347,6 +349,11 @@ pins definitions behind cross-crate re-exports without extending the
 support contract to internal crates. Review intentional changes and run
 `just regenerate public-api` on Linux. Compile contracts still verify
 that external callers can use the supported APIs.
+
+The wasm Worker public-API profile excludes the repository-only
+`wasm-sql-test` feature and its doc-hidden
+`SessionBackend::open_wasm_sql_fixture` signature; the standalone Worker
+build checks that fixture seam instead.
 
 ### 2.5 Prompt renders are pinned in code, not in files
 

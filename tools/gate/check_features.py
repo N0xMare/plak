@@ -1072,18 +1072,31 @@ def main() -> int:
 
 
 def validate_test_hook_methods(root: Path) -> list[str]:
-    """Keep internal job-retention test seams out of normal library builds."""
+    """Keep repository-only test seams out of normal library builds."""
     checks = (
-        ("crates/core/agent/src/runtime/build.rs", "retain_jobs_for_test", "test-hooks"),
-        ("crates/plakous/src/sessions.rs", "with_retained_jobs_for_test", "test-support"),
+        (
+            "crates/core/agent/src/runtime/build.rs",
+            "retain_jobs_for_test",
+            'feature = "test-hooks"',
+        ),
+        (
+            "crates/plakous/src/sessions.rs",
+            "with_retained_jobs_for_test",
+            'feature = "test-support"',
+        ),
+        (
+            "crates/plakous/src/sessions/backend.rs",
+            "open_wasm_sql_fixture",
+            'all(target_arch = "wasm32", feature = "wasm-sql-test")',
+        ),
     )
     errors = []
-    for relative, method, feature in checks:
+    for relative, method, condition in checks:
         source = (root / relative).read_text()
         declaration = source.find(f"pub fn {method}")
         attributes = source[:declaration].splitlines()[-8:] if declaration >= 0 else []
-        if not any(line.strip() == f'#[cfg(feature = "{feature}")]' for line in attributes):
-            errors.append(f"{relative}: {method} must be gated by the {feature} feature")
+        if f"#[cfg({condition})]" not in {line.strip() for line in attributes}:
+            errors.append(f"{relative}: {method} must be gated by cfg({condition})")
     return errors
 
 

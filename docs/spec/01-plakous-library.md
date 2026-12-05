@@ -806,8 +806,8 @@ not canonical runtime authority (chapter 02, Section 2.2). The product key
 is `r28.e39.p40`, derived from schema, format cut and product generation in
 `bin/plakd/src/home/state.rs`; an in-place encoding bump does not move it.
 
-Runtime uses one blocking actor/connection, never async-worker SQLite. WAL
-transactions use FULL except renewal/revival, which use NORMAL and append no
+Native runtime uses one blocking actor/connection, never async-worker SQLite.
+WAL transactions use FULL except renewal/revival, which use NORMAL and append no
 feed fact. Restore FULL before replying; restoration failure poisons the actor
 until reopen. Cleanup retries only definite busy release/flush within original
 bounds; no zero-budget enqueue. Critical lane precedes reads; critical-full
@@ -7627,6 +7627,10 @@ clocks into a fresh store-local domain. sessions-sqlite adds SQLite; the
 manifest defines the combined `full` closure. Hidden Unix child seal/reap is
 feature-independent; worker shutdown requires composition. Neither is supported
 API.
+
+The hidden repository-only `wasm-sql-test` fixture requires durability,
+refuses fork, archive, delete, prune and shutdown, and does not take over
+leases across instances.
 
 Only product rehearsal can use the hidden SQLite inspector; there is no facade
 maintainer feature. It loads one exact snapshot, the same graph, job budgets,

@@ -11,9 +11,12 @@ Run from the repository root:
 just wasm-worker
 ```
 
-The recipe skips with a reason unless it finds Node.js 22.16+, the pinned Rust
-toolchain's `wasm32-unknown-unknown` target, workerd **1.20261129.1**
-(`workerd 2026-11-29`), and wasm-bindgen CLI **0.2.129**. Install the
+Both parts require Node.js 22+, the pinned Rust toolchain's
+`wasm32-unknown-unknown` target and wasm-bindgen CLI **0.2.129**.
+The Node SQL transport-limit and wide-integer harness runs first and needs
+Node.js 22.16+ with `node:sqlite`. The workerd smoke needs workerd
+**1.20261129.1** (`workerd 2026-11-29`). Missing prerequisites are reported
+separately. Install the
 extra tools into a scratch prefix, not the system:
 
 ```sh
@@ -62,8 +65,10 @@ continues without a duplicate dispatch. It releases the branch, restarts
 workerd on the same scratch database, verifies history and the retained feed,
 then reauthenticates and drives the next prompt on that branch. A separate
 object checks stale-instance release refusal without changing the active
-lease. The in-memory SQL fixture exercises the Wasm adapter with transport
-limits and stores a feed sequence above the JavaScript safe integer range.
+lease. The Node harness exercises the Wasm adapter's transport limits
+(2 MB per string, BLOB or row, 100 KB of SQL, 100 binds) and stores a feed
+sequence above the JavaScript safe integer range; it does not emulate the
+Durable Object storage engine.
 The durable report counts SQL port calls, excluding the host's `changes()`
 lookups and fixture assertions, and reports SQLite's live database size.
 

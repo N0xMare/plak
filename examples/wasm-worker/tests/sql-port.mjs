@@ -5,9 +5,20 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { sqlHost } from "../sql.mjs";
 
-const maxValue = 8 * 1024 * 1024;
+// Transport-limit and wide-integer harness, not an emulation of the DO engine.
+const maxValue = 2_000_000;
 const readCell = value => typeof value === "bigint" ? Number(value) :
     value instanceof Uint8Array ? value.slice().buffer : value;
+
+function cellBytes(value) {
+    if (typeof value === "string") return Buffer.byteLength(value);
+    if (value instanceof ArrayBuffer || value instanceof Uint8Array) return value.byteLength;
+    return value === null ? 0 : 8;
+}
+
+function checkRow(cells) {
+    assert.ok(cells.reduce((size, value) => size + cellBytes(value) + 9, 9) <= maxValue);
+}
 
 function inMemoryStorage(db) {
     return {
@@ -42,11 +53,16 @@ function inMemoryStorage(db) {
                 stmt.setReadBigInts(true);
                 return {
                     one() {
-                        return Object.fromEntries(Object.entries(stmt.get(...args)).map(([key, value]) => [key, readCell(value)]));
+                        const row = stmt.get(...args);
+                        checkRow(Object.values(row));
+                        return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, readCell(value)]));
                     },
                     *raw() {
                         stmt.setReturnArrays(true);
-                        for (const row of stmt.iterate(...args)) yield row.map(readCell);
+                        for (const row of stmt.iterate(...args)) {
+                            checkRow(row);
+                            yield row.map(readCell);
+                        }
                     },
                 };
             },
@@ -54,7 +70,7 @@ function inMemoryStorage(db) {
     };
 }
 
-export async function testSqlPort(bundle) {
+async function testSqlPort(bundle) {
     const {default: init, run_durable} = await import(pathToFileURL(join(bundle, "plakous_wasm_worker.js")));
     await init({module_or_path: await readFile(join(bundle, "plakous_wasm_worker_bg.wasm"))});
     // Any dispatch here is a fixture failure, not permission to use Fetch.
@@ -64,6 +80,11 @@ export async function testSqlPort(bundle) {
     const db = new DatabaseSync(":memory:");
     try {
         const storage = inMemoryStorage(db);
+        // Host-owned tables must not prevent fresh session-schema admission.
+        db.exec('CREATE TABLE "_cf_KV"(key TEXT PRIMARY KEY);');
+        assert.throws(() => Array.from(storage.sql.exec(
+            "SELECT zeroblob(1000000), zeroblob(1000000)"
+        ).raw()), {code: "ERR_ASSERTION"});
         let injectedCheckpointFailures = 0;
         const rollback = sqlHost(storage, sql => {
             if (sql.startsWith("INSERT INTO checkpoints")) {
@@ -100,3 +121,6 @@ export async function testSqlPort(bundle) {
         db.close();
     }
 }
+
+await testSqlPort(process.argv[2]);
+console.log("Node SQL transport limits, wide integers, rollback, and stale release passed");
