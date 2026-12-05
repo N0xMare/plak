@@ -443,7 +443,9 @@ async fn pending_foreground_cleanup_prevents_idle_exit_and_releases_its_gate() {
     let key = ("home".to_owned(), "before".to_owned());
     lock(&service.inner.leases).insert(
         key,
-        Instant::now().checked_sub(service.inner.owner_lease).unwrap(),
+        Instant::now()
+            .checked_sub(service.inner.owner_lease)
+            .unwrap(),
     );
     assert!(
         !service.is_idle(),
