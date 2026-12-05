@@ -111,6 +111,7 @@ fn line_stream(
                         status.owner = Some(transfer.to);
                         Some(RunnerFrame::TransferAccepted {
                             control_id: transfer.control_id,
+                            owner_lease_ms: 300_000,
                             stopped: Vec::new(),
                             unpromoted: Vec::new(),
                         })

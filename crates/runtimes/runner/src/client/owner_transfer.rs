@@ -29,9 +29,9 @@ impl Inner {
                 "qualification never transfers an owner".into(),
             ));
         }
-        let (line, connection) = self.transfer_slot(owner);
+        let (line, authority) = self.transfer_slot(owner);
         let mut transferred = line.lock().await;
-        if transferred.owner.as_ref() == Some(owner) && transferred.connection == connection {
+        if transferred.owner.as_ref() == Some(owner) && transferred.authority == Some(authority) {
             return Ok(Vec::new());
         }
         let mut from = transferred.owner.clone();
@@ -47,7 +47,7 @@ impl Inner {
                         owner,
                         &mut stopped,
                         unpromoted,
-                        connection,
+                        authority,
                     );
                     return Ok(stopped);
                 }
@@ -65,10 +65,16 @@ impl Inner {
         Err(RunnerFailure::StaleOwner)
     }
 
-    fn transfer_slot(&self, owner: &LineOwner) -> (Arc<tokio::sync::Mutex<LineTransfer>>, u64) {
-        let (instance, connection) = {
+    fn transfer_slot(
+        &self,
+        owner: &LineOwner,
+    ) -> (Arc<tokio::sync::Mutex<LineTransfer>>, (u64, u64)) {
+        let (instance, authority) = {
             let state = lock(&self.state);
-            (state.instance.clone(), state.connection)
+            (
+                state.instance.clone(),
+                (state.connection, state.lease_generation),
+            )
         };
         let line = {
             let mut transferred = lock(&self.transferred);
@@ -80,7 +86,7 @@ impl Inner {
             }
             Arc::clone(transferred.lines.entry(owner.line.clone()).or_default())
         };
-        (line, connection)
+        (line, authority)
     }
 
     fn accept_transfer(
@@ -89,7 +95,7 @@ impl Inner {
         owner: &LineOwner,
         stopped: &mut Vec<StoppedForeground>,
         unpromoted: Vec<UnpromotedProcess>,
-        connection: u64,
+        authority: (u64, u64),
     ) {
         let reporter = lock(&self.foreground_reporter).clone();
         if let Some(reporter) = reporter {
@@ -107,6 +113,6 @@ impl Inner {
         }
         transferred.owner = Some(owner.clone());
         transferred.unpromoted = unpromoted;
-        transferred.connection = connection;
+        transferred.authority = Some(authority);
     }
 }

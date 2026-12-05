@@ -165,7 +165,7 @@ impl RunnerService {
         // before output can advance a cursor or sequence. The consumer only frees it.
         let capacity = sender
             .capacity()
-            .saturating_sub(operator.control_reserve(host, generation, connection));
+            .saturating_sub(operator.link_activity(host, generation, connection).0);
         for frame in operator.output_round(host, generation, connection, capacity) {
             let _ = sender.try_send(RunnerFrame::Stream(frame));
         }

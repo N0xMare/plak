@@ -51,12 +51,15 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
     assert_eq!(after, 0);
     assert_eq!(read_owner, owner());
     let boundary = u32::try_from(PAGE_SIZE).unwrap();
-    client.inner.receive(RunnerFrame::JobTerminals {
-        request_id,
-        owner: owner(),
-        jobs: (1..=boundary).map(job).collect(),
-        next: Some(boundary),
-    });
+    client.inner.receive(
+        RunnerFrame::JobTerminals {
+            request_id,
+            owner: owner(),
+            jobs: (1..=boundary).map(job).collect(),
+            next: Some(boundary),
+        },
+        1,
+    );
     let HostFrame::JobTerminals {
         request_id, after, ..
     } = frames.recv().await.unwrap()
@@ -64,12 +67,15 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
         panic!("next terminal page")
     };
     assert_eq!(after, boundary);
-    client.inner.receive(RunnerFrame::JobTerminals {
-        request_id,
-        owner: owner(),
-        jobs: vec![job(boundary + 1)],
-        next: None,
-    });
+    client.inner.receive(
+        RunnerFrame::JobTerminals {
+            request_id,
+            owner: owner(),
+            jobs: vec![job(boundary + 1)],
+            next: None,
+        },
+        1,
+    );
     assert_eq!(
         task.await.unwrap().unwrap(),
         (1..=boundary + 1).map(job).collect::<Vec<_>>()
@@ -105,12 +111,15 @@ async fn job_terminals_refuse_owner_drift_partial_pages_and_nonoriginal_outcomes
         if fault == "interrupted" {
             lock(&client.inner.state).questions.remove(&request_id);
         } else {
-            client.inner.receive(RunnerFrame::JobTerminals {
-                request_id,
-                owner: reply_owner,
-                jobs: vec![row],
-                next: (fault == "partial").then_some(1),
-            });
+            client.inner.receive(
+                RunnerFrame::JobTerminals {
+                    request_id,
+                    owner: reply_owner,
+                    jobs: vec![row],
+                    next: (fault == "partial").then_some(1),
+                },
+                1,
+            );
         }
         assert!(task.await.unwrap().is_err(), "{fault}");
         assert!(frames.try_recv().is_err());

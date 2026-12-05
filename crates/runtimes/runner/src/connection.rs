@@ -15,6 +15,7 @@ pub(crate) async fn write_prioritized<W, T>(
     mut control: mpsc::UnboundedReceiver<T>,
     mut bulk: mpsc::Receiver<T>,
     closer: CancellationToken,
+    written_frame: impl Fn(&T),
 ) where
     W: AsyncWrite + Unpin,
     T: Serialize,
@@ -41,6 +42,7 @@ pub(crate) async fn write_prioritized<W, T>(
             closer.cancel();
             break;
         }
+        written_frame(&frame);
     }
     let _ = writer.shutdown().await;
 }

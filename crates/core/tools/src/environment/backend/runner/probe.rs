@@ -27,7 +27,7 @@ enum ProbeWire {
 #[test]
 #[allow(clippy::unwrap_used, reason = "protocol payload pin")]
 fn protocol_nine_probe_payloads_are_pinned() {
-    assert_eq!(plakous_runner::protocol::PROTOCOL_VERSION, 9);
+    assert_eq!(plakous_runner::protocol::PROTOCOL_VERSION, 10);
     let path = "/workspace".to_owned();
     let identity: crate::HostFilesystemObjectIdentity =
         serde_json::from_value(json!({"device": 1, "inode": 2})).unwrap();
@@ -41,7 +41,7 @@ fn protocol_nine_probe_payloads_are_pinned() {
         json!({"file": true}),
         json!({"bytes": 42}),
     ];
-    let pinned = include_str!("probe/pinned/v9.jsonl")
+    let pinned = include_str!("probe/pinned/v10.jsonl")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();

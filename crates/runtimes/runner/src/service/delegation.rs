@@ -52,10 +52,32 @@ impl RunnerService {
             .await
             .map_err(|error| refuse(format!("retained job inventory unavailable: {error}")))?;
         let existing = context.registry.entries(host, Some(&transfer.to.line));
+        let protocol = context
+            .origin
+            .build
+            .as_str()
+            .split_once('-')
+            .map(|(version, _)| version);
+        let compatible = |line: &wire::Line| {
+            line.origin
+                .build
+                .as_str()
+                .split_once('-')
+                .map(|(version, _)| version)
+                == protocol
+        };
+        if observed
+            .iter()
+            .any(|line| !compatible(line) && !line.jobs.is_empty())
+        {
+            return Err(refuse(
+                "settle jobs on the obsolete runner protocol with the source build".into(),
+            ));
+        }
         let mut intents = Vec::new();
         for inventory in observed
             .into_iter()
-            .filter(|line| line.owner.line == to.line)
+            .filter(|line| line.owner.line == to.line && compatible(line))
         {
             if inventory.origin == context.origin {
                 continue;

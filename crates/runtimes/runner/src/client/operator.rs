@@ -68,10 +68,15 @@ impl RunnerClient {
         let OperatorAnswer::Reclamation { stream } = answer else {
             return Err(RunnerFailure::Refused("workspace remains pinned".into()));
         };
-        if lock(&self.inner.state).connection != connection {
+        let mut state = lock(&self.inner.state);
+        if state.connection != connection || state.closer.is_cancelled() {
             return Err(RunnerFailure::OutcomeUnknown(
                 "reclamation link changed".into(),
             ));
+        }
+        if let Some(stream) = stream {
+            self.inner.start_work(&mut state);
+            state.reclamation_streams.insert(stream);
         }
         Ok(OperatorReclamationGuard {
             client: self.clone(),
@@ -169,6 +174,7 @@ impl RunnerClient {
         }
         let (sender, received) = mpsc::channel(8);
         let outbound_seq = Arc::new(AtomicU64::new(0));
+        self.inner.start_work(&mut state);
         state.operator_streams.insert(
             stream,
             OperatorInbound {
@@ -263,8 +269,11 @@ impl OperatorTerminalStream {
 }
 
 impl super::Inner {
-    pub(super) fn operator_frame(&self, frame: &StreamFrame) -> bool {
+    pub(super) fn operator_frame(&self, frame: &StreamFrame, connection: u64) -> bool {
         let mut state = lock(&self.state);
+        if state.connection != connection {
+            return false;
+        }
         let inbound = state.operator_streams.get(&frame.stream).cloned();
         let Some(inbound) = inbound else {
             return false;
@@ -282,6 +291,8 @@ impl super::Inner {
                 let _ = sender.send(close);
             }
             inbound.outbound_seq.fetch_add(1, Ordering::Relaxed);
+        } else if matches!(frame.event, StreamEvent::Close { .. }) {
+            state.operator_streams.remove(&frame.stream);
         }
         true
     }
@@ -302,15 +313,16 @@ impl Drop for OperatorReclamationGuard {
         let Some(stream) = self.stream else {
             return;
         };
-        let state = lock(&self.client.inner.state);
-        if state.connection == self.connection
-            && let Some(sender) = &state.sender
-        {
-            let _ = sender.send(HostFrame::Stream(StreamFrame {
-                stream,
-                seq: 0,
-                event: StreamEvent::Close { reason: None },
-            }));
+        let mut state = lock(&self.client.inner.state);
+        if state.connection == self.connection {
+            state.reclamation_streams.remove(&stream);
+            if let Some(sender) = &state.sender {
+                let _ = sender.send(HostFrame::Stream(StreamFrame {
+                    stream,
+                    seq: 0,
+                    event: StreamEvent::Close { reason: None },
+                }));
+            }
         }
     }
 }

@@ -266,6 +266,7 @@ impl Tables {
         );
         RunnerFrame::TransferAccepted {
             control_id,
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -329,6 +330,12 @@ impl Tables {
             })
             .map(|(_, owned)| owned.owner.clone())
             .collect()
+    }
+
+    pub(crate) fn has_adopted_lines(&self, host: &str, instance: &str) -> bool {
+        self.owners.iter().any(|((owner_host, _), owned)| {
+            owner_host == host && owned.holder == instance && owned.adopted && !owned.retention_only
+        })
     }
 
     pub(crate) fn held_by(&self, host: &str, instance: &str, owner: &LineOwner) -> bool {
@@ -410,6 +417,21 @@ impl Tables {
             Keyed::Key(key) => self.ops.contains_key(&(host.to_owned(), key)),
             _ => false,
         }
+    }
+
+    /// The previous address of a running key, before an admitted replay moves it.
+    pub(crate) fn waiting_request(
+        &self,
+        host: &str,
+        request: &Request,
+    ) -> Option<(String, String)> {
+        let Keyed::Key(key) = op_key(request) else {
+            return None;
+        };
+        self.ops
+            .get(&(host.to_owned(), key))
+            .filter(|op| matches!(op.state, OpState::Running))
+            .map(|op| (op.instance.clone(), op.request_id.clone()))
     }
 
     fn admit_mode(

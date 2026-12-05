@@ -1,16 +1,14 @@
 //! Paired read-only preparation never enters host custody or the operation tables.
 
-use super::{RunnerService, answer_frame, context, refused};
-use crate::connection::FrameStream;
-use crate::protocol::{HostFrame, Refusal, Request, RequestClass, RunnerFrame, VersionTriple};
+use super::{RunnerService, context};
+use crate::protocol::{Refusal, Request, RequestClass, VersionTriple};
 use plakous_model::CancellationToken;
 use plakous_tools::ToolPreempt;
 use plakous_tools::internal::runner::{
     RunnerVerb, ServeFailure, environment_failure, requested_workspace, serve, serve_probe,
 };
 use serde_json::Value;
-use tokio::io::AsyncRead;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 #[cfg(test)]
 #[allow(
@@ -21,55 +19,11 @@ use tokio::sync::{mpsc, watch};
 mod tests;
 
 impl RunnerService {
-    pub(super) async fn serve_qualification<R: AsyncRead + Unpin>(
+    pub(super) fn qualification_refusal(
         &self,
         host: &str,
         version: &VersionTriple,
-        reader: &mut FrameStream<R>,
-        sender: &mpsc::UnboundedSender<RunnerFrame>,
-        closer: &CancellationToken,
-    ) {
-        if let Some(refusal) = self.qualification_refusal(host, version) {
-            let _ = sender.send(refused(None, refusal));
-            return;
-        }
-        loop {
-            let frame = tokio::select! {
-                frame = tokio::time::timeout(self.inner.dead, reader.next::<HostFrame>()) => frame,
-                () = closer.cancelled() => return,
-            };
-            match frame {
-                Ok(Some(Ok(HostFrame::Ping { nonce }))) => {
-                    let _ = sender.send(RunnerFrame::Pong { nonce });
-                }
-                Ok(Some(Ok(HostFrame::Request(request)))) => {
-                    if !request_allowed(&request) {
-                        let _ =
-                            sender.send(refused(Some(request.request_id), Refusal::InspectOnly));
-                        return;
-                    }
-                    let id = request.request_id.clone();
-                    let answer = tokio::select! {
-                        answer = tokio::time::timeout(self.inner.dead, self.qualification_read(request)) => answer,
-                        () = closer.cancelled() => return,
-                    };
-                    match answer {
-                        Ok(answer) => {
-                            let _ = sender.send(answer_frame(id, answer));
-                        }
-                        Err(_) => return,
-                    }
-                }
-                Ok(Some(Ok(_))) => {
-                    let _ = sender.send(refused(None, Refusal::InspectOnly));
-                    return;
-                }
-                Ok(Some(Err(_)) | None) | Err(_) => return,
-            }
-        }
-    }
-
-    fn qualification_refusal(&self, host: &str, version: &VersionTriple) -> Option<Refusal> {
+    ) -> Option<Refusal> {
         if *version != self.inner.hello.version {
             return Some(Refusal::VersionMismatch {
                 runner: self.inner.hello.version.clone(),
@@ -90,7 +44,7 @@ impl RunnerService {
         })
     }
 
-    async fn qualification_read(&self, request: Request) -> Result<Value, ServeFailure> {
+    pub(super) async fn qualification_read(&self, request: Request) -> Result<Value, ServeFailure> {
         let verb = RunnerVerb::parse(&request.operation.verb).ok_or(ServeFailure::Unsupported)?;
         let cancellation = CancellationToken::new();
         let (_, yields) = watch::channel(ToolPreempt::None);

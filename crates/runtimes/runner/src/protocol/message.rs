@@ -441,6 +441,11 @@ pub enum HostFrame {
         /// Echoed in [`RunnerFrame::Pong`].
         nonce: u64,
     },
+    /// Extends the bound instance's existing owner lease, if still held.
+    RenewOwnerLease {
+        /// Echoed in [`RunnerFrame::OwnerLeaseRenewed`].
+        nonce: u64,
+    },
     /// A stream frame.
     Stream(StreamFrame),
 }
@@ -505,6 +510,8 @@ pub enum RunnerFrame {
     TransferAccepted {
         /// The transfer.
         control_id: String,
+        /// The owner's renewal window, in milliseconds.
+        owner_lease_ms: u64,
         /// Foreground processes stopped after their owner lost authority,
         /// diagnostic only: the next full open recovers their tool calls.
         stopped: Vec<StoppedForeground>,
@@ -567,6 +574,13 @@ pub enum RunnerFrame {
     Pong {
         /// The ping's nonce.
         nonce: u64,
+    },
+    /// Answers a renewal on the bound connection.
+    OwnerLeaseRenewed {
+        /// The renewal's nonce.
+        nonce: u64,
+        /// False when the instance no longer holds an unexpired lease.
+        renewed: bool,
     },
     /// A stream frame.
     Stream(StreamFrame),

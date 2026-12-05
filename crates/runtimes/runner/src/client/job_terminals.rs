@@ -37,7 +37,11 @@ impl RunnerClient {
     ) -> Result<(Vec<Job>, Option<u32>), RunnerFailure> {
         let id = self.inner.next_id("terminals");
         let (waiter, answer) = tokio::sync::oneshot::channel();
-        lock(&self.inner.state).questions.insert(id.clone(), waiter);
+        {
+            let mut state = lock(&self.inner.state);
+            self.inner.start_work(&mut state);
+            state.questions.insert(id.clone(), waiter);
+        }
         let _question = Question {
             client: self,
             id: &id,

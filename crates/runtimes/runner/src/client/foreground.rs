@@ -149,7 +149,7 @@ impl Inner {
     ) -> Result<Vec<UnpromotedProcess>, RunnerFailure> {
         let line = lock(&self.transferred).lines.get(&owner.line).cloned();
         if let Some(line) = line {
-            line.lock().await.connection = 0;
+            line.lock().await.authority = None;
         }
         self.transfer(owner).await?;
         let line = lock(&self.transferred).lines.get(&owner.line).cloned();

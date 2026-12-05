@@ -38,6 +38,7 @@ const PINNED: &[(u32, &str)] = &[
     (7, include_str!("pinned/v7.jsonl")),
     (8, include_str!("pinned/v8.jsonl")),
     (9, include_str!("pinned/v9.jsonl")),
+    (10, include_str!("pinned/v10.jsonl")),
 ];
 
 fn session() -> JoinedProcessSessionId {

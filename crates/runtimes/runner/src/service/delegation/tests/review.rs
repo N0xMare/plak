@@ -75,16 +75,13 @@ async fn review_c47_same_instance_native_lease_expiry_keeps_retention_authority(
     let (_root, first, _next, link, port, process) = retained().await;
     link[0].sever();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while lock(&first.service.inner.leases)
-        .get(&("home".into(), "same".into()))
-        .is_some_and(|lease| lease.connections != 0)
-    {
+    while lock(&first.service.inner.hosts).contains_key(&("home".into(), "same".into())) {
         assert!(Instant::now() < deadline);
         tokio::task::yield_now().await;
     }
     first
         .service
-        .expire_leases(Instant::now() + Duration::from_secs(120));
+        .expire_leases(Instant::now() + first.service.inner.owner_lease);
     port.write_stdin(
         process,
         b"retained",

@@ -49,6 +49,7 @@ async fn operator_stream_full_bulk_channel_gates_input_and_preserves_ack_sequenc
             control,
             bulk,
             cancel,
+            Arc::default(),
         )
         .await;
     });
@@ -131,6 +132,7 @@ async fn operator_stream_congested_read_gate_honors_read_deadline() {
             control,
             bulk,
             CancellationToken::new(),
+            Arc::default(),
         ),
     )
     .await

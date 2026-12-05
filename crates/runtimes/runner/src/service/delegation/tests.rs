@@ -29,8 +29,11 @@ struct Worker {
 
 impl Worker {
     fn service(root: &Path, revision: &str) -> (RunnerService, PathBuf) {
+        Self::service_version(root, VersionTriple::current(revision, "retention-fixture"))
+    }
+
+    fn service_version(root: &Path, version: VersionTriple) -> (RunnerService, PathBuf) {
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let version = VersionTriple::current(revision, "retention-fixture");
         let directory = root
             .join("builds")
             .join(crate::daemon::triple_key(&version));
@@ -74,7 +77,20 @@ impl Worker {
     }
 
     async fn with_cut(root: &Path, revision: &str, cut: Option<Arc<loss::ReplyCut>>) -> Self {
-        let (service, directory) = Self::service(root, revision);
+        Self::with_version(
+            root,
+            VersionTriple::current(revision, "retention-fixture"),
+            cut,
+        )
+        .await
+    }
+
+    async fn with_version(
+        root: &Path,
+        version: VersionTriple,
+        cut: Option<Arc<loss::ReplyCut>>,
+    ) -> Self {
+        let (service, directory) = Self::service_version(root, version);
         let endpoint = crate::retention::Endpoint::bind(&directory, &service)
             .await
             .unwrap();
@@ -150,6 +166,35 @@ impl Worker {
         );
         (link, RunnerSessions::new(&backend, &environment, owner))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retention_v1_does_not_let_a_v10_runner_adopt_v9_jobs() {
+    let root = tempfile::tempdir().unwrap();
+    let mut version = VersionTriple::current("predecessor", "retention-fixture");
+    version.protocol = 9;
+    let predecessor = Worker::with_version(root.path(), version, None).await;
+    let (_source, old) = predecessor.port(root.path(), "source", 1).await;
+    let process = old.start(command(), control(2)).await.unwrap();
+    old.promote(process).await.unwrap();
+
+    let successor = Worker::new(root.path(), "successor").await;
+    let (_target, new) = successor.port(root.path(), "target", 2).await;
+    let failure = new.jobs().await.unwrap_err();
+    assert!(
+        failure.to_string().contains("obsolete runner protocol"),
+        "{failure}"
+    );
+    assert_eq!(old.jobs().await.unwrap()[0].status, JobStatus::Running);
+    assert!(
+        successor
+            .service
+            .retention_context()
+            .unwrap()
+            .registry
+            .entries("home", None)
+            .is_empty()
+    );
 }
 
 impl Drop for Worker {

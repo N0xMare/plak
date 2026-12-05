@@ -362,8 +362,7 @@ async fn queued_start_loses_authority(change: u8) {
         let key = ("home".to_owned(), "before".to_owned());
         let mut leases = lock(&service.inner.leases);
         let lease = leases.get_mut(&key).unwrap();
-        lease.connections = 0;
-        lease.released = Some(Instant::now());
+        *lease = Instant::now() - service.inner.owner_lease;
     } else if change == 1 {
         let mut tables = lock(&service.inner.tables);
         let previous = tables.owner("home", &owner.line().to_string()).unwrap().0;
@@ -380,7 +379,7 @@ async fn queued_start_loses_authority(change: u8) {
             RunnerFrame::TransferAccepted { .. }
         ));
     } else if change == 2 {
-        // The late bind renews the instance lease, not its orphaned line.
+        // A live instance lease alone does not give authority over an orphan.
         lock(&service.inner.tables).orphan("home", "before");
         assert!(service.instance_authority("home", "before"));
     }
@@ -441,6 +440,8 @@ async fn pending_foreground_cleanup_prevents_idle_exit_and_releases_its_gate() {
     })
     .await
     .unwrap();
+    let key = ("home".to_owned(), "before".to_owned());
+    lock(&service.inner.leases).insert(key, Instant::now() - service.inner.owner_lease);
     assert!(
         !service.is_idle(),
         "the cleanup is queued behind its line gate"
@@ -464,7 +465,7 @@ async fn queued_link(
     root: &std::path::Path,
     scope: ExecutionEnvironmentScope,
 ) -> (RunnerService, Loopback) {
-    link_with_lease(root, scope, Duration::ZERO).await
+    link_with_lease(root, scope, Duration::from_secs(300)).await
 }
 
 async fn link_with_lease(

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::protocol::{LineOwner, RunnerFrame, StoppedForeground, TransferOwner};
 use plakous_tools::OperationContext;
@@ -17,7 +17,7 @@ type Gate = Arc<tokio::sync::Mutex<()>>;
 #[derive(Default)]
 pub(super) struct Authority {
     gates: Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>,
-    expiring: Mutex<HashSet<Key>>,
+    expiring: Mutex<HashSet<(Key, Instant)>>,
     reports: Mutex<HashMap<Key, Reports>>,
 }
 
@@ -186,12 +186,7 @@ impl RunnerService {
     pub(super) fn instance_authority(&self, host: &str, instance: &str) -> bool {
         lock(&self.inner.leases)
             .get(&(host.to_owned(), instance.to_owned()))
-            .is_some_and(|lease| {
-                lease.connections != 0
-                    || lease.released.is_some_and(|at| {
-                        self.lease_now().duration_since(at) < self.inner.owner_lease
-                    })
-            })
+            .is_some_and(|renewed| self.lease_live(self.lease_now(), *renewed))
     }
 
     pub(super) async fn stop_line_foreground(&self, host: &str, line: &str) -> Result<(), String> {
@@ -273,8 +268,13 @@ impl RunnerService {
         if let Err(refusal) = self.delegate_line(host, instance, &transfer).await {
             return *refusal;
         }
+        self.expire_leases(self.lease_now());
         let current = lock(&self.inner.tables).owner(host, &transfer.to.line);
-        if current.is_some_and(|(owner, adopted)| owner != transfer.to || !adopted)
+        let already_adopted = current
+            .as_ref()
+            .is_some_and(|(owner, adopted)| *owner == transfer.to && *adopted);
+        if current.is_some()
+            && !already_adopted
             && let Err(detail) = self.stop_line_foreground(host, &transfer.to.line).await
         {
             return RunnerFrame::TransferRefused {
@@ -283,19 +283,46 @@ impl RunnerService {
             };
         }
         let owner = transfer.to.clone();
-        let mut answer = lock(&self.inner.tables).transfer(
-            host,
-            instance,
-            transfer.control_id,
-            transfer.from.as_ref(),
-            transfer.to,
-        );
+        let mut answer = {
+            let key = (host.to_owned(), instance.to_owned());
+            let mut leases = lock(&self.inner.leases);
+            let now = self.lease_now();
+            let live = leases
+                .get(&key)
+                .is_some_and(|renewed| self.lease_live(now, *renewed));
+            // Fence other expired lines of this instance before granting it
+            // authority again for the line whose foreground has been settled.
+            if let Some(renewed) = leases.get(&key).filter(|_| !live) {
+                self.expire_foreground(host.to_owned(), instance.to_owned(), *renewed);
+            }
+            let mut tables = lock(&self.inner.tables);
+            if already_adopted && (!live || !tables.held_by(host, instance, &transfer.to)) {
+                return RunnerFrame::TransferRefused {
+                    control_id: transfer.control_id,
+                    detail: "the owner lease expired during transfer; retry adoption".into(),
+                };
+            }
+            let holding = live && tables.has_adopted_lines(host, instance);
+            let answer = tables.transfer(
+                host,
+                instance,
+                transfer.control_id,
+                transfer.from.as_ref(),
+                transfer.to,
+            );
+            if matches!(answer, RunnerFrame::TransferAccepted { .. }) && !holding {
+                leases.insert(key, self.lease_now());
+            }
+            answer
+        };
         if let RunnerFrame::TransferAccepted {
+            owner_lease_ms,
             stopped: report,
             unpromoted,
             ..
         } = &mut answer
         {
+            *owner_lease_ms = u64::try_from(self.inner.owner_lease.as_millis()).unwrap_or(u64::MAX);
             *report = self.foreground_report(host, instance, &owner);
             if let Some((sessions, _)) =
                 lock(&self.inner.lines).get(&(host.to_owned(), owner.line.clone()))
@@ -312,10 +339,11 @@ impl RunnerService {
         answer
     }
 
-    pub(super) fn expire_foreground(&self, host: String, instance: String, released: Instant) {
+    pub(super) fn expire_foreground(&self, host: String, instance: String, renewed: Instant) {
         let key = (host, instance);
         let (host, instance) = key.clone();
-        if !lock(&self.inner.foreground.expiring).insert(key.clone()) {
+        let expiring = (key.clone(), renewed);
+        if !lock(&self.inner.foreground.expiring).insert(expiring.clone()) {
             return;
         }
         let owners = {
@@ -324,32 +352,34 @@ impl RunnerService {
             tables.orphan(&host, &instance);
             owners
         };
-        let service = self.clone();
+        let inner = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
-            let mut failed = false;
-            for owner in owners {
-                let gate = service.inner.foreground.gate(&host, &owner.line);
-                let _guard = gate.lock().await;
-                if lock(&service.inner.tables).owner(&host, &owner.line)
-                    == Some((owner.clone(), false))
-                    && service
-                        .stop_line_foreground(&host, &owner.line)
-                        .await
-                        .is_err()
-                {
-                    failed = true;
+            let mut pending = owners;
+            while let Some(inner) = inner.upgrade() {
+                let service = RunnerService { inner };
+                let mut failed = Vec::new();
+                for owner in pending {
+                    let gate = service.inner.foreground.gate(&host, &owner.line);
+                    let _guard = gate.lock().await;
+                    if lock(&service.inner.tables).owner(&host, &owner.line)
+                        == Some((owner.clone(), false))
+                        && service.stop_line_foreground(&host, &owner.line).await.is_err()
+                    {
+                        failed.push(owner);
+                    }
                 }
-            }
-            if !failed {
-                let mut leases = lock(&service.inner.leases);
-                if leases
-                    .get(&key)
-                    .is_some_and(|lease| lease.connections == 0 && lease.released == Some(released))
-                {
-                    leases.remove(&key);
+                if failed.is_empty() {
+                    let mut leases = lock(&service.inner.leases);
+                    if leases.get(&key) == Some(&renewed) {
+                        leases.remove(&key);
+                    }
+                    lock(&service.inner.foreground.expiring).remove(&expiring);
+                    return;
                 }
+                pending = failed;
+                drop(service);
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            lock(&service.inner.foreground.expiring).remove(&key);
         });
     }
 }

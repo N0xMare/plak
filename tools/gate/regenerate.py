@@ -74,6 +74,24 @@ def reference() -> None:
     )
 
 
+def runner_protocol() -> None:
+    subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "plakous-runner",
+            "--lib",
+            "a_frame_changes_only_with_a_protocol_version_bump",
+        ],
+        cwd=ROOT,
+        check=True,
+        env=dict(os.environ, PLAK_REGENERATE_RUNNER_PROTOCOL="1"),
+    )
+
+
 def wire() -> None:
     output = subprocess.check_output(
         [
@@ -157,6 +175,7 @@ def main() -> None:
         "prompts": prompts,
         "public-api": check_public_api.regenerate,
         "reference": reference,
+        "runner-protocol": runner_protocol,
         "wire": wire,
     }
     parser = argparse.ArgumentParser(description=__doc__)

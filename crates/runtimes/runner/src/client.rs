@@ -39,6 +39,7 @@ type ForegroundReporter = Arc<dyn Fn(&str, &crate::protocol::StoppedForeground) 
 
 mod foreground;
 mod job_terminals;
+mod liveness;
 mod owner_transfer;
 mod probe;
 mod requests;
@@ -54,9 +55,9 @@ pub struct ClientWindows {
     pub read: Duration,
     /// How long any model call, including a read, or tree step waits (120 s).
     pub effect: Duration,
-    /// How often the host pings the runner (5 s).
+    /// How often the host pings the runner during calls or streams (5 s).
     pub ping: Duration,
-    /// How long the link may stay silent before it is lost (15 s).
+    /// How long an active link may stay silent before it is lost (15 s).
     pub dead: Duration,
 }
 
@@ -150,6 +151,7 @@ impl RunnerConnectionRevision {
 struct Inner {
     foreground: foreground::Calls,
     connected: tokio::sync::Notify,
+    timers_changed: tokio::sync::Notify,
     foreground_reporter: Mutex<Option<ForegroundReporter>>,
     bind: Bind,
     qualification: bool,
@@ -186,7 +188,10 @@ struct State {
     connection: u64,
     /// Ends the current connection: a newer one, or a silent link.
     closer: CancellationToken,
-    last_heard: Instant,
+    last_heard: tokio::time::Instant,
+    next_ping: tokio::time::Instant,
+    renewal: Option<liveness::Renewal>,
+    lease_generation: u64,
     /// When the current connection was bound: every call still waiting
     /// was sent again on it then.
     connected_at: Instant,
@@ -199,6 +204,7 @@ struct State {
     refusal: Option<Refusal>,
     streams: HashMap<u64, StreamEnds>,
     operator_streams: HashMap<u64, operator::OperatorInbound>,
+    reclamation_streams: HashSet<u64>,
 }
 
 struct Pending {
@@ -236,7 +242,7 @@ struct Transferred {
 #[derive(Default)]
 struct LineTransfer {
     owner: Option<LineOwner>,
-    connection: u64,
+    authority: Option<(u64, u64)>,
     reported: HashSet<String>,
     unpromoted: Vec<crate::protocol::UnpromotedProcess>,
 }
@@ -407,6 +413,7 @@ impl RunnerClient {
             inner: Arc::new(Inner {
                 foreground: foreground::Calls::default(),
                 connected: tokio::sync::Notify::new(),
+                timers_changed: tokio::sync::Notify::new(),
                 foreground_reporter: Mutex::default(),
                 bind,
                 windows,
@@ -421,7 +428,10 @@ impl RunnerClient {
                     carry_lines: false,
                     connection: 0,
                     closer: CancellationToken::new(),
-                    last_heard: Instant::now(),
+                    last_heard: tokio::time::Instant::now(),
+                    next_ping: tokio::time::Instant::now(),
+                    renewal: None,
+                    lease_generation: 0,
                     connected_at: Instant::now(),
                     instance: String::new(),
                     pending: HashMap::new(),
@@ -430,6 +440,7 @@ impl RunnerClient {
                     refusal: None,
                     streams: HashMap::new(),
                     operator_streams: HashMap::new(),
+                    reclamation_streams: HashSet::new(),
                 }),
                 transferred: Mutex::default(),
             }),
@@ -583,6 +594,7 @@ impl RunnerClient {
                 }
                 return Err(RunnerFailure::NotSent("the runner is not connected".into()));
             }
+            self.inner.start_work(&mut state);
             state.questions.insert(request_id.clone(), waiter);
         }
         if let Ok(Ok(lines)) = tokio::time::timeout(self.inner.windows.read, answer).await {
@@ -683,7 +695,13 @@ impl RunnerClient {
                     .any(|capability| capability == crate::protocol::capabilities::CARRY_LINES);
             state.connection += 1;
             state.closer = closer.clone();
-            state.last_heard = Instant::now();
+            state.last_heard = tokio::time::Instant::now();
+            state.next_ping = state.last_heard + self.inner.windows.ping;
+            if restarted {
+                state.renewal = None;
+            } else if let Some(renewal) = &mut state.renewal {
+                renewal.reconnect();
+            }
             state.connected_at = Instant::now();
             for pending in state.pending.values() {
                 let mut request = pending.request.clone();
@@ -711,7 +729,7 @@ impl RunnerClient {
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move { inner.read(reader, connection, closer).await });
         let inner = Arc::clone(&self.inner);
-        tokio::spawn(async move { inner.ping(connection).await });
+        tokio::spawn(async move { inner.watch_link(connection).await });
         self.inner.connected.notify_waiters();
         Ok(hello)
     }
@@ -722,6 +740,7 @@ impl State {
     /// pending call `lost` selects as of unknown outcome.
     fn lose(&mut self, lost: impl Fn(&Request) -> bool, restarted: bool) {
         self.operator_streams.clear();
+        self.reclamation_streams.clear();
         self.transfers.clear();
         self.questions.clear();
         for (_, mut stream) in self.streams.drain() {
@@ -787,8 +806,18 @@ impl Inner {
                 // lost.
                 None | Some(Err(FrameError::TooLarge)) => break,
                 Some(Ok(frame)) => {
-                    lock(&self.state).last_heard = Instant::now();
-                    self.receive(frame);
+                    {
+                        let mut state = lock(&self.state);
+                        if state.connection != connection {
+                            break;
+                        }
+                        state.last_heard = tokio::time::Instant::now();
+                    }
+                    if let RunnerFrame::OwnerLeaseRenewed { nonce, renewed } = frame {
+                        self.renewal_answer(connection, nonce, renewed);
+                        continue;
+                    }
+                    self.receive(frame, connection);
                 }
                 Some(Err(_)) => {}
             }
@@ -805,46 +834,34 @@ impl Inner {
         state.lose(|request| !replayable(request), false);
     }
 
-    /// Pings the runner while `connection` is current, and loses the link
-    /// once it was silent for the dead window.
-    async fn ping(&self, connection: u64) {
-        let mut nonce = 0_u64;
-        loop {
-            tokio::time::sleep(self.windows.ping).await;
-            let (silent, closer) = {
-                let state = lock(&self.state);
-                if state.connection != connection || state.sender.is_none() {
-                    return;
-                }
-                (state.last_heard.elapsed(), state.closer.clone())
-            };
-            if silent >= self.windows.dead {
-                closer.cancel();
-                return;
-            }
-            nonce += 1;
-            self.send(HostFrame::Ping { nonce });
-        }
-    }
-
     fn answer_inspection(&self, id: &str, answer: InspectionAnswer) {
         if let Some(waiter) = lock(&self.state).questions.remove(id) {
             let _ = waiter.send(Ok(answer));
         }
     }
 
-    fn receive_stream(&self, frame: StreamFrame) {
-        if self.operator_frame(&frame) {
+    fn receive_stream(&self, frame: StreamFrame, connection: u64) {
+        if self.operator_frame(&frame, connection) {
             return;
         }
         // Receive outside the state lock: an abort can send a close frame.
         let stream = frame.stream;
-        let Some(mut ends) = lock(&self.state).streams.remove(&stream) else {
-            return;
+        let mut ends = {
+            let mut state = lock(&self.state);
+            if state.connection != connection {
+                return;
+            }
+            let Some(ends) = state.streams.remove(&stream) else {
+                return;
+            };
+            ends
         };
         if ends.receive(frame) {
             let mut state = lock(&self.state);
-            if state.sender.is_some() {
+            if state.connection == connection && state.sender.is_some() {
+                if ends.active() {
+                    self.timers_changed.notify_waiters();
+                }
                 state.streams.insert(stream, ends);
             } else {
                 ends.close();
@@ -852,7 +869,7 @@ impl Inner {
         }
     }
 
-    fn receive(&self, frame: RunnerFrame) {
+    fn receive(&self, frame: RunnerFrame, connection: u64) {
         let control = match &frame {
             RunnerFrame::TransferAccepted { control_id, .. }
             | RunnerFrame::TransferRefused { control_id, .. }
@@ -863,7 +880,14 @@ impl Inner {
             _ => None,
         };
         if let Some(control) = control {
-            if let Some(waiter) = lock(&self.state).transfers.remove(&control) {
+            let mut state = lock(&self.state);
+            if state.connection != connection {
+                return;
+            }
+            if let Some(waiter) = state.transfers.remove(&control) {
+                if let RunnerFrame::TransferAccepted { owner_lease_ms, .. } = &frame {
+                    self.owner_granted(&mut state, *owner_lease_ms);
+                }
                 let _ = waiter.send(frame);
             }
             return;
@@ -907,7 +931,7 @@ impl Inner {
                 return;
             }
             RunnerFrame::Stream(frame) => {
-                self.receive_stream(frame);
+                self.receive_stream(frame, connection);
                 return;
             }
             other => {
@@ -1003,14 +1027,20 @@ impl Inner {
     ) -> Result<RunnerFrame, RunnerFailure> {
         let control_id = self.next_id("t");
         let (waiter, answer) = oneshot::channel();
-        lock(&self.state)
-            .transfers
-            .insert(control_id.clone(), waiter);
-        let sent = self.send(HostFrame::TransferOwner(TransferOwner {
-            control_id: control_id.clone(),
-            from,
-            to: to.clone(),
-        }));
+        let sent = {
+            let mut state = lock(&self.state);
+            self.start_work(&mut state);
+            state.transfers.insert(control_id.clone(), waiter);
+            state.sender.as_ref().is_some_and(|sender| {
+                sender
+                    .send(HostFrame::TransferOwner(TransferOwner {
+                        control_id: control_id.clone(),
+                        from,
+                        to: to.clone(),
+                    }))
+                    .is_ok()
+            })
+        };
         // The call the transfer precedes is not sent either way: a later
         // attempt transfers again, which the runner answers idempotently.
         if !sent {
@@ -1043,6 +1073,7 @@ impl Inner {
             };
             let frame = HostFrame::Request(request.clone());
             let connection = state.connection;
+            self.start_work(&mut state);
             state.pending.insert(
                 request_id.clone(),
                 Pending {
@@ -1289,6 +1320,7 @@ impl Inner {
                 "the runner link closed or rebound before the call was sent".into(),
             ));
         }
+        self.start_work(&mut state);
         state.pending.insert(
             request_id.clone(),
             Pending {
@@ -1434,6 +1466,7 @@ impl Inner {
             let out = Outbound::new(stream, move |frame: StreamFrame| {
                 sender.send(HostFrame::Stream(frame)).is_ok()
             });
+            self.start_work(&mut state);
             state.streams.insert(
                 stream,
                 StreamEnds::new(

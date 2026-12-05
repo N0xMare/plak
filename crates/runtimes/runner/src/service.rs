@@ -41,6 +41,7 @@ use crate::streams::{
 mod delegation;
 mod foreground;
 mod job_terminals;
+mod link_activity;
 #[cfg(test)]
 mod native_job_ack_tests;
 mod operator;
@@ -49,6 +50,12 @@ pub(crate) mod qualification;
 mod retention;
 #[cfg(test)]
 mod workspace_restart_tests;
+
+#[derive(Clone, Copy)]
+enum ReadOnly<'a> {
+    Inspection(Option<&'a str>),
+    Qualification,
+}
 
 /// One runner process: its identity, its environment and the state every
 /// connection to it shares. A new service is a new instance.
@@ -88,9 +95,8 @@ struct Inner {
     /// instance that last sent the key, so an answer that outlives its
     /// connection reaches that instance's reconnection.
     hosts: Mutex<HashMap<(String, String), Connection>>,
-    /// Each host instance's owner lease: its connections, and since when it
-    /// has none. An expired lease is removed.
-    leases: Mutex<HashMap<(String, String), HostLease>>,
+    /// Last lease grant or renewal, measured on the suspend-excluding clock.
+    leases: Mutex<HashMap<(String, String), Instant>>,
     foreground: foreground::Authority,
     workspace_catalog: Option<Arc<crate::WorkspaceCatalog>>,
     next_connection: AtomicU64,
@@ -114,24 +120,13 @@ struct Connection {
     sender: mpsc::UnboundedSender<RunnerFrame>,
     closer: CancellationToken,
     id: u64,
+    calls: Arc<link_activity::Calls>,
 }
 
 struct Running {
     instance: String,
     cancellation: CancellationToken,
     preempt: watch::Sender<ToolPreempt>,
-}
-
-/// One host instance's owner lease. The lines it holds are held while it has
-/// a connection and for the lease after the last one ends; then their jobs
-/// keep running as orphans until the same instance returns or a newer owner
-/// of the same host takes each line over. Other instances of the host
-/// neither extend nor end it.
-#[derive(Default)]
-struct HostLease {
-    connections: usize,
-    // Monotonic lease time excludes suspend on both supported platforms.
-    released: Option<Instant>,
 }
 
 struct Hosted {
@@ -158,11 +153,9 @@ pub struct RunnerIdentity {
 pub struct RunnerLimits {
     /// How many processes run at once across every line and host (128).
     pub job_bound: u32,
-    /// How long a connection may stay silent before the runner ends it
-    /// (15 s; the host pings every 5 s).
+    /// How long a connection with active work may stay silent (15 s).
     pub dead: Duration,
-    /// How long a host's lines stay held after its last connection ends
-    /// (300 s): its jobs keep running either way, and are orphans after.
+    /// How long a host's lines stay held without renewal (300 s).
     pub owner_lease: Duration,
 }
 
@@ -366,8 +359,8 @@ impl RunnerService {
         &self.inner.hello
     }
 
-    /// Answers one connection until it ends, it stays silent for the dead
-    /// window, or a newer connection of the same host instance binds.
+    /// Answers one connection until it ends, goes silent during active work,
+    /// or a newer connection of the same host instance binds.
     /// Requests it admitted keep running after that and answer on the
     /// instance's next connection; jobs keep running; its services end.
     pub async fn serve_connection<S>(&self, stream: S)
@@ -387,11 +380,14 @@ impl RunnerService {
         let (sender, frames) = mpsc::unbounded_channel();
         let (terminal_sender, terminal_frames) = mpsc::channel(64);
         let closer = CancellationToken::new();
+        let calls = Arc::new(link_activity::Calls::default());
+        let written = Arc::clone(&calls);
         tokio::spawn(write_prioritized(
             writer,
             frames,
             terminal_frames,
             closer.clone(),
+            move |frame| written.answered(frame),
         ));
         let mut reader = FrameStream::new(reader);
         let mut hello = self.hello().clone();
@@ -403,8 +399,18 @@ impl RunnerService {
         let bind = match bind {
             Ok(Some(Ok(HostFrame::Bind(bind)))) => bind,
             Ok(Some(Ok(HostFrame::Qualify { host_id, version }))) => {
-                self.serve_qualification(&host_id, &version, &mut reader, &sender, &closer)
+                if let Some(refusal) = self.qualification_refusal(&host_id, &version) {
+                    let _ = sender.send(refused(None, refusal));
+                } else {
+                    self.serve_read_only(
+                        &mut reader,
+                        &sender,
+                        &closer,
+                        &calls,
+                        ReadOnly::Qualification,
+                    )
                     .await;
+                }
                 closer.cancel();
                 return;
             }
@@ -421,11 +427,12 @@ impl RunnerService {
         }
         if bind.inspect {
             let everyone = self.inner.local_host.as_deref() == Some(bind.host_id.as_str());
-            self.serve_inspection(
+            self.serve_read_only(
                 &mut reader,
                 &sender,
                 &closer,
-                (!everyone).then_some(&bind.host_id),
+                &calls,
+                ReadOnly::Inspection((!everyone).then_some(bind.host_id.as_str())),
             )
             .await;
             closer.cancel();
@@ -446,7 +453,7 @@ impl RunnerService {
             closer.cancel();
             return;
         }
-        self.serve_bound_connection(&bind, &mut reader, sender, terminal_sender, closer)
+        self.serve_bound_connection(&bind, &mut reader, sender, terminal_sender, closer, calls)
             .await;
     }
 
@@ -457,20 +464,32 @@ impl RunnerService {
         sender: mpsc::UnboundedSender<RunnerFrame>,
         terminal_sender: mpsc::Sender<RunnerFrame>,
         closer: CancellationToken,
+        calls: Arc<link_activity::Calls>,
     ) {
         let host = bind.host_id.as_str();
         let instance = bind.host_instance.as_str();
-        let connection = self.enter(host, instance, &sender, &closer);
+        let connection = self.enter(host, instance, &sender, &closer, Arc::clone(&calls));
         let mut terminal_tick = tokio::time::interval(Duration::from_millis(64));
         let mut read_deadline = tokio::time::Instant::now() + self.inner.dead;
         loop {
-            let reserve = self.inner.operator.as_ref().map_or(1, |operator| {
-                operator.control_reserve(host, instance, connection)
-            });
+            let (reserve, operator_active) =
+                self.inner.operator.as_ref().map_or((1, false), |operator| {
+                    operator.link_activity(host, instance, connection)
+                });
             let readable = terminal_sender.capacity() >= reserve;
+            let active = || {
+                calls.active()
+                    || operator_active
+                    || lock(&self.inner.services)
+                        .values()
+                        .any(|service| service.connection == connection && service.ends.active())
+            };
             let frame = tokio::select! {
                 frame = reader.next::<HostFrame>(), if readable => frame,
-                () = tokio::time::sleep_until(read_deadline) => break,
+                () = tokio::time::sleep_until(read_deadline), if active() => {
+                    if active() { break; }
+                    continue;
+                }
                 room = terminal_sender.reserve_many(reserve), if !readable => {
                     if room.is_err() { break; }
                     continue;
@@ -500,6 +519,7 @@ impl RunnerService {
                 }
             };
             read_deadline = tokio::time::Instant::now() + self.inner.dead;
+            calls.received(&frame);
             match frame {
                 HostFrame::CarryLines { request_id } => {
                     self.receive_carry_lines(bind, request_id, &sender);
@@ -511,15 +531,15 @@ impl RunnerService {
         closer.cancel();
     }
 
-    /// Why `bind` is refused before anything else: another version, or, on a
-    /// home-local runner, another protocol version or another home's host,
-    /// which it serves not even to inspect.
+    /// Only an explicit inspection may use an obsolete protocol. A home-local
+    /// runner never serves another home, even for inspection.
     fn bind_refusal(&self, bind: &Bind) -> Option<Refusal> {
         let ours = &self.inner.hello.version;
-        let version_bound = match &self.inner.home_local {
-            Some(_) => bind.version.protocol == ours.protocol,
-            None => bind.version == *ours,
-        };
+        let version_bound = (bind.inspect && bind.version.protocol < ours.protocol)
+            || match &self.inner.home_local {
+                Some(_) => bind.version.protocol == ours.protocol,
+                None => bind.version == *ours,
+            };
         if !version_bound {
             return Some(Refusal::VersionMismatch {
                 runner: ours.clone(),
@@ -534,13 +554,14 @@ impl RunnerService {
     }
 
     /// Makes a bound connection its host instance's current one, draining
-    /// the older one, and holds that instance's owner lease while it lives.
+    /// the older one without changing the instance's owner lease.
     fn enter(
         &self,
         host: &str,
         instance: &str,
         sender: &mpsc::UnboundedSender<RunnerFrame>,
         closer: &CancellationToken,
+        calls: Arc<link_activity::Calls>,
     ) -> u64 {
         // A late reconnect cannot revive authority before the idle tick runs.
         self.expire_leases(self.lease_now());
@@ -557,6 +578,7 @@ impl RunnerService {
                 sender: sender.clone(),
                 closer: closer.clone(),
                 id: connection,
+                calls,
             },
         );
         // A host instance binds again only once its older connection is
@@ -564,17 +586,10 @@ impl RunnerService {
         if let Some(previous) = previous {
             previous.closer.cancel();
         }
-        let mut leases = lock(&self.inner.leases);
-        let lease = leases
-            .entry((host.to_owned(), instance.to_owned()))
-            .or_default();
-        lease.connections += 1;
-        lease.released = None;
         connection
     }
 
-    /// The connection is over: answers no longer go to it, its services end,
-    /// and its instance's owner lease starts running out with its last one.
+    /// The connection is over: answers no longer go to it and its services end.
     fn leave(&self, host: &str, instance: &str, connection: u64) {
         if let Some(context) = self.retention_context() {
             context
@@ -592,83 +607,104 @@ impl RunnerService {
                 hosts.remove(&key);
             }
         }
-        {
-            let mut leases = lock(&self.inner.leases);
-            if let Some(lease) = leases.get_mut(&(host.to_owned(), instance.to_owned())) {
-                lease.connections = lease.connections.saturating_sub(1);
-                if lease.connections == 0 {
-                    lease.released = Some(self.lease_now());
-                }
-            }
-        }
         self.end_services(host, connection);
         if let Some(operator) = &self.inner.operator {
             operator.disconnect(host, connection);
         }
     }
 
-    /// An inspecting connection: line-table questions and pings until it
-    /// ends; anything else is refused and ends it. Scoped to `host`, it sees
-    /// only that host's lines, without job commands or output; unscoped, a
-    /// local `plak runner ps`, every host's.
-    async fn serve_inspection<R: AsyncRead + Unpin>(
+    async fn serve_read_only<R: AsyncRead + Unpin>(
         &self,
         reader: &mut FrameStream<R>,
         sender: &mpsc::UnboundedSender<RunnerFrame>,
         closer: &CancellationToken,
-        host: Option<&String>,
+        calls: &link_activity::Calls,
+        mode: ReadOnly<'_>,
     ) {
+        let mut tasks = tokio::task::JoinSet::new();
+        let mut read_deadline = tokio::time::Instant::now() + self.inner.dead;
         loop {
             let frame = tokio::select! {
-                frame = tokio::time::timeout(self.inner.dead, reader.next::<HostFrame>()) => frame,
+                frame = reader.next::<HostFrame>(), if tasks.len() < 16 => frame,
                 () = closer.cancelled() => return,
+                () = tokio::time::sleep_until(read_deadline), if calls.active() => {
+                    if calls.active() { return; }
+                    continue;
+                }
+                _ = tasks.join_next(), if !tasks.is_empty() => continue,
             };
-            match frame {
-                Ok(Some(Ok(HostFrame::Ping { nonce }))) => {
+            let Some(Ok(frame)) = frame else { return };
+            read_deadline = tokio::time::Instant::now() + self.inner.dead;
+            calls.received(&frame);
+            match (mode, frame) {
+                (_, HostFrame::Ping { nonce }) => {
                     let _ = sender.send(RunnerFrame::Pong { nonce });
                 }
-                Ok(Some(Ok(HostFrame::Lines { request_id }))) => {
-                    let mut lines = self.lines(host.map(String::as_str)).await;
-                    if host.is_some() {
-                        lines.iter_mut().for_each(redact);
-                    }
-                    let _ = sender.send(RunnerFrame::Lines { request_id, lines });
+                (ReadOnly::Inspection(host), HostFrame::Lines { request_id }) => {
+                    let (host, sender, service) = (host.map(str::to_owned), sender.clone(), self.clone());
+                    tasks.spawn(async move {
+                        let mut lines = service.lines(host.as_deref()).await;
+                        if host.is_some() {
+                            lines.iter_mut().for_each(redact);
+                        }
+                        let _ = sender.send(RunnerFrame::Lines { request_id, lines });
+                    });
                 }
-                Ok(Some(Ok(_))) => {
+                (ReadOnly::Qualification, HostFrame::Request(request)) => {
+                    let id = request.request_id.clone();
+                    if !qualification::request_allowed(&request) {
+                        let _ = sender.send(refused(Some(id), Refusal::InspectOnly));
+                        return;
+                    }
+                    let (sender, service) = (sender.clone(), self.clone());
+                    tasks.spawn(async move {
+                        let answer = service.qualification_read(request).await;
+                        let _ = sender.send(answer_frame(id, answer));
+                    });
+                }
+                _ => {
                     let _ = sender.send(refused(None, Refusal::InspectOnly));
                     return;
                 }
-                Ok(Some(Err(_)) | None) | Err(_) => return,
             }
         }
     }
 
-    /// Ends the owner lease of every host instance whose last connection
-    /// ended more than the lease ago: the lines it holds are no longer held,
-    /// and their jobs keep running as orphans until it returns or a newer
-    /// owner of the same host takes each line over.
+    /// Orphans expired holders even if their connections are still open.
     fn expire_leases(&self, now: Instant) {
-        let expired = {
-            let leases = lock(&self.inner.leases);
-            leases
-                .iter()
-                .filter(|(_, lease)| {
-                    lease.connections == 0
-                        && lease
-                            .released
-                            .is_some_and(|at| now.duration_since(at) >= self.inner.owner_lease)
-                })
-                .filter_map(|(holder, lease)| {
-                    lease.released.map(|released| (holder.clone(), released))
-                })
-                .collect::<Vec<_>>()
+        let leases = lock(&self.inner.leases);
+        for ((host, instance), renewed) in leases.iter() {
+            if !self.lease_live(now, *renewed) {
+                self.expire_foreground(host.clone(), instance.clone(), *renewed);
+            }
+        }
+    }
+
+    fn lease_live(&self, now: Instant, renewed: Instant) -> bool {
+        now.saturating_duration_since(renewed) < self.inner.owner_lease
+    }
+
+    fn renew_owner_lease(&self, host: &str, instance: &str, connection: u64) -> bool {
+        let key = (host.to_owned(), instance.to_owned());
+        let hosts = lock(&self.inner.hosts);
+        if !hosts
+            .get(&key)
+            .is_some_and(|current| current.id == connection && !current.closer.is_cancelled())
+        {
+            return false;
+        }
+        let mut leases = lock(&self.inner.leases);
+        let now = self.lease_now();
+        let Some(renewed) = leases.get_mut(&key) else {
+            return false;
         };
-        if expired.is_empty() {
-            return;
+        if !self.lease_live(now, *renewed)
+            || !lock(&self.inner.tables).has_adopted_lines(host, instance)
+        {
+            return false;
         }
-        for ((host, instance), released) in expired {
-            self.expire_foreground(host, instance, released);
-        }
+        *renewed = now;
+        true
     }
 
     fn lease_now(&self) -> Instant {
@@ -726,10 +762,10 @@ impl RunnerService {
     #[must_use]
     pub fn is_idle(&self) -> bool {
         let now = Instant::now();
+        self.expire_leases(self.lease_now());
         if self.retention_keeps_alive(now) {
             return false;
         }
-        self.expire_leases(self.lease_now());
         self.inner.foreground.prune();
         if self
             .inner
@@ -762,6 +798,7 @@ impl RunnerService {
         sender: &mpsc::UnboundedSender<RunnerFrame>,
         terminal_sender: &mpsc::Sender<RunnerFrame>,
     ) {
+        self.expire_leases(self.lease_now());
         match frame {
             HostFrame::Request(request) => {
                 if matches!(request.class, RequestClass::OperatorControl { .. }) {
@@ -831,6 +868,10 @@ impl RunnerService {
             }
             HostFrame::Ping { nonce } => {
                 let _ = sender.send(RunnerFrame::Pong { nonce });
+            }
+            HostFrame::RenewOwnerLease { nonce } => {
+                let renewed = self.renew_owner_lease(host, instance, connection);
+                let _ = sender.send(RunnerFrame::OwnerLeaseRenewed { nonce, renewed });
             }
             HostFrame::Bind(_) | HostFrame::Qualify { .. } | HostFrame::CarryLines { .. } => {
                 let _ = sender.send(refused(
@@ -911,8 +952,24 @@ impl RunnerService {
                 return;
             }
         };
-        let key = match lock(&self.inner.tables).admit(host, instance, &request, Instant::now()) {
+        let (admission, previous) = {
+            let mut tables = lock(&self.inner.tables);
+            let previous = tables.waiting_request(host, &request);
+            (
+                tables.admit(host, instance, &request, Instant::now()),
+                previous,
+            )
+        };
+        let key = match admission {
             Admission::Answer(frame) => {
+                if matches!(frame, RunnerFrame::InProgress { .. })
+                    && let Some((previous_instance, previous_id)) = previous
+                    && (previous_instance != instance || previous_id != id)
+                    && let Some(previous) =
+                        lock(&self.inner.hosts).get(&(host.to_owned(), previous_instance))
+                {
+                    previous.calls.forget_request(&previous_id);
+                }
                 let _ = sender.send(frame);
                 return;
             }

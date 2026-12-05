@@ -122,6 +122,7 @@ impl Stub {
             }),
             HostFrame::TransferOwner(transfer) => Some(RunnerFrame::TransferAccepted {
                 control_id: transfer.control_id,
+                owner_lease_ms: 300_000,
                 stopped: Vec::new(),
                 unpromoted: self.foreground.clone(),
             }),

@@ -6,6 +6,7 @@
 //! number. A close with a reason aborts the stream in both directions: an end
 //! that finds a gap, undecodable data or an overrun sends one and stops.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::protocol::{StreamEvent, StreamFrame};
@@ -76,6 +77,7 @@ impl Credit {
 pub(crate) struct Outbound {
     stream: u64,
     seq: Mutex<u64>,
+    closed: AtomicBool,
     send: Box<dyn Fn(StreamFrame) -> bool + Send + Sync>,
 }
 
@@ -87,12 +89,16 @@ impl Outbound {
         Arc::new(Self {
             stream,
             seq: Mutex::new(0),
+            closed: AtomicBool::new(false),
             send: Box::new(send),
         })
     }
 
     pub(crate) fn send(&self, event: StreamEvent) -> bool {
         let mut seq = lock(&self.seq);
+        if matches!(event, StreamEvent::Close { .. }) {
+            self.closed.store(true, Ordering::Release);
+        }
         let sent = (self.send)(StreamFrame {
             stream: self.stream,
             seq: *seq,
@@ -202,6 +208,10 @@ pub(crate) struct StreamEnds {
 }
 
 impl StreamEnds {
+    pub(crate) fn active(&self) -> bool {
+        self.inbound.is_some() || !self.out.closed.load(Ordering::Acquire)
+    }
+
     pub(crate) const fn new(
         inbound: mpsc::UnboundedSender<Vec<u8>>,
         credit: Arc<Credit>,

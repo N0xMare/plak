@@ -510,7 +510,13 @@ mod review_call_keys {
         );
         let sent = link.runner.next_request().await;
         assert_eq!(sent.operation.verb, "repository.query");
-        tokio::time::advance(Duration::from_secs(31)).await;
+        for _ in 0..6 {
+            let HostFrame::Ping { nonce } = link.runner.next_host().await else {
+                panic!("a healthy active link pings");
+            };
+            link.runner.answer(&RunnerFrame::Pong { nonce }).await;
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
         assert!(
             !querying.is_finished(),
@@ -883,7 +889,7 @@ mod review_call_keys {
             "op",
         )));
         delayed.started.notified().await;
-        tokio::time::advance(Duration::from_secs(121)).await;
+        tokio::time::sleep(Duration::from_secs(121)).await;
         assert!(matches!(
             call.await.unwrap(),
             Err(RunnerFailure::OutcomeUnknown(_))
@@ -1864,85 +1870,170 @@ async fn a_rebind_of_the_same_host_instance_drains_its_older_connection() {
     assert_eq!(read, 0, "the older connection is closed");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_silent_link_is_lost_at_both_ends_and_pings_keep_it() {
+#[tokio::test(start_paused = true)]
+async fn only_active_work_is_subject_to_the_dead_window_on_both_ends() {
+    use plakous_tools::internal::runner::{RunnerExtension, RunnerVerb, ServeFuture};
+
+    struct UnansweredRead;
+    impl RunnerExtension for UnansweredRead {
+        fn serve(&self, _: RunnerVerb, _: Value) -> ServeFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
     let root = tempfile::tempdir().unwrap();
-    let limits = RunnerLimits {
-        dead: Duration::from_millis(400),
-        ..RunnerLimits::default()
-    };
-    let runner = || {
-        RunnerService::with_limits(
-            host(root.path()),
-            RunnerIdentity {
-                runner_id: RunnerId::new("loopback").unwrap(),
-                version: version(),
-                boot_id: "boot-1".into(),
-                binary_id: None,
+    let dead = Duration::from_secs(4);
+    let ping = Duration::from_secs(1);
+    let runner = RunnerService::with_options(
+        host(root.path()),
+        RunnerIdentity {
+            runner_id: RunnerId::new("fixture").unwrap(),
+            version: version(),
+            boot_id: "boot".into(),
+            binary_id: None,
+        },
+        plakous_runner::RunnerOptions {
+            limits: RunnerLimits {
+                dead,
+                ..RunnerLimits::default()
             },
-            limits,
-        )
-        .unwrap()
+            extension: Some(Arc::new(UnansweredRead)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut raw = Raw::bound(&runner, "instance-1").await;
+    assert_eq!(
+        raw.ask(HostFrame::Ping { nonce: 0 }).await,
+        RunnerFrame::Pong { nonce: 0 }
+    );
+    tokio::time::advance(dead * 3).await;
+    assert_eq!(
+        raw.ask(HostFrame::Ping { nonce: 1 }).await,
+        RunnerFrame::Pong { nonce: 1 }
+    );
+    let operation = Operation {
+        verb: RunnerVerb::ReadInstructions.as_str().into(),
+        payload: Value::Null,
     };
-    // A host that sends nothing is closed by the runner.
-    let kept = runner();
-    let mut silent = Raw::bound(&kept, "instance-1").await;
-    let mut rest = [0_u8; 16];
-    // A liveness bound only: generous, so load never trips it.
-    let read = tokio::time::timeout(Duration::from_secs(30), silent.reader.read(&mut rest))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(read, 0, "the runner closes a silent connection");
+    raw.send(&unkeyed_request("work", &operation)).await;
+    for nonce in 2..=4 {
+        tokio::time::advance(dead - ping).await;
+        assert_eq!(
+            raw.ask(HostFrame::Ping { nonce }).await,
+            RunnerFrame::Pong { nonce }
+        );
+    }
+    let started = tokio::time::Instant::now();
+    let mut byte = [0];
+    assert_eq!(raw.reader.read(&mut byte).await.unwrap(), 0);
+    assert!(started.elapsed() >= dead);
 
-    // A pinging host keeps its link across many dead windows.
-    let pinging = ClientWindows {
-        ping: Duration::from_millis(100),
-        dead: Duration::from_millis(400),
-        ..windows()
+    let (host_end, mut fake) = fake_runner(runner.hello()).await;
+    let (client, _) = plakous_runner::RunnerClient::connect(
+        host_end,
+        bind("instance-2"),
+        ClientWindows {
+            ping,
+            dead,
+            ..ClientWindows::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(fake.next_host().await, HostFrame::Bind(_)));
+    assert!(
+        tokio::time::timeout(dead * 3, fake.next_host())
+            .await
+            .is_err()
+    );
+    assert!(client.is_connected());
+    let call = tokio::spawn({
+        let client = client.clone();
+        async move { client.lines().await }
+    });
+    assert!(matches!(fake.next_host().await, HostFrame::Lines { .. }));
+    let HostFrame::Ping { nonce } = fake.next_host().await else {
+        panic!("active ping")
     };
-    let loopback = Loopback::join(runner(), bind("instance-1"), pinging)
-        .await
-        .unwrap();
-    let environment =
-        runner_environment(scope(), root.path(), ".", config(), loopback.backend()).unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    std::fs::write(root.path().join("a.txt"), "alpha\n").unwrap();
-    environment
-        .read_workspace(
-            WorkspaceReadSliceRequest::start("a.txt", 4).unwrap(),
-            unkeyed(),
-        )
-        .await
-        .unwrap();
+    fake.answer(&RunnerFrame::Pong { nonce }).await;
+    tokio::task::yield_now().await;
+    let heard = tokio::time::Instant::now();
+    client.closed().await;
+    assert!(heard.elapsed() >= dead);
+    assert!(matches!(
+        call.await.unwrap(),
+        Err(RunnerFailure::ReadInterrupted(_))
+    ));
+}
 
-    // A runner that never answers is lost by the host.
-    let hello = runner().hello().clone();
-    let (host_end, runner_end) = tokio::io::duplex(1 << 16);
-    let mute = tokio::spawn(async move {
-        let (mut reader, mut writer) = tokio::io::split(runner_end);
-        writer
-            .write_all(&encode(&RunnerFrame::Hello(hello)).unwrap())
+#[tokio::test(start_paused = true)]
+async fn a_half_closed_stream_is_active_but_a_fully_closed_stream_is_idle() {
+    use plakous_tools::internal::runner::RunnerVerb;
+
+    let root = tempfile::tempdir().unwrap();
+    let hello = service(root.path()).hello().clone();
+    let windows = ClientWindows {
+        dead: Duration::from_secs(4),
+        ping: Duration::from_secs(1),
+        ..ClientWindows::default()
+    };
+    for finish_output in [true, false] {
+        let (stream, mut peer) = fake_runner(&hello).await;
+        let (client, _) = plakous_runner::RunnerClient::connect(stream, bind("instance"), windows)
             .await
             .unwrap();
-        let mut sink = [0_u8; 4096];
-        while reader.read(&mut sink).await.is_ok_and(|read| read > 0) {}
-        drop(writer);
-    });
-    let (client, _) = plakous_runner::RunnerClient::connect(host_end, bind("instance-2"), pinging)
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(1000)).await;
-    assert!(!client.is_connected());
-    let error = client
-        .call(RunnerCall::unkeyed(
-            plakous_tools::internal::runner::RunnerVerb::ReadWorkspace,
-            json!({}),
-        ))
-        .await
-        .unwrap_err();
-    assert!(matches!(error, RunnerFailure::NotSent(_)), "{error:?}");
-    mute.abort();
+        let opening = tokio::spawn({
+            let client = client.clone();
+            async move {
+                client
+                    .open(RunnerCall::unkeyed(RunnerVerb::ServiceSpawn, Value::Null))
+                    .await
+            }
+        });
+        let request = peer.next_request().await;
+        peer.answer(&RunnerFrame::Result {
+            request_id: request.request_id,
+            payload: json!({"stream": 7}),
+        })
+        .await;
+        let (_, mut streams) = opening.await.unwrap().unwrap();
+        assert!(matches!(
+            peer.next_host().await,
+            HostFrame::Stream(StreamFrame {
+                event: StreamEvent::Credit { .. },
+                ..
+            })
+        ));
+        streams.input.shutdown().await.unwrap();
+        assert!(matches!(
+            peer.next_host().await,
+            HostFrame::Stream(StreamFrame {
+                event: StreamEvent::Close { reason: None },
+                ..
+            })
+        ));
+        assert!(matches!(peer.next_host().await, HostFrame::Ping { .. }));
+        if finish_output {
+            peer.answer(&RunnerFrame::Stream(StreamFrame {
+                stream: 7,
+                seq: 0,
+                event: StreamEvent::Close { reason: None },
+            }))
+            .await;
+            let mut byte = [0];
+            assert_eq!(streams.output.read(&mut byte).await.unwrap(), 0);
+            assert!(
+                tokio::time::timeout(windows.dead * 2, peer.next_host())
+                    .await
+                    .is_err()
+            );
+            assert!(client.is_connected());
+        } else {
+            client.closed().await;
+            assert!(!client.is_connected());
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2139,6 +2230,7 @@ fn transfer(
 fn accepted(control: &str, _instance: &str) -> RunnerFrame {
     RunnerFrame::TransferAccepted {
         control_id: control.into(),
+        owner_lease_ms: 300_000,
         stopped: Vec::new(),
         unpromoted: Vec::new(),
     }
@@ -2265,10 +2357,20 @@ async fn conformance_owned_requests_from_a_non_holder_are_not_transferred() {
     assert_eq!(appended(root.path()), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn conformance_expiry_orphans_only_the_holder_lines() {
+#[tokio::test(start_paused = true)]
+async fn explicit_renewal_fences_expired_connections_and_superseded_holders() {
+    use plakous_tools::internal::runner::{RunnerExtension, RunnerVerb, ServeFuture};
+
+    struct Read;
+    impl RunnerExtension for Read {
+        fn serve(&self, _: RunnerVerb, _: Value) -> ServeFuture {
+            Box::pin(async { Ok(Value::Null) })
+        }
+    }
+
     let root = tempfile::tempdir().unwrap();
-    let service = RunnerService::with_limits(
+    let lease = Duration::from_secs(30);
+    let service = RunnerService::with_options(
         host(root.path()),
         RunnerIdentity {
             runner_id: RunnerId::new("loopback").unwrap(),
@@ -2276,52 +2378,232 @@ async fn conformance_expiry_orphans_only_the_holder_lines() {
             boot_id: "boot-1".into(),
             binary_id: None,
         },
-        RunnerLimits {
-            owner_lease: Duration::from_millis(100),
-            ..RunnerLimits::default()
+        plakous_runner::RunnerOptions {
+            limits: RunnerLimits {
+                owner_lease: lease,
+                ..RunnerLimits::default()
+            },
+            lease_clock: Some(Arc::new(|| tokio::time::Instant::now().into_std())),
+            extension: Some(Arc::new(Read)),
+            ..Default::default()
         },
     )
     .unwrap();
-    let append = operation(&service, root.path(), shell("echo x >> log")).await;
+    let operation = Operation {
+        verb: RunnerVerb::ReadInstructions.as_str().into(),
+        payload: Value::Null,
+    };
     let mut holder = Raw::bound(&service, "instance-1").await;
-    assert_eq!(
+    let renew = HostFrame::RenewOwnerLease { nonce: 7 };
+    let renewal = |renewed| RunnerFrame::OwnerLeaseRenewed { nonce: 7, renewed };
+    assert_eq!(holder.ask(renew.clone()).await, renewal(false));
+    assert!(matches!(
         holder.ask(transfer("t1", None, wire_owner())).await,
-        accepted("t1", &service.hello().instance)
-    );
+        RunnerFrame::TransferAccepted {
+            owner_lease_ms: 30_000,
+            ..
+        }
+    ));
     let mut sibling = Raw::bound(&service, "instance-2").await;
     let other = wire_owner_of(OTHER_LINE, 1);
-    assert_eq!(
+    assert!(matches!(
         sibling.ask(transfer("t2", None, other.clone())).await,
-        accepted("t2", &service.hello().instance)
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    tokio::time::advance(lease / 2).await;
+    assert_eq!(sibling.ask(renew.clone()).await, renewal(true));
+    assert_eq!(
+        holder.ask(HostFrame::Ping { nonce: 9 }).await,
+        RunnerFrame::Pong { nonce: 9 }
     );
-    drop(holder);
-    // Past the holder's lease, though its sibling stayed connected.
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let _ = service.is_idle();
+    // A same-instance reconnect and a retry of its already-held transfer do
+    // not reset the original lease.
     let mut returned = Raw::bound(&service, "instance-1").await;
+    assert!(matches!(
+        returned.ask(transfer("retry", None, wire_owner())).await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    let mut byte = [0];
+    assert_eq!(holder.reader.read(&mut byte).await.unwrap(), 0);
+    tokio::time::advance(lease / 2).await;
+    assert_eq!(returned.ask(renew.clone()).await, renewal(false));
     let call = |n: u8| format!("00000000-0000-0000-0000-0000000000{n:02x}");
     assert_eq!(
         returned
-            .ask(keyed_for("h1", &call(1), wire_owner(), &append))
+            .ask(keyed_for("h1", &call(1), wire_owner(), &operation))
             .await,
         not_transferred("h1"),
         "the holder's line is orphaned"
     );
     assert!(matches!(
-        sibling.ask(keyed_for("s1", &call(2), other, &append)).await,
-        RunnerFrame::Result { .. }
-    ));
-    // The holder re-adopts its orphan with its own owner.
-    assert_eq!(
-        returned.ask(transfer("t3", None, wire_owner())).await,
-        accepted("t3", &service.hello().instance)
-    );
-    assert!(matches!(
-        returned
-            .ask(keyed_for("h2", &call(3), wire_owner(), &append))
+        sibling
+            .ask(keyed_for("s1", &call(2), other, &operation))
             .await,
         RunnerFrame::Result { .. }
     ));
+    // The holder re-adopts its orphan with its own owner.
+    assert!(matches!(
+        returned.ask(transfer("t3", None, wire_owner())).await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    assert!(matches!(
+        returned
+            .ask(keyed_for("h2", &call(3), wire_owner(), &operation))
+            .await,
+        RunnerFrame::Result { .. }
+    ));
+    let newer = wire_owner_of(LINE, 2);
+    assert!(matches!(
+        sibling.ask(transfer("t4", Some(wire_owner()), newer)).await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    assert_eq!(returned.ask(renew).await, renewal(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_host_renews_from_the_advertised_lease_and_only_on_the_same_runner() {
+    let root = tempfile::tempdir().unwrap();
+    let hello = service(root.path()).hello().clone();
+    let (stream, mut peer) = fake_runner(&hello).await;
+    let (client, _) =
+        plakous_runner::RunnerClient::connect(stream, bind("instance"), ClientWindows::default())
+            .await
+            .unwrap();
+    assert!(matches!(peer.next_host().await, HostFrame::Bind(_)));
+    // No owner, no renewal or Ping.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(20), peer.next_host())
+            .await
+            .is_err()
+    );
+    let transfer = tokio::spawn({
+        let client = client.clone();
+        async move { client.transfer_owner(&owner(1, 1)).await }
+    });
+    let HostFrame::TransferOwner(request) = peer.next_host().await else {
+        panic!("owner transfer")
+    };
+    peer.answer(&RunnerFrame::TransferAccepted {
+        control_id: request.control_id,
+        owner_lease_ms: 90_000,
+        stopped: Vec::new(),
+        unpromoted: Vec::new(),
+    })
+    .await;
+    transfer.await.unwrap().unwrap();
+    let granted = tokio::time::Instant::now();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(29), peer.next_host())
+            .await
+            .is_err()
+    );
+    let HostFrame::RenewOwnerLease { nonce } = peer.next_host().await else {
+        panic!("renewal, not ping")
+    };
+    assert_eq!(granted.elapsed(), Duration::from_secs(30));
+    peer.answer(&RunnerFrame::OwnerLeaseRenewed {
+        nonce: nonce + 1,
+        renewed: false,
+    })
+    .await;
+    peer.answer(&RunnerFrame::OwnerLeaseRenewed {
+        nonce,
+        renewed: true,
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(29), peer.next_host())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        peer.next_host().await,
+        HostFrame::RenewOwnerLease { .. }
+    ));
+
+    drop(peer);
+    client.closed().await;
+    let (stream, mut peer) = fake_runner(&hello).await;
+    client.reconnect(stream).await.unwrap();
+    assert!(matches!(peer.next_host().await, HostFrame::Bind(_)));
+    let reopened = tokio::time::Instant::now();
+    let HostFrame::RenewOwnerLease { nonce } = peer.next_host().await else {
+        panic!("same-instance renewal")
+    };
+    assert!(reopened.elapsed() < Duration::from_secs(1));
+    peer.answer(&RunnerFrame::OwnerLeaseRenewed {
+        nonce,
+        renewed: false,
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), peer.next_host())
+            .await
+            .is_err()
+    );
+    assert!(
+        client.is_connected(),
+        "renewal refusal does not end the link"
+    );
+    let transfer = tokio::spawn({
+        let client = client.clone();
+        async move { client.transfer_owner(&owner(1, 1)).await }
+    });
+    let HostFrame::TransferOwner(request) = peer.next_host().await else {
+        panic!("re-adoption")
+    };
+    peer.answer(&RunnerFrame::TransferAccepted {
+        control_id: request.control_id,
+        owner_lease_ms: 90_000,
+        stopped: Vec::new(),
+        unpromoted: Vec::new(),
+    })
+    .await;
+    transfer.await.unwrap().unwrap();
+
+    let mut restarted = hello;
+    restarted.instance.push_str("-new");
+    let (stream, mut peer) = fake_runner(&restarted).await;
+    client.reconnect(stream).await.unwrap();
+    assert!(matches!(peer.next_host().await, HostFrame::Bind(_)));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(60), peer.next_host())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_obsolete_v9_peer_can_only_inspect() {
+    let root = tempfile::tempdir().unwrap();
+    let service = service(root.path());
+    let mut obsolete = bind("obsolete");
+    obsolete.version.protocol = 9;
+    let (mut work, hello) = Raw::open(&service).await;
+    assert_eq!(hello.version.protocol, 10);
+    assert_eq!(
+        work.ask(HostFrame::Bind(obsolete.clone())).await,
+        RunnerFrame::Refused {
+            request_id: None,
+            refusal: Refusal::VersionMismatch {
+                runner: hello.version
+            },
+        }
+    );
+    let (mut inspect, _) = Raw::open(&service).await;
+    obsolete.inspect = true;
+    inspect.send(&HostFrame::Bind(obsolete)).await;
+    assert!(matches!(
+        inspect.ask(HostFrame::Lines { request_id: "lines".into() }).await,
+        RunnerFrame::Lines { lines, .. } if lines.is_empty()
+    ));
+    assert_eq!(
+        inspect.ask(transfer("obsolete", None, wire_owner())).await,
+        RunnerFrame::Refused {
+            request_id: None,
+            refusal: Refusal::InspectOnly
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2496,6 +2778,7 @@ impl Raw {
                 HostFrame::TransferOwner(transfer) => {
                     self.answer(&RunnerFrame::TransferAccepted {
                         control_id: transfer.control_id,
+                        owner_lease_ms: 300_000,
                         stopped: Vec::new(),
                         unpromoted: Vec::new(),
                     })

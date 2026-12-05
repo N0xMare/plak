@@ -8,7 +8,12 @@ use super::{
 use base64::Engine as _;
 
 impl OperatorTerminalService {
-    pub(crate) fn control_reserve(&self, host: &str, generation: &str, connection: u64) -> usize {
+    pub(crate) fn link_activity(
+        &self,
+        host: &str,
+        generation: &str,
+        connection: u64,
+    ) -> (usize, bool) {
         let table = lock(&self.inner.table);
         let controllers = table
             .namespaces
@@ -22,7 +27,12 @@ impl OperatorTerminalService {
                     .is_some_and(|c| c.connection == connection)
             })
             .count();
-        controllers + 2
+        let active = controllers != 0
+            || table
+                .leases
+                .values()
+                .any(|lease| lease.connection == connection);
+        (controllers + 2, active)
     }
 
     /// Applies a terminal stream frame. None means it is not this connection's

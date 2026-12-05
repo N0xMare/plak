@@ -18,10 +18,10 @@ fn roundtrip<T: DeserializeOwned + Serialize>(value: &Value) -> T {
 fn operator_payloads_are_pinned_to_the_exact_runner_protocol() {
     assert_eq!(
         crate::protocol::PROTOCOL_VERSION,
-        9,
+        10,
         "pin operator payloads for the new runner protocol"
     );
-    let text = include_str!("../pinned/operator-v9.jsonl");
+    let text = include_str!("../pinned/operator-v10.jsonl");
     let (mut operations, mut events, mut answers, mut statuses, mut refusals) = (
         BTreeSet::new(),
         BTreeSet::new(),

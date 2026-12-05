@@ -47,6 +47,7 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
         inner: Arc::new(Inner {
             foreground: foreground::Calls::default(),
             connected: tokio::sync::Notify::new(),
+            timers_changed: tokio::sync::Notify::new(),
             foreground_reporter: Mutex::default(),
             bind: Bind {
                 host_id: "home".into(),
@@ -66,7 +67,10 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
                 sender: Some(sender),
                 connection: 1,
                 closer: journal.closer.clone(),
-                last_heard: Instant::now(),
+                last_heard: tokio::time::Instant::now(),
+                next_ping: tokio::time::Instant::now(),
+                renewal: None,
+                lease_generation: 0,
                 connected_at: Instant::now(),
                 instance: "runner-instance".into(),
                 pending: HashMap::new(),
@@ -75,6 +79,7 @@ fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedRec
                 refusal: None,
                 streams: HashMap::new(),
                 operator_streams: HashMap::new(),
+                reclamation_streams: HashSet::new(),
             }),
             transferred: Mutex::default(),
         }),

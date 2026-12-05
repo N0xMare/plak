@@ -76,6 +76,7 @@ pub(crate) async fn stop_runner() -> (RunnerClient, Arc<Mutex<StopTraffic>>) {
                     recorded.lock().unwrap().transfers.push(transfer.to);
                     RunnerFrame::TransferAccepted {
                         control_id: transfer.control_id,
+                        owner_lease_ms: 300_000,
                         stopped: Vec::new(),
                         unpromoted: Vec::new(),
                     }

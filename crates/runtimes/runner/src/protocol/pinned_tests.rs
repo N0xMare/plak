@@ -12,8 +12,8 @@ use crate::protocol::{
     capabilities, verbs,
 };
 
-const PINNED_VERSION: u32 = 9;
-const PINNED: &str = include_str!("pinned/v9.jsonl");
+const PINNED_VERSION: u32 = 10;
+const PINNED: &str = include_str!("pinned/v10.jsonl");
 
 #[test]
 fn obsolete_runner_frames_still_decode_for_inspection() {
@@ -106,6 +106,7 @@ const fn host_variant(frame: &HostFrame) -> &'static str {
         HostFrame::JobTerminals { .. } => "job_terminals",
         HostFrame::ForgetOwnerWitnesses { .. } => "forget_owner_witnesses",
         HostFrame::Ping { .. } => "ping",
+        HostFrame::RenewOwnerLease { .. } => "renew_owner_lease",
         HostFrame::Stream(_) => "stream",
     }
 }
@@ -129,6 +130,7 @@ const fn runner_variant(frame: &RunnerFrame) -> &'static str {
         RunnerFrame::OwnerWitnessesForgotten { .. } => "owner_witnesses_forgotten",
         RunnerFrame::Refused { .. } => "refused",
         RunnerFrame::Pong { .. } => "pong",
+        RunnerFrame::OwnerLeaseRenewed { .. } => "owner_lease_renewed",
         RunnerFrame::Stream(_) => "stream",
     }
 }
@@ -257,6 +259,7 @@ fn host_frames() -> Vec<HostFrame> {
             lines: vec!["line".into(), "unknown".into()],
         },
         HostFrame::Ping { nonce: 9 },
+        HostFrame::RenewOwnerLease { nonce: 10 },
     ];
     frames.extend(classes().into_iter().map(request).map(HostFrame::Request));
     frames.extend(events().into_iter().map(stream).map(HostFrame::Stream));
@@ -312,6 +315,7 @@ fn runner_frames() -> Vec<RunnerFrame> {
         },
         RunnerFrame::TransferAccepted {
             control_id: "control".into(),
+            owner_lease_ms: 300_000,
             unpromoted: vec![crate::protocol::UnpromotedProcess {
                 call_key: "live:attempt".into(),
                 pid: 43,
@@ -365,6 +369,10 @@ fn runner_frames() -> Vec<RunnerFrame> {
             request_id: "request".into(),
         },
         RunnerFrame::Pong { nonce: 11 },
+        RunnerFrame::OwnerLeaseRenewed {
+            nonce: 10,
+            renewed: true,
+        },
     ];
     frames.extend(refusals().into_iter().map(|refusal| RunnerFrame::Refused {
         request_id: Some("request".into()),
@@ -384,8 +392,8 @@ fn encoded() -> String {
         names.dedup();
         names.len()
     };
-    assert_eq!(named(hosts.iter().map(host_variant).collect()), 13);
-    assert_eq!(named(runners.iter().map(runner_variant).collect()), 18);
+    assert_eq!(named(hosts.iter().map(host_variant).collect()), 14);
+    assert_eq!(named(runners.iter().map(runner_variant).collect()), 19);
     assert_eq!(named(classes().iter().map(class_variant).collect()), 6);
     assert_eq!(named(events().iter().map(event_variant).collect()), 3);
     assert_eq!(named(refusals().iter().map(refusal_variant).collect()), 7);
@@ -422,6 +430,14 @@ fn encoded() -> String {
 #[test]
 fn a_frame_changes_only_with_a_protocol_version_bump() {
     let encoded = encoded();
+    if std::env::var_os("PLAK_REGENERATE_RUNNER_PROTOCOL").is_some() {
+        let path = format!(
+            "{}/src/protocol/pinned/v{PROTOCOL_VERSION}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::write(path, encoded).unwrap();
+        return;
+    }
     assert_eq!(
         PINNED_VERSION, PROTOCOL_VERSION,
         "protocol {PROTOCOL_VERSION} has no pinned frames: replace the fixture with \

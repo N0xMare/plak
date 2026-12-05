@@ -49,6 +49,7 @@ fn transferred(tables: &mut Tables, owner: &LineOwner) {
         tables.transfer(HOST, INSTANCE, "t".into(), from.as_ref(), owner.clone()),
         RunnerFrame::TransferAccepted {
             control_id: "t".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -198,6 +199,7 @@ fn owners_are_ordered_by_generation_then_fence_and_must_be_transferred() {
         tables.transfer(HOST, INSTANCE, "t3".into(), None, successor.clone()),
         RunnerFrame::TransferAccepted {
             control_id: "t3".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -216,6 +218,7 @@ fn owners_are_ordered_by_generation_then_fence_and_must_be_transferred() {
         tables.transfer("host-b", INSTANCE, "t4".into(), None, owner(1, 1)),
         RunnerFrame::TransferAccepted {
             control_id: "t4".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -331,6 +334,7 @@ fn a_transfer_to_a_newer_owner_is_a_compare_and_swap_from_the_accepted_one() {
         ),
         RunnerFrame::TransferAccepted {
             control_id: "t1".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -350,6 +354,7 @@ fn a_transfer_to_a_newer_owner_is_a_compare_and_swap_from_the_accepted_one() {
         tables.transfer(HOST, INSTANCE, "t3".into(), Some(&first), successor.clone()),
         RunnerFrame::TransferAccepted {
             control_id: "t3".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -359,6 +364,7 @@ fn a_transfer_to_a_newer_owner_is_a_compare_and_swap_from_the_accepted_one() {
         tables.transfer(HOST, INSTANCE, "t4".into(), Some(&first), successor.clone()),
         RunnerFrame::TransferAccepted {
             control_id: "t4".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -412,6 +418,7 @@ fn a_keys_answer_and_acknowledgement_belong_to_the_instance_that_last_sent_it() 
         tables.transfer(HOST, "instance-b", "t2".into(), Some(&head), owner(1, 2)),
         RunnerFrame::TransferAccepted {
             control_id: "t2".into(),
+            owner_lease_ms: 0,
             stopped: Vec::new(),
             unpromoted: Vec::new(),
         }
@@ -582,6 +589,7 @@ fn transfer_from(
 fn accepted() -> RunnerFrame {
     RunnerFrame::TransferAccepted {
         control_id: "t".into(),
+        owner_lease_ms: 0,
         stopped: Vec::new(),
         unpromoted: Vec::new(),
     }
