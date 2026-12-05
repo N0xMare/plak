@@ -1,0 +1,207 @@
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
+
+use super::RelayOutcome;
+use super::journal::{self, Journal, Producer, Reader};
+use super::{
+    Bytes, CancellationToken, Duration, Endpoint, GatewayRefusal, GatewayService, HeaderMap,
+    HeaderValue, Incoming, Instant, MAX_RELAY_DURATION, Reply, ServerInner, StatusCode, UuidText,
+    bytes_reply, call, cut_signal, frames_reply, mpsc, unix_ms,
+};
+use crate::gateway::protocol::PROTOCOL_VERSION;
+use crate::gateway::protocol::resume::{
+    Attach, CURSOR_HEADER, Reserve, TRANSMISSION_HEADER, Transmission,
+};
+use http_body_util::BodyExt as _;
+
+pub(super) fn key_digest(key: Option<&HeaderValue>) -> journal::Key {
+    key.map(|key| Sha256::digest(key.as_bytes()).into())
+}
+
+pub(super) fn is_delivery(request: &http::Request<Incoming>) -> bool {
+    match Endpoint::parse(request.uri().path()) {
+        Some((PROTOCOL_VERSION, Endpoint::Attach)) => true,
+        Some((PROTOCOL_VERSION, Endpoint::Relay)) => {
+            request.headers().contains_key(TRANSMISSION_HEADER)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn transmission(
+    headers: &HeaderMap,
+    version: u16,
+) -> Result<Option<Transmission>, GatewayRefusal> {
+    let mut values = headers.get_all(TRANSMISSION_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
+    };
+    if version != PROTOCOL_VERSION || values.next().is_some() {
+        return Err(journal::refused());
+    }
+    let (instance, id) = value
+        .to_str()
+        .ok()
+        .and_then(|value| value.split_once('.'))
+        .ok_or_else(journal::refused)?;
+    Ok(Some(Transmission {
+        instance: UuidText::new(instance).map_err(|_| journal::refused())?,
+        id: UuidText::new(id).map_err(|_| journal::refused())?,
+    }))
+}
+
+pub(super) fn absolute_deadline(ms: u64) -> Instant {
+    Instant::now() + Duration::from_millis(ms.saturating_sub(unix_ms())).min(MAX_RELAY_DURATION)
+}
+
+impl<S: GatewayService> ServerInner<S> {
+    pub(super) fn journal(
+        &self,
+        id: &Transmission,
+        principal: &S::Principal,
+        key: journal::Key,
+    ) -> Result<Arc<Journal>, GatewayRefusal> {
+        if id.instance != self.instance {
+            return Err(journal::refused());
+        }
+        let journal = journal::lock(&self.records)
+            .get(&id.id)
+            .cloned()
+            .ok_or_else(journal::refused)?;
+        let caller = self
+            .service
+            .relay_caller(principal, &journal.scope.account)
+            .map_err(|_| journal::refused())?;
+        if !journal.authorized(&caller, key) {
+            return Err(journal::refused());
+        }
+        Ok(journal)
+    }
+
+    pub(super) fn delivery_control(
+        &self,
+        endpoint: Endpoint,
+        principal: &S::Principal,
+        key: journal::Key,
+        body: &[u8],
+    ) -> Result<Reply, GatewayRefusal> {
+        match endpoint {
+            Endpoint::Reserve => {
+                let scope: Reserve = call::decode(body).map_err(|_| journal::refused())?;
+                let remaining =
+                    Duration::from_millis(scope.deadline_unix_ms.saturating_sub(unix_ms()));
+                if self.draining.is_cancelled() || remaining.is_zero() {
+                    return Err(journal::refused());
+                }
+                let caller = self.service.relay_caller(principal, &scope.account)?;
+                let cut = CancellationToken::new();
+                let guard = self
+                    .service
+                    .watch_relay_cut(principal, &scope.account, cut.clone())?;
+                let service = self.service.clone();
+                let audit_caller = caller.clone();
+                let account = scope.account.clone();
+                json_reply(&Journal::reserve(
+                    &self.records,
+                    &self.instance,
+                    scope,
+                    caller,
+                    key,
+                    cut,
+                    guard,
+                    remaining,
+                    Box::new(move |event| service.audit_delivery(&audit_caller, &account, event)),
+                )?)
+            }
+            Endpoint::Attach => {
+                let attach: Attach = call::decode(body).map_err(|_| journal::refused())?;
+                let reader = self
+                    .journal(&attach.transmission, principal, key)?
+                    .attach(attach.cursor)?;
+                Ok(reader_reply(
+                    reader,
+                    self.draining.clone(),
+                    Some(attach.cursor),
+                ))
+            }
+            Endpoint::Cancel => {
+                let id: Transmission = call::decode(body).map_err(|_| journal::refused())?;
+                json_reply(&self.journal(&id, principal, key)?.cancel()?)
+            }
+            _ => Err(GatewayRefusal::EnvelopeInvalid {}),
+        }
+    }
+}
+
+fn json_reply(value: &impl serde::Serialize) -> Result<Reply, GatewayRefusal> {
+    let encoded = call::encode(value).map_err(|_| GatewayRefusal::Internal {})?;
+    Ok(bytes_reply(StatusCode::OK, "application/json", encoded))
+}
+
+pub(super) fn reader_reply(reader: Reader, drain: CancellationToken, cursor: Option<u64>) -> Reply {
+    let stream = futures_util::stream::unfold((reader, drain), |(mut reader, drain)| async move {
+        let bytes = tokio::select! {
+            biased;
+            () = drain.cancelled() => return None,
+            bytes = reader.next() => bytes?,
+        };
+        Some((Ok(http_body::Frame::data(bytes)), (reader, drain)))
+    });
+    let mut reply = frames_reply(http_body_util::StreamBody::new(stream).boxed_unsync());
+    reply
+        .headers_mut()
+        .insert(http::header::CONNECTION, HeaderValue::from_static("close"));
+    if let Some(cursor) = cursor {
+        reply
+            .headers_mut()
+            .insert(CURSOR_HEADER, HeaderValue::from(cursor));
+    }
+    reply
+}
+
+pub(super) enum Sink {
+    Channel(mpsc::Sender<Bytes>),
+    Journal(Producer),
+}
+
+impl Sink {
+    pub(super) fn owner_cancelled(&self) -> bool {
+        matches!(self, Self::Journal(producer) if producer.0.cancel.is_cancelled())
+    }
+
+    pub(super) fn stop_outcome(&self) -> RelayOutcome {
+        if self.owner_cancelled() {
+            RelayOutcome::Cancelled
+        } else {
+            RelayOutcome::Cut
+        }
+    }
+
+    pub(super) async fn closed(&self) {
+        match self {
+            Self::Channel(sender) => sender.closed().await,
+            Self::Journal(_) => std::future::pending().await,
+        }
+    }
+
+    pub(super) async fn stopped(&self, cut: Option<&CancellationToken>) {
+        match self {
+            Self::Channel(_) => cut_signal(cut).await,
+            Self::Journal(producer) => {
+                tokio::select! {
+                    () = cut_signal(cut) => {},
+                    () = producer.0.cut.cancelled() => {},
+                    () = producer.0.cancel.cancelled() => {},
+                }
+            }
+        }
+    }
+
+    pub(super) async fn send(&self, bytes: Bytes, terminal: bool) -> Result<(), ()> {
+        match self {
+            Self::Channel(sender) => sender.send(bytes).await.map_err(|_| ()),
+            Self::Journal(producer) => producer.append(bytes, terminal),
+        }
+    }
+}

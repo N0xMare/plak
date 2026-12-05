@@ -146,7 +146,7 @@ fn admin(
     let response = dispatch::handle(
         state,
         peer,
-        &request("POST", &Endpoint::Admin.path(1), key, body),
+        &request("POST", &Endpoint::Admin.path(2), key, body),
     );
     assert_eq!(
         response.status,
@@ -215,7 +215,7 @@ fn relay_scope_cannot_disable_and_admin_scope_can() {
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(1),
+            &Endpoint::Admin.path(2),
             Some(&relay),
             call::encode(&AdminRequest::Disable {
                 target: DisableTarget::All {},
@@ -372,7 +372,7 @@ fn kill_switch_is_per_account_and_per_caller() {
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Facts.path(1),
+            &Endpoint::Facts.path(2),
             Some(&key),
             call::encode(&FactsRequest {
                 accounts: vec![codex],
@@ -401,7 +401,7 @@ fn kill_switch_is_per_account_and_per_caller() {
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(1),
+            &Endpoint::Admin.path(2),
             Some(&key),
             call::encode(&AdminRequest::List {}).unwrap(),
         ),
@@ -675,7 +675,7 @@ fn account_verbs_run_end_to_end_on_the_fixture() {
         &local(),
         &request(
             "POST",
-            &Endpoint::Facts.path(1),
+            &Endpoint::Facts.path(2),
             None,
             call::encode(&FactsRequest {
                 accounts: vec![account],
@@ -694,7 +694,7 @@ fn an_authenticated_relay_is_refused_internal_without_an_upstream() {
     let response = dispatch::handle(
         &state,
         &local(),
-        &request("POST", &Endpoint::Relay.path(1), None, Vec::new()),
+        &request("POST", &Endpoint::Relay.path(2), None, Vec::new()),
     );
     assert_eq!(response.status, 422);
     assert!(matches!(
@@ -830,7 +830,7 @@ impl KillFixture {
             peer,
             &request(
                 "POST",
-                &Endpoint::Facts.path(1),
+                &Endpoint::Facts.path(2),
                 key,
                 call::encode(&FactsRequest {
                     accounts: vec![self.account.clone()],
@@ -854,7 +854,7 @@ impl KillFixture {
             peer,
             &request(
                 "POST",
-                &Endpoint::Admin.path(1),
+                &Endpoint::Admin.path(2),
                 key,
                 call::encode(call).unwrap(),
             ),
@@ -1456,7 +1456,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(1),
+            &Endpoint::Admin.path(2),
             Some(&admin_only),
             call::encode(&AdminRequest::Status {
                 accounts: Vec::new(),
@@ -1474,7 +1474,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(1),
+            &Endpoint::Admin.path(2),
             Some(&narrow),
             call::encode(&AdminRequest::Disable {
                 target: DisableTarget::Caller {
@@ -1493,7 +1493,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &tcp("127.0.0.1"),
         &request(
             "POST",
-            &Endpoint::Admin.path(1),
+            &Endpoint::Admin.path(2),
             Some(&relay_only),
             call::encode(&AdminRequest::Disable {
                 target: DisableTarget::Caller {
@@ -1581,7 +1581,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
                 &tcp("127.0.0.1"),
                 &request(
                     "POST",
-                    &Endpoint::Admin.path(1),
+                    &Endpoint::Admin.path(2),
                     Some(attacker_key),
                     call::encode(&req).unwrap(),
                 ),
@@ -1626,7 +1626,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
             &tcp("127.0.0.1"),
             &request(
                 "POST",
-                &Endpoint::Admin.path(1),
+                &Endpoint::Admin.path(2),
                 Some(&claude_admin),
                 call::encode(&req).unwrap(),
             ),
@@ -1673,7 +1673,7 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         None,
         &request(
             "POST",
-            &Endpoint::Admin.path(1),
+            &Endpoint::Admin.path(2),
             None,
             call::encode(&AdminRequest::List {}).unwrap(),
         ),

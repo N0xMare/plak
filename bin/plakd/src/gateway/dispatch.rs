@@ -240,6 +240,7 @@ fn dispatch(
         Endpoint::Facts => facts(state, principal, scopes, request, started),
         Endpoint::Refresh => refresh(state, principal, scopes, request, started),
         Endpoint::Relay => relay(state, principal, scopes, request, started),
+        _ => refusal(&GatewayRefusal::EnvelopeInvalid {}),
     }
 }
 

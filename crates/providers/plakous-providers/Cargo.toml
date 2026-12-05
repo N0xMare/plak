@@ -34,7 +34,7 @@ auth-jwt = ["auth-refresh", "dep:jsonwebtoken", "dep:ring"]
 auth-gateway = ["auth", "gateway-client"]
 gateway-protocol = ["dep:base64", "dep:serde", "dep:serde_json", "dep:zeroize"]
 gateway-client = ["transport", "gateway-protocol", "dep:getrandom", "futures-util/async-await", "tokio/macros", "tokio/io-util"]
-gateway-server = ["transport", "gateway-protocol", "hyper/server", "tokio/io-util"]
+gateway-server = ["transport", "gateway-protocol", "dep:subtle", "hyper/server", "tokio/io-util"]
 exchange = [
     "transport", "dep:plakous-model", "dep:futures-channel", "futures-util/sink",
     "dep:getrandom", "dep:httpdate", "dep:serde_json",

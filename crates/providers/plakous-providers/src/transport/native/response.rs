@@ -225,6 +225,15 @@ impl ResponseBody {
     }
 
     async fn close_with_terminal(mut self, terminal: ExchangeTerminal) -> Result<(), Failure> {
+        if let BodySource::Hooked(source) = &mut self.incoming {
+            if self.control.cancellation().is_cancelled() {
+                source.cancel().await;
+            } else if terminal == ExchangeTerminal::ProtocolComplete && source.requires_end() {
+                while let Some(next) = self.next_chunk().await {
+                    next?;
+                }
+            }
+        }
         let drain_deadline = body_pull_deadline(&self.control, self.limits.response_body_timeout)
             .min(tokio::time::Instant::now() + PROTOCOL_TERMINAL_DRAIN_BOUND);
         let keep = !self.terminal
@@ -457,7 +466,10 @@ impl ResponseBody {
         self.terminal = true;
         self.reuse = None;
         self.reusable = false;
-        if matches!(self.incoming, BodySource::Hooked(_)) {
+        if let BodySource::Hooked(source) = &mut self.incoming {
+            if self.control.cancellation().is_cancelled() {
+                source.cancel().await;
+            }
             self.incoming = BodySource::Closed;
         }
         let _ = self.connection.abort_and_join().await;

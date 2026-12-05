@@ -76,10 +76,10 @@ impl GatewayCustody {
         credential_headers: fn(&str) -> Option<&'static [&'static str]>,
     ) -> Self {
         let relay = Arc::new(relay);
-        let custodian = Arc::new(
-            GatewayCustodian::new(Arc::clone(&relay), credential_headers)
-                .with_current_authority_for(&["codex", "grok"]),
-        );
+        let custodian = Arc::new(GatewayCustodian::new(
+            Arc::clone(&relay),
+            credential_headers,
+        ));
         Self { relay, custodian }
     }
 

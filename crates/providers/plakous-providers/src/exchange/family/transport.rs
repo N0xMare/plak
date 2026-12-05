@@ -1,7 +1,7 @@
 use std::future::{Future, poll_fn};
 use std::task::Poll;
 
-use crate::exchange::time::FamilyInstant as Instant;
+use crate::exchange::time::{FamilyInstant as Instant, Instant as ModelInstant};
 use crate::transport::{
     Bytes, CancellationToken as HttpCancellationToken, ErrorKind, Failure, Request,
 };
@@ -38,6 +38,23 @@ impl GenerationTransport {
                 .with_fresh_connection(generation.fresh_connection),
             cancellation,
         }
+    }
+
+    pub(crate) fn for_round(
+        mut self,
+        ordinary_round: bool,
+        relay_deadline: Option<ModelInstant>,
+    ) -> Self {
+        #[cfg(feature = "gateway-client")]
+        if ordinary_round {
+            self.control = self
+                .control
+                .with_resumable_relay()
+                .with_relay_deadline(relay_deadline);
+        }
+        #[cfg(not(feature = "gateway-client"))]
+        let _ = (&mut self, ordinary_round, relay_deadline);
+        self
     }
 
     /// Returns a token shared by the HTTP head, body and cleanup.

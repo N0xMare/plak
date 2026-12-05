@@ -91,7 +91,8 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
         mut response_head_guard,
         ..
     } = prepared;
-    let transport = GenerationTransport::new(&generation, None);
+    let transport = GenerationTransport::new(&generation, None)
+        .for_round(attempt.ordinary_round, attempt.hard_deadline);
     let http_cancellation = transport.cancellation().clone();
     let revalidation = ResponsesRevalidationRequest {
         authority: &attempt.authority,

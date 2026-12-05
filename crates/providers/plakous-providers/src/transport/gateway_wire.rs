@@ -1,8 +1,25 @@
 //! Random gateway ids, shared by the relay client and the relay server core.
 
 use crate::gateway::protocol::UuidText;
+use crate::gateway::protocol::{HexDigest, envelope::RelayEnvelope};
+use sha2::{Digest, Sha256};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
+
+pub(in crate::transport) fn relay_scope(envelope: &RelayEnvelope) -> HexDigest {
+    let mut hash = Sha256::new();
+    hash.update(b"plak-gateway-v3-relay-scope");
+    for part in [
+        envelope.method.as_bytes(),
+        envelope.url.as_bytes(),
+        envelope.expected.account_binding.as_str().as_bytes(),
+        &envelope.expected.generation.to_be_bytes(),
+    ] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    HexDigest::from_bytes(&hash.finalize().into())
+}
 
 /// A fresh random version 4 UUID.
 pub(in crate::transport) fn random_uuid() -> Option<UuidText> {

@@ -181,7 +181,7 @@ impl GatewayService for Scripted {
         Box::pin(async move {
             match endpoint {
                 Endpoint::Facts | Endpoint::Refresh => Ok(body.to_vec()),
-                Endpoint::Relay | Endpoint::Admin => Err(GatewayRefusal::ScopeDenied {}),
+                _ => Err(GatewayRefusal::ScopeDenied {}),
             }
         })
     }

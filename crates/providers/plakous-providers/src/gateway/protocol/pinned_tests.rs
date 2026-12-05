@@ -30,6 +30,7 @@ use crate::gateway::protocol::frame::{
 };
 use crate::gateway::protocol::header::{RequestHeader, WireHeader};
 use crate::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
+use crate::gateway::protocol::resume::{Attach, Cancelled, Reserve, Transmission};
 use crate::gateway::protocol::scope::{CallerId, ScopeSet, SourceNet};
 use crate::gateway::protocol::{
     BoundedText, GatewayAccount, HexDigest, PROTOCOL_VERSION, SUPPORTED_VERSIONS, SecretText,
@@ -38,13 +39,13 @@ use crate::gateway::protocol::{
 
 /// Each version's JSON bodies, `label<TAB>json` per line.
 const PINNED_JSON: &[(u16, &str)] = &[
-    (1, include_str!("pinned/v1.jsonl")),
     (2, include_str!("pinned/v2.jsonl")),
+    (3, include_str!("pinned/v3.jsonl")),
 ];
 /// Each version's binary encodings, `label<TAB>hex` per line.
 const PINNED_BINARY: &[(u16, &str)] = &[
-    (1, include_str!("pinned/v1-binary.txt")),
-    (2, include_str!("pinned/v1-binary.txt")), // v2 has the same binary encoding
+    (2, include_str!("pinned/v2-binary.txt")),
+    (3, include_str!("pinned/v2-binary.txt")), // v3 retains relay and frame bytes.
 ];
 
 const ATTEMPT: &str = "3f2e1d0c-9b8a-4766-a554-433221100fff";
@@ -633,23 +634,23 @@ fn frame_samples() -> Vec<Frame> {
 }
 
 /// Encodes `value`, checks it decodes back to itself, and appends its line.
-fn pin<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
-    lines: &mut String,
-    label: &str,
-    value: &T,
-) {
+fn pin<T: Serialize + DeserializeOwned + PartialEq>(lines: &mut String, label: &str, value: &T) {
     let json = serde_json::to_string(value).unwrap();
-    assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), value, "{label}");
+    assert!(
+        &serde_json::from_str::<T>(&json).unwrap() == value,
+        "{label}"
+    );
     writeln!(lines, "{label}\t{json}").unwrap();
 }
 
-fn json_lines() -> String {
+fn json_lines(version: u16) -> String {
     let mut lines = String::new();
+    let versions = vec![version - 1, version];
     pin(
         &mut lines,
         "versions",
         &VersionsReply {
-            versions: SUPPORTED_VERSIONS.to_vec(),
+            versions: versions.clone(),
             instance: uuid(INSTANCE),
         },
     );
@@ -662,7 +663,10 @@ fn json_lines() -> String {
             ..envelope()
         },
     );
-    for refusal in refusal_samples() {
+    for mut refusal in refusal_samples() {
+        if let GatewayRefusal::VersionUnsupported { supported } = &mut refusal {
+            supported.clone_from(&versions);
+        }
         let label = format!("refusal.{}", refusal_name(&refusal));
         pin(
             &mut lines,
@@ -731,6 +735,48 @@ fn json_lines() -> String {
         }
         pin(&mut lines, &label, &response);
     }
+    if version == 3 {
+        let transmission = Transmission {
+            instance: uuid(INSTANCE),
+            id: uuid(ATTEMPT),
+        };
+        pin(
+            &mut lines,
+            "reserve.request",
+            &Reserve {
+                account: account("claude/work"),
+                operation: uuid(OPERATION),
+                attempt: 1,
+                relay_scope: digest(0x03),
+                deadline_unix_ms: 1_800_000_120_000,
+            },
+        );
+        pin(&mut lines, "reserve.reply", &transmission);
+        pin(
+            &mut lines,
+            "attach.request",
+            &Attach {
+                transmission: transmission.clone(),
+                cursor: 42,
+            },
+        );
+        pin(&mut lines, "cancel.request", &transmission);
+        pin(&mut lines, "cancel.not_started", &Cancelled::NotStarted);
+        pin(&mut lines, "cancel.claimed", &Cancelled::Claimed);
+        pin(
+            &mut lines,
+            "relay.transmission_header",
+            &(
+                super::resume::TRANSMISSION_HEADER.to_owned(),
+                format!("{INSTANCE}.{ATTEMPT}"),
+            ),
+        );
+        pin(
+            &mut lines,
+            "attach.cursor_header",
+            &(super::resume::CURSOR_HEADER.to_owned(), "42".to_owned()),
+        );
+    }
     lines
 }
 
@@ -770,7 +816,13 @@ fn assert_pinned(kind: &str, pinned: &[(u16, &str)], actual: &str) {
 
 #[test]
 fn the_current_version_json_bodies_are_pinned() {
-    assert_pinned("json", PINNED_JSON, &json_lines());
+    let actual = json_lines(PROTOCOL_VERSION);
+    if std::env::var_os("PLAK_PRINT_GATEWAY_PROTOCOL").is_some() {
+        print!("BEGIN GATEWAY PROTOCOL\n{actual}END GATEWAY PROTOCOL\n");
+        return;
+    }
+    assert_pinned("json", PINNED_JSON, &actual);
+    assert_eq!(PINNED_JSON[0].1, json_lines(2));
 }
 
 #[test]

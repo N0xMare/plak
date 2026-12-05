@@ -81,6 +81,10 @@ pub struct ExchangeControl {
     fresh_connection: bool,
     #[cfg(feature = "gateway-client")]
     exact_fence: bool,
+    #[cfg(feature = "gateway-client")]
+    resumable: bool,
+    #[cfg(feature = "gateway-client")]
+    relay_deadline: Option<Instant>,
 }
 
 impl ExchangeControl {
@@ -100,6 +104,10 @@ impl ExchangeControl {
             fresh_connection: false,
             #[cfg(feature = "gateway-client")]
             exact_fence: false,
+            #[cfg(feature = "gateway-client")]
+            resumable: false,
+            #[cfg(feature = "gateway-client")]
+            relay_deadline: None,
         }
     }
 
@@ -115,6 +123,10 @@ impl ExchangeControl {
             fresh_connection: false,
             #[cfg(feature = "gateway-client")]
             exact_fence: false,
+            #[cfg(feature = "gateway-client")]
+            resumable: false,
+            #[cfg(feature = "gateway-client")]
+            relay_deadline: None,
         }
     }
 
@@ -136,6 +148,33 @@ impl ExchangeControl {
     #[cfg(feature = "gateway-client")]
     pub(in crate::transport) const fn exact_fence(&self) -> bool {
         self.exact_fence
+    }
+
+    /// Opts an ordinary model round into live delivery when the gateway speaks v3.
+    #[cfg(feature = "gateway-client")]
+    #[must_use]
+    pub const fn with_resumable_relay(mut self) -> Self {
+        self.resumable = true;
+        self
+    }
+
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) const fn resumable(&self) -> bool {
+        self.resumable
+    }
+
+    #[cfg(all(feature = "gateway-client", feature = "exchange"))]
+    pub(crate) const fn with_relay_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.relay_deadline = deadline;
+        self
+    }
+
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) fn relay_deadline(&self) -> Option<Instant> {
+        self.body_deadline
+            .into_iter()
+            .chain(self.relay_deadline)
+            .min()
     }
 
     /// Bypasses idle pool checkout for this exchange without changing the

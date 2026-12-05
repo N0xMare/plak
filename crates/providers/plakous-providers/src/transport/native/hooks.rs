@@ -50,6 +50,10 @@ pub(in crate::transport) trait Dialer: Send + Sync {
 
 /// Supplies a response body's frames.
 pub(in crate::transport) trait FrameSource: Send {
+    fn requires_end(&self) -> bool;
+
+    fn cancel(&mut self) -> HookFuture<'_, ()>;
+
     /// The next frame, or `None` after a clean end. Cancel-safe.
     fn frame(&mut self) -> HookFuture<'_, Option<Result<http_body::Frame<Bytes>, ErrorKind>>>;
 }

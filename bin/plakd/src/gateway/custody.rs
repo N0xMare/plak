@@ -253,11 +253,9 @@ mod codex_login {
         let provider = NativeProvider::Codex;
         let subscriptions = subscriptions.clone();
         let current = SubscriptionCustodian::new(subscriptions, provider);
-        let v1 = current.for_gateway_v1();
-        custody.with_kind_versions(
+        custody.with_kind(
             "codex",
             Arc::new(current),
-            Some(Arc::new(v1)),
             plakous::gateway::pins::openai::CODEX_UPSTREAM_PINS,
         )
     }
@@ -306,11 +304,9 @@ mod grok_login {
         let provider = NativeProvider::Xai;
         let subscriptions = subscriptions.clone();
         let current = SubscriptionCustodian::new(subscriptions, provider);
-        let v1 = current.for_gateway_v1();
-        custody.with_kind_versions(
+        custody.with_kind(
             "grok",
             Arc::new(current),
-            Some(Arc::new(v1)),
             plakous::gateway::pins::xai::SUPERGROK_UPSTREAM_PINS,
         )
     }

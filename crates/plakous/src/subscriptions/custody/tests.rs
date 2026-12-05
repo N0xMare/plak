@@ -330,72 +330,6 @@ async fn a_codex_session_reopens_through_a_gateway_with_an_equal_binding_and_ide
     Ok(())
 }
 
-#[tokio::test]
-async fn a_path_bound_codex_binding_revalidates_through_gateway_v1() -> TestResult {
-    use plakous_model::{Digest, DigestDomain};
-    use plakous_providers::auth::custody::gateway::GatewayCustodian;
-    use plakous_providers::transport::relay::RelayClient;
-
-    let root = tempfile::tempdir()?;
-    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
-    let provider = NativeProvider::Codex;
-    seed(&paths, super::super::unix_now()?)?;
-    let upstream = upstream().await?;
-    let subscriptions = NativeSubscriptions::new(paths);
-    let current = SubscriptionCustodian::new(subscriptions.clone(), provider);
-    let legacy = current.for_gateway_v1();
-    let custody = LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind_versions(
-        "codex",
-        Arc::new(current),
-        Some(Arc::new(legacy)),
-        CODEX_UPSTREAM_PINS,
-    );
-    let server = InProcessGateway::server(custody, upstream.client.clone())
-        .with_dial_override("https://chatgpt.com", upstream.origin.clone());
-    let relay = Arc::new(RelayClient::new(previous_gateway_endpoint(server)?, None)?);
-    assert_eq!(relay.version(&RelayClient::call_control()).await?, 1);
-    let remote = Arc::new(GatewayCustodian::new(Arc::clone(&relay), |kind| {
-        (kind == "codex").then_some(CODEX_CREDENTIAL_HEADERS)
-    }));
-
-    let path = subscriptions.state.provider_record(provider);
-    let notice = NativeSubscriptions::notice(provider)?;
-    let recorded = Digest::sha256(
-        DigestDomain::ModelBinding,
-        1,
-        &[
-            b"plak-native-codex-authority",
-            notice.profile_id().as_bytes(),
-            path.as_os_str().as_encoded_bytes(),
-        ],
-    )?;
-    let host = subscriptions.with_custody(&crate::custody::Custody::gateway(
-        plakous_providers::transport::RouteTransport::relayed(relay),
-        remote,
-    ));
-    let reopened = host
-        .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
-        .await?;
-    assert_eq!(
-        reopened.initial_authority().credential_authority_binding(),
-        recorded
-    );
-    let fresh = reopened
-        .model()
-        .revalidate_runtime_authority(reopened.initial_authority().observed_at())
-        .await?;
-    assert_eq!(fresh.credential_authority_binding(), recorded);
-    Ok(())
-}
-
-/// An old caller negotiates only v1. Give the test client that same
-/// negotiation result, then send its v1 calls to the real dual server.
-fn previous_gateway_endpoint(
-    server: crate::gateway::server::RelayServer<InProcessGateway>,
-) -> TestResult<crate::gateway::GatewayEndpoint> {
-    advertised_gateway_endpoint(server, vec![1])
-}
-
 fn advertised_gateway_endpoint(
     server: crate::gateway::server::RelayServer<InProcessGateway>,
     versions: Vec<u16>,
@@ -408,6 +342,7 @@ fn advertised_gateway_endpoint(
     use crate::gateway::server::Peer;
     use crate::gateway::{GatewayEndpoint, InMemoryGateway};
 
+    let unsupported = versions == [1];
     let body = call::encode(&VersionsReply {
         versions,
         instance: server.instance().clone(),
@@ -421,7 +356,7 @@ fn advertised_gateway_endpoint(
     let first = AtomicBool::new(true);
     Ok(GatewayEndpoint::InMemory(InMemoryGateway::new(
         move |mut io| {
-            if first.swap(false, Ordering::Relaxed) {
+            if unsupported || first.swap(false, Ordering::Relaxed) {
                 let reply = reply.clone();
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(&mut io);

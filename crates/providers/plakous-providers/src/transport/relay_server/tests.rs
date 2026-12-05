@@ -218,6 +218,13 @@ impl GatewayService for Service {
         }
     }
 
+    fn relay_caller(&self, (): &(), account: &GatewayAccount) -> Result<String, GatewayRefusal> {
+        if account.as_str() != ACCOUNT || !self.permit.load(Ordering::SeqCst) {
+            return Err(GatewayRefusal::ScopeDenied {});
+        }
+        Ok(String::new())
+    }
+
     fn inject<'a>(
         &'a self,
         (): &'a (),
@@ -522,6 +529,137 @@ async fn event_streams_arrive_one_frame_per_event() {
 }
 
 #[tokio::test]
+async fn live_relay_drop_detaches_but_explicit_cancellation_stops_the_producer() {
+    use crate::gateway::protocol::resume::{Cancelled, Transmission};
+    use crate::gateway::protocol::{PROTOCOL_VERSION, call};
+
+    let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nx";
+    let fixture = upstream(Script::HangAfter(prefix.to_vec())).await;
+    let server = RelayServer::new(
+        Service::new(),
+        Client::new_http1(Limits::default()).unwrap(),
+        super::new_instance().unwrap(),
+    )
+    .with_dial_override(LOGICAL, fixture.origin.clone());
+    let gateway = endpoint(server.clone(), Peer::InProcess);
+    let relay = Arc::new(RelayClient::new(gateway, None).unwrap());
+    let client = Client::new_http1(Limits::default())
+        .unwrap()
+        .with_relay(relay.clone());
+    let request = || request(Origin::parse(LOGICAL).unwrap(), "/v1/x", placeholder(7));
+    let response = client
+        .execute(request(), control().with_resumable_relay())
+        .await
+        .unwrap();
+    drop(response);
+    let id = super::journal::lock(&server.inner.records)
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let mut identity = Transmission {
+        instance: server.instance().clone(),
+        id,
+    };
+    let body = call::encode(&identity).unwrap();
+
+    identity.instance = super::new_instance().unwrap();
+    assert!(matches!(
+        relay
+            .call(
+                Endpoint::Cancel,
+                call::encode(&identity).unwrap(),
+                &control()
+            )
+            .await,
+        Err(RelayCallError::Refused(GatewayRefusal::ScopeDenied {}))
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), fixture.closed.notified())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        call::decode::<Cancelled>(
+            &relay
+                .call(Endpoint::Cancel, body, &control())
+                .await
+                .unwrap()
+        ),
+        Ok(Cancelled::Claimed)
+    ));
+    tokio::time::timeout(Duration::from_secs(2), fixture.closed.notified())
+        .await
+        .unwrap();
+
+    let control = control().with_resumable_relay();
+    let response = client.execute(request(), control.clone()).await.unwrap();
+    control.cancellation().cancel();
+    response.into_body().close().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), fixture.closed.notified())
+        .await
+        .unwrap();
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 2);
+    assert_eq!(relay.version(&control).await.unwrap(), PROTOCOL_VERSION);
+}
+
+#[tokio::test]
+async fn draining_stops_delivery_connections_without_stopping_active_producers() {
+    let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nx";
+    let fixture = upstream(Script::HangAfter(prefix.to_vec())).await;
+    let server = RelayServer::new(
+        Service::new(),
+        Client::new_http1(Limits::default()).unwrap(),
+        super::new_instance().unwrap(),
+    )
+    .with_dial_override(LOGICAL, fixture.origin.clone());
+    let (connections, mut accepted) = tokio::sync::mpsc::unbounded_channel();
+    let serving = server.clone();
+    let endpoint = GatewayEndpoint::InMemory(InMemoryGateway::new(move |io| {
+        let server = serving.clone();
+        connections
+            .send(tokio::spawn(async move {
+                server.serve(io, Peer::InProcess).await
+            }))
+            .unwrap();
+    }));
+    let response = relayed(endpoint)
+        .execute(
+            request(Origin::parse(LOGICAL).unwrap(), "/v1/x", placeholder(7)),
+            control().with_resumable_relay(),
+        )
+        .await
+        .unwrap();
+    server.drain();
+    // Discovery, reserve and relay each opened a separate connection.
+    for _ in 0..3 {
+        let task = accepted.recv().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    let journal = super::journal::lock(&server.inner.records)
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    assert!(!journal.cancel.is_cancelled());
+    assert!(!journal.cut.is_cancelled());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), fixture.closed.notified())
+            .await
+            .is_err()
+    );
+    journal.cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), fixture.closed.notified())
+        .await
+        .unwrap();
+    drop(response);
+}
+
+#[tokio::test]
 async fn refusals_are_unsent_and_keep_their_class() {
     let fixture = upstream(Script::Reply(ok_reply("text/plain", b"x"))).await;
     let logical = || Origin::parse(&format!("{LOGICAL}/")).unwrap();
@@ -817,7 +955,7 @@ async fn nothing_is_dialed_before_the_whole_request_is_read() {
     };
     let mut io = gateway.open();
     io.write_all(
-        b"POST /v1/relay HTTP/1.1\r\nhost: gateway.invalid\r\ncontent-type: application/vnd.plak.relay\r\ncontent-length: 4096\r\n\r\n\x00\x00\x01\x00{",
+        b"POST /v2/relay HTTP/1.1\r\nhost: gateway.invalid\r\ncontent-type: application/vnd.plak.relay\r\ncontent-length: 4096\r\n\r\n\x00\x00\x01\x00{",
     )
     .await
     .unwrap();
@@ -861,7 +999,7 @@ async fn a_lost_hop_maps_by_how_much_of_the_relay_request_the_gateway_holds() {
                         continue;
                     }
                     if whole.starts_with(b"GET /versions") {
-                        let body = br#"{"versions":[1],"instance":"0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f"}"#;
+                        let body = br#"{"versions":[2],"instance":"0b9e5f4c-7d3a-4e21-9f80-1a2b3c4d5e6f"}"#;
                         let reply = format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
                             body.len()
@@ -928,7 +1066,7 @@ async fn calls_and_versions_are_path_versioned() {
         reply.contains("plak-gateway-error: version_unsupported"),
         "{reply}"
     );
-    assert!(reply.contains("\"supported\":[1,2]"), "{reply}");
+    assert!(reply.contains("\"supported\":[2,3]"), "{reply}");
 }
 
 #[tokio::test]
@@ -1267,7 +1405,7 @@ async fn header_read_timeout_and_body_timeout_bound_stalled_callers() {
     let serving = server.clone();
     let task = tokio::spawn(async move { serving.serve(server_io, Peer::InProcess).await });
     client_io
-        .write_all(b"POST /v1/relay HTTP/1.1\r\nhost: g\r\n")
+        .write_all(b"POST /v2/relay HTTP/1.1\r\nhost: g\r\n")
         .await
         .unwrap();
     let mut buf = Vec::new();
@@ -1283,7 +1421,7 @@ async fn header_read_timeout_and_body_timeout_bound_stalled_callers() {
     let task = tokio::spawn(async move { serving.serve(server_io, Peer::InProcess).await });
     client_io
         .write_all(
-            b"POST /v1/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
+            b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
         )
         .await
         .unwrap();
@@ -1384,7 +1522,7 @@ async fn connection_cap_refuses_excess_connections_and_recovers() {
     let s2 = server.clone();
     let t2 = tokio::spawn(async move { s2.serve(second_server, Peer::InProcess).await });
     second_client
-        .write_all(b"POST /v1/relay HTTP/1.1\r\nhost: g\r\ncontent-length: 10\r\n\r\n")
+        .write_all(b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-length: 10\r\n\r\n")
         .await
         .unwrap();
     let mut overflow = Vec::new();
@@ -1486,7 +1624,7 @@ async fn admit_relay_runs_before_request_budget_and_buffer_hold_releases_before_
     let task = tokio::spawn(async move { serving.serve(server_io, Peer::InProcess).await });
     client_io
         .write_all(
-            b"POST /v1/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
+            b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-type: application/vnd.plak.relay\r\ntransfer-encoding: chunked\r\n\r\n",
         )
         .await
         .unwrap();

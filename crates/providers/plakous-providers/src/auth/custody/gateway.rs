@@ -47,7 +47,6 @@ impl CredentialField {
 pub struct GatewayCustodian {
     relay: Arc<RelayClient>,
     injection: fn(&str) -> Option<&'static [&'static str]>,
-    current_authority_kinds: &'static [&'static str],
 }
 
 impl std::fmt::Debug for GatewayCustodian {
@@ -64,18 +63,7 @@ impl GatewayCustodian {
         relay: Arc<RelayClient>,
         injection: fn(&str) -> Option<&'static [&'static str]>,
     ) -> Self {
-        Self {
-            relay,
-            injection,
-            current_authority_kinds: &[],
-        }
-    }
-
-    /// Do not use a previous protocol's authority facts to authorize these kinds.
-    #[must_use]
-    pub fn with_current_authority_for(mut self, kinds: &'static [&'static str]) -> Self {
-        self.current_authority_kinds = kinds;
-        self
+        Self { relay, injection }
     }
 
     /// The relay client, for the `crate::transport::Client` routes dispatch
@@ -92,13 +80,13 @@ impl GatewayCustodian {
         request: &impl serde::Serialize,
     ) -> Result<T, CustodyError> {
         let body = protocol::call::encode(request).map_err(|_| CustodyError::Internal)?;
-        let mut result = self.call_once(slot, endpoint, body.clone()).await;
+        let mut result = self.call_once(endpoint, body.clone()).await;
         if result
             .as_ref()
             .is_err_and(|failure| failure.waitable(endpoint))
             && let Some(deadline) = authority_acquisition::wait_deadline(now())
         {
-            let Some(reply) = self.wait_for_call(slot, endpoint, &body, deadline).await else {
+            let Some(reply) = self.wait_for_call(endpoint, &body, deadline).await else {
                 authority_acquisition::refuse(RuntimeModelAuthorityError::AcquisitionTimedOut)
                     .await;
                 return Err(CustodyError::Unavailable);
@@ -129,26 +117,17 @@ impl GatewayCustodian {
 
     async fn call_once(
         &self,
-        slot: &CustodySlot,
         endpoint: protocol::Endpoint,
         body: Vec<u8>,
     ) -> Result<Vec<u8>, CallFailure> {
         let control = RelayClient::call_control();
-        let minimum = self.current_authority_kinds.contains(&slot.kind());
         let bound = self.relay.is_bound_http();
-        let discovery = if minimum {
-            self.relay
-                .require_version(protocol::PROTOCOL_VERSION, &control)
-                .await
-        } else if bound {
-            self.relay.version(&control).await.map(|_| ())
-        } else {
-            Ok(())
-        };
-        discovery.map_err(|error| CallFailure {
-            error,
-            discovery: bound,
-        })?;
+        if bound {
+            self.relay.version(&control).await.map_err(|error| CallFailure {
+                error,
+                discovery: true,
+            })?;
+        }
         self.relay
             .call(endpoint, body, &control)
             .await
@@ -160,7 +139,6 @@ impl GatewayCustodian {
 
     async fn wait_for_call(
         &self,
-        slot: &CustodySlot,
         endpoint: protocol::Endpoint,
         body: &[u8],
         deadline: Instant,
@@ -173,7 +151,7 @@ impl GatewayCustodian {
                 if now() >= deadline {
                     return None;
                 }
-                let result = self.call_once(slot, endpoint, body.to_vec()).await;
+                let result = self.call_once(endpoint, body.to_vec()).await;
                 if !result
                     .as_ref()
                     .is_err_and(|failure| failure.waitable(endpoint))

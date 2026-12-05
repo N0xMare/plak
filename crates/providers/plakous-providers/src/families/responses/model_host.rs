@@ -297,6 +297,7 @@ where
             cancellation.clone(),
             deadline,
         )
+        .with_ordinary_round(context.ordinary_round())
         .with_dispatch_deadlines(
             context.dispatch_timeout().map_or_else(
                 || deadline.saturating_duration_since(Instant::now()),

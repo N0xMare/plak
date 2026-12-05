@@ -400,7 +400,6 @@ impl ManagerPause {
 
 struct ManagerCore {
     source_scope: Option<String>,
-    gateway_v1_authority: bool,
     catalog_retries: bool,
     /// The selected slot under local custody; `None` when a custodian holds
     /// the login.

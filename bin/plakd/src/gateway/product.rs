@@ -15,7 +15,8 @@ use plakous::gateway::protocol::envelope::RelayEnvelope;
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshRequest};
 use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use plakous::gateway::server::{
-    GatewayService, Injection, Peer as ServerPeer, RelayOutcome, RelayRecord, ServiceFuture,
+    DeliveryEvent, GatewayService, Injection, Peer as ServerPeer, RelayOutcome, RelayRecord,
+    ServiceFuture,
 };
 
 use super::audit::{AuditEvent, stamp};
@@ -115,6 +116,14 @@ impl GatewayService for ProductGateway {
         if self.state.inflight.load(Ordering::Relaxed) >= self.state.config.max_inflight {
             return Err(busy(1000));
         }
+        self.authenticate_control(peer, key)
+    }
+
+    fn authenticate_control(
+        &self,
+        peer: &ServerPeer,
+        key: Option<&[u8]>,
+    ) -> Result<Authed, GatewayRefusal> {
         let presented = match key {
             Some(bytes) => {
                 Some(std::str::from_utf8(bytes).map_err(|_| GatewayRefusal::Unauthenticated {})?)
@@ -137,6 +146,49 @@ impl GatewayService for ProductGateway {
             return Err(refusal);
         }
         Ok(Authed { principal, scopes })
+    }
+
+    fn relay_caller(
+        &self,
+        principal: &Authed,
+        account: &GatewayAccount,
+    ) -> Result<String, GatewayRefusal> {
+        dispatch::gate_relay(
+            &self.state,
+            &principal.principal,
+            principal.scopes.as_ref(),
+            account,
+        )?;
+        Ok(match &principal.principal {
+            Principal::LocalAdmin => String::new(),
+            Principal::Caller(id) => id.as_str().to_owned(),
+        })
+    }
+
+    fn watch_relay_cut(
+        &self,
+        principal: &Authed,
+        account: &GatewayAccount,
+        cut: plakous::gateway::server::CancellationToken,
+    ) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, GatewayRefusal> {
+        let id = self.state.next_relay_id.fetch_add(1, Ordering::Relaxed);
+        lock_relays(&self.state).insert(
+            id,
+            dispatch::RelayCut {
+                principal: principal.principal.clone(),
+                account: account.clone(),
+                token: cut,
+            },
+        );
+        let guard = RelayCutGuard {
+            state: self.state.clone(),
+            id,
+        };
+        self.relay_caller(principal, account)?;
+        if self.state.draining.load(Ordering::Relaxed) {
+            return Err(busy(1000));
+        }
+        Ok(Some(Box::new(guard)))
     }
 
     fn admit_relay(
@@ -203,7 +255,7 @@ impl GatewayService for ProductGateway {
                 Endpoint::Facts => self.facts(principal, version, body).await,
                 Endpoint::Refresh => self.refresh(principal, version, body).await,
                 Endpoint::Admin => self.admin(principal, version, body).await,
-                Endpoint::Relay => Err(GatewayRefusal::EnvelopeInvalid {}),
+                _ => Err(GatewayRefusal::EnvelopeInvalid {}),
             }
         })
     }
@@ -219,6 +271,28 @@ impl GatewayService for ProductGateway {
         self.state
             .audit
             .record(&relay_event(&self.state, &caller, &record));
+    }
+
+    fn audit_delivery(&self, caller: &str, account: &GatewayAccount, event: DeliveryEvent) {
+        let caller = if caller.is_empty() {
+            "local-admin"
+        } else {
+            caller
+        };
+        let verb = match event {
+            DeliveryEvent::Detach => "relay_detach",
+            DeliveryEvent::Reattach => "relay_reattach",
+            DeliveryEvent::Cancel => "relay_cancel",
+            DeliveryEvent::Expire => "relay_expire",
+        };
+        dispatch::audit(
+            &self.state,
+            caller,
+            verb,
+            Some(account),
+            None,
+            std::time::Instant::now(),
+        );
     }
 }
 
@@ -495,6 +569,7 @@ fn relay_error(outcome: &RelayOutcome) -> Option<String> {
         RelayOutcome::UpstreamFailed(_) => Some("upstream_failed".to_owned()),
         RelayOutcome::Abandoned => Some("abandoned".to_owned()),
         RelayOutcome::Cut => Some("cut".to_owned()),
+        RelayOutcome::Cancelled => Some("cancelled".to_owned()),
     }
 }
 

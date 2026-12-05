@@ -299,6 +299,7 @@ pub struct FrameDecoder {
     next_seq: u64,
     next_offset: u64,
     max_response_bytes: u64,
+    cursor: u64,
 }
 
 impl FrameDecoder {
@@ -312,6 +313,7 @@ impl FrameDecoder {
             next_seq: 0,
             next_offset: 0,
             max_response_bytes,
+            cursor: 0,
         }
     }
 
@@ -366,7 +368,10 @@ impl FrameDecoder {
         let decoded = decode_payload(kind, payload);
         self.start = body_start + length;
         match decoded.and_then(|frame| self.accept(frame)) {
-            Ok(frame) => Ok(Some(frame)),
+            Ok(frame) => {
+                self.cursor += (FRAME_HEADER_BYTES + length) as u64;
+                Ok(Some(frame))
+            }
             Err(error) => Err(self.fail(error)),
         }
     }
@@ -375,6 +380,18 @@ impl FrameDecoder {
     #[must_use]
     pub fn is_ended(&self) -> bool {
         self.state == StreamState::Ended
+    }
+
+    /// Encoded bytes consumed through the last validated complete frame.
+    #[must_use]
+    pub const fn cursor(&self) -> u64 {
+        self.cursor
+    }
+
+    /// Discards bytes beyond the last complete frame before a live reattach.
+    pub fn discard_partial(&mut self) {
+        self.buffer.clear();
+        self.start = 0;
     }
 
     /// Checks the stream at the end of the relay response body.

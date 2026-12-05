@@ -8,8 +8,8 @@
 //! entries at their own positions, makes exactly one upstream exchange (no
 //! retry, no redirect) and streams it back as frames: one data frame per
 //! event of an event stream (split only above the frame bound), flushed at
-//! each event boundary, and no keepalive frames. Dropping the relay
-//! connection or its response cancels the upstream exchange.
+//! each event boundary, and no keepalive frames. Dropping an ordinary
+//! relay cancels it; a claimed v3 producer is independent of its reader.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -28,6 +28,7 @@ use crate::gateway::protocol::{
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use http_body_util::BodyExt as _;
+use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::{Body as _, Incoming};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -41,10 +42,13 @@ use crate::transport::{
     SensitiveBytes, TransmissionFact, sensitive_header_value,
 };
 
+mod journal;
+mod resume;
 mod stream;
 #[cfg(feature = "fault-injection")]
 mod test_dial_override;
 
+use resume::Sink;
 use stream::Chunker;
 
 /// The largest upstream request body a relay request may carry by default.
@@ -93,6 +97,7 @@ pub struct Injection {
     cut: Option<CancellationToken>,
     relay_guard: Option<Box<dyn std::any::Any + Send>>,
     reuse_upstream: bool,
+    resumable: bool,
 }
 
 impl Injection {
@@ -105,6 +110,7 @@ impl Injection {
             cut: None,
             relay_guard: None,
             reuse_upstream: false,
+            resumable: false,
         }
     }
 
@@ -114,6 +120,14 @@ impl Injection {
     #[must_use]
     pub const fn reuse_upstream(mut self) -> Self {
         self.reuse_upstream = true;
+        self.resumable = true;
+        self
+    }
+
+    /// Allows resumable delivery for an inference pin without socket reuse.
+    #[must_use]
+    pub const fn resumable(mut self) -> Self {
+        self.resumable = true;
         self
     }
 
@@ -153,6 +167,7 @@ impl std::fmt::Debug for Injection {
             .field("cut", &self.cut.is_some())
             .field("guarded", &self.relay_guard.is_some())
             .field("reuse_upstream", &self.reuse_upstream)
+            .field("resumable", &self.resumable)
             .finish()
     }
 }
@@ -194,6 +209,21 @@ pub enum RelayOutcome {
     Abandoned,
     /// The gateway's kill switch cut the exchange.
     Cut,
+    /// The authenticated owner cancelled the producer.
+    Cancelled,
+}
+
+/// A live delivery event, without transmission or provider data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryEvent {
+    /// A reader dropped before the journal's end.
+    Detach,
+    /// A reader was admitted at a complete frame boundary.
+    Reattach,
+    /// An authorized owner requested cancellation.
+    Cancel,
+    /// The reservation or retained output expired.
+    Expire,
 }
 
 /// The gateway's own policy: who may call, which upstreams a credential may
@@ -213,6 +243,44 @@ pub trait GatewayService: Send + Sync + 'static {
         peer: &Peer,
         key: Option<&[u8]>,
     ) -> Result<Self::Principal, GatewayRefusal>;
+
+    /// Authenticates a delivery control without acquiring producer capacity.
+    ///
+    /// # Errors
+    /// Refuses invalid keys or sources.
+    fn authenticate_control(
+        &self,
+        peer: &Peer,
+        key: Option<&[u8]>,
+    ) -> Result<Self::Principal, GatewayRefusal> {
+        self.authenticate(peer, key)
+    }
+
+    /// Checks current relay authority and returns a stable per-caller quota key.
+    ///
+    /// # Errors
+    /// Refuses callers without current relay authority.
+    fn relay_caller(
+        &self,
+        _principal: &Self::Principal,
+        _account: &GatewayAccount,
+    ) -> Result<String, GatewayRefusal> {
+        Err(GatewayRefusal::ScopeDenied {})
+    }
+
+    /// Registers a cut signal through retained delivery. The returned guard
+    /// unregisters it when the journal is dropped.
+    ///
+    /// # Errors
+    /// Refuses if relay authority was withdrawn.
+    fn watch_relay_cut(
+        &self,
+        _principal: &Self::Principal,
+        _account: &GatewayAccount,
+        _cut: CancellationToken,
+    ) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, GatewayRefusal> {
+        Ok(None)
+    }
 
     /// Reserves an in-flight admission slot for `principal` before the relay
     /// request body is buffered against the shared memory budget. The returned
@@ -258,6 +326,9 @@ pub trait GatewayService: Send + Sync + 'static {
     fn audit_for(&self, _principal: &Self::Principal, record: RelayRecord) {
         self.audit(record);
     }
+
+    /// Records metadata only about journal delivery.
+    fn audit_delivery(&self, _caller: &str, _account: &GatewayAccount, _event: DeliveryEvent) {}
 }
 
 /// One gateway's relay server core over its upstream client.
@@ -284,6 +355,7 @@ struct ServerInner<S> {
     connection_limit: Arc<Semaphore>,
     request_budget: Arc<Semaphore>,
     draining: CancellationToken,
+    records: journal::Records,
     /// Repository tests' loopback dial targets for pinned origins; always
     /// empty in product builds, which cannot set them.
     dial_overrides: Vec<(String, Origin)>,
@@ -312,6 +384,7 @@ impl<S: GatewayService> RelayServer<S> {
                 connection_limit: Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS)),
                 request_budget: Arc::new(Semaphore::new(RELAY_BUFFER_BUDGET_BYTES)),
                 draining: CancellationToken::new(),
+                records: Arc::default(),
                 dial_overrides: Vec::new(),
             }),
         }
@@ -354,6 +427,7 @@ impl<S: GatewayService> RelayServer<S> {
             connection_limit: Arc::clone(&inner.connection_limit),
             request_budget: Arc::clone(&inner.request_budget),
             draining: inner.draining.clone(),
+            records: inner.records.clone(),
             dial_overrides: inner.dial_overrides.clone(),
         };
         change(&mut next);
@@ -388,9 +462,19 @@ impl<S: GatewayService> RelayServer<S> {
             return Self::serve_busy(io).await;
         };
         let inner = Arc::clone(&self.inner);
-        let service = hyper::service::service_fn(move |request| {
+        let delivering = CancellationToken::new();
+        let service_delivering = delivering.clone();
+        let service = hyper::service::service_fn(move |request: http::Request<Incoming>| {
             let inner = Arc::clone(&inner);
-            async move { Ok::<_, Infallible>(inner.handle(request, peer).await) }
+            let delivering = service_delivering.clone();
+            async move {
+                let live = resume::is_delivery(&request);
+                let reply = inner.handle(request, peer).await;
+                if live && reply.status() == StatusCode::OK {
+                    delivering.cancel();
+                }
+                Ok::<_, Infallible>(reply)
+            }
         });
         let connection = hyper::server::conn::http1::Builder::new()
             .keep_alive(true)
@@ -402,7 +486,11 @@ impl<S: GatewayService> RelayServer<S> {
             biased;
             () = self.inner.draining.cancelled() => {
                 connection.as_mut().graceful_shutdown();
-                connection.await.map_err(ServeError)
+                tokio::select! {
+                    biased;
+                    () = delivering.cancelled() => Ok(()),
+                    result = &mut connection => result.map_err(ServeError),
+                }
             }
             result = &mut connection => result.map_err(ServeError),
         }
@@ -443,7 +531,7 @@ impl<S: GatewayService> RelayServer<S> {
     }
 }
 
-type Reply = http::Response<FrameBody>;
+type Reply = http::Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 impl<S: GatewayService> ServerInner<S> {
     async fn handle(self: Arc<Self>, request: http::Request<Incoming>, peer: Peer) -> Reply {
@@ -458,12 +546,17 @@ impl<S: GatewayService> ServerInner<S> {
         request: http::Request<Incoming>,
         peer: Peer,
     ) -> Result<Reply, GatewayRefusal> {
-        let key = request
-            .headers()
-            .get(crate::gateway::protocol::KEY_HEADER)
-            .map(HeaderValue::as_bytes);
-        let principal = self.service.authenticate(&peer, key)?;
         let path = request.uri().path().to_owned();
+        let key = request.headers().get(crate::gateway::protocol::KEY_HEADER);
+        let control = Endpoint::parse(&path).is_some_and(|(_, endpoint)| endpoint.resumable());
+        let principal = if control {
+            self.service
+                .authenticate_control(&peer, key.map(HeaderValue::as_bytes))
+                .map_err(|_| journal::refused())?
+        } else {
+            self.service
+                .authenticate(&peer, key.map(HeaderValue::as_bytes))?
+        };
         if path == crate::gateway::protocol::VERSIONS_PATH {
             if request.method() != Method::GET {
                 return Err(GatewayRefusal::EnvelopeInvalid {});
@@ -477,7 +570,9 @@ impl<S: GatewayService> ServerInner<S> {
         }
         let (version, endpoint) =
             Endpoint::parse(&path).ok_or(GatewayRefusal::EnvelopeInvalid {})?;
-        if !SUPPORTED_VERSIONS.contains(&version) {
+        if !SUPPORTED_VERSIONS.contains(&version)
+            || (endpoint.resumable() && version != crate::gateway::protocol::PROTOCOL_VERSION)
+        {
             return Err(GatewayRefusal::VersionUnsupported {
                 supported: SUPPORTED_VERSIONS.to_vec(),
             });
@@ -485,25 +580,36 @@ impl<S: GatewayService> ServerInner<S> {
         if request.method() != Method::POST || request.uri().query().is_some() {
             return Err(GatewayRefusal::EnvelopeInvalid {});
         }
-        match endpoint {
-            Endpoint::Relay => self.relay(request, principal, version).await,
-            Endpoint::Facts | Endpoint::Refresh | Endpoint::Admin => {
-                let Ok(body) = tokio::time::timeout(
-                    self.request_body_timeout,
-                    read_whole(request.into_body(), call::MAX_CALL_BYTES),
-                )
-                .await
-                else {
-                    return Ok(body_timeout_reply());
-                };
-                let body = body?;
-                let reply = self
-                    .service
-                    .call(&principal, version, endpoint, &body)
-                    .await?;
-                Ok(bytes_reply(StatusCode::OK, "application/json", reply))
-            }
+        if endpoint == Endpoint::Relay {
+            return self.relay(request, principal, version, peer).await;
         }
+        let key = key.cloned();
+        let Ok(body) = tokio::time::timeout(
+            self.request_body_timeout,
+            read_whole(request.into_body(), call::MAX_CALL_BYTES),
+        )
+        .await
+        else {
+            return Ok(body_timeout_reply());
+        };
+        let body = body?;
+        if endpoint.resumable() {
+            let principal = self
+                .service
+                .authenticate_control(&peer, key.as_ref().map(HeaderValue::as_bytes))
+                .map_err(|_| journal::refused())?;
+            return self.delivery_control(
+                endpoint,
+                &principal,
+                resume::key_digest(key.as_ref()),
+                &body,
+            );
+        }
+        let reply = self
+            .service
+            .call(&principal, version, endpoint, &body)
+            .await?;
+        Ok(bytes_reply(StatusCode::OK, "application/json", reply))
     }
 
     async fn relay(
@@ -511,7 +617,19 @@ impl<S: GatewayService> ServerInner<S> {
         request: http::Request<Incoming>,
         principal: S::Principal,
         version: u16,
+        peer: Peer,
     ) -> Result<Reply, GatewayRefusal> {
+        let key = request
+            .headers()
+            .get(crate::gateway::protocol::KEY_HEADER)
+            .cloned();
+        let key_digest = resume::key_digest(key.as_ref());
+        let claiming = resume::transmission(request.headers(), version)?
+            .map(|id| {
+                self.journal(&id, &principal, key_digest)
+                    .map(journal::Claiming)
+            })
+            .transpose()?;
         let content_type = request.headers().get(http::header::CONTENT_TYPE);
         if content_type.map(HeaderValue::as_bytes)
             != Some(crate::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE.as_bytes())
@@ -521,7 +639,7 @@ impl<S: GatewayService> ServerInner<S> {
         // Reserve per-caller and global in-flight capacity before reserving
         // from the shared buffer budget or polling the request body.
         let admission = self.service.admit_relay(&principal)?;
-        // The whole request is read before anything is validated or dialed,
+        // The whole request is read before the envelope is validated or dialed,
         // so a relay request that did not arrive whole was never sent.
         let max_bound = self
             .max_request_body_bytes
@@ -565,6 +683,10 @@ impl<S: GatewayService> ServerInner<S> {
         if upstream_body.len() > self.max_request_body_bytes {
             return Err(GatewayRefusal::LimitExceeded {});
         }
+        let journal = claiming.as_ref().map(|claim| &claim.0);
+        if journal.is_some_and(|journal| !journal.accepts(&envelope)) {
+            return Err(journal::refused());
+        }
         let mut record = RelayRecord {
             account: Some(envelope.account.clone()),
             operation: Some((envelope.operation.clone(), envelope.attempt)),
@@ -576,7 +698,7 @@ impl<S: GatewayService> ServerInner<S> {
             duration: Duration::ZERO,
             outcome: RelayOutcome::Complete,
         };
-        let prepared = match self
+        let mut prepared = match self
             .prepare(&principal, version, &envelope, upstream_body)
             .await
         {
@@ -589,7 +711,36 @@ impl<S: GatewayService> ServerInner<S> {
             }
         };
         record.upstream = Some(prepared.audit_target.clone());
-        let (sender, receiver) = mpsc::channel(4);
+        let (sink, reply) = if let Some(journal) = journal {
+            let current = self
+                .service
+                .authenticate_control(&peer, key.as_ref().map(HeaderValue::as_bytes))
+                .map_err(|_| journal::refused())?;
+            let caller = self
+                .service
+                .relay_caller(&current, &envelope.account)
+                .map_err(|_| journal::refused())?;
+            if !journal.authorized(&caller, key_digest) || !prepared.resumable {
+                return Err(journal::refused());
+            }
+            prepared.body_deadline = Some(
+                journal
+                    .deadline
+                    .into_std()
+                    .min(Instant::now() + journal::PRODUCER_LIFETIME),
+            );
+            let (producer, reader) = journal.claim()?;
+            (
+                Sink::Journal(producer),
+                resume::reader_reply(reader, self.draining.clone(), None),
+            )
+        } else {
+            let (sender, receiver) = mpsc::channel(4);
+            (
+                Sink::Channel(sender),
+                frames_reply(FrameBody(receiver).boxed_unsync()),
+            )
+        };
         let inner = Arc::clone(self);
         tokio::spawn(async move {
             inner
@@ -598,20 +749,13 @@ impl<S: GatewayService> ServerInner<S> {
                     admission,
                     buffer_hold,
                     prepared,
-                    sender,
+                    sink,
                     record,
                     started,
                 )
                 .await;
         });
-        Ok(http::Response::builder()
-            .status(StatusCode::OK)
-            .header(
-                http::header::CONTENT_TYPE,
-                crate::gateway::protocol::RELAY_FRAMES_CONTENT_TYPE,
-            )
-            .body(FrameBody(receiver))
-            .unwrap_or_else(|_| refusal_reply(&GatewayRefusal::Internal {})))
+        Ok(reply)
     }
 
     /// Validates through the service and builds the exact upstream request.
@@ -632,6 +776,7 @@ impl<S: GatewayService> ServerInner<S> {
             cut,
             relay_guard,
             reuse_upstream,
+            resumable,
         } = self.service.inject(principal, version, envelope).await?;
         let mut values = values.into_iter();
         let mut headers = HeaderMap::with_capacity(envelope.headers.len());
@@ -696,6 +841,8 @@ impl<S: GatewayService> ServerInner<S> {
             cut,
             relay_guard,
             deadline: envelope_deadline(envelope),
+            body_deadline: None,
+            resumable,
             max_chunk: usize::try_from(envelope.limits.max_chunk_bytes)
                 .unwrap_or(MAX_DATA_BYTES)
                 .min(MAX_DATA_BYTES),
@@ -733,7 +880,7 @@ impl<S: GatewayService> ServerInner<S> {
         admission: Option<Box<dyn std::any::Any + Send>>,
         buffer_hold: Option<OwnedSemaphorePermit>,
         prepared: Prepared,
-        sender: mpsc::Sender<Bytes>,
+        sink: Sink,
         mut record: RelayRecord,
         started: Instant,
     ) {
@@ -746,25 +893,30 @@ impl<S: GatewayService> ServerInner<S> {
             cut,
             relay_guard,
             deadline,
+            body_deadline,
             max_chunk,
             ..
         } = prepared;
         let _relay_guard = relay_guard;
         let cancellation = CancellationToken::new();
-        let control = ExchangeControl::streaming(deadline, cancellation.clone());
+        let control = ExchangeControl::streaming(
+            body_deadline.map_or(deadline, |body| deadline.min(body)),
+            cancellation.clone(),
+        )
+        .with_body_deadline(body_deadline);
         let pool = pool_scope.map(|scope| PoolUse {
             pool: &self.upstream_pool,
             scope: Some(scope),
         });
         let outcome = tokio::select! {
             biased;
-            () = sender.closed() => {
+            () = sink.closed() => {
                 cancellation.cancel();
                 None
             }
-            () = cut_signal(cut.as_ref()) => {
+            () = sink.stopped(cut.as_ref()) => {
                 cancellation.cancel();
-                let _ = send(&sender, &Frame::End(RelayEnd::Cancelled {})).await;
+                let _ = send(&sink, &Frame::End(RelayEnd::Cancelled {})).await;
                 Some(None)
             }
             result = upstream.execute_with_pool(request, control, pool) => Some(Some(result)),
@@ -776,22 +928,25 @@ impl<S: GatewayService> ServerInner<S> {
         drop(buffer_hold);
         record.outcome = match outcome {
             None => RelayOutcome::Abandoned,
-            Some(None) => RelayOutcome::Cut,
+            Some(None) => sink.stop_outcome(),
             Some(Some(Err(failure))) => {
                 record.upstream_failure = Some(failure);
-                let _ = send(&sender, &upstream_failed(failure)).await;
+                let _ = send(&sink, &upstream_failed(failure)).await;
                 RelayOutcome::UpstreamFailed(failure.transmission())
             }
             Some(Some(Ok(response))) => {
                 record.upstream_status = Some(response.status().as_u16());
                 let control = StreamControl {
-                    sender: &sender,
+                    sender: &sink,
                     cancellation: &cancellation,
                     cut: cut.as_ref(),
                 };
                 stream(response, max_chunk, &control, &mut record).await
             }
         };
+        if sink.owner_cancelled() {
+            record.outcome = RelayOutcome::Cancelled;
+        }
         record.duration = started.elapsed();
         self.service.audit_for(&principal, record);
     }
@@ -807,7 +962,7 @@ async fn cut_signal(cut: Option<&CancellationToken>) {
 
 /// Where one relay's frames go and what ends it early.
 struct StreamControl<'a> {
-    sender: &'a mpsc::Sender<Bytes>,
+    sender: &'a Sink,
     cancellation: &'a CancellationToken,
     cut: Option<&'a CancellationToken>,
 }
@@ -853,7 +1008,7 @@ async fn stream(
         let _ = send(sender, &Frame::End(RelayEnd::GatewayFailed {})).await;
         return RelayOutcome::UpstreamFailed(TransmissionFact::MayHaveTransmitted);
     };
-    if sender.send(Bytes::from(head)).await.is_err() {
+    if sender.send(Bytes::from(head), false).await.is_err() {
         cancellation.cancel();
         return RelayOutcome::Abandoned;
     }
@@ -870,10 +1025,10 @@ async fn stream(
                 cancellation.cancel();
                 return RelayOutcome::Abandoned;
             }
-            () = cut_signal(cut) => {
+            () = sender.stopped(cut) => {
                 cancellation.cancel();
                 let _ = send(sender, &Frame::End(RelayEnd::Cancelled {})).await;
-                return RelayOutcome::Cut;
+                return sender.stop_outcome();
             }
             next = body.next_chunk() => next,
         };
@@ -896,6 +1051,17 @@ async fn stream(
                 bytes,
             });
             if send(sender, &frame).await.is_err() {
+                if matches!(sender, Sink::Journal(_)) {
+                    cancellation.cancel();
+                    let failure = Failure::new(
+                        Phase::ResponseBody,
+                        TransmissionFact::MayHaveTransmitted,
+                        ErrorKind::LimitExceeded(crate::transport::LimitKind::ResponseBodyBytes),
+                    );
+                    let _ = send(sender, &upstream_failed(failure)).await;
+                    record.upstream_failure = Some(failure);
+                    return RelayOutcome::UpstreamFailed(TransmissionFact::MayHaveTransmitted);
+                }
                 if ended.is_none() && record.bytes_down > 0 {
                     return drain_upstream_eof(&mut body, cancellation, cut).await;
                 }
@@ -972,6 +1138,8 @@ struct Prepared {
     cut: Option<CancellationToken>,
     relay_guard: Option<Box<dyn std::any::Any + Send>>,
     deadline: Instant,
+    body_deadline: Option<Instant>,
+    resumable: bool,
     max_chunk: usize,
     audit_target: (String, String),
 }
@@ -1008,13 +1176,15 @@ fn envelope_deadline(envelope: &RelayEnvelope) -> Instant {
     let Some(deadline) = envelope.deadline_unix_ms else {
         return max_deadline;
     };
-    let now_ms = SystemTime::now()
+    resume::absolute_deadline(deadline)
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        });
-    let remaining = Duration::from_millis(deadline.saturating_sub(now_ms)).min(MAX_RELAY_DURATION);
-    now_instant.checked_add(remaining).unwrap_or(max_deadline)
+        })
 }
 
 fn upstream_failed(failure: Failure) -> Frame {
@@ -1033,9 +1203,11 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     ) || name.as_str().starts_with("proxy-")
 }
 
-async fn send(sender: &mpsc::Sender<Bytes>, frame: &Frame) -> Result<(), ()> {
+async fn send(sender: &Sink, frame: &Frame) -> Result<(), ()> {
     let encoded = frame.encode().map_err(|_| ())?;
-    sender.send(Bytes::from(encoded)).await.map_err(|_| ())
+    sender
+        .send(Bytes::from(encoded), matches!(frame, Frame::End(_)))
+        .await
 }
 
 /// Reads a whole request body within its byte bound.
@@ -1120,11 +1292,20 @@ fn body_timeout_reply() -> Reply {
 fn bytes_reply(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Reply {
     let (sender, receiver) = mpsc::channel(1);
     let _ = sender.try_send(Bytes::from(body));
-    let mut reply = http::Response::new(FrameBody(receiver));
+    let mut reply = http::Response::new(FrameBody(receiver).boxed_unsync());
     *reply.status_mut() = status;
     reply.headers_mut().insert(
         http::header::CONTENT_TYPE,
         HeaderValue::from_static(content_type),
+    );
+    reply
+}
+
+fn frames_reply(body: UnsyncBoxBody<Bytes, Infallible>) -> Reply {
+    let mut reply = http::Response::new(body);
+    reply.headers_mut().insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static(crate::gateway::protocol::RELAY_FRAMES_CONTENT_TYPE),
     );
     reply
 }

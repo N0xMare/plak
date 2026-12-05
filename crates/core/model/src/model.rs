@@ -65,6 +65,7 @@ pub struct ModelCallContext {
     cancellation: CancellationToken,
     deadline: Option<Timestamp>,
     dispatch_timeout: Option<std::time::Duration>,
+    ordinary_round: bool,
 }
 
 impl ModelCallContext {
@@ -80,6 +81,7 @@ impl ModelCallContext {
             cancellation,
             deadline,
             dispatch_timeout: None,
+            ordinary_round: false,
         }
     }
 
@@ -107,6 +109,19 @@ impl ModelCallContext {
     #[must_use]
     pub const fn dispatch_timeout(&self) -> Option<std::time::Duration> {
         self.dispatch_timeout
+    }
+
+    /// Marks a normal runtime model round, not a paid compaction or side operation.
+    #[must_use]
+    pub const fn with_ordinary_round(mut self) -> Self {
+        self.ordinary_round = true;
+        self
+    }
+
+    /// Whether this call belongs to an ordinary model round.
+    #[must_use]
+    pub const fn ordinary_round(&self) -> bool {
+        self.ordinary_round
     }
 
     /// Returns an optional hard deadline for the entire logical call.

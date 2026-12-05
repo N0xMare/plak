@@ -150,6 +150,7 @@ impl RelayExchange for test_hop::HopFaults {
             attempt.limits,
             attempt.control,
             fault,
+            attempt.resume,
         )
         .await
     }
@@ -202,21 +203,33 @@ async fn exchange_hop(
     limits: &Limits,
     control: &ExchangeControl,
     mut fault: test_hop::Selection,
+    resume: Option<super::resume::Live>,
 ) -> Result<Answer<Response>, Failure> {
     let response = match test_hop::before_send(&mut fault) {
-        BeforeSend::Fail(failure) => return Err(hop_failure(failure)),
-        BeforeSend::Answer(answer) => HopResponse::from_native(*answer),
+        BeforeSend::Fail(failure) => Err(hop_failure(failure)),
+        BeforeSend::Answer(answer) => Ok(HopResponse::from_native(*answer)),
         BeforeSend::Send => hop
             .execute(request, control.clone())
             .await
-            .map_err(hop_failure)?,
+            .map_err(hop_failure),
     };
-    if test_hop::lost_before_head(&fault) {
-        response.body.close().await;
-        return Err(lost(ErrorKind::Io).with_cause("gateway_lost"));
-    }
+    let response = match response {
+        Ok(response) if test_hop::lost_before_head(&fault) => {
+            response.body.close().await;
+            Err(lost(ErrorKind::Io).with_cause("gateway_lost"))
+        }
+        other => other,
+    };
     Ok(
-        match answer(response, limits, control, test_hop::cut_after_head(&fault)).await? {
+        match answer(
+            response,
+            limits,
+            control,
+            test_hop::cut_after_head(&fault),
+            resume,
+        )
+        .await?
+        {
             Answer::Relayed(response) => {
                 let response = crate::transport::native::hooks::hooked_response(
                     response.status,

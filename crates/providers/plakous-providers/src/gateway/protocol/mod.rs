@@ -1,4 +1,4 @@
-//! Credential gateway protocol, version 2: what a Plakous caller and the
+//! Credential gateway protocol: what a Plakous caller and the
 //! credential gateway that holds its credentials say to each other (spec 01
 //! §7.5). This crate does no I/O.
 //!
@@ -25,6 +25,7 @@ pub mod facts;
 pub mod frame;
 pub mod header;
 pub mod refusal;
+pub mod resume;
 pub mod scope;
 
 mod account;
@@ -36,10 +37,10 @@ pub use secret::{SecretText, SecretTextTooLarge};
 pub use text::{BoundedText, HexDigest, TextError, UuidText};
 
 /// The newest protocol version this crate speaks.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
-/// The previous protocol, which used path-based subscription authority.
-pub const PREVIOUS_VERSION: u16 = 1;
+/// The previous protocol, without resumable delivery.
+pub const PREVIOUS_VERSION: u16 = 2;
 
 /// Every version this crate speaks, ascending: its own and the immediately
 /// previous version.
@@ -87,11 +88,31 @@ pub enum Endpoint {
     Refresh,
     /// `POST /v<N>/admin`: one admin call ([`admin::AdminRequest`]).
     Admin,
+    /// Reserves a single-use v3 transmission.
+    Reserve,
+    /// Attaches to a v3 transmission at an encoded-frame boundary.
+    Attach,
+    /// Explicitly cancels a v3 transmission.
+    Cancel,
 }
 
 impl Endpoint {
     /// Every endpoint.
-    pub const ALL: [Self; 4] = [Self::Relay, Self::Facts, Self::Refresh, Self::Admin];
+    pub const ALL: [Self; 7] = [
+        Self::Relay,
+        Self::Facts,
+        Self::Refresh,
+        Self::Admin,
+        Self::Reserve,
+        Self::Attach,
+        Self::Cancel,
+    ];
+
+    /// Whether the endpoint was introduced in v3.
+    #[must_use]
+    pub const fn resumable(self) -> bool {
+        matches!(self, Self::Reserve | Self::Attach | Self::Cancel)
+    }
 
     const fn name(self) -> &'static str {
         match self {
@@ -99,6 +120,9 @@ impl Endpoint {
             Self::Facts => "facts",
             Self::Refresh => "refresh",
             Self::Admin => "admin",
+            Self::Reserve => "reserve",
+            Self::Attach => "attach",
+            Self::Cancel => "cancel",
         }
     }
 

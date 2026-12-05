@@ -220,7 +220,7 @@ mod equal_binding {
                 &GatewayAddress::Unix(socket),
                 None,
                 "POST",
-                "/v1/facts",
+                "/v2/facts",
                 &body,
             )
             .unwrap();

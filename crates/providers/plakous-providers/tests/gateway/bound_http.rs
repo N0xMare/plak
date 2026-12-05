@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "offline fixture assertions")]
 
-//! V2 conformance over a bound HTTP port with Fetch-style chunks and failures.
+//! Gateway conformance over a bound HTTP port with Fetch-style chunks and failures.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -26,6 +26,9 @@ use plakous_providers::transport::{
 use super::FixtureGateway;
 use super::service::{ACCOUNT, GENERATION, LOGICAL};
 use super::tests::{api_request, control, facts, placeholder};
+use plakous_providers::gateway::protocol::resume::Cancelled;
+use plakous_providers::gateway::protocol::resume::{Attach, CURSOR_HEADER, Transmission};
+use plakous_providers::transport::CancellationToken;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const CALLER_KEY: &str = "fixture-caller-key";
@@ -34,10 +37,16 @@ const CALLER_KEY: &str = "fixture-caller-key";
 struct Script {
     replies: Mutex<VecDeque<Result<HttpResponse, HttpTransportError>>>,
     requests: Mutex<Vec<HttpRequest>>,
+    cancel_on_relay: Mutex<Option<CancellationToken>>,
 }
 
 impl HttpTransport for Script {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        if request.url().ends_with("/v3/relay")
+            && let Some(token) = self.cancel_on_relay.lock().unwrap().take()
+        {
+            token.cancel();
+        }
         self.requests.lock().unwrap().push(request);
         let reply = self.replies.lock().unwrap().pop_front().unwrap();
         Box::pin(async move { reply })
@@ -145,6 +154,182 @@ fn frame_reply(chunks: Vec<Vec<u8>>) -> HttpResponse {
         )],
         chunks,
     )
+}
+
+fn live_script() -> TestResult<Arc<Script>> {
+    let port = Arc::new(Script::default());
+    port.versions()?;
+    let instance = facts()?.instance;
+    port.push(Ok(reply(
+        200,
+        vec![],
+        vec![call::encode(&Transmission {
+            id: instance.clone(),
+            instance,
+        })?],
+    )));
+    Ok(port)
+}
+
+#[tokio::test]
+async fn live_reattach_discards_partial_frames_and_never_resends_the_relay() -> TestResult {
+    let head = Frame::Head(Head {
+        status: 200,
+        headers: vec![],
+    })
+    .encode()?;
+    let data = Frame::Data(Data {
+        seq: 0,
+        offset: 0,
+        bytes: b"provider output".to_vec(),
+    })
+    .encode()?;
+    let end = Frame::End(RelayEnd::Complete {}).encode()?;
+    for split in 0..data.len() {
+        let port = live_script()?;
+        let first = [&head[..], &data[..split]].concat();
+        port.push(Ok(frame_reply(
+            first.chunks(3).map(<[u8]>::to_vec).collect(),
+        )));
+        let resumed = [&data[..], &end[..]].concat();
+        port.push(Ok(reply(
+            200,
+            vec![
+                (
+                    "content-type",
+                    RELAY_FRAMES_CONTENT_TYPE.as_bytes().to_vec(),
+                ),
+                (CURSOR_HEADER, head.len().to_string().into_bytes()),
+            ],
+            resumed.chunks(2).map(<[u8]>::to_vec).collect(),
+        )));
+        let response = port
+            .caller(Limits::default())?
+            .execute(request()?, control().with_resumable_relay())
+            .await?;
+        let mut body = response.into_body();
+        assert_eq!(
+            body.next_chunk().await.transpose()?.as_deref(),
+            Some(&b"provider output"[..])
+        );
+        assert!(body.next_chunk().await.is_none());
+        let requests = port.requests.lock().unwrap();
+        let suffixes: Vec<_> = requests
+            .iter()
+            .map(|request| {
+                request
+                    .url()
+                    .strip_prefix("http://gateway.invalid")
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            suffixes,
+            ["/versions", "/v3/reserve", "/v3/relay", "/v3/attach"]
+        );
+        let attach: Attach = call::decode(requests[3].body_bytes())?;
+        assert_eq!(attach.cursor, head.len() as u64);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn exhausted_attach_does_not_turn_missing_end_or_submission_into_unsent() -> TestResult {
+    for (post, phase) in [
+        (Ok(frame_reply(vec![])), Phase::ResponseHead),
+        (
+            Err(HttpTransportError::new(
+                HttpTransportErrorKind::Exchange,
+                "lost",
+            )),
+            Phase::RequestWriteOrResponseHead,
+        ),
+    ] {
+        let port = live_script()?;
+        port.push(post);
+        port.refusal(GatewayRefusal::ScopeDenied {})?;
+        let error = port
+            .caller(Limits::default())?
+            .execute(request()?, control().with_resumable_relay())
+            .await
+            .unwrap_err();
+        assert_eq!(error.phase(), phase);
+        assert_eq!(error.transmission(), TransmissionFact::MayHaveTransmitted);
+        assert_eq!(port.requests.lock().unwrap().len(), 4);
+    }
+    let port = live_script()?;
+    port.push(Ok(frame_reply(vec![head_data(3)?])));
+    port.refusal(GatewayRefusal::ScopeDenied {})?;
+    let mut body = port
+        .caller(Limits::default())?
+        .execute(request()?, control().with_resumable_relay())
+        .await?
+        .into_body();
+    assert_eq!(
+        body.next_chunk().await.transpose()?.as_deref(),
+        Some(&b"xxx"[..])
+    );
+    let error = body.next_chunk().await.unwrap().unwrap_err();
+    assert_eq!(error.phase(), Phase::ResponseBody);
+    assert_eq!(error.transmission(), TransmissionFact::MayHaveTransmitted);
+    assert_eq!(port.requests.lock().unwrap().len(), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bound_custody_refuses_v2_before_sending_a_call() -> TestResult {
+    let port = Arc::new(Script::default());
+    port.push(Ok(reply(
+        200,
+        vec![],
+        vec![call::encode(&VersionsReply {
+            versions: vec![2],
+            instance: facts()?.instance,
+        })?],
+    )));
+    let relay = RelayClient::with_http_transport(port.clone(), caller_key())?;
+    assert_eq!(
+        relay.version(&control()).await,
+        Err(RelayCallError::VersionMismatch { supported: vec![2] })
+    );
+    assert_eq!(port.requests.lock().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_delivered_unclaimed_cancel_proof_marks_ambiguous_submission_unsent() -> TestResult {
+    for (proof, expected) in [
+        (Some(Cancelled::NotStarted), TransmissionFact::NotStarted),
+        (
+            Some(Cancelled::Claimed),
+            TransmissionFact::MayHaveTransmitted,
+        ),
+        (None, TransmissionFact::MayHaveTransmitted),
+    ] {
+        let port = live_script()?;
+        let control = control().with_resumable_relay();
+        *port.cancel_on_relay.lock().unwrap() = Some(control.cancellation().clone());
+        let loss = || HttpTransportError::new(HttpTransportErrorKind::Exchange, "lost");
+        port.push(Err(loss()));
+        port.push(match proof {
+            Some(proof) => Ok(reply(
+                200,
+                vec![("content-type", b"application/json".to_vec())],
+                vec![call::encode(&proof)?],
+            )),
+            None => Err(loss()),
+        });
+        let error = port
+            .caller(Limits::default())?
+            .execute(request()?, control)
+            .await
+            .unwrap_err();
+        assert_eq!(error.transmission(), expected);
+        let requests = port.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].url().ends_with("/v3/cancel"));
+    }
+    Ok(())
 }
 
 fn request() -> TestResult<Request> {

@@ -212,6 +212,8 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
             ["GET", ORIGIN + "/versions?another=destination", { [CALLER]: key }],
             ["GET", ORIGIN + "/versions", {}],
             ["POST", ORIGIN + "/v2/facts\n", { [CALLER]: key }],
+            ["POST", ORIGIN + "/v2/reserve", { [CALLER]: key }],
+            ["POST", ORIGIN + "/v3/facts", { [CALLER]: key, "plak-gateway-transmission": "invalid" }],
             ["POST", ORIGIN + "/v2/facts", { [CALLER]: key, "x-forwarded-for": "127.0.0.1" }],
         ]) {
             assert.throws(() => prepare(method, url, fields), /invalid gateway/);
@@ -220,7 +222,8 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
 
         const discovery = prepare("GET", ORIGIN + "/versions", { [CALLER]: key });
         assert.equal((await gatewayHead(discovery))[0], 200);
-        assert.ok(JSON.parse(await readAll(discovery)).versions.includes(2));
+        assert.deepEqual(JSON.parse(await readAll(discovery)).versions, [2, 3]);
+        await refusal(post("/v3/attach", encode({})), 403, "scope_denied");
         await refusal(post("/v2/facts", factsBody, "not-a-key"), 401, "unauthenticated");
         await refusal(post("/v2/facts", factsBody, blocked), 401, "unauthenticated");
         const spoofed = await dial(connector, "/v2/facts", "POST",

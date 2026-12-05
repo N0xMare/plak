@@ -45,7 +45,7 @@ async fn a_partial_body_never_dials() -> TestResult {
     let task = tokio::spawn(async move { running.serve_one(server).await });
     let (read, mut write) = tokio::io::split(client);
     write
-        .write_all(b"POST /v1/relay HTTP/1.1\r\nhost: g\r\ncontent-length: 40\r\n\r\nshort")
+        .write_all(b"POST /v2/relay HTTP/1.1\r\nhost: g\r\ncontent-length: 40\r\n\r\nshort")
         .await?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(gateway.dials(), 0);
@@ -149,7 +149,7 @@ async fn refusals_and_drops_do_not_dial() -> TestResult {
     gateway.push(GatewayScript::Refuse(GatewayRefusal::Unauthenticated {}));
     let (bytes, report) = exchange(
         &gateway,
-        &http_post(&Endpoint::Relay.path(1), &relay_body()?),
+        &http_post(&Endpoint::Relay.path(2), &relay_body()?),
     )
     .await?;
     assert!(!report.dialed);
@@ -166,7 +166,7 @@ async fn refusals_and_drops_do_not_dial() -> TestResult {
     gateway.push(GatewayScript::DropBeforeResponse);
     let (bytes, report) = exchange(
         &gateway,
-        &http_post(&Endpoint::Relay.path(1), &relay_body()?),
+        &http_post(&Endpoint::Relay.path(2), &relay_body()?),
     )
     .await?;
     assert!(!report.dialed);
@@ -201,13 +201,13 @@ async fn fence_moved_on_the_nth_relay_does_not_dial() -> TestResult {
     gateway.script_fence_moved(2, facts.clone());
     let (_, first) = exchange(
         &gateway,
-        &http_post(&Endpoint::Relay.path(1), &relay_body()?),
+        &http_post(&Endpoint::Relay.path(2), &relay_body()?),
     )
     .await?;
     assert!(first.dialed);
     let (bytes, second) = exchange(
         &gateway,
-        &http_post(&Endpoint::Relay.path(1), &relay_body()?),
+        &http_post(&Endpoint::Relay.path(2), &relay_body()?),
     )
     .await?;
     assert!(!second.dialed);
@@ -241,7 +241,7 @@ async fn a_wrong_key_is_unauthenticated_and_undialed() -> TestResult {
     let gateway = FixtureGateway::new(credentials(), Some("expected".to_owned()))?;
     let (bytes, report) = exchange(
         &gateway,
-        &http_post(&Endpoint::Relay.path(1), &relay_body()?),
+        &http_post(&Endpoint::Relay.path(2), &relay_body()?),
     )
     .await?;
     assert!(!report.dialed);

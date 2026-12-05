@@ -24,14 +24,12 @@ use plakous_providers::gateway::protocol::facts::{
     self, FactsReply, FactsRequest, RefreshMode, RefreshReply,
 };
 use plakous_providers::gateway::protocol::refusal::GatewayRefusal;
-use plakous_providers::gateway::protocol::{
-    Endpoint, GatewayAccount, PREVIOUS_VERSION, UuidText, call,
-};
+use plakous_providers::gateway::protocol::{Endpoint, GatewayAccount, UuidText, call};
 pub use plakous_providers::transport::CancellationToken;
 use plakous_providers::transport::SensitiveBytes;
 pub use plakous_providers::transport::relay_server::{
-    DEFAULT_MAX_REQUEST_BODY_BYTES, GatewayService, Injection, Peer, RelayOutcome, RelayRecord,
-    RelayServer, ServeError, ServiceFuture, new_instance,
+    DEFAULT_MAX_REQUEST_BODY_BYTES, DeliveryEvent, GatewayService, Injection, Peer, RelayOutcome,
+    RelayRecord, RelayServer, ServeError, ServiceFuture, new_instance,
 };
 
 use super::{GatewayEndpoint, InMemoryGateway};
@@ -42,7 +40,6 @@ pub const CONFIGURED_POST_BINDING: &str = "configured_post_binding";
 struct Kind {
     name: String,
     custodian: Arc<dyn CredentialCustodian>,
-    v1: Option<Arc<dyn CredentialCustodian>>,
     pins: &'static [UpstreamPin],
     configured: Option<ConfiguredPin>,
 }
@@ -51,17 +48,6 @@ struct ConfiguredPin {
     url: String,
     binding: String,
     headers: &'static [&'static str],
-}
-
-impl Kind {
-    fn custodian(&self, version: u16) -> &dyn CredentialCustodian {
-        if version == PREVIOUS_VERSION
-            && let Some(v1) = &self.v1
-        {
-            return v1.as_ref();
-        }
-        self.custodian.as_ref()
-    }
 }
 
 /// Each custodied kind's local custodian and exact upstream pin table.
@@ -100,27 +86,14 @@ impl LocalCustody {
     /// `custodian`, relaying only to `pins`.
     #[must_use]
     pub fn with_kind(
-        self,
-        kind: impl Into<String>,
-        custodian: Arc<dyn CredentialCustodian>,
-        pins: &'static [UpstreamPin],
-    ) -> Self {
-        self.with_kind_versions(kind, custodian, None, pins)
-    }
-
-    /// Like [`Self::with_kind`], with a v1 view when the kind's authority changed.
-    #[must_use]
-    pub fn with_kind_versions(
         mut self,
         kind: impl Into<String>,
         custodian: Arc<dyn CredentialCustodian>,
-        v1: Option<Arc<dyn CredentialCustodian>>,
         pins: &'static [UpstreamPin],
     ) -> Self {
         self.kinds.push(Kind {
             name: kind.into(),
             custodian,
-            v1,
             pins,
             configured: None,
         });
@@ -141,7 +114,6 @@ impl LocalCustody {
         self.kinds.push(Kind {
             name: kind.into(),
             custodian,
-            v1: None,
             pins: &[],
             configured: Some(ConfiguredPin {
                 url,
@@ -185,7 +157,7 @@ impl LocalCustody {
     /// The refusal the first failed check names.
     pub async fn inject(
         &self,
-        version: u16,
+        _version: u16,
         envelope: &RelayEnvelope,
     ) -> Result<Injection, GatewayRefusal> {
         let (kind, slot) = self.kind(&envelope.account)?;
@@ -213,7 +185,7 @@ impl LocalCustody {
                 .map_err(|_| GatewayRefusal::EnvelopeInvalid {})?,
         };
         let mut fields = kind
-            .custodian(version)
+            .custodian
             .fields(&slot, &expected)
             .await
             .map_err(|error| self.refusal(&error))?;
@@ -229,6 +201,8 @@ impl LocalCustody {
         let injection = Injection::new(values);
         let injection = if pool_inference {
             injection.reuse_upstream()
+        } else if kind.configured.is_some() {
+            injection.resumable()
         } else {
             injection
         };
@@ -244,7 +218,7 @@ impl LocalCustody {
     /// The first account's custody refusal.
     pub async fn facts(
         &self,
-        version: u16,
+        _version: u16,
         request: &FactsRequest,
     ) -> Result<FactsReply, GatewayRefusal> {
         if request.accounts.len() > call::MAX_FACTS_ACCOUNTS {
@@ -254,7 +228,7 @@ impl LocalCustody {
         for account in &request.accounts {
             let (kind, slot) = self.kind(account)?;
             let mut current = kind
-                .custodian(version)
+                .custodian
                 .facts(&slot)
                 .await
                 .map_err(|error| self.refusal(&error))?;
@@ -277,7 +251,7 @@ impl LocalCustody {
     /// The custody refusal.
     pub async fn refresh(
         &self,
-        version: u16,
+        _version: u16,
         request: &facts::RefreshRequest,
     ) -> Result<RefreshReply, GatewayRefusal> {
         let fence = |fence: &envelope::ExpectedFence| {
@@ -306,9 +280,7 @@ impl LocalCustody {
                     .transpose()?,
             },
         };
-        let facts = self
-            .refresh_with(version, &request.account, refresh)
-            .await?;
+        let facts = self.refresh_with(&request.account, refresh).await?;
         Ok(RefreshReply { facts })
     }
 
@@ -318,22 +290,20 @@ impl LocalCustody {
     /// The custody refusal.
     pub async fn operator_refresh(
         &self,
-        version: u16,
+        _version: u16,
         account: &GatewayAccount,
     ) -> Result<facts::AccountFacts, GatewayRefusal> {
-        self.refresh_with(version, account, RefreshRequest::Operator)
-            .await
+        self.refresh_with(account, RefreshRequest::Operator).await
     }
 
     async fn refresh_with(
         &self,
-        version: u16,
         account: &GatewayAccount,
         request: RefreshRequest,
     ) -> Result<facts::AccountFacts, GatewayRefusal> {
         let (kind, slot) = self.kind(account)?;
         let current = kind
-            .custodian(version)
+            .custodian
             .refresh(&slot, request)
             .await
             .map_err(|error| self.refusal(&error))?;
@@ -370,7 +340,7 @@ impl LocalCustody {
                 }),
                 _ => return Err(GatewayRefusal::ScopeDenied {}),
             },
-            Endpoint::Relay => return Err(GatewayRefusal::EnvelopeInvalid {}),
+            _ => return Err(GatewayRefusal::EnvelopeInvalid {}),
         };
         encoded.map_err(|_| GatewayRefusal::Internal {})
     }
@@ -462,6 +432,11 @@ impl GatewayService for InProcessGateway {
                 Err(GatewayRefusal::Unauthenticated {})
             }
         }
+    }
+
+    fn relay_caller(&self, (): &(), account: &GatewayAccount) -> Result<String, GatewayRefusal> {
+        self.custody.kind(account)?;
+        Ok(String::new())
     }
 
     fn inject<'a>(

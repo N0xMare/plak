@@ -3,6 +3,7 @@
 use crate::gateway::protocol::frame::{Frame, FrameDecoder, FrameError, MAX_DATA_BYTES, RelayEnd};
 use bytes::Bytes;
 
+use super::resume::Live;
 #[cfg(target_arch = "wasm32")]
 use super::timeout_at;
 use super::{HopBody, header_map, kind_from_wire};
@@ -69,6 +70,9 @@ impl RelayResponse {
             Ok(frame)
         });
         if result.is_err() {
+            if self.control.cancellation().is_cancelled() {
+                self.frames.cancel().await;
+            }
             self.frames.close().await;
         }
         Some(result.map_err(|kind| {
@@ -78,6 +82,14 @@ impl RelayResponse {
                 kind,
             )
         }))
+    }
+
+    /// Detaches, sending owner cancellation only if the shared token is cancelled.
+    pub async fn close(mut self) {
+        if self.control.cancellation().is_cancelled() {
+            self.frames.cancel().await;
+        }
+        self.frames.close().await;
     }
 }
 
@@ -96,15 +108,17 @@ pub(super) struct RelayFrames {
     pending: Bytes,
     /// The hop drops before the next body frame.
     cut: bool,
+    live: Option<Live>,
 }
 
 impl RelayFrames {
-    pub(super) const fn new(hop: HopBody, decoder: FrameDecoder) -> Self {
+    pub(super) const fn new(hop: HopBody, decoder: FrameDecoder, live: Option<Live>) -> Self {
         Self {
             hop: Some(hop),
             decoder,
             pending: Bytes::new(),
             cut: false,
+            live,
         }
     }
 
@@ -125,6 +139,19 @@ impl RelayFrames {
         }
     }
 
+    async fn cancel(&mut self) {
+        if let Some(live) = self.live.take() {
+            let _ = live.cancel().await;
+        }
+    }
+
+    pub(super) async fn cancel_head(&mut self, failure: Failure) -> Failure {
+        match self.live.take() {
+            Some(live) => live.cancel_head(failure).await,
+            None => failure,
+        }
+    }
+
     /// The first frame: the upstream head, or an `End` before it. Every break
     /// before the head is a lost response after possible transmission.
     pub(super) async fn first(&mut self) -> Result<Frame, Failure> {
@@ -141,7 +168,7 @@ impl RelayFrames {
                 Ok(None) => {}
                 Err(error) => return Err(lost(frame_error_kind(error))),
             }
-            match self.pull().await {
+            match self.pull(false).await {
                 Ok(()) => {}
                 Err(kind) => return Err(lost(kind)),
             }
@@ -154,8 +181,13 @@ impl RelayFrames {
     pub(super) async fn next(&mut self) -> Option<Result<RelayBodyFrame, ErrorKind>> {
         self.hop.as_ref()?;
         if self.cut {
-            self.hop = None;
-            return Some(Err(ErrorKind::Io));
+            self.cut = false;
+            if !self.reattach(true).await {
+                return Some(Err(ErrorKind::Io));
+            }
+        }
+        if self.decoder.is_ended() {
+            return self.finish().await;
         }
         loop {
             match self.decoder.next_frame() {
@@ -191,7 +223,7 @@ impl RelayFrames {
                     return Some(Err(frame_error_kind(error)));
                 }
             }
-            if let Err(kind) = self.pull().await {
+            if let Err(kind) = self.pull(true).await {
                 self.hop = None;
                 return Some(Err(kind));
             }
@@ -199,36 +231,60 @@ impl RelayFrames {
     }
 
     /// Reads relay bytes into the decoder.
-    async fn pull(&mut self) -> Result<(), ErrorKind> {
-        let hop = self.hop.as_mut().ok_or(ErrorKind::Protocol)?;
+    async fn pull(&mut self, after_head: bool) -> Result<(), ErrorKind> {
         if !self.pending.is_empty() {
             let bytes = self
                 .pending
                 .split_to(self.pending.len().min(MAX_DATA_BYTES));
             return self.decoder.push(&bytes).map_err(frame_error_kind);
         }
-        match Box::pin(hop.next_chunk()).await {
-            Some(Ok(mut bytes)) if matches!(hop, HopBody::Http(_)) => {
-                // One Fetch chunk can contain several protocol frames.
-                let input = bytes.split_to(bytes.len().min(MAX_DATA_BYTES));
-                self.pending = bytes;
-                self.decoder.push(&input).map_err(frame_error_kind)
+        let mut original_loss = None;
+        loop {
+            let hop = self.hop.as_mut().ok_or(ErrorKind::Protocol)?;
+            let kind = match Box::pin(hop.next_chunk()).await {
+                Some(Ok(mut bytes)) => {
+                    // Carrier chunk boundaries need not align with frames.
+                    let input = bytes.split_to(bytes.len().min(MAX_DATA_BYTES));
+                    self.pending = bytes;
+                    return self.decoder.push(&input).map_err(frame_error_kind);
+                }
+                Some(Err(failure)) => failure.kind(),
+                None => ErrorKind::Protocol,
+            };
+            if !matches!(kind, ErrorKind::Io | ErrorKind::Protocol)
+                || !self.reattach(after_head).await
+            {
+                return Err(original_loss.unwrap_or(kind));
             }
-            Some(Ok(bytes)) => self.decoder.push(&bytes).map_err(frame_error_kind),
-            Some(Err(failure)) => Err(failure.kind()),
-            None => Err(ErrorKind::Protocol),
+            original_loss.get_or_insert(kind);
         }
+    }
+
+    async fn reattach(&mut self, after_head: bool) -> bool {
+        self.hop = None;
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        self.pending = Bytes::new();
+        self.decoder.discard_partial();
+        self.hop = live
+            .attach(self.decoder.cursor(), after_head)
+            .await
+            .map(|response| response.body);
+        self.hop.is_some()
     }
 
     /// After `End{complete}`: the relay body must end with nothing after it.
     async fn finish(&mut self) -> Option<Result<RelayBodyFrame, ErrorKind>> {
-        let mut hop = self.hop.take()?;
         if !self.pending.is_empty() {
+            self.hop = None;
             return Some(Err(ErrorKind::Protocol));
         }
         loop {
+            let hop = self.hop.as_mut()?;
             match Box::pin(hop.next_chunk()).await {
                 None => {
+                    self.hop = None;
                     return self
                         .decoder
                         .finish()
@@ -239,9 +295,20 @@ impl RelayFrames {
                     if bytes.is_empty() {
                         continue;
                     }
+                    self.hop = None;
                     return Some(Err(ErrorKind::Protocol));
                 }
-                Some(Err(failure)) => return Some(Err(failure.kind())),
+                Some(Err(failure)) => {
+                    let kind = failure.kind();
+                    if matches!(kind, ErrorKind::Io | ErrorKind::Protocol)
+                        && self.decoder.finish().is_ok()
+                        && self.reattach(true).await
+                    {
+                        continue;
+                    }
+                    self.hop = None;
+                    return Some(Err(kind));
+                }
             }
         }
     }
@@ -256,6 +323,14 @@ const fn frame_error_kind(error: FrameError) -> ErrorKind {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl crate::transport::native::hooks::FrameSource for RelayFrames {
+    fn requires_end(&self) -> bool {
+        self.live.is_some()
+    }
+
+    fn cancel(&mut self) -> crate::transport::native::hooks::HookFuture<'_, ()> {
+        Box::pin(Self::cancel(self))
+    }
+
     fn frame(
         &mut self,
     ) -> crate::transport::native::hooks::HookFuture<

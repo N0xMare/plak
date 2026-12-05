@@ -635,6 +635,7 @@ impl Driver {
             )
             .await?;
             let context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
+                .with_ordinary_round()
                 .with_dispatch_timeout(self.config.model_operation_timeout);
             let _lease_guard = self.start_authority().admit().await?;
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {

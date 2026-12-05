@@ -34,6 +34,7 @@ use crate::transport::{
 };
 
 mod frames;
+mod resume;
 
 use frames::RelayFrames;
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,6 +59,7 @@ use super::host_http;
 use super::response_fields::{content_length, validate_response_headers};
 use plakous_model::HttpTransport;
 
+#[derive(Clone)]
 enum Carrier {
     #[cfg(not(target_arch = "wasm32"))]
     Native(super::Client),
@@ -226,12 +228,7 @@ pub enum RelayCallError {
 pub struct RelayClient {
     hop: Carrier,
     key: Option<HeaderValue>,
-    version: OnceCell<NegotiatedVersion>,
-}
-
-struct NegotiatedVersion {
-    selected: u16,
-    served: Vec<u16>,
+    version: OnceCell<u16>,
 }
 
 impl std::fmt::Debug for RelayClient {
@@ -245,14 +242,11 @@ impl std::fmt::Debug for RelayClient {
 
 #[cfg(all(test, feature = "gateway-server", feature = "fault-injection"))]
 mod test_support {
-    use super::{NegotiatedVersion, OnceCell, RelayClient, SUPPORTED_VERSIONS};
+    use super::{OnceCell, RelayClient};
 
     impl RelayClient {
         pub(in crate::transport) fn with_test_version(mut self, version: u16) -> Self {
-            self.version = OnceCell::new_with(Some(NegotiatedVersion {
-                selected: version,
-                served: SUPPORTED_VERSIONS.to_vec(),
-            }));
+            self.version = OnceCell::new_with(Some(version));
             self
         }
     }
@@ -306,40 +300,13 @@ impl RelayClient {
     /// # Errors
     /// Returns the `GET /versions` failure or [`RelayCallError::VersionMismatch`].
     pub async fn version(&self, control: &ExchangeControl) -> Result<u16, RelayCallError> {
-        Ok(self.negotiated_version(control).await?.selected)
-    }
-
-    /// Requires a version new enough for the operation's binding inputs.
-    ///
-    /// # Errors
-    /// Returns discovery failure or a mismatch naming all advertised versions.
-    pub async fn require_version(
-        &self,
-        minimum: u16,
-        control: &ExchangeControl,
-    ) -> Result<(), RelayCallError> {
-        let version = self.negotiated_version(control).await?;
-        if version.selected < minimum {
-            return Err(RelayCallError::VersionMismatch {
-                supported: version.served.clone(),
-            });
-        }
-        Ok(())
-    }
-
-    async fn negotiated_version(
-        &self,
-        control: &ExchangeControl,
-    ) -> Result<&NegotiatedVersion, RelayCallError> {
         self.version
             .get_or_try_init(|| self.discover_version(control))
             .await
+            .copied()
     }
 
-    async fn discover_version(
-        &self,
-        control: &ExchangeControl,
-    ) -> Result<NegotiatedVersion, RelayCallError> {
+    async fn discover_version(&self, control: &ExchangeControl) -> Result<u16, RelayCallError> {
         let reply: VersionsReply = call::decode(
             &self
                 .send(
@@ -352,17 +319,20 @@ impl RelayClient {
                 .await?,
         )
         .map_err(|_| RelayCallError::InvalidReply)?;
+        let minimum = if matches!(self.hop, Carrier::Http { .. }) {
+            crate::gateway::protocol::PROTOCOL_VERSION
+        } else {
+            crate::gateway::protocol::PREVIOUS_VERSION
+        };
         let Some(selected) =
             crate::gateway::protocol::negotiate(SUPPORTED_VERSIONS, &reply.versions)
+                .filter(|selected| *selected >= minimum)
         else {
             return Err(RelayCallError::VersionMismatch {
                 supported: reply.versions,
             });
         };
-        Ok(NegotiatedVersion {
-            selected,
-            served: reply.versions,
-        })
+        Ok(selected)
     }
 
     /// One JSON call (`facts`, `refresh` or `admin`) at the negotiated version.
@@ -523,11 +493,21 @@ impl RelayClient {
             };
             let encoded = envelope::encode_request(&envelope, &body)
                 .map_err(|_| unsent(ErrorKind::Internal, "relay_envelope"))?;
+            let mut headers =
+                self.headers(Some(crate::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE));
+            let resume =
+                if version == crate::gateway::protocol::PROTOCOL_VERSION && control.resumable() {
+                    let resume = self.reserve(&hop, &envelope, &control).await?;
+                    resume.mark(&mut headers)?;
+                    Some(resume)
+                } else {
+                    None
+                };
             let hop_request = Request::new(
                 Origin::gateway(),
                 Method::POST,
                 &Endpoint::Relay.path(version),
-                self.headers(Some(crate::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE)),
+                headers,
                 SensitiveBytes::new(encoded).into_bytes(),
                 hop.limits(),
             )
@@ -542,6 +522,7 @@ impl RelayClient {
                 request: hop_request,
                 limits,
                 control: &control,
+                resume,
                 #[cfg(not(target_arch = "wasm32"))]
                 upstream_host: origin.host(),
                 #[cfg(not(target_arch = "wasm32"))]
@@ -574,6 +555,7 @@ struct RelayAttempt<'a> {
     request: Request,
     limits: &'a Limits,
     control: &'a ExchangeControl,
+    resume: Option<resume::Live>,
     #[cfg(not(target_arch = "wasm32"))]
     upstream_host: &'a str,
     #[cfg(not(target_arch = "wasm32"))]
@@ -601,8 +583,15 @@ impl RelayExchange for BoundExchange {
             .hop
             .execute(attempt.request, attempt.control.clone())
             .await
-            .map_err(hop_failure)?;
-        answer(response, attempt.limits, attempt.control, false).await
+            .map_err(hop_failure);
+        answer(
+            response,
+            attempt.limits,
+            attempt.control,
+            false,
+            attempt.resume,
+        )
+        .await
     }
 }
 
@@ -655,11 +644,40 @@ enum Answer<T> {
 /// upstream head, or its refusal. `cut_after_head` drops the hop right after
 /// the head (a gateway-hop fault).
 async fn answer(
-    response: HopResponse,
+    response: Result<HopResponse, Failure>,
     limits: &Limits,
     control: &ExchangeControl,
     cut_after_head: bool,
+    mut resume: Option<resume::Live>,
 ) -> Result<Answer<RelayResponse>, Failure> {
+    let mut submission_failure = None;
+    let response = match response {
+        Ok(response) => response,
+        Err(failure) => {
+            if control.cancellation().is_cancelled()
+                && let Some(live) = resume.take()
+            {
+                return Err(live.cancel_head(failure).await);
+            }
+            if let Some(live) = &mut resume {
+                if !failure.transmission().peer_cannot_have_acted()
+                    && let Some(response) = live.attach(0, false).await
+                {
+                    submission_failure = Some(failure);
+                    response
+                } else {
+                    if control.cancellation().is_cancelled()
+                        && let Some(live) = resume.take()
+                    {
+                        return Err(live.cancel_head(failure).await);
+                    }
+                    return Err(failure);
+                }
+            } else {
+                return Err(failure);
+            }
+        }
+    };
     if let Some(code) = refusal_code(&response.headers) {
         if code == "busy" && response.status == StatusCode::REQUEST_TIMEOUT {
             response.body.close().await;
@@ -672,25 +690,26 @@ async fn answer(
             .unwrap_or_default();
         return Ok(Answer::Refused(decode_refusal(&code, &body)));
     }
-    let relayed_frames = response.status == StatusCode::OK
-        && response
-            .headers
-            .get(&http::header::CONTENT_TYPE)
-            .is_some_and(|value| {
-                value.as_bytes() == crate::gateway::protocol::RELAY_FRAMES_CONTENT_TYPE.as_bytes()
-            });
-    if !relayed_frames {
+    if !framed_response(&response) {
         response.body.close().await;
         return Err(lost(ErrorKind::InvalidResponse).with_cause("gateway_unmarked"));
     }
     let mut frames = RelayFrames::new(
         response.body,
         FrameDecoder::new(u64::try_from(limits.max_response_body_bytes).unwrap_or(u64::MAX)),
+        resume,
     );
     let head_deadline = (Instant::now() + limits.response_head_timeout).min(control.deadline());
     let first = timeout_at(head_deadline, frames.first())
         .await
-        .ok_or_else(|| lost(ErrorKind::DeadlineExceeded))??;
+        .unwrap_or_else(|| Err(lost(ErrorKind::DeadlineExceeded)));
+    let first = match first {
+        Ok(first) => first,
+        Err(failure) if control.cancellation().is_cancelled() => {
+            return Err(frames.cancel_head(failure).await);
+        }
+        Err(failure) => return Err(submission_failure.unwrap_or(failure)),
+    };
     match first {
         Frame::Head(head) => {
             if cut_after_head {
@@ -741,6 +760,17 @@ async fn answer(
             Err(lost(ErrorKind::Protocol).with_cause("gateway_ended"))
         }
     }
+}
+
+fn framed_response(response: &HopResponse) -> bool {
+    response.status == StatusCode::OK
+        && refusal_code(&response.headers).is_none()
+        && response
+            .headers
+            .get(&http::header::CONTENT_TYPE)
+            .is_some_and(|value| {
+                value.as_bytes() == crate::gateway::protocol::RELAY_FRAMES_CONTENT_TYPE.as_bytes()
+            })
 }
 
 fn refusal_code(headers: &Headers) -> Option<String> {

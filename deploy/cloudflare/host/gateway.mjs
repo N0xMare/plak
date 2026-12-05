@@ -1,6 +1,7 @@
 const ORIGIN = "http://gateway.invalid";
-const POST_PATH = /^\/v[12]\/(facts|refresh|relay|admin)$/u;
+const POST_PATH = /^\/(?:v[23]\/(?:facts|refresh|relay|admin)|v3\/(?:reserve|attach|cancel))$/u;
 const KEY = "plak-gateway-key";
+const TRANSMISSION = "plak-gateway-transmission";
 const MAX_HEAD_BYTES = 64 * 1024;
 const MAX_CHUNK_BYTES = 3 * 1024 * 1024;
 let gateway;
@@ -26,7 +27,8 @@ export function prepareGateway(method, url, fields, body) {
 
     const headers = new Headers();
     for (const [name, value] of fields) {
-        if ((name !== KEY && name !== "content-type") || headers.has(name)) {
+        if ((name !== KEY && name !== "content-type"
+            && !(name === TRANSMISSION && path === "/v3/relay")) || headers.has(name)) {
             throw new Error("invalid gateway header");
         }
         headers.set(name, value);

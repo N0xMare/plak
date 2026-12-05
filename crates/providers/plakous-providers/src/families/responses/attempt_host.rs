@@ -586,6 +586,7 @@ fn monotonic_now() -> Instant {
 
 /// One credential-free logical Responses attempt.
 pub struct ResponsesAttempt {
+    ordinary_round: bool,
     authority: ResponsesRequestAuthority,
     body: Bytes,
     binding: ResponsesAttemptBinding,
@@ -602,6 +603,11 @@ pub struct ResponsesAttempt {
 }
 
 impl ResponsesAttempt {
+    pub(super) const fn with_ordinary_round(mut self, ordinary_round: bool) -> Self {
+        self.ordinary_round = ordinary_round;
+        self
+    }
+
     fn reset_stream(&mut self) {
         let activity = self.stream.activity;
         let last_activity_emission = self.stream.last_activity_emission;
@@ -631,6 +637,7 @@ impl ResponsesAttempt {
         let ledger_policy = operation.ledger_policy();
         Self {
             authority,
+            ordinary_round: false,
             body,
             binding: AttemptBinding::new(operation, attempt_id),
             cancellation,

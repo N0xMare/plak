@@ -168,9 +168,41 @@ def prompts() -> None:
         write_if_changed(path, updated)
 
 
+def gateway_protocol() -> None:
+    output = subprocess.check_output(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "plakous-providers",
+            "--features",
+            "gateway-protocol",
+            "--lib",
+            "the_current_version_json_bodies_are_pinned",
+            "--",
+            "--nocapture",
+        ],
+        cwd=ROOT,
+        env=dict(os.environ, PLAK_PRINT_GATEWAY_PROTOCOL="1"),
+        text=True,
+    )
+    wire = ROOT / "crates/providers/plakous-providers/src/gateway/protocol"
+    version = re.search(r"pub const PROTOCOL_VERSION: u16 = (\d+);", (wire / "mod.rs").read_text())
+    if version is None:
+        raise ValueError("expected a gateway protocol version")
+    _, begin, rows = output.partition("BEGIN GATEWAY PROTOCOL\n")
+    body, end, _ = rows.partition("END GATEWAY PROTOCOL\n")
+    if not begin or not end or not body:
+        raise ValueError("expected gateway protocol rows")
+    (wire / "pinned" / f"v{version[1]}.jsonl").write_text(body)
+
+
 def main() -> None:
     generators = {
         "bindings": bindings,
+        "gateway-protocol": gateway_protocol,
         "nextest": nextest,
         "prompts": prompts,
         "public-api": check_public_api.regenerate,
