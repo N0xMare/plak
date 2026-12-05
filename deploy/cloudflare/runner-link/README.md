@@ -4,6 +4,9 @@ This Worker exposes a WSS rendezvous; a hibernating Durable Object forwards
 opaque byte chunks. It does not terminate the runner carrier, authorize
 runner operations, store jobs, or remember raw stream data. One host leg
 and one runner leg may be live for a machine. Losing either leg resets both.
+An authenticated same-role replacement closes the old pair before admitting
+the replacement. A host qualification attempt requires a free host leg
+and does not displace a live pair.
 
 Copy this directory outside the repository and set the account,
 hostname and routes there. Protect the hostname with a Cloudflare Access
@@ -33,6 +36,7 @@ with `Plak-Runner-Reset: 1` and `Plak-Runner-Role` for an allowed role.
 Old-generation admissions are refused. Endpoint consent and key revocation
 are independent of relay admission.
 
-Run `just runner-link` with Node.js 22+ and workerd 2026-11-29 (or set
-`PLAK_WASM_NODE` and `PLAK_WASM_WORKERD`). The same check runs in the tooling
-gate and reports a SKIP if the pinned tools are not installed.
+The optional workerd check shares the pin used by the WASM Worker example.
+Run `just runner-link` with Node.js 22+ and that workerd version on PATH
+(or set `PLAK_WASM_NODE` and `PLAK_WASM_WORKERD`). The tooling gate reports
+the check as skipped if the tools are not installed.

@@ -45,9 +45,11 @@ function event(source, name) {
 
 async function run(port) {
     const base = "127.0.0.1:" + port;
-    const connect = (role, generation = 1, auth = assertion(role), path = route) => {
+    const connect = (role, generation = 1, auth = assertion(role), path = route, qualify = false) => {
+        const params = new URLSearchParams({ role, generation, assertion: auth });
+        if (qualify) params.set("qualify", "1");
         const socket = new WebSocket("ws://" + base + path + "?" +
-            new URLSearchParams({ role, generation, assertion: auth }));
+            params);
         socket.binaryType = "arraybuffer";
         sockets.push(socket);
         return socket;
@@ -86,19 +88,34 @@ async function run(port) {
     assert.equal((await reset(1, assertion("runner"))).status, 403);
 
     let [host, runner] = await pair();
-    await event(connect("host"), "error");
+    await event(connect("host", 1, assertion("host"), route, true), "error");
     await forward(host, runner, Buffer.from([0]));
     await Promise.all([probe(host), probe(runner)]);
     const before = await inspect();
     assert.equal(before.probes.length, 2);
     assert.ok(before.probes.every(Number.isSafeInteger));
-    // The runtime owns the sockets while the object evicts; auto-response
-    // still answers the first probe before the next event wakes the object.
-    await delay(12_000);
-    await probe(host);
-    await forward(host, runner, Buffer.from([1, 2, 3]));
-    const after = await inspect();
+    // Probes do not wake the object; each subsequent byte exchange does.
+    // Increase the quiet window between checks to allow for delayed eviction.
+    let after = before;
+    for (const quiet of [2_000, 4_000, 8_000, 12_000, 16_000]) {
+        await delay(quiet);
+        await probe(host);
+        await forward(host, runner, Buffer.from([1, 2, 3]));
+        after = await inspect();
+        if (after.incarnation > before.incarnation) break;
+    }
     assert.ok(after.incarnation > before.incarnation, "the object did not hibernate");
+
+    const superseded = [event(host, "close"), event(runner, "close")];
+    const replacement = connect("host");
+    const replacementReady = event(replacement, "message");
+    await event(replacement, "open");
+    await Promise.all(superseded);
+    const freshRunner = connect("runner");
+    const freshReady = await Promise.all([replacementReady, event(freshRunner, "message")]);
+    assert.deepEqual(freshReady.map(message => message.data), ["edge-ready-v1", "edge-ready-v1"]);
+    [host, runner] = [replacement, freshRunner];
+    await forward(runner, host, Buffer.from([4]));
 
     const oldClosed = [event(host, "close"), event(runner, "close")];
     assert.equal((await reset(2)).status, 204);

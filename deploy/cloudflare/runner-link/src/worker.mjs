@@ -72,7 +72,7 @@ export default {
             const expires = await assertAccess(request, env, rule[role], rule.audience);
             admission = {
                 role, route: url.pathname, generation: rule.generation, reset,
-                expires,
+                expires, qualify: role === "host" && request.headers.get("plak-runner-qualify") === "1",
             };
         } catch {
             return new Response(null, { status: 403 });
@@ -94,26 +94,24 @@ export class RunnerLink {
     async fetch(request) {
         const admission = JSON.parse(request.headers.get("plak-link-admission"));
         return this.ctx.blockConcurrencyWhile(async () => {
-            const { role, route, generation, expires, reset } = admission;
+            const { role, route, generation, expires, reset, qualify } = admission;
             const scope = await this.ctx.storage.get("scope");
             if (expires <= Date.now() || generation < (scope?.generation ?? 0)
                 || (generation === scope?.generation && route !== scope.route)) {
                 return new Response(null, { status: 403 });
             }
-            const sockets = this.ctx.getWebSockets();
+            let current = this.ctx.getWebSockets().filter(socket => this.live(socket));
+            const expired = current.some(socket => socket.deserializeAttachment().expires <= Date.now());
+            const occupied = current.some(socket => socket.deserializeAttachment().role === role);
+            if (occupied && qualify && !expired && !reset) return new Response(null, { status: 409 });
             if (generation !== scope?.generation || reset) {
                 await this.ctx.storage.put("scope", { route, generation });
-                for (const socket of sockets) this.close(socket);
-                if (reset) return new Response(null, { status: 204 });
             }
-            const current = this.ctx.getWebSockets().filter(socket => this.live(socket));
-            if (current.some(socket => socket.deserializeAttachment().expires <= Date.now())) {
+            if (occupied || expired || generation !== scope?.generation || reset) {
                 for (const socket of current) this.close(socket);
-                return new Response(null, { status: 409 });
+                current = [];
             }
-            if (current.some(socket => socket.deserializeAttachment().role === role)) {
-                return new Response(null, { status: 409 });
-            }
+            if (reset) return new Response(null, { status: 204 });
             const [client, server] = Object.values(new WebSocketPair());
             const peer = current[0];
             const peerTag = peer?.deserializeAttachment();
