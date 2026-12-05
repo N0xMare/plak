@@ -1,8 +1,8 @@
 //! The per-table row codecs a save writes: each persisted map's table, key
 //! and column values.
 
-use rusqlite::types::Value;
-use rusqlite::{Transaction, params};
+use super::sql::Sql;
+use super::sql::{self, Transaction, Value, params};
 
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{AttemptId, CandidateId, TemplateName, TopologyGrant};
@@ -106,7 +106,7 @@ pub(crate) trait Row: Clone + PartialEq {
         sql: &str,
         tree_id: &str,
         key: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String>;
+    ) -> Result<sql::Result<usize>, String>;
 
     /// Whether `self` and `other` encode to the same row. The default is
     /// `PartialEq`, which is right only while it compares every persisted
@@ -131,10 +131,10 @@ impl Row for RetiredChild {
         sql: &str,
         tree_id: &str,
         key: &String,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let body = serde_json::to_string(self)
             .map_err(|_| "agent retirement summary is not serializable".to_owned())?;
-        Ok(tx.execute(sql, params![tree_id, key, body]))
+        Ok(tx.run(sql, params![tree_id, key, body]))
     }
 }
 
@@ -178,9 +178,9 @@ impl Row for NodeRecord {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let node = self;
-        let result = tx.execute(
+        let result = tx.run(
             sql,
             params![
                 tree_id,
@@ -321,9 +321,9 @@ impl Row for TopologyGrant {
         sql: &str,
         tree_id: &str,
         agent_id: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let grant = self;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -384,9 +384,9 @@ impl Row for AttemptRecord {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let attempt = self;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -524,9 +524,9 @@ impl Row for CandidateRecord {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let candidate = self;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -594,9 +594,9 @@ impl Row for WorkspaceRecord {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let workspace = self;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -649,9 +649,9 @@ impl Row for MailRecord {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let mail = self;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -694,13 +694,13 @@ impl Row for OperationRecord {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let operation = self;
         let terminal_code = operation
             .terminal_code
             .map(agent_tree_enum_text)
             .transpose()?;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -744,9 +744,9 @@ impl Row for AgentCommand {
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let command = self;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![
                 tree_id,
@@ -780,8 +780,8 @@ impl Row for u64 {
         sql: &str,
         tree_id: &str,
         session: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
-        Ok(tx.execute(sql, params![tree_id, session, to_i64(*self)?]))
+    ) -> Result<sql::Result<usize>, String> {
+        Ok(tx.run(sql, params![tree_id, session, to_i64(*self)?]))
     }
 }
 
@@ -800,10 +800,10 @@ impl Row for OrchestrationSnapshot {
         sql: &str,
         tree_id: &str,
         epoch_no: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let snapshot_json = serde_json::to_string(self)
             .map_err(|_| "agent tree epoch snapshot is not serializable".to_owned())?;
-        Ok(tx.execute(
+        Ok(tx.run(
             sql,
             params![tree_id, to_i64(*epoch_no)?, snapshot_json, self.digest],
         ))
@@ -825,9 +825,9 @@ impl Row for BTreeSet<String> {
         sql: &str,
         tree_id: &str,
         runner_id: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let commits = serde_json::to_string(self)
             .map_err(|_| "runner ancestors are not serializable".to_owned())?;
-        Ok(tx.execute(sql, params![tree_id, runner_id, commits]))
+        Ok(tx.run(sql, params![tree_id, runner_id, commits]))
     }
 }

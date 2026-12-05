@@ -32,7 +32,6 @@
 )]
 
 pub mod hosted;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod orchestration;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workspace;

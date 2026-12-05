@@ -5,40 +5,57 @@
 //! per-attempt contract. It does not run a second inference loop.
 
 mod bootstrap;
+#[cfg(not(target_arch = "wasm32"))]
 mod effects;
+#[cfg(not(target_arch = "wasm32"))]
 mod ledger;
 #[cfg(test)]
 mod placement_hold_tests;
 mod records;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // The tree's only clock is `now_unix_millis`: attempt start and end stamps and
 // candidate seal stamps. Millisecond resolution so
 // `usage.elapsed_ms` is a real measurement rather than whole seconds.
+#[cfg(not(target_arch = "wasm32"))]
 use plakous::model::{PortableToolSchemaV2, now_unix_millis};
+#[cfg(not(target_arch = "wasm32"))]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::orchestration::cell_budget::CellAgentBudget;
-use crate::orchestration::epoch::{OrchestrationSnapshot, RosterBinding};
+use crate::orchestration::epoch::OrchestrationSnapshot;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::orchestration::epoch::RosterBinding;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::orchestration::protocol::{
-    AdoptCandidateRequest, AdoptOutcome, AttemptId, AttemptScopedRequest, AttemptStatus,
-    CandidateId, DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH, DEFAULT_TREE_ATTEMPTS,
-    DEFAULT_TREE_NODES, ListAgentsRequest, MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES,
-    MAX_DIRECT_CHILDREN, MAX_MAILBOX_RECORDS, MAX_PENDING_SPAWNS, MAX_QUEUED_MAIL_BYTES,
-    MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES, MessagePriority, MessagePurpose, NodeStatus,
-    SendAgentMessageRequest, SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, TemplateName,
-    Tier, TopologyErrorCode, TopologyGrant, WaitAgentRequest, WorkspaceIdRequest, WorkspaceMode,
-    WorkspaceStatus, WriterMode,
+    AdoptCandidateRequest, AdoptOutcome, AttemptScopedRequest, ListAgentsRequest,
+    MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES, MAX_DIRECT_CHILDREN, MAX_MAILBOX_RECORDS,
+    MAX_PENDING_SPAWNS, MAX_QUEUED_MAIL_BYTES, MAX_TREE_DEPTH, MAX_TREE_NODES,
+    SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WaitAgentRequest,
+    WorkspaceIdRequest,
 };
+use crate::orchestration::protocol::{
+    AttemptId, AttemptStatus, CandidateId, DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH,
+    DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES, MAX_TREE_ATTEMPTS, MessagePriority, MessagePurpose,
+    NodeStatus, SpawnWorkspace, TemplateName, Tier, TopologyErrorCode, TopologyGrant,
+    WorkspaceMode, WorkspaceStatus, WriterMode,
+};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::workspace::occupancy_vcs::{
     AdoptFailure, AdoptLanding, AdoptRequest, MintRequest, MintedCopy, SystemVcs, VcsError,
     VcsErrorKind, VcsOps, VcsSnapshot, digest_text,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use text::errors::{
     topology_mail_request_invalid_message, topology_output_schema_mismatch_message,
     topology_submit_request_invalid_message,
@@ -53,6 +70,7 @@ const ID_PATTERN_MAX: usize = 64;
 /// for a VCS it could not drive; the kinds exist so the workspace module can
 /// say what happened without naming the wire. Neither the workspace module nor
 /// the protocol crate knows the other; this is the only seam that maps between them.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn topology_error_from_vcs(error: VcsError) -> TopologyError {
     let code = match error.kind {
         VcsErrorKind::MintUnavailable | VcsErrorKind::MintFailed | VcsErrorKind::SealFailed => {
@@ -71,12 +89,14 @@ pub fn topology_error_from_vcs(error: VcsError) -> TopologyError {
 /// seals, adopts, hooks, and unmints are [`Effects`]. What is left is the
 /// test-only convenience (`spawn_agent`, `list_agents`, `adopt_candidate`,
 /// `settle_for_test`), which blocks on those tickets through this port.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 struct TreeVcs(Arc<dyn VcsOps>);
 
 /// Drives `future` to its end on this thread, for the synchronous test
 /// conveniences over the async VCS port. A port answer that runs on a
 /// blocking worker wakes this thread when it is done.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn block_on_for_test<F: Future>(future: F) -> F::Output {
@@ -100,6 +120,7 @@ pub fn block_on_for_test<F: Future>(future: F) -> F::Output {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for TreeVcs {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("TreeVcs")
@@ -160,6 +181,7 @@ impl AbandonedChildTurn {
 /// from under the parent's adopt of the *previous* attempt (`target_changed`).
 /// Undoing the attempt leaves the child exactly where the
 /// followup found it.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct FollowupRollback {
     /// The message whose send opened the attempt: only that send may undo it.
@@ -195,6 +217,7 @@ pub struct SpawnIdentity {
     inputs: Vec<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SpawnIdentity {
     fn admitted(caller_id: &str, request: &SpawnAgentRequest, schema_digest: String) -> Self {
         Self {
@@ -210,6 +233,7 @@ impl SpawnIdentity {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AttemptRecord {
     pub(super) fn candidate_handoff(&self) -> Option<String> {
         let failure = self.failure.as_ref()?;
@@ -301,6 +325,7 @@ impl AttemptRecord {
 /// Failure kind of an attempt whose turn a reopen abandoned after its owner
 /// was lost or fenced. The node is failed and idle, so a `followup` can re-task
 /// it, and the attempt does not count against the tree's attempt budget.
+#[cfg(not(target_arch = "wasm32"))]
 pub const TURN_ABANDONED: &str = "turn_abandoned";
 
 /// The 1+1 submit-harness budget on one attempt.
@@ -366,22 +391,27 @@ impl SubmitNudgeBudget {
 }
 
 /// Failure kind of an attempt whose copy removal failed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const WORKSPACE_CLEANUP_KIND: &str = "workspace_cleanup";
 
 /// The failure `kind` on an attempt whose turn was cancelled from outside the
 /// host.
+#[cfg(not(target_arch = "wasm32"))]
 pub const CANCELLED_KIND: &str = "cancelled";
 
 /// The operation-ledger kind of every await receipt, whichever presentation
 /// returned it; retirement and abandonment recovery select on it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const AWAIT_RECEIPT_KIND: &str = "wait_agent";
 
 /// The operation-ledger kind recording that a host returned an admitted
 /// command's acknowledged mail to unread.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const RETURNED_ADMISSION_KIND: &str = "returned_admission";
 
 /// The durable await receipt: the exact output returned, the mail it
 /// acknowledged and the rows it newly delivered.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WaitReceipt {
     pub(crate) output: serde_json::Value,
@@ -393,6 +423,7 @@ pub(crate) struct WaitReceipt {
 /// caller between `begin_seal` and `finish_seal`; the snapshot itself runs
 /// outside the tree mutex. Everything the snapshot needs is copied in here so
 /// the ticket can travel without the tree.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct SealTicket {
     /// Identity of this individual in-process seal, including same-attempt reseals.
@@ -427,6 +458,7 @@ pub struct SealTicket {
     carried_commit: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SealTicket {
     fn placement_ready(&self, vcs: &dyn VcsOps) -> bool {
         vcs.placement_ready(&self.path).unwrap_or(true)
@@ -439,12 +471,14 @@ impl SealTicket {
 
 /// Whether a sealed snapshot carries anything beyond the copy's base:
 /// a copy that never diverged has nothing to keep.
+#[cfg(not(target_arch = "wasm32"))]
 fn diverged_from_base(snapshot: &VcsSnapshot, base_content: &str) -> bool {
     snapshot.content != base_content
 }
 
 /// Seam between the authority checks of `adopt_candidate` and the three-way
 /// landing. Carries no tree reference for the same reason.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct AdoptTicket {
     resolution_refusal: Option<String>,
@@ -474,6 +508,7 @@ pub struct AdoptTicket {
 /// answer under the lock again. It is not queued on [`Effects`] because the
 /// spawn receipt names what the mint returned, so the answer has to reach
 /// the caller rather than only the tree.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct MintTicket {
     namespace: String,
@@ -491,6 +526,7 @@ pub struct MintTicket {
 
 /// What `bind_workspace` planned for one reserved spawn: either the caller's
 /// own copy (an `inherit` bind, which mints nothing) or a [`MintTicket`].
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 enum WorkspacePlan {
     Inherit(BoundWorkspace),
@@ -504,6 +540,7 @@ enum WorkspacePlan {
 /// gives the reservation back. Only the workspace row is reserved eagerly,
 /// under the `Minting` marker, so a second spawn racing this one cannot mint
 /// the same id.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct SpawnReservation {
     caller_id: String,
@@ -535,6 +572,7 @@ pub struct SpawnReservation {
     runner: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SpawnReservation {
     /// Freeze the product's resolution of the card with the spawn receipt.
     /// The product checks that this account belongs to the card's kind.
@@ -559,6 +597,7 @@ impl SpawnReservation {
 
 /// What [`ProductAgentTree::spawn_reserve`] admitted: a receipt the operation
 /// ledger already holds, or a reservation waiting on its mint.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub enum SpawnAdmission {
     /// this call, or this `request_key`, already has a receipt.
@@ -567,6 +606,7 @@ pub enum SpawnAdmission {
     Reserved(Box<SpawnReservation>, Option<MintTicket>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub(crate) struct BasePinTicket {
     ownership: Arc<()>,
@@ -577,6 +617,7 @@ pub(crate) struct BasePinTicket {
     base: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl BasePinTicket {
     pub(crate) fn agent_id(&self) -> &str {
         &self.agent_id
@@ -587,6 +628,7 @@ impl BasePinTicket {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AdoptTicket {
     /// The adopter and the candidate it lands, as a stage records them.
     pub(crate) fn stage_identity(&self) -> (&str, &CandidateId) {
@@ -594,6 +636,7 @@ impl AdoptTicket {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MintTicket {
     pub(crate) fn agent_id(&self) -> &str {
         &self.agent_id
@@ -618,6 +661,7 @@ impl MintTicket {
 /// result. A ticket that is never completed leaves its node `Sealing` or its
 /// row `Adopting` or `Discarding`, which reopens `RecoveryRequired` — the same fault a crash
 /// mid-subprocess leaves.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default)]
 #[must_use = "effects the caller drops are stranded: the node stays Sealing or the row Adopting/Discarding, which reopens RecoveryRequired"]
 pub struct Effects {
@@ -640,6 +684,7 @@ pub struct Effects {
 
 /// The VCS answers to one [`Effects`] batch, ready for
 /// [`ProductAgentTree::complete`].
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct Completed {
     refreshes: Vec<(
@@ -661,6 +706,7 @@ pub struct Completed {
 }
 
 /// What the workspace plan hands the spawn: the row it bound or minted.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct BoundWorkspace {
     workspace_id: String,
@@ -683,6 +729,7 @@ impl EpochRebindRefusal {
 }
 
 /// The part of a settled wait row that identifies what was delivered.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct DeliveredRow {
     attempt_id: Option<AttemptId>,
@@ -690,6 +737,7 @@ pub(super) struct DeliveredRow {
     attempt: AttemptStatus,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DeliveredRow {
     fn matches(&self, row: &WaitAgentRow) -> bool {
         let output_status = |status| {
@@ -764,23 +812,30 @@ pub struct ProductAgentTree {
     messages: BTreeMap<String, MailRecord>,
     inbound: BTreeMap<String, Vec<String>>,
     next_message_sequence: u64,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) parked_waits: BTreeMap<(String, String), Vec<String>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) delivery_claims: BTreeSet<String>,
     /// The Start a send reserved for a child, by child, naming the message
     /// whose delivery starts it: at most one send delivers a Start to a
     /// child at a time; process-local.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) start_reservations: BTreeMap<String, String>,
     /// Host turn waiters running in this process, per child. A bound turn
     /// with no waiter is released by nobody. Process-local; never persisted.
+    #[cfg(not(target_arch = "wasm32"))]
     turn_waiters: BTreeMap<String, usize>,
     /// Children whose bound or active turn the last process left: each
     /// takes no new turn until its `recover_node` ran in this process
     /// (spec 03 section 14.1). Process-local; never persisted.
+    #[cfg(not(target_arch = "wasm32"))]
     recovery_owed: BTreeSet<String>,
     /// Startup and waiter ownership, mirrored under the hub admission lock.
     /// Never included in tree rows or view rebuilds.
+    #[cfg(not(target_arch = "wasm32"))]
     turn_owners: BTreeMap<String, (Option<AttemptId>, Option<String>)>,
     /// Parked children, process-local (`park`).
+    #[cfg(not(target_arch = "wasm32"))]
     parked: BTreeMap<String, park::ParkedChild>,
     operations: BTreeMap<String, OperationRecord>,
     retired_children: BTreeMap<String, RetiredChild>,
@@ -789,14 +844,19 @@ pub struct ProductAgentTree {
     /// The tree projector's cursor per runtime session (`agent_feed_cursors`).
     feed_cursors: BTreeMap<String, u64>,
     /// Per-attempt compaction views derived from the runtime feed.
+    #[cfg(not(target_arch = "wasm32"))]
     compaction_views: BTreeMap<AttemptId, plakous_host_protocol::views::AttemptCompaction>,
+    #[cfg(not(target_arch = "wasm32"))]
     compaction_cursors: BTreeMap<String, (u64, Option<AttemptId>, bool)>,
     /// Process-local work list, never evidence that a close was applied.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_close_folds: BTreeSet<String>,
     #[cfg(test)]
     fold_scratch_clones: usize,
     /// Projector observations awaiting this handle's next save; never persisted.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pending_turn_usages: BTreeMap<plakous::model::TurnId, ProjectedChildTurnUsage>,
+    #[cfg(not(target_arch = "wasm32"))]
     pending_spawns: u32,
     /// The part of `pending_spawns` the root reserved: a spawn that binds the
     /// current epoch, so an epoch append must wait for it. A child's spawn
@@ -808,59 +868,76 @@ pub struct ProductAgentTree {
     /// it, and until it commits no node, attempt, grant, or workspace row
     /// names the id, so every other tool answers for it exactly as it does
     /// for an id that was never spawned.
+    #[cfg(not(target_arch = "wasm32"))]
     minting: BTreeSet<String>,
+    #[cfg(not(target_arch = "wasm32"))]
     live_generations: BTreeMap<String, LiveGeneration>,
     /// What the mutations since the last [`Self::take_effects`] owe the VCS.
     /// Never persisted; never run by the tree.
+    #[cfg(not(target_arch = "wasm32"))]
     effects: Effects,
     /// One base-pin reconciliation per workspace in this host generation.
+    #[cfg(not(target_arch = "wasm32"))]
     base_pin_recovery: BTreeMap<String, workspaces::BasePinRecovery>,
     /// Exact seal ownership survives draining the effect queue and changes to
     /// presentation status. Only the matching completion releases it.
+    #[cfg(not(target_arch = "wasm32"))]
     outstanding_seals: BTreeMap<String, Arc<()>>,
     /// Unlocked adopts currently owned by this host, including interrupted retries.
+    #[cfg(not(target_arch = "wasm32"))]
     inflight_adopts: BTreeSet<String>,
     /// Refresh effects currently owned by this process, including recovery.
+    #[cfg(not(target_arch = "wasm32"))]
     inflight_refreshes: BTreeSet<String>,
     /// In-process detach telemetry guard; never persisted.
+    #[cfg(not(target_arch = "wasm32"))]
     detach_emitted: HashSet<String>,
     /// Copies whose automatic prune failed in this process; they are not
     /// retried until the next open, so a stuck removal cannot loop.
+    #[cfg(not(target_arch = "wasm32"))]
     prune_failed: BTreeSet<String>,
     /// Copies whose removal is queued or running in this process. A
     /// `discarding` row outside this set is stale (a failed or interrupted
     /// removal), so the prune may retry it once its occupants are closed.
+    #[cfg(not(target_arch = "wasm32"))]
     removals_in_flight: BTreeSet<String>,
     /// What each caller's bare `wait_agent` already handed back, per child:
     /// the settled row's attempt and statuses. A bare wait watches only
     /// children whose current row differs, so every settled result reaches a
     /// caller once. Process-local; acknowledged current-attempt Result
     /// envelopes separately preserve delivery across reopen (spec 03 §4.4).
+    #[cfg(not(target_arch = "wasm32"))]
     delivered: BTreeMap<(String, String), DeliveredRow>,
     /// The `delivered` marks an admitted host command's acknowledgement
     /// made (none stood for that row before), so returning that command's
     /// mail withdraws only those. Dropped when a later acknowledgement did
     /// not make the mark, or a later wait overwrites or rolls the row back.
     /// Process-local, like `delivered`.
+    #[cfg(not(target_arch = "wasm32"))]
     admission_marks: BTreeSet<(String, String)>,
     /// Why a node fell to `RecoveryRequired` in this process (spawn start,
     /// bind, or mail delivery failure). Process-local diagnostics for the
     /// canvas and the caller's tool result; never persisted and never
     /// recovery authority.
+    #[cfg(not(target_arch = "wasm32"))]
     fault_reasons: BTreeMap<String, String>,
     /// Process-local automatic reclamation pacing; never recovery authority.
+    #[cfg(not(target_arch = "wasm32"))]
     reclaim_backoff: BTreeMap<String, dormancy::ReclaimBackoff>,
+    #[cfg(not(target_arch = "wasm32"))]
     reclaim_trim_epochs: BTreeMap<String, u64>,
     /// Failure kind for the next materialization failure of a node, set by the
     /// turn driver when it knows a better label than the generic one.
     /// Every conflicting path of an adopt that refused with `merge_conflict`,
     /// by candidate id, until the adopting call takes it: the bounded refusal
     /// message cannot carry them all.
+    #[cfg(not(target_arch = "wasm32"))]
     adopt_conflicts: BTreeMap<String, (Vec<String>, Option<String>)>,
     /// Recovery refusals no retry can get past (an incompatible session, or a
     /// head that needs effect evidence the host does not hold), per node and
     /// for the attempt they were observed on. They let `close_agent` end the
     /// node. Process-local: the next recovery observes them again.
+    #[cfg(not(target_arch = "wasm32"))]
     terminal_recovery: BTreeMap<String, (AttemptId, AttemptFailure)>,
     /// Attempts one root prompt may open (`max_attempts`). Seeded from
     /// the host constant; `lower_max_attempts` may only lower it.
@@ -868,12 +945,15 @@ pub struct ProductAgentTree {
     /// How many attempts existed when the root's current prompt began; the
     /// attempt budget counts from here. Process-local: a reopened tree
     /// starts counting at the next prompt.
+    #[cfg(not(target_arch = "wasm32"))]
     prompt_attempt_base: usize,
     /// Fired from `bump()` so a `wait_agent` poll wakes on a settle, seal,
     /// question, mail, or steer instead of waiting out its tick.
     /// Process-local; never persisted.
+    #[cfg(not(target_arch = "wasm32"))]
     notify: Arc<tokio::sync::Notify>,
     /// The VCS port; see [`TreeVcs`].
+    #[cfg(not(target_arch = "wasm32"))]
     vcs: TreeVcs,
     /// Per-cell agent admissions, one per held epoch. Built from each
     /// epoch's `max_agents_per_cell` at install, so a config change mid-tree
@@ -882,9 +962,11 @@ pub struct ProductAgentTree {
     cell_budgets: BTreeMap<u64, Arc<CellAgentBudget>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 struct LiveGeneration(Arc<AtomicU64>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for LiveGeneration {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -894,102 +976,159 @@ impl std::fmt::Debug for LiveGeneration {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl LiveGeneration {
     fn new(generation: u64) -> Self {
         Self(Arc::new(AtomicU64::new(generation)))
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 mod await_output;
+#[cfg(not(target_arch = "wasm32"))]
 mod candidates;
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
 mod conflicts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cross_runner;
 mod custody;
+#[cfg(not(target_arch = "wasm32"))]
 mod dormancy;
+#[cfg(not(target_arch = "wasm32"))]
 mod effect_outcomes;
+#[cfg(not(target_arch = "wasm32"))]
 mod epoch;
+mod epoch_bound;
+#[cfg(not(target_arch = "wasm32"))]
 mod feed;
+#[cfg(not(target_arch = "wasm32"))]
 mod followup;
+#[cfg(not(target_arch = "wasm32"))]
 mod intents;
+#[cfg(not(target_arch = "wasm32"))]
 mod lifecycle;
 mod lineage;
+#[cfg(not(target_arch = "wasm32"))]
 mod loss_continuation;
+#[cfg(not(target_arch = "wasm32"))]
 mod loss_notice;
+#[cfg(not(target_arch = "wasm32"))]
 mod mail;
+mod mailbox;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod observer;
 mod operator_intents;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub use operator_intents::interrupt_cause;
 pub use operator_intents::{InterruptCause, submitted_output};
+#[cfg(not(target_arch = "wasm32"))]
 mod parent_recovery;
+#[cfg(not(target_arch = "wasm32"))]
 mod park;
+#[cfg(not(target_arch = "wasm32"))]
 mod projection;
+#[cfg(not(target_arch = "wasm32"))]
 mod projector;
+#[cfg(not(target_arch = "wasm32"))]
 mod recovery;
+#[cfg(not(target_arch = "wasm32"))]
 mod refresh;
+#[cfg(not(target_arch = "wasm32"))]
 mod reopen_law;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod retention;
-pub use retention::{ChildArchiveReceipt, RetiredChild};
+mod retirement_rows;
+pub use retirement_rows::{ChildArchiveReceipt, RetiredChild};
+#[cfg(not(target_arch = "wasm32"))]
 mod revert;
+#[cfg(not(target_arch = "wasm32"))]
 mod stages;
+#[cfg(not(target_arch = "wasm32"))]
 mod succession;
+#[cfg(not(target_arch = "wasm32"))]
 pub use refresh::RefreshReport;
+#[cfg(not(target_arch = "wasm32"))]
 mod runtime_error;
 pub mod text;
 mod tree_store;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod turn_outcome;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod view;
 
 /// The recording VCS double, for the topology tests.
 #[cfg(any(test, feature = "test-support"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub use await_output::WAIT_OUTPUT_BUDGET_BYTES;
+#[cfg(not(target_arch = "wasm32"))]
 pub use await_output::{AwaitAgents, AwaitJobRow, AwaitOutput, AwaitRequest};
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub use candidates::AdoptFacts;
 #[cfg(test)]
 pub use commands::MAX_TREE_COMMANDS;
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
 pub use custody::{
-    CustodyClaim, CustodyError, CustodyHold, CustodyHolding, CustodyHost, CustodyLiveness,
-    CustodyRecord, CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere,
-    acquire_custody, bind_custody_host, custody_holder_gone, custody_host, holder_elsewhere,
-    holder_runs_here, machine_name, process_instance, release_custody_hold, with_custody,
+    CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyLiveness, CustodyRecord,
+    CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use custody::{
+    CustodyHold, acquire_custody, bind_custody_host, custody_holder_gone, custody_host,
+    holder_elsewhere, holder_runs_here, machine_name, process_instance, release_custody_hold,
+    with_custody,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use feed::TreeFeed;
 #[cfg(feature = "test-support")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use intents::TerminalRefusalIntent;
+#[cfg(not(target_arch = "wasm32"))]
 pub use intents::{
     ContinuationAnchor, ContinuationCause, ContinuationDecision, ContinuationIntent, EpochPending,
     VcsExpectedOutcome, VcsStageClass, VcsStageIntent, VcsStageKind,
 };
 use lineage::TreeLineage;
 pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
+#[cfg(not(target_arch = "wasm32"))]
 pub use loss_continuation::{LossContinuation, LossContinuationState};
+#[cfg(not(target_arch = "wasm32"))]
 pub use loss_notice::{LossNoticeKey, split_loss_notice};
+#[cfg(not(target_arch = "wasm32"))]
 pub use observer::{NodeDetach, TopologyObserver};
+#[cfg(not(target_arch = "wasm32"))]
 pub use park::WaitingOn;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub use projector::{BindConflict, IntentJoinRefusal};
+#[cfg(not(target_arch = "wasm32"))]
 pub use projector::{
     ChildFinalizationDecision, ChildTerminal, FailureRead, ProjectedChildTurnUsage, TerminalRead,
     TreeFeedReads, TreeProjection, TreeProjectorError, terminal_reads_needed,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use recovery::{RECOVERED_WITHOUT_TURN, RecoverAgentOutput, RecoveryNeed, RecoveryResolution};
+#[cfg(not(target_arch = "wasm32"))]
 pub use runtime_error::{TreeRuntimeError, TreeRuntimeResult};
+#[cfg(not(target_arch = "wasm32"))]
+pub use tree_store::MemoryTreeStore;
 pub use tree_store::{
-    MemoryTreeStore, PersistedTree, Revision, TreeStore, TreeStoreError, TreeStoreErrorKind,
-    fence_revision, prove_write,
+    PersistedTree, Revision, TreeStore, TreeStoreError, TreeStoreErrorKind, fence_revision,
+    prove_write,
 };
 #[cfg(test)]
 mod base_pin_recovery_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod test_support;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub use crate::workspace::vcs_fixtures;
+#[cfg(not(target_arch = "wasm32"))]
 mod workspaces;
 
 impl ProductAgentTree {
@@ -1023,6 +1162,7 @@ impl ProductAgentTree {
         self.attempts.get(attempt_id)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn current_attempt_mut(&mut self, agent_id: &str) -> Option<&mut AttemptRecord> {
         let attempt_id = self.nodes.get(agent_id)?.attempt_id.clone()?;
         self.attempts.get_mut(&attempt_id)
@@ -1030,6 +1170,7 @@ impl ProductAgentTree {
 
     /// `expected_attempt_id` fences a request to the attempt the
     /// caller saw; a re-tasked node refuses with `attempt_mismatch`.
+    #[cfg(not(target_arch = "wasm32"))]
     fn require_expected_attempt(
         &self,
         agent_id: &str,
@@ -1068,6 +1209,7 @@ impl ProductAgentTree {
     /// its work away; a caller that sees it true outside that window has
     /// stranded something.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn owes_effects(&self) -> bool {
         !self.effects.is_empty()
     }
@@ -1079,6 +1221,7 @@ impl ProductAgentTree {
     /// acknowledging is refused rather than allowed to overwrite.
     pub fn acknowledge_revision(&mut self, revision: Revision) {
         self.stored_revision = revision.value();
+        #[cfg(not(target_arch = "wasm32"))]
         self.publish_workspace_generations();
     }
 
@@ -1120,12 +1263,14 @@ impl ProductAgentTree {
         &self.retired_children
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn grant(&self, id: &str) -> Result<&TopologyGrant, TopologyError> {
         self.grants
             .get(id)
             .ok_or_else(|| TopologyError::new(TopologyErrorCode::GrantDenied, "grant is missing"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn require_live(&self) -> Result<(), TopologyError> {
         match self.state {
             // A stored `restored_paused` reads as live (the reopen law).
@@ -1143,6 +1288,7 @@ impl ProductAgentTree {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn require_live_or_terminal_cleanup(&self) -> Result<(), TopologyError> {
         match self.state {
             TreeAdmissionState::Live
@@ -1156,6 +1302,7 @@ impl ProductAgentTree {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn bound_text(&self, value: &str) -> Result<(), TopologyError> {
         if value.len() > MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES {
             return Err(TopologyError::new(
@@ -1166,6 +1313,7 @@ impl ProductAgentTree {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn can_list(&self, grant: &TopologyGrant, id: &str) -> bool {
         grant.visible_ids.iter().any(|item| item == id)
             || grant.message_peers.iter().any(|item| item == id)
@@ -1194,6 +1342,7 @@ impl ProductAgentTree {
         out
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn collect_subtree(&self, id: &str, out: &mut Vec<String>) {
         out.push(id.to_owned());
         let children: Vec<_> = self
@@ -1211,6 +1360,7 @@ impl ProductAgentTree {
         self.revision = self.revision.saturating_add(1);
         // a settle, seal, question, mail, or steer wakes a
         // waiting parent instead of leaving it parked on the next poll tick.
+        #[cfg(not(target_arch = "wasm32"))]
         self.notify.notify_waiters();
     }
 
@@ -1228,6 +1378,7 @@ impl ProductAgentTree {
 
     /// Attempts a crash abandoned are refunded: the attempt did not fail on
     /// its merits, so it does not spend the tree's budget.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn attempts_spent(&self) -> usize {
         self.attempts
             .values()
@@ -1242,16 +1393,19 @@ impl ProductAgentTree {
     }
 
     /// Spent attempts opened since the root's current prompt began.
+    #[cfg(not(target_arch = "wasm32"))]
     fn attempts_this_prompt(&self) -> usize {
         self.attempts_spent()
             .saturating_sub(self.prompt_attempt_base)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn attempt_budget_exhausted(&self) -> bool {
         self.attempts_this_prompt() >= self.max_attempts
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn operation_request<T: Serialize>(
     tool_name: &str,
     request: &T,
@@ -1275,19 +1429,20 @@ fn operation_request<T: Serialize>(
     Ok((digest, compact))
 }
 
-fn valid_id(value: &str) -> bool {
+pub(super) fn valid_id(value: &str) -> bool {
     (1..=ID_PATTERN_MAX).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn next_child_id(
     floor: u32,
     tree_id: &str,
     nodes: &BTreeMap<String, NodeRecord>,
     workspaces: &BTreeMap<String, WorkspaceRecord>,
-    minting: &BTreeSet<String>,
+    #[cfg(not(target_arch = "wasm32"))] minting: &BTreeSet<String>,
     jj_copy_dirs: &BTreeSet<String>,
 ) -> String {
     let mut n = floor.saturating_add(1);
@@ -1309,14 +1464,17 @@ fn next_child_id(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn copy_id(tree_id: &str, agent_id: &str) -> String {
     crate::workspace::occupancy_vcs::copy_names(&digest_text(tree_id)[..8], agent_id).dir
 }
 
 /// The exact root dialect the portable V2 subset requires.
+#[cfg(not(target_arch = "wasm32"))]
 pub const OUTPUT_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// The copyable shape quoted by the `spawn_agent` advice and every refusal.
+#[cfg(not(target_arch = "wasm32"))]
 pub const OUTPUT_SCHEMA_EXAMPLE: &str =
     r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#;
 
@@ -1325,6 +1483,7 @@ pub const OUTPUT_SCHEMA_EXAMPLE: &str =
 /// The message is the model's only repair instruction: the Code Mode `exec`
 /// catalog renders nested tools as TypeScript declarations and drops per-field
 /// descriptions, so a content-free code is unrecoverable in that composition.
+#[cfg(not(target_arch = "wasm32"))]
 fn output_schema_error(detail: &str) -> TopologyError {
     TopologyError::new(
         TopologyErrorCode::SchemaMismatch,
@@ -1350,6 +1509,7 @@ fn output_schema_error(detail: &str) -> TopologyError {
 /// handed to the child, so the child is told exactly the closed contract its
 /// `submit_result` is validated against. `additionalProperties: true` is the
 /// one omission that cannot be filled in truthfully, so it is refused by name.
+#[cfg(not(target_arch = "wasm32"))]
 fn normalize_output_schema(value: &mut serde_json::Value, root: bool) -> Result<(), TopologyError> {
     let Some(object) = value.as_object_mut() else {
         return Ok(());
@@ -1403,6 +1563,7 @@ fn normalize_output_schema(value: &mut serde_json::Value, root: bool) -> Result<
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn admit_output_schema(raw: &str) -> Result<(String, String), TopologyError> {
     let mut value: serde_json::Value =
         serde_json::from_str(raw).map_err(|_| output_schema_error("is not JSON"))?;
@@ -1436,6 +1597,7 @@ fn admit_output_schema(raw: &str) -> Result<(String, String), TopologyError> {
     Ok((frozen, schema.digest().to_string()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn validate_output_json(schema_json: &str, output_json: &str) -> Result<(), TopologyError> {
     let value: serde_json::Value = serde_json::from_str(schema_json).map_err(|_| {
         TopologyError::new(
@@ -1458,6 +1620,7 @@ fn validate_output_json(schema_json: &str, output_json: &str) -> Result<(), Topo
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn canonical_json<T: Serialize>(value: &T) -> Result<String, TopologyError> {
     serde_json::to_string(value).map_err(|_| {
         TopologyError::new(
@@ -1469,9 +1632,11 @@ fn canonical_json<T: Serialize>(value: &T) -> Result<String, TopologyError> {
 
 /// How much of a child's `output_json` a pushed `result` envelope carries.
 /// The payload itself is on the wait row; this is the transcript preview.
+#[cfg(not(target_arch = "wasm32"))]
 const RESULT_MAIL_OUTPUT_BYTES: usize = 1024;
 
 /// The first non-blank line of `text`, truncated on a character boundary.
+#[cfg(not(target_arch = "wasm32"))]
 fn first_line_bounded(text: &str, limit: usize) -> String {
     let line = text
         .lines()
@@ -1482,6 +1647,7 @@ fn first_line_bounded(text: &str, limit: usize) -> String {
 }
 
 /// The wire spelling of an attempt status, for host-authored mail bodies.
+#[cfg(not(target_arch = "wasm32"))]
 const fn attempt_status_label(status: AttemptStatus) -> &'static str {
     match status {
         AttemptStatus::Running => "running",
@@ -1500,12 +1666,14 @@ const fn attempt_status_label(status: AttemptStatus) -> &'static str {
 /// How much of a mail body an `InboxMail` row carries. The whole body stays on
 /// the mail record; this is what `list_agents` shows a caller that has no
 /// session delivery (the root, or a hub between turns).
+#[cfg(not(target_arch = "wasm32"))]
 const INBOX_BODY_BYTES: usize = 2048;
 
 #[cfg(test)]
 use plakous_host_protocol::topology::MAX_MESSAGE_BYTES;
 
 /// `text` truncated on a character boundary.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bounded_text(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
@@ -1520,11 +1688,13 @@ pub(crate) fn bounded_text(text: &str, limit: usize) -> String {
 pub use records::{
     AbandonedChildTurn, AttemptFailure, AttemptRecord, BlockedReason, CandidateKind,
     CandidateRecord, DiscardWorkspaceOutput, EpochRebindRefusal, FoldAnchor, InboxMail,
-    ListAgentsOutput, MailDisposition, MailDurableState, MailRecord, MintHook, NodeRecord,
-    OperationRecord, SendMessageOutput, Settled, SpawnAgentOutput, SubmitResultOutput,
-    UnmintTicket, UsageRow, WaitAgentRow, WaitReceiptSettlement, WaitWakeReason, WorkspaceReceipt,
-    WorkspaceRecord, is_spawn_runner_read_refusal,
+    MailDisposition, MailDurableState, MailRecord, NodeRecord, OperationRecord, SpawnAgentOutput,
+    SubmitResultOutput, UnmintTicket, UsageRow, WaitReceiptSettlement, WaitWakeReason,
+    WorkspaceReceipt, WorkspaceRecord, is_spawn_runner_read_refusal,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use records::{ListAgentsOutput, MintHook, SendMessageOutput, Settled, WaitAgentRow};
 
 #[cfg(any(test, feature = "test-support"))]
+#[cfg(not(target_arch = "wasm32"))]
 mod test_fixtures;

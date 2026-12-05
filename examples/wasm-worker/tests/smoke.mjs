@@ -4,12 +4,14 @@ import { copyFile, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { assertTree } from "./assert-tree.mjs";
 
 const [workerd, bundle] = process.argv.slice(2);
 const example = new URL("../", import.meta.url);
 await copyFile(new URL("worker.mjs", example), join(bundle, "worker.mjs"));
 await copyFile(new URL("sql.mjs", example), join(bundle, "sql.mjs"));
 await copyFile(new URL("chunk-proof.mjs", example), join(bundle, "chunk-proof.mjs"));
+await copyFile(new URL("tree-proof.mjs", example), join(bundle, "tree-proof.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
 await copyFile(new URL("tests/gateway.mjs", example), join(bundle, "gateway-fixture.mjs"));
 const wasm = "plakous_wasm_worker_bg.wasm";
@@ -21,6 +23,7 @@ const modules = [
     ["sql.mjs", "esModule"],
     ["chunk-proof.mjs", "esModule"],
     ["gateway.mjs", "esModule"],
+    ["tree-proof.mjs", "esModule"],
     ["plakous_wasm_worker.js", "esModule"],
     [wasm, "wasm"],
     ...snippets.map(name => ["snippets/" + name, "esModule"]),
@@ -29,9 +32,11 @@ const modules = [
 async function run(mode, checkDurable) {
     const storage = checkDurable
         ? 'durableObjectStorage = (localDisk = "disk"), durableObjectNamespaces = [' +
-            '(className = "DurableSessionProof", uniqueKey = "offline-durable-session", enableSql = true)], '
+            '(className = "DurableSessionProof", uniqueKey = "offline-durable-session", enableSql = true), ' +
+            '(className = "DurableTreeProof", uniqueKey = "offline-durable-tree", enableSql = true)], '
         : "";
-    const binding = checkDurable ? ', (name = "SESSIONS", durableObjectNamespace = "DurableSessionProof")' : "";
+    const binding = checkDurable ? ', (name = "SESSIONS", durableObjectNamespace = "DurableSessionProof"), ' +
+        '(name = "TREES", durableObjectNamespace = "DurableTreeProof")' : "";
     const disk = checkDurable ? '(name = "disk", disk = (path = "durable", writable = true)), ' : "";
     const config = 'using Workerd = import "/workerd/workerd.capnp";\n' +
         "const config :Workerd.Config = (" +
@@ -86,7 +91,13 @@ async function run(mode, checkDurable) {
                 const {locator: _, ...evidence} = value;
                 console.log("workerd durable " + stage + " passed: " + JSON.stringify(evidence));
                 return value;
-            }, async () => (await fetch(local("fixture", "/counts"))).json());
+            }, async () => (await fetch(local("fixture", "/counts"))).json(), async stage => {
+                const response = await fetch(local("proof", "/tree?stage=" + stage), {signal: AbortSignal.timeout(15000)});
+                const report = await response.text();
+                assert.equal(response.status, 200, report);
+                console.log("workerd coordinator tree " + stage + " passed");
+                return JSON.parse(report);
+            });
         }
         if (mode === "normal") {
             for (let i = 0; i < 2; i += 1) {
@@ -150,7 +161,9 @@ async function run(mode, checkDurable) {
 
 for (const mode of ["normal", "retry", "malformed", "truncated", "redirect"]) await run(mode);
 await mkdir(join(bundle, "durable"));
-const created = await run("durable-create", async (request, counts) => {
+const {created, tree} = await run("durable-create", async (request, counts, treeRequest) => {
+    const tree = await treeRequest("create");
+    assertTree(tree);
     const rolledBack = await request("rollback");
     assert.equal(rolledBack.refused, true);
     assert.ok(rolledBack.rollbacks >= 1);
@@ -160,11 +173,14 @@ const created = await run("durable-create", async (request, counts) => {
     assert.equal(created.lostAcknowledgements, 1);
     assert.ok(created.receiptLookupsAfterLoss >= 1);
     assert.equal((await counts()).requests, 1);
-    return created;
+    return {created, tree};
 });
 // The previous workerd process is gone. Reuse only the persisted database and
 // the locator returned by the first request, never a JS or Wasm store handle.
-await run("durable-reopen", async (request, counts) => {
+await run("durable-reopen", async (request, counts, treeRequest) => {
+    assert.deepEqual(await treeRequest("reopen"), {
+        ...tree.wide, activation: "9007199254740995", fence: "9007199254740995",
+    });
     const reopened = await request("reopen", created.locator);
     assert.deepEqual(reopened.readback, ["first question", "first café"]);
     assert.equal(reopened.before, created.feed);

@@ -1,8 +1,9 @@
-import { DurableProof, gateway_version, initSync, run_gateway_proof, run_proof } from "./plakous_wasm_worker.js";
+import { DurableProof, TreeProof, gateway_version, initSync, run_gateway_proof, run_proof } from "./plakous_wasm_worker.js";
 import wasm from "./plakous_wasm_worker_bg.wasm";
 import { sqlHost } from "./sql.mjs";
 import { checkChunks, fillOrdinaryBudget } from "./chunk-proof.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
+import { testTree } from "./tree-proof.mjs";
 
 let gatewayInstalled = false;
 
@@ -17,6 +18,9 @@ export default {
             const name = stage === "recover" ? "interrupt" :
                 stage === "create" || stage === "reopen" ? "session" : stage;
             return env.SESSIONS.get(env.SESSIONS.idFromName(name)).fetch(request);
+        }
+        if (url.pathname === "/tree" && env.TREES) {
+            return env.TREES.get(env.TREES.idFromName("tree")).fetch(request);
         }
         const path = url.pathname;
         if (!["/proof", "/gateway-proof"].includes(path)) {
@@ -40,6 +44,22 @@ export default {
         }
     },
 };
+
+export class DurableTreeProof {
+    constructor(state) {
+        this.storage = state.storage;
+    }
+
+    fetch(request) {
+        try {
+            initSync({module: wasm});
+            const stage = new URL(request.url).searchParams.get("stage");
+            return Response.json(testTree(this.storage, TreeProof, stage));
+        } catch (error) {
+            return new Response(String(error), {status: 500});
+        }
+    }
+}
 
 export class DurableSessionProof {
     constructor(state) {

@@ -1,6 +1,6 @@
-# Offline Worker session and gateway proofs
+# Offline Worker session, gateway and coordinator-store proofs
 
-This external facade consumer links and runs under local workerd. It is not a
+This repository fixture links Plakous and `plakd-core` under local workerd. It is not a
 supported Plakous product target, a Worker deployment recipe, or a production
 durable host. It grants no process, filesystem, local tool, hosted tool, or subscription
 authority. It never makes a paid call.
@@ -100,6 +100,29 @@ chunk, total and error bytes. Its 8 s total, 3 s head and 2 s idle Fetch
 timeouts are fixture values, not real inference defaults.
 `SessionBackend::memory_with_clocks` uses fixed example storage limits.
 Dropping a pending request or body aborts Fetch.
+
+The tree proof is separate from the session DO. It uses
+`plakd_core::hosted::cloud::sql`, whose admission generation is the sole
+hosted tree custody fence; there is no release or break-glass custody.
+Node and workerd use the same Rust `TreeStore` implementation to commit a mail update and successor
+epoch together, inject an epoch write failure after the mail write, refuse
+an oversized row, and reject stale revision and generation writes. The
+fixture reads back runner placement and counters above JavaScript's safe
+integer range; workerd also reads them after a process restart. The DO store
+rejects rows over its encoded budget rather than truncating canonical data.
+
+The next product-store slice must compose its intent, receipt, cursor and
+projection changes with tree CAS in one coordinator transaction and admit
+the added schema. The coordinator must bind the callback to exactly one DO,
+advance the generation once on activation, restore tree rows before
+admitting work, and resume outstanding commands from alarms using stable
+operation identities and committed Line feed cursors. Delayed completions
+must prove the current generation before publishing; no cross-DO SQL
+transaction is available. This proof does not port the native workspace/driver
+recovery loop, route Line commands, or import a native product file.
+Production admission needs either to enforce the DO
+row budget before accepting work or to normalize/chunk snapshots and other
+large rows that can legally exceed it.
 
 The example does not require a native Tokio runtime, socket or TLS client.
 The dependency graph still enables Tokio's `rt` and `time` features for

@@ -128,6 +128,7 @@ impl ProductAgentTree {
     /// # Errors
     ///
     /// Returns an intent encoding refusal.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn mark_commands_behind_retention(&mut self, recipient: &str) -> Result<(), TopologyError> {
         let commands: Vec<_> = self
             .commands
@@ -162,6 +163,7 @@ impl ProductAgentTree {
     /// Whether the command has to be resubmitted under its identity because
     /// its original feed record may already have left retention.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn command_behind_retention(&self, command_id: &str) -> bool {
         self.operations
             .contains_key(&format!("plak:behind-retention:{command_id}"))
@@ -308,10 +310,12 @@ impl ProductAgentTree {
     /// replay; the elapsed time only grows, so it stays.
     /// An allocated child's locator is cleared and rebuilt from its immutable
     /// session association and that branch's feed headers.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn clear_feed_views(&mut self) {
         self.clear_scoped_feed_views(None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::orchestration::tree) fn clear_agent_feed_views(
         &mut self,
         agent: &str,
@@ -320,6 +324,7 @@ impl ProductAgentTree {
         self.clear_scoped_feed_views(Some((agent, session)));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn clear_scoped_feed_views(&mut self, scope: Option<(&str, &str)>) {
         self.compaction_views.retain(|id, _| {
             scope.is_some_and(|(agent, _)| {

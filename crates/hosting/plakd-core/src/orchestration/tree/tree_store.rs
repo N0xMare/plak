@@ -12,14 +12,17 @@
 //! implementation the conformance suite runs alongside it.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
 use plakous_host_protocol::topology::CandidateId;
 
 use super::{
-    CustodyClaim, CustodyError, CustodyHost, CustodyRecord, CustodyTake, HolderGone, HostInstance,
-    ProductAgentTree, TopologyError, TopologyErrorCode, TreeCustody, TreeHostedElsewhere,
+    CustodyClaim, CustodyRecord, ProductAgentTree, TopologyError, TopologyErrorCode, TreeCustody,
+    TreeHostedElsewhere,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{CustodyError, CustodyHost, CustodyTake, HolderGone, HostInstance};
 
 /// Why a [`TreeStore`] call failed. The kinds are distinguished because
 /// they need different answers: retry, fail closed, or reload and re-apply.
@@ -242,6 +245,14 @@ impl PersistedTree {
     pub fn rows(&self) -> &ProductAgentTree {
         &self.0
     }
+
+    /// Takes the exact stored image for coordinator-local transitions.
+    /// This does not reconcile an interrupted Line or restore turn owners.
+    #[cfg(target_arch = "wasm32")]
+    #[must_use]
+    pub fn into_rows(self) -> ProductAgentTree {
+        self.0
+    }
 }
 
 impl ProductAgentTree {
@@ -249,6 +260,7 @@ impl ProductAgentTree {
     /// `apply_reopen_law` to fence work that was in flight when the last
     /// process ended.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn reopen(persisted: PersistedTree) -> Self {
         let mut tree = persisted.0;
         tree.host_generation = tree.host_generation.saturating_add(1);
@@ -392,6 +404,7 @@ pub trait TreeStore: Send + Sync {
     /// # Errors
     ///
     /// The custody refusal or the store's refusal of the save.
+    #[cfg(not(target_arch = "wasm32"))]
     fn save_in_custody(&self, tree: &ProductAgentTree) -> Result<Revision, TreeStoreError> {
         super::with_custody(self.custody_port(), &tree.tree_id, |claim| {
             self.save(tree, claim)
@@ -405,6 +418,7 @@ pub trait TreeStore: Send + Sync {
     /// # Errors
     ///
     /// The custody refusal or the store's refusal of the delete.
+    #[cfg(not(target_arch = "wasm32"))]
     fn delete_in_custody(
         &self,
         tree_id: &str,
@@ -472,12 +486,14 @@ pub fn fence_revision(
 
 /// An in-process [`TreeStore`]: the rows of each tree, keyed by id. Runs the
 /// same conformance suite as the SQLite store.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct MemoryTreeStore {
     pub(super) trees: Mutex<BTreeMap<String, ProductAgentTree>>,
     pub(super) custody: Mutex<BTreeMap<String, CustodyRecord>>,
     scope: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for MemoryTreeStore {
     fn default() -> Self {
         static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -489,6 +505,7 @@ impl Default for MemoryTreeStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MemoryTreeStore {
     /// An empty in-process store.
     #[must_use]
@@ -497,6 +514,7 @@ impl MemoryTreeStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TreeStore for MemoryTreeStore {
     fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
         let trees = self
@@ -599,6 +617,7 @@ pub fn prove_write(
         .map_err(TreeStoreError::from)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MemoryTreeStore {
     fn with_custody<T>(
         &self,
@@ -612,6 +631,7 @@ impl MemoryTreeStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TreeCustody for MemoryTreeStore {
     fn custody_scope(&self) -> String {
         format!("memory:{}", self.scope)

@@ -20,8 +20,12 @@ neutral = false
 [dependencies]
 plakous-host-protocol.workspace = true
 serde_json.workspace = true
+serde = { workspace = true, features = ["derive"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+plakous = { workspace = true, features = ["store"] }
+sha2.workspace = true
+uuid.workspace = true
 js-sys = "0.3.106"
 wasm-bindgen = "0.2.129"
 
@@ -38,7 +42,6 @@ rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio
 base64 = { workspace = true }
 url.workspace = true
 tracing = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 shell-words = "1.1"
 toml.workspace = true
