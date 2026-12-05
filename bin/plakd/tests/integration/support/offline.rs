@@ -1173,7 +1173,8 @@ impl ChildRunner {
 
     /// The child runner of `fixture`, configured to serve its workspace and
     /// selected by its script. Nothing runs until [`Self::start`] or the
-    /// host's bridge starts the daemon.
+    /// host's bridge starts the daemon. Keep the normal idle grace so a
+    /// pause in fixture setup does not replace the daemon under test.
     pub(super) fn of(fixture: &Fixture) -> Self {
         let runner = Self::at(fixture);
         let directory = runner.home.join("runner");
@@ -1184,7 +1185,7 @@ impl ChildRunner {
         write_private(
             &directory.join("runner.toml"),
             &format!(
-                "roots = [{:?}]\nhosts = [{CHILD_RUNNER_HOST:?}]\npath = {:?}\nidle_exit_seconds = 20\n",
+                "roots = [{:?}]\nhosts = [{CHILD_RUNNER_HOST:?}]\npath = {:?}\n",
                 fixture
                     .workspace()
                     .canonicalize()
