@@ -115,7 +115,7 @@ paperwork or source-size quota. Canonical groups:
 | builds | plakd default (release) and maintainer resolutions, both sidecars and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
-| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and the Worker example compile with warnings denied |
+| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and the Worker example compile with warnings denied; the Node SQL harness runs when its host tools are available |
 | contracts | positive and negative external compile contracts |
 | tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal |
 | tests-parallel | offline nextest profile |
@@ -123,11 +123,10 @@ paperwork or source-size quota. Canonical groups:
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
 
-The opt-in `just wasm-worker` smoke links the fixture, runs the Node SQL
-transport-limit and wide-integer harness, and exercises fixture-backed
-Responses API-key memory and durable sessions under local workerd.
-Missing tools are reported separately for the two parts. Neither is
-live-provider or product-platform evidence.
+The opt-in `just wasm-worker` smoke runs the same Node SQL harness and
+exercises fixture-backed Responses API-key memory and durable sessions under
+local workerd. Missing tools are reported separately for the two parts.
+Neither is live-provider or product-platform evidence.
 
 Tiers are not nested. Fast is static and scoped parallel for touched
 packages; batch is static, standalone, contracts, scoped tooling/parallel,

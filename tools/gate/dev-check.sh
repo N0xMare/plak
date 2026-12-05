@@ -727,6 +727,7 @@ run_group() {
           || standalone_failed=1
       done <<<"$packages"
       run_wasm_portability_checks || standalone_failed=1
+      sh examples/wasm-worker/tests/smoke.sh --node-only || standalone_failed=1
       return "$standalone_failed" ;;
     builds)
       echo "== release resolution (default plakd features) =="

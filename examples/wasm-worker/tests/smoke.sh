@@ -8,13 +8,26 @@ bindgen_version=0.2.129
 node=${PLAK_WASM_NODE:-node}
 workerd=${PLAK_WASM_WORKERD:-workerd}
 bindgen=${PLAK_WASM_BINDGEN:-wasm-bindgen}
+mode=${1:-}
+case "$mode" in
+    ''|--node-only) ;;
+    *) printf 'usage: %s [--node-only]\n' "$0" >&2; exit 2 ;;
+esac
+
 skip_both() {
     printf 'SKIP wasm-worker Node transport harness: %s\n' "$1"
-    printf 'SKIP wasm-worker workerd smoke: %s\n' "$1"
+    if [ "$mode" != --node-only ]; then
+        printf 'SKIP wasm-worker workerd smoke: %s\n' "$1"
+    fi
     exit 0
 }
-command -v "$node" >/dev/null || skip_both "Node.js 22+ is not on PATH"
-"$node" -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)' || skip_both "Node.js 22+ is required"
+command -v "$node" >/dev/null || skip_both "Node.js is not on PATH"
+node_sql=false
+if "$node" -e 'if (typeof require("node:sqlite").StatementSync.prototype.setReturnArrays !== "function") process.exit(1)' >/dev/null 2>&1; then
+    node_sql=true
+elif [ "$mode" = --node-only ]; then
+    skip_both "node:sqlite with StatementSync.setReturnArrays is required"
+fi
 command -v "$bindgen" >/dev/null || skip_both "wasm-bindgen $bindgen_version is not on PATH"
 [ "$("$bindgen" --version)" = "wasm-bindgen $bindgen_version" ] || skip_both "wasm-bindgen $bindgen_version is required"
 cd "$example"
@@ -27,11 +40,12 @@ bundle=$(mktemp -d)
 trap 'rm -rf -- "$bundle"' EXIT
 "$bindgen" --target web --out-dir "$bundle" "$target_dir/wasm32-unknown-unknown/release/plakous_wasm_worker.wasm"
 printf '%s\n' '{"type":"module"}' > "$bundle/package.json"
-if "$node" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major === 22 && minor < 16) process.exit(1); require("node:sqlite")' >/dev/null 2>&1; then
+if [ "$node_sql" = true ]; then
     "$node" "$example/tests/sql-port.mjs" "$bundle"
 else
-    printf '%s\n' 'SKIP wasm-worker Node transport harness: Node.js 22.16+ with node:sqlite is required'
+    printf '%s\n' 'SKIP wasm-worker Node transport harness: node:sqlite with StatementSync.setReturnArrays is required'
 fi
+if [ "$mode" = --node-only ]; then exit 0; fi
 if command -v "$workerd" >/dev/null && [ "$("$workerd" --version)" = "workerd $worker_version" ]; then
     "$node" "$example/tests/smoke.mjs" "$(command -v "$workerd")" "$bundle"
 else
