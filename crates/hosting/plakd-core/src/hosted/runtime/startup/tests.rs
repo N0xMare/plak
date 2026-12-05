@@ -280,7 +280,7 @@ use crate::hosted::runtime::*;
 #[test]
 fn an_archived_record_never_opens_or_creates_a_runtime() {
     let root = tempfile::tempdir().unwrap();
-    let executor = plakous::application::ApplicationExecutor::new().unwrap();
+    let executor = ApplicationExecutor::new().unwrap();
     let (mut config, _) = test_support::fresh_injected_attached_host(root.path());
     config.session.archived = true;
     let refused = executor
@@ -993,7 +993,7 @@ struct ReopenFixture {
     root: tempfile::TempDir,
     workspace: PathBuf,
     controller: plakous_offline_crash_harness::BoundaryController,
-    executor: plakous::application::ApplicationExecutor,
+    executor: ApplicationExecutor,
 }
 
 impl ReopenFixture {
@@ -1011,7 +1011,7 @@ impl ReopenFixture {
             root,
             workspace,
             controller,
-            executor: plakous::application::ApplicationExecutor::new().unwrap(),
+            executor: ApplicationExecutor::new().unwrap(),
         }
     }
 

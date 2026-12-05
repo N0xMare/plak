@@ -1529,7 +1529,7 @@ fn idle_context_names_prepared_tools_until_a_model_rebind() {
     .unwrap()
     .target_binding();
     let primary = injection.runtime.clone();
-    injection.runtime = std::sync::Arc::new(move |role| {
+    injection.runtime = Arc::new(move |role| {
         if role == RuntimeRole::Rebind {
             plakous_offline_crash_harness::runtime_binding_for_account(
                 &workspace,

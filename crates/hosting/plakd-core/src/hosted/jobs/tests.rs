@@ -822,7 +822,7 @@ fn first_root_open_sweeps_week_old_files_and_empty_session_directories() -> Test
     }
     let week = std::time::SystemTime::now()
         - plakous_tools::JOB_OUTPUT_STALE_AGE
-        - std::time::Duration::from_secs(60);
+        - Duration::from_secs(60);
     let layout = "00000000-0000-0000-0000-000000000702-p1-0123456789abcdef.log";
     let (week_old, fresh) = (old_session.join(layout), live.join(layout));
     // Names outside the job layout are never swept, however old.
