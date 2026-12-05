@@ -672,11 +672,17 @@ On macOS, the UI-only reload command is
 Before upgrading from runner protocol 9 to 10, use the protocol 9 source build
 to finish or stop live jobs on the home-local runner and on every paired runner.
 Let the source host observe and record their final outcomes before switching
-builds. Do not rely on the new host's embedded startup check to find a v9
-home-local daemon, or on retention to readopt v9 jobs. Upgrade the host and
-paired runners to the matching v10 protocol, revision and flavor before reopening
-their placements. If a v9 runner still holds jobs, settle them with the source
-build; do not start replacements based on the v10 runner's inventory.
+builds. Open the affected sessions with the source host so it can record and
+consume terminal receipts. Run the v9 `plakd runner ps` and
+`plakd runner ps <name>` for every paired runner; verify that none reports
+foreground work or held or orphaned jobs. The new build checks the obsolete
+home-local runner and local retention endpoints before activating an install
+or qualifying a reopen; it cannot substitute for checking a paired machine.
+Upgrade the host and paired runners to the matching v10 protocol, revision
+and flavor before reopening their placements. If activation or transfer
+refuses because an obsolete protocol still holds work, use the retained v9
+source binaries and host to finish or stop it and record the outcomes, then
+retry the upgrade. Do not start replacements based on the v10 inventory.
 
 For a change of revision or flavor within the same runner protocol,
 runner job retention keeps promoted jobs on their original daemon.
