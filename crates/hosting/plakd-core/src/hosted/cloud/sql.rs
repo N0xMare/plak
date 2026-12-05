@@ -136,6 +136,7 @@ pub use crate::sql_i64;
 
 /// Operations available inside a synchronous transaction. Statements are
 /// trusted single statements, with numbered bindings and no transaction SQL.
+/// Do not use embedded semicolons or question marks outside numbered binds.
 pub trait Sql {
     /// Runs one statement, returning SQLite's immediate affected-row count.
     fn run(&self, statement: &str, binds: &[Bind<'_>]) -> Result<usize, Error>;
@@ -202,7 +203,10 @@ fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
     }
     if statement.len() > 100_000
         || binds.len() > 100
-        || binds.iter().map(|bind| bind.bytes()).sum::<usize>() > ROW_BUDGET
+        || binds
+            .iter()
+            .fold(0usize, |bytes, bind| bytes.saturating_add(bind.bytes()))
+            > ROW_BUDGET
     {
         return Err(Error::Limit);
     }
