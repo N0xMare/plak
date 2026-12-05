@@ -544,8 +544,8 @@ pub use plakous::gateway::server::ServiceFuture
 pub use plakous::gateway::server::new_instance
 pub struct plakous::gateway::server::InProcessGateway
 impl plakous::gateway::server::InProcessGateway
-pub fn plakous::gateway::server::InProcessGateway::endpoint(plakous::gateway::server::LocalCustody, plakous_providers::transport::native::Client) -> plakous_providers::transport::relay::GatewayEndpoint
-pub fn plakous::gateway::server::InProcessGateway::endpoint_for(&plakous_providers::transport::relay_server::RelayServer<Self>) -> plakous_providers::transport::relay::GatewayEndpoint
+pub fn plakous::gateway::server::InProcessGateway::endpoint(plakous::gateway::server::LocalCustody, plakous_providers::transport::native::Client) -> plakous_providers::transport::relay::native::GatewayEndpoint
+pub fn plakous::gateway::server::InProcessGateway::endpoint_for(&plakous_providers::transport::relay_server::RelayServer<Self>) -> plakous_providers::transport::relay::native::GatewayEndpoint
 pub const fn plakous::gateway::server::InProcessGateway::new(plakous::gateway::server::LocalCustody) -> Self
 pub fn plakous::gateway::server::InProcessGateway::server(plakous::gateway::server::LocalCustody, plakous_providers::transport::native::Client) -> plakous_providers::transport::relay_server::RelayServer<Self>
 impl core::fmt::Debug for plakous::gateway::server::InProcessGateway
@@ -668,11 +668,12 @@ impl<A> !core::panic::unwind_safe::RefUnwindSafe for plakous::gateway::Custodied
 impl<A> !core::panic::unwind_safe::UnwindSafe for plakous::gateway::CustodiedKeySource<A>
 pub struct plakous::gateway::GatewayCustody
 impl plakous::gateway::GatewayCustody
-pub fn plakous::gateway::GatewayCustody::connect(plakous_providers::transport::relay::GatewayEndpoint, core::option::Option<plakous_providers::transport::sensitive::SensitiveBytes>, fn(&str) -> core::option::Option<&'static [&'static str]>) -> core::result::Result<Self, plakous_providers::transport::error::ConfigError>
+pub fn plakous::gateway::GatewayCustody::connect(plakous_providers::transport::relay::native::GatewayEndpoint, core::option::Option<plakous_providers::transport::sensitive::SensitiveBytes>, fn(&str) -> core::option::Option<&'static [&'static str]>) -> core::result::Result<Self, plakous_providers::transport::error::ConfigError>
 pub const fn plakous::gateway::GatewayCustody::custodian(&self) -> &alloc::sync::Arc<plakous_providers::auth::custody::gateway::GatewayCustodian>
 pub fn plakous::gateway::GatewayCustody::custody(&self) -> plakous::custody::Custody
 pub fn plakous::gateway::GatewayCustody::key_source<A>(&self, &str, plakous_providers::auth::api_key::generation::CredentialProviderTag, impl core::convert::Into<alloc::string::String>, core::option::Option<alloc::string::String>, A) -> core::result::Result<plakous::gateway::CustodiedKeySource<A>, plakous_providers::auth::custody::CustodyError>
 pub fn plakous::gateway::GatewayCustody::transport(&self) -> plakous_providers::transport::route_transport::RouteTransport
+pub fn plakous::gateway::GatewayCustody::with_http_transport(alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, plakous_providers::transport::sensitive::SensitiveBytes, fn(&str) -> core::option::Option<&'static [&'static str]>) -> core::result::Result<Self, plakous_providers::transport::error::ConfigError>
 impl plakous::gateway::GatewayCustody
 pub async fn plakous::gateway::GatewayCustody::prepare_api_canary(&self, &str, &str, bool) -> core::result::Result<plakous::gateway::PreparedApiCanary, plakous::gateway::ApiCanaryFailure>
 impl plakous::gateway::GatewayCustody
@@ -48470,9 +48471,11 @@ pub struct plakous_providers::transport::relay::RelayClient
 impl plakous_providers::transport::relay::RelayClient
 pub async fn plakous_providers::transport::relay::RelayClient::call(&self, plakous_providers::gateway::protocol::Endpoint, alloc::vec::Vec<u8>, &plakous_providers::transport::ExchangeControl) -> core::result::Result<alloc::vec::Vec<u8>, plakous_providers::transport::relay::RelayCallError>
 pub fn plakous_providers::transport::relay::RelayClient::call_control() -> plakous_providers::transport::ExchangeControl
-pub fn plakous_providers::transport::relay::RelayClient::new(plakous_providers::transport::relay::GatewayEndpoint, core::option::Option<plakous_providers::transport::SensitiveBytes>) -> core::result::Result<Self, plakous_providers::transport::ConfigError>
 pub async fn plakous_providers::transport::relay::RelayClient::require_version(&self, u16, &plakous_providers::transport::ExchangeControl) -> core::result::Result<(), plakous_providers::transport::relay::RelayCallError>
 pub async fn plakous_providers::transport::relay::RelayClient::version(&self, &plakous_providers::transport::ExchangeControl) -> core::result::Result<u16, plakous_providers::transport::relay::RelayCallError>
+pub fn plakous_providers::transport::relay::RelayClient::with_http_transport(alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, plakous_providers::transport::SensitiveBytes) -> core::result::Result<Self, plakous_providers::transport::ConfigError>
+impl plakous_providers::transport::relay::RelayClient
+pub fn plakous_providers::transport::relay::RelayClient::new(plakous_providers::transport::relay::GatewayEndpoint, core::option::Option<plakous_providers::transport::SensitiveBytes>) -> core::result::Result<Self, plakous_providers::transport::ConfigError>
 impl core::fmt::Debug for plakous_providers::transport::relay::RelayClient
 pub fn plakous_providers::transport::relay::RelayClient::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl !core::marker::Freeze for plakous_providers::transport::relay::RelayClient

@@ -19,6 +19,7 @@ PROFILES = (
     ("native-openai", "openai", None),
     ("native-full", "full", None),
     ("wasm-worker", "openai,store", "wasm32-unknown-unknown"),
+    ("wasm-gateway-client", "gateway-client", "wasm32-unknown-unknown"),
 )
 
 

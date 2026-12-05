@@ -16797,7 +16797,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for plakous_model::authority_acqui
 impl !core::panic::unwind_safe::UnwindSafe for plakous_model::authority_acquisition::Check
 pub async fn plakous_model::authority_acquisition::backoff(core::time::Duration, core::time::Duration)
 pub async fn plakous_model::authority_acquisition::refuse(plakous_model::RuntimeModelAuthorityError)
-pub fn plakous_model::authority_acquisition::wait_deadline(std::time::Instant) -> core::option::Option<std::time::Instant>
+pub fn plakous_model::authority_acquisition::wait_deadline(plakous_model::local::Instant) -> core::option::Option<plakous_model::local::Instant>
 pub type plakous_model::authority_acquisition::Step = core::ops::control_flow::ControlFlow<(core::result::Result<plakous_model::RuntimeModelAuthority, plakous_model::RuntimeModelAuthorityError>, bool), plakous_model::authority_acquisition::Backoff>
 pub mod plakous_model::local
 pub struct plakous_model::local::AbortOnDrop(pub futures_util::abortable::AbortHandle)
@@ -34622,13 +34622,13 @@ impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::transport::C
 impl core::panic::unwind_safe::UnwindSafe for plakous_providers::transport::ConnectAttempts
 pub struct plakous_providers::transport::ExchangeControl
 impl plakous_providers::transport::ExchangeControl
-pub const fn plakous_providers::transport::ExchangeControl::body_deadline(&self) -> core::option::Option<std::time::Instant>
+pub const fn plakous_providers::transport::ExchangeControl::body_deadline(&self) -> core::option::Option<plakous_model::runtime::local::Instant>
 pub const fn plakous_providers::transport::ExchangeControl::cancellation(&self) -> &plakous_providers::transport::CancellationToken
-pub const fn plakous_providers::transport::ExchangeControl::deadline(&self) -> std::time::Instant
-pub fn plakous_providers::transport::ExchangeControl::new(std::time::Instant) -> Self
-pub const fn plakous_providers::transport::ExchangeControl::streaming(std::time::Instant, plakous_providers::transport::CancellationToken) -> Self
-pub const fn plakous_providers::transport::ExchangeControl::with_body_deadline(self, core::option::Option<std::time::Instant>) -> Self
-pub const fn plakous_providers::transport::ExchangeControl::with_cancellation(std::time::Instant, plakous_providers::transport::CancellationToken) -> Self
+pub const fn plakous_providers::transport::ExchangeControl::deadline(&self) -> plakous_model::runtime::local::Instant
+pub fn plakous_providers::transport::ExchangeControl::new(plakous_model::runtime::local::Instant) -> Self
+pub const fn plakous_providers::transport::ExchangeControl::streaming(plakous_model::runtime::local::Instant, plakous_providers::transport::CancellationToken) -> Self
+pub const fn plakous_providers::transport::ExchangeControl::with_body_deadline(self, core::option::Option<plakous_model::runtime::local::Instant>) -> Self
+pub const fn plakous_providers::transport::ExchangeControl::with_cancellation(plakous_model::runtime::local::Instant, plakous_providers::transport::CancellationToken) -> Self
 pub const fn plakous_providers::transport::ExchangeControl::with_fresh_connection(self, bool) -> Self
 impl core::clone::Clone for plakous_providers::transport::ExchangeControl
 pub fn plakous_providers::transport::ExchangeControl::clone(&self) -> Self
