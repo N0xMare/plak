@@ -50991,7 +50991,10 @@ impl core::marker::UnsafeUnpin for plakous_runner::daemon::DaemonError
 impl !core::panic::unwind_safe::RefUnwindSafe for plakous_runner::daemon::DaemonError
 impl !core::panic::unwind_safe::UnwindSafe for plakous_runner::daemon::DaemonError
 pub async fn plakous_runner::daemon::bridge_stdio(&std::path::Path, impl core::ops::function::FnOnce() -> core::io::error::Result<()>, core::time::Duration) -> core::io::error::Result<()>
+pub fn plakous_runner::daemon::build_protocol(&str) -> core::option::Option<u32>
 pub fn plakous_runner::daemon::check_socket_path(&std::path::Path) -> core::io::error::Result<()>
+pub async fn plakous_runner::daemon::obsolete_machine_retained_jobs(&std::path::Path, u32) -> core::io::error::Result<bool>
+pub async fn plakous_runner::daemon::obsolete_retained_jobs(&std::path::Path, core::option::Option<&str>, u32) -> core::io::error::Result<bool>
 pub async fn plakous_runner::daemon::serve_socket(plakous_runner::RunnerService, &std::path::Path, core::time::Duration) -> core::result::Result<(), plakous_runner::daemon::DaemonError>
 pub async fn plakous_runner::daemon::serve_socket_with_retention(plakous_runner::RunnerService, &std::path::Path, &std::path::Path, core::time::Duration) -> core::result::Result<(), plakous_runner::daemon::DaemonError>
 pub fn plakous_runner::daemon::socket_path(&std::path::Path, &plakous_runner::protocol::VersionTriple) -> std::path::PathBuf
@@ -52083,6 +52086,8 @@ pub plakous_runner::protocol::HostFrame::Preempt::value: serde_json::value::Valu
 pub plakous_runner::protocol::HostFrame::Qualify
 pub plakous_runner::protocol::HostFrame::Qualify::host_id: alloc::string::String
 pub plakous_runner::protocol::HostFrame::Qualify::version: plakous_runner::protocol::VersionTriple
+pub plakous_runner::protocol::HostFrame::RenewOwnerLease
+pub plakous_runner::protocol::HostFrame::RenewOwnerLease::nonce: u64
 pub plakous_runner::protocol::HostFrame::Request(plakous_runner::protocol::Request)
 pub plakous_runner::protocol::HostFrame::Stream(plakous_runner::protocol::StreamFrame)
 pub plakous_runner::protocol::HostFrame::TransferOwner(plakous_runner::protocol::TransferOwner)
@@ -52197,6 +52202,9 @@ pub plakous_runner::protocol::RunnerFrame::NotSeen::request_id: alloc::string::S
 pub plakous_runner::protocol::RunnerFrame::OwnerFloors
 pub plakous_runner::protocol::RunnerFrame::OwnerFloors::floors: alloc::vec::Vec<plakous_runner::protocol::OwnerFloor>
 pub plakous_runner::protocol::RunnerFrame::OwnerFloors::request_id: alloc::string::String
+pub plakous_runner::protocol::RunnerFrame::OwnerLeaseRenewed
+pub plakous_runner::protocol::RunnerFrame::OwnerLeaseRenewed::nonce: u64
+pub plakous_runner::protocol::RunnerFrame::OwnerLeaseRenewed::renewed: bool
 pub plakous_runner::protocol::RunnerFrame::OwnerWitnessesForgotten
 pub plakous_runner::protocol::RunnerFrame::OwnerWitnessesForgotten::request_id: alloc::string::String
 pub plakous_runner::protocol::RunnerFrame::Pong
@@ -52218,6 +52226,7 @@ pub plakous_runner::protocol::RunnerFrame::StaleRequest::request_id: alloc::stri
 pub plakous_runner::protocol::RunnerFrame::Stream(plakous_runner::protocol::StreamFrame)
 pub plakous_runner::protocol::RunnerFrame::TransferAccepted
 pub plakous_runner::protocol::RunnerFrame::TransferAccepted::control_id: alloc::string::String
+pub plakous_runner::protocol::RunnerFrame::TransferAccepted::owner_lease_ms: u64
 pub plakous_runner::protocol::RunnerFrame::TransferAccepted::stopped: alloc::vec::Vec<plakous_runner::protocol::StoppedForeground>
 pub plakous_runner::protocol::RunnerFrame::TransferAccepted::unpromoted: alloc::vec::Vec<plakous_runner::protocol::UnpromotedProcess>
 pub plakous_runner::protocol::RunnerFrame::TransferRefused
