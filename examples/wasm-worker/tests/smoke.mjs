@@ -12,7 +12,6 @@ await copyFile(new URL("sql.mjs", example), join(bundle, "sql.mjs"));
 await copyFile(new URL("chunk-proof.mjs", example), join(bundle, "chunk-proof.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
 await copyFile(new URL("tests/gateway.mjs", example), join(bundle, "gateway-fixture.mjs"));
-await copyFile(new URL("../../deploy/cloudflare/host/gateway.mjs", example), join(bundle, "gateway.mjs"));
 const wasm = "plakous_wasm_worker_bg.wasm";
 const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
     .filter(name => name.endsWith(".mjs") || name.endsWith(".js"))
