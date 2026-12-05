@@ -4099,6 +4099,75 @@ The product warns if a live listing could not publish its snapshot and still
 returns the listing. A session-options read with no resolved subscription
 state home omits native model sections instead of refusing the picker.
 
+### 4.8 The hosted host (preview)
+
+The hosted host serves a plakd home from Cloudflare Workers and Durable
+Objects. The credential gateway and runners stay on owner machines.
+It runs the same `plakd-core` transitions and facade driver as
+the native host on a different substrate; it is not a second runtime.
+
+- **Objects.** A Worker routes requests. A **home object** holds the
+  stable home identity and home-wide state. One **tree object** per root
+  tree owns that tree's tree store and product rows.
+  One **line object** per agent line owns that line's runtime session
+  store and drives its single-agent turns. One **runner-link object** per
+  machine, in the separate runner-link Worker, carries edge runner traffic
+  only (chapter 04 §2.9). No object reads or writes another object's
+  storage.
+- **Cross-object protocol.** Objects talk only by RPC under a versioned
+  object protocol. A sender records each outgoing message in an outbox in
+  the same transaction as the state change that caused it, delivers it
+  after commit and redelivers from an alarm until a receipt arrives. The
+  sender's own generation never fences a committed outbox row: a
+  successor delivers its predecessor's rows unchanged. Fences are the
+  receiver's expectations carried in the message, such as an expected
+  line head, attempt or tree revision. The receiver applies each
+  message of a sender stream at most once, in sequence order, in one
+  transaction that stores its receipt. A repeat returns the stored
+  receipt, a gap returns the expected sequence, and a sequence at or below
+  the sender's acknowledgement watermark whose receipt was pruned returns
+  `already_applied`. A failed expectation stores a `fenced` receipt; it is
+  terminal for that message, which is never resent under a new sequence,
+  and the sender reconciles it against its own committed state. Receipts
+  carry the receiver's admitted revision and are kept until the sender's
+  watermark passes them. Live presentation deltas and directory rows are
+  latest-wins projections repaired by snapshot, not outbox traffic.
+- **Revisions.** The object protocol and each hosted store change
+  revision in two phases. Code that introduces revision N+1 reads N and
+  N+1 but writes N; a later deploy raises the write revision to N+1.
+  During a deferred
+  [code update](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/)
+  existing objects keep running the old code while new instances start
+  with the new code, so old and new objects talk to each other. A receiver
+  refuses a revision newer than it reads without writing, and the sender
+  retries later. Per stream, new messages use the lower of the local
+  write revision and the revision the receiver admitted in its last receipt,
+  defaulting to the previous revision until the first receipt. A receipt
+  advertises the highest revision the receiver reads, independent of the
+  revision used to encode the receipt. Already committed messages do not
+  change revision. Rolling code back across a written storage revision is an
+  unsupported incident that requires a fresh hosted home.
+- **Generations, deploys and timers.** Each object advances a durable
+  generation once at instance admission and rebuilds from its storage on
+  every wake; in-memory tasks, sockets and streams are never authority.
+  Deploys use deferred code updates; an immediate update is an incident
+  action. An object's single alarm serves the earliest row of its durable
+  timer table. Handlers are idempotent. A timer row is deleted in the
+  transaction that performs its effect; a redelivery timer is deleted when
+  its receipt is acknowledged. Timer rows belong to the generation that
+  wrote them; at admission a successor deletes its predecessor's rows and
+  derives the timers its committed state needs.
+- **Providers.** Line objects call the credential gateway. Hosted lines
+  require gateway protocol v3 and its recovery locator; a reset after
+  possible dispatch reattaches or settles as `OutcomeUnknown` under
+  chapter 01 §5.5 and never redispatches.
+- **Not hosted.** Code Mode, JavaScript and Python cells, MCP servers,
+  operator terminals, the web fetch tool, host-local files and VCS, home
+  skills and the telemetry store are absent; their requests refuse
+  visibly. Workspaces, VCS, processes and project context run on
+  runners, and every hosted session names a paired runner; there is no
+  `local` placement.
+
 ## 5. External client boundary
 
 The public product ships no terminal or web application client. Independently

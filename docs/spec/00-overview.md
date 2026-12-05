@@ -187,6 +187,7 @@ offline using export and import (chapter 02 §2.5.1).
 | Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | plakd | writes **14**, imports **14** and **13**, refuses **12** and older |
+| Hosted home and tree stores, object protocol (preview) | plakd | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Checkpoint component revisions are
@@ -258,6 +259,14 @@ restore native control of that line: native adoption refuses until its retained
 jobs are finished and consumed or explicitly disowned through a compatible
 retention endpoint. Unrelated native lines remain usable. This exception grants
 no cross-build native-store reader and changes no runtime schema or state key.
+
+Hosted line objects store runtime sessions under the runtime rules above:
+the same schema, format epochs and current-and-previous epoch reads. The
+hosted home and tree stores and the object protocol (chapter 02 §4.8)
+carry no compatibility claim across hosted homes; a change that is not an
+additive revision starts a fresh hosted home and moves sessions by export
+and import. Their revisions change in two phases, reading the next
+revision before writing it.
 
 ## How to read the rest of these docs
 

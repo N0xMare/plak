@@ -39,3 +39,26 @@ const _: fn(plakd_core::hosted::cloud::sql::DoDatabase) = |database| {
     let _ = ProductAgentTree::place_genesis_root;
     let _ = CellAgentBudget::for_snapshot(&OrchestrationSnapshot::unpinned("tuple"));
 };
+
+#[cfg(target_arch = "wasm32")]
+const _: fn(js_sys::Function) -> plakd_core::hosted::cloud::Result<()> = |host| {
+    use plakd_core::hosted::cloud::{
+        Expectations, Object, RevisionCodec,
+        sql::{Database as _, DoDatabase},
+    };
+
+    let database = DoDatabase::new(host)?;
+    database.transaction(|tx| {
+        let object = Object::admit(tx, "line".to_owned(), RevisionCodec::initial(1), 0)?;
+        let protocol = object.bind(tx)?;
+        protocol.enqueue(
+            "tree",
+            "committed-effect",
+            Expectations::default(),
+            0,
+            |_| Ok(serde_json::Value::Null),
+        )?;
+        let _ = protocol.next_alarm()?;
+        Ok(())
+    })
+};
