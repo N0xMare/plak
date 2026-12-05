@@ -457,8 +457,9 @@ plakd runner allow <host-id> --edge-key <host-public-key>
 plakd runner connect --edge
 ```
 
-The uplink starts the local daemon just as stdio does and reconnects while
-it is running. On the host, configure the edge table **instead of**
+The uplink reconnects automatically and starts the local daemon only when
+an authenticated host requests a bind. It does not restart a daemon that
+exits while idle. On the host, configure the edge table **instead of**
 `ssh` and `command`, then run `plakd runner pair build`:
 
 ```toml
@@ -469,8 +470,11 @@ edge_key_file = "/absolute/private-directory/edge.key"
 edge_token_file = "/absolute/private-directory/access.token"
 ```
 
-The native relay carries one host link per machine. Pair or run standalone
-`runner ps` when that link is not in use. Removing the runner's
+The native relay carries one host link per machine. A new authenticated
+leg replaces the old pair, so run `runner pair` or standalone `runner ps`
+only when the link is not in use. Qualification by `session check-reopen`
+requires a free host leg and an already running runner daemon; it does
+not replace the existing host link or start the daemon. Removing the runner's
 `edge.host_keys` entry or its matching `hosts` entry revokes that home;
 removing the host's pairing pin revokes the host side. Link loss never
 switches to SSH. To change transports, select the new transport in the

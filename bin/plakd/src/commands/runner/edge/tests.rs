@@ -1,7 +1,7 @@
 use super::*;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::sync::Arc;
-use tokio::io::{DuplexStream, duplex};
+use tokio::io::duplex;
 
 const HOME: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -167,6 +167,96 @@ async fn revocation_drops_an_idle_channel() {
     monitor.await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_link() {
+    let directory = private_dir();
+    let root = directory.path().canonicalize().unwrap();
+    let home = RunnerHome::of(&PlakPaths::explicit(root.clone()));
+    std::fs::create_dir(home.root()).unwrap();
+    let route = relay("fixture-machine", HOME);
+    let [host_key, _] = two_keys();
+    let host_pin = keys::encoded_public(&host_key).unwrap();
+    let runner_key_file = root.join("key");
+    let runner_pin = keys::generate(&runner_key_file, false).unwrap();
+    let runner_key = keys::load(&runner_key_file).unwrap();
+    std::fs::write(
+        home.config_path(),
+        format!(
+            "hosts = [{HOME:?}]\n[edge]\nurl = {:?}\nkey_file = {:?}\ntoken_file = {:?}\n[edge.host_keys]\n{HOME:?} = {host_pin:?}\n",
+            route.url.as_str(), runner_key_file, root.join("token")
+        ),
+    )
+    .unwrap();
+    // Keep the Unix socket short even under a long test temporary directory.
+    let socket = root.join("s");
+    let endpoint = endpoint(&home).unwrap();
+    let guard = consent_guard(&home, &endpoint, runner_pin);
+
+    let (a, b) = duplex(8192);
+    let qualifying_host = async {
+        let mut stream =
+            carrier::authenticate(a, &route, Role::Host, host_key.clone(), pin(&runner_key))
+                .await
+                .unwrap();
+        stream.write_u8(Intent::Qualify as u8).await.unwrap();
+        stream.flush().await.unwrap();
+        assert!(stream.read_u8().await.is_err());
+    };
+    let ((), result) = tokio::join!(
+        qualifying_host,
+        serve_link(
+            b,
+            endpoint.clone(),
+            &socket,
+            runner_key.clone(),
+            pin(&host_key),
+            guard.clone(),
+            || panic!("qualification must not start the daemon"),
+        )
+    );
+    assert!(result.is_err());
+    assert!(!socket.exists());
+
+    let (a, b) = duplex(8192);
+    let expected = frame::encode(&HostFrame::Bind(super::super::bind(HOME.into(), false))).unwrap();
+    let startup_frame = expected.clone();
+    let start = || {
+        let listener = tokio::net::UnixListener::bind(&socket)?;
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(&[0, 0, 0, 1, 42]).await.unwrap();
+            assert_eq!(read_first(&mut stream).await.unwrap(), startup_frame);
+            stream.write_u8(17).await.unwrap();
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        });
+        Ok(())
+    };
+    let exchange = async {
+        let mut stream =
+            carrier::authenticate(a, &route, Role::Host, host_key.clone(), pin(&runner_key))
+                .await
+                .unwrap();
+        assert!(!socket.exists());
+        stream.write_u8(Intent::Bind as u8).await.unwrap();
+        stream.flush().await.unwrap();
+        assert_eq!(read_first(&mut stream).await.unwrap(), [0, 0, 0, 1, 42]);
+        stream.write_all(&expected).await.unwrap();
+        stream.flush().await.unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 17);
+        std::fs::write(home.config_path(), "hosts = []").unwrap();
+        assert!(stream.read_u8().await.is_err());
+    };
+    let runner = async {
+        tokio::select! {
+            () = relay::revoked(tokio::time::interval(Duration::from_secs(1)), guard.clone()) => {}
+            result = serve_link(b, endpoint, &socket, runner_key.clone(), pin(&host_key), guard, start) => {
+                panic!("link ended before revocation: {result:?}");
+            }
+        }
+    };
+    tokio::join!(exchange, runner);
+}
+
 #[tokio::test]
 async fn carrier_does_not_bypass_the_exact_native_triple() {
     use plakous::runner::protocol::{Hello, VersionTriple};
@@ -274,7 +364,7 @@ async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_conse
             version: VersionTriple::current("fixture", "test"),
         };
         let encoded = frame::encode(&frame).unwrap();
-        let bridge = forward(&mut link, &mut socket, HOME, || admitted);
+        let bridge = forward(&mut link, &mut socket, HOME, Intent::Qualify, || admitted);
         let exchange = async {
             daemon.write_all(&[0, 0, 0, 1, 42]).await.unwrap();
             assert_eq!(read_first(peer).await.unwrap(), [0, 0, 0, 1, 42]);
@@ -337,7 +427,7 @@ async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
         let service = service.clone();
         let serve = tokio::spawn(async move { service.serve_connection(daemon).await });
         let uplink = tokio::spawn(async move {
-            let _ = forward(&mut runner_tls, &mut bridge, HOME, || true).await;
+            let _ = forward(&mut runner_tls, &mut bridge, HOME, Intent::Bind, || true).await;
         });
         (host_tls.unwrap(), uplink, serve)
     };

@@ -67,6 +67,9 @@ schemars.workspace = true
 ring.workspace = true
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+# Keep the library's bounded Upgrade parser and response validation. Its
+# older digest dependency implements the public RFC 6455 accept challenge;
+# endpoint authentication and record protection are separate in rustls.
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 webpki-roots.workspace = true
 # `web` only. Serve terminates HTTP/1.1 and upgrades its own WebSockets.

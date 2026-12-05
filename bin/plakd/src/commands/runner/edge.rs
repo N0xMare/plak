@@ -10,7 +10,7 @@ use std::time::Duration;
 use plakous::runner::protocol::{HostFrame, RunnerFrame, frame};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
 use url::Url;
 
 use super::home::{RunnerHome, validate_host_id};
@@ -189,6 +189,7 @@ pub(super) async fn host_link(
     home_id: &str,
     paired: Option<&super::PairedRunner>,
     host_key: &SavedPin,
+    intent: Intent,
     admitted: impl Fn() -> bool + Clone + Send + 'static,
 ) -> io::Result<impl AsyncRead + AsyncWrite + Unpin + Send + 'static> {
     if home_id != endpoint.relay.home {
@@ -208,6 +209,7 @@ pub(super) async fn host_link(
             &endpoint.relay,
             Role::Host,
             &endpoint.token_file,
+            intent == Intent::Qualify,
             admitted.clone(),
         )
         .await?;
@@ -222,9 +224,13 @@ pub(super) async fn host_link(
     })
     .await
     .map_err(|_| failed())??;
-    let first = tokio::time::timeout(HANDSHAKE_WAIT, read_first(&mut stream))
-        .await
-        .map_err(|_| failed())??;
+    let first = tokio::time::timeout(super::START_WAIT + HANDSHAKE_WAIT, async {
+        stream.write_u8(intent as u8).await?;
+        stream.flush().await?;
+        read_first(&mut stream).await
+    })
+    .await
+    .map_err(|_| failed())??;
     let RunnerFrame::Hello(hello) = frame::decode(&first[4..]).map_err(|_| failed())? else {
         return Err(failed());
     };
@@ -246,6 +252,44 @@ pub(super) async fn host_link(
 fn endpoint(home: &RunnerHome) -> io::Result<EdgeEndpoint> {
     let config = home.config().map_err(|_| failed())?;
     config.edge.ok_or_else(failed)?.endpoint(&config.hosts)
+}
+
+// Hello is daemon-first in v10, so start policy is carried inside TLS
+// before the first native frame, not in the relay.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Intent {
+    Bind = 1,
+    Qualify = 2,
+}
+
+impl Intent {
+    async fn read(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Self> {
+        match tokio::time::timeout(HANDSHAKE_WAIT, stream.read_u8())
+            .await
+            .map_err(|_| failed())??
+        {
+            1 => Ok(Self::Bind),
+            2 => Ok(Self::Qualify),
+            _ => Err(failed()),
+        }
+    }
+
+    async fn connect(
+        self,
+        socket: &Path,
+        start: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<tokio::net::UnixStream> {
+        plakous::runner::daemon::connect_or_start(
+            socket,
+            || match self {
+                Self::Bind => start(),
+                Self::Qualify => Err(io::Error::other("the runner must already be serving")),
+            },
+            super::START_WAIT,
+        )
+        .await
+    }
 }
 
 pub(super) async fn uplink(paths: &PlakPaths) -> CliResult<()> {
@@ -273,79 +317,86 @@ pub(super) async fn uplink(paths: &PlakPaths) -> CliResult<()> {
         let config = home.config().map_err(|_| failed())?;
         super::start_daemon(paths, &home, &config)
     };
-    let start_daemon =
-        || plakous::runner::daemon::connect_or_start(&socket, start, super::START_WAIT);
-    drop(
-        start_daemon()
-            .await
-            .map_err(|error| CliFailure::new(format!("the runner link failed: {error}")))?,
-    );
-    let maintain_daemon = async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if !socket.exists() && endpoint(&home).is_ok() {
-                let _ = start_daemon().await;
-            }
+    let mut backoff = Duration::from_millis(250);
+    loop {
+        let started = tokio::time::Instant::now();
+        if let Ok(ep) = endpoint(&home)
+            && ep.relay.matches_machine(&machine)
+            && super::existing_host_id(paths).is_ok_and(|local| ep.relay.home != local)
+        {
+            let _ = runner_link(&home, &socket, ep, start).await;
         }
-    };
-    let retry = async {
-        let mut backoff = Duration::from_millis(250);
-        loop {
-            let started = tokio::time::Instant::now();
-            if let Ok(ep) = endpoint(&home)
-                && ep.relay.matches_machine(&machine)
-                && super::existing_host_id(paths).is_ok_and(|local| ep.relay.home != local)
-            {
-                let _ = runner_link(&home, &socket, ep).await;
-            }
-            if started.elapsed() >= Duration::from_secs(10) {
-                backoff = Duration::from_millis(250);
-            }
-            let jitter = Duration::from_millis(u64::from(uuid::Uuid::new_v4().as_bytes()[0]));
-            tokio::time::sleep(backoff + jitter).await;
-            backoff = (backoff * 2).min(Duration::from_secs(5));
+        if started.elapsed() >= Duration::from_secs(10) {
+            backoff = Duration::from_millis(250);
         }
-    };
-    tokio::select! {
-        () = maintain_daemon => {}
-        () = retry => {}
+        let jitter = Duration::from_millis(u64::from(uuid::Uuid::new_v4().as_bytes()[0]));
+        tokio::time::sleep(backoff + jitter).await;
+        backoff = (backoff * 2).min(Duration::from_secs(5));
     }
-    Ok(())
 }
 
-async fn runner_link(home: &RunnerHome, socket: &Path, ep: EdgeEndpoint) -> io::Result<()> {
+async fn runner_link(
+    home: &RunnerHome,
+    socket: &Path,
+    ep: EdgeEndpoint,
+    start: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let key = keys::load(&ep.key_file)?;
     let public = keys::encoded_public(&key)?;
     let peer = public_key(&ep.peer)?;
-    let allowed = {
-        let home = home.clone();
-        let ep = ep.clone();
-        move || {
-            endpoint(&home).is_ok_and(|current| current == ep)
-                && keys::public(&ep.key_file).is_ok_and(|current| current == public)
-        }
-    };
-    let wire = relay::open(&ep.relay, Role::Runner, &ep.token_file, allowed.clone()).await?;
+    let allowed = consent_guard(home, &ep, public);
+    let wire = relay::open(
+        &ep.relay,
+        Role::Runner,
+        &ep.token_file,
+        false,
+        allowed.clone(),
+    )
+    .await?;
+    serve_link(wire, ep, socket, key, peer, allowed, start).await
+}
+
+async fn serve_link(
+    wire: DuplexStream,
+    ep: EdgeEndpoint,
+    socket: &Path,
+    key: std::sync::Arc<rustls::sign::CertifiedKey>,
+    peer: Vec<u8>,
+    allowed: impl Fn() -> bool,
+    start: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let mut stream = tokio::time::timeout(
         HANDSHAKE_WAIT,
         carrier::authenticate(wire, &ep.relay, Role::Runner, key, peer),
     )
     .await
     .map_err(|_| failed())??;
+    let intent = Intent::read(&mut stream).await?;
     if !allowed() {
         return Err(failed());
     }
-    let mut daemon = tokio::net::UnixStream::connect(socket).await?;
-    if daemon.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
-        return Err(failed());
+    let mut daemon = intent.connect(socket, start).await?;
+    forward(&mut stream, &mut daemon, &ep.relay.home, intent, allowed).await
+}
+
+fn consent_guard(
+    home: &RunnerHome,
+    ep: &EdgeEndpoint,
+    public: String,
+) -> impl Fn() -> bool + Clone + Send + 'static {
+    let home = home.clone();
+    let ep = ep.clone();
+    move || {
+        endpoint(&home).is_ok_and(|current| current == ep)
+            && keys::public(&ep.key_file).is_ok_and(|current| current == public)
     }
-    forward(&mut stream, &mut daemon, &ep.relay.home, allowed).await
 }
 
 async fn forward(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     daemon: &mut (impl AsyncRead + AsyncWrite + Unpin),
     home: &str,
+    intent: Intent,
     allowed: impl Fn() -> bool,
 ) -> io::Result<()> {
     tokio::time::timeout(HANDSHAKE_WAIT, async {
@@ -354,9 +405,9 @@ async fn forward(
         stream.flush().await?;
         let first = read_first(stream).await?;
         let frame: HostFrame = frame::decode(&first[4..]).map_err(|_| failed())?;
-        let claimed = match &frame {
-            HostFrame::Bind(bind) => &bind.host_id,
-            HostFrame::Qualify { host_id, .. } => host_id,
+        let claimed = match (intent, &frame) {
+            (Intent::Bind, HostFrame::Bind(bind)) => &bind.host_id,
+            (Intent::Qualify, HostFrame::Qualify { host_id, .. }) => host_id,
             _ => return Err(failed()),
         };
         if claimed != home || !allowed() {

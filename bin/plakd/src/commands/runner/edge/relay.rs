@@ -36,11 +36,12 @@ pub(super) async fn open(
     url: &Relay,
     role: Role,
     token_path: &Path,
+    qualify: bool,
     allowed: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<DuplexStream> {
     let token = keys::read(token_path)?;
     let fingerprint = Sha256::digest(&*token);
-    let mut socket = timeout(IO_WAIT, dial(url, role, &token))
+    let mut socket = timeout(IO_WAIT, dial(url, role, &token, qualify))
         .await
         .map_err(|_| failed())??;
     drop(token);
@@ -84,6 +85,10 @@ pub(super) async fn open(
     Ok(local)
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "in-process relay fixtures")]
+mod tests;
+
 pub(super) async fn revoked(mut tick: tokio::time::Interval, allowed: impl Fn() -> bool) {
     loop {
         tick.tick().await;
@@ -93,37 +98,13 @@ pub(super) async fn revoked(mut tick: tokio::time::Interval, allowed: impl Fn() 
     }
 }
 
-async fn dial(relay: &Relay, role: Role, token: &[u8]) -> io::Result<Socket> {
+async fn dial(relay: &Relay, role: Role, token: &[u8], qualify: bool) -> io::Result<Socket> {
     let host = relay
         .url
         .host_str()
         .ok_or_else(failed)?
         .trim_matches(['[', ']']);
     let port = relay.url.port_or_known_default().ok_or_else(failed)?;
-    let mut request = relay
-        .url
-        .as_str()
-        .into_client_request()
-        .map_err(|_| failed())?;
-    let text = std::str::from_utf8(token).map_err(|_| failed())?;
-    let (id, secret) = text
-        .trim_end_matches('\n')
-        .split_once('\n')
-        .ok_or_else(failed)?;
-    for (name, value) in [
-        ("cf-access-client-id", id),
-        ("cf-access-client-secret", secret),
-    ] {
-        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(failed());
-        }
-        let mut value = HeaderValue::from_str(value).map_err(|_| failed())?;
-        value.set_sensitive(true);
-        request.headers_mut().insert(name, value);
-    }
-    request
-        .headers_mut()
-        .insert("plak-runner-role", HeaderValue::from_static(role.name()));
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -147,6 +128,37 @@ async fn dial(relay: &Relay, role: Role, token: &[u8]) -> io::Result<Socket> {
         .max_write_buffer_size(CHUNK + 4096)
         .max_frame_size(Some(CHUNK + RECEIPT_BYTES))
         .max_message_size(Some(CHUNK + RECEIPT_BYTES));
+    let mut request = relay
+        .url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| failed())?;
+    let text = std::str::from_utf8(token).map_err(|_| failed())?;
+    let (id, secret) = text
+        .trim_end_matches('\n')
+        .split_once('\n')
+        .ok_or_else(failed)?;
+    for (name, value) in [
+        ("cf-access-client-id", id),
+        ("cf-access-client-secret", secret),
+    ] {
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(failed());
+        }
+        // HTTP header types cannot zeroize. Keep the sensitive copies in the
+        // request consumed by the handshake, and never retain its response.
+        let mut value = HeaderValue::from_str(value).map_err(|_| failed())?;
+        value.set_sensitive(true);
+        request.headers_mut().insert(name, value);
+    }
+    request
+        .headers_mut()
+        .insert("plak-runner-role", HeaderValue::from_static(role.name()));
+    if qualify {
+        request
+            .headers_mut()
+            .insert("plak-runner-qualify", HeaderValue::from_static("1"));
+    }
     let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
         .await
         .map_err(|_| failed())?;
@@ -159,7 +171,7 @@ enum RelayEvent {
 }
 
 async fn bridge(
-    socket: Socket,
+    socket: WebSocketStream<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
     wire: DuplexStream,
     mut probe: tokio::time::Interval,
 ) -> io::Result<()> {

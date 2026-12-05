@@ -181,10 +181,28 @@ pub(super) async fn pair_edge(
     endpoint: &super::edge::EdgeEndpoint,
     pin: &super::edge::SavedPin,
 ) -> CliResult<Dialed> {
-    let stream = super::edge::host_link(endpoint, &host_id, None, pin, || true)
-        .await
-        .map_err(|_| CliFailure::new("runner edge pairing transport failed"))?;
-    qualify_stream(None, Box::new(stream), host_id).await
+    let stream = super::edge::host_link(
+        endpoint,
+        &host_id,
+        None,
+        pin,
+        super::edge::Intent::Bind,
+        || true,
+    )
+    .await
+    .map_err(|_| CliFailure::new("runner edge pairing transport failed"))?;
+    let (client, hello) = RunnerClient::connect(
+        stream,
+        super::bind(host_id, false),
+        crate::test_hooks::runner_windows(),
+    )
+    .await
+    .map_err(|failure| CliFailure::new(format!("runner edge pairing bind failed: {failure:?}")))?;
+    Ok(Dialed {
+        client,
+        hello,
+        _ssh: None,
+    })
 }
 
 async fn qualify_stream(
@@ -261,9 +279,15 @@ impl<'a> Target<'a> {
                     }) && super::configured(&paths, &name).is_ok_and(|current| current == config)
                         && matches!(&config, RunnerConfig::Edge(ep) if ep.pin().ok().as_ref() == Some(&current_pin))
                 };
-                let stream = super::edge::host_link(endpoint, home_id, Some(pin), saved, admitted)
-                    .await
-                    .map_err(|_| unavailable(ProbePhase::Bind))?;
+                let intent = if qualify {
+                    super::edge::Intent::Qualify
+                } else {
+                    super::edge::Intent::Bind
+                };
+                let stream =
+                    super::edge::host_link(endpoint, home_id, Some(pin), saved, intent, admitted)
+                        .await
+                        .map_err(|_| unavailable(ProbePhase::Bind))?;
                 Ok((None, Box::new(stream)))
             }
         }

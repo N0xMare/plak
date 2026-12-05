@@ -1462,9 +1462,10 @@ Pairing requires known build identity and proves bind over the selected
 transport before saving the pin. SSH pairing installs consent over strict
 SSH. For edge, the runner operator grants consent with
 `runner allow <host-id> --edge-key <public-key>` and starts the outbound
-`runner connect --edge` uplink on the runner. It starts the exact local
-daemon the same way as `--stdio` and bridges authenticated channels to
-it. Qualification itself never starts a daemon.
+`runner connect --edge` uplink on the runner. An authenticated bind starts
+the exact local daemon on demand, using the same startup path as
+`--stdio`. Qualification requires a free host leg and an already running
+daemon; it does not start one or displace an existing host link.
 The host's `runner pair <name>` verifies the configured runner public
 key and saves it with machine identity and carrier in the private pairing
 record. Changing transport or endpoint pin requires explicit re-pair.
