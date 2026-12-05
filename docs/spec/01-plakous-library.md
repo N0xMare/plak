@@ -1118,6 +1118,27 @@ conflicts on a recorded never-dispatch request, even while Prepared. Recognize
 committed offline turn-fence folds by their own publication evidence and
 name them without retrying the refused request.
 
+An ordinary model round may carry a `RelayTransmission` locator in its
+provider ledger record. Commit the protocol, gateway instance, exact
+transmission identity, account/fence, physical attempt and original
+absolute deadline atomically with that attempt's Dispatched evidence
+before the relay request can be sent.
+Never store caller key or request bytes in the locator. Replace a locator
+only with atomically recorded proof the old transmission did not dispatch
+and a new admission for the same round. Older records without it are not
+resumable (chapter 00, persisted versions).
+
+After checking committed closure and under the exact current owner, a
+reopening round with a locator and no provider outcome may reattach only
+to that transmission, from offset zero with a fresh original-dialect
+decoder. Bound reattachment by the original absolute deadline; interrupt
+on cancel, shutdown or lease loss and apply the unknown row on interruption.
+Suppress already committed observations; reconstruct only response
+evidence, not a request, a new attempt or a tool effect. Commit exact usage,
+outcome and decision under the normal ledger fence and apply the matching
+closure below. No recovery reattachment executes tools, dispatches a
+provider request or starts a continuation or retry.
+
 Each round provider records its complete response or definite typed failure,
 observed usage (including partial; never fill in missing), decision, budgets and
 accepted pending steer ids in order. Completed and its Finalized successor
@@ -1206,7 +1227,10 @@ settled child, even if cleanup finalized the cell first.
 | Dispatched | Finalized Terminal/FailTurn. | Refuse integrity; only the root terminal finalizes P. |
 | Dispatched | No P, open admission compaction/summary. | Cancel, CompactionNotApplied; no prompt dispatch. |
 | Dispatched | No P, only controls or committed admission fold. | Cancel, NothingStarted; name committed fold. |
-| Dispatched | Uncertain P. | Cancel, ModelRequest; close P. |
+| Dispatched | Uncertain P; exact reattachment supplies complete response or definite typed evidence. | Record P with that evidence, then use its Terminal/FailTurn, ToolBatch, Continue, retry or fold closure. |
+| Dispatched | Uncertain P; no usable locator, expired journal, interrupted reattachment or insufficient evidence. | Cancel, ModelRequest; close P as unknown. |
+| Dispatched | Completed Continue with a resumable locator, without a committed continuation or later effect. | Cancel, NothingStarted; keep P's evidence, do not apply the continuation. |
+| Dispatched | Completed RetryOutputLimit/RetryContentFilter with a resumable locator, without a later dispatch. | Cancel, NothingStarted; keep P's evidence, retry unsent. |
 | Dispatched | Finalized retry, nothing after P. | Cancel, NothingStarted; retry unsent. |
 | Dispatched | Completed/Finalized OverflowFold, no compaction record. | Cancel, NothingStarted; fold unstarted. |
 | Dispatched | Finalized OverflowFold, open or unfinalized fold. | Cancel, CompactionNotApplied; keep completed evidence. |
