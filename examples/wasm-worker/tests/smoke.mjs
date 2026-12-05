@@ -94,7 +94,7 @@ async function run(mode, checkDurable) {
             const report = await gateway.text();
             assert.ok(!report.includes("offline-gateway-fixture"), "proof exposed a caller key");
             assert.equal(gateway.status, 200, report);
-            assert.deepEqual(JSON.parse(report), { version: 2, relayed: true });
+            assert.deepEqual(JSON.parse(report), { version: 3, relayed: true });
             console.log("workerd gateway binding passed: " + report);
         }
         const response = await fetch(local("proof", "/proof"), { signal: AbortSignal.timeout(15000) });

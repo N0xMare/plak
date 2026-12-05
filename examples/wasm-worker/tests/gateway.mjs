@@ -27,9 +27,9 @@ export default {
             return new Response(null, { status: 403 });
         }
         if (request.method === "GET" && url.pathname === "/versions") {
-            return Response.json({ versions: [1, 2], instance: "00000000-0000-0000-0000-000000000001" });
+            return Response.json({ versions: [2, 3], instance: "00000000-0000-0000-0000-000000000001" });
         }
-        if (request.method !== "POST" || url.pathname !== "/v2/relay") {
+        if (request.method !== "POST" || url.pathname !== "/v3/relay") {
             return new Response(null, { status: 404 });
         }
         const bytes = await request.arrayBuffer();
