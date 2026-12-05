@@ -142,11 +142,13 @@ impl Command {
             Self::Gateway(GatewayCommand::CallerAdd {
                 id,
                 sources,
+                relay,
                 admin,
                 key_out,
             }) => Self::Gateway(GatewayCommand::CallerAdd {
                 id,
                 sources,
+                relay,
                 admin,
                 key_out: key_out.map(at),
             }),
@@ -172,6 +174,7 @@ pub(crate) enum GatewayCommand {
     CallerAdd {
         id: String,
         sources: Vec<String>,
+        relay: Vec<String>,
         admin: Vec<String>,
         key_out: Option<PathBuf>,
     },

@@ -121,6 +121,9 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "tools/gate").mkdir(parents=True)
+        binding_test = self.root / "deploy/cloudflare/host/tests/offline.sh"
+        binding_test.parent.mkdir(parents=True)
+        binding_test.write_text("test -n \"$PLAK_TEST_BINARY\"\n")
         for name in (
             "dev-check.sh",
             "dev-tools.sh",
@@ -939,7 +942,18 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(
             [c['args'][0] for c in calls if c['args'][0] not in {'nextest'}],
-            ['fmt', 'fetch', *CLIPPIES, 'clippy', 'clippy', 'check', 'check', 'test', 'test'],
+            [
+                'fmt',
+                'fetch',
+                *CLIPPIES,
+                'clippy',
+                'clippy',
+                'check',
+                'check',
+                'check',
+                'test',
+                'test',
+            ],
         )
         self.assertEqual(
             [c['args'][0:8] for c in calls if c['args'][0] == 'clippy' and '-p' in c['args']],
@@ -1253,7 +1267,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         result, calls, _ = self.run_gate('--full')
         self.assertEqual(result.returncode, 0, result.stderr)
         wasm = [call for call in calls if self.is_wasm_check(call)]
-        self.assertEqual(len(wasm), 2)
+        self.assertEqual(len(wasm), 3)
         self.assertEqual(
             wasm[1]['args'],
             [
@@ -1266,6 +1280,11 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             ],
         )
         self.assertIn('-D warnings', wasm[1]['rustflags'])
+        self.assertEqual(
+            wasm[2]['args'],
+            wasm[1]['args'][:-2] + ['--features', 'gateway-binding-proof'] + wasm[1]['args'][-2:],
+        )
+        self.assertIn('-D warnings', wasm[2]['rustflags'])
         for call in calls:
             if self.is_wasm_check(call):
                 self.assertEqual(
@@ -1292,7 +1311,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
     def test_the_container_flag_runs_the_wasm_check_when_the_target_exists(self):
         result, calls, _ = self.run_gate('--qual-container', '--steps', 'standalone')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len([c for c in calls if self.is_wasm_check(c)]), 2)
+        self.assertEqual(len([c for c in calls if self.is_wasm_check(c)]), 3)
         self.assertNotIn('skipped:', result.stdout)
 
     def test_musl_container_skips_a_missing_wasm_target_and_names_it_last(self):

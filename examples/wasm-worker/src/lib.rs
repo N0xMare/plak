@@ -1,5 +1,10 @@
 //! The offline Worker proof uses only the facade.
 mod fetch;
+#[cfg(feature = "gateway-binding-proof")]
+#[path = "../../../deploy/cloudflare/host/gateway.rs"]
+mod gateway;
+#[cfg(feature = "gateway-binding-proof")]
+mod gateway_proof;
 mod runtime;
 
 use std::cell::RefCell;

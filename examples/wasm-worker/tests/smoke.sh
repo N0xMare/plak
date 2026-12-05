@@ -43,7 +43,7 @@ rustup target list --installed | grep -qx wasm32-unknown-unknown || skip_both "t
 
 target_dir=${CARGO_TARGET_DIR:-"$example/target"}
 case "$target_dir" in /*) ;; *) target_dir="$(pwd)/$target_dir";; esac
-cargo build --locked --manifest-path "$example/Cargo.toml" --target-dir "$target_dir" --target wasm32-unknown-unknown --release
+cargo build --locked --manifest-path "$example/Cargo.toml" --target-dir "$target_dir" --target wasm32-unknown-unknown --release --features gateway-binding-proof
 bundle=$(mktemp -d)
 trap 'rm -rf -- "$bundle"' EXIT
 "$bindgen" --target web --out-dir "$bundle" "$target_dir/wasm32-unknown-unknown/release/plakous_wasm_worker.wasm"

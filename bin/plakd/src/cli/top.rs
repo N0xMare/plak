@@ -46,11 +46,13 @@ impl GatewayCallerAction {
             Self::Add {
                 id,
                 sources,
+                relay,
                 admin,
                 key_out,
             } => GatewayCommand::CallerAdd {
                 id,
                 sources,
+                relay,
                 admin,
                 key_out,
             },

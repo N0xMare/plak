@@ -10,6 +10,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+gateway-binding-proof = ["plakous/gateway-client"]
+
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 js-sys = "=0.3.106"

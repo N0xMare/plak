@@ -115,18 +115,19 @@ paperwork or source-size quota. Canonical groups:
 | builds | plakd default (release) and maintainer resolutions, both sidecars and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
-| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and the Worker example compile with warnings denied; the Node SQL harness runs when its host tools are available |
+| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and both Worker example profiles compile with warnings denied; the Node SQL harness runs when its host tools are available |
 | contracts | positive and negative external compile contracts |
-| tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal |
+| tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal; fake private binding against the real loopback gateway |
 | tests-parallel | offline nextest profile |
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
 
 The opt-in `just wasm-worker` smoke runs the same Node SQL harness and
-exercises fixture-backed Responses API-key memory and durable sessions under
-local workerd. Missing tools are reported separately for the two parts.
-Neither is live-provider or product-platform evidence.
+exercises fixture-backed Responses API-key memory and durable sessions and a
+streamed v2 gateway exchange through a fake binding under local workerd.
+Missing tools are reported separately for the two parts. Neither is
+live-provider or product-platform evidence.
 
 Tiers are not nested. Fast is static and scoped parallel for touched
 packages; batch is static, standalone, contracts, scoped tooling/parallel,
@@ -168,7 +169,9 @@ Mac intersects the same scope with F/F_SERIAL and lane predicates;
 empty intersection passes. Shared checks run once on Linux.
 Batch always runs the mandatory tooling subset declared in the runner;
 changes to tool/test/eval/config inputs, unknown scope or unscoped
-tooling run all. The runner owns exact path and module lists.
+tooling run all. The private-binding fixture also runs when Node.js supports
+`JSON.rawJSON` and the JSON parse reviver's `context.source`; otherwise it
+reports SKIP. The runner owns exact path and module lists.
 
 Validate prerequisites then attempt independent groups even on failure;
 skip dependents of failed preparation and report every refusal/skip.

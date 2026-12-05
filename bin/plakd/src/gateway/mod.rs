@@ -134,12 +134,21 @@ pub(crate) fn caller_add(
     address: &GatewayAddress,
     id: &str,
     sources: &[String],
+    relay: &[String],
     admin: &[String],
     key_out: Option<&std::path::Path>,
     stdout: &mut dyn Write,
 ) -> crate::CliResult<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
-    let mut scope_text = String::from("relay:*");
+    let mut relay_scopes = Vec::new();
+    for account in relay {
+        let account = GatewayAccount::new(account.as_str()).map_err(|error| error.to_string())?;
+        relay_scopes.push(format!("relay:{account}"));
+    }
+    if relay_scopes.is_empty() {
+        relay_scopes.push("relay:*".to_owned());
+    }
+    let mut scope_text = relay_scopes.join(",");
     for account in admin {
         scope_text.push_str(",admin:");
         scope_text.push_str(account);

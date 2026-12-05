@@ -70,6 +70,16 @@ pub(crate) fn gateway_loopback_anthropic<S: plakous::gateway::server::GatewaySer
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn gateway_bound_port(port: u16) -> Result<(), String> {
+    use std::io::Write as _;
+
+    if let Some(path) = hook_environment("PLAK_TEST_GATEWAY_BOUND_PORT_FILE") {
+        let mut file = std::fs::File::create_new(path).map_err(|error| error.to_string())?;
+        writeln!(file, "{port}").map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "web")]
 pub(crate) mod host_lifecycle;
 

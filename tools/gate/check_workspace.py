@@ -1875,6 +1875,13 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
     example_args = portable_tree_args(example_name, all_features=False)
     example_args.extend(["--manifest-path", "examples/wasm-worker/Cargo.toml"])
     jobs.append((example_name, "example", example_args))
+    jobs.append(
+        (
+            example_name,
+            "gateway-binding-proof",
+            [*example_args, "--features", "gateway-binding-proof"],
+        )
+    )
 
     def run_one(job: tuple[str, str, list[str]]) -> list[str]:
         package, resolution, args = job

@@ -608,7 +608,12 @@ run_wasm_portability_checks() {
   done <<<"$crates"
   echo "== wasm: plakous-wasm-worker (${triple}) =="
   CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-    nice -n 5 cargo check --locked --target "$triple" --manifest-path examples/wasm-worker/Cargo.toml
+    nice -n 5 cargo check --locked --target "$triple" \
+      --manifest-path examples/wasm-worker/Cargo.toml || return 1
+  echo "== wasm: plakous-wasm-worker/gateway-binding-proof (${triple}) =="
+  CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
+    nice -n 5 cargo check --locked --target "$triple" --features gateway-binding-proof \
+      --manifest-path examples/wasm-worker/Cargo.toml
 }
 
 feature_target="$target_dir/feature-check"
@@ -832,10 +837,13 @@ run_group() {
       nice -n 5 python3 tools/gate/check_public_compile.py
       nice -n 5 cargo test --locked --offline --doc -p plakd --features test-support "${target_args[@]}" ;;
     tooling)
+      local tooling_status=0 binding_status=0
       echo "== structure: checker tests and real-host reference client =="
       PLAK_TOOLING_BINARY="$plak_host" PLAK_PY_HOST="$py_host" PLAK_JS_HOST="$js_host" \
         PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
-        python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" ;;
+        python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" || tooling_status=$?
+      PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
+      return "$((tooling_status ? tooling_status : binding_status))" ;;
     test-build)
       prepare_tests "$test_build_mode" ;;
     *) echo "unimplemented step group: $1" >&2; exit 2 ;;

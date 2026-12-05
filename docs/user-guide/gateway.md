@@ -14,10 +14,45 @@ listener binds only to a loopback or tailnet address (100.64.0.0/10 or
 `fd7a:115c:a1e0::/48`) unless `allow_non_tailnet` is set, and every TCP caller
 presents a key.
 
+### Private Workers VPC binding
+
+For a private binding trial, first move any remote native hosts using tailnet
+TCP to another supported gateway path. The gateway has **one** TCP listener:
+after rebinding it to loopback, remote native hosts can no longer connect to
+it over tailnet TCP. The local same-user Unix socket remains available for
+administration and local native callers.
+
+1. Set `listen_tcp = "127.0.0.1:8181"` in `<home>/gateway.toml` (or choose
+   another port). Drain the old gateway and wait for it to exit before
+   restarting with the new listener.
+2. Run the named private Cloudflare Tunnel connector on the gateway machine.
+   Register a private HTTP service for that connector in the Connectivity
+   Directory with origin `http://127.0.0.1:8181` (use the same TCP port).
+   Never target a Unix socket or publish a gateway hostname. Bind that private
+   service to the Worker at deployment; do not pass an origin in requests.
+3. From the gateway machine, provision a distinct key scoped to the connector's
+   actual TCP peer and only the required accounts. Set `KEY_FILE` to a private
+   destination, then run, for example:
+
+   ```sh
+   plakd gateway caller add hosted-gateway --source 127.0.0.1/32 \
+     --relay anthropic --key-out "$KEY_FILE"
+   ```
+
+   Repeat `--relay` for additional exact accounts; do not grant admin scope.
+   Import the key into the Worker's deployment secrets. The key, not the
+   tunnel or loopback address, authorizes a caller. Forwarded source headers
+   grant no authority.
+
+Use the [binding harness](../../deploy/cloudflare/host/README.md) with a
+synthetic upstream before relying on a deployment. V2 over the binding is
+for validation, not production hosted-line custody.
+
 ## Caller keys
 
 `plakd gateway caller add` mints a key, prints it once, and stores only its
-hash. The default scope is `relay:*`. Add `--admin <account>` for admin scope.
+hash. The default scope is `relay:*`; use `--relay <account>` to replace it
+with one or more exact accounts. Add `--admin <account>` for admin scope.
 `rotate` replaces the key. `rm` revokes the caller. Ids are not reused.
 
 ## Kill switch and drain

@@ -6,7 +6,8 @@ USAGE:
   plakd gateway install [--dry-run]
   plakd gateway uninstall
   plakd gateway status [--dry-run]
-  plakd gateway caller add <id> --source <net>... [--admin <account>]... [--key-out <file>]
+  plakd gateway caller add <id> --source <net>... [--relay <account>]...
+                           [--admin <account>]... [--key-out <file>]
   plakd gateway caller list
   plakd gateway caller rm <id>
   plakd gateway caller rotate <id>
@@ -21,6 +22,7 @@ USAGE:
   administrator and needs no caller key. TCP listeners require a key and bind
   only to loopback or tailnet addresses unless allow_non_tailnet is set.
   Caller keys are shown once and stored hashed. Audit lines are metadata only.
+  Repeat --relay to limit the key to exact accounts; the default is relay:*.
   `install` writes the user service for a gateway-only machine. It seeds
   ~/.local/bin/plakd-gateway if absent and never starts the service. Upgrade
   by draining, switching that link, restarting and running `gateway check`.

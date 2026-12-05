@@ -1,7 +1,8 @@
-import { DurableProof, initSync, run_proof } from "./plakous_wasm_worker.js";
+import { DurableProof, gateway_version, initSync, run_gateway_proof, run_proof } from "./plakous_wasm_worker.js";
 import wasm from "./plakous_wasm_worker_bg.wasm";
 import { sqlHost } from "./sql.mjs";
 import { checkChunks, fillOrdinaryBudget } from "./chunk-proof.mjs";
+import { installGatewayBinding } from "./gateway.mjs";
 
 export default {
     async fetch(request, env) {
@@ -15,11 +16,19 @@ export default {
                 stage === "create" || stage === "reopen" ? "session" : stage;
             return env.SESSIONS.get(env.SESSIONS.idFromName(name)).fetch(request);
         }
-        if (url.pathname !== "/proof") {
+        const path = url.pathname;
+        if (!["/proof", "/gateway-proof"].includes(path)) {
             return new Response(null, { status: 404 });
         }
         try {
             initSync({module: wasm});
+            if (path === "/gateway-proof") {
+                installGatewayBinding(env.GATEWAY);
+                const key = "offline-gateway-fixture";
+                const version = await gateway_version(key);
+                await run_gateway_proof(key);
+                return Response.json({ version, relayed: true });
+            }
             return new Response(await run_proof(), { headers: { "content-type": "application/json" } });
         } catch (error) {
             return new Response(String(error), { status: typeof error === "string" ? 500 : 503 });

@@ -743,7 +743,28 @@ fn gateway_grammar_parses_the_service_verbs() {
     .unwrap();
     assert!(matches!(
         parsed,
-        Command::Gateway(GatewayCommand::CallerAdd { .. })
+        Command::Gateway(GatewayCommand::CallerAdd { relay, .. }) if relay.is_empty()
+    ));
+    let scoped = crate::cli::parse(
+        [
+            "gateway",
+            "caller",
+            "add",
+            "fixture",
+            "--source",
+            "127.0.0.1/32",
+            "--relay",
+            "anthropic",
+            "--relay",
+            "openai/work",
+        ]
+        .map(std::ffi::OsString::from),
+    )
+    .unwrap();
+    assert!(matches!(
+        scoped,
+        Command::Gateway(GatewayCommand::CallerAdd { relay, admin, .. })
+            if relay == ["anthropic", "openai/work"] && admin.is_empty()
     ));
     let drained = crate::cli::parse(["gateway", "drain"].map(std::ffi::OsString::from)).unwrap();
     assert!(matches!(drained, Command::Gateway(GatewayCommand::Drain)));

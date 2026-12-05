@@ -204,6 +204,8 @@ async fn run(
         listeners.push(format!("unix:{}", state.config.socket.display()));
         if let Some(listener) = &tcp {
             let addr = listener.local_addr().map_err(|error| error.to_string())?;
+            #[cfg(feature = "test-support")]
+            crate::test_hooks::gateway_bound_port(addr.port())?;
             listeners.push(format!("tcp:{addr}"));
         }
     }

@@ -594,6 +594,9 @@ enum GatewayCallerAction {
         id: String,
         #[arg(long = "source", required = true)]
         sources: Vec<String>,
+        /// Allow relay only for this account; repeat for additional accounts.
+        #[arg(long = "relay", value_name = "ACCOUNT")]
+        relay: Vec<String>,
         #[arg(long = "admin")]
         admin: Vec<String>,
         #[arg(long)]

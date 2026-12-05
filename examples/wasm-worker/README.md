@@ -1,4 +1,4 @@
-# Offline Worker session proofs
+# Offline Worker session and gateway proofs
 
 This external facade consumer links and runs under local workerd. It is not a
 supported Plakous product target, a Worker deployment recipe, or a production
@@ -32,6 +32,10 @@ build honors `CARGO_TARGET_DIR`; the script stages its glue and runtime
 configuration in a temporary directory. The unbundled linked artifact remains
 in Cargo's target directory. The smoke reports the size of the wasm-bindgen
 artifact actually loaded by workerd.
+
+The gateway portion uses a local service binding and synthetic caller key.
+It checks v2 negotiation, response-head validation, streamed data, frame
+limits, and stream completion at End. It does not test a deployed VPC tunnel.
 
 When workspace package versions change, refresh the example lockfile from the
 repository root without updating unrelated dependencies:

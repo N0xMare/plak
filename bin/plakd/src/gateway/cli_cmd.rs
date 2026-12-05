@@ -101,11 +101,20 @@ pub(crate) fn execute(
         GatewayCommand::CallerAdd {
             id,
             sources,
+            relay,
             admin,
             key_out,
         } => {
             let address = local_service(services)?;
-            super::caller_add(&address, &id, &sources, &admin, key_out.as_deref(), stdout)
+            super::caller_add(
+                &address,
+                &id,
+                &sources,
+                &relay,
+                &admin,
+                key_out.as_deref(),
+                stdout,
+            )
         }
         GatewayCommand::CallerList => {
             let address = local_service(services)?;

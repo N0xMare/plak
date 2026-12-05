@@ -43,6 +43,10 @@ wasm-worker:
 runner-link:
     sh deploy/cloudflare/runner-link/tests/offline.sh
 
+[doc("offline private binding test against the loopback gateway")]
+gateway-vpc-offline:
+    sh deploy/cloudflare/host/tests/offline.sh
+
 [doc("compatibility no-op (placement ceilings retired)")]
 tighten-ceilings:
     python3 tools/gate/check_workspace.py --tighten-ceilings

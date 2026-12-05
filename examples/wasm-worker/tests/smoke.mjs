@@ -11,6 +11,8 @@ await copyFile(new URL("worker.mjs", example), join(bundle, "worker.mjs"));
 await copyFile(new URL("sql.mjs", example), join(bundle, "sql.mjs"));
 await copyFile(new URL("chunk-proof.mjs", example), join(bundle, "chunk-proof.mjs"));
 await copyFile(new URL("tests/upstream.mjs", example), join(bundle, "upstream.mjs"));
+await copyFile(new URL("tests/gateway.mjs", example), join(bundle, "gateway-fixture.mjs"));
+await copyFile(new URL("../../deploy/cloudflare/host/gateway.mjs", example), join(bundle, "gateway.mjs"));
 const wasm = "plakous_wasm_worker_bg.wasm";
 const snippets = (await readdir(join(bundle, "snippets"), { recursive: true }))
     .filter(name => name.endsWith(".mjs") || name.endsWith(".js"))
@@ -19,6 +21,7 @@ const modules = [
     ["worker.mjs", "esModule"],
     ["sql.mjs", "esModule"],
     ["chunk-proof.mjs", "esModule"],
+    ["gateway.mjs", "esModule"],
     ["plakous_wasm_worker.js", "esModule"],
     [wasm, "wasm"],
     ...snippets.map(name => ["snippets/" + name, "esModule"]),
@@ -35,7 +38,9 @@ async function run(mode, checkDurable) {
         "const config :Workerd.Config = (" +
         "services = [" + disk +
         '(name = "proof", worker = (compatibilityDate = "2026-11-29", globalOutbound = "fixture", ' +
-        storage + 'bindings = [(name = "OFFLINE_PROOF", text = "enabled")' + binding + '], modules = [' + modules + '])), ' +
+        storage + 'bindings = [(name = "OFFLINE_PROOF", text = "enabled"), (name = "GATEWAY", service = "gateway")' + binding + '], modules = [' + modules + '])), ' +
+        '(name = "gateway", worker = (compatibilityDate = "2026-11-29", ' +
+        'modules = [(name = "gateway-fixture.mjs", esModule = embed "gateway-fixture.mjs")])), ' +
         '(name = "fixture", worker = (compatibilityDate = "2026-11-29", ' +
         'bindings = [(name = "CASE", text = "' + mode + '")], ' +
         'modules = [(name = "upstream.mjs", esModule = embed "upstream.mjs")]))], ' +
@@ -83,6 +88,14 @@ async function run(mode, checkDurable) {
                 console.log("workerd durable " + stage + " passed: " + JSON.stringify(evidence));
                 return value;
             }, async () => (await fetch(local("fixture", "/counts"))).json());
+        }
+        if (mode === "normal") {
+            const gateway = await fetch(local("proof", "/gateway-proof"), { signal: AbortSignal.timeout(15000) });
+            const report = await gateway.text();
+            assert.ok(!report.includes("offline-gateway-fixture"), "proof exposed a caller key");
+            assert.equal(gateway.status, 200, report);
+            assert.deepEqual(JSON.parse(report), { version: 2, relayed: true });
+            console.log("workerd gateway binding passed: " + report);
         }
         const response = await fetch(local("proof", "/proof"), { signal: AbortSignal.timeout(15000) });
         const report = await response.text();
