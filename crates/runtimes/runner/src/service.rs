@@ -482,7 +482,7 @@ impl RunnerService {
                     operator.link_activity(host, instance, connection)
                 });
             let readable = terminal_sender.capacity() >= reserve;
-            let active = || calls.active() || self.active_stream(Some(connection));
+            let active = || calls.active() || self.active_stream(connection);
             let frame = tokio::select! {
                 frame = reader.next::<HostFrame>(), if readable => frame,
                 () = tokio::time::sleep_until(read_deadline), if operator_active || active() => {
@@ -794,7 +794,10 @@ impl RunnerService {
                 .filter_map(Weak::upgrade)
                 .any(|link| link.active())
         };
-        if active_link || self.active_stream(None) {
+        let live_service = lock(&self.inner.services)
+            .values()
+            .any(|service| service.handle.is_some() || service.ends.active());
+        if active_link || live_service {
             return false;
         }
         let running = lock(&self.inner.lines).values().any(|(sessions, _)| {
@@ -808,10 +811,10 @@ impl RunnerService {
             && !lock(&self.inner.tables).holds_unacknowledged(now)
     }
 
-    fn active_stream(&self, connection: Option<u64>) -> bool {
-        lock(&self.inner.services).values().any(|stream| {
-            connection.is_none_or(|id| stream.connection == id) && stream.ends.active()
-        })
+    fn active_stream(&self, connection: u64) -> bool {
+        lock(&self.inner.services)
+            .values()
+            .any(|stream| stream.connection == connection && stream.ends.active())
     }
 
     pub(crate) fn close_links(&self) {
