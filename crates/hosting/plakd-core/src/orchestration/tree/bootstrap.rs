@@ -399,7 +399,7 @@ impl ProductAgentTree {
                 .or_default()
                 .push(mail.message_id.clone());
         }
-        let (_pending_spawns, root_pending_spawns) = pending_spawn_counts(&nodes, &root_agent_id);
+        let pending = pending_spawn_counts(&nodes, &root_agent_id);
         #[cfg(not(target_arch = "wasm32"))]
         let live_generations = workspaces
             .iter()
@@ -447,8 +447,8 @@ impl ProductAgentTree {
             operations,
             retired_children: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
-            pending_spawns: _pending_spawns,
-            root_pending_spawns,
+            pending_spawns: pending.0,
+            root_pending_spawns: pending.1,
             #[cfg(not(target_arch = "wasm32"))]
             minting: BTreeSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
