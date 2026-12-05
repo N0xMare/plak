@@ -326,15 +326,23 @@ async fn attach_hop_errors_back_off_without_repeating_the_relay() -> TestResult 
     let client = port.caller(Limits::default())?;
     let exchange = client.execute(request()?, control().with_resumable_relay());
     tokio::pin!(exchange);
-    for elapsed in [Duration::ZERO, Duration::from_millis(24)] {
-        tokio::time::advance(elapsed).await;
-        std::future::poll_fn(|cx| {
-            assert!(exchange.as_mut().poll(cx).is_pending());
+    std::future::poll_fn(|cx| {
+        assert!(exchange.as_mut().poll(cx).is_pending());
+        if port.requests.lock().unwrap().len() >= 4 {
             std::task::Poll::Ready(())
-        })
-        .await;
-        assert_eq!(port.requests.lock().unwrap().len(), 4);
-    }
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    assert_eq!(port.requests.lock().unwrap().len(), 4);
+    tokio::time::advance(Duration::from_millis(24)).await;
+    std::future::poll_fn(|cx| {
+        assert!(exchange.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert_eq!(port.requests.lock().unwrap().len(), 4);
     tokio::time::advance(Duration::from_millis(1)).await;
     assert!(exchange.await?.into_body().next_chunk().await.is_none());
     let requests = port.requests.lock().unwrap();
