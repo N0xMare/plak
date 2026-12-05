@@ -412,20 +412,7 @@ pub async fn bridge_stdio(
     wait: Duration,
 ) -> io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
-    check_socket_path(socket)?;
-    let mut stream = if let Ok(stream) = UnixStream::connect(socket).await {
-        stream
-    } else {
-        start()?;
-        let deadline = Instant::now() + wait;
-        loop {
-            match UnixStream::connect(socket).await {
-                Ok(stream) => break stream,
-                Err(error) if Instant::now() >= deadline => return Err(error),
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
-            }
-        }
-    };
+    let mut stream = connect_or_start(socket, start, wait).await?;
     let (mut from_daemon, mut to_daemon) = stream.split();
     let mut stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
@@ -457,6 +444,36 @@ pub async fn bridge_stdio(
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Opens the native daemon socket, starting it once on demand if absent.
+///
+/// # Errors
+/// Startup fails, the socket does not answer within the deadline, or the
+/// socket peer is not owned by the invoking user.
+pub async fn connect_or_start(
+    socket: &Path,
+    start: impl FnOnce() -> io::Result<()>,
+    wait: Duration,
+) -> io::Result<UnixStream> {
+    check_socket_path(socket)?;
+    let stream = if let Ok(stream) = UnixStream::connect(socket).await {
+        stream
+    } else {
+        start()?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match UnixStream::connect(socket).await {
+                Ok(stream) => break stream,
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    };
+    if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
+        return Err(io::Error::other("runner socket has a different owner"));
+    }
+    Ok(stream)
 }
 
 /// How long the bridge still delivers the daemon's output after the host's
