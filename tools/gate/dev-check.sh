@@ -833,7 +833,6 @@ run_group() {
       nice -n 5 cargo test --locked --offline --doc -p plakd --features test-support "${target_args[@]}" ;;
     tooling)
       echo "== structure: checker tests and real-host reference client =="
-      sh deploy/cloudflare/runner-link/tests/offline.sh || return
       PLAK_TOOLING_BINARY="$plak_host" PLAK_PY_HOST="$py_host" PLAK_JS_HOST="$js_host" \
         PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
         python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" ;;

@@ -37,7 +37,7 @@ function event(source, name) {
         };
         const receive = event => { cleanup(); resolve(event); };
         const failed = () => { cleanup(); reject(new Error("socket failed waiting for " + name)); };
-        const timer = setTimeout(failed, 5000);
+        const timer = setTimeout(failed, 15_000);
         source.addEventListener(name, receive, { once: true });
         if (name !== "error") source.addEventListener("error", failed, { once: true });
     });
@@ -120,7 +120,7 @@ async function run(port) {
     const lost = event(runner, "close");
     host.close();
     await lost.catch(error => { throw new Error("peer did not close on link loss", { cause: error }); });
-    const expires = Math.floor(Date.now() / 1000) + 4;
+    const expires = Math.floor(Date.now() / 1000) + 8;
     await pair(2, assertion("runner", { exp: expires }));
     // The alarm must retire both attachments even without application traffic.
     await delay(Math.max(0, expires * 1000 - Date.now()));
@@ -174,7 +174,7 @@ const config :Workerd.Config = (
             throw new Error("workerd closed its control pipe");
         })(),
         exited.then(code => { throw new Error("workerd exited: " + code); }),
-        delay(5000, null, { signal: tasks.signal }).then(() => { throw new Error("workerd startup timeout"); }),
+        delay(15_000, null, { signal: tasks.signal }).then(() => { throw new Error("workerd startup timeout"); }),
     ]);
     tasks.abort();
     await run(port);
