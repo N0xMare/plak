@@ -264,7 +264,7 @@ impl Fixture {
     }
 
     pub(super) fn home(&self) -> PathBuf {
-        self.root.join("home")
+        self.root.join("h")
     }
 
     pub(super) fn workspace(&self) -> PathBuf {

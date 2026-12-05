@@ -231,7 +231,6 @@ class TestProcessGuardTests(unittest.TestCase):
         self.assertEqual(run, 'r255rff')
         base = Path('/private/tmp/ffffffff') / run
         fixture = f'e{pid:x}-ffffffff'
-        home = f'{fixture}/home'
         protocol = int(
             re.search(
                 r'PROTOCOL_VERSION: u32 = (\d+)',
@@ -259,6 +258,8 @@ class TestProcessGuardTests(unittest.TestCase):
         command = (ROOT / 'bin/plakd/src/commands/runner.rs').read_text()
         socket_file = joins(command, 'checked_socket')
         machine_socket = f'{runner_root}/{builds}/{triple}/{run_directory}/{socket_file}'
+        offline = (ROOT / 'bin/plakd/tests/integration/support/offline.rs').read_text()
+        home = f'{fixture}/{joins(offline, "home")}'
         suffixes = [
             f'{home}/{machine_socket}',
             f'{home}/host/runner/{triple}/run/r.sock',
