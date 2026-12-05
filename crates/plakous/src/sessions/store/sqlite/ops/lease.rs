@@ -20,24 +20,50 @@ pub(in super::super) fn acquire(
     require_writer_epoch(&tx)?;
     require_bound_domain(&tx, b.domain)?;
     let now = sample_clock(b.clock.as_ref(), b.domain)?;
-    live_session(&tx, r.session().session_id())?;
-    let row = branch_row(&tx, r.session())?.ok_or(SessionStoreError::NotFound)?;
+    match acquire_in(&tx, r, now, |lease| b.holders.holder_is_gone(lease))? {
+        AcquireWrite::Unchanged(result) => {
+            tx.commit().map_err(map_sqlite)?;
+            result
+        }
+        AcquireWrite::Granted(lease) => {
+            commit_claimed(
+                tx,
+                &mut b.holders,
+                lease.session(),
+                lease.fence(),
+                lease.owner(),
+            )?;
+            Ok(lease)
+        }
+    }
+}
+
+pub(in super::super) enum AcquireWrite {
+    Unchanged(Result<BranchLease, SessionStoreError>),
+    Granted(BranchLease),
+}
+
+pub(in super::super) fn acquire_in(
+    tx: &Connection,
+    r: AcquireBranch,
+    now: LeaseInstant,
+    holder_is_gone: impl FnOnce(&BranchLease) -> bool,
+) -> Result<AcquireWrite, SessionStoreError> {
+    live_session(tx, r.session().session_id())?;
+    let row = branch_row(tx, r.session())?.ok_or(SessionStoreError::NotFound)?;
     if let Some(current) = row.active.as_ref()
         && !expired(current, now)?
     {
         if current.owner() == r.owner() && current.lease_seconds() == r.lease_seconds() {
-            let out = current.clone();
-            tx.commit().map_err(map_sqlite)?;
-            return Ok(out);
+            return Ok(AcquireWrite::Unchanged(Ok(current.clone())));
         }
         // A lease exists to stop two live processes sharing a branch. When the
         // holder's process is provably gone, waiting out its clock protects
         // nothing and reads to the next user as a session that will not open.
         // Anything short of proof keeps the clock. Probed inside the writer's
         // transaction, which serializes it against every other reclaim.
-        if !b.holders.holder_is_gone(current) {
-            tx.commit().map_err(map_sqlite)?;
-            return Err(SessionStoreError::LeaseHeld);
+        if !holder_is_gone(current) {
+            return Ok(AcquireWrite::Unchanged(Err(SessionStoreError::LeaseHeld)));
         }
     }
     let fence = NonZeroU64::new(row.last_fence.checked_add(1).ok_or_else(|| {
@@ -51,10 +77,9 @@ pub(in super::super) fn acquire(
         expiry(now, r.lease_seconds())?,
         r.lease_seconds(),
     );
-    write_active(&tx, &value, None)?;
-    bump(&tx)?;
-    commit_claimed(tx, &mut b.holders, r.session(), fence, r.owner())?;
-    Ok(value)
+    write_active(tx, &value, None)?;
+    bump(tx)?;
+    Ok(AcquireWrite::Granted(value))
 }
 
 /// Commits a transaction that grants `session` a lease under `fence` to

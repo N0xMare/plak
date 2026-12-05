@@ -388,11 +388,11 @@ def validate_test_only_dependency_features() -> list[str]:
         ("plakous", ((), ("full",))),
         ("plakous-tools", ((),)),
     ):
+        test_seams = {"test-support", "wasm-sql-test"} if package == "plakous" else {"test-support"}
         for profile in profiles:
-            if "test-support" in resolved_dependency_features(package, profile, package):
-                errors.append(
-                    f"{package} [{','.join(profile) or 'default'}]: test-support is test-only"
-                )
+            enabled = resolved_dependency_features(package, profile, package)
+            for seam in sorted(enabled & test_seams):
+                errors.append(f"{package} [{','.join(profile) or 'default'}]: {seam} is test-only")
     for package in ("plakous-cell", "plakous-agent"):
         if "test-hooks" in resolved_dependency_features(package, (), package):
             errors.append(f"{package} [default]: test-hooks is test-only")

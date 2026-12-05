@@ -154,41 +154,10 @@ impl SessionStore for ProofStore {
 
     fn acquire(&self, request: AcquireBranch) -> StoreFuture<'_, BranchLease> {
         Box::pin(async move {
-            self.mutate(|sql, now| {
-                live_session(sql, request.session().session_id())?;
-                let row = branch_row(sql, request.session())?.ok_or(SessionStoreError::NotFound)?;
-                if let Some(active) = row.active
-                    && !expired(&active, now)?
-                {
-                    if active.owner() == request.owner()
-                        && active.lease_seconds() == request.lease_seconds()
-                    {
-                        return Ok(active);
-                    }
-                    return Err(SessionStoreError::LeaseHeld);
-                }
-                let fence = row
-                    .last_fence
-                    .checked_add(1)
-                    .and_then(NonZeroU64::new)
-                    .ok_or_else(|| {
-                        SessionStoreError::capacity(
-                            StoreCapacityBound::LeaseFence,
-                            row.last_fence,
-                            0,
-                        )
-                    })?;
-                let lease = BranchLease::from_store(
-                    request.session(),
-                    request.owner(),
-                    fence,
-                    expiry(now, request.lease_seconds())?,
-                    request.lease_seconds(),
-                );
-                ops::write_active(sql, &lease, None)?;
-                bump(sql)?;
-                Ok(lease)
-            })
+            match self.mutate(|sql, now| ops::acquire_in(sql, request, now, |_| false))? {
+                ops::AcquireWrite::Unchanged(result) => result,
+                ops::AcquireWrite::Granted(lease) => Ok(lease),
+            }
         })
     }
 

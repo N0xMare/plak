@@ -66,6 +66,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "sessions-sqlite",
         "store",
         "test-support",
+        "wasm-sql-test",
         "web-fetch",
         "xai",
     }
