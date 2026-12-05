@@ -24,10 +24,12 @@ async function assertAccess(request, env, actor, audience) {
     const claims = JSON.parse(decoder.decode(decode(payload)));
     const issuer = env.ACCESS_ISSUER;
     const now = Math.floor(Date.now() / 1000);
+    // Access issues a single audience as a string, several as an array.
+    const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
     if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)
         || jose.alg !== "RS256" || typeof jose.kid !== "string" || jose.kid.length > 128
         || claims.iss !== issuer || claims.type !== "app"
-        || !Array.isArray(claims.aud) || !claims.aud.includes(audience)
+        || !Array.isArray(audiences) || !audiences.includes(audience)
         || claims.common_name !== actor
         || !Number.isSafeInteger(claims.exp) || claims.exp <= now
         || !Number.isSafeInteger(claims.iat) || claims.iat > now + 30

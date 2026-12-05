@@ -83,10 +83,12 @@ async function run(port) {
 
     await event(connect("host", 1, assertion("runner")), "error");
     await event(connect("host", 1, assertion("host", { aud: ["wrong"] })), "error");
+    await event(connect("host", 1, assertion("host", { aud: "wrong" })), "error");
     await event(connect("host", 1, assertion("host"), route.replace("test/", "other/")), "error");
     assert.equal((await reset(1, assertion("runner"))).status, 403);
 
-    let [host, runner] = await pair();
+    // Access signs a single audience as a string.
+    let [host, runner] = await pair(1, assertion("runner", { aud: "test-audience" }));
     // Inspection, pairing and qualification use the same no-replace hint.
     const busy = await new Promise((resolve, reject) => {
         const request = get("http://" + base + route + "?" +
