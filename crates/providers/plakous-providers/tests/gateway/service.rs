@@ -114,6 +114,10 @@ impl Scripted {
 impl GatewayService for Scripted {
     type Principal = ();
 
+    fn relay_caller(&self, (): &(), _: &GatewayAccount) -> Result<String, GatewayRefusal> {
+        Ok(String::new())
+    }
+
     fn authenticate(&self, peer: &Peer, key: Option<&[u8]>) -> Result<(), GatewayRefusal> {
         if let Some(expected) = &self.key {
             return if key == Some(expected.as_slice()) {

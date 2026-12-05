@@ -335,7 +335,8 @@ pub fn refusal_error(refusal: &GatewayRefusal, slot: &CustodySlot) -> CustodyErr
         },
         GatewayRefusal::EnvelopeInvalid {}
         | GatewayRefusal::LimitExceeded {}
-        | GatewayRefusal::Internal {} => CustodyError::Internal,
+        | GatewayRefusal::Internal {}
+        | GatewayRefusal::AlreadyClaimed {} => CustodyError::Internal,
     }
 }
 

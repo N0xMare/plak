@@ -6,7 +6,7 @@ use super::RelayOutcome;
 use super::journal::{self, Journal, Producer, Reader};
 use super::{
     Bytes, CancellationToken, Duration, Endpoint, GatewayRefusal, GatewayService, HeaderMap,
-    HeaderValue, Incoming, Instant, MAX_RELAY_DURATION, Reply, ServerInner, StatusCode, UuidText,
+    HeaderValue, Instant, MAX_RELAY_DURATION, Peer, Reply, ServerInner, StatusCode, UuidText,
     bytes_reply, call, cut_signal, frames_reply, mpsc, unix_ms,
 };
 use crate::gateway::protocol::PROTOCOL_VERSION;
@@ -17,16 +17,6 @@ use http_body_util::BodyExt as _;
 
 pub(super) fn key_digest(key: Option<&HeaderValue>) -> journal::Key {
     key.map(|key| Sha256::digest(key.as_bytes()).into())
-}
-
-pub(super) fn is_delivery(request: &http::Request<Incoming>) -> bool {
-    match Endpoint::parse(request.uri().path()) {
-        Some((PROTOCOL_VERSION, Endpoint::Attach)) => true,
-        Some((PROTOCOL_VERSION, Endpoint::Relay)) => {
-            request.headers().contains_key(TRANSMISSION_HEADER)
-        }
-        _ => false,
-    }
 }
 
 pub(super) fn transmission(
@@ -79,13 +69,20 @@ impl<S: GatewayService> ServerInner<S> {
         Ok(journal)
     }
 
-    pub(super) fn delivery_control(
+    pub(super) async fn delivery_control(
         &self,
         endpoint: Endpoint,
-        principal: &S::Principal,
-        key: journal::Key,
+        peer: &Peer,
+        key: Option<&HeaderValue>,
         body: &[u8],
     ) -> Result<Reply, GatewayRefusal> {
+        let authenticate = || {
+            self.service
+                .authenticate_control(peer, key.map(HeaderValue::as_bytes))
+                .map_err(|_| journal::refused())
+        };
+        let principal = authenticate()?;
+        let key = key_digest(key);
         match endpoint {
             Endpoint::Reserve => {
                 let scope: Reserve = call::decode(body).map_err(|_| journal::refused())?;
@@ -94,11 +91,11 @@ impl<S: GatewayService> ServerInner<S> {
                 if self.draining.is_cancelled() || remaining.is_zero() {
                     return Err(journal::refused());
                 }
-                let caller = self.service.relay_caller(principal, &scope.account)?;
+                let caller = self.service.relay_caller(&principal, &scope.account)?;
                 let cut = CancellationToken::new();
-                let guard = self
-                    .service
-                    .watch_relay_cut(principal, &scope.account, cut.clone())?;
+                let guard =
+                    self.service
+                        .watch_relay_cut(&principal, &scope.account, cut.clone())?;
                 let service = self.service.clone();
                 let audit_caller = caller.clone();
                 let account = scope.account.clone();
@@ -116,18 +113,21 @@ impl<S: GatewayService> ServerInner<S> {
             }
             Endpoint::Attach => {
                 let attach: Attach = call::decode(body).map_err(|_| journal::refused())?;
+                let journal = self.journal(&attach.transmission, &principal, key)?;
+                tokio::select! {
+                    biased;
+                    () = self.draining.cancelled() => return Err(journal::refused()),
+                    ready = journal.wait_claim(attach.cursor) => ready?,
+                }
+                let current = authenticate()?;
                 let reader = self
-                    .journal(&attach.transmission, principal, key)?
+                    .journal(&attach.transmission, &current, key)?
                     .attach(attach.cursor)?;
-                Ok(reader_reply(
-                    reader,
-                    self.draining.clone(),
-                    Some(attach.cursor),
-                ))
+                Ok(reader_reply(reader, Some(attach.cursor)))
             }
             Endpoint::Cancel => {
                 let id: Transmission = call::decode(body).map_err(|_| journal::refused())?;
-                json_reply(&self.journal(&id, principal, key)?.cancel()?)
+                json_reply(&self.journal(&id, &principal, key)?.cancel()?)
             }
             _ => Err(GatewayRefusal::EnvelopeInvalid {}),
         }
@@ -139,16 +139,17 @@ fn json_reply(value: &impl serde::Serialize) -> Result<Reply, GatewayRefusal> {
     Ok(bytes_reply(StatusCode::OK, "application/json", encoded))
 }
 
-pub(super) fn reader_reply(reader: Reader, drain: CancellationToken, cursor: Option<u64>) -> Reply {
-    let stream = futures_util::stream::unfold((reader, drain), |(mut reader, drain)| async move {
-        let bytes = tokio::select! {
-            biased;
-            () = drain.cancelled() => return None,
-            bytes = reader.next() => bytes?,
-        };
-        Some((Ok(http_body::Frame::data(bytes)), (reader, drain)))
+#[derive(Clone)]
+pub(super) struct Delivery(pub(super) Arc<Journal>);
+
+pub(super) fn reader_reply(reader: Reader, cursor: Option<u64>) -> Reply {
+    let delivery = Delivery(reader.journal.clone());
+    let stream = futures_util::stream::unfold(reader, |mut reader| async move {
+        let bytes = reader.next().await?;
+        Some((Ok(http_body::Frame::data(bytes)), reader))
     });
     let mut reply = frames_reply(http_body_util::StreamBody::new(stream).boxed_unsync());
+    reply.extensions_mut().insert(delivery);
     reply
         .headers_mut()
         .insert(http::header::CONNECTION, HeaderValue::from_static("close"));

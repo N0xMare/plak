@@ -262,11 +262,9 @@ pub trait GatewayService: Send + Sync + 'static {
     /// Refuses callers without current relay authority.
     fn relay_caller(
         &self,
-        _principal: &Self::Principal,
-        _account: &GatewayAccount,
-    ) -> Result<String, GatewayRefusal> {
-        Err(GatewayRefusal::ScopeDenied {})
-    }
+        principal: &Self::Principal,
+        account: &GatewayAccount,
+    ) -> Result<String, GatewayRefusal>;
 
     /// Registers a cut signal through retained delivery. The returned guard
     /// unregisters it when the journal is dropped.
@@ -384,7 +382,7 @@ impl<S: GatewayService> RelayServer<S> {
                 connection_limit: Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS)),
                 request_budget: Arc::new(Semaphore::new(RELAY_BUFFER_BUDGET_BYTES)),
                 draining: CancellationToken::new(),
-                records: Arc::default(),
+                records: journal::Records::default(),
                 dial_overrides: Vec::new(),
             }),
         }
@@ -462,16 +460,16 @@ impl<S: GatewayService> RelayServer<S> {
             return Self::serve_busy(io).await;
         };
         let inner = Arc::clone(&self.inner);
-        let delivering = CancellationToken::new();
-        let service_delivering = delivering.clone();
+        // A resumable response closes this connection, so only one delivery
+        // can be registered.
+        let (delivery, mut receiving) = mpsc::channel::<resume::Delivery>(1);
         let service = hyper::service::service_fn(move |request: http::Request<Incoming>| {
             let inner = Arc::clone(&inner);
-            let delivering = service_delivering.clone();
+            let delivery = delivery.clone();
             async move {
-                let live = resume::is_delivery(&request);
                 let reply = inner.handle(request, peer).await;
-                if live && reply.status() == StatusCode::OK {
-                    delivering.cancel();
+                if let Some(active) = reply.extensions().get::<resume::Delivery>() {
+                    let _ = delivery.try_send(active.clone());
                 }
                 Ok::<_, Infallible>(reply)
             }
@@ -488,8 +486,16 @@ impl<S: GatewayService> RelayServer<S> {
                 connection.as_mut().graceful_shutdown();
                 tokio::select! {
                     biased;
-                    () = delivering.cancelled() => Ok(()),
                     result = &mut connection => result.map_err(ServeError),
+                    // Let a ready writer flush End, but don't wait for a peer
+                    // that's no longer reading after production has ended.
+                    () = async {
+                        if let Some(delivery) = receiving.recv().await {
+                            delivery.0.finished().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => Ok(()),
                 }
             }
             result = &mut connection => result.map_err(ServeError),
@@ -594,16 +600,9 @@ impl<S: GatewayService> ServerInner<S> {
         };
         let body = body?;
         if endpoint.resumable() {
-            let principal = self
-                .service
-                .authenticate_control(&peer, key.as_ref().map(HeaderValue::as_bytes))
-                .map_err(|_| journal::refused())?;
-            return self.delivery_control(
-                endpoint,
-                &principal,
-                resume::key_digest(key.as_ref()),
-                &body,
-            );
+            return self
+                .delivery_control(endpoint, &peer, key.as_ref(), &body)
+                .await;
         }
         let reply = self
             .service
@@ -626,8 +625,9 @@ impl<S: GatewayService> ServerInner<S> {
         let key_digest = resume::key_digest(key.as_ref());
         let claiming = resume::transmission(request.headers(), version)?
             .map(|id| {
-                self.journal(&id, &principal, key_digest)
-                    .map(journal::Claiming)
+                let journal = self.journal(&id, &principal, key_digest)?;
+                journal.check_reserved()?;
+                Ok(journal::Claiming(journal))
             })
             .transpose()?;
         let content_type = request.headers().get(http::header::CONTENT_TYPE);
@@ -684,8 +684,8 @@ impl<S: GatewayService> ServerInner<S> {
             return Err(GatewayRefusal::LimitExceeded {});
         }
         let journal = claiming.as_ref().map(|claim| &claim.0);
-        if journal.is_some_and(|journal| !journal.accepts(&envelope)) {
-            return Err(journal::refused());
+        if let Some(journal) = journal {
+            journal.validate(&envelope)?;
         }
         let mut record = RelayRecord {
             account: Some(envelope.account.clone()),
@@ -730,10 +730,7 @@ impl<S: GatewayService> ServerInner<S> {
                     .min(Instant::now() + journal::PRODUCER_LIFETIME),
             );
             let (producer, reader) = journal.claim()?;
-            (
-                Sink::Journal(producer),
-                resume::reader_reply(reader, self.draining.clone(), None),
-            )
+            (Sink::Journal(producer), resume::reader_reply(reader, None))
         } else {
             let (sender, receiver) = mpsc::channel(4);
             (
@@ -1010,6 +1007,9 @@ async fn stream(
     };
     if sender.send(Bytes::from(head), false).await.is_err() {
         cancellation.cancel();
+        if matches!(sender, Sink::Journal(_)) {
+            return journal_full(sender, cut, record, Phase::ResponseHead).await;
+        }
         return sender.interrupted(cut).unwrap_or(RelayOutcome::Abandoned);
     }
     let mut body = response.into_body();
@@ -1053,17 +1053,7 @@ async fn stream(
             if send(sender, &frame).await.is_err() {
                 if matches!(sender, Sink::Journal(_)) {
                     cancellation.cancel();
-                    if let Some(outcome) = sender.interrupted(cut) {
-                        return outcome;
-                    }
-                    let failure = Failure::new(
-                        Phase::ResponseBody,
-                        TransmissionFact::MayHaveTransmitted,
-                        ErrorKind::LimitExceeded(crate::transport::LimitKind::ResponseBodyBytes),
-                    );
-                    let _ = send(sender, &upstream_failed(failure)).await;
-                    record.upstream_failure = Some(failure);
-                    return RelayOutcome::UpstreamFailed(TransmissionFact::MayHaveTransmitted);
+                    return journal_full(sender, cut, record, Phase::ResponseBody).await;
                 }
                 if ended.is_none() && record.bytes_down > 0 {
                     return drain_upstream_eof(&mut body, cancellation, cut).await;
@@ -1096,6 +1086,25 @@ async fn stream(
 /// reach clean EOF after the caller disconnects (for example on a protocol
 /// typed-terminal cutoff) so the upstream connection returns to the pool
 /// cleanly instead of RST-abandoning.
+async fn journal_full(
+    sender: &Sink,
+    cut: Option<&CancellationToken>,
+    record: &mut RelayRecord,
+    phase: Phase,
+) -> RelayOutcome {
+    if let Some(outcome) = sender.interrupted(cut) {
+        return outcome;
+    }
+    let failure = Failure::new(
+        phase,
+        TransmissionFact::MayHaveTransmitted,
+        ErrorKind::LimitExceeded(crate::transport::LimitKind::ResponseBodyBytes),
+    );
+    let _ = send(sender, &upstream_failed(failure)).await;
+    record.upstream_failure = Some(failure);
+    RelayOutcome::UpstreamFailed(failure.transmission())
+}
+
 async fn drain_upstream_eof(
     body: &mut crate::transport::ResponseBody,
     cancellation: &CancellationToken,

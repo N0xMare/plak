@@ -559,6 +559,92 @@ async fn opaque_fetch_failure_and_redirect_never_reprepare() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_fence_move_reprepares_with_a_new_ticket_and_scope() -> TestResult {
+    use plakous_providers::gateway::protocol::resume::{Reserve, TRANSMISSION_HEADER};
+    let port = live_script()?;
+    let mut moved = facts()?;
+    moved.credential.generation = Some(GENERATION + 1);
+    port.refusal(GatewayRefusal::FenceMoved {
+        facts: Box::new(moved),
+    })?;
+    let instance = facts()?.instance;
+    port.push(Ok(reply(
+        200,
+        vec![],
+        vec![call::encode(&Transmission {
+            instance,
+            id: plakous_providers::gateway::protocol::UuidText::new(
+                "00000000-0000-0000-0000-000000000099",
+            )?,
+        })?],
+    )));
+    let mut output = head_data(1)?;
+    output.extend(Frame::End(RelayEnd::Complete {}).encode()?);
+    port.push(Ok(frame_reply(vec![output])));
+    let client = port.caller(Limits::default())?;
+    let mut body = client
+        .execute(request()?, control().with_resumable_relay())
+        .await?
+        .into_body();
+    while let Some(chunk) = body.next_chunk().await {
+        chunk?;
+    }
+    let requests = port.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    let first: Reserve = call::decode(requests[1].body_bytes())?;
+    let second: Reserve = call::decode(requests[3].body_bytes())?;
+    assert_eq!(first.attempt, 0);
+    assert_eq!(second.attempt, 1);
+    assert_eq!(first.operation, second.operation);
+    assert_ne!(first.relay_scope, second.relay_scope);
+    let ticket = |index: usize| {
+        requests[index]
+            .headers()
+            .iter()
+            .find(|(name, _)| name == TRANSMISSION_HEADER)
+            .unwrap()
+            .1
+            .as_slice()
+    };
+    assert_ne!(ticket(2), ticket(4));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_already_claimed_refusal_cannot_prove_the_original_unsent() -> TestResult {
+    let port = live_script()?;
+    port.refusal(GatewayRefusal::AlreadyClaimed {})?;
+    let failure = port
+        .caller(Limits::default())?
+        .execute(request()?, control().with_resumable_relay())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.transmission(), TransmissionFact::MayHaveTransmitted);
+    assert_eq!(failure.cause(), Some("gateway_already_claimed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_reservation_has_its_own_cause_and_cannot_send_a_relay() -> TestResult {
+    let port = Arc::new(Script::default());
+    port.versions()?;
+    port.refusal(GatewayRefusal::Busy {
+        retry_after_ms: 500,
+    })?;
+    let failure = port
+        .caller(Limits::default())?
+        .execute(request()?, control().with_resumable_relay())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
+    assert_eq!(failure.cause(), Some("gateway_reservation"));
+    let requests = port.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].url().ends_with("/v3/reserve"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_a_proven_same_account_forward_move_reprepares_within_the_bound() -> TestResult {
     let port = Arc::new(Script::default());
     port.versions()?;

@@ -71,17 +71,6 @@ async fn cut_purges_frames_and_reservations_charge_bounded_capacity() {
     let records = Records::default();
     let journal = allocate(&records, "caller").unwrap();
     let unclaimed = allocate(&records, "caller").unwrap();
-    assert!(matches!(
-        allocate(&records, "caller"),
-        Err(GatewayRefusal::Busy { .. })
-    ));
-    for index in 0..6 {
-        allocate(&records, &index.to_string()).unwrap();
-    }
-    assert!(matches!(
-        allocate(&records, "another"),
-        Err(GatewayRefusal::Busy { .. })
-    ));
     let (producer, mut reader) = journal.claim().unwrap();
     assert!(
         producer
@@ -99,6 +88,45 @@ async fn cut_purges_frames_and_reservations_charge_bounded_capacity() {
     tokio::task::yield_now().await;
     assert!(allocate(&records, "caller").is_ok());
     assert!(unclaimed.claim().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_byte_charges_limit_append_and_are_reclaimed_after_end() {
+    let records = Records::default();
+    let journals: Vec<_> = (0..128)
+        .map(|_| allocate(&records, "caller").unwrap())
+        .collect();
+    let (first, mut reader) = journals[0].claim().unwrap();
+    let (second, _) = journals[1].claim().unwrap();
+    let (third, _) = journals[2].claim().unwrap();
+    let data = Bytes::from(vec![0; 24 * 1024 * 1024]);
+    first.append(data.clone(), false).unwrap();
+    second.append(data.clone(), false).unwrap();
+    assert!(third.append(data.clone(), false).is_err());
+    first.append(Bytes::from_static(b"end"), true).unwrap();
+    drop(reader.next().await.unwrap());
+    drop(reader.next().await.unwrap());
+    assert!(reader.next().await.is_none());
+    third.append(data, false).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_claim_is_bounded_by_reservation_expiry() {
+    let records = Records::default();
+    let journal = allocate(&records, "caller").unwrap();
+    assert!(journal.wait_claim(1).await.is_err());
+    let waiter = tokio::spawn({
+        let journal = journal.clone();
+        async move { journal.wait_claim(0).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!waiter.is_finished());
+    let (_producer, _reader) = journal.claim().unwrap();
+    waiter.await.unwrap().unwrap();
+
+    let stale = allocate(&records, "caller").unwrap();
+    assert!(stale.wait_claim(0).await.is_err());
+    assert!(stale.attach(0).is_err());
 }
 
 #[tokio::test(start_paused = true)]

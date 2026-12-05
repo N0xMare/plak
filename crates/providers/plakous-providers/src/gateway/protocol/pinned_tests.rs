@@ -176,6 +176,7 @@ const fn refusal_name(refusal: &GatewayRefusal) -> &'static str {
 pub(in crate::gateway::protocol) fn refusal_samples() -> Vec<GatewayRefusal> {
     vec![
         GatewayRefusal::Unauthenticated {},
+        GatewayRefusal::AlreadyClaimed {},
         GatewayRefusal::ScopeDenied {},
         GatewayRefusal::VersionUnsupported {
             supported: SUPPORTED_VERSIONS.to_vec(),
@@ -664,6 +665,9 @@ fn json_lines(version: u16) -> String {
         },
     );
     for mut refusal in refusal_samples() {
+        if version == 2 && matches!(refusal, GatewayRefusal::AlreadyClaimed {}) {
+            continue;
+        }
         if let GatewayRefusal::VersionUnsupported { supported } = &mut refusal {
             supported.clone_from(&versions);
         }
@@ -833,7 +837,7 @@ fn the_current_version_binary_encodings_are_pinned() {
 #[test]
 fn every_variant_has_a_pinned_sample() {
     let refusals: BTreeSet<_> = refusal_samples().iter().map(refusal_name).collect();
-    assert_eq!(refusals.len(), 16);
+    assert_eq!(refusals.len(), 17);
     let requests: BTreeSet<_> = request_samples().iter().map(request_name).collect();
     assert_eq!(requests.len(), 19);
     let responses: BTreeSet<_> = response_samples().iter().map(response_name).collect();

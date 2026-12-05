@@ -165,6 +165,14 @@ mod relayed {
     impl GatewayService for Gateway {
         type Principal = ();
 
+        fn relay_caller(
+            &self,
+            (): &(),
+            _: &crate::gateway::protocol::GatewayAccount,
+        ) -> Result<String, GatewayRefusal> {
+            Ok(String::new())
+        }
+
         fn authenticate(&self, peer: &Peer, _key: Option<&[u8]>) -> Result<(), GatewayRefusal> {
             match peer {
                 Peer::InProcess => Ok(()),

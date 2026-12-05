@@ -13,6 +13,7 @@ use crate::gateway::protocol::resume::{
 const LIVE_BOUND: Duration = Duration::from_secs(20 * 60);
 const CANCEL_BOUND: Duration = Duration::from_secs(2);
 const ATTACHMENTS: u8 = 3;
+const ATTACH_BACKOFF: Duration = Duration::from_millis(25);
 
 pub(super) struct Live {
     id: Transmission,
@@ -41,7 +42,7 @@ impl RelayClient {
             attempt: envelope.attempt,
             relay_scope: crate::transport::gateway_wire::relay_scope(envelope),
             deadline_unix_ms: deadline_unix_ms(deadline)
-                .ok_or_else(|| unsent(ErrorKind::Internal, "gateway_reservation_clock"))?,
+                .ok_or_else(|| unsent(ErrorKind::Internal, "gateway_reservation"))?,
         };
         let body = call::encode(&request)
             .map_err(|_| unsent(ErrorKind::Internal, "gateway_reservation"))?;
@@ -54,7 +55,15 @@ impl RelayClient {
                 control,
             )
             .await
-            .map_err(|error| call_failure(&error))?;
+            .map_err(|error| {
+                let failure = call_failure(&error);
+                Failure::new(
+                    failure.phase(),
+                    super::TransmissionFact::NotStarted,
+                    failure.kind(),
+                )
+                .with_cause("gateway_reservation")
+            })?;
         let id: Transmission = call::decode(&reply)
             .map_err(|_| unsent(ErrorKind::InvalidResponse, "gateway_reservation"))?;
         Ok(Live {
@@ -105,6 +114,21 @@ impl Live {
             && Instant::now() < deadline
             && !self.control.cancellation().is_cancelled()
         {
+            if self.remaining != ATTACHMENTS {
+                let delay = ATTACH_BACKOFF.min(deadline.saturating_duration_since(Instant::now()));
+                #[cfg(not(target_arch = "wasm32"))]
+                let sleep = tokio::time::sleep(delay);
+                #[cfg(target_arch = "wasm32")]
+                let sleep = plakous_model::local_runtime::sleep(delay);
+                tokio::select! {
+                    biased;
+                    () = self.control.cancellation().cancelled() => return None,
+                    () = sleep => {}
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+            }
             self.remaining -= 1;
             let request = self.request(
                 Endpoint::Attach,

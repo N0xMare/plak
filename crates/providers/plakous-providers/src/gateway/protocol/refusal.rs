@@ -3,8 +3,8 @@
 //! A refusal is the gateway's own answer, never an upstream one: a non-200
 //! status, the [`crate::gateway::protocol::ERROR_HEADER`] naming the code, and a
 //! [`RefusalBody`]. Every refusal is decided before any upstream byte is
-//! sent, so a caller treats it as a request that was not started. An
-//! upstream error status is never a refusal; it arrives as a
+//! sent by that call. A v3 already-claimed refusal does not prove the earlier
+//! claim was unsent. An upstream error status is never a refusal; it arrives as a
 //! [`crate::gateway::protocol::frame::Head`] frame with the upstream bytes unchanged.
 
 use crate::gateway::protocol::facts::{AccountFacts, CredentialStatus};
@@ -17,6 +17,8 @@ pub enum GatewayRefusal {
     Unauthenticated {},
     /// The caller's scopes do not cover this call and account.
     ScopeDenied {},
+    /// A v3 relay ticket was already claimed; the original may have been sent.
+    AlreadyClaimed {},
     /// The path names a protocol version the gateway does not serve.
     VersionUnsupported {
         /// The versions it serves.
@@ -66,6 +68,7 @@ impl GatewayRefusal {
         match self {
             Self::Unauthenticated {} => "unauthenticated",
             Self::ScopeDenied {} => "scope_denied",
+            Self::AlreadyClaimed {} => "already_claimed",
             Self::VersionUnsupported { .. } => "version_unsupported",
             Self::GatewayDisabled {} => "gateway_disabled",
             Self::AccountDisabled {} => "account_disabled",
@@ -90,9 +93,10 @@ impl GatewayRefusal {
             Self::Unauthenticated {} => 401,
             Self::ScopeDenied {} => 403,
             Self::AccountUnknown {} => 404,
-            Self::CredentialNotReady { .. } | Self::FenceMoved { .. } | Self::AccountChanged {} => {
-                409
-            }
+            Self::CredentialNotReady { .. }
+            | Self::FenceMoved { .. }
+            | Self::AccountChanged {}
+            | Self::AlreadyClaimed {} => 409,
             Self::LimitExceeded {} => 413,
             Self::UpstreamNotPinned {}
             | Self::ReservedHeader {}

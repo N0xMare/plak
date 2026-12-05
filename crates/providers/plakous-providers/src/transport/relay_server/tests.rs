@@ -49,6 +49,7 @@ enum Script {
     Reply(Vec<u8>),
     /// Write a head and part of a body, then hang until the caller leaves.
     HangAfter(Vec<u8>),
+    FinishAfter(Vec<u8>, Arc<Notify>, Vec<u8>),
 }
 
 async fn upstream(script: Script) -> Upstream {
@@ -78,6 +79,12 @@ async fn upstream(script: Script) -> Upstream {
                         let mut rest = [0_u8; 16];
                         while matches!(socket.read(&mut rest).await, Ok(read) if read > 0) {}
                         notify.notify_one();
+                    }
+                    Script::FinishAfter(prefix, release, suffix) => {
+                        let _ = socket.write_all(&prefix).await;
+                        release.notified().await;
+                        let _ = socket.write_all(&suffix).await;
+                        let _ = socket.shutdown().await;
                     }
                 }
             });
@@ -615,9 +622,15 @@ async fn live_relay_drop_detaches_but_explicit_cancellation_stops_the_producer()
 }
 
 #[tokio::test]
-async fn draining_stops_delivery_connections_without_stopping_active_producers() {
-    let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nx";
-    let fixture = upstream(Script::HangAfter(prefix.to_vec())).await;
+async fn draining_flushes_an_attached_resumable_relay_through_end() {
+    let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n\r\nx";
+    let release = Arc::new(Notify::new());
+    let fixture = upstream(Script::FinishAfter(
+        prefix.to_vec(),
+        release.clone(),
+        b"y".to_vec(),
+    ))
+    .await;
     let server = RelayServer::new(
         Service::new(),
         Client::new_http1(Limits::default()).unwrap(),
@@ -642,6 +655,8 @@ async fn draining_stops_delivery_connections_without_stopping_active_producers()
         .await
         .unwrap();
     server.drain();
+    release.notify_one();
+    assert_eq!(body_chunks(response).await.unwrap().concat(), b"xy");
     // Discovery, reserve and relay each opened a separate connection.
     for _ in 0..3 {
         let task = accepted.recv().await.unwrap();
@@ -651,23 +666,104 @@ async fn draining_stops_delivery_connections_without_stopping_active_producers()
             .unwrap()
             .unwrap();
     }
-    let journal = super::journal::lock(&server.inner.records)
-        .values()
-        .next()
-        .unwrap()
-        .clone();
-    assert!(!journal.cancel.is_cancelled());
-    assert!(!journal.cut.is_cancelled());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), fixture.closed.notified())
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn one_caller_can_keep_sixteen_resumable_rounds_in_flight() {
+    let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nx";
+    let fixture = upstream(Script::HangAfter(prefix.to_vec())).await;
+    let client = relayed(gateway(Service::new(), &fixture, Peer::InProcess));
+    let results = futures_util::future::join_all(
+        (0..16).map(|_| client.execute(logical_request(), control().with_resumable_relay())),
+    )
+    .await;
+    let readers = results.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 16);
+    drop(readers);
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_claims_send_upstream_once() {
+    use crate::gateway::protocol::header::RequestHeader;
+    use crate::gateway::protocol::resume::{Reserve, Transmission};
+    use crate::gateway::protocol::{
+        call,
+        envelope::{ExpectedFence, RelayLimits, encode_request},
+    };
+    let fixture = upstream(Script::Reply(ok_reply("text/plain", b"x"))).await;
+    let endpoint = gateway(Service::new(), &fixture, Peer::InProcess);
+    let relay = RelayClient::new(endpoint.clone(), None).unwrap();
+    let GatewayEndpoint::InMemory(gateway) = endpoint else {
+        unreachable!()
+    };
+    let envelope = RelayEnvelope {
+        account: GatewayAccount::new(ACCOUNT).unwrap(),
+        operation: super::new_instance().unwrap(),
+        attempt: 0,
+        method: "POST".into(),
+        url: format!("{LOGICAL}/v1/x"),
+        headers: vec![RequestHeader::custodied("authorization").unwrap()],
+        expected: ExpectedFence {
+            account_binding: binding(),
+            generation: 7,
+        },
+        limits: RelayLimits {
+            head_timeout_ms: 5000,
+            body_idle_timeout_ms: 5000,
+            max_response_bytes: 1024,
+            max_chunk_bytes: 1024,
+        },
+        deadline_unix_ms: None,
+        body_len: 0,
+    };
+    let scope = Reserve {
+        account: envelope.account.clone(),
+        operation: envelope.operation.clone(),
+        attempt: envelope.attempt,
+        relay_scope: crate::transport::gateway_wire::relay_scope(&envelope),
+        deadline_unix_ms: u64::MAX,
+    };
+    let ticket: Transmission = call::decode(
+        &relay
+            .call(Endpoint::Reserve, call::encode(&scope).unwrap(), &control())
             .await
-            .is_err()
+            .unwrap(),
+    )
+    .unwrap();
+    let body = encode_request(&envelope, b"").unwrap();
+    let head = format!(
+        "POST /v3/relay HTTP/1.1\r\nhost: gateway.invalid\r\nconnection: close\r\ncontent-type: application/vnd.plak.relay\r\ncontent-length: {}\r\nplak-gateway-transmission: {}.{}\r\n\r\n",
+        body.len(),
+        ticket.instance.as_str(),
+        ticket.id.as_str()
     );
-    journal.cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(2), fixture.closed.notified())
-        .await
-        .unwrap();
-    drop(response);
+    let post = || async {
+        let mut socket = gateway.open();
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        let mut reply = Vec::new();
+        socket.read_to_end(&mut reply).await.unwrap();
+        reply
+    };
+    let (first, second) = tokio::join!(post(), post());
+    let replies = [first, second];
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| reply.starts_with(b"HTTP/1.1 200"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| String::from_utf8_lossy(reply)
+                .contains("plak-gateway-error: already_claimed"))
+            .count(),
+        1
+    );
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1578,6 +1674,13 @@ async fn admit_relay_runs_before_request_budget_and_buffer_hold_releases_before_
     }
     impl GatewayService for GatedService {
         type Principal = ();
+        fn relay_caller(
+            &self,
+            principal: &(),
+            account: &GatewayAccount,
+        ) -> Result<String, GatewayRefusal> {
+            self.inner.relay_caller(principal, account)
+        }
         fn authenticate(&self, peer: &Peer, key: Option<&[u8]>) -> Result<(), GatewayRefusal> {
             self.inner.authenticate(peer, key)
         }

@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use subtle::ConstantTimeEq as _;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant as Clock;
 
 use super::{
@@ -15,17 +16,56 @@ use crate::gateway::protocol::resume::{Cancelled, Reserve, Transmission};
 const TRANSMISSION_BYTES: usize = 32 * 1024 * 1024;
 const CALLER_BYTES: usize = 64 * 1024 * 1024;
 const TOTAL_BYTES: usize = 256 * 1024 * 1024;
-const CALLER_RECORDS: usize = 256;
+const CALLER_RECORDS: usize = 512;
 const TOTAL_RECORDS: usize = 1024;
 const RECORD_BYTES: usize = 1024;
-const FRAME_OWNER_BYTES: usize = 96;
+// Includes the owner and the worst-case amortized growth of the frame index.
+const FRAME_OWNER_BYTES: usize = 96 + 2 * size_of::<(u64, Bytes)>();
 const TERMINAL_BYTES: usize = 512;
 const MAX_FRAMES: usize = 64 * 1024;
 const RESERVATION_LIFETIME: Duration = Duration::from_secs(30);
 pub(super) const PRODUCER_LIFETIME: Duration = Duration::from_secs(20 * 60);
 const RETENTION: Duration = Duration::from_secs(5 * 60);
 
-pub(super) type Records = Arc<Mutex<HashMap<UuidText, Arc<Journal>>>>;
+#[derive(Clone)]
+pub(super) struct Records(Arc<Table>);
+
+pub(super) struct Table {
+    journals: Mutex<HashMap<UuidText, Arc<Journal>>>,
+    quota: Arc<Semaphore>,
+}
+
+impl Default for Records {
+    fn default() -> Self {
+        Self(Arc::new(Table {
+            journals: Mutex::default(),
+            quota: Arc::new(Semaphore::new(TOTAL_BYTES)),
+        }))
+    }
+}
+
+impl Deref for Records {
+    type Target = Mutex<HashMap<UuidText, Arc<Journal>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.journals
+    }
+}
+
+struct Charge {
+    _total: OwnedSemaphorePermit,
+    _caller: OwnedSemaphorePermit,
+}
+
+impl Charge {
+    fn acquire(total: &Arc<Semaphore>, caller: &Arc<Semaphore>, bytes: usize) -> Option<Self> {
+        let bytes = u32::try_from(bytes).ok()?;
+        Some(Self {
+            _total: total.clone().try_acquire_many_owned(bytes).ok()?,
+            _caller: caller.clone().try_acquire_many_owned(bytes).ok()?,
+        })
+    }
+}
 pub(super) type Key = Option<[u8; 32]>;
 pub(super) type DeliveryAudit = Box<dyn Fn(DeliveryEvent) + Send + Sync>;
 
@@ -52,6 +92,9 @@ pub(super) struct Journal {
     _cut_guard: Option<Box<dyn std::any::Any + Send + Sync>>,
     audit: DeliveryAudit,
     output: Arc<OutputCharge>,
+    total_quota: Arc<Semaphore>,
+    caller_quota: Arc<Semaphore>,
+    _record: Charge,
 }
 
 #[derive(Default)]
@@ -63,6 +106,7 @@ struct OutputCharge {
 struct ChargedFrame {
     bytes: Bytes,
     output: Arc<OutputCharge>,
+    _charge: Charge,
 }
 
 impl AsRef<[u8]> for ChargedFrame {
@@ -86,6 +130,7 @@ struct State {
     generation: u64,
     frames: Vec<(u64, Bytes)>,
     end: u64,
+    terminal: Option<Charge>,
 }
 
 #[derive(Default)]
@@ -95,6 +140,7 @@ enum StatePhase {
     Active,
     Cancelled,
     Ended(Clock),
+    Delivered(Clock),
     Purged,
 }
 
@@ -111,26 +157,24 @@ impl Journal {
         audit: DeliveryAudit,
     ) -> Result<Transmission, GatewayRefusal> {
         let mut table = lock(records);
-        let (total, caller_bytes, caller_records) =
-            table
-                .values()
-                .fold((0, 0, 0), |(total, bytes, count), entry| {
-                    let charge = entry.charge();
-                    if entry.caller == caller {
-                        (total + charge, bytes + charge, count + 1)
-                    } else {
-                        (total + charge, bytes, count)
-                    }
-                });
+        let busy = || GatewayRefusal::Busy {
+            retry_after_ms: 500,
+        };
+        let mut same_caller = table.values().filter(|entry| entry.caller == caller);
+        let first = same_caller.next();
         if table.len() >= TOTAL_RECORDS
-            || caller_records >= CALLER_RECORDS
-            || total + TRANSMISSION_BYTES > TOTAL_BYTES
-            || caller_bytes + TRANSMISSION_BYTES > CALLER_BYTES
+            || same_caller.count() + usize::from(first.is_some()) >= CALLER_RECORDS
         {
-            return Err(GatewayRefusal::Busy {
-                retry_after_ms: 500,
-            });
+            return Err(busy());
         }
+        let caller_quota = first.map_or_else(
+            || Arc::new(Semaphore::new(CALLER_BYTES)),
+            |journal| journal.caller_quota.clone(),
+        );
+        let total_quota = records.0.quota.clone();
+        let record = Charge::acquire(&total_quota, &caller_quota, RECORD_BYTES).ok_or_else(busy)?;
+        let terminal =
+            Charge::acquire(&total_quota, &caller_quota, TERMINAL_BYTES).ok_or_else(busy)?;
         let id = new_instance().ok_or(GatewayRefusal::Internal {})?;
         if table.contains_key(&id) {
             return Err(GatewayRefusal::Internal {});
@@ -147,14 +191,20 @@ impl Journal {
             caller,
             key,
             expires: Clock::now() + remaining.min(RESERVATION_LIFETIME),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                terminal: Some(terminal),
+                ..State::default()
+            }),
             changed: Notify::new(),
             _cut_guard: cut_guard,
             audit,
             output: Arc::default(),
+            total_quota,
+            caller_quota,
+            _record: record,
         });
         table.insert(id.clone(), journal.clone());
-        let records = Arc::downgrade(records);
+        let records = Arc::downgrade(&records.0);
         tokio::spawn(async move {
             if journal.expire().await {
                 (journal.audit)(DeliveryEvent::Expire);
@@ -165,22 +215,10 @@ impl Journal {
                 journal.output.released.notified().await;
             }
             if let Some(records) = records.upgrade() {
-                lock(&records).remove(&id);
+                lock(&records.journals).remove(&id);
             }
         });
         Ok(transmission)
-    }
-
-    fn charge(&self) -> usize {
-        let state = lock(&self.state);
-        match state.phase {
-            StatePhase::Reserved | StatePhase::Active => TRANSMISSION_BYTES,
-            StatePhase::Ended(_) | StatePhase::Cancelled | StatePhase::Purged => {
-                RECORD_BYTES
-                    + self.output.bytes.load(Ordering::Acquire)
-                    + state.frames.capacity() * size_of::<(u64, Bytes)>()
-            }
-        }
     }
 
     async fn expire(&self) -> bool {
@@ -190,7 +228,7 @@ impl Journal {
             let deadline = match lock(&self.state).phase {
                 StatePhase::Active => None,
                 StatePhase::Reserved | StatePhase::Cancelled => Some(self.expires),
-                StatePhase::Ended(at) => Some(at),
+                StatePhase::Ended(at) | StatePhase::Delivered(at) => Some(at),
                 StatePhase::Purged => break,
             };
             tokio::select! {
@@ -206,7 +244,7 @@ impl Journal {
                     // A claim or an End may win against the reservation timer.
                     let expired = match state.phase {
                         StatePhase::Reserved | StatePhase::Cancelled => Clock::now() >= self.expires,
-                        StatePhase::Ended(at) => Clock::now() >= at,
+                        StatePhase::Ended(at) | StatePhase::Delivered(at) => Clock::now() >= at,
                         StatePhase::Active => false,
                         StatePhase::Purged => true,
                     };
@@ -227,6 +265,7 @@ impl Journal {
     fn purge(state: &mut State) {
         state.phase = StatePhase::Purged;
         state.frames = Vec::new();
+        state.terminal = None;
     }
 
     pub(super) fn authorized(&self, caller: &str, key: Key) -> bool {
@@ -238,14 +277,33 @@ impl Journal {
         self.caller == caller && same_key && !self.cut.is_cancelled()
     }
 
-    pub(super) fn accepts(&self, envelope: &RelayEnvelope) -> bool {
-        self.scope.account == envelope.account
+    pub(super) fn validate(&self, envelope: &RelayEnvelope) -> Result<(), GatewayRefusal> {
+        if self.scope.account == envelope.account
             && self.scope.operation == envelope.operation
             && self.scope.attempt == envelope.attempt
             && self.scope.relay_scope == crate::transport::gateway_wire::relay_scope(envelope)
-            && Clock::now() < self.expires
-            && !self.cut.is_cancelled()
-            && matches!(lock(&self.state).phase, StatePhase::Reserved)
+        {
+            self.check_reserved()
+        } else {
+            Err(refused())
+        }
+    }
+
+    pub(super) fn check_reserved(&self) -> Result<(), GatewayRefusal> {
+        self.check_claim(&lock(&self.state))
+    }
+
+    fn check_claim(&self, state: &State) -> Result<(), GatewayRefusal> {
+        if self.cut.is_cancelled() {
+            return Err(refused());
+        }
+        match state.phase {
+            StatePhase::Reserved if Clock::now() < self.expires => Ok(()),
+            StatePhase::Active | StatePhase::Ended(_) | StatePhase::Delivered(_) => {
+                Err(GatewayRefusal::AlreadyClaimed {})
+            }
+            _ => Err(refused()),
+        }
     }
 
     pub(super) fn reject(&self) {
@@ -258,12 +316,7 @@ impl Journal {
 
     pub(super) fn claim(self: &Arc<Self>) -> Result<(Producer, Reader), GatewayRefusal> {
         let mut state = lock(&self.state);
-        if Clock::now() >= self.expires
-            || self.cut.is_cancelled()
-            || !matches!(state.phase, StatePhase::Reserved)
-        {
-            return Err(refused());
-        }
+        self.check_claim(&state)?;
         state.phase = StatePhase::Active;
         self.changed.notify_waiters();
         Ok((Producer(self.clone()), self.reader(&mut state, 0)))
@@ -277,6 +330,7 @@ impl Journal {
         let result = match state.phase {
             StatePhase::Reserved | StatePhase::Cancelled if Clock::now() < self.expires => {
                 state.phase = StatePhase::Cancelled;
+                state.terminal = None;
                 self.changed.notify_waiters();
                 Ok(Cancelled::NotStarted)
             }
@@ -284,7 +338,9 @@ impl Journal {
                 self.cancel.cancel();
                 Ok(Cancelled::Claimed)
             }
-            StatePhase::Ended(at) if Clock::now() < at => Ok(Cancelled::Claimed),
+            StatePhase::Ended(at) | StatePhase::Delivered(at) if Clock::now() < at => {
+                Ok(Cancelled::Claimed)
+            }
             _ => Err(refused()),
         };
         drop(state);
@@ -298,7 +354,7 @@ impl Journal {
         let mut state = lock(&self.state);
         let available = match state.phase {
             StatePhase::Active => true,
-            StatePhase::Ended(at) => Clock::now() < at,
+            StatePhase::Ended(at) | StatePhase::Delivered(at) => Clock::now() < at,
             _ => false,
         };
         if !available || self.cut.is_cancelled() || Clock::now() >= self.deadline {
@@ -318,6 +374,34 @@ impl Journal {
         Ok(reader)
     }
 
+    pub(super) async fn wait_claim(&self, cursor: u64) -> Result<(), GatewayRefusal> {
+        loop {
+            let changed = self.changed.notified();
+            if !matches!(lock(&self.state).phase, StatePhase::Reserved) {
+                return Ok(());
+            }
+            if cursor != 0 || Clock::now() >= self.expires {
+                return Err(refused());
+            }
+            tokio::select! {
+                biased;
+                () = self.cut.cancelled() => return Err(refused()),
+                () = tokio::time::sleep_until(self.expires) => return Err(refused()),
+                () = changed => {}
+            }
+        }
+    }
+
+    pub(super) async fn finished(&self) {
+        loop {
+            let changed = self.changed.notified();
+            if !matches!(lock(&self.state).phase, StatePhase::Active) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     fn reader(self: &Arc<Self>, state: &mut State, index: usize) -> Reader {
         state.generation += 1;
         self.changed.notify_waiters();
@@ -330,7 +414,7 @@ impl Journal {
 }
 
 pub(super) struct Reader {
-    journal: Arc<Journal>,
+    pub(super) journal: Arc<Journal>,
     generation: u64,
     index: usize,
 }
@@ -340,20 +424,25 @@ impl Reader {
         loop {
             let changed = self.journal.changed.notified();
             {
-                let state = lock(&self.journal.state);
+                let mut state = lock(&self.journal.state);
                 if state.generation != self.generation
                     || self.journal.cut.is_cancelled()
                     || match state.phase {
                         StatePhase::Purged => true,
-                        StatePhase::Ended(at) => Clock::now() >= at,
+                        StatePhase::Ended(at) | StatePhase::Delivered(at) => Clock::now() >= at,
                         _ => false,
                     }
                 {
                     return None;
                 }
                 if let Some((_, bytes)) = state.frames.get(self.index) {
+                    let bytes = bytes.clone();
                     self.index += 1;
-                    return Some(bytes.clone());
+                    return Some(bytes);
+                }
+                if let StatePhase::Ended(at) = state.phase {
+                    state.frames = Vec::new();
+                    state.phase = StatePhase::Delivered(at);
                 }
                 if !matches!(state.phase, StatePhase::Active) {
                     return None;
@@ -403,19 +492,24 @@ impl Producer {
                     .map_err(|_| ())?,
             );
         }
-        // Charge the worst-case index allocation (Vec grows geometrically)
-        // and keep room for End even at the data bound.
         let frame_charge = bytes.len() + FRAME_OWNER_BYTES;
-        let charge = RECORD_BYTES
+        let charge = if terminal {
+            state
+                .terminal
+                .take()
+                .filter(|_| frame_charge <= TERMINAL_BYTES)
+        } else if RECORD_BYTES
             + self.0.output.bytes.load(Ordering::Relaxed)
             + frame_charge
-            + (state.frames.len() + 1).max(4).next_power_of_two() * size_of::<(u64, Bytes)>();
-        if !terminal
-            && (charge > TRANSMISSION_BYTES - TERMINAL_BYTES
-                || state.frames.len() >= MAX_FRAMES - 1)
+            + TERMINAL_BYTES
+            <= TRANSMISSION_BYTES
+            && state.frames.len() < MAX_FRAMES - 1
         {
-            return Err(());
+            Charge::acquire(&self.0.total_quota, &self.0.caller_quota, frame_charge)
+        } else {
+            None
         }
+        .ok_or(())?;
         let start = state.end;
         state.end += bytes.len() as u64;
         self.0
@@ -427,6 +521,7 @@ impl Producer {
             Bytes::from_owner(ChargedFrame {
                 bytes,
                 output: self.0.output.clone(),
+                _charge: charge,
             }),
         ));
         if terminal {

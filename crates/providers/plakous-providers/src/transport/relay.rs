@@ -679,6 +679,10 @@ async fn answer(
         }
     };
     if let Some(code) = refusal_code(&response.headers) {
+        if code == "scope_denied" && resume.is_some() {
+            response.body.close().await;
+            return Err(lost(ErrorKind::InvalidResponse).with_cause("gateway_scope_denied"));
+        }
         if code == "busy" && response.status == StatusCode::REQUEST_TIMEOUT {
             response.body.close().await;
             return Err(request_body_timeout());
@@ -791,6 +795,7 @@ fn decode_refusal(code: &str, body: &[u8]) -> GatewayRefusal {
         return decoded.gateway_error;
     }
     match code {
+        "already_claimed" => GatewayRefusal::AlreadyClaimed {},
         "busy" => GatewayRefusal::Busy { retry_after_ms: 0 },
         "unauthenticated" => GatewayRefusal::Unauthenticated {},
         _ => GatewayRefusal::Internal {},
@@ -950,6 +955,9 @@ fn call_failure(error: &RelayCallError) -> Failure {
 /// upstream for the retry budget; every other refusal keeps its own class
 /// and is not a transport fault a turn replays.
 fn refusal_failure(refusal: &GatewayRefusal) -> Failure {
+    if matches!(refusal, GatewayRefusal::AlreadyClaimed {}) {
+        return lost(ErrorKind::InvalidResponse).with_cause("gateway_already_claimed");
+    }
     if let GatewayRefusal::Busy { .. } = refusal {
         return Failure::new(Phase::Connect, TransmissionFact::NotStarted, ErrorKind::Io)
             .with_cause("gateway_busy");
@@ -961,6 +969,7 @@ const fn refusal_cause(refusal: &GatewayRefusal) -> &'static str {
     match refusal {
         GatewayRefusal::Unauthenticated {} => "gateway_unauthenticated",
         GatewayRefusal::ScopeDenied {} => "gateway_scope_denied",
+        GatewayRefusal::AlreadyClaimed {} => "gateway_already_claimed",
         GatewayRefusal::VersionUnsupported { .. } => "gateway_version_unsupported",
         GatewayRefusal::GatewayDisabled {} => "gateway_disabled",
         GatewayRefusal::AccountDisabled {} => "gateway_account_disabled",
