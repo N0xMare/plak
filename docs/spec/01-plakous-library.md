@@ -3329,14 +3329,16 @@ and client streams belong to chapter 02 Section 4.4. The operator
 implementation in `crates/runtimes/runner/src/operator/` owns deadlines
 and control payloads.
 
-**Runner protocol.** `plakous_runner::protocol` owns native framing and
+**Runner protocol v10.** `plakous_runner::protocol` owns native framing and
 wire types; `crates/runtimes/runner/src/protocol/mod.rs` owns the version
 and bind triple. The published-internal package implements both ends over
 an `ExecutionEnvironment` with `native`; official hosting uses the hidden
 `plakous::runner` seam. Native includes a private-socket daemon and the
 stdio bridge (chapter 02 Section 3.1). Conformance exercises the direct
-backend, loopback and child daemon. Retention v1 is a distinct endpoint,
-not native compatibility.
+backend, loopback and child daemon. The independently versioned edge
+carrier wraps the same frame stream in authenticated records (chapter 04
+§2.9); its version and protocol label bind the handshake. Retention v1
+is a distinct endpoint, not native compatibility.
 
 `jobs.ack` consumes terminal receipts on the logical job port only
 after the host commits its observation.

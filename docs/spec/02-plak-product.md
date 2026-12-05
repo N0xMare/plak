@@ -1458,8 +1458,23 @@ Home-local startup needs no `runner.toml`, never recreates a deleted home,
 and binds only its own host ID within that protocol version.
 `runner serve --local` exits after 300 s idle or upon socket removal or
 replacement; it reconciles before sessions open.
-Pairing requires known build identity and proves bind over strict SSH
-before saving the pin. Remote inspection shows only its host's lines
+Pairing requires known build identity and proves bind over the selected
+transport before saving the pin. SSH pairing installs consent over strict
+SSH. For edge, the runner operator grants consent with
+`runner allow <host-id> --edge-key <public-key>` and starts the outbound
+`runner connect --edge` uplink on the runner. It starts the exact local
+daemon the same way as `--stdio` and bridges authenticated channels to
+it. Qualification itself never starts a daemon.
+The host's `runner pair <name>` verifies the configured runner public
+key and saves it with machine identity and carrier in the private pairing
+record. Changing transport or endpoint pin requires explicit re-pair.
+`runner edge-key generate <file> [--replace]` writes an endpoint key pair
+and prints only its public key. `runner edge-key public <file>` prints
+the public key of an existing pair. Generation exclusively creates a
+private regular file with mode 0600; only explicit replacement may
+atomically replace an existing safe file. Neither verb follows links
+or emits private key bytes.
+Remote inspection shows only its host's lines
 without job bodies; local inspection counts held/orphaned jobs or
 reports no runner. Unpair removes only the pairing and refuses live
 durable jobs, including children of other roots. Runner secrets stay

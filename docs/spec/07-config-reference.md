@@ -327,8 +327,15 @@ tables, not fields, and grant real execution, not new secret shelves.
 
 ### 3.6 `[runners.<name>]`
 
-Home-only SSH alias and absolute stable-link command, not shell source,
-snapshot path or option injection. The parser owns spelling bounds.
+Home-only transport selection: SSH uses `ssh` and `command` (alias and
+absolute stable executable, not shell source, snapshot or option
+injection); edge uses `edge_url`, `runner_public_key`,
+`edge_key_file` and `edge_token_file`. The two shapes are exclusive.
+The relay URL is WSS without userinfo, query or fragment; key and token
+files are private, never inline or project-controlled. The parser owns
+spelling bounds. Pairing pins the authenticated runner key and machine
+identity in the private runner registry alongside the selected carrier;
+older SSH pins remain SSH and cannot authorize edge traffic.
 `local` needs no table and cannot be redefined. Pair/ps dial; doctor
 only resolves. Creation, reopen, reconnect and upgrade probes use the
 registry, but existing bindings use pinned machine identity, not reused
@@ -338,8 +345,13 @@ together; they share one client.
 ### 3.7 `runner.toml`
 
 Read `<home>/runner/runner.toml` at startup and recheck host admission on
-bind. `hosts` accepts only lowercase hyphenated UUIDs; `runner allow` changes
-only that key. Unknown keys refuse; absence supplies no roots, so serve
+bind. `hosts` accepts only lowercase hyphenated UUIDs; ordinary
+`runner allow` changes only that key. An edge uplink requires an `edge`
+table with `url`, `key_file` and `token_file` (same rules as above),
+and admits only a host id with an explicitly pinned host public key in
+`edge.host_keys`. `runner allow --edge-key` records that consent;
+changing or removing it invalidates the old channel. Unknown keys refuse;
+absence supplies no roots, so serve
 refuses. Roots and optional carried-copy storage must be absolute and
 cannot overlap the product home or each other (copies versus roots).
 VCS uses those same roots; absent `copies` refuses incoming carried copies.

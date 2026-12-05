@@ -230,12 +230,41 @@ anything put in their path or query.
 
 ### 2.9 Runners
 
-The host dials SSH, never the reverse. Use a known immutable host key,
+The native host does not listen publicly for runners. Over SSH the host
+dials the runner. Use a known immutable host key,
 fixed strict noninteractive argv and a validated configured destination
 and stable executable. No forwarding, sent environment, local/remote
 command override, shared master, tty or prompts. Shell authority is the
 runner user's. Private same-UID daemon socket and lifetime lock prevent
 peer spoofing/replacing a live socket. Stdio is just a bridge.
+
+For edge transport the runner uplink and native host both open outbound
+WSS to the machine's relay. Ingress authenticates and scopes each role
+and machine, but ingress credentials confer no runner or home authority.
+Use distinct ingress and endpoint keys per role and deployment. Keep
+private endpoint keys and ingress credentials in endpoint-private
+storage, out of relay bindings, logs and the repository. The runner
+pins the host endpoint key in consent; the host pins the runner key at
+pairing. Rotate pins only by explicit re-pair. Revocation closes
+affected channels and denies new handshakes.
+
+Mutually authenticate the pinned endpoint keys on a fresh channel before
+accepting runner frames. Bind home, machine, roles, carrier version and
+protocol label to the transcript. Authenticated encryption protects
+strictly ordered application records; reject any authentication or order
+failure and close the channel. Ingress credentials and private keys do
+not cross this channel. Cloudflare is in the trusted computing base when
+it hosts an endpoint; a compromised relay alone can neither impersonate
+an endpoint nor read runner frames. The relay forwards bounded traffic,
+not owner or job authority.
+
+The uplink never answers or generates host frames. Idle carrier probes
+use hibernation auto-response and confer no application or owner
+liveness. Runner protocol v10 separates active-link liveness from explicit
+owner renewal (chapter 01 §8.4). Link loss discards link queues and
+credits; reconnect authenticates and binds anew, using existing exact
+runner-instance and owner-fenced reconciliation. Raw streams and input
+do not replay. A failed edge link never falls back to SSH.
 
 Pair exact version triples and pin machine identity after runner consent
 for the home ID. Unknown source revisions do not pair remotely. Unpaired
