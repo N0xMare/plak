@@ -633,7 +633,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(client.lines().await.unwrap().is_empty());
+        assert_eq!(client.lines().await.unwrap(), Vec::new());
         tokio::time::sleep(grace / 2).await;
         assert!(client.is_connected());
         let mut unbound = FrameStream::new(UnixStream::connect(&socket).await.unwrap());
@@ -644,7 +644,7 @@ mod tests {
 
         tokio::time::timeout(grace * 3 / 4, serving)
             .await
-            .expect("a late idle connection must not restart the idle grace")
+            .unwrap_or_else(|error| panic!("a late idle link restarted the idle grace: {error}"))
             .unwrap()
             .unwrap();
         assert!(!socket.exists());
@@ -674,11 +674,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(client.lines().await.unwrap().is_empty());
+        assert_eq!(client.lines().await.unwrap(), Vec::new());
         client.disconnect();
         tokio::time::timeout(Duration::from_secs(1), serving)
             .await
-            .expect("carrier EOF must not wait for a liveness deadline")
+            .unwrap_or_else(|error| panic!("carrier EOF waited for a liveness deadline: {error}"))
             .unwrap();
     }
 

@@ -158,6 +158,8 @@ fn a_reload_signal_during_runner_startup_is_retained() {
 
 #[test]
 fn an_eof_before_the_local_runner_hello_is_retried() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     for protocol in [1, plakous::runner::protocol::PROTOCOL_VERSION] {
         let Some(fixture) = fixture() else { return };
         let directory = if protocol == 1 {
@@ -173,6 +175,7 @@ fn an_eof_before_the_local_runner_hello_is_retried() {
             "r.sock"
         });
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
         let dropped = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             drop(listener);
