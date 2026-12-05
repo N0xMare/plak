@@ -125,7 +125,7 @@ paperwork or source-size quota. Canonical groups:
 
 The opt-in `just wasm-worker` smoke runs the same Node SQL harness and
 exercises fixture-backed Responses API-key memory and durable sessions and a
-streamed v2 gateway exchange through a fake binding under local workerd.
+streamed v3 gateway exchange through a fake binding under local workerd.
 Missing tools are reported separately for the two parts. Neither is
 live-provider or product-platform evidence.
 

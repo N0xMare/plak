@@ -670,6 +670,57 @@ async fn draining_flushes_an_attached_resumable_relay_through_end() {
 }
 
 #[tokio::test]
+async fn losing_end_after_the_gateway_queued_it_does_not_lose_the_exchange() {
+    use crate::gateway::protocol::frame::{Frame, RelayEnd};
+
+    let fixture = upstream(Script::Reply(ok_reply("text/plain", b"output"))).await;
+    let server = RelayServer::new(
+        Service::new(),
+        Client::new_http1(Limits::default()).unwrap(),
+        super::new_instance().unwrap(),
+    )
+    .with_dial_override(LOGICAL, fixture.origin.clone());
+    let opened = Arc::new(AtomicUsize::new(0));
+    let counted = opened.clone();
+    let endpoint = GatewayEndpoint::InMemory(InMemoryGateway::new(move |io| {
+        let server = server.clone();
+        let connection = counted.fetch_add(1, Ordering::SeqCst);
+        tokio::spawn(async move {
+            // Discovery and reserve are unchanged. Cut the relay's reply
+            // after the gateway has given every frame to its HTTP writer.
+            if connection != 2 {
+                server.serve(io, Peer::InProcess).await.unwrap();
+                return;
+            }
+            let (hop, gateway) = tokio::io::duplex(8192);
+            let serving = tokio::spawn(async move { server.serve(gateway, Peer::InProcess).await });
+            let (mut outgoing, mut incoming) = tokio::io::split(io);
+            let (mut reply, mut request) = tokio::io::split(hop);
+            let forwarding =
+                tokio::spawn(async move { tokio::io::copy(&mut outgoing, &mut request).await });
+            let mut queued = Vec::new();
+            reply.read_to_end(&mut queued).await.unwrap();
+            serving.await.unwrap().unwrap();
+            let end = Frame::End(RelayEnd::Complete {}).encode().unwrap();
+            let cut = queued
+                .windows(end.len())
+                .position(|bytes| bytes == end)
+                .unwrap();
+            incoming.write_all(&queued[..cut]).await.unwrap();
+            incoming.shutdown().await.unwrap();
+            forwarding.abort();
+        });
+    }));
+    let response = relayed(endpoint)
+        .execute(logical_request(), control().with_resumable_relay())
+        .await
+        .unwrap();
+    assert_eq!(body_chunks(response).await.unwrap().concat(), b"output");
+    assert_eq!(opened.load(Ordering::SeqCst), 4);
+    assert_eq!(fixture.accepted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn one_caller_can_keep_sixteen_resumable_rounds_in_flight() {
     let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nx";
     let fixture = upstream(Script::HangAfter(prefix.to_vec())).await;
