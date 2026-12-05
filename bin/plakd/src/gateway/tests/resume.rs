@@ -172,7 +172,6 @@ async fn disable_cuts_a_reservation_and_rechecks_after_cut_registration() {
     refused(&local_client, &ticket).await;
 }
 
-#[cfg(feature = "test-support")]
 mod active {
     use super::*;
     use plakous::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE;
