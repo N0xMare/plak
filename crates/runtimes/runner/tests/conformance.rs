@@ -2643,7 +2643,7 @@ async fn an_obsolete_v9_peer_can_only_inspect() {
         lines: Vec::new(),
     })
     .await;
-    assert!(read.await.unwrap().unwrap().is_empty());
+    assert_eq!(read.await.unwrap().unwrap(), []);
 }
 
 #[tokio::test(start_paused = true)]
