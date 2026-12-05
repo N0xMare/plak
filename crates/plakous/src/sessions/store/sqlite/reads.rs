@@ -56,13 +56,13 @@ pub(super) fn load_checkpoint_contents(
 ) -> Result<StoredCheckpoint, SessionStoreError> {
     let root = row.reference.root();
     let mut children = load_reachable_children(c, root)?;
-    let mut s=c.prepare("WITH RECURSIVE reach(kind,codec,digest) AS(
+    let mut s=c.select("WITH RECURSIVE reach(kind,codec,digest) AS(
         VALUES(?1,?2,?3) UNION SELECT e.child_kind,e.child_codec,e.child_digest
         FROM runtime_object_edges e JOIN reach p ON e.parent_kind=p.kind
         AND e.parent_codec=p.codec AND e.parent_digest=p.digest)
         SELECT o.kind,o.codec,o.digest,p.bytes FROM reach JOIN runtime_objects o USING(kind,codec,digest) JOIN runtime_object_bytes p USING(id)").map_err(map_sqlite)?;
     let mut rows = s
-        .query(params![
+        .scan(bind![
             kind_tag(root.kind()),
             i64::from(root.codec_revision()),
             root.digest().bytes().as_slice()
@@ -135,7 +135,7 @@ pub(super) fn list(
         ));
     }
     let mut s = c
-        .prepare(
+        .select(
             "SELECT session_id,initial_branch,revision,created_s,created_ns,durability,
         archived,(SELECT count(*) FROM branches b WHERE b.session_id=sessions.session_id)
         FROM sessions WHERE (?1 IS NULL OR session_id>?1) AND (?2=1 OR archived=0)
@@ -143,7 +143,7 @@ pub(super) fn list(
         )
         .map_err(map_sqlite)?;
     let mut rows = s
-        .query(params![
+        .scan(bind![
             q.after_session().map(id),
             i64::from(q.includes_archived()),
             i64n(u64n(q.limit().get()) + 1)?

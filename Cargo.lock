@@ -2959,6 +2959,7 @@ dependencies = [
  "getrandom 0.4.3",
  "htmd",
  "http",
+ "js-sys",
  "libsqlite3-sys",
  "nix",
  "plakous-agent",
@@ -2986,6 +2987,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "wasm-bindgen",
  "zeroize",
 ]
 

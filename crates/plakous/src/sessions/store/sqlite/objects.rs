@@ -76,7 +76,7 @@ pub(super) fn semantic_key(
 }
 
 pub(super) fn insert_candidate(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     x: &Candidate,
     limits: MemoryStoreLimits,
     admission: StoreAdmission,
@@ -167,9 +167,9 @@ pub(super) fn insert_candidate(
         insert_object_edges(tx, object)?;
     }
     insert_checkpoint(tx, x)?;
-    tx.execute(
+    tx.run(
         "UPDATE store_meta SET checkpoints=?1,objects=?2,object_bytes=?3 WHERE id=1",
-        params![i64n(checkpoints)?, i64n(objects)?, i64n(bytes)?],
+        bind![i64n(checkpoints)?, i64n(objects)?, i64n(bytes)?],
     )
     .map_err(map_sqlite)?;
     Ok(InsertEvidence {
@@ -178,11 +178,11 @@ pub(super) fn insert_candidate(
     })
 }
 
-fn insert_object_row(tx: &Transaction<'_>, o: &RuntimeObject) -> Result<(), SessionStoreError> {
+fn insert_object_row(tx: &Connection, o: &RuntimeObject) -> Result<(), SessionStoreError> {
     let a = o.address();
-    tx.execute(
+    tx.run(
         "INSERT INTO runtime_objects(kind,codec,digest,byte_len) VALUES(?1,?2,?3,?4)",
-        params![
+        bind![
             kind_tag(a.kind()),
             i64::from(a.codec_revision()),
             a.digest().bytes().as_slice(),
@@ -190,20 +190,20 @@ fn insert_object_row(tx: &Transaction<'_>, o: &RuntimeObject) -> Result<(), Sess
         ],
     )
     .map_err(map_sqlite)?;
-    tx.execute(
-        "INSERT INTO runtime_object_bytes(id,bytes) VALUES(?1,?2)",
-        params![tx.last_insert_rowid(), o.canonical_bytes()],
+    tx.run(
+        "INSERT INTO runtime_object_bytes(id,bytes) VALUES(last_insert_rowid(),?1)",
+        bind![o.canonical_bytes()],
     )
     .map_err(map_sqlite)?;
     Ok(())
 }
 
-fn insert_object_edges(tx: &Transaction<'_>, o: &RuntimeObject) -> Result<(), SessionStoreError> {
+fn insert_object_edges(tx: &Connection, o: &RuntimeObject) -> Result<(), SessionStoreError> {
     let a = o.address();
     for (p, c) in o.children().iter().enumerate() {
-        tx.execute(
+        tx.run(
             "INSERT INTO runtime_object_edges VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![
+            bind![
                 kind_tag(a.kind()),
                 i64::from(a.codec_revision()),
                 a.digest().bytes().as_slice(),
@@ -218,7 +218,7 @@ fn insert_object_edges(tx: &Transaction<'_>, o: &RuntimeObject) -> Result<(), Se
     Ok(())
 }
 
-fn insert_checkpoint(tx: &Transaction<'_>, x: &Candidate) -> Result<(), SessionStoreError> {
+fn insert_checkpoint(tx: &Connection, x: &Candidate) -> Result<(), SessionStoreError> {
     let m = x.checkpoint.manifest();
     let t = m.topology();
     let r = x.reference.root();
@@ -241,10 +241,10 @@ fn insert_checkpoint(tx: &Transaction<'_>, x: &Candidate) -> Result<(), SessionS
         validation_seal: Vec::new(),
     };
     let validation_seal = checkpoint_validation_seal(&checkpoint_row)?;
-    tx.execute(
+    tx.run(
         "INSERT INTO checkpoints VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,
          ?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
-        params![
+        bind![
             id(x.reference.checkpoint_id()),
             kind_tag(r.kind()),
             i64::from(r.codec_revision()),
@@ -340,13 +340,13 @@ pub(super) fn checkpoint_row(
     c: &Connection,
     idv: CheckpointId,
 ) -> Result<Option<CheckpointRow>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT root_kind,root_codec,root_digest,integrity_version,integrity,
         commit_version,commit_digest,session_id,branch_id,revision,parent_id,fork_session,
         fork_branch,fork_checkpoint,fork_revision,fence,kind,durability,semantic_key,
         base_kind,base_codec,base_digest,validation_seal
         FROM checkpoints WHERE checkpoint_id=?1",
-        [id(idv)],
+        bind![id(idv)],
         |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -417,9 +417,9 @@ pub(super) fn load_object(
     c: &Connection,
     a: RuntimeObjectAddress,
 ) -> Result<Option<RuntimeObject>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT p.bytes FROM runtime_objects o JOIN runtime_object_bytes p USING(id) WHERE kind=?1 AND codec=?2 AND digest=?3",
-        params![
+        bind![
             kind_tag(a.kind()),
             i64::from(a.codec_revision()),
             a.digest().bytes().as_slice()
@@ -436,9 +436,9 @@ pub(super) fn object_exists(
     c: &Connection,
     a: RuntimeObjectAddress,
 ) -> Result<bool, SessionStoreError> {
-    Ok(c.query_row(
+    Ok(c.one(
         "SELECT 1 FROM runtime_objects WHERE kind=?1 AND codec=?2 AND digest=?3",
-        params![
+        bind![
             kind_tag(a.kind()),
             i64::from(a.codec_revision()),
             a.digest().bytes().as_slice()
@@ -455,13 +455,13 @@ fn load_children(
     a: RuntimeObjectAddress,
 ) -> Result<Vec<RuntimeObjectAddress>, SessionStoreError> {
     let mut s = c
-        .prepare(
+        .select(
             "SELECT position,child_kind,child_codec,child_digest FROM runtime_object_edges
         WHERE parent_kind=?1 AND parent_codec=?2 AND parent_digest=?3 ORDER BY position",
         )
         .map_err(map_sqlite)?;
     let mut rows = s
-        .query(params![
+        .scan(bind![
             kind_tag(a.kind()),
             i64::from(a.codec_revision()),
             a.digest().bytes().as_slice()
@@ -481,22 +481,23 @@ fn load_children(
     Ok(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load_all_children(
     c: &Connection,
 ) -> Result<BTreeMap<RuntimeObjectAddress, Vec<RuntimeObjectAddress>>, SessionStoreError> {
     let mut statement = c
-        .prepare(
+        .select(
             "SELECT parent_kind,parent_codec,parent_digest,position,
              child_kind,child_codec,child_digest FROM runtime_object_edges
              ORDER BY parent_kind,parent_codec,parent_digest,position",
         )
         .map_err(map_sqlite)?;
-    let rows = statement.query([]).map_err(map_sqlite)?;
+    let rows = statement.scan(bind![]).map_err(map_sqlite)?;
     collect_children(rows)
 }
 
 fn collect_children(
-    mut rows: rusqlite::Rows<'_>,
+    mut rows: sql::Rows<'_>,
 ) -> Result<BTreeMap<RuntimeObjectAddress, Vec<RuntimeObjectAddress>>, SessionStoreError> {
     let mut children: BTreeMap<RuntimeObjectAddress, Vec<RuntimeObjectAddress>> = BTreeMap::new();
     while let Some(row) = rows.next().map_err(map_sqlite)? {
@@ -523,7 +524,7 @@ pub(super) fn load_reachable_children(
     root: RuntimeObjectAddress,
 ) -> Result<BTreeMap<RuntimeObjectAddress, Vec<RuntimeObjectAddress>>, SessionStoreError> {
     let mut statement = c
-        .prepare(
+        .select(
             "WITH RECURSIVE reach(kind,codec,digest) AS(
              VALUES(?1,?2,?3) UNION SELECT e.child_kind,e.child_codec,e.child_digest
              FROM runtime_object_edges e JOIN reach p ON e.parent_kind=p.kind
@@ -536,7 +537,7 @@ pub(super) fn load_reachable_children(
         )
         .map_err(map_sqlite)?;
     let rows = statement
-        .query(params![
+        .scan(bind![
             kind_tag(root.kind()),
             i64::from(root.codec_revision()),
             root.digest().bytes().as_slice()

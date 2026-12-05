@@ -73,6 +73,7 @@ pub(super) fn checkpoint_kind_tag(k: RuntimeCheckpointKind) -> i64 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn transition_tag(transition: BranchTransitionMode) -> i64 {
     match transition {
         BranchTransitionMode::OrdinaryFork => 1,
@@ -80,6 +81,7 @@ pub(super) fn transition_tag(transition: BranchTransitionMode) -> i64 {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn decode_transition(value: i64) -> Result<BranchTransitionMode, SessionStoreError> {
     match value {
         1 => Ok(BranchTransitionMode::OrdinaryFork),
@@ -208,10 +210,12 @@ fn array32(v: Vec<u8>) -> Result<[u8; 32], SessionStoreError> {
     v.try_into().map_err(|_| SessionStoreError::corrupt())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn workflow_id_bytes(value: SessionWorkflowId) -> Vec<u8> {
     value.as_bytes().to_vec()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn decode_workflow_id(value: &[u8]) -> Result<SessionWorkflowId, SessionStoreError> {
     SessionWorkflowId::new(<[u8; 32]>::try_from(value).map_err(|_| SessionStoreError::corrupt())?)
         .map_err(|_| SessionStoreError::corrupt())
@@ -254,6 +258,7 @@ pub(super) fn u64n(v: usize) -> u64 {
     u64::try_from(v).unwrap_or(u64::MAX)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const fn nonzero(v: usize) -> NonZeroUsize {
     match NonZeroUsize::new(v) {
         Some(v) => v,
@@ -302,6 +307,7 @@ pub(super) fn commit_receipt_integrity(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn fork_receipt_integrity(receipt: &ForkReceipt) -> Result<Vec<u8>, SessionStoreError> {
     let operation = receipt.operation();
     receipt_integrity(
@@ -331,6 +337,7 @@ pub(super) fn fork_receipt_integrity(receipt: &ForkReceipt) -> Result<Vec<u8>, S
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn archive_receipt_integrity(
     receipt: ArchiveReceipt,
 ) -> Result<Vec<u8>, SessionStoreError> {
@@ -350,6 +357,7 @@ pub(super) fn archive_receipt_integrity(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn delete_receipt_integrity(
     receipt: DeleteReceipt,
 ) -> Result<Vec<u8>, SessionStoreError> {

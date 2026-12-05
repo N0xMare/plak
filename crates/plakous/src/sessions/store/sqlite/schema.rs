@@ -6,10 +6,13 @@
 )]
 
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_agent::internal::{PREVIOUS_RUNTIME_FORMAT_EPOCH, reads_checkpoint_epoch};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const APPLICATION_ID: i64 = 0x504c_4b35;
 
+#[cfg(not(target_arch = "wasm32"))]
 const INCREMENTAL_AUTO_VACUUM: i64 = 2;
 
 pub(super) const SCHEMA_VERSION: i64 = SQLITE_SCHEMA_VERSION;
@@ -18,9 +21,9 @@ pub(super) const ADMISSION_REVISION: &str = include_str!("admission.sql");
 
 pub(super) fn bound_domain(c: &Connection) -> Result<LeaseDomain, SessionStoreError> {
     let bytes = c
-        .query_row(
+        .one(
             "SELECT lease_domain FROM store_meta WHERE id=1",
-            [],
+            bind![],
             |row| row.get::<_, Vec<u8>>(0),
         )
         .map_err(map_sqlite)?;
@@ -47,14 +50,15 @@ pub(super) fn bind_domain(c: &Connection, domain: LeaseDomain) -> Result<(), Ses
     }
     // Only construction may retire a prior boot, under the same-host contract.
     exactly_one(
-        c.execute(
+        c.run(
             "UPDATE store_meta SET lease_domain=?1 WHERE id=1",
-            [domain_bytes(domain)],
+            bind![domain_bytes(domain)],
         )
         .map_err(map_sqlite)?,
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_sqlite_runtime(c: &Connection) -> Result<(), SessionStoreError> {
     let (version, source_id): (String, String) = c
         .query_row("SELECT sqlite_version(), sqlite_source_id()", [], |row| {
@@ -77,6 +81,7 @@ pub(super) fn verify_sqlite_runtime(c: &Connection) -> Result<(), SessionStoreEr
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn initialize_schema(
     c: &Connection,
     domain: LeaseDomain,
@@ -88,19 +93,19 @@ pub(super) fn initialize_schema(
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(map_sqlite)?;
     let tables: i64 = c
-        .query_row(
+        .one(
             "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'",
-            [],
+            bind![],
             |r| r.get(0),
         )
         .map_err(map_sqlite)?;
     if app == 0 && version == 0 && tables == 0 {
-        c.execute_batch(SCHEMA).map_err(map_sqlite)?;
-        c.execute_batch(ADMISSION_REVISION).map_err(map_sqlite)?;
+        c.batch(SCHEMA).map_err(map_sqlite)?;
+        c.batch(ADMISSION_REVISION).map_err(map_sqlite)?;
         initialize_writer_epoch(c)?;
-        c.execute(
+        c.run(
             "UPDATE store_meta SET lease_domain=?1 WHERE id=1",
-            [domain_bytes(domain)],
+            bind![domain_bytes(domain)],
         )
         .map_err(map_sqlite)?;
         c.pragma_update(None, "application_id", APPLICATION_ID)
@@ -316,18 +321,24 @@ CREATE TABLE runtime_writer (
 pub(super) const WRITER_EPOCH: u32 = plakous_agent::internal::RUNTIME_FORMAT_EPOCH;
 
 pub(super) fn initialize_writer_epoch(c: &Connection) -> Result<(), SessionStoreError> {
-    c.execute("INSERT INTO runtime_writer VALUES(1,?1)", [WRITER_EPOCH])
-        .map_err(map_sqlite)?;
+    c.run(
+        "INSERT INTO runtime_writer VALUES(1,?1)",
+        bind![WRITER_EPOCH],
+    )
+    .map_err(map_sqlite)?;
     Ok(())
 }
 
 fn writer_epoch(c: &Connection) -> Result<u32, SessionStoreError> {
-    c.query_row("SELECT epoch FROM runtime_writer WHERE id=1", [], |row| {
-        row.get(0)
-    })
+    c.one(
+        "SELECT epoch FROM runtime_writer WHERE id=1",
+        bind![],
+        |row| row.get(0),
+    )
     .map_err(map_sqlite)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn activate_writer_epoch(c: &Transaction<'_>) -> Result<(), SessionStoreError> {
     match writer_epoch(c)? {
         WRITER_EPOCH => Ok(()),
@@ -351,6 +362,7 @@ pub(super) fn require_writer_epoch(c: &Connection) -> Result<(), SessionStoreErr
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn admit_readable_records(
     c: &Connection,
     revision: AdmissionRevision,
@@ -367,9 +379,9 @@ pub(super) fn admit_readable_records(
         _ => "SELECT codec FROM runtime_objects NOT INDEXED WHERE codec NOT IN (?1,?2) LIMIT 1",
     };
     let unsupported = c
-        .query_row(
+        .one(
             object_query,
-            params![PREVIOUS_RUNTIME_FORMAT_EPOCH, WRITER_EPOCH],
+            bind![PREVIOUS_RUNTIME_FORMAT_EPOCH, WRITER_EPOCH],
             |row| row.get(0),
         )
         .optional()
@@ -380,6 +392,7 @@ pub(super) fn admit_readable_records(
     feed::require_readable_versions(c, revision == AdmissionRevision::Indexed)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn require_readable_writer(c: &Connection) -> Result<(), SessionStoreError> {
     let epoch = writer_epoch(c)?;
     if !reads_checkpoint_epoch(epoch) {
@@ -392,6 +405,7 @@ pub(super) fn require_readable_writer(c: &Connection) -> Result<(), SessionStore
 /// the configured bounds is not a refusal: an over-limit store still opens so
 /// settlement, recovery and deletion can run; its writes are held to their
 /// admission class instead.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn admit_open(c: &Connection) -> Result<(), SessionStoreError> {
     verify_shape_pragmas(c)?;
     verify_exact_schema(c)?;
@@ -400,6 +414,7 @@ pub(super) fn admit_open(c: &Connection) -> Result<(), SessionStoreError> {
     validate_admission_counts(c)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_database(c: &Connection) -> Result<(), SessionStoreError> {
     admit_open(c)?;
     admit_readable_records(c, AdmissionRevision::Neutral)?;
@@ -407,6 +422,7 @@ pub(super) fn verify_database(c: &Connection) -> Result<(), SessionStoreError> {
     verify_contents(c)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_contents(c: &Connection) -> Result<(), SessionStoreError> {
     let integrity: String = c
         .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
@@ -429,6 +445,7 @@ pub(super) fn verify_contents(c: &Connection) -> Result<(), SessionStoreError> {
     verify_authority(c)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_foreign_keys(c: &Connection) -> Result<(), SessionStoreError> {
     if c.query_row("SELECT 1 FROM pragma_foreign_key_check LIMIT 1", [], |_| {
         Ok(())
@@ -442,6 +459,7 @@ pub(super) fn verify_foreign_keys(c: &Connection) -> Result<(), SessionStoreErro
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_verified_objects(c: &Connection) -> Result<(), SessionStoreError> {
     let mut children = load_all_children(c)?;
     let mut s = c
@@ -472,6 +490,7 @@ fn load_verified_objects(c: &Connection) -> Result<(), SessionStoreError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_shape_pragmas(c: &Connection) -> Result<(), SessionStoreError> {
     let fk: i64 = c
         .pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -499,6 +518,7 @@ pub(super) fn verify_shape_pragmas(c: &Connection) -> Result<(), SessionStoreErr
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify_exact_schema(c: &Connection) -> Result<(), SessionStoreError> {
     if admission_revision(c)? == AdmissionRevision::Indexed {
         Ok(())
@@ -507,22 +527,27 @@ pub(super) fn verify_exact_schema(c: &Connection) -> Result<(), SessionStoreErro
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const OBJECT_CODEC_DDL: &str = "codec INTEGER NOT NULL, digest";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum AdmissionRevision {
     Legacy,
     Neutral,
     Indexed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type SchemaObjects = Vec<(String, String, String, String)>;
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ReferenceSchemas {
     neutral: SchemaObjects,
     indexed: SchemaObjects,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn reference_schemas() -> Result<&'static ReferenceSchemas, SessionStoreError> {
     static REFERENCE: std::sync::OnceLock<Result<ReferenceSchemas, SessionStoreError>> =
         std::sync::OnceLock::new();
@@ -542,6 +567,7 @@ fn reference_schemas() -> Result<&'static ReferenceSchemas, SessionStoreError> {
 }
 
 /// Legacy lacks the writer marker and constrains the object codec in DDL.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn admission_revision(c: &Connection) -> Result<AdmissionRevision, SessionStoreError> {
     let reference = reference_schemas()?;
     let actual = schema_objects(c)?;
@@ -578,6 +604,7 @@ pub(super) fn admission_revision(c: &Connection) -> Result<AdmissionRevision, Se
     Ok(AdmissionRevision::Legacy)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn schema_objects(c: &Connection) -> Result<SchemaObjects, SessionStoreError> {
     let mut statement = c
         .prepare(
@@ -595,6 +622,7 @@ fn schema_objects(c: &Connection) -> Result<SchemaObjects, SessionStoreError> {
         .map_err(map_sqlite)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn verify_authority(c: &Connection) -> Result<(), SessionStoreError> {
     verify_receipt_completeness(c)?;
     verify_lines(c)?;
@@ -605,6 +633,7 @@ fn verify_authority(c: &Connection) -> Result<(), SessionStoreError> {
 
 // Imported ancestry is provenance, not a foreign native branch to recreate.
 // Ordinary future checkpoints inherit only their imported branch's exact fork.
+#[cfg(not(target_arch = "wasm32"))]
 const IMPORTED_FORK_CHECKS: &str = "
  OR EXISTS(SELECT 1 FROM pruned_checkpoints p
    WHERE NOT EXISTS(SELECT 1 FROM branches b WHERE b.session_id=p.session_id AND b.branch_id=p.branch_id)
@@ -624,6 +653,7 @@ const IMPORTED_FORK_CHECKS: &str = "
 
 /// Every line head names a branch of that line at the line's generation, and
 /// every recorded terminal belongs to its line's current generation.
+#[cfg(not(target_arch = "wasm32"))]
 fn verify_lines(c: &Connection) -> Result<(), SessionStoreError> {
     let broken = c
         .query_row(
@@ -644,6 +674,7 @@ fn verify_lines(c: &Connection) -> Result<(), SessionStoreError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn verify_receipt_completeness(c: &Connection) -> Result<(), SessionStoreError> {
     let gap = c
         .query_row(
@@ -699,10 +730,14 @@ fn verify_receipt_completeness(c: &Connection) -> Result<(), SessionStoreError> 
 }
 
 pub(super) fn read_stats(c: &Connection) -> Result<SqliteStoreStats, SessionStoreError> {
-    let v = c.query_row(
-        "SELECT sessions,branches,checkpoints,objects,object_bytes,semantic_mutations,tombstones,reclaimed_objects,reclaimed_object_bytes FROM store_meta WHERE id=1",
-        [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
-                    r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,i64>(8)?))
+    let v = c.one(
+        "SELECT CAST(sessions AS TEXT),CAST(branches AS TEXT),CAST(checkpoints AS TEXT),
+         CAST(objects AS TEXT),CAST(object_bytes AS TEXT),CAST(semantic_mutations AS TEXT),
+         CAST(tombstones AS TEXT),CAST(reclaimed_objects AS TEXT),CAST(reclaimed_object_bytes AS TEXT)
+         FROM store_meta WHERE id=1",
+        bind![], |r| Ok((sql::exact_integer(r,0)?,sql::exact_integer(r,1)?,sql::exact_integer(r,2)?,
+                    sql::exact_integer(r,3)?,sql::exact_integer(r,4)?,sql::exact_integer(r,5)?,
+                    sql::exact_integer(r,6)?,sql::exact_integer(r,7)?,sql::exact_integer(r,8)?))
     ).map_err(map_sqlite)?;
     Ok(SqliteStoreStats {
         sessions: nonnegative(v.0)?,
@@ -717,6 +752,7 @@ pub(super) fn read_stats(c: &Connection) -> Result<SqliteStoreStats, SessionStor
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn validate_counts(c: &Connection) -> Result<(), SessionStoreError> {
     let s = read_stats(c)?;
     let count = |table: &str| -> Result<u64, SessionStoreError> {
@@ -749,16 +785,17 @@ pub(super) fn validate_counts(c: &Connection) -> Result<(), SessionStoreError> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn validate_admission_counts(c: &Connection) -> Result<(), SessionStoreError> {
     let s = read_stats(c)?;
     let matches: bool = c
-        .query_row(
+        .one(
             "SELECT sessions=?1 AND branches=?2 AND checkpoints=?3 AND objects=?4
                  AND object_bytes=?5 AND tombstones=?6 AND NOT EXISTS (
                      SELECT 1 FROM runtime_objects INDEXED BY admission_object_length
                      WHERE typeof(byte_len)<>'integer'
                  ) FROM admission_counts WHERE id=1",
-            params![
+            bind![
                 i64n(s.sessions)?,
                 i64n(s.branches)?,
                 i64n(s.checkpoints)?,
@@ -775,29 +812,26 @@ pub(super) fn validate_admission_counts(c: &Connection) -> Result<(), SessionSto
     Ok(())
 }
 
-pub(super) fn meta(
-    tx: &Transaction<'_>,
-    sessions: u64,
-    branches: u64,
-) -> Result<(), SessionStoreError> {
-    tx.execute(
+pub(super) fn meta(tx: &Connection, sessions: u64, branches: u64) -> Result<(), SessionStoreError> {
+    tx.run(
         "UPDATE store_meta SET sessions=sessions+?1,branches=branches+?2,
         semantic_mutations=semantic_mutations+1 WHERE id=1",
-        params![i64n(sessions)?, i64n(branches)?],
+        bind![i64n(sessions)?, i64n(branches)?],
     )
     .map_err(map_sqlite)?;
     Ok(())
 }
 
-pub(super) fn bump(tx: &Transaction<'_>) -> Result<(), SessionStoreError> {
-    tx.execute(
+pub(super) fn bump(tx: &Connection) -> Result<(), SessionStoreError> {
+    tx.run(
         "UPDATE store_meta SET semantic_mutations=semantic_mutations+1 WHERE id=1",
-        [],
+        bind![],
     )
     .map_err(map_sqlite)?;
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn checkpoint_wal(c: &Connection, truncate: bool) -> Result<(), SessionStoreError> {
     let sql = if truncate {
         "PRAGMA wal_checkpoint(TRUNCATE)"
@@ -812,6 +846,7 @@ pub(super) fn checkpoint_wal(c: &Connection, truncate: bool) -> Result<(), Sessi
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn checkpoint_wal_shutdown(c: &Connection) -> Result<(), SessionStoreError> {
     c.busy_timeout(Duration::ZERO).map_err(map_sqlite)?;
     let checkpoint = match checkpoint_wal(c, true) {
@@ -831,6 +866,7 @@ pub(super) fn checkpoint_wal_shutdown(c: &Connection) -> Result<(), SessionStore
     checkpoint
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn report() -> DurabilityReport {
     DurabilityReport::from_store(RuntimeDurability::Required, 0, None)
 }
@@ -882,6 +918,7 @@ pub(super) fn usage_from_stats(stats: &SqliteStoreStats, limits: MemoryStoreLimi
 }
 
 /// Allocated database bytes and reusable free-list bytes.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn file_usage(c: &Connection) -> Result<SqliteFileUsage, SessionStoreError> {
     let pragma = |name: &str| {
         c.pragma_query_value(None, name, |r| r.get::<_, i64>(0))

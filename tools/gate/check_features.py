@@ -637,6 +637,8 @@ def optional_features(manifest: dict[str, object]) -> list[str]:
     name = package.get("name") if isinstance(package, dict) else None
     if name in {"plakous", "plakous-tools"}:
         hidden.add("test-support")
+    if name == "plakous":
+        hidden.add("wasm-sql-test")
     if name in {"plakous-cell", "plakous-agent"}:
         hidden.add("test-hooks")
     if name == "plakous-providers":

@@ -368,20 +368,6 @@ pub(in super::super) fn load_delete(
     Ok(receipt)
 }
 
-pub(in super::super) fn deletion_exists(
-    c: &Connection,
-    session_id: SessionId,
-) -> Result<bool, SessionStoreError> {
-    c.query_row(
-        "SELECT 1 FROM delete_tombstones WHERE session_id=?1",
-        [id(session_id)],
-        |_| Ok(()),
-    )
-    .optional()
-    .map(|row| row.is_some())
-    .map_err(map_sqlite)
-}
-
 fn count_where(c: &Connection, table: &str, sid: SessionId) -> Result<u64, SessionStoreError> {
     c.query_row(
         &format!("SELECT count(*) FROM {table} WHERE session_id=?1"),

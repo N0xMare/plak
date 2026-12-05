@@ -24,6 +24,20 @@ pub struct SessionBackend {
 }
 
 impl SessionBackend {
+    /// Opens the repository's synchronous durable SQL session fixture.
+    ///
+    /// # Errors
+    /// Returns a redacted refusal if this fixture cannot admit its SQL store.
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    #[doc(hidden)]
+    pub fn open_wasm_sql_fixture(
+        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+        host: js_sys::Function,
+    ) -> Result<Self, AgentSessionsError> {
+        let store = super::store::open_sql_test_backend(runtime, host).map_err(store_error)?;
+        Ok(Self::from_store(store, RuntimeDurability::Required))
+    }
+
     pub(super) fn into_parts(
         self,
     ) -> (

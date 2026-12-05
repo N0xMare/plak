@@ -9,11 +9,14 @@ use plakous_agent::internal::{
     FeedPage, FeedRecord, FeedSeq, FeedTail, MAX_FEED_PAGE_BYTES, RuntimeCheckpointKind, SessionId,
     SessionRef, SessionStoreError, StoreCapacityBound,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+#[cfg(not(target_arch = "wasm32"))]
+use rusqlite::{TransactionBehavior, params};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Backend, require_bound_domain, require_writer_epoch};
 use super::{
-    Backend, branch_row, exactly_one, i64n, id, map_sqlite, nonnegative, parse, receipt_integrity,
-    require_bound_domain, require_writer_epoch, text_bytes, u64n,
+    Connection, OptionalExtension, Sql, bind, branch_row, exactly_one, i64n, id, map_sqlite,
+    nonnegative, parse, receipt_integrity, sql, text_bytes, u64n,
 };
 use crate::sessions::store::memory_feed;
 
@@ -38,6 +41,7 @@ impl Window {
         Ok(window)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     const fn records(self) -> u64 {
         self.tail + 1 - self.retained_from
     }
@@ -48,14 +52,15 @@ impl Window {
 }
 
 fn load_window(c: &Connection, session_id: SessionId) -> Result<Option<Window>, SessionStoreError> {
-    c.query_row(
-        "SELECT feed_retained_from,feed_tail,feed_bytes FROM sessions WHERE session_id=?1",
-        [id(session_id)],
+    c.one(
+        "SELECT CAST(feed_retained_from AS TEXT),CAST(feed_tail AS TEXT),CAST(feed_bytes AS TEXT)
+         FROM sessions WHERE session_id=?1",
+        bind![id(session_id)],
         |row| {
             Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
+                sql::exact_integer(row, 0)?,
+                sql::exact_integer(row, 1)?,
+                sql::exact_integer(row, 2)?,
             ))
         },
     )
@@ -134,7 +139,7 @@ pub(super) fn append(
             session_id: session.session_id(),
             seq,
             branch_id: session.branch_id(),
-            committed_at_ms: memory_feed::wall_clock_ms(),
+            committed_at_ms: sql::wall_clock_ms(),
             change,
         },
         facts.to_vec(),
@@ -145,9 +150,9 @@ pub(super) fn append(
     let integrity = seal(session, seq.get(), tag, checkpoint, &bytes)?;
     let size = i64n(u64n(bytes.len()))?;
     exactly_one(
-        c.execute(
+        c.run(
             "INSERT INTO session_feed VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![
+            bind![
                 id(session.session_id()),
                 i64n(seq.get())?,
                 id(session.branch_id()),
@@ -160,9 +165,9 @@ pub(super) fn append(
         .map_err(map_sqlite)?,
     )?;
     exactly_one(
-        c.execute(
+        c.run(
             "UPDATE sessions SET feed_tail=?2,feed_bytes=feed_bytes+?3 WHERE session_id=?1",
-            params![id(session.session_id()), i64n(seq.get())?, size],
+            bind![id(session.session_id()), i64n(seq.get())?, size],
         )
         .map_err(map_sqlite)?,
     )?;
@@ -211,6 +216,7 @@ fn codec_error(error: FeedCodecError) -> SessionStoreError {
 
 /// Both readable checkpoint epochs use the same in-band feed version.
 /// Ordinary admission checks framing only; reads authenticate the whole row.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn require_readable_versions(
     c: &Connection,
     indexed: bool,
@@ -225,7 +231,7 @@ pub(super) fn require_readable_versions(
     let sql = format!(
         "SELECT record FROM session_feed {access} WHERE substr(record,1,13)<>x'7b2276657273696f6e223a312c' LIMIT 1"
     );
-    c.query_row(&sql, [], |row| {
+    c.one(&sql, bind![], |row| {
         let rusqlite::types::ValueRef::Blob(bytes) = row.get_ref(0)? else {
             return Ok(Err(SessionStoreError::corrupt()));
         };
@@ -241,14 +247,14 @@ pub(super) fn require_readable_versions(
 
 fn heads(c: &Connection, session_id: SessionId) -> Result<Vec<BranchHead>, SessionStoreError> {
     let mut statement = c
-        .prepare("SELECT branch_id FROM branches WHERE session_id=?1 ORDER BY branch_id")
+        .select("SELECT branch_id FROM branches WHERE session_id=?1 ORDER BY branch_id")
         .map_err(map_sqlite)?;
-    let branches = statement
-        .query_map([id(session_id)], |row| row.get::<_, String>(0))
-        .map_err(map_sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_sqlite)?;
-    drop(statement);
+    let mut rows = statement.scan(bind![id(session_id)]).map_err(map_sqlite)?;
+    let mut branches = Vec::<String>::new();
+    while let Some(row) = rows.next().map_err(map_sqlite)? {
+        branches.push(row.get(0).map_err(map_sqlite)?);
+    }
+    drop(rows);
     branches
         .iter()
         .map(|branch| {
@@ -282,13 +288,13 @@ pub(super) fn read(
         });
     }
     let mut statement = c
-        .prepare(
-            "SELECT seq,branch_id,change,checkpoint_id,record,integrity FROM session_feed
+        .select(
+            "SELECT CAST(seq AS TEXT),branch_id,change,checkpoint_id,record,integrity FROM session_feed
              WHERE session_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3",
         )
         .map_err(map_sqlite)?;
     let mut rows = statement
-        .query(params![
+        .scan(bind![
             id(session_id),
             i64n(after.get())?,
             i64::try_from(max_records.get()).unwrap_or(i64::MAX)
@@ -298,15 +304,11 @@ pub(super) fn read(
     let mut bytes = 0_u64;
     let mut expected = after.get() + 1;
     while let Some(row) = rows.next().map_err(map_sqlite)? {
-        let seq = nonnegative(row.get(0).map_err(map_sqlite)?)?;
+        let seq = nonnegative(sql::exact_integer(row, 0).map_err(map_sqlite)?)?;
         if seq != expected {
             return Err(SessionStoreError::corrupt());
         }
-        let encoded = row
-            .get_ref(4)
-            .map_err(map_sqlite)?
-            .as_blob()
-            .map_err(|_| SessionStoreError::corrupt())?;
+        let encoded = sql::blob(row, 4).map_err(map_sqlite)?;
         let size = u64n(encoded.len());
         if !records.is_empty() && bytes.saturating_add(size) > page_bytes {
             break;
@@ -345,12 +347,13 @@ pub(super) fn tail(c: &Connection, session_id: SessionId) -> Result<FeedTail, Se
 
 /// Retained records and their encoded bytes summed over every session's
 /// counters, without reading the feed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn totals(c: &Connection) -> Result<(u64, u64), SessionStoreError> {
     let (records, bytes) = c
-        .query_row(
+        .one(
             "SELECT COALESCE(sum(feed_tail+1-feed_retained_from),0),COALESCE(sum(feed_bytes),0)
              FROM sessions",
-            [],
+            bind![],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
         .map_err(map_sqlite)?;
@@ -361,12 +364,14 @@ pub(super) fn totals(c: &Connection) -> Result<(u64, u64), SessionStoreError> {
 /// most one batch of the oldest records per transaction until the session is
 /// back under seven eighths of each exceeded bound. Best effort: a failed
 /// batch leaves the feed over its bound for the next publication to trim.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn trim(b: &mut Backend, session_id: SessionId) {
     #[cfg(feature = "test-support")]
     let _label = crate::sessions::store::commit_trace::label("feed_trim");
     let _ = trim_batches(b, session_id);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn trim_batches(b: &mut Backend, session_id: SessionId) -> Result<(), SessionStoreError> {
     let limits = b.limits.feed_limits();
     let Some(window) = load_window(&b.connection, session_id)? else {
@@ -443,6 +448,7 @@ fn trim_batches(b: &mut Backend, session_id: SessionId) -> Result<(), SessionSto
 /// `feed_tail`, sum to its `feed_bytes`, and carry a seal, encoding and header
 /// that agree with their row. Window sanity, empty windows and the receipts'
 /// records are checked by the receipt-completeness statement.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn verify(c: &Connection) -> Result<(), SessionStoreError> {
     let mut statement = c
         .prepare(
@@ -507,6 +513,7 @@ pub(super) fn verify(c: &Connection) -> Result<(), SessionStoreError> {
 /// window, an empty window that claims bytes, and a create, commit or fork
 /// receipt whose sequence is above the tail or whose record is missing (or is
 /// not that receipt's change) at or above `feed_retained_from`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const COMPLETENESS: &str = "
              OR EXISTS(SELECT 1 FROM sessions s
                     WHERE s.feed_retained_from<1 OR s.feed_retained_from>s.feed_tail+1

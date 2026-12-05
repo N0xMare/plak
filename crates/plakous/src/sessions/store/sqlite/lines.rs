@@ -8,9 +8,10 @@
 )]
 
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_agent::internal::{FeedFact, LineTerminalsReceipt, RecordLineJobTerminals};
 use plakous_agent::internal::{
-    FeedFact, LineContinuation, LineId, LineJobTerminal, LineOrigin, LineRecord, LineStep,
-    LineTerminalsReceipt, RecordLineJobTerminals,
+    LineContinuation, LineId, LineJobTerminal, LineOrigin, LineRecord, LineStep,
 };
 
 /// A branch's fixed line membership.
@@ -18,9 +19,9 @@ pub(super) fn branch_line(
     c: &Connection,
     s: SessionRef,
 ) -> Result<Option<(LineId, u64)>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT line_id,line_generation FROM branches WHERE session_id=?1 AND branch_id=?2",
-        params![id(s.session_id()), id(s.branch_id())],
+        bind![id(s.session_id()), id(s.branch_id())],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
     )
     .optional()
@@ -33,9 +34,9 @@ fn line_row(
     c: &Connection,
     line: LineId,
 ) -> Result<Option<(SessionRef, u64, Option<String>)>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT head_session,head_branch,generation,forked_from FROM lines WHERE line_id=?1",
-        [id(line)],
+        bind![id(line)],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -103,7 +104,7 @@ pub(super) struct Step<'a> {
 
 /// Applies `step`. Returns whether the branch became the next head of an
 /// existing line.
-pub(super) fn apply_step(tx: &Transaction<'_>, step: &Step<'_>) -> Result<bool, SessionStoreError> {
+pub(super) fn apply_step(tx: &Connection, step: &Step<'_>) -> Result<bool, SessionStoreError> {
     let Step {
         target,
         line,
@@ -133,9 +134,9 @@ pub(super) fn apply_step(tx: &Transaction<'_>, step: &Step<'_>) -> Result<bool, 
                 None => origin.clone(),
             };
             exactly_one(
-                tx.execute(
+                tx.run(
                     "INSERT INTO lines VALUES(?1,?2,?3,?4,?5)",
-                    params![
+                    bind![
                         id(line),
                         id(target.session_id()),
                         id(target.branch_id()),
@@ -168,15 +169,15 @@ pub(super) fn apply_step(tx: &Transaction<'_>, step: &Step<'_>) -> Result<bool, 
                     StoreInvalidReason::LineTerminalsNotFolded,
                 ));
             }
-            tx.execute(
+            tx.run(
                 "DELETE FROM line_job_terminals WHERE line_id=?1",
-                [id(line)],
+                bind![id(line)],
             )
             .map_err(map_sqlite)?;
             exactly_one(
-                tx.execute(
+                tx.run(
                     "UPDATE lines SET head_session=?2,head_branch=?3,generation=?4 WHERE line_id=?1",
-                    params![
+                    bind![
                         id(line),
                         id(target.session_id()),
                         id(target.branch_id()),
@@ -199,9 +200,9 @@ fn sorted(jobs: &[u32]) -> Vec<u32> {
 
 fn pending_jobs(c: &Connection, line: LineId) -> Result<Vec<u32>, SessionStoreError> {
     let mut statement = c
-        .prepare("SELECT DISTINCT job FROM line_job_terminals WHERE line_id=?1 ORDER BY job")
+        .select("SELECT DISTINCT job FROM line_job_terminals WHERE line_id=?1 ORDER BY job")
         .map_err(map_sqlite)?;
-    let mut rows = statement.query([id(line)]).map_err(map_sqlite)?;
+    let mut rows = statement.scan(bind![id(line)]).map_err(map_sqlite)?;
     let mut jobs = Vec::new();
     while let Some(row) = rows.next().map_err(map_sqlite)? {
         let job: i64 = row.get(0).map_err(map_sqlite)?;
@@ -215,7 +216,7 @@ fn pending_jobs(c: &Connection, line: LineId) -> Result<Vec<u32>, SessionStoreEr
 /// the head did not move since the ledger was read, and it is quiescent.
 /// Returns the head's branch and checkpoint for the line step.
 pub(super) fn require_carry_source(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     continuation: &LineContinuation,
     now: LeaseInstant,
 ) -> Result<(SessionRef, CheckpointId), SessionStoreError> {
@@ -260,13 +261,13 @@ pub(in super::super) fn line_job_terminals(
         return Err(SessionStoreError::NotFound);
     };
     let mut statement = c
-        .prepare(
+        .select(
             "SELECT job,evidence FROM line_job_terminals WHERE line_id=?1 AND generation=?2
              ORDER BY job",
         )
         .map_err(map_sqlite)?;
     let mut rows = statement
-        .query(params![id(line), u64b(generation)])
+        .scan(bind![id(line), u64b(generation)])
         .map_err(map_sqlite)?;
     let mut terminals = Vec::new();
     while let Some(row) = rows.next().map_err(map_sqlite)? {
@@ -284,21 +285,22 @@ pub(in super::super) fn line_job_terminals(
 
 /// Deletes consumed line terminals of the head's own line and generation.
 pub(super) fn consume_terminals(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     line: LineId,
     generation: u64,
     jobs: &[u32],
 ) -> Result<(), SessionStoreError> {
     for job in jobs {
-        tx.execute(
+        tx.run(
             "DELETE FROM line_job_terminals WHERE line_id=?1 AND generation=?2 AND job=?3",
-            params![id(line), u64b(generation), i64::from(*job)],
+            bind![id(line), u64b(generation), i64::from(*job)],
         )
         .map_err(map_sqlite)?;
     }
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn record_line_job_terminals(
     b: &mut Backend,
     r: &RecordLineJobTerminals,

@@ -7,6 +7,7 @@
 
 use super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const fn startup_error_category(error: SessionStoreError) -> &'static str {
     match error {
         SessionStoreError::BackendBusy => "backend_busy",
@@ -38,6 +39,7 @@ pub(super) fn bundle_error(e: CheckpointBundleError) -> SessionStoreError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn map_sqlite(error: rusqlite::Error) -> SessionStoreError {
     // The public error stays content-free. Keep the SQLite code in the local
     // diagnostic so an immediate FULL is distinguishable from a busy wait.
@@ -82,6 +84,7 @@ pub(super) fn map_sqlite(error: rusqlite::Error) -> SessionStoreError {
 }
 
 /// A content-free category for errors raised by rusqlite rather than SQLite.
+#[cfg(not(target_arch = "wasm32"))]
 const fn rusqlite_error_category(error: &rusqlite::Error) -> &'static str {
     match error {
         rusqlite::Error::QueryReturnedNoRows => "no_rows",
@@ -100,6 +103,7 @@ const fn rusqlite_error_category(error: &rusqlite::Error) -> &'static str {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const fn sqlite_failure_category(code: ErrorCode) -> &'static str {
     match code {
         ErrorCode::DiskFull => "disk_full",
@@ -114,6 +118,7 @@ pub(super) const fn sqlite_failure_category(code: ErrorCode) -> &'static str {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn map_io(error: std::io::Error) -> SessionStoreError {
     let full = error.raw_os_error().is_some_and(|code| {
         code == rustix::io::Errno::NOSPC.raw_os_error()

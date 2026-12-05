@@ -187,7 +187,11 @@ impl MemoryStoreLimits {
     }
 }
 
-#[cfg(any(feature = "sessions-sqlite", feature = "test-support"))]
+#[cfg(any(
+    feature = "sessions-sqlite",
+    feature = "test-support",
+    all(target_arch = "wasm32", feature = "wasm-sql-test")
+))]
 impl MemoryStoreLimits {
     /// Returns the retained-session bound.
     #[must_use]
@@ -197,6 +201,7 @@ impl MemoryStoreLimits {
 
     /// Returns the per-session branch bound.
     #[must_use]
+    #[cfg(any(feature = "sessions-sqlite", feature = "test-support"))]
     pub const fn max_branches_per_session(self) -> NonZeroUsize {
         self.branches_per_session
     }

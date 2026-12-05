@@ -11,8 +11,13 @@ mod memory_feed;
 #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
 pub use memory_feed::MemoryFeedLimits;
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(any(
+    feature = "sessions-sqlite",
+    all(target_arch = "wasm32", feature = "wasm-sql-test")
+))]
 mod sqlite;
+#[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+pub(super) use sqlite::open_sql_test_backend;
 #[cfg(all(feature = "sessions-sqlite", feature = "test-support"))]
 #[doc(hidden)]
 pub use sqlite::{

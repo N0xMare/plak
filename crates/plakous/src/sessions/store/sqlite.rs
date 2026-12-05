@@ -7,71 +7,103 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, File, OpenOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read as _;
 use std::num::{NonZeroU64, NonZeroUsize};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::{self, JoinHandle};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
 use futures_channel::oneshot;
 use plakous_agent::internal::{
     AcquireBranch, ArchiveReceipt, ArchiveSession, BranchHead, BranchLease, BranchRevision,
-    BranchTransitionMode, CheckpointBundleError, CheckpointId, CheckpointObjectBundle,
-    CheckpointObjectRef, CommitCheckpoint, CommitOperation, CommitReceipt, CommittedCheckpoint,
-    CreateOperation, CreateReceipt, CreateSession, DeleteReceipt, DeleteSession, Digest,
-    DigestDomain, DurabilityReport, FeedBranchTransition, FeedChange, FeedLocator, FeedPage,
-    FeedSeq, FeedTail, ForkBranch, ForkLineage, ForkOperation, ForkReceipt, LeaseClock,
-    LeaseDomain, LeaseInstant, LineOrigin, LineStep, LoadedBranch, Page, PruneBranch, PruneReceipt,
-    RecoverFork, RunId, RuntimeCheckpoint, RuntimeCheckpointInspection, RuntimeCheckpointKind,
-    RuntimeDurability, RuntimeManifest, RuntimeObject, RuntimeObjectAddress, RuntimeObjectKind,
-    SessionHead, SessionId, SessionQuery, SessionRef, SessionRevision, SessionStore,
-    SessionStoreError, SessionSummary, SessionWorkflowId, StoreAdmission, StoreCapacityBound,
-    StoreFuture, StoreInvalidReason, StoreUsage, StoredCheckpoint, Timestamp,
+    CheckpointBundleError, CheckpointId, CheckpointObjectBundle, CheckpointObjectRef,
+    CommitCheckpoint, CommitOperation, CommitReceipt, CommittedCheckpoint, CreateOperation,
+    CreateReceipt, CreateSession, DeleteReceipt, DeleteSession, Digest, DigestDomain,
+    DurabilityReport, FeedChange, FeedPage, FeedSeq, FeedTail, ForkBranch, ForkLineage,
+    ForkReceipt, LeaseClock, LeaseDomain, LeaseInstant, LineStep, LoadedBranch, Page, PruneBranch,
+    PruneReceipt, RecoverFork, RuntimeCheckpoint, RuntimeCheckpointKind, RuntimeDurability,
+    RuntimeManifest, RuntimeObject, RuntimeObjectAddress, RuntimeObjectKind, SessionHead,
+    SessionId, SessionQuery, SessionRef, SessionRevision, SessionStore, SessionStoreError,
+    SessionSummary, StoreAdmission, StoreCapacityBound, StoreFuture, StoreInvalidReason,
+    StoreUsage, StoredCheckpoint, Timestamp,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_agent::internal::{
+    BranchTransitionMode, FeedBranchTransition, FeedLocator, ForkOperation, LineOrigin, RunId,
+    RuntimeCheckpointInspection, SessionWorkflowId,
+};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::lease_clock::SystemLeaseClock;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::sessions::store::holder::{BranchHolder, branch_holder};
 
+#[cfg(not(target_arch = "wasm32"))]
 mod actor;
 #[cfg(test)]
 mod actor_tests;
 #[cfg(test)]
 mod admission_budget_tests;
+#[cfg(not(target_arch = "wasm32"))]
 mod authority;
+#[cfg(not(target_arch = "wasm32"))]
 mod binding_inspection;
+#[cfg(not(target_arch = "wasm32"))]
 mod bootstrap;
+#[cfg(not(target_arch = "wasm32"))]
 mod checkpoint_cache;
 mod codec;
 mod error;
 mod feed;
+#[cfg(not(target_arch = "wasm32"))]
 mod gc;
 #[cfg(test)]
 mod gc_tests;
 #[cfg(test)]
 mod index_tests;
+#[cfg(not(target_arch = "wasm32"))]
 mod inspection;
+#[cfg(not(target_arch = "wasm32"))]
 mod inspection_backend;
 #[cfg(test)]
 mod lease_sync_tests;
 mod lines;
 mod objects;
+#[cfg(not(target_arch = "wasm32"))]
 mod open;
 mod ops;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "isolated SQLite fixtures")]
 mod persistence_shape_tests;
 mod reads;
+#[cfg(not(target_arch = "wasm32"))]
 mod retention;
 mod rows;
 mod schema;
+mod sql;
+#[cfg(target_arch = "wasm32")]
+mod wasm_backend;
+#[cfg(target_arch = "wasm32")]
+pub(in crate::sessions) use wasm_backend::open_sql_test_backend;
+#[cfg(not(target_arch = "wasm32"))]
 mod spawn_genesis;
 #[cfg(test)]
 #[allow(
@@ -82,42 +114,57 @@ mod tests;
 
 use super::MemoryStoreLimits;
 use super::memory::{expired, expiry, require_lease_domain, sample_clock};
+#[cfg(not(target_arch = "wasm32"))]
 use actor::*;
+#[cfg(not(target_arch = "wasm32"))]
 use authority::*;
+#[cfg(not(target_arch = "wasm32"))]
 use checkpoint_cache::CheckpointCache;
 use codec::*;
 use error::*;
 use objects::*;
+#[cfg(not(target_arch = "wasm32"))]
 use open::*;
+#[cfg(not(target_arch = "wasm32"))]
 use ops::{
     acquire, archive, commit, create, delete, fork, incremental_vacuum, load_delete, prune,
     recover_commit, recover_create, recover_fork, release, release_many, renew, retirement_head,
     revive,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_agent::internal::{StoreReclaimMode, StoreReclaimReport};
 use reads::*;
 use rows::*;
 use schema::*;
+#[cfg(target_arch = "wasm32")]
+use sql::{Connection, OptionalExtension, map_error as map_sqlite};
+use sql::{Sql, bind};
 
 /// The runtime store's schema version. Only this exact version opens.
 pub const SQLITE_SCHEMA_VERSION: i64 = 28;
 /// Reviewed `SQLite` release statically embedded by the workspace dependency.
+#[cfg(not(target_arch = "wasm32"))]
 pub const BUNDLED_SQLITE_VERSION: &str = "3.54.0";
 /// Upstream source identity of [`BUNDLED_SQLITE_VERSION`].
+#[cfg(not(target_arch = "wasm32"))]
 pub const BUNDLED_SQLITE_SOURCE_ID: &str =
     "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3";
 /// Security and concurrency options required from the reviewed bundled build.
+#[cfg(not(target_arch = "wasm32"))]
 pub const BUNDLED_SQLITE_REQUIRED_COMPILE_OPTIONS: [&str; 4] = [
     "DEFAULT_FOREIGN_KEYS",
     "ENABLE_API_ARMOR",
     "THREADSAFE=1",
     "USE_URI",
 ];
+#[cfg(not(target_arch = "wasm32"))]
 const BACKGROUND_VACUUM_PAGES: u32 = 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const CHECKPOINT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Read-only binding inspection input for one retained branch head.
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct BindingCheckpointInspection {
     /// Exact branch selector.
     pub session: SessionRef,
@@ -135,6 +182,7 @@ pub struct BindingCheckpointInspection {
 ///
 /// Admission scans retained object metadata and feed headers to check codec
 /// support and accounting. It does not reconstruct every object payload.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteStoreOptions {
     limits: MemoryStoreLimits,
@@ -142,6 +190,7 @@ pub struct SqliteStoreOptions {
     complete_verify_on_open: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for SqliteStoreOptions {
     fn default() -> Self {
         let memory = MemoryStoreLimits::default();
@@ -161,6 +210,7 @@ impl Default for SqliteStoreOptions {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SqliteStoreOptions {
     /// Creates explicit semantic/object and actor-queue bounds.
     ///
@@ -207,6 +257,7 @@ pub struct SqliteStoreStats {
 /// This classification is deliberately not semantic-integrity, recovery, or
 /// usability authority. [`SqliteSessionStore::open`] admits shape, schema, and
 /// counters for attach.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlitePersistenceShape {
     /// No database exists, or an existing private file has no `SQLite` objects.
@@ -219,6 +270,7 @@ pub enum SqlitePersistenceShape {
 ///
 /// Free pages are space a prune or deletion already reclaimed that the file
 /// has not yet returned to the file system; background housekeeping returns them.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteFileUsage {
     /// Pages in use or free, in bytes.
@@ -230,6 +282,7 @@ pub struct SqliteFileUsage {
 /// Retained change-feed records and their encoded bytes across every session,
 /// summed from the sessions rows' counters. Informational: feed rows never
 /// count against the aggregate retention bounds.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteFeedUsage {
     /// Retained records.
@@ -239,6 +292,7 @@ pub struct SqliteFeedUsage {
 }
 
 /// Read-only capacity, physical-space, and feed observations at one cut.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteRetentionUsage {
     /// Aggregate bounds with reserved admission capacity.
@@ -254,7 +308,7 @@ pub struct SqliteRetentionUsage {
 /// One successful commit observed by an explicitly instrumented store.
 ///
 /// This is benchmark/test evidence, not semantic or recovery authority.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteCommitTrace {
@@ -267,7 +321,7 @@ pub struct SqliteCommitTrace {
     inserted_object_bytes: u64,
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 impl SqliteCommitTrace {
     /// Returns time from successful enqueue until the actor began this job.
     #[must_use]
@@ -307,14 +361,14 @@ impl SqliteCommitTrace {
 }
 
 /// Drainable sink used only by explicitly instrumented store instances.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct SqliteTraceCollector {
     commits: Arc<Mutex<Vec<SqliteCommitTrace>>>,
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 impl SqliteTraceCollector {
     /// Removes and returns all completed commit traces.
     #[must_use]
@@ -331,6 +385,7 @@ impl SqliteTraceCollector {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SqliteStoreStats {
     /// Returns cumulative background/explicit object reclamation.
     #[must_use]
@@ -388,6 +443,7 @@ impl SqliteStoreStats {
 }
 
 /// Durable `SQLite` store using one connection on one bounded blocking actor.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SqliteSessionStore {
     storage_probe: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     clock: Arc<dyn LeaseClock>,
@@ -399,6 +455,7 @@ pub struct SqliteSessionStore {
     trace: Option<SqliteTraceCollector>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Backend {
     connection: Connection,
     clock: Arc<dyn LeaseClock>,
@@ -426,6 +483,7 @@ struct Backend {
 }
 
 /// Whether the actor's connection still takes work.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum BackendState {
     // Defensive: SQLite currently restores this connection-local pragma
@@ -438,6 +496,7 @@ enum BackendState {
     Shutdown(DurabilityReport),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SqliteSessionStore {
     /// Also pauses new starts while a colocated authoritative store retains
     /// a capacity-refused publication. The probe never authorizes a write.
@@ -919,6 +978,7 @@ impl SqliteSessionStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Clone for SqliteSessionStore {
     fn clone(&self) -> Self {
         Self {
@@ -934,12 +994,14 @@ impl Clone for SqliteSessionStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl fmt::Debug for SqliteSessionStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SqliteSessionStore").finish_non_exhaustive()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Backend {
     fn open(
         path: &Path,
@@ -1246,7 +1308,7 @@ impl Backend {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 mod trace_boundary {
     pub(super) use crate::sessions::store::commit_trace::SettleGuard;
 
@@ -1263,7 +1325,7 @@ mod trace_boundary {
     }
 }
 
-#[cfg(not(feature = "test-support"))]
+#[cfg(all(not(feature = "test-support"), not(target_arch = "wasm32")))]
 mod trace_boundary {
     pub(super) struct SettleGuard;
 
@@ -1274,6 +1336,7 @@ mod trace_boundary {
     pub(super) const fn finish(_backend: &mut super::Backend, _foreground: SettleGuard) {}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionStore for SqliteSessionStore {
     fn recover_storage(&self) -> StoreFuture<'_, ()> {
         Box::pin(async move {

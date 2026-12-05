@@ -28,10 +28,10 @@ pub(super) fn branch_row_with_checkpoint(
     c: &Connection,
     s: SessionRef,
 ) -> Result<Option<(BranchRow, CheckpointRow)>, SessionStoreError> {
-    c.query_row("SELECT revision,checkpoint_id,last_fence,fork_session,fork_branch,fork_checkpoint,
+    c.one("SELECT revision,checkpoint_id,last_fence,fork_session,fork_branch,fork_checkpoint,
         fork_revision,active_owner,active_fence,active_time,active_ns,active_duration,
         previous_time,previous_ns,released_owner,released_fence,released_time,released_ns,released_duration
-        FROM branches WHERE session_id=?1 AND branch_id=?2",params![id(s.session_id()),id(s.branch_id())],|r|Ok((
+        FROM branches WHERE session_id=?1 AND branch_id=?2",bind![id(s.session_id()),id(s.branch_id())],|r|Ok((
         r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?,
         r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,
         r.get::<_,Option<Vec<u8>>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<Vec<u8>>>(8)?,
@@ -54,7 +54,7 @@ pub(super) fn branch_row_with_checkpoint(
 }
 
 pub(super) fn insert_branch(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     h: BranchHead,
     source: Option<BranchHead>,
     fence: u64,
@@ -67,12 +67,12 @@ pub(super) fn insert_branch(
         checkpoint_id: x.checkpoint().checkpoint_id(),
         branch_revision: x.revision().get(),
     });
-    tx.execute(
+    tx.run(
         "INSERT INTO branches(session_id,branch_id,revision,checkpoint_id,last_fence,
         fork_session,fork_branch,fork_checkpoint,fork_revision,active_owner,active_fence,
         active_time,active_ns,active_duration,line_id,line_generation)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
-        params![
+        bind![
             id(h.session().session_id()),
             id(h.session().branch_id()),
             u64b(h.revision().get()),
@@ -99,8 +99,8 @@ pub(super) fn session_head(
     c: &Connection,
     sid: SessionId,
 ) -> Result<Option<SessionHead>, SessionStoreError> {
-    c.query_row("SELECT initial_branch,revision,created_s,created_ns,durability,archived FROM sessions WHERE session_id=?1",
-        [id(sid)],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,
+    c.one("SELECT initial_branch,revision,created_s,created_ns,durability,archived FROM sessions WHERE session_id=?1",
+        bind![id(sid)],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,
         r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?))).optional().map_err(map_sqlite)?
         .map(|v|Ok(SessionHead::from_store(sid,parse(&v.0)?,SessionRevision::from_store(read_u64(&v.1)?),
             timestamp(&v.2,v.3)?,decode_durability(v.4)?,boolv(v.5)?))).transpose()
@@ -131,13 +131,28 @@ pub(super) fn require_unused_session_identity(
     c: &Connection,
     session_id: SessionId,
 ) -> Result<(), SessionStoreError> {
-    if session_head(c, session_id)?.is_some() || ops::deletion_exists(c, session_id)? {
+    if session_head(c, session_id)?.is_some() || deletion_exists(c, session_id)? {
         return Err(SessionStoreError::IdentityConflict);
     }
     Ok(())
 }
 
+pub(super) fn deletion_exists(
+    c: &Connection,
+    session_id: SessionId,
+) -> Result<bool, SessionStoreError> {
+    c.one(
+        "SELECT 1 FROM delete_tombstones WHERE session_id=?1",
+        bind![id(session_id)],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|row| row.is_some())
+    .map_err(map_sqlite)
+}
+
 /// Queues roots in the same transaction that removes their checkpoint authority.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn capture_released_roots(
     tx: &Transaction<'_>,
     condition: &str,
@@ -191,10 +206,10 @@ pub(super) fn load_horizon(
     c: &Connection,
     selector: SessionRef,
 ) -> Result<Option<BranchHorizon>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT horizon_revision,horizon_checkpoint,pruned_checkpoints,integrity FROM branch_horizons
          WHERE session_id=?1 AND branch_id=?2",
-        params![id(selector.session_id()), id(selector.branch_id())],
+        bind![id(selector.session_id()), id(selector.branch_id())],
         |z| {
             Ok((
                 z.get::<_, Vec<u8>>(0)?,
@@ -214,9 +229,9 @@ pub(super) fn pruned_checkpoint(
     c: &Connection,
     checkpoint: CheckpointId,
 ) -> Result<bool, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT 1 FROM pruned_checkpoints WHERE checkpoint_id=?1",
-        [id(checkpoint)],
+        bind![id(checkpoint)],
         |_| Ok(()),
     )
     .optional()
@@ -234,11 +249,11 @@ pub(super) fn commit_history_pruned(
     if pruned_checkpoint(c, checkpoint)? {
         return Ok(true);
     }
-    c.query_row(
+    c.one(
         "SELECT 1 FROM checkpoints k JOIN branch_horizons h
          ON h.session_id=k.session_id AND h.branch_id=k.branch_id
          WHERE k.checkpoint_id=?1 AND k.revision<>zeroblob(8) AND k.revision<=h.horizon_revision",
-        [id(checkpoint)],
+        bind![id(checkpoint)],
         |_| Ok(()),
     )
     .optional()

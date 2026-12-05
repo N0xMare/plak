@@ -85,6 +85,8 @@ openrouter = ["plakous-providers/openrouter", "dep:futures-util"]
 # `sessions-sqlite` adds the durable SQLite store.
 store = ["dep:nix", "dep:sysctl", "rustix/process", "rustix/system"]
 sessions-sqlite = ["store", "dep:futures-channel", "dep:libsqlite3-sys", "dep:rusqlite", "dep:tracing", "tokio/sync"]
+# Repository fixture only; the supported file backend remains native.
+wasm-sql-test = ["store", "dep:js-sys", "dep:wasm-bindgen"]
 xai = ["plakous-providers/xai", "dep:futures-util"]
 
 [package.metadata.docs.rs]
@@ -135,6 +137,8 @@ sysctl = { version = "=0.7.1", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
+js-sys = { version = "0.3.106", optional = true }
+wasm-bindgen = { version = "0.2.129", optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]

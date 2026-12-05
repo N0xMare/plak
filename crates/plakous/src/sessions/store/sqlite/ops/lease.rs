@@ -7,6 +7,7 @@
 
 use super::super::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn acquire(
     b: &mut Backend,
     r: AcquireBranch,
@@ -66,6 +67,7 @@ pub(in super::super) fn acquire(
 /// grant back: committed, it would be provably gone the moment it began. The
 /// first claim of a process sweeps the holder directory, after the
 /// transaction.
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn commit_claimed(
     tx: Transaction<'_>,
     holders: &mut crate::sessions::store::holder::HolderClaims,
@@ -86,6 +88,7 @@ pub(in super::super) fn commit_claimed(
     committed
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn renew(
     b: &mut Backend,
     l: &BranchLease,
@@ -101,23 +104,31 @@ pub(in super::super) fn renew(
     live_session(&tx, l.session().session_id())?;
     let row = branch_row(&tx, l.session())?.ok_or(SessionStoreError::NotFound)?;
     forfeit_if_superseded(&mut b.holders, &row, l);
+    let result = renew_in(&tx, &row, l, now)?;
+    tx.commit().map_err(map_sqlite)?;
+    result
+}
+
+pub(in super::super) fn renew_in(
+    tx: &Connection,
+    row: &BranchRow,
+    l: &BranchLease,
+    now: LeaseInstant,
+) -> Result<Result<BranchLease, SessionStoreError>, SessionStoreError> {
     require_lease_domain(l, now)?;
     if row.previous.as_ref() == Some(l) {
-        let active = row.active.ok_or(SessionStoreError::corrupt())?;
-        require_lease_domain(&active, now)?;
-        let out = if expired(&active, now)? {
+        let active = row.active.as_ref().ok_or(SessionStoreError::corrupt())?;
+        require_lease_domain(active, now)?;
+        return Ok(if expired(active, now)? {
             Err(SessionStoreError::LeaseExpired)
         } else {
-            Ok(active)
-        };
-        tx.commit().map_err(map_sqlite)?;
-        return out;
+            Ok(active.clone())
+        });
     }
-    require_lease(&row, l, now)?;
+    require_lease(row, l, now)?;
     let expires_at = expiry(now, l.lease_seconds())?;
     if expires_at.same_domain_cmp(l.expires_at())? != std::cmp::Ordering::Greater {
-        tx.commit().map_err(map_sqlite)?;
-        return Ok(l.clone());
+        return Ok(Ok(l.clone()));
     }
     let value = BranchLease::from_store(
         l.session(),
@@ -126,10 +137,9 @@ pub(in super::super) fn renew(
         expires_at,
         l.lease_seconds(),
     );
-    write_active(&tx, &value, Some(l))?;
-    bump(&tx)?;
-    tx.commit().map_err(map_sqlite)?;
-    Ok(value)
+    write_active(tx, &value, Some(l))?;
+    bump(tx)?;
+    Ok(Ok(value))
 }
 
 /// Extends an expired lease under its own fence when nothing has happened to
@@ -137,6 +147,7 @@ pub(in super::super) fn renew(
 /// the fence, this store still holds the host claim it took with the lease, and
 /// the clock domain is unchanged. Any acquire replaces `active` and bumps
 /// `last_fence` first, so a revival and an acquire cannot both succeed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn revive(
     b: &mut Backend,
     l: &BranchLease,
@@ -178,6 +189,7 @@ pub(in super::super) fn revive(
     Ok(value)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn release_many(
     b: &mut Backend,
     leases: &[BranchLease],
@@ -195,22 +207,7 @@ pub(in super::super) fn release_many(
         live_session(&tx, lease.session().session_id())?;
         let row = branch_row(&tx, lease.session())?.ok_or(SessionStoreError::NotFound)?;
         forfeit_if_superseded(&mut b.holders, &row, lease);
-        require_lease_domain(lease, now)?;
-        if row.released.as_ref() == Some(lease) && row.active.is_none() {
-            continue;
-        }
-        require_current_lease(&row, lease, now)?;
-        mark_released(&tx, lease)?;
-        feed::append(
-            &tx,
-            lease.session(),
-            FeedChange::LeaseReleased {
-                head: row.head.checkpoint().checkpoint_id(),
-                fence: lease.fence().get(),
-            },
-            &[],
-        )?;
-        changed = true;
+        changed |= publish_release(&tx, &row, lease, now)?;
     }
     if changed {
         bump(&tx)?;
@@ -231,6 +228,7 @@ pub(in super::super) fn release_many(
 
 /// Drops this store's claim for `lease` once another acquire has replaced it,
 /// so a superseded grant is never revived as one this store still holds.
+#[cfg(not(target_arch = "wasm32"))]
 fn forfeit_if_superseded(
     holders: &mut crate::sessions::store::holder::HolderClaims,
     row: &BranchRow,
@@ -241,16 +239,17 @@ fn forfeit_if_superseded(
     }
 }
 
-fn mark_released(tx: &Transaction<'_>, l: &BranchLease) -> Result<(), SessionStoreError> {
-    tx.execute(
+fn mark_released(tx: &Connection, l: &BranchLease) -> Result<(), SessionStoreError> {
+    tx.run(
         "UPDATE branches SET active_owner=NULL,active_fence=NULL,active_time=NULL,active_ns=NULL,
         active_duration=NULL,previous_time=NULL,previous_ns=NULL,released_owner=?3,released_fence=?4,
         released_time=?5,released_ns=?6,released_duration=?7 WHERE session_id=?1 AND branch_id=?2",
-        params![id(l.session().session_id()), id(l.session().branch_id()), id(l.owner()), u64b(l.fence().get()), lease_time_bytes(l.expires_at()), i64::from(l.expires_at().nanoseconds()), u64b(l.lease_seconds().get())],
+        bind![id(l.session().session_id()), id(l.session().branch_id()), id(l.owner()), u64b(l.fence().get()), lease_time_bytes(l.expires_at()), i64::from(l.expires_at().nanoseconds()), u64b(l.lease_seconds().get())],
     ).map_err(map_sqlite)?;
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn release(b: &mut Backend, l: &BranchLease) -> Result<(), SessionStoreError> {
     b.require_open()?;
     let tx = b
@@ -263,23 +262,11 @@ pub(in super::super) fn release(b: &mut Backend, l: &BranchLease) -> Result<(), 
     live_session(&tx, l.session().session_id())?;
     let row = branch_row(&tx, l.session())?.ok_or(SessionStoreError::NotFound)?;
     forfeit_if_superseded(&mut b.holders, &row, l);
-    require_lease_domain(l, now)?;
-    if row.released.as_ref() == Some(l) && row.active.is_none() {
+    if !publish_release(&tx, &row, l, now)? {
         tx.commit().map_err(map_sqlite)?;
         b.holders.release(l.session());
         return Ok(());
     }
-    require_current_lease(&row, l, now)?;
-    mark_released(&tx, l)?;
-    feed::append(
-        &tx,
-        l.session(),
-        FeedChange::LeaseReleased {
-            head: row.head.checkpoint().checkpoint_id(),
-            fence: l.fence().get(),
-        },
-        &[],
-    )?;
     bump(&tx)?;
     tx.commit().map_err(map_sqlite)?;
     // The record and the lease end together, so a released branch is not left
@@ -288,17 +275,41 @@ pub(in super::super) fn release(b: &mut Backend, l: &BranchLease) -> Result<(), 
     Ok(())
 }
 
+pub(in super::super) fn publish_release(
+    tx: &Connection,
+    row: &BranchRow,
+    lease: &BranchLease,
+    now: LeaseInstant,
+) -> Result<bool, SessionStoreError> {
+    require_lease_domain(lease, now)?;
+    if row.released.as_ref() == Some(lease) && row.active.is_none() {
+        return Ok(false);
+    }
+    require_current_lease(row, lease, now)?;
+    mark_released(tx, lease)?;
+    feed::append(
+        tx,
+        lease.session(),
+        FeedChange::LeaseReleased {
+            head: row.head.checkpoint().checkpoint_id(),
+            fence: lease.fence().get(),
+        },
+        &[],
+    )?;
+    Ok(true)
+}
+
 pub(in super::super) fn write_active(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     l: &BranchLease,
     previous: Option<&BranchLease>,
 ) -> Result<(), SessionStoreError> {
-    tx.execute(
+    tx.run(
         "UPDATE branches SET last_fence=?3,active_owner=?4,active_fence=?3,active_time=?5,
         active_ns=?6,active_duration=?7,previous_time=?8,previous_ns=?9,released_owner=NULL,
         released_fence=NULL,released_time=NULL,released_ns=NULL,released_duration=NULL
         WHERE session_id=?1 AND branch_id=?2",
-        params![
+        bind![
             id(l.session().session_id()),
             id(l.session().branch_id()),
             u64b(l.fence().get()),

@@ -8,23 +8,73 @@
 use super::super::*;
 use crate::sessions::store::memory::receipts::create_matches;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn create(
     b: &mut Backend,
     r: &CreateSession,
 ) -> Result<CreateReceipt, SessionStoreError> {
     b.require_open()?;
-    let reference = bundle_ref(r.initial());
+    let x = prepare_create(r)?;
+    let mut claimed = false;
+    let result = b.connection.write(|tx| {
+        let write = create_in(tx, r, &x, b.limits, b.clock.as_ref(), b.domain)?;
+        if let CreateWrite::New(ref receipt) = write {
+            let lease = receipt.lease();
+            b.holders
+                .claim(r.session(), lease.fence(), r.owner())
+                .map_err(|_| SessionStoreError::BackendUnavailable)?;
+            claimed = true;
+        }
+        Ok(write)
+    });
+    if claimed && result.is_err() {
+        b.holders.release(r.session());
+    }
+    if claimed {
+        b.holders.sweep_if_pending();
+    }
+    let receipt = result?.receipt()?;
+    #[cfg(test)]
+    if claimed && r.continuation().is_some() {
+        test_crash_cut(CrashCut::CarryAfterCommit);
+    }
+    Ok(receipt)
+}
+
+pub(in super::super) enum CreateWrite {
+    Replay(Result<CreateReceipt, SessionStoreError>),
+    New(CreateReceipt),
+}
+
+impl CreateWrite {
+    pub(in super::super) fn receipt(self) -> Result<CreateReceipt, SessionStoreError> {
+        match self {
+            Self::Replay(receipt) => receipt,
+            Self::New(receipt) => Ok(receipt),
+        }
+    }
+}
+
+pub(in super::super) fn prepare_create(r: &CreateSession) -> Result<Candidate, SessionStoreError> {
     let x = candidate(r.initial())?;
     validate_genesis(&x, r)?;
-    let tx = b
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(map_sqlite)?;
-    require_writer_epoch(&tx)?;
-    require_bound_domain(&tx, b.domain)?;
-    let now = sample_clock(b.clock.as_ref(), b.domain)?;
+    Ok(x)
+}
+
+pub(in super::super) fn create_in(
+    tx: &Connection,
+    r: &CreateSession,
+    x: &Candidate,
+    limits: MemoryStoreLimits,
+    clock: &dyn LeaseClock,
+    domain: LeaseDomain,
+) -> Result<CreateWrite, SessionStoreError> {
+    let reference = bundle_ref(r.initial());
+    require_writer_epoch(tx)?;
+    require_bound_domain(tx, domain)?;
+    let now = sample_clock(clock, domain)?;
     let expires = expiry(now, r.lease_seconds())?;
-    if let Some(old) = load_create(&tx, r.session().session_id())? {
+    if let Some(old) = load_create(tx, r.session().session_id())? {
         let result = if create_matches(
             &old,
             r,
@@ -35,17 +85,16 @@ pub(in super::super) fn create(
         } else {
             Err(SessionStoreError::IdentityConflict)
         };
-        tx.commit().map_err(map_sqlite)?;
-        return result;
+        return Ok(CreateWrite::Replay(result));
     }
-    require_unused_session_identity(&tx, r.session().session_id())?;
-    let stats = read_stats(&tx)?;
+    require_unused_session_identity(tx, r.session().session_id())?;
+    let stats = read_stats(tx)?;
     enforce(
         StoreCapacityBound::Sessions,
         stats.sessions + 1,
-        b.limits.max_sessions().get(),
+        limits.max_sessions().get(),
     )?;
-    insert_candidate(&tx, &x, b.limits, r.admission())?;
+    insert_candidate(tx, x, limits, r.admission())?;
     let d = x.checkpoint.manifest().durability();
     let lease_fence = NonZeroU64::MIN;
     let lease = BranchLease::from_store(
@@ -64,9 +113,9 @@ pub(in super::super) fn create(
         d,
         false,
     );
-    tx.execute(
+    tx.run(
         "INSERT INTO sessions VALUES(?1,?2,?3,?4,?5,?6,0,0,1,0)",
-        params![
+        bind![
             id(session.session_id()),
             id(session.initial_branch()),
             u64b(0),
@@ -78,7 +127,7 @@ pub(in super::super) fn create(
     .map_err(map_sqlite)?;
     let topology = x.checkpoint.manifest().topology();
     insert_branch(
-        &tx,
+        tx,
         head,
         None,
         1,
@@ -95,7 +144,7 @@ pub(in super::super) fn create(
         ),
     ) {
         (Some(continuation), Some(LineStep::Advance { .. })) => {
-            Some(lines::require_carry_source(&tx, continuation, now)?)
+            Some(lines::require_carry_source(tx, continuation, now)?)
         }
         (None, Some(LineStep::NewLine)) => None,
         _ => {
@@ -105,7 +154,7 @@ pub(in super::super) fn create(
         }
     };
     lines::apply_step(
-        &tx,
+        tx,
         &lines::Step {
             target: r.session(),
             line: topology.line,
@@ -123,7 +172,7 @@ pub(in super::super) fn create(
         test_crash_cut(CrashCut::CarryBeforeCommit);
     }
     let feed_seq = feed::append(
-        &tx,
+        tx,
         r.session(),
         FeedChange::Created {
             genesis: x.reference.checkpoint_id(),
@@ -149,9 +198,9 @@ pub(in super::super) fn create(
     );
     let receipt_integrity = create_receipt_integrity(&receipt)?;
     exactly_one(
-        tx.execute(
+        tx.run(
             "INSERT INTO create_receipts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![
+            bind![
                 id(r.session().session_id()),
                 id(r.session().branch_id()),
                 u64b(r.created_at().seconds()),
@@ -169,13 +218,8 @@ pub(in super::super) fn create(
         )
         .map_err(map_sqlite)?,
     )?;
-    meta(&tx, 1, 1)?;
-    super::lease::commit_claimed(tx, &mut b.holders, r.session(), lease_fence, r.owner())?;
-    #[cfg(test)]
-    if r.continuation().is_some() {
-        test_crash_cut(CrashCut::CarryAfterCommit);
-    }
-    Ok(receipt)
+    meta(tx, 1, 1)?;
+    Ok(CreateWrite::New(receipt))
 }
 
 fn validate_genesis(x: &Candidate, r: &CreateSession) -> Result<(), SessionStoreError> {
@@ -220,10 +264,10 @@ pub(in super::super) fn load_create(
     c: &Connection,
     sid: SessionId,
 ) -> Result<Option<CreateReceipt>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT branch_id,created_s,created_ns,durability,owner,duration,checkpoint_id,
-        fence,expires_time,expires_ns,receipt_integrity,feed_seq FROM create_receipts WHERE session_id=?1",
-        [id(sid)],
+        fence,expires_time,expires_ns,receipt_integrity,CAST(feed_seq AS TEXT) FROM create_receipts WHERE session_id=?1",
+        bind![id(sid)],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -237,7 +281,7 @@ pub(in super::super) fn load_create(
                 r.get::<_, Vec<u8>>(8)?,
                 r.get::<_, i64>(9)?,
                 r.get::<_, Vec<u8>>(10)?,
-                r.get::<_, i64>(11)?,
+                sql::exact_integer(r, 11)?,
             ))
         },
     )
