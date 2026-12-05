@@ -1515,6 +1515,7 @@ def validate_facade_prompt_imports(sources: dict[str, str]) -> list[str]:
 def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
     """Keep workspace, orchestration and hosted independent of their callers."""
     errors: list[str] = []
+    cloud_sql = ("hosted", "cloud", "sql")
     inventory, _ = _rust_module_inventory(sources, {"src/lib.rs"})
     for path, source in sorted(sources.items()):
         file_module = tuple(Path(path.removeprefix("src/")).with_suffix("").parts)
@@ -1527,10 +1528,19 @@ def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
         for module in sorted(inventory.get(path, {file_module})):
             owner = file_module[0]
             reached = {
-                next(iter(_resolve_rooted_path((*module, *inline[index]), parts)), "<crate root>")
+                _resolve_rooted_path((*module, *inline[index]), parts)
                 for index, parts in _rooted_paths(tokens)
             }
-            if forbidden := reached - PRODUCT_MODULE_EDGES[owner]:
+            if file_module[:3] == cloud_sql:
+                # The SQL port is infrastructure, not a caller of the tree or hosted runtime.
+                forbidden = {"::".join(target) for target in reached if target[:3] != cloud_sql}
+            else:
+                forbidden = {
+                    next(iter(target), "<crate root>")
+                    for target in reached
+                    if not (owner == "orchestration" and target[:3] == cloud_sql)
+                } - PRODUCT_MODULE_EDGES[owner]
+            if forbidden:
                 errors.append(
                     f"plakd-core:{path}: {owner} has forbidden module imports {sorted(forbidden)!r}"
                 )
