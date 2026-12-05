@@ -190,6 +190,9 @@ SUPPORTED_COMPILE_FIXTURE_PATHS = frozenset(
 )
 
 PORTABLE_CRATES = (
+    "plakd-core",
+    "plakd-wire-types",
+    "plakous-host-protocol",
     "plakous-model",
     "plakous-image",
     "plakous-tools",
@@ -218,6 +221,7 @@ BANNED_NATIVE_CRATES = frozenset(
         "rustls",
         "serial2",
         "socket2",
+        "tempfile",
         "tokio-rustls",
     }
 )
