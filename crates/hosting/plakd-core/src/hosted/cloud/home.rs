@@ -182,12 +182,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// Install an updated row or tombstone, without requiring contiguous revisions.
     pub fn project_directory(&self, projection: &DirectoryProjection) -> Result<ProjectionResult> {
         let stream = &projection.stream;
-        if stream.dst != KEY
-            || !stream
-                .src
-                .strip_prefix("tree:")
-                .is_some_and(|id| !id.is_empty())
-        {
+        if stream.dst != KEY || stream.src.strip_prefix("tree:").is_none_or(str::is_empty) {
             return Err(Error::Protocol("misrouted directory projection"));
         }
         if projection.proto > CODEC.newest() {

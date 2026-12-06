@@ -98,9 +98,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
         };
         if runner.validate().is_err()
             || runner.name == "local"
-            || !self
+            || self
                 .runner_pin(&runner.name)?
-                .is_some_and(|pin| runner.runner_id == pin.machine)
+                .is_none_or(|pin| runner.runner_id != pin.machine)
         {
             return Ok(SessionCreation::Refused);
         }
