@@ -26,6 +26,10 @@ export class TestHome extends DurableObject {
     async admin(identity, operation, body) {
         return Response.json({ identity, operation, body: await new Response(body).text() });
     }
+
+    webSocketClose(socket, code, reason) {
+        socket.close(code, reason);
+    }
 }
 
 export const ingress = {
@@ -39,7 +43,9 @@ export const ingress = {
         socket.accept();
         const received = await identity;
         check(received.principal === human.email && received.exp === exp, "signed identity crossed RPC");
-        socket.close();
+        const closed = new Promise(resolve => socket.addEventListener("close", resolve));
+        socket.close(1000);
+        check((await closed).code === 1000, "WebSocket close handshake completed");
         const reply = await send("/admin/settings", admin, { method: "PUT", body: "{}", headers: { "if-match": '"7"' } }, env);
         check(reply.status === 200, "admin stream and response crossed RPC");
         const data = await reply.json();

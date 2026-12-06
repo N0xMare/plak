@@ -485,6 +485,14 @@ GET/HEAD and the upgrade; CSP, framing, CORS and consent rules are those
 of §2.10. The web static build is an operator-supplied artifact deployed
 with the Worker, never checked into the repository.
 
+**Admin ingress.** The admin route is home-owner authority, equivalent to
+editing the native home configuration, including the web allowlist and
+runner pins. It requires an Access service token issued only to the home
+owner, with its own audience, distinct from browser, runner and uplink
+credentials; browser sessions cannot reach it. It serves `GET` and `PUT`
+of the hosted settings document, where `PUT` is compare-and-set on the
+settings revision, and `POST` of an explicit runner pair or unpair.
+
 **Secrets.** The gateway caller key, hosted endpoint private keys and
 Access credentials are per-deployment Worker secrets, distinct per role.
 They never enter object storage, logs, wire frames, model input or the

@@ -3,6 +3,7 @@ set -eu
 
 host=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH="" cd -- "$host/../../.." && pwd)
+python3 "$host/check-config.py" "${PLAK_CLOUDFLARE_CONFIG:-"$host/wrangler.template.toml"}"
 bundle=${1:-"$host/target/worker"}
 mkdir -p "$bundle"
 bundle=$(CDPATH="" cd -- "$bundle" && pwd)

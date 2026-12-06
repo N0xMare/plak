@@ -63,7 +63,7 @@ async function admitted(env, generation, revision, stageRevision) {
 
 export const initial = {
     async test(_ctrl, env) {
-        check((await worker.fetch(new Request("https://host.invalid"), env)).status === 403,
+        check((await worker.fetch(new Request("https://host.invalid"), env)).status === 503,
             "unconfigured ingress must fail closed");
         await admitted(env, 1n, 1n);
     },

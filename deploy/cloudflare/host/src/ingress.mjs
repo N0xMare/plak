@@ -6,6 +6,20 @@ const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 const adminRunner = /^\/admin\/runners\/([a-z][a-z0-9-]{0,31})\/(pair|unpair)$/;
 const revisionTag = /^"(0|[1-9][0-9]{0,19})"$/;
 const ticketId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const issuerUrl = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/;
+const clockLeeway = 30;
+const serviceWorkerPath = "/service-worker.js";
+const killSwitch = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.registration.unregister()
+    .then(() => self.clients.matchAll())
+    .then((clients) => clients.forEach((client) => client.navigate(client.url))));
+});
+`;
+const assetHeaders = [
+    "content-type", "content-length", "content-encoding", "content-range",
+    "accept-ranges", "etag", "last-modified", "vary",
+];
 const securityHeaders = {
     "content-security-policy": "default-src 'self'; script-src 'self'; connect-src 'self'; require-trusted-types-for 'script'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
     "x-content-type-options": "nosniff",
@@ -22,6 +36,27 @@ function decode(value) {
     return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 }
 
+class KeysUnavailable extends Error {}
+
+async function signingKey(issuer, kid, fetchKeys) {
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 5000);
+    try {
+        const response = await fetchKeys(issuer + "/cdn-cgi/access/certs", {
+            redirect: "manual", signal: abort.signal,
+            cf: { cacheEverything: true, cacheTtlByStatus: { "200": 60, "201-599": -1 } },
+        });
+        if (response.status !== 200) throw new Error();
+        const { keys } = await response.json();
+        const jwk = keys.find(key => key.kid === kid && key.kty === "RSA" && (key.alg ?? "RS256") === "RS256");
+        return jwk && await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
+    } catch {
+        throw new KeysUnavailable();
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 // The issuer, JOSE and team certs checks follow the runner-link verifier.
 async function assertAccess(request, env, admin, fetchKeys) {
     const token = request.headers.get("cf-access-jwt-assertion");
@@ -35,41 +70,33 @@ async function assertAccess(request, env, admin, fetchKeys) {
     const adminAudience = env.ACCESS_ADMIN_AUD;
     const audience = admin ? adminAudience : browserAudience;
     const otherAudience = admin ? browserAudience : adminAudience;
+    const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
     const principal = admin ? claims.common_name : claims.email;
     const now = Math.floor(Date.now() / 1000);
-    if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)
-        || !browserAudience || !adminAudience || browserAudience === adminAudience
-        || jose.alg !== "RS256" || jose.crit !== undefined
+    if (jose.alg !== "RS256" || jose.crit !== undefined
         || typeof jose.kid !== "string" || !jose.kid || jose.kid.length > 128
         || claims.iss !== issuer || claims.type !== "app"
-        || !Array.isArray(claims.aud) || !claims.aud.includes(audience) || claims.aud.includes(otherAudience)
+        || !Array.isArray(audiences) || !audiences.includes(audience) || audiences.includes(otherAudience)
         || typeof principal !== "string" || !principal || principal.length > 320
         || (admin ? principal !== env.ACCESS_ADMIN_CLIENT_ID || claims.sub !== "" || !!claims.email
             : claims.common_name !== undefined)
         || !Number.isSafeInteger(claims.exp) || claims.exp <= now
-        || !Number.isSafeInteger(claims.iat) || claims.iat > now + 30 || claims.iat >= claims.exp
-        || (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now))) {
+        || !Number.isSafeInteger(claims.iat) || claims.iat > now + clockLeeway || claims.iat >= claims.exp
+        || (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf)
+            || claims.nbf > now + clockLeeway || claims.nbf >= claims.exp))) {
         throw new Error("Access assertion scope refused");
     }
 
-    const response = await fetchKeys(issuer + "/cdn-cgi/access/certs", {
-        redirect: "manual", signal: AbortSignal.timeout(5000),
-        cf: { cacheEverything: true, cacheTtlByStatus: { "200": 60, "201-599": -1 } },
-    });
-    if (response.status !== 200) throw new Error("Access verification unavailable");
-    const { keys } = await response.json();
-    const jwk = keys.find(key => key.kid === jose.kid && key.kty === "RSA" && (key.alg ?? "RS256") === "RS256");
-    if (!jwk) throw new Error("Access signing key unavailable");
-    const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
-    if (!await crypto.subtle.verify(algorithm, key, decode(signature), encoder.encode(header + "." + payload))
+    const bytes = decode(signature);
+    const key = await signingKey(issuer, jose.kid, fetchKeys);
+    if (!key || !await crypto.subtle.verify(algorithm, key, bytes, encoder.encode(header + "." + payload))
         || claims.exp <= Math.floor(Date.now() / 1000)) {
         throw new Error("Access assertion refused");
     }
     return { principal, exp: claims.exp };
 }
 
-function secureResponse(response, head = false) {
-    const headers = new Headers(response.headers);
+function secureResponse(response, head = false, headers = new Headers(response.headers)) {
     for (const name of [...headers.keys()]) {
         if (name.startsWith("access-control-") || name === "set-cookie") headers.delete(name);
     }
@@ -79,6 +106,58 @@ function secureResponse(response, head = false) {
 
 function status(code, allow) {
     return secureResponse(new Response(null, { status: code, headers: allow && { allow } }));
+}
+
+function refuse(category, code = 403) {
+    console.warn(category);
+    return status(code);
+}
+
+function serviceWorkerKillSwitch(head) {
+    return secureResponse(new Response(head ? null : killSwitch, {
+        headers: {
+            "content-type": "text/javascript; charset=utf-8",
+            "clear-site-data": '"cache", "storage"',
+        },
+    }));
+}
+
+async function serveAssets(request, assets, url) {
+    if (!assets) return status(404);
+    const { method } = request;
+    const head = method === "HEAD";
+    const worker = request.headers.get("service-worker") === "script";
+    if (worker && url.pathname !== serviceWorkerPath) return serviceWorkerKillSwitch(head);
+
+    // Never forward any Access, identity or session headers.
+    const headers = new Headers();
+    const forwarded = worker ? ["accept-encoding"] : ["accept-encoding", "if-modified-since", "if-none-match", "if-range", "range"];
+    for (const name of forwarded) {
+        if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+    }
+    const response = await assets.fetch(new Request(url, { method, headers, redirect: "manual" }));
+    const retained = new Headers();
+    for (const name of assetHeaders) {
+        if (response.headers.has(name)) retained.set(name, response.headers.get(name));
+    }
+    if (response.status >= 300 && response.status < 400 && response.status !== 304) {
+        const location = response.headers.get("location");
+        if (!location) return refuse("origin", 404);
+        let destination;
+        try {
+            destination = new URL(location, url);
+        } catch {
+            return refuse("origin", 404);
+        }
+        if (destination.protocol !== "https:" || destination.origin !== url.origin
+            || destination.username || destination.password) return refuse("origin", 404);
+        retained.set("location", destination.href);
+    }
+    // A missing script can come back as a successful HTML SPA fallback.
+    if (worker && (response.status !== 200 || !/^(?:text|application)\/(?:java|ecma)script(?:\s*;|$)/i.test(
+        retained.get("content-type") ?? "",
+    ))) return serviceWorkerKillSwitch(head);
+    return secureResponse(response, head, retained);
 }
 
 function adminOperation(path, method) {
@@ -98,13 +177,14 @@ function home(env) {
 }
 
 function stubStatus(reply) {
-    return status(reply?.kind === "retry_later" ? 503 : reply?.kind === "unsupported" ? 501 : 403);
+    if (reply?.kind === "unsupported") return status(501);
+    if (reply?.kind === "refused") return refuse("home");
+    return refuse("home", 503);
 }
 
-async function serveAdmin(request, env, identity, url, upgrade) {
-    if (url.search || upgrade !== null) return status(403);
+async function serveAdmin(request, env, identity, url) {
     const operation = adminOperation(url.pathname, request.method);
-    if (!operation) return status(403);
+    if (!operation) return refuse("origin");
     if (operation.allow) return status(405, operation.allow);
     if (operation.kind === "putSettings") {
         const revision = revisionTag.exec(request.headers.get("if-match") ?? "");
@@ -112,7 +192,10 @@ async function serveAdmin(request, env, identity, url, upgrade) {
         operation.expectedRevision = revision[1];
     }
     const reply = await home(env).admin(identity, operation, request.body);
-    return reply instanceof Response ? secureResponse(reply) : stubStatus(reply);
+    if (!(reply instanceof Response)) return stubStatus(reply);
+    if (reply.status >= 500) return refuse("home", 503);
+    if (reply.status === 401 || reply.status === 403) return refuse("home");
+    return secureResponse(reply);
 }
 
 async function serveWire(env, identity) {
@@ -126,41 +209,43 @@ async function serveWire(env, identity) {
     const response = await stub.fetch("https://home.invalid/wire/" + reply.ticket, {
         headers: { upgrade: "websocket" },
     });
-    return response.status === 101 ? response : status(403);
+    if (response.status === 101) return response;
+    return refuse("home", response.status >= 500 ? 503 : 403);
 }
 
 export async function serveIngress(request, env, fetchKeys = fetch) {
+    let category = "config";
     try {
         const url = new URL(request.url);
-        if (url.protocol !== "https:") return status(403);
         const path = url.pathname;
+        const query = url.href.includes("?");
         const method = request.method;
         const upgrade = request.headers.get("upgrade");
         const admin = path === "/admin" || path.startsWith("/admin/");
-        if (admin) {
-            const identity = await assertAccess(request, env, true, fetchKeys);
-            return await serveAdmin(request, env, identity, url, upgrade);
-        }
-        if (method !== "GET" && method !== "HEAD") return status(405, "GET, HEAD");
+        if (!issuerUrl.test(env.ACCESS_ISSUER)
+            || !env.ACCESS_BROWSER_AUD || !env.ACCESS_ADMIN_AUD || env.ACCESS_BROWSER_AUD === env.ACCESS_ADMIN_AUD
+            || (admin ? !env.ACCESS_ADMIN_CLIENT_ID : !env.WEB_ORIGIN)) return refuse("config", 503);
+        if (!admin && method !== "GET" && method !== "HEAD") return status(405, "GET, HEAD");
         const origin = request.headers.get("origin");
-        if (url.origin !== env.WEB_ORIGIN
-            || (origin !== null && origin !== env.WEB_ORIGIN)
-            || (upgrade !== null && (path !== "/wire" || method !== "GET"
-                || upgrade.toLowerCase() !== "websocket" || origin !== env.WEB_ORIGIN || url.search))
-            || (path === "/wire" && upgrade === null)) return status(403);
+        const host = request.headers.get("host");
+        if (url.protocol !== "https:" || (host !== null && host.toLowerCase() !== url.host)) return refuse("origin");
+        if (admin ? origin !== null || query || upgrade !== null
+            : url.origin !== env.WEB_ORIGIN
+                || (origin !== null && origin !== env.WEB_ORIGIN)
+                || (upgrade !== null && (path !== "/wire" || method !== "GET"
+                    || upgrade.toLowerCase() !== "websocket" || origin !== env.WEB_ORIGIN || query))
+                || (path === "/wire" && upgrade === null)) return refuse("origin");
 
-        const identity = await assertAccess(request, env, false, fetchKeys);
-        if (upgrade !== null) return await serveWire(env, identity);
-
-        // Construct an asset request with only enrolled HTTP representation
-        // headers. Never forward any Access, identity or session headers.
-        const headers = new Headers();
-        for (const name of ["accept-encoding", "if-modified-since", "if-none-match", "if-range", "range"]) {
-            if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+        category = "assertion";
+        const identity = await assertAccess(request, env, admin, fetchKeys);
+        if (admin || upgrade !== null) {
+            category = "home";
+            return admin ? await serveAdmin(request, env, identity, url) : await serveWire(env, identity);
         }
-        const response = await env.ASSETS.fetch(new Request(url, { method, headers, redirect: "manual" }));
-        return secureResponse(response, method === "HEAD");
-    } catch {
-        return status(403);
+        category = "config";
+        return await serveAssets(request, env.ASSETS, url);
+    } catch (error) {
+        if (error instanceof KeysUnavailable) return refuse("keys", 503);
+        return refuse(category, category === "assertion" ? 403 : 503);
     }
 }

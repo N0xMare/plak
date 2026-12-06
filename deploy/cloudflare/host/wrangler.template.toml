@@ -13,12 +13,12 @@ preview_urls = false
 # Set ACCESS_ADMIN_CLIENT_ID as a Worker secret (the owner's service-token
 # Client ID, not the Client Secret; only the operator CLI needs the latter).
 
-# Uncomment and point to an operator-supplied web build outside the checkout.
-# Keep run_worker_first enabled so no asset bypasses ingress.
-# [assets]
-# directory = "/absolute/path/to/web-build"
-# binding = "ASSETS"
-# run_worker_first = true
+# Point to an operator-supplied web build outside the checkout, or remove
+# the entire block for a deployment without assets.
+[assets]
+directory = "/absolute/path/to/web-build"
+binding = "ASSETS"
+run_worker_first = true
 
 [[durable_objects.bindings]]
 name = "HOME"

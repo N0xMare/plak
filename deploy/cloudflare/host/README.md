@@ -25,6 +25,11 @@ Set the two distinct audiences, team issuer, exact HTTPS browser origin and
 owner service-token Client ID as described in the Wrangler template. Keep
 the service-token Client Secret on the operator side. Mount the external web
 build with `run_worker_first = true` so assets never bypass the JWT check.
+Set `PLAK_CLOUDFLARE_CONFIG` to the deployment's Wrangler TOML when building,
+and check that same file with `python3 deploy/cloudflare/host/check-config.py
+<config>` before deploying. The check refuses an assets block without literal
+`run_worker_first = true`, including environment overrides. For a deployment
+without the web build, remove the entire assets block.
 
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
