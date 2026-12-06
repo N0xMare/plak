@@ -45,6 +45,7 @@ fn missing_publication_base_or_root_leaves_sqlite_state_unchanged() -> TestResul
         let (base, next) = fixture::integrity_publication_pair()?;
         let mut connection = Connection::open_in_memory()?;
         connection.execute_batch(super::SCHEMA)?;
+        super::initialize_writer_epoch(&connection)?;
         {
             let transaction = connection.transaction()?;
             super::insert_candidate(
