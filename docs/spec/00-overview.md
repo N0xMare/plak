@@ -39,9 +39,10 @@ no product handlers, configuration, persistence or runtime authority.
 
 The `plakd` binary package owns product policy and composition. Its
 repository-only `plakd-core` dependency owns hosted execution, workspaces,
-the agent tree and its store. The core consumes the facade and host protocol,
-selects image normalization directly (chapter 06 §3), and never depends on
-the binary package. Neither product library supplies a supported Rust API.
+the agent tree and its store. The core consumes the facade, host protocol and
+`plakd-wire-types` (the hosted settings document), selects image normalization
+directly (chapter 06 §3), and never depends on the binary package. Neither
+product library supplies a supported Rust API.
 
 The repository-only `plakd-cloudflare` package under
 `deploy/cloudflare/host` is the composition root of the preview hosted
