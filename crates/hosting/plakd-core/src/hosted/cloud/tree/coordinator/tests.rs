@@ -248,6 +248,13 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     let start = tree.alarm(110).unwrap().remove(0);
     let command: CommandEffect = decode(&start.envelope.body).unwrap();
     assert_eq!(command.command.message_ids, [] as [String; 0]);
+    // The child's first Start is its assignment, with the token submit_result echoes.
+    assert!(
+        command.command.text.contains("Prompt: review this")
+            && command.command.text.contains("Turn token: 1"),
+        "{}",
+        command.command.text
+    );
     assert_eq!(start.envelope.expect.attempt, command.command.attempt_id);
     let accepted = fake_line(dir, &start, true, false);
     let tree = reopen(dir, 120);
@@ -914,6 +921,91 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
             && body["message"].as_str().is_some_and(|message| message.starts_with("projector read not loaded"))
     ));
     assert_eq!(send_facts(&tree, 4, vec![]), Settlement::Applied(json!(1)));
+    assert_eq!(
+        tree.attach(ID, None).unwrap().unwrap().roster[0].status,
+        crate::orchestration::protocol::NodeStatus::RecoveryRequired
+    );
+}
+
+fn create_tools(delivery: &TreeDelivery) -> Vec<String> {
+    let Ok(LineControl::Create { tools, .. }) =
+        serde_json::from_value(delivery.envelope.body.clone())
+    else {
+        panic!("not a create: {}", delivery.envelope.body);
+    };
+    tools.into_iter().map(|tool| tool.name).collect()
+}
+
+#[test]
+fn creates_carry_each_nodes_granted_line_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    let root = tree.alarm(10).unwrap().remove(0);
+    let tools = create_tools(&root);
+    assert!(tools.iter().any(|name| name == "spawn_agent"), "{tools:?}");
+    assert!(
+        !tools.iter().any(|name| name == "submit_result"),
+        "{tools:?}"
+    );
+    let receipt = fake_line(dir, &root, true, false);
+    tree.acknowledge(&receipt, 10).unwrap();
+    tool(&tree, 1, "spawn", spawn());
+    let child = tree
+        .alarm(110)
+        .unwrap()
+        .into_iter()
+        .find(|delivery| delivery.envelope.body["op"] == "create")
+        .expect("the child's create");
+    let tools = create_tools(&child);
+    assert!(
+        tools.iter().any(|name| name == "submit_result"),
+        "{tools:?}"
+    );
+    // The review card spawns nothing, so the child is offered no spawn.
+    assert!(!tools.iter().any(|name| name == "spawn_agent"), "{tools:?}");
+}
+
+#[test]
+fn a_line_refusal_holds_its_node_and_another_lines_refusal_is_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = line_for_node(ID, ID).unwrap();
+    let other = line_for_node(ID, "c9").unwrap();
+    let denied = send(
+        &tree,
+        &line_object(&line),
+        1,
+        TreeRequest::LineRefused {
+            line: other,
+            reason: "configure refused".to_owned(),
+        },
+        20,
+    )
+    .settlement;
+    assert!(
+        matches!(&denied, Settlement::Applied(body) if body["kind"] == "refused" && body["code"] == "grant_denied"),
+        "{denied:?}"
+    );
+    let accepted = send(
+        &tree,
+        &line_object(&line),
+        2,
+        TreeRequest::LineRefused {
+            line,
+            reason: "configure refused".to_owned(),
+        },
+        21,
+    )
+    .settlement;
+    assert!(
+        matches!(&accepted, Settlement::Applied(body) if body["kind"] != "refused"),
+        "{accepted:?}"
+    );
     assert_eq!(
         tree.attach(ID, None).unwrap().unwrap().roster[0].status,
         crate::orchestration::protocol::NodeStatus::RecoveryRequired

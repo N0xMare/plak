@@ -285,6 +285,11 @@ const SCHEMA: &[(&str, &str)] = &[
         call TEXT PRIMARY KEY, result TEXT NOT NULL) WITHOUT ROWID",
     ),
     (
+        "line_failure",
+        "CREATE TABLE line_failure(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), count INTEGER NOT NULL)",
+    ),
+    (
         "line_topology",
         "CREATE TABLE line_topology(
         call TEXT PRIMARY KEY, reply TEXT) WITHOUT ROWID",
@@ -917,6 +922,67 @@ pub fn defer_drive<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Resu
     if require_state(protocol)?.unsettled() {
         protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, at)?;
     }
+    Ok(())
+}
+
+/// Consecutive refused starts or reopens after which a line gives up.
+pub const MAX_LINE_FAILURES: u32 = 8;
+/// Bounds for the backoff between those attempts.
+pub const LINE_RETRY_MS: (i64, i64) = (2_000, 300_000);
+
+/// What a failed start or reopen does next.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Backoff {
+    /// The drive timer was moved to this time.
+    RetryAt(i64),
+    /// The bound was reached and the line refused.
+    Refused,
+}
+
+/// Counts one refused start or reopen durably and either moves the drive
+/// timer by an exponential backoff or, at the bound, refuses the line.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn back_off<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<Backoff> {
+    require_state(protocol)?;
+    let tx = protocol.sql();
+    tx.run(
+        "INSERT INTO line_failure VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET count=count+1",
+        &[],
+    )?;
+    let failures = tx
+        .optional(
+            concat!("SELECT ", sql_i64!("count"), " FROM line_failure"),
+            &[],
+            |row| row.i64(0),
+        )?
+        .and_then(|count| u32::try_from(count).ok())
+        .unwrap_or(u32::MAX);
+    if failures >= MAX_LINE_FAILURES {
+        refuse_line(protocol, reason, now)?;
+        return Ok(Backoff::Refused);
+    }
+    let (first, cap) = LINE_RETRY_MS;
+    let at = now.saturating_add(
+        first
+            .saturating_mul(1_i64 << (failures - 1).min(16))
+            .min(cap),
+    );
+    defer_drive(protocol, at)?;
+    Ok(Backoff::RetryAt(at))
+}
+
+/// Clears the consecutive-failure count after a start or reopen succeeds.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn clear_failures<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
+    protocol.sql().run("DELETE FROM line_failure", &[])?;
     Ok(())
 }
 

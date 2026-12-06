@@ -9,7 +9,7 @@ use js_sys::{Function, Promise};
 use std::num::{NonZeroU32, NonZeroU64};
 
 use plakd_core::hosted::account::{AccountRef, Vertical};
-use plakd_core::hosted::cloud::line::actor::SeedFailure;
+use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
@@ -73,6 +73,18 @@ struct Host {
     platform: LinePlatform,
     gateway_key: String,
     topology: TopologyPort,
+    /// The actor this host serves, for detached outbox flushes.
+    actor: std::cell::OnceCell<std::rc::Weak<LineActor<Host>>>,
+}
+
+/// A configuration no retry can change.
+fn refused(reason: impl std::fmt::Display) -> ConfigureFailure {
+    ConfigureFailure::Refused(reason.to_string())
+}
+
+/// A configuration step that may succeed later.
+fn transient(error: impl std::fmt::Display) -> ConfigureFailure {
+    ConfigureFailure::Transient(host_error(error.to_string()))
 }
 
 fn host_error(message: impl Into<String>) -> HostError {
@@ -82,18 +94,19 @@ fn host_error(message: impl Into<String>) -> HostError {
 impl Host {
     /// The exact settings revision the line's tree was created under, read
     /// from Home. Home keeps revisions pinned by live trees.
-    async fn settings(&self, revision: u64) -> Result<HostedSettings, HostError> {
+    async fn settings(&self, revision: u64) -> Result<HostedSettings, ConfigureFailure> {
         let promise = self
             .platform
             .settings_at(revision as f64)
-            .map_err(|_| host_error("settings read refused"))?;
+            .map_err(|_| transient("settings read refused"))?;
         let reply = JsFuture::from(promise)
             .await
-            .map_err(|_| host_error("settings read failed"))?
+            .map_err(|_| transient("settings read failed"))?
             .as_string()
-            .ok_or_else(|| host_error("settings read returned no document"))?;
-        serde_json::from_str::<Option<HostedSettings>>(&reply)?
-            .ok_or_else(|| host_error("the line's settings revision is not available"))
+            .ok_or_else(|| transient("settings read returned no document"))?;
+        serde_json::from_str::<Option<HostedSettings>>(&reply)
+            .map_err(|_| transient("settings read returned an unreadable document"))?
+            .ok_or_else(|| refused("the line's settings revision is no longer kept by Home"))
     }
 }
 
@@ -111,7 +124,7 @@ impl LineHost for Host {
     fn configure<'a>(
         &'a self,
         binding: &'a LineBinding,
-    ) -> LocalFuture<'a, Result<AgentBuilder, HostError>> {
+    ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
         Box::pin(async move {
             let settings = self.settings(binding.settings_revision).await?;
             configure(
@@ -233,6 +246,16 @@ impl LineHost for Host {
         self.platform.report(message);
     }
 
+    fn wake_flush(&self) {
+        if let Some(actor) = self.actor.get().and_then(std::rc::Weak::upgrade) {
+            wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+                self.runtime.clone(),
+                Arc::new(UtcClock),
+                async move { actor.flush().await },
+            ));
+        }
+    }
+
     fn cut(&self, cut: LineCut) -> LocalFuture<'_, ()> {
         let name = match cut {
             LineCut::BeforeStart => "before_start",
@@ -259,21 +282,31 @@ async fn configure(
     binding: &LineBinding,
     settings: &HostedSettings,
     topology: &TopologyPort,
-) -> Result<AgentBuilder, HostError> {
+) -> Result<AgentBuilder, ConfigureFailure> {
     let account: AccountRef = binding
         .account
         .parse()
-        .map_err(|_| host_error("invalid line account"))?;
-    let line = construct::resolve(settings, binding, account.clone())?;
+        .map_err(|_| refused("invalid line account"))?;
+    match account.vertical() {
+        Vertical::OpenAi if OpenAiPlatformModelFacts::from_model_id(&binding.model).is_none() => {
+            return Err(refused("model is not a reviewed OpenAI Platform model"));
+        }
+        Vertical::OpenAi | Vertical::OpenRouter => {}
+        _ => return Err(refused("this account's route is not hosted yet")),
+    }
+    let line = construct::resolve(settings, binding, account.clone()).map_err(refused)?;
     let gateway = GatewayCustody::with_http_transport(
         Arc::new(GatewayBindingTransport),
         SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
         |_| None,
-    )?;
+    )
+    .map_err(transient)?;
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
     let mut tools = ToolRegistryBuilder::default();
-    for registration in topology::topology_registrations(&binding.tools, topology)? {
-        tools.register(registration)?;
+    for registration in
+        topology::topology_registrations(&binding.tools, topology).map_err(refused)?
+    {
+        tools.register(registration).map_err(refused)?;
     }
     let registry = tools.freeze();
     // Every registered tool is presented directly and executed locally, in
@@ -298,11 +331,12 @@ async fn configure(
         effort: line.effort,
         tools: presented,
     };
+    // Gateway custody, credential facts and discovery may recover.
     let configured = match account.vertical() {
-        Vertical::OpenAi => openai(route).await?,
-        Vertical::OpenRouter => openrouter(route).await?,
-        _ => return Err(host_error("this account's route is not hosted yet")),
-    };
+        Vertical::OpenAi => openai(route).await,
+        _ => openrouter(route).await,
+    }
+    .map_err(|error| transient(&error))?;
     let workspace = Arc::new(WorkspacePolicy::without_workspace());
     let plan = construct::harness_plan(
         &line,
@@ -311,7 +345,8 @@ async fn configure(
         &registry,
         &workspace,
         &plakous::tools::ExecutionBackendDescriptor::without_tools(),
-    )?;
+    )
+    .map_err(refused)?;
     let effective = configured.configuration().effective().behavior();
     let reasoning = match effective.reasoning_effort {
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
@@ -321,7 +356,7 @@ async fn configure(
         },
     };
     let policy = AgentRequestPolicy::new(
-        GenerationLimits::new(effective.output_bound.bound(), Vec::new())?,
+        GenerationLimits::new(effective.output_bound.bound(), Vec::new()).map_err(refused)?,
         reasoning,
     )
     .with_context_admission_requirement(effective.context_evidence_requirement);
@@ -556,8 +591,10 @@ impl LineObject {
             platform,
             gateway_key,
             topology,
+            actor: std::cell::OnceCell::new(),
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
+        let _ = actor.host().actor.set(Rc::downgrade(&actor));
         let alarm = actor
             .host()
             .database()

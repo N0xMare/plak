@@ -36,6 +36,13 @@ pub struct TopologyRequest {
 #[derive(Clone)]
 pub struct TopologyPort(mpsc::UnboundedSender<TopologyRequest>);
 
+impl TopologyPort {
+    #[cfg(test)]
+    pub(crate) fn send_for_test(&self, request: TopologyRequest) {
+        assert!(self.0.unbounded_send(request).is_ok());
+    }
+}
+
 /// A port and the receiver the actor serves.
 #[must_use]
 pub fn topology_port() -> (TopologyPort, mpsc::UnboundedReceiver<TopologyRequest>) {

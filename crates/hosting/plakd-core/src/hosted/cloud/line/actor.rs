@@ -102,7 +102,7 @@ pub trait LineHost {
     fn configure<'a>(
         &'a self,
         binding: &'a LineBinding,
-    ) -> LocalFuture<'a, std::result::Result<AgentBuilder, HostError>>;
+    ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>>;
 
     /// Creates a seeded fork or rebind: fetches the recorded source line's
     /// export at its head, admits it only if it matches `seed`, and creates
@@ -135,6 +135,21 @@ pub trait LineHost {
     /// Resolves unless a harness reset was armed at this cut; then it never
     /// resolves and the platform resets the object.
     fn cut(&self, cut: LineCut) -> LocalFuture<'_, ()>;
+
+    /// Schedules a detached [`LineActor::flush`] of the committed outbox.
+    /// A caller that may be dropped records its work and asks for this
+    /// instead of awaiting delivery.
+    fn wake_flush(&self);
+}
+
+/// Why the line's agent could not be configured.
+#[derive(Debug)]
+pub enum ConfigureFailure {
+    /// The settings, template, account or model cannot serve this line; no
+    /// retry can change that. The line refuses with this reason.
+    Refused(String),
+    /// The settings read, gateway or discovery may succeed later.
+    Transient(HostError),
 }
 
 /// Bytes of live text that force a batch.
@@ -145,12 +160,6 @@ const LIVE_BATCH_MS: i64 = 100;
 const OUTBOX_BATCH: u32 = 32;
 /// Feed records read per page, one facts message each.
 const FEED_PAGE: usize = super::FACTS_RECORDS;
-/// Bounds for the backoff after a start or reopen the runtime refused
-/// without a recorded fact or a retry hint.
-const START_RETRY_MS: (i64, i64) = (2_000, 300_000);
-/// Consecutive refused starts or reopens before the line gives up and
-/// reports `LineRefused` to the tree.
-const MAX_LINE_FAILURES: u32 = 8;
 /// Bounds for the backoff after a transient seed failure.
 const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
 /// Session reopens one drive pass makes before waiting for the timer.
@@ -171,7 +180,6 @@ pub struct LineActor<H: LineHost> {
     live_revision: Cell<u64>,
     live_pending: RefCell<Vec<u8>>,
     seed_failures: Cell<u32>,
-    line_failures: Cell<u32>,
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
     requests: RefCell<Option<UnboundedReceiver<TopologyRequest>>>,
@@ -184,6 +192,17 @@ enum Step {
     Reopen,
     /// Wait for the drive timer at this time.
     RetryAt(i64),
+    /// The drive timer was already moved durably.
+    Deferred,
+}
+
+/// Clears the flushing mark when a flush ends or is dropped.
+struct Flushing<'a>(&'a Cell<bool>);
+
+impl Drop for Flushing<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 enum Ensured {
@@ -223,7 +242,6 @@ impl<H: LineHost> LineActor<H> {
             live_revision: Cell::new(0),
             live_pending: RefCell::new(Vec::new()),
             seed_failures: Cell::new(0),
-            line_failures: Cell::new(0),
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
             requests: RefCell::new(None),
@@ -304,7 +322,9 @@ impl<H: LineHost> LineActor<H> {
             };
             self.topology.borrow_mut().push(request);
             self.answer_topology();
-            self.flush().await;
+            // This future is dropped when the turn ends; delivery must not
+            // run inside it.
+            self.host.wake_flush();
         }
     }
 
@@ -410,7 +430,7 @@ impl<H: LineHost> LineActor<H> {
                         self.host.report(&format!("line drive: {error}"));
                     }
                 }
-                Ok(Step::Idle) => {}
+                Ok(Step::Idle | Step::Deferred) => {}
                 Err(error) => self.host.report(&format!("line drive: {error}")),
             }
             self.flush().await;
@@ -470,11 +490,22 @@ impl<H: LineHost> LineActor<H> {
             return Ok(Ensured::Ready(session.agent().clone()));
         }
         let create = SessionOperationId::new(state.operation.as_str()).map_err(failure)?;
-        let builder = self
-            .host
-            .configure(&state.binding)
-            .await
-            .map_err(|error| failure(format!("configure: {error}")))?;
+        let builder = match self.host.configure(&state.binding).await {
+            Ok(builder) => builder,
+            Err(ConfigureFailure::Refused(reason)) => {
+                self.host
+                    .report(&format!("line configure refused: {reason}"));
+                let now = self.host.now_ms();
+                self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
+                return Ok(Ensured::Step(Step::Progress));
+            }
+            Err(ConfigureFailure::Transient(error)) => {
+                self.host.report(&format!("line configure: {error}"));
+                return self
+                    .back_off("the line could not be configured")
+                    .map(Ensured::Step);
+            }
+        };
         let created = state.created
             || self
                 .sessions()
@@ -488,7 +519,7 @@ impl<H: LineHost> LineActor<H> {
             let head = self.state()?.map_or(state.head, |state| state.head);
             match self.open(head, builder).await? {
                 Opened::Session(session) => {
-                    self.line_failures.set(0);
+                    self.transaction(|protocol| super::clear_failures(protocol))?;
                     *session
                 }
                 Opened::Step(step) => return Ok(Ensured::Step(step)),
@@ -631,9 +662,11 @@ impl<H: LineHost> LineActor<H> {
             (_, Some(turn_id)) => turn_id,
         };
         let turn_text = turn_id.to_string();
-        self.line_failures.set(0);
         self.live_pending.borrow_mut().clear();
-        self.transaction(|protocol| super::record_turn(protocol, &turn.command, &turn_text))?;
+        self.transaction(|protocol| {
+            super::record_turn(protocol, &turn.command, &turn_text)?;
+            super::clear_failures(protocol)
+        })?;
         // The tree learns the turn identity from the acceptance it records.
         self.publish_feed().await?;
         self.flush().await;
@@ -660,7 +693,11 @@ impl<H: LineHost> LineActor<H> {
                 }
             }
         } else if let Some(handle) = submission.into_result() {
-            let _ = handle.result().await;
+            // A duplicate start observes the original turn, whose tool calls
+            // still reach this activation's port.
+            let result = pin!(handle.result());
+            let serve = pin!(self.serve_topology());
+            let _ = select(result, serve).await;
         }
         self.running.borrow_mut().take();
         self.send_live(&state.tree, &turn_text);
@@ -689,21 +726,16 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Retries with exponential backoff, or after the bound records a typed
-    /// refusal for the tree and stops driving.
+    /// Retries with exponential backoff, or at the bound records a typed
+    /// refusal for the tree and stops driving. The count is durable.
     fn back_off(&self, reason: &str) -> Result<Step> {
-        let failures = self.line_failures.get().saturating_add(1);
-        self.line_failures.set(failures);
-        if failures > MAX_LINE_FAILURES {
-            let now = self.host.now_ms();
-            self.transaction(|protocol| super::refuse_line(protocol, reason, now))?;
-            return Ok(Step::Progress);
-        }
-        let (first, cap) = START_RETRY_MS;
-        let delay = first
-            .saturating_mul(1_i64 << (failures - 1).min(16))
-            .min(cap);
-        Ok(Step::RetryAt(self.host.now_ms().saturating_add(delay)))
+        let now = self.host.now_ms();
+        Ok(
+            match self.transaction(|protocol| super::back_off(protocol, reason, now))? {
+                super::Backoff::RetryAt(_) => Step::Deferred,
+                super::Backoff::Refused => Step::Progress,
+            },
+        )
     }
 
     fn published_fact(&self, command: &str) -> Result<bool> {
@@ -804,6 +836,8 @@ impl<H: LineHost> LineActor<H> {
             self.flush_again.set(true);
             return;
         }
+        // A dropped flush must not leave the outbox marked as flushing.
+        let _flushing = Flushing(&self.flushing);
         loop {
             self.flush_again.set(false);
             if let Err(error) = self.flush_once().await {
@@ -813,7 +847,6 @@ impl<H: LineHost> LineActor<H> {
                 break;
             }
         }
-        self.flushing.set(false);
     }
 
     async fn flush_once(&self) -> Result<()> {
@@ -870,3 +903,6 @@ impl<H: LineHost> LineActor<H> {
         self.transaction(|protocol| protocol.retry_at(tree, seq, deadline).map(|_| ()))
     }
 }
+
+#[cfg(test)]
+mod tests;

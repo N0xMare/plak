@@ -19,10 +19,10 @@ use crate::orchestration::protocol::{NodeStatus, Tier};
 use crate::orchestration::tree::{AgentCommand, AgentCommandKind, NodePlacement, NodeRecord};
 use plakous::sessions::feed::FeedRecord;
 
-const TREE: &str = "tree:t1";
-const OPERATION: &str = "tree:t1:root:create";
+pub(super) const TREE: &str = "tree:t1";
+pub(super) const OPERATION: &str = "tree:t1:root:create";
 
-fn line_id() -> NodeLineId {
+pub(super) fn line_id() -> NodeLineId {
     let operation = SessionOperationId::new(OPERATION).unwrap();
     let genesis = AgentSessions::genesis_locator_for(&operation).unwrap();
     NodeLineId::parse(&genesis.branch_id().to_string()).unwrap()
@@ -126,7 +126,7 @@ fn node() -> NodeRecord {
     }
 }
 
-fn create(operation: &str) -> LineControl {
+pub(super) fn create(operation: &str) -> LineControl {
     LineControl::Create {
         line: line_id(),
         operation_id: operation.to_owned(),
@@ -749,4 +749,151 @@ fn the_seed_commitment_is_stable_across_builds_and_transfer() {
 fn line_id_genesis() -> SessionLocator {
     let operation = SessionOperationId::new(OPERATION).unwrap();
     AgentSessions::genesis_locator_for(&operation).unwrap()
+}
+
+fn list_tool() -> TopologyTool {
+    TopologyTool::ListAgents
+}
+
+/// The outbox frame for `call`, and a receipt the tree would store for it.
+fn topology_receipt(line: &Line, call: &str, settlement: Settlement) -> (Envelope, Receipt) {
+    let frame = line
+        .tx(|p| p.pending(TREE, 32))
+        .into_iter()
+        .find(|frame| frame.msg_id == call)
+        .expect("topology call is in the outbox");
+    let receipt = Receipt {
+        proto: frame.proto,
+        admitted_revision: 1,
+        stream: frame.stream.clone(),
+        seq: frame.seq,
+        msg_id: frame.msg_id.clone(),
+        settlement,
+    };
+    (frame, receipt)
+}
+
+#[test]
+fn a_parked_topology_wait_completes_with_the_trees_wait_result() {
+    let mut line = Line::new();
+    line.create();
+    assert_eq!(
+        line.tx(|p| topology_call(p, "topology:w", &list_tool(), 10)),
+        None
+    );
+    let pending = serde_json::to_value(TopologyReply::Pending).unwrap();
+    let (frame, receipt) = topology_receipt(&line, "topology:w", Settlement::Applied(pending));
+    line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+    assert_eq!(
+        line.tx(|p| topology_call(p, "topology:w", &list_tool(), 11)),
+        None
+    );
+    let result = WaitResult {
+        timed_out: true,
+        ..WaitResult::default()
+    };
+    line.send(
+        "wait",
+        Expectations::default(),
+        serde_json::to_value(LineControl::WaitResult {
+            call: "topology:w".to_owned(),
+            result: result.clone(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        line.tx(|p| topology_call(p, "topology:w", &list_tool(), 12)),
+        Some(TopologyReply::Completed {
+            result: serde_json::to_value(&result).unwrap()
+        })
+    );
+}
+
+#[test]
+fn a_fenced_or_pruned_topology_receipt_answers_attempt_mismatch() {
+    for settlement in [Settlement::Fenced, Settlement::AlreadyApplied] {
+        let mut line = Line::new();
+        line.create();
+        line.tx(|p| topology_call(p, "topology:f", &list_tool(), 10));
+        let (frame, receipt) = topology_receipt(&line, "topology:f", settlement);
+        line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+        assert!(matches!(
+            line.tx(|p| topology_call(p, "topology:f", &list_tool(), 11)),
+            Some(TopologyReply::Refused {
+                code: TopologyErrorCode::AttemptMismatch,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn a_replayed_topology_call_returns_its_recorded_reply_without_resending() {
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| topology_call(p, "topology:r", &list_tool(), 10));
+    let completed = TopologyReply::Completed {
+        result: serde_json::json!({"agents": []}),
+    };
+    let (frame, receipt) = topology_receipt(
+        &line,
+        "topology:r",
+        Settlement::Applied(serde_json::to_value(&completed).unwrap()),
+    );
+    line.tx(|p| record_topology_receipt(p, &frame, &receipt));
+    let frames = line.tx(|p| p.pending(TREE, 32)).len();
+    for now in [11, 12] {
+        assert_eq!(
+            line.tx(|p| topology_call(p, "topology:r", &list_tool(), now)),
+            Some(completed.clone())
+        );
+    }
+    assert_eq!(line.tx(|p| p.pending(TREE, 32)).len(), frames);
+}
+
+#[test]
+fn refusing_a_line_is_idempotent_and_reports_once() {
+    let mut line = Line::new();
+    line.create();
+    assert!(line.tx(|p| refuse_line(p, "configure refused", 10)));
+    assert!(!line.tx(|p| refuse_line(p, "configure refused", 11)));
+    assert_eq!(line.state().phase, Phase::Refused);
+    let refusals = line
+        .tx(|p| p.pending(TREE, 32))
+        .into_iter()
+        .filter(|frame| frame.msg_id == "line-refused")
+        .count();
+    assert_eq!(refusals, 1);
+}
+
+#[test]
+fn backoff_survives_restarts_and_refuses_at_the_bound() {
+    let mut line = Line::new();
+    line.create();
+    let mut delays = Vec::new();
+    for attempt in 1..MAX_LINE_FAILURES {
+        let now = i64::from(attempt) * 1_000;
+        let Backoff::RetryAt(at) = line.tx(|p| back_off(p, "start refused", now)) else {
+            panic!("refused before the bound at attempt {attempt}");
+        };
+        delays.push(at - now);
+        // An eviction between attempts keeps the count.
+        line.restart(now);
+    }
+    assert_eq!(delays[..3], [2_000, 4_000, 8_000]);
+    assert!(delays.iter().all(|delay| *delay <= LINE_RETRY_MS.1));
+    assert_eq!(
+        line.tx(|p| back_off(p, "start refused", 99_000)),
+        Backoff::Refused
+    );
+    assert_eq!(line.state().phase, Phase::Refused);
+
+    let mut fresh = Line::new();
+    fresh.create();
+    fresh.tx(|p| back_off(p, "start refused", 1));
+    fresh.tx(|p| clear_failures(p));
+    assert_eq!(
+        fresh.tx(|p| back_off(p, "start refused", 2)),
+        Backoff::RetryAt(2 + 2_000)
+    );
 }
