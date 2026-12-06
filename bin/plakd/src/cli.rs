@@ -770,6 +770,9 @@ enum RunnerAction {
     Ps {
         name: Option<String>,
     },
+    /// Read-only: exit 0 only if no older runner protocol on this machine or
+    /// in this home holds jobs, foreground work or unconsumed terminals.
+    CheckObsolete,
     Pair {
         name: Option<String>,
     },
@@ -832,6 +835,7 @@ impl RunnerAction {
                 host_id: Some(host_id),
                 edge_key,
             } => RunnerCommand::Allow { host_id, edge_key },
+            Self::CheckObsolete => RunnerCommand::CheckObsolete,
             Self::Ps { name } => {
                 if let Some(name) = &name {
                     crate::product_config::validate_runner_name(name)?;

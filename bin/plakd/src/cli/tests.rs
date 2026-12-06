@@ -1188,6 +1188,12 @@ fn product_command_argv_matrix() {
                 Command::Runner(crate::commands::runner::RunnerCommand::Ps { name: None })
             )
         }),
+        (&["runner", "check-obsolete"], |c| {
+            matches!(
+                c,
+                Command::Runner(crate::commands::runner::RunnerCommand::CheckObsolete)
+            )
+        }),
         (&["runner", "pair", "build"], |c| {
             matches!(
                 c,

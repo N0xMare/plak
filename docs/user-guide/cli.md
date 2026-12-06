@@ -371,7 +371,7 @@ plakd mcp remove github
 
 ---
 
-### `plakd runner serve|connect|allow|ps|pair|unpair|secret|edge-key`
+### `plakd runner serve|connect|allow|ps|check-obsolete|pair|unpair|secret|edge-key`
 
 Runners run a placed session's tools on another machine over SSH or an
 authenticated edge relay.
@@ -412,7 +412,10 @@ once with plain `ssh` to accept it). On the runner machine,
 `plakd runner connect --stdio` (what ssh runs) starts the daemon when none is
 running, `plakd runner serve` runs it in the foreground, `plakd runner allow
 <host-id>` pairs a host by hand and `plakd runner ps` lists every host's lines,
-`held` or `orphaned`; a host's `plakd runner ps <name>` sees only its own. The daemon exits after `idle_exit_seconds` (default
+`held` or `orphaned`; a host's `plakd runner ps <name>` sees only its own.
+`plakd runner check-obsolete` exits 0 only when no older runner protocol in
+the home or on the machine holds jobs, foreground work or unconsumed
+terminals; it only reads. The daemon exits after `idle_exit_seconds` (default
 300) with nothing to keep. `plakd runner secret set|rm <name>` and `plakd runner
 secret list` manage the runner machine's own secrets, which an MCP server with
 `placement = "runner"` reads; they work like `plakd secret`, on a separate store.

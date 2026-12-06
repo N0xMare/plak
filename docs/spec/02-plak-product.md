@@ -3861,7 +3861,11 @@ same-key replacement preserves promoted jobs on compatible triples;
 never turn handoff into a SessionExit stop. Before a runner protocol
 change, including v9 to v10, settle old-protocol jobs using the source
 build and advance the host and paired runner to a matching triple before
-reopening their placements. Retention v1 does not make old native jobs
+reopening their placements. Snapshot link, host install and reopen
+qualification refuse while an older protocol in the home or on the
+machine holds jobs, foreground work or unconsumed terminals, or cannot be
+read; `plakd runner check-obsolete` runs that check alone, read-only.
+Retention v1 does not make old native jobs
 re-adoptable across a protocol change. Embedded direct exit stops
 its jobs. An embedded open checks live holders first, then inspects
 every recorded root and child head line on live current-protocol

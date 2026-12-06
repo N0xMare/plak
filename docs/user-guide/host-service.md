@@ -680,11 +680,12 @@ the v9 `plakd runner ps <name>` from the source host and verify that every
 job count is zero. The unqualified `plakd runner ps` inspects the machine
 runner, not the host's private home-local runner. Use the v10
 `plakd session check-reopen <session>` before switching builds to check
-home-local settlement without activating the install. Both reopen
+home-local settlement without activating the install, or the v10
+`plakd runner check-obsolete`, which needs no session and only reads. Both reopen
 qualification and install activation refuse unsettled work on the obsolete
 home-local or machine runner and their retention endpoints in the local
-product home. Run the install preflight on each paired runner machine as
-well; the host cannot check those homes locally.
+product home. Run the installed v10 `plakd runner check-obsolete` on each
+paired runner machine as well; the host cannot check those homes locally.
 Before the final check and link, quiesce the source host: let all running
 turns finish and do not start new turns or background jobs. Keep it
 quiescent, and repeat the preflight immediately before handing off to v10.

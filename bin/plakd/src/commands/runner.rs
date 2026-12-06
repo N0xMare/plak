@@ -91,6 +91,7 @@ pub(crate) enum RunnerCommand {
     Ps {
         name: Option<String>,
     },
+    CheckObsolete,
     Pair {
         name: String,
     },
@@ -108,6 +109,9 @@ pub(crate) fn run(
     command: RunnerCommand,
     stdout: &mut dyn std::io::Write,
 ) -> CliResult<ProcessOutcome> {
+    if matches!(command, RunnerCommand::CheckObsolete) {
+        return check_obsolete(paths, stdout);
+    }
     if matches!(
         command,
         RunnerCommand::Pair { .. } | RunnerCommand::Unpair { .. }
@@ -145,9 +149,20 @@ pub(crate) fn run(
         }
         RunnerCommand::Ps { name: None } => runtime.block_on(ps_local(paths, stdout)),
         RunnerCommand::Ps { name: Some(name) } => runtime.block_on(ps_remote(paths, &name, stdout)),
+        RunnerCommand::CheckObsolete => unreachable!("checked before the runner runtime"),
         RunnerCommand::Pair { name } => runtime.block_on(pair(paths, &name, stdout)),
         RunnerCommand::Unpair { name, abandon_jobs } => unpair(paths, &name, abandon_jobs, stdout),
     }?;
+    Ok(ProcessOutcome::Success)
+}
+
+/// `plakd runner check-obsolete`: the upgrade preflight alone. Inspects
+/// only, never transfers or stops a line; any work, foreground use or
+/// unreadable inventory on an older native protocol refuses.
+fn check_obsolete(paths: &PlakPaths, stdout: &mut dyn std::io::Write) -> CliResult<ProcessOutcome> {
+    local::refuse_obsolete_jobs(paths)?;
+    writeln!(stdout, "no older runner protocol holds work")
+        .map_err(|_| CliFailure::new("stdout failed"))?;
     Ok(ProcessOutcome::Success)
 }
 

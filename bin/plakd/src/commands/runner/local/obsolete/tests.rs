@@ -10,23 +10,76 @@ use super::*;
 
 #[test]
 fn upgrade_preflight_refuses_a_terminal_on_a_triple_keyed_old_socket() {
-    preflight_checks_old_socket(false);
+    preflight_checks_old_socket(false, refuse_obsolete_jobs);
 }
 
 #[test]
 fn upgrade_preflight_refuses_another_hosts_terminal_on_the_machine_runner() {
-    preflight_checks_old_socket(true);
+    preflight_checks_old_socket(true, refuse_obsolete_jobs);
 }
 
-fn preflight_checks_old_socket(machine: bool) {
-    const LOCAL_ID: &str = "00000000-0000-0000-0000-000000000001";
+#[test]
+fn check_obsolete_verb_applies_the_upgrade_preflight() {
+    preflight_checks_old_socket(true, check_verb);
+    preflight_checks_old_socket(false, check_verb);
+}
+
+#[test]
+fn check_obsolete_verb_refuses_foreground_work_without_jobs() {
     let root = tempfile::tempdir().unwrap();
-    let paths = PlakPaths::resolve(Some(root.path().as_os_str()), None).unwrap();
+    let (paths, socket, version) = old_socket(root.path(), false);
+    let peer = serve(
+        UnixListener::bind(&socket).unwrap(),
+        &socket,
+        version,
+        vec![(true, json!([]))],
+        false,
+    );
+    let failure = check_verb(&paths).unwrap_err();
+    assert!(failure.message().contains("still has work"), "{failure}");
+    peer.join().unwrap();
+}
+
+#[test]
+fn check_obsolete_verb_treats_a_dead_endpoint_with_a_free_lock_as_settled() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, socket, _) = old_socket(root.path(), true);
+    drop(UnixListener::bind(&socket).unwrap());
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(socket.with_extension("lock"), b"").unwrap();
+    check_verb(&paths).unwrap();
+}
+
+#[test]
+fn check_obsolete_verb_refuses_an_unverifiable_endpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, socket, _) = old_socket(root.path(), false);
+    let _listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let failure = check_verb(&paths).unwrap_err();
+    assert!(failure.message().contains("cannot verify"), "{failure}");
+}
+
+fn check_verb(paths: &PlakPaths) -> CliResult<()> {
+    let mut out = Vec::new();
+    crate::commands::runner::run(
+        paths,
+        crate::commands::runner::RunnerCommand::CheckObsolete,
+        &mut out,
+    )?;
+    assert_eq!(out, b"no older runner protocol holds work\n");
+    Ok(())
+}
+
+const LOCAL_ID: &str = "00000000-0000-0000-0000-000000000001";
+
+/// A protocol 9 daemon socket path under the home-local or machine builds.
+fn old_socket(root: &Path, machine: bool) -> (PlakPaths, PathBuf, VersionTriple) {
+    let paths = PlakPaths::resolve(Some(root.as_os_str()), None).unwrap();
     std::fs::write(paths.home().join("host-id"), LOCAL_ID).unwrap();
     let mut version = VersionTriple::current("source", "fixture");
     version.protocol = 9;
     let directory = root
-        .path()
         .join(if machine {
             "runner/builds"
         } else {
@@ -43,10 +96,40 @@ fn preflight_checks_old_socket(machine: bool) {
         .unwrap();
     }
     let socket = directory.join(if machine { "s.sock" } else { "r.sock" });
+    (paths, socket, version)
+}
+
+fn preflight_checks_old_socket(machine: bool, check: fn(&PlakPaths) -> CliResult<()>) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, socket, version) = old_socket(root.path(), machine);
     let listener = UnixListener::bind(&socket).unwrap();
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let peer = std::thread::spawn(move || {
-        for jobs in [json!([{"terminal": true}]), json!([])] {
+    let peer = serve(
+        listener,
+        &socket,
+        version,
+        vec![(false, json!([{"terminal": true}])), (false, json!([]))],
+        machine,
+    );
+    let failure = check(&paths).unwrap_err();
+    assert!(
+        failure.message().contains("unconsumed terminals"),
+        "{failure}"
+    );
+    check(&paths).unwrap();
+    peer.join().unwrap();
+}
+
+/// Answers one inspection per `(foreground, jobs)` reply, in order.
+fn serve(
+    listener: UnixListener,
+    socket: &Path,
+    version: VersionTriple,
+    replies: Vec<(bool, Value)>,
+    machine: bool,
+) -> std::thread::JoinHandle<()> {
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::thread::spawn(move || {
+        for (foreground, jobs) in replies {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -83,20 +166,13 @@ fn preflight_checks_old_socket(machine: bool) {
                         line: "line".into(),
                         owner: None,
                         adopted: false,
-                        foreground: false,
+                        foreground,
                         jobs: json!({"jobs": jobs}),
                     }],
                 },
             );
         }
-    });
-    let failure = refuse_obsolete_jobs(&paths).unwrap_err();
-    assert!(
-        failure.message().contains("unconsumed terminals"),
-        "{failure}"
-    );
-    refuse_obsolete_jobs(&paths).unwrap();
-    peer.join().unwrap();
+    })
 }
 
 fn send(stream: &mut UnixStream, reply: &RunnerFrame) {

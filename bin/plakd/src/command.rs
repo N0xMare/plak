@@ -777,6 +777,7 @@ pub(crate) fn command_is_read_only(command: &Command) -> bool {
             | Command::StoreStageCut { .. }
             | Command::StoreCut(_)
             | Command::SessionLog { .. }
+            | Command::Runner(crate::commands::runner::RunnerCommand::CheckObsolete)
     )
 }
 
