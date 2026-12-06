@@ -7726,6 +7726,7 @@ pub fn plakous_agent::AgentBuilder::tool_projection(self, plakous_tools::exposur
 pub const fn plakous_agent::AgentBuilder::tool_result_images(self, bool) -> Self
 pub fn plakous_agent::AgentBuilder::tool_scheduler(self, plakous_agent::internal::ToolScheduler, plakous_agent::internal::ToolRuntimeConfig) -> Self
 pub fn plakous_agent::AgentBuilder::with_compaction_generation_limits(self) -> core::result::Result<Self, plakous_model::request::RequestError>
+pub fn plakous_agent::AgentBuilder::with_recovery_interrupt(self, plakous_model::model::cancellation::CancellationToken) -> Self
 pub const fn plakous_agent::AgentBuilder::with_scheduled_compaction_enabled(self, bool) -> Self
 impl core::fmt::Debug for plakous_agent::AgentBuilder
 pub fn plakous_agent::AgentBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -14823,6 +14824,7 @@ pub fn plakous_agent::AgentBuilder::tool_projection(self, plakous_tools::exposur
 pub const fn plakous_agent::AgentBuilder::tool_result_images(self, bool) -> Self
 pub fn plakous_agent::AgentBuilder::tool_scheduler(self, plakous_agent::internal::ToolScheduler, plakous_agent::internal::ToolRuntimeConfig) -> Self
 pub fn plakous_agent::AgentBuilder::with_compaction_generation_limits(self) -> core::result::Result<Self, plakous_model::request::RequestError>
+pub fn plakous_agent::AgentBuilder::with_recovery_interrupt(self, plakous_model::model::cancellation::CancellationToken) -> Self
 pub const fn plakous_agent::AgentBuilder::with_scheduled_compaction_enabled(self, bool) -> Self
 impl core::fmt::Debug for plakous_agent::AgentBuilder
 pub fn plakous_agent::AgentBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -19076,6 +19078,31 @@ impl core::marker::Unpin for plakous_model::ModelDispatchRejectionPhase
 impl core::marker::UnsafeUnpin for plakous_model::ModelDispatchRejectionPhase
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelDispatchRejectionPhase
 impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelDispatchRejectionPhase
+pub enum plakous_model::ModelDispatchRetry
+pub plakous_model::ModelDispatchRetry::PolicyReplay
+pub plakous_model::ModelDispatchRetry::ProvenUnsent
+pub plakous_model::ModelDispatchRetry::Refused
+impl core::clone::Clone for plakous_model::ModelDispatchRetry
+pub fn plakous_model::ModelDispatchRetry::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_model::ModelDispatchRetry
+impl core::cmp::Eq for plakous_model::ModelDispatchRetry
+impl core::cmp::PartialEq for plakous_model::ModelDispatchRetry
+pub fn plakous_model::ModelDispatchRetry::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_model::ModelDispatchRetry
+pub fn plakous_model::ModelDispatchRetry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_model::ModelDispatchRetry
+impl core::marker::StructuralPartialEq for plakous_model::ModelDispatchRetry
+impl serde_core::ser::Serialize for plakous_model::ModelDispatchRetry
+pub fn plakous_model::ModelDispatchRetry::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_model::ModelDispatchRetry
+pub fn plakous_model::ModelDispatchRetry::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_model::ModelDispatchRetry
+impl core::marker::Send for plakous_model::ModelDispatchRetry
+impl core::marker::Sync for plakous_model::ModelDispatchRetry
+impl core::marker::Unpin for plakous_model::ModelDispatchRetry
+impl core::marker::UnsafeUnpin for plakous_model::ModelDispatchRetry
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelDispatchRetry
+impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelDispatchRetry
 #[non_exhaustive] pub enum plakous_model::ModelErrorContextError
 pub plakous_model::ModelErrorContextError::ContextAlreadySet
 pub plakous_model::ModelErrorContextError::ContradictoryDispatchRejection
@@ -19235,6 +19262,18 @@ impl core::marker::Unpin for plakous_model::ModelEvent
 impl core::marker::UnsafeUnpin for plakous_model::ModelEvent
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelEvent
 impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelEvent
+pub enum plakous_model::ModelJournalRecovery
+pub plakous_model::ModelJournalRecovery::Failure(alloc::boxed::Box<plakous_model::ModelError>, core::option::Option<plakous_model::Usage>)
+pub plakous_model::ModelJournalRecovery::Response(alloc::boxed::Box<plakous_model::ModelResponse>, core::option::Option<plakous_model::Usage>)
+pub plakous_model::ModelJournalRecovery::Unclaimed
+pub plakous_model::ModelJournalRecovery::Unknown
+impl core::marker::Freeze for plakous_model::ModelJournalRecovery
+impl core::marker::Send for plakous_model::ModelJournalRecovery
+impl core::marker::Sync for plakous_model::ModelJournalRecovery
+impl core::marker::Unpin for plakous_model::ModelJournalRecovery
+impl core::marker::UnsafeUnpin for plakous_model::ModelJournalRecovery
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelJournalRecovery
+impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelJournalRecovery
 pub enum plakous_model::ModelNetworkTransmission
 pub plakous_model::ModelNetworkTransmission::Incomplete
 pub plakous_model::ModelNetworkTransmission::MayHaveSent
@@ -23602,9 +23641,11 @@ impl plakous_model::ModelCallContext
 pub const fn plakous_model::ModelCallContext::attempt_id(&self) -> plakous_model::AttemptId
 pub const fn plakous_model::ModelCallContext::cancellation(&self) -> &plakous_model::CancellationToken
 pub const fn plakous_model::ModelCallContext::deadline(&self) -> core::option::Option<plakous_model::Timestamp>
+pub const fn plakous_model::ModelCallContext::dispatch_fence(&self) -> core::option::Option<&plakous_model::ModelDispatchFence>
 pub const fn plakous_model::ModelCallContext::dispatch_timeout(&self) -> core::option::Option<core::time::Duration>
 pub fn plakous_model::ModelCallContext::new(plakous_model::AttemptId, plakous_model::CancellationToken, core::option::Option<plakous_model::Timestamp>) -> Self
 pub const fn plakous_model::ModelCallContext::ordinary_round(&self) -> bool
+pub fn plakous_model::ModelCallContext::with_dispatch_fence(self, plakous_model::ModelDispatchFence) -> Self
 pub const fn plakous_model::ModelCallContext::with_dispatch_timeout(self, core::time::Duration) -> Self
 pub const fn plakous_model::ModelCallContext::with_ordinary_round(self) -> Self
 impl core::clone::Clone for plakous_model::ModelCallContext
@@ -23616,8 +23657,8 @@ impl core::marker::Send for plakous_model::ModelCallContext
 impl core::marker::Sync for plakous_model::ModelCallContext
 impl core::marker::Unpin for plakous_model::ModelCallContext
 impl core::marker::UnsafeUnpin for plakous_model::ModelCallContext
-impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelCallContext
-impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelCallContext
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelCallContext
+impl !core::panic::unwind_safe::UnwindSafe for plakous_model::ModelCallContext
 pub struct plakous_model::ModelCallRecoveryEvidence
 impl plakous_model::ModelCallRecoveryEvidence
 pub const fn plakous_model::ModelCallRecoveryEvidence::identity(&self) -> plakous_model::Digest
@@ -23758,6 +23799,23 @@ impl core::marker::Unpin for plakous_model::ModelDiagnostic
 impl core::marker::UnsafeUnpin for plakous_model::ModelDiagnostic
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelDiagnostic
 impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelDiagnostic
+pub struct plakous_model::ModelDispatchFence(_, _)
+impl plakous_model::ModelDispatchFence
+pub async fn plakous_model::ModelDispatchFence::acknowledge(&self, core::option::Option<plakous_model::ModelJournalLocator>) -> bool
+pub fn plakous_model::ModelDispatchFence::new(impl core::ops::function::Fn(core::option::Option<plakous_model::ModelJournalLocator>, core::option::Option<plakous_model::ModelDispatchRetry>) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = bool> + core::marker::Send)>> + core::marker::Send + core::marker::Sync + 'static) -> Self
+pub fn plakous_model::ModelDispatchFence::permit_retry(&self, plakous_model::ModelDispatchRetry)
+pub fn plakous_model::ModelDispatchFence::with_decoder(&self, alloc::string::String) -> Self
+impl core::clone::Clone for plakous_model::ModelDispatchFence
+pub fn plakous_model::ModelDispatchFence::clone(&self) -> Self
+impl core::fmt::Debug for plakous_model::ModelDispatchFence
+pub fn plakous_model::ModelDispatchFence::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for plakous_model::ModelDispatchFence
+impl core::marker::Send for plakous_model::ModelDispatchFence
+impl core::marker::Sync for plakous_model::ModelDispatchFence
+impl core::marker::Unpin for plakous_model::ModelDispatchFence
+impl core::marker::UnsafeUnpin for plakous_model::ModelDispatchFence
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelDispatchFence
+impl !core::panic::unwind_safe::UnwindSafe for plakous_model::ModelDispatchFence
 pub struct plakous_model::ModelDispatchRejection
 impl plakous_model::ModelDispatchRejection
 pub const fn plakous_model::ModelDispatchRejection::class(self) -> plakous_model::ModelDispatchRejectionClass
@@ -24035,6 +24093,28 @@ impl core::marker::Unpin for plakous_model::ModelImplementationIdentity
 impl core::marker::UnsafeUnpin for plakous_model::ModelImplementationIdentity
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelImplementationIdentity
 impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelImplementationIdentity
+pub struct plakous_model::ModelJournalLocator
+pub plakous_model::ModelJournalLocator::deadline_unix_ms: u64
+pub plakous_model::ModelJournalLocator::decoder: alloc::string::String
+pub plakous_model::ModelJournalLocator::reference: alloc::string::String
+impl core::clone::Clone for plakous_model::ModelJournalLocator
+pub fn plakous_model::ModelJournalLocator::clone(&self) -> Self
+impl core::cmp::Eq for plakous_model::ModelJournalLocator
+pub fn plakous_model::ModelJournalLocator::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_model::ModelJournalLocator
+pub fn plakous_model::ModelJournalLocator::eq(&self, &Self) -> bool
+impl core::marker::StructuralPartialEq for plakous_model::ModelJournalLocator
+impl serde_core::ser::Serialize for plakous_model::ModelJournalLocator
+pub fn plakous_model::ModelJournalLocator::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_model::ModelJournalLocator
+pub fn plakous_model::ModelJournalLocator::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_model::ModelJournalLocator
+impl core::marker::Send for plakous_model::ModelJournalLocator
+impl core::marker::Sync for plakous_model::ModelJournalLocator
+impl core::marker::Unpin for plakous_model::ModelJournalLocator
+impl core::marker::UnsafeUnpin for plakous_model::ModelJournalLocator
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::ModelJournalLocator
+impl core::panic::unwind_safe::UnwindSafe for plakous_model::ModelJournalLocator
 pub struct plakous_model::ModelNetworkFailure
 pub plakous_model::ModelNetworkFailure::phase: plakous_model::ModelRetryPhase
 pub plakous_model::ModelNetworkFailure::sent: plakous_model::ModelNetworkTransmission
@@ -24825,6 +24905,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for plakous_model::PreparedCallReco
 impl core::panic::unwind_safe::UnwindSafe for plakous_model::PreparedCallRecord
 pub struct plakous_model::PreparedModelCall
 impl plakous_model::PreparedModelCall
+pub const fn plakous_model::PreparedModelCall::deferred_dispatch(&self) -> bool
 pub fn plakous_model::PreparedModelCall::map_start<F>(self, F) -> Self where F: core::ops::function::FnOnce(plakous_model::StartModelCall) -> plakous_model::StartModelCall + core::marker::Send + 'static
 pub fn plakous_model::PreparedModelCall::map_start_with_control<F>(self, F) -> Self where F: core::ops::function::FnOnce(plakous_model::StartModelCallWithControl) -> plakous_model::StartModelCallWithControl + core::marker::Send + 'static
 pub fn plakous_model::PreparedModelCall::new<F>(plakous_model::PreparedCallRecord, F) -> Self where F: core::ops::function::FnOnce(plakous_model::ModelCallContext) -> plakous_model::StartModelCall + core::marker::Send + 'static
@@ -24833,6 +24914,7 @@ pub const fn plakous_model::PreparedModelCall::record(&self) -> &plakous_model::
 pub fn plakous_model::PreparedModelCall::scope_start<F, G>(self, F) -> Self where F: core::ops::function::Fn() -> G + core::marker::Send + core::marker::Sync + 'static, G: 'static
 pub fn plakous_model::PreparedModelCall::start(self, plakous_model::ModelCallContext) -> plakous_model::StartModelCall
 pub fn plakous_model::PreparedModelCall::start_with_control(self, plakous_model::ModelCallContext) -> plakous_model::StartModelCallWithControl
+pub const fn plakous_model::PreparedModelCall::with_deferred_dispatch(self, bool) -> Self
 impl core::fmt::Debug for plakous_model::PreparedModelCall
 pub fn plakous_model::PreparedModelCall::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for plakous_model::PreparedModelCall
@@ -27073,6 +27155,7 @@ pub const plakous_model::EFFECTIVE_PROVIDER_CONFIGURATION_COMPILER_REVISION: u32
 pub const plakous_model::MAX_CONTEXT_PLANNER_SEGMENTS: usize
 pub const plakous_model::MAX_FAMILY_ARTIFACT_BYTES: usize
 pub const plakous_model::MAX_FAMILY_POLICY_BYTES: usize
+pub const plakous_model::MAX_JOURNAL_DECODER_BYTES: usize
 pub const plakous_model::MAX_MODEL_PAID_RECOVERY_BYTES: usize
 pub const plakous_model::MAX_MODEL_PROVIDER_CODE_BYTES: usize
 pub const plakous_model::MAX_MODEL_PROVIDER_REQUEST_ID_BYTES: usize
@@ -27126,6 +27209,7 @@ pub fn plakous_model::LanguageModel::content_filter_retry_instruction(&self) -> 
 pub fn plakous_model::LanguageModel::prepare_call(alloc::sync::Arc<Self>, plakous_model::ValidatedRequestPlan, plakous_model::ModelPreparationContext) -> core::result::Result<plakous_model::PreparedModelCall, plakous_model::ModelPreparationError>
 pub fn plakous_model::LanguageModel::reachability_probe(&self) -> core::option::Option<plakous_model::ReachabilityProbe>
 pub fn plakous_model::LanguageModel::recover_call(alloc::sync::Arc<Self>, plakous_model::ModelCallRecoveryRequest) -> plakous_model::ModelCallRecoveryOperation
+pub fn plakous_model::LanguageModel::recover_round(alloc::sync::Arc<Self>, plakous_model::PreparedCallRecord, plakous_model::ModelJournalLocator, plakous_model::CancellationToken) -> plakous_model::ModelJournalRecoveryOperation
 pub fn plakous_model::LanguageModel::reference_compaction_trigger(&self) -> core::option::Option<u64>
 pub fn plakous_model::LanguageModel::revalidate_runtime_authority(alloc::sync::Arc<Self>, plakous_model::Timestamp) -> plakous_model::RuntimeModelAuthorityOperation
 pub fn plakous_model::LanguageModel::wait_for_runtime_authority(alloc::sync::Arc<Self>) -> plakous_model::RuntimeModelAuthorityWaitOperation
@@ -27156,6 +27240,7 @@ pub type plakous_model::HttpResponseFuture = plakous_model::MaybeSendFuture<core
 pub type plakous_model::MaybeSendFuture<T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = T> + core::marker::Send + 'static)>>
 pub type plakous_model::ModelCallRecoveryOperation = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_model::ModelCallRecoveryResult, plakous_model::ModelCallRecoveryError>> + core::marker::Send + 'static)>>
 pub type plakous_model::ModelControlStream = core::pin::Pin<alloc::boxed::Box<(dyn futures_core::stream::Stream<Item = core::result::Result<plakous_model::ModelStreamItem, plakous_model::ModelError>> + core::marker::Send + 'static)>>
+pub type plakous_model::ModelJournalRecoveryOperation = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = plakous_model::ModelJournalRecovery> + core::marker::Send)>>
 pub type plakous_model::ModelOperation<T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, plakous_model::ModelError>> + core::marker::Send + 'static)>>
 pub type plakous_model::ModelStream = core::pin::Pin<alloc::boxed::Box<(dyn futures_core::stream::Stream<Item = core::result::Result<plakous_model::ModelEvent, plakous_model::ModelError>> + core::marker::Send + 'static)>>
 pub type plakous_model::ReachabilityProbeOperation = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), plakous_model::ModelNetworkFailure>> + core::marker::Send + 'static)>>
@@ -30481,6 +30566,7 @@ pub type plakous_providers::exchange::family::FamilyExchangeHooks::Terminal: cor
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::announce_retry(&mut self, plakous_model::event::retry::ModelRetry) -> impl core::future::future::Future<Output = bool> + core::marker::Send
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::cancelled(&mut self) -> Self::Result
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::deadline(&mut self, Self::Terminal) -> impl core::future::future::Future<Output = Self::Result> + core::marker::Send
+pub fn plakous_providers::exchange::family::FamilyExchangeHooks::dispatch_fence(&self) -> core::option::Option<&plakous_model::model::response_journal::ModelDispatchFence>
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::exchange(&mut self, plakous_providers::exchange::family::Generation) -> impl core::future::future::Future<Output = plakous_providers::exchange::family::GenerationEnd<Self::Terminal>> + core::marker::Send
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::finish(&mut self, Self::Terminal, bool) -> impl core::future::future::Future<Output = Self::Result> + core::marker::Send
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::ledger(&self) -> &plakous_providers::exchange::attempt::PhysicalRequestLedger
@@ -33185,8 +33271,8 @@ impl core::marker::Send for plakous_providers::families::responses::ResponsesAtt
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesAttempt
 impl core::marker::Unpin for plakous_providers::families::responses::ResponsesAttempt
 impl core::marker::UnsafeUnpin for plakous_providers::families::responses::ResponsesAttempt
-impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::families::responses::ResponsesAttempt
-impl core::panic::unwind_safe::UnwindSafe for plakous_providers::families::responses::ResponsesAttempt
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::families::responses::ResponsesAttempt
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::families::responses::ResponsesAttempt
 pub struct plakous_providers::families::responses::ResponsesAttemptDialectData
 impl plakous_providers::families::responses::ResponsesAttemptDialectData
 pub const fn plakous_providers::families::responses::ResponsesAttemptDialectData::auth_slots(&self) -> plakous_providers::families::responses::ResponsesAuthSlots
