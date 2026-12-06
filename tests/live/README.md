@@ -92,9 +92,6 @@ checks current host, runner and retention socket paths in filesystem bytes,
 including the state key, NUL and eight bytes of margin against both macOS's
 104-byte and Linux's 108-byte limits. An overlong path is `harness`, with a
 remedy and no paid attempt; private-directory and no-symlink checks still apply.
-The zero-inference MCP OAuth lane uses the same short bases, records
-`home_bases`, and removes them during its existing teardown rather than retaining
-them.
 Smoke reports pin the executable's SHA-256 at start and end and
 fail if it changes mid-run. Headless soak reports both digests, allowing its
 intentional byte-distinct rebuild; with `--no-rebuild` a changed executable is
@@ -740,12 +737,3 @@ It sends schema-valid efforts that are often unsupported (`minimal`, then
 names the model is that model's ladder and costs nothing; a 200 means that
 value is supported. The doc page stays the source of the table. `--models-dev` is a
 report-only cross-check. Offline: `--fixture tests/tooling/fixtures/api_model_census`.
-
-## MCP OAuth (No Accounts)
-
-`just live mcp-oauth` runs the opt-in [MCP OAuth lane](mcp_oauth/README.md):
-Keycloak, strict node-oidc-provider resource indicators, an official-SDK MCP
-server and Playwright login. It uses a private disposable home and plakd's
-scripted model, never a provider account or paid inference. It is separate
-from smoke/soak and every gate tier. Run on a native Linux Docker host, or on
-Docker Desktop with host networking enabled. Only its parser self-tests enter tooling.

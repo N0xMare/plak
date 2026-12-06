@@ -13,10 +13,6 @@ default:
 _test-support:
     tools/build/build-plakd.sh --maintainer --features plakd/test-support
 
-# Parent only. The MCP OAuth driver does not start workers.
-_test-support-plakd:
-    tools/build/build-plakd.sh --maintainer --features plakd/test-support --plakd-only
-
 # Live smoke: a few minutes of short scenarios (coding task, resume, compaction,
 # cancel, injected faults, a 2-child wave) on Grok, OpenRouter,
 # Codex or Claude OAuth. `--only` also selects opt-in long-session scenarios
@@ -41,12 +37,6 @@ soak *ARGS: _test-support
 [doc("bounded live background-job scenarios; paid, not a gate")]
 jobs *ARGS: _test-support
     tests/live/jobs.py {{ARGS}}
-
-# Opt-in local authorization servers + browser. Builds plakd only (no workers).
-# No accounts or inference; no gate.
-[doc("local MCP OAuth servers and a browser; no accounts or inference")]
-mcp-oauth *ARGS: _test-support-plakd
-    tests/live/mcp_oauth/run.py {{ARGS}}
 
 # Opt-in census of the bundled API model tables. Networked, never a gate.
 # Usage: just live census
