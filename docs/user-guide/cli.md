@@ -415,7 +415,8 @@ running, `plakd runner serve` runs it in the foreground, `plakd runner allow
 `held` or `orphaned`; a host's `plakd runner ps <name>` sees only its own.
 `plakd runner check-obsolete` exits 0 only when no older runner protocol in
 the home or on the machine holds jobs, foreground work or unconsumed
-terminals; it only reads. The daemon exits after `idle_exit_seconds` (default
+terminals; it only reads, and on a runner machine whose home has no host
+identity it still inspects the machine runner. The daemon exits after `idle_exit_seconds` (default
 300) with nothing to keep. `plakd runner secret set|rm <name>` and `plakd runner
 secret list` manage the runner machine's own secrets, which an MCP server with
 `placement = "runner"` reads; they work like `plakd secret`, on a separate store.

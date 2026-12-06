@@ -60,6 +60,43 @@ fn check_obsolete_verb_refuses_an_unverifiable_endpoint() {
     assert!(failure.message().contains("cannot verify"), "{failure}");
 }
 
+#[test]
+fn a_runner_home_without_a_host_identity_inspects_its_machine_runner() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, socket, version) = old_socket(root.path(), true);
+    std::fs::remove_file(paths.home().join("host-id")).unwrap();
+    let peer = serve_as(
+        UnixListener::bind(&socket).unwrap(),
+        &socket,
+        version,
+        vec![(false, json!([{"terminal": true}])), (false, json!([]))],
+        true,
+        true,
+    );
+    let failure = check_verb(&paths).unwrap_err();
+    assert!(
+        failure.message().contains("unconsumed terminals"),
+        "{failure}"
+    );
+    check_verb(&paths).unwrap();
+    peer.join().unwrap();
+    assert!(
+        !paths.home().join("host-id").exists(),
+        "inspection writes no identity"
+    );
+}
+
+#[test]
+fn a_home_local_runner_still_needs_the_host_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, socket, _) = old_socket(root.path(), false);
+    std::fs::remove_file(paths.home().join("host-id")).unwrap();
+    let _listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let failure = check_verb(&paths).unwrap_err();
+    assert!(failure.message().contains("host identity"), "{failure}");
+}
+
 fn check_verb(paths: &PlakPaths) -> CliResult<()> {
     let mut out = Vec::new();
     crate::commands::runner::run(
@@ -76,6 +113,7 @@ const LOCAL_ID: &str = "00000000-0000-0000-0000-000000000001";
 /// A protocol 9 daemon socket path under the home-local or machine builds.
 fn old_socket(root: &Path, machine: bool) -> (PlakPaths, PathBuf, VersionTriple) {
     let paths = PlakPaths::resolve(Some(root.as_os_str()), None).unwrap();
+    std::fs::create_dir_all(paths.home()).unwrap();
     std::fs::write(paths.home().join("host-id"), LOCAL_ID).unwrap();
     let mut version = VersionTriple::current("source", "fixture");
     version.protocol = 9;
@@ -127,6 +165,18 @@ fn serve(
     replies: Vec<(bool, Value)>,
     machine: bool,
 ) -> std::thread::JoinHandle<()> {
+    serve_as(listener, socket, version, replies, machine, false)
+}
+
+/// As `serve`; `ephemeral` accepts any fresh uuid in a machine inspection.
+fn serve_as(
+    listener: UnixListener,
+    socket: &Path,
+    version: VersionTriple,
+    replies: Vec<(bool, Value)>,
+    machine: bool,
+    ephemeral: bool,
+) -> std::thread::JoinHandle<()> {
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::thread::spawn(move || {
         for (foreground, jobs) in replies {
@@ -152,7 +202,11 @@ fn serve(
             );
             assert!(
                 matches!(receive(&mut stream), HostFrame::Bind(Bind { inspect: true, version: requested, host_id, .. })
-                    if host_id == LOCAL_ID && requested.protocol == 9 && (!machine || requested == version))
+                    if (if ephemeral {
+                        machine && host_id != LOCAL_ID && uuid::Uuid::parse_str(&host_id).is_ok()
+                    } else {
+                        host_id == LOCAL_ID
+                    }) && requested.protocol == 9 && (!machine || requested == version))
             );
             let HostFrame::Lines { request_id } = receive(&mut stream) else {
                 panic!("expected inspection")

@@ -155,7 +155,7 @@ async fn inspect(
         if stream.peer_cred().map_err(|error| preflight(&error))?.uid() != owner {
             return Err(preflight(&"obsolete runner peer UID differs"));
         }
-        let mut bind = bind(existing_host_id(paths)?, true);
+        let mut bind = bind(inspection_identity(paths, machine)?, true);
         let connected = if machine {
             bind.version = machine_version(socket, protocol)?;
             RunnerClient::connect(stream, bind, ClientWindows::default()).await
@@ -175,6 +175,19 @@ async fn inspect(
     tokio::time::timeout(START_WAIT, read)
         .await
         .map_err(|error| preflight(&error))?
+}
+
+/// The host identity an inspection binds with. A machine runner lists every
+/// host's lines to any inspector and an inspect bind carries no authority, so
+/// a home without a host identity (a pure runner machine) inspects under a
+/// throwaway one. The home-local runner serves only its own host's lines.
+fn inspection_identity(paths: &PlakPaths, machine: bool) -> CliResult<String> {
+    match std::fs::symlink_metadata(paths.home().join("host-id")) {
+        Err(error) if machine && error.kind() == io::ErrorKind::NotFound => {
+            Ok(uuid::Uuid::new_v4().hyphenated().to_string())
+        }
+        _ => existing_host_id(paths),
+    }
 }
 
 fn machine_version(socket: &Path, protocol: u32) -> CliResult<VersionTriple> {
