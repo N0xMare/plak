@@ -131,6 +131,34 @@ fn a_runner_bind_names_the_process_custody_instance() {
     assert_eq!(held.host_instance, custody_host().instance.to_string());
 }
 
+/// A home whose native sockets fit but whose retention endpoints do not is
+/// refused by name before a daemon is started, not left to answer a bridge
+/// with a bare refusal.
+#[test]
+fn an_overlong_retention_endpoint_is_refused_before_a_daemon_starts() {
+    let root = tempfile::tempdir().unwrap();
+    let probe = PlakPaths::explicit(root.path().to_path_buf());
+    let machine = daemon::retention_socket_path(&RunnerHome::of(&probe).build_directory());
+    // One byte past the limit's 107 usable bytes.
+    let padding = 108 - machine.as_os_str().len() - 1;
+    let paths = PlakPaths::explicit(root.path().join("h".repeat(padding)));
+    let home = RunnerHome::of(&paths);
+    let retention = daemon::retention_socket_path(&home.build_directory());
+    assert_eq!(retention.as_os_str().len(), 108);
+    assert!(daemon::check_socket_path(&home.run_directory().join("s.sock")).is_ok());
+    let refused = checked_socket(&home).unwrap_err();
+    assert!(refused.message().contains(&retention.display().to_string()));
+
+    let local = LocalRunnerHome::of(&probe);
+    let longest = daemon::retention_socket_path(local.retention_directory());
+    assert!(longest.as_os_str().len() > local.socket_path().as_os_str().len());
+    let padding = 108 - longest.as_os_str().len() - 1;
+    let paths = PlakPaths::explicit(root.path().join("h".repeat(padding)));
+    let local = LocalRunnerHome::of(&paths);
+    assert!(daemon::check_socket_path(&local.socket_path()).is_ok());
+    assert!(checked_local_socket(&local).is_err());
+}
+
 /// `connect --stdio`, which a host's ssh runs, bridges only to the machine
 /// runner; the home-local runner has a separate exact-build namespace.
 #[test]

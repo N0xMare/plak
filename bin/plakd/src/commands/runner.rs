@@ -315,8 +315,7 @@ fn admitted_environment(
 /// serves any workspace outside the product home, as the local runner does.
 async fn serve_local(paths: &PlakPaths) -> CliResult<()> {
     let home = LocalRunnerHome::of(paths);
-    let socket = home.socket_path();
-    daemon::check_socket_path(&socket).map_err(|error| CliFailure::new(error.to_string()))?;
+    let socket = checked_local_socket(&home)?;
     home.prepare_build(paths)?;
     let empty = home.empty_directory();
     home::private_below(paths.home(), &empty)?;
@@ -447,10 +446,27 @@ fn vcs_extension(
 }
 
 /// This build's daemon socket in `home`, refused by name when the platform
-/// cannot bind or connect to it.
+/// cannot bind or connect to it or to the build's retention endpoint.
 fn checked_socket(home: &RunnerHome) -> CliResult<std::path::PathBuf> {
     let socket = home.run_directory().join("s.sock");
-    daemon::check_socket_path(&socket).map_err(|error| CliFailure::new(error.to_string()))?;
+    for path in [
+        &socket,
+        &daemon::retention_socket_path(&home.build_directory()),
+    ] {
+        daemon::check_socket_path(path).map_err(|error| CliFailure::new(error.to_string()))?;
+    }
+    Ok(socket)
+}
+
+/// The home-local runner's socket, refused by name like [`checked_socket`].
+fn checked_local_socket(home: &LocalRunnerHome) -> CliResult<std::path::PathBuf> {
+    let socket = home.socket_path();
+    for path in [
+        &socket,
+        &daemon::retention_socket_path(home.retention_directory()),
+    ] {
+        daemon::check_socket_path(path).map_err(|error| CliFailure::new(error.to_string()))?;
+    }
     Ok(socket)
 }
 

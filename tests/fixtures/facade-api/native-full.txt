@@ -51123,6 +51123,7 @@ pub fn plakous_runner::daemon::check_socket_path(&std::path::Path) -> core::io::
 pub async fn plakous_runner::daemon::connect_or_start(&std::path::Path, impl core::ops::function::FnOnce() -> core::io::error::Result<()>, core::time::Duration) -> core::io::error::Result<tokio::net::unix::stream::UnixStream>
 pub async fn plakous_runner::daemon::obsolete_machine_retained_jobs(&std::path::Path, u32) -> core::io::error::Result<bool>
 pub async fn plakous_runner::daemon::obsolete_retained_jobs(&std::path::Path, core::option::Option<&str>, u32) -> core::io::error::Result<bool>
+pub fn plakous_runner::daemon::retention_socket_path(&std::path::Path) -> std::path::PathBuf
 pub async fn plakous_runner::daemon::serve_socket(plakous_runner::RunnerService, &std::path::Path, core::time::Duration) -> core::result::Result<(), plakous_runner::daemon::DaemonError>
 pub async fn plakous_runner::daemon::serve_socket_with_retention(plakous_runner::RunnerService, &std::path::Path, &std::path::Path, core::time::Duration) -> core::result::Result<(), plakous_runner::daemon::DaemonError>
 pub fn plakous_runner::daemon::socket_path(&std::path::Path, &plakous_runner::protocol::VersionTriple) -> std::path::PathBuf

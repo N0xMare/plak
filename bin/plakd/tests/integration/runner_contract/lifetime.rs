@@ -19,7 +19,10 @@ fn sigkill_reaps_a_tests_detached_runner() {
         own_runner(Path::new(&root));
         return;
     }
-    let root = tempfile::tempdir().unwrap();
+    // The build's retention socket sits within a few bytes of the socket
+    // limit under the gate's scratch; keep the root as short as the other
+    // runner fixtures' (`isolated_home`).
+    let root = tempfile::Builder::new().prefix("r").tempdir().unwrap();
     let mut owner = TestChild::spawn(
         Command::new(std::env::current_exe().unwrap())
             .args([

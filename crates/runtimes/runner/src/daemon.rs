@@ -62,6 +62,17 @@ pub fn socket_path(run_directory: &Path, version: &VersionTriple) -> PathBuf {
     run_directory.join(format!("{}.sock", triple_key(version)))
 }
 
+/// The frozen job-retention endpoint a daemon serves in its build directory.
+/// Its path is longer than the native socket's, so it, not the native
+/// socket, bounds how long a runner home's path may be.
+#[must_use]
+pub fn retention_socket_path(build_directory: &Path) -> PathBuf {
+    build_directory.join(format!(
+        "retention-v{}.sock",
+        crate::protocol::retention::VERSION
+    ))
+}
+
 /// Filesystem key of one exact protocol/revision/flavor triple. Mutable daemon
 /// floors, lock, socket and log must all live beneath this same key.
 #[must_use]
@@ -233,6 +244,11 @@ async fn serve_socket_inner(
     retention_directory: Option<&Path>,
 ) -> Result<(), DaemonError> {
     check_socket_path(socket)?;
+    // Refused before the native socket is bound: a bound socket left behind
+    // without a listener would answer bridges with a bare refusal.
+    if let Some(directory) = retention_directory {
+        check_socket_path(&retention_socket_path(directory))?;
+    }
     let directory = socket.parent().unwrap_or_else(|| Path::new("."));
     private_directory(directory)?;
     let lock = {
@@ -259,7 +275,15 @@ async fn serve_socket_inner(
     set_mode(socket, 0o600)?;
     let endpoint = std::fs::symlink_metadata(socket)?;
     let owner = owner_uid(directory)?;
-    let retention = retention_endpoint(retention_directory, &service, socket).await?;
+    let retention = match retention_endpoint(retention_directory, &service, socket).await {
+        Ok(retention) => retention,
+        Err(error) => {
+            if matches!(same_endpoint(socket, &endpoint), Ok(true)) {
+                let _ = std::fs::remove_file(socket);
+            }
+            return Err(error);
+        }
+    };
     let mut retained = tokio::task::JoinSet::new();
     let mut connections = tokio::task::JoinSet::new();
     let mut idle_since: Option<tokio::time::Instant> = None;
@@ -803,6 +827,41 @@ mod tests {
         let refused = check_socket_path(&long).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         assert!(refused.to_string().contains(&long.display().to_string()));
+    }
+
+    /// The retention endpoint's name is the longer one: a build directory
+    /// whose native socket fits but whose endpoint does not is refused by
+    /// name before the native socket is bound or its lock taken.
+    #[tokio::test]
+    async fn an_overlong_retention_endpoint_is_refused_before_the_native_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let retention_name = retention_socket_path(Path::new("")).as_os_str().len();
+        let base = root.path().as_os_str().len() + 1;
+        let build = root
+            .path()
+            .join("b".repeat(SOCKET_PATH_LIMIT - base - 1 - retention_name));
+        let socket = build.join("run/s.sock");
+        let retention = retention_socket_path(&build);
+        assert_eq!(retention.as_os_str().len(), SOCKET_PATH_LIMIT);
+        assert!(check_socket_path(&socket).is_ok());
+        let refused = serve_socket_with_retention(
+            service(root.path()),
+            &socket,
+            &build,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        let DaemonError::Io(refused) = refused else {
+            panic!("expected a path refusal, got {refused}");
+        };
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        assert!(
+            refused
+                .to_string()
+                .contains(&retention.display().to_string())
+        );
+        assert!(!build.exists());
     }
 
     /// A socket directory another user owns is refused by name before

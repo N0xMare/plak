@@ -41,7 +41,7 @@ pub(crate) struct Endpoint {
 impl Endpoint {
     pub(crate) async fn bind(directory: &Path, service: &RunnerService) -> io::Result<Self> {
         private_parent(directory)?;
-        let path = directory.join(format!("retention-v{}.sock", wire::VERSION));
+        let path = crate::daemon::retention_socket_path(directory);
         crate::daemon::check_socket_path(&path)?;
         // The native socket lock is held before this function; only its owner
         // may remove a stale endpoint, and only within its own build directory.
