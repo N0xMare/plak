@@ -4,7 +4,7 @@ let incarnation = 0;
 
 export class RunnerLink extends Link {
     constructor(ctx, env) {
-        super(ctx, { ...env, HOSTED_TTL_MS: "3000", LINK_POLICY: JSON.stringify({ [env.ROUTE]: {
+        super(ctx, { ...env, HOSTED_TTL_MS: "3000", MAX_CHANNELS: "2", LINK_POLICY: JSON.stringify({ [env.ROUTE]: {
             host: "test-host", runner: "test-runner", audience: "test-audience", generation: 2, hosted: true } }) });
         this.incarnation = ++incarnation;
     }

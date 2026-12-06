@@ -177,8 +177,6 @@ async function run(port) {
     // The primary pair is untouched by the channel's loss.
     await forward(host, runner, Buffer.from([7]));
 
-    // Hosted legs expire alone: the alarm retires an expired channel pair
-    // while the primary pair and a younger channel keep running.
     const hostedChannel = async () => {
         const request = event(runner, "message");
         const leg = new WebSocket("ws://" + base + route + "?hosted=1");
@@ -191,6 +189,27 @@ async function run(port) {
         await Promise.all([legReady, event(peer, "message")]);
         return [leg, peer];
     };
+    // The deployment's MAX_CHANNELS (2 here) caps hosted legs per machine.
+    let baseline = (await inspect()).probes.length;
+    for (let n = 0; n < 60 && baseline > 2; n++) {
+        await delay(50);
+        baseline = (await inspect()).probes.length;
+    }
+    assert.equal(baseline, 2, "only the primary pair is live");
+    const capped = [await hostedChannel(), await hostedChannel()];
+    const refused = new WebSocket("ws://" + base + route + "?hosted=1");
+    sockets.push(refused);
+    await event(refused, "error");
+    for (const [leg] of capped) leg.close();
+    let remaining = (await inspect()).probes.length;
+    for (let n = 0; n < 60 && remaining > baseline; n++) {
+        await delay(50);
+        remaining = (await inspect()).probes.length;
+    }
+    assert.equal(remaining, baseline, "closed channels freed their slots");
+
+    // Hosted legs expire alone: the alarm retires an expired channel pair
+    // while the primary pair and a younger channel keep running.
     const [older, olderPeer] = await hostedChannel();
     await delay(1_500);
     const [younger, youngerPeer] = await hostedChannel();

@@ -358,9 +358,21 @@ pub(super) async fn uplink(paths: &PlakPaths) -> CliResult<()> {
     }
 }
 
-/// Hosted channels one uplink serves at once; further requests are dropped
-/// and the hosted object retries.
-const MAX_CHANNELS: usize = 16;
+/// Hosted channels one uplink serves at once by default; further requests
+/// are dropped and the hosted object retries.
+const DEFAULT_CHANNELS: usize = 32;
+/// The most channels `PLAK_RUNNER_EDGE_CHANNELS` may allow.
+const MAX_CHANNELS: usize = 128;
+
+/// The uplink's channel cap: `PLAK_RUNNER_EDGE_CHANNELS` when it is a whole
+/// number in `1..=128`, else the default.
+fn channel_cap(value: Option<&std::ffi::OsStr>) -> usize {
+    value
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|value| value.parse().ok())
+        .filter(|cap| (1..=MAX_CHANNELS).contains(cap))
+        .unwrap_or(DEFAULT_CHANNELS)
+}
 
 async fn runner_link(
     home: &RunnerHome,
@@ -373,7 +385,8 @@ async fn runner_link(
     let public = keys::encoded_public(&key)?;
     let peer = public_key(&ep.peer)?;
     let allowed = consent_guard(home, &ep, public);
-    let (requests, mut opened) = tokio::sync::mpsc::channel(MAX_CHANNELS);
+    let cap = channel_cap(crate::environment::runner_edge_channels().as_deref());
+    let (requests, mut opened) = tokio::sync::mpsc::channel(cap);
     let primary = async {
         let wire = relay::open_leg(
             &ep.relay,
@@ -424,7 +437,7 @@ async fn runner_link(
         let mut active = futures_util::stream::FuturesUnordered::new();
         loop {
             tokio::select! {
-                id = opened.recv(), if active.len() < MAX_CHANNELS => match id {
+                id = opened.recv(), if active.len() < cap => match id {
                     Some(id) => active.push(channel(id)),
                     None => std::future::pending::<()>().await,
                 },

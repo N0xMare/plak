@@ -24,6 +24,11 @@ pub(crate) fn inherited_home() -> Option<String> {
     std::env::var_os("HOME").and_then(|value| value.into_string().ok())
 }
 
+/// The operator's hosted channel cap for `runner connect-edge`, unparsed.
+pub(crate) fn runner_edge_channels() -> Option<std::ffi::OsString> {
+    std::env::var_os("PLAK_RUNNER_EDGE_CHANNELS")
+}
+
 pub(crate) fn cargo_home() -> Option<std::ffi::OsString> {
     std::env::var_os("CARGO_HOME")
 }

@@ -62,6 +62,20 @@ fn key_commands_print_only_public_keys_and_require_safe_explicit_replacement() {
 }
 
 #[test]
+fn uplink_channel_cap_accepts_only_whole_numbers_in_range() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    for (value, cap) in [("1", 1), ("96", 96), ("128", 128)] {
+        assert_eq!(channel_cap(Some(OsStr::new(value))), cap, "{value}");
+    }
+    for value in ["0", "129", "-1", "", " 8", "8.0", "lots", "18446744073709551616"] {
+        assert_eq!(channel_cap(Some(OsStr::new(value))), 32, "{value:?}");
+    }
+    assert_eq!(channel_cap(Some(OsStr::from_bytes(b"\xff8"))), 32);
+    assert_eq!(channel_cap(None), 32);
+}
+
+#[test]
 fn edge_transport_is_exclusive_of_ssh() {
     use crate::product_config::{ProductConfig, RunnerConfig};
     let temp = private_dir();

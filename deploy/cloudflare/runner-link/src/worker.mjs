@@ -7,9 +7,11 @@ const READ = "edge-read-v1:";
 const CREDIT = "edge-credit-v1";
 const OPEN = "edge-open-v2:";
 const CHANNEL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-// Hosted host channels per machine, and how long one leg may live before
-// the hosted object binds anew.
-const MAX_CHANNELS = 32;
+// Hosted host channels per machine: `MAX_CHANNELS` when it is a positive
+// integer, clamped to 256, else 64. And how long one leg may live before the
+// hosted object binds anew.
+const DEFAULT_CHANNELS = 64;
+const CHANNEL_LIMIT = 256;
 const HOSTED_TTL = 15 * 60 * 1000;
 const WINDOW = 8;
 const CHUNK = 32 * 1024;
@@ -107,6 +109,11 @@ function hostedTtl(env) {
     return Number.isSafeInteger(ttl) && ttl > 0 ? Math.min(ttl, HOSTED_TTL) : HOSTED_TTL;
 }
 
+function maxChannels(env) {
+    const channels = Number(env.MAX_CHANNELS);
+    return Number.isSafeInteger(channels) && channels > 0 ? Math.min(channels, CHANNEL_LIMIT) : DEFAULT_CHANNELS;
+}
+
 function hostedAdmission(request, env) {
     const { route } = JSON.parse(request.headers.get("plak-link-hosted"));
     const policy = JSON.parse(env.LINK_POLICY);
@@ -202,7 +209,7 @@ export class RunnerLink {
             const runner = tags.find(([, tag]) => tag.role === "runner" && tag.channel == null
                 && tag.expires > Date.now());
             if (!runner) return new Response(null, { status: 503 });
-            if (tags.filter(([, tag]) => tag.channel != null && tag.role === "host").length >= MAX_CHANNELS) {
+            if (tags.filter(([, tag]) => tag.channel != null && tag.role === "host").length >= maxChannels(this.env)) {
                 return new Response(null, { status: 429 });
             }
             peer = runner;
