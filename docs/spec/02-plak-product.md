@@ -4995,11 +4995,10 @@ Two checks run bounded local subprocesses. The first is `jj --version`,
 discovered on PATH with `.plak/bin` skipped. It gets a cleared environment with only PATH, null
 stdin, no pager, bounded output, its own process group, and a five-second
 ceiling; the whole group is retired and the child reaped. `jj_cli` is never an
-error: detail says `library not built` when the JJ feature is disabled;
-absent is `OK missing` (native operations need no CLI), supported CLI
+error: absent is `OK missing` (only JJ workspaces need the CLI), supported CLI
 minors are `OK available`, older/newer are `WARNING untested` with an
 upgrade/pin-or-update remedy, and failed/timeout/unparseable probes are
-`WARNING unavailable`. Detail names the built library version, the supported range, and,
+`WARNING unavailable`. Detail names the supported range and,
 inside a JJ repository, colocated/secondary/non-colocated repository kind.
 The second, one `runner_ssh` row per `[runners.<name>]`, runs `ssh -G` with
 the dial's strict options and the configured destination, under the same

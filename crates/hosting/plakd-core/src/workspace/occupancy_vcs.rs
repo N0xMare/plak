@@ -1,10 +1,10 @@
 //! Git worktree and jj workspace mint/seal/adopt.
 //!
-//! Session VCS prefers JJ when compiled in; Git-only builds use colocated Git.
+//! Session VCS prefers JJ wherever `.jj/` exists, colocated or not.
 //! Probe-fail is `mint_unavailable`.
 //! The host drives mint/discard; models do not prelude `git worktree add` or
-//! `jj workspace add`. JJ repository operations use the private native backend;
-//! Git operations use the optional CLI backend.
+//! `jj workspace add`. Both backends drive bounded CLI subprocesses: `jj` for
+//! JJ repositories and `git` otherwise.
 //!
 //! The one primitive is [`snapshot`]: it computes the base at
 //! mint, the candidate at seal, and the target at adopt. Every operation in
@@ -35,8 +35,6 @@ pub mod stage;
 mod transfer;
 
 pub(crate) use git::git_query;
-#[cfg(feature = "jj")]
-pub(crate) use git::native_git_objects_are_local;
 #[cfg(test)]
 use git::{
     FALLBACK_EMAIL, GIT_QUERY_TIMEOUT, STDERR_EXCERPT_BYTES, git_command, git_text, output_within,
@@ -67,7 +65,7 @@ use plakous_host_protocol::topology::WorkspaceMode;
 
 /// One `snapshot(path)` result. For git `content` is the written
 /// tree id and `commit` is the `commit-tree` commit; for JJ `content` hashes
-/// the native merged tree IDs and conflict labels with explicit framing.
+/// the merged tree IDs and conflict labels with explicit framing.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VcsSnapshot {
     /// Seal observation: the recorded mint base is no longer an ancestor.
@@ -75,7 +73,7 @@ pub struct VcsSnapshot {
     /// The commit the snapshot is pinned to.
     pub commit: String,
     /// What the snapshot's content hashes to: a git tree id, or a digest of
-    /// the native JJ tree identity.
+    /// the JJ tree identity.
     pub content: String,
     /// The jj change the snapshot sits on; `None` on git.
     pub change_id: Option<String>,
@@ -173,7 +171,7 @@ pub struct AdoptLanding {
     /// most [`ADOPT_RECEIPT_FILE_LIMIT`] of them.
     pub files: Vec<ChangedPath>,
     /// A replacement child base if a backend changes the child's tree while
-    /// adopting. The Git and native JJ backends leave the tree unchanged and
+    /// adopting. The Git and JJ backends leave the tree unchanged and
     /// return `None`, so the adopted candidate is the next baseline.
     pub child_base: Option<VcsSnapshot>,
 }
@@ -376,14 +374,10 @@ impl SessionVcs {
 }
 
 pub(crate) fn detect_vcs(launch: &Path) -> Result<SessionVcs, VcsError> {
-    if launch.join(".jj").exists() && super::native_jj::ENABLED {
+    if launch.join(".jj").exists() {
         Ok(SessionVcs::Jj)
     } else if launch.join(".git").exists() {
         Ok(SessionVcs::Git)
-    } else if launch.join(".jj").exists() {
-        Err(VcsError::mint_unavailable(
-            "this build has no jj support; use a build with the jj feature",
-        ))
     } else {
         Err(VcsError::mint_unavailable(
             "launch checkout has no git or jj identity",
@@ -422,8 +416,8 @@ pub(crate) fn mint_worktree_from(request: &MintRequest<'_>) -> Result<MintedCopy
 
 /// Seals `child_path` into a candidate: snapshot the copy and,
 /// on git, pin the commit under `refs/plak/<namespace>/candidates/<candidate_id>` so
-/// discarding the worktree and its `plak/<tree8>/<agent_id>` branch cannot orphan it. Native
-/// JJ pins the exact commit in its Git backend under the same ref namespace.
+/// discarding the worktree and its `plak/<tree8>/<agent_id>` branch cannot orphan it. JJ
+/// pins the exact commit in its Git store under the same ref namespace.
 pub(crate) fn seal_candidate(
     child_path: &Path,
     namespace: &str,
@@ -433,7 +427,7 @@ pub(crate) fn seal_candidate(
     let vcs = SessionVcs::of_copy(child_path)?;
     if vcs == SessionVcs::Jj {
         jj::jj_require_workspace(child_path)?;
-        return crate::workspace::native_jj::seal(child_path, namespace, candidate_id, base_commit);
+        return jj::seal(child_path, namespace, candidate_id, base_commit);
     }
     let namespace_guard = {
         let output = git_query(child_path, &["rev-parse", "--git-common-dir"])
@@ -492,22 +486,12 @@ pub(crate) fn candidate_base_ref(namespace: &str, candidate_id: &str) -> String 
     pins::reference(namespace, "candidate-bases", candidate_id)
 }
 
-#[cfg(feature = "jj")]
-pub(crate) fn native_adoption_pins(
-    request: &AdoptRequest<'_>,
-    before: &str,
-    after: &str,
-) -> Vec<(String, String)> {
-    pins::landing(request, before, after)
-}
-
 /// Ref retaining the base of one live copy independently of its input record.
 #[must_use]
 pub fn copy_base_ref(namespace: &str, agent: &str) -> String {
     pins::reference(namespace, "bases", agent)
 }
 
-#[cfg(feature = "jj")]
 pub(crate) fn reserve_candidate_namespace(
     common: &Path,
     digest: &str,
@@ -532,7 +516,7 @@ pub(crate) fn copy_namespace_owner(common: &Path, dir: &str) -> Result<(String, 
 /// Drops the pin `seal_candidate` placed when the snapshot turned out not to
 /// diverge from its base and no candidate is recorded. Without
 /// this the tree reports `candidate: null` while the ref still exists (live
-/// 2026-09-08 D-B). The native JJ backend removes the same private Git ref.
+/// 2026-09-08 D-B). The JJ backend removes the same private Git ref.
 pub(crate) fn unpin_candidate(
     child_path: &Path,
     namespace: &str,
@@ -555,14 +539,12 @@ pub(crate) fn unpin_candidate(
     ];
     match SessionVcs::of_copy(child_path)? {
         SessionVcs::Git => pins::update(child_path, namespace, &refs, false),
-        SessionVcs::Jj => {
-            crate::workspace::native_jj::pin_references(child_path, namespace, &refs, false)
-        }
+        SessionVcs::Jj => jj::pin_references(child_path, namespace, &refs, false),
     }
 }
 
 /// Three-way landing of a sealed candidate into `target_path`.
-/// Git updates target files; JJ records and checks out a working-copy commit.
+/// Git updates target files; JJ squashes into and checks out the working-copy commit.
 /// Neither backend changes child files.
 pub(crate) fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
     let AdoptRequest {
@@ -641,7 +623,7 @@ pub(crate) fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result
     }
     match SessionVcs::of_copy(path)? {
         SessionVcs::Jj => {
-            crate::workspace::native_jj::forget(launch, path, namespace)?;
+            jj::forget(launch, path, namespace)?;
         }
         SessionVcs::Git => {
             let common = pins::common(launch)?;

@@ -538,9 +538,6 @@ fn git_repo_with_init(init: &[&str]) -> tempfile::TempDir {
 }
 
 fn jj_available() -> bool {
-    if !cfg!(feature = "jj") {
-        return false;
-    }
     Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
         .arg("--version")
         .stdout(std::process::Stdio::null())
@@ -815,14 +812,8 @@ fn jj_candidate_resolution_uses_immutable_commit_identity() {
     std::fs::write(repo.path().join("later.txt"), "later").unwrap();
     let current = jj_snapshot(repo.path()).unwrap();
     assert_ne!(saved.commit, current.commit);
-    assert_eq!(
-        crate::workspace::native_jj::resolve(repo.path(), &saved.commit),
-        Some(saved.commit)
-    );
-    assert_eq!(
-        crate::workspace::native_jj::resolve(repo.path(), "not an id"),
-        None
-    );
+    assert_eq!(jj::resolve(repo.path(), &saved.commit), Some(saved.commit));
+    assert_eq!(jj::resolve(repo.path(), "not an id"), None);
 }
 
 #[test]
@@ -1357,28 +1348,11 @@ fn jj_adoption_reports_bounded_files_with_the_exact_full_count() {
 }
 
 #[test]
-fn git_only_build_snapshots_colocated_repository_and_nested_paths() {
-    if cfg!(feature = "jj") {
-        return;
-    }
-    let root = git_repo();
-    std::fs::create_dir(root.path().join(".jj")).unwrap();
-    let nested = root.path().join("nested");
-    std::fs::create_dir(&nested).unwrap();
-    assert_eq!(detect_parent_vcs(&nested).unwrap(), SessionVcs::Git);
-    assert!(snapshot(root.path(), "colocated-git").is_ok());
-}
-
-#[test]
 fn detect_vcs_prefers_jj_when_both_exist() {
     let root = tempdir().unwrap();
     std::fs::create_dir(root.path().join(".git")).unwrap();
     std::fs::create_dir(root.path().join(".jj")).unwrap();
-    if cfg!(feature = "jj") {
-        assert_eq!(detect_vcs(root.path()).unwrap(), SessionVcs::Jj);
-    } else {
-        assert_eq!(detect_vcs(root.path()).unwrap(), SessionVcs::Git);
-    }
+    assert_eq!(detect_vcs(root.path()).unwrap(), SessionVcs::Jj);
 }
 
 #[test]
@@ -1386,24 +1360,6 @@ fn detect_vcs_git_only() {
     let root = tempdir().unwrap();
     std::fs::create_dir(root.path().join(".git")).unwrap();
     assert_eq!(detect_vcs(root.path()).unwrap(), SessionVcs::Git);
-}
-
-#[test]
-fn feature_selection_refuses_missing_backends_without_fallback() {
-    let root = tempdir().unwrap();
-    std::fs::create_dir(root.path().join(".git")).unwrap();
-    std::fs::create_dir(root.path().join(".jj")).unwrap();
-    if cfg!(feature = "jj") {
-        assert_eq!(detect_vcs(root.path()).unwrap(), SessionVcs::Jj);
-    } else {
-        assert_eq!(detect_vcs(root.path()).unwrap(), SessionVcs::Git);
-    }
-    std::fs::remove_dir(root.path().join(".git")).unwrap();
-    if !cfg!(feature = "jj") {
-        let error = snapshot(root.path(), "disabled-jj").unwrap_err();
-        assert_eq!(error.kind, VcsErrorKind::MintUnavailable);
-        assert!(error.detail.contains("this build has no jj support"));
-    }
 }
 
 #[test]
@@ -1460,7 +1416,6 @@ fn assert_failed_snapshot_ref_is_create_only(repo: &tempfile::TempDir) {
     );
 }
 
-#[cfg(feature = "jj")]
 #[test]
 fn failed_attempt_jj_snapshot_ref_is_create_only() {
     if !jj_available() {

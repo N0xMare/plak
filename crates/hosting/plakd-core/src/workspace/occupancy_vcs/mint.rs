@@ -206,5 +206,5 @@ pub(super) fn mint_git_worktree(request: &super::MintRequest<'_>) -> Result<Mint
 }
 
 pub(super) fn mint_jj_workspace(request: &super::MintRequest<'_>) -> Result<MintedCopy, VcsError> {
-    crate::workspace::native_jj::mint(request)
+    super::jj::mint(request)
 }

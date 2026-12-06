@@ -195,7 +195,7 @@ fn accepted_git_fence_bodies(copy: &Path) -> Vec<String> {
 
 fn jj_fence_body(copy: &Path, base: &str) -> String {
     discover_real_jj().ok().as_deref().map_or_else(
-        || "#!/bin/sh\nprintf 'JJ CLI is not installed; native workspace operations remain available\\n' >&2\nexit 127\n".to_owned(),
+        || "#!/bin/sh\nprintf 'JJ CLI is not installed\\n' >&2\nexit 127\n".to_owned(),
         |real_jj| jj_shim_script(copy, real_jj, base),
     )
 }
@@ -485,26 +485,30 @@ fn sh_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn discover_real_jj() -> Result<PathBuf, String> {
-    #[cfg(test)]
-    if let Some(path) = std::env::var_os("PLAK_TEST_JJ") {
-        return Ok(PathBuf::from(path));
+/// The real `jj`: `PLAK_TEST_JJ` when set, else `jj`, found on `PATH` outside
+/// any fence directory unless it is already a path.
+pub(crate) fn discover_real_jj() -> Result<PathBuf, String> {
+    let name = std::env::var_os("PLAK_TEST_JJ")
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| PathBuf::from("jj"), PathBuf::from);
+    if name.components().count() > 1 {
+        return Ok(name);
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             if dir.ends_with(".plak/bin") {
                 continue;
             }
-            let candidate = dir.join("jj");
+            let candidate = dir.join(&name);
             if candidate.is_file() {
                 return Ok(candidate);
             }
         }
     }
-    for candidate in ["/opt/homebrew/bin/jj", "/usr/local/bin/jj", "/usr/bin/jj"] {
-        let path = Path::new(candidate);
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        let path = Path::new(dir).join(&name);
         if path.is_file() {
-            return Ok(path.to_path_buf());
+            return Ok(path);
         }
     }
     Err("real jj executable was not found".into())

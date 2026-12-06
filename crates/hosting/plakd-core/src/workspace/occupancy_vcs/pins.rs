@@ -97,6 +97,31 @@ pub(super) fn update_reserved(
     refs: &[(String, Option<&str>)],
     create_only: bool,
 ) -> Result<(), VcsError> {
+    update_reserved_in(path, &[], refs, create_only)
+}
+
+/// Refuses a provenance ref name Git could read as revision syntax.
+pub(super) fn check_name(name: &str) -> Result<(), VcsError> {
+    if name.starts_with("refs/plak/")
+        && name.bytes().all(|byte| byte.is_ascii_graphic())
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.contains(['^', '~', ':', '?', '*', '[', '\\'])
+    {
+        Ok(())
+    } else {
+        Err(VcsError::seal_failed("invalid provenance reference"))
+    }
+}
+
+/// [`update_reserved`] with leading global `git` arguments, such as the
+/// `--git-dir` of a JJ repository's Git store.
+pub(super) fn update_reserved_in(
+    path: &Path,
+    global: &[&str],
+    refs: &[(String, Option<&str>)],
+    create_only: bool,
+) -> Result<(), VcsError> {
     let mut transaction = String::from("start\n");
     for (name, commit) in refs {
         if name.bytes().any(|byte| byte.is_ascii_whitespace())
@@ -115,9 +140,10 @@ pub(super) fn update_reserved(
         }
     }
     transaction.push_str("prepare\ncommit\n");
-    let output =
-        super::git::git_run_stdin(path, &["update-ref", "--stdin"], transaction.as_bytes())
-            .map_err(|error| VcsError::seal_failed(error.to_string()))?;
+    let mut args = global.to_vec();
+    args.extend(["update-ref", "--stdin"]);
+    let output = super::git::git_run_stdin(path, &args, transaction.as_bytes())
+        .map_err(|error| VcsError::seal_failed(error.to_string()))?;
     if !output.status.success() {
         let names = refs
             .iter()

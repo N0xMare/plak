@@ -929,8 +929,8 @@ completed successfully.
 
 ## A jj working copy went stale
 
-plakd checks the working-copy operation before checkout. Harmless changes can
-be reconciled in process. A rewritten base, concurrent publication, or partial
+JJ checks the working-copy operation before checkout and reconciles harmless
+changes itself. A rewritten base, concurrent publication, or partial
 workspace operation that cannot be completed safely returns
 `workspace_recovery_required` and retains the copy and its modified or
 untracked files.

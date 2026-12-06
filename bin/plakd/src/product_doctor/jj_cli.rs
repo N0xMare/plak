@@ -1,4 +1,4 @@
-//! The sole bounded subprocess probe used by doctor; native JJ needs no CLI.
+//! The sole bounded subprocess probe used by doctor; JJ workspaces drive this CLI.
 use super::{CheckKind, DoctorCheck, Severity};
 use std::io::Read as _;
 use std::os::unix::process::CommandExt as _;
@@ -26,7 +26,7 @@ pub(crate) fn probe_with_timeout(
         return row(
             Severity::Ok,
             "missing",
-            "native workspace operations need no jj CLI".into(),
+            "JJ workspaces need jj on PATH; Git checkouts do not".into(),
             None,
             cwd,
         );
@@ -43,10 +43,9 @@ pub(crate) fn probe_with_timeout(
     };
     let range = plakd_core::workspace::JJ_CLI_SUPPORTED;
     let detail = format!(
-        "{major}.{minor}.{patch_version} (supported 0.{}-0.{}, library {})",
+        "{major}.{minor}.{patch_version} (supported 0.{}-0.{})",
         range.start(),
         range.end(),
-        plakd_core::workspace::built_jj_library_version().unwrap_or("not built")
     );
     if major == 0 && range.contains(&minor) {
         row(Severity::Ok, "available", detail, None, cwd)
@@ -87,11 +86,6 @@ fn row(
     remedy: Option<&str>,
     cwd: &Path,
 ) -> DoctorCheck {
-    if plakd_core::workspace::built_jj_library_version().is_none()
-        && !detail.contains("library not built")
-    {
-        detail.push_str("; library not built");
-    }
     if let Some(root) = cwd.ancestors().find(|root| root.join(".jj").is_dir()) {
         let kind = if root.join(".git").is_dir() {
             "colocated"

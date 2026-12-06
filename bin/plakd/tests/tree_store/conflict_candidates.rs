@@ -705,25 +705,24 @@ fn a_live_resolver_keeps_its_sources_workspace_referenced() {
 
 #[test]
 #[cfg(feature = "jj")]
-fn jj_conflict_pin_does_not_publish_and_acceptance_keeps_first_class_conflicts() {
+fn jj_conflict_pin_leaves_the_target_and_acceptance_keeps_first_class_conflicts() {
     assert!(
         jj_available(),
         "real jj is required for this integration law"
     );
     let mut f = Fixture::new(true);
+    jj(f.repo.path(), &["status"]);
     let before = jj_log(f.repo.path(), "@", "commit_id");
-    let op_head = std::fs::read_dir(f.repo.path().join(".jj/repo/op_heads/heads"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect::<Vec<_>>();
     let conflict = f.conflict();
     assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), before);
+    // The pinned conflict and its base stay hidden; no scratch head remains.
     assert_eq!(
-        std::fs::read_dir(f.repo.path().join(".jj/repo/op_heads/heads"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect::<Vec<_>>(),
-        op_head,
+        jj_log(
+            f.repo.path(),
+            "visible_heads() ~ working_copies()",
+            "commit_id"
+        ),
+        ""
     );
     let row = &f.tree.candidates()[&conflict];
     assert_eq!(row.conflict_paths[0].path, "SEED.txt");
@@ -813,7 +812,12 @@ fn check_jj_resolver_ancestry(clean: bool) {
     let change = jj_log(f.repo.path(), "@", "change_id");
     let conflict = f.conflict();
     let base = f.tree.candidates()[&conflict].base_commit.clone();
-    assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), published);
+    // A dirty target is snapshotted in place: same change, never replaced.
+    assert_eq!(jj_log(f.repo.path(), "@", "change_id"), change);
+    if clean {
+        assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), published);
+    }
+    let published = jj_log(f.repo.path(), "@", "commit_id");
     // Force a distinct target rewrite without depending on timestamp resolution.
     jj(
         f.repo.path(),

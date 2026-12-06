@@ -362,7 +362,6 @@ fn jj_shim_refuses_repository_wide_operations() {
     ));
 }
 
-#[cfg(feature = "jj")]
 #[test]
 fn jj_shim_immutability_and_secret_auto_track() {
     if !jj_available() {
@@ -370,15 +369,16 @@ fn jj_shim_immutability_and_secret_auto_track() {
     }
     let launch = crate::workspace::vcs_fixtures::jj_repo();
     let mint = |agent_id| {
-        crate::workspace::native_jj::mint(&crate::workspace::occupancy_vcs::MintRequest {
-            launch: launch.path(),
-            agent_id,
-            namespace: &crate::workspace::occupancy_vcs::digest_text("shim-immutability"),
-            parent_cwd: launch.path(),
-            mode: plakous_host_protocol::topology::WorkspaceMode::Fork,
-            base: None,
-        })
-        .unwrap()
+        crate::workspace::occupancy_vcs::SystemVcs
+            .mint_from(&crate::workspace::occupancy_vcs::MintRequest {
+                launch: launch.path(),
+                agent_id,
+                namespace: &crate::workspace::occupancy_vcs::digest_text("shim-immutability"),
+                parent_cwd: launch.path(),
+                mode: plakous_host_protocol::topology::WorkspaceMode::Fork,
+                base: None,
+            })
+            .unwrap()
     };
     let child = mint("protected");
     let sibling = mint("sibling");
@@ -450,7 +450,6 @@ fn jj_shim_immutability_and_secret_auto_track() {
     assert_secret_auto_track(&child, &shim);
 }
 
-#[cfg(feature = "jj")]
 fn assert_jj_aliases_fenced(launch: &Path, child: &Path, shim: &Path) {
     let config = launch.join("aliases.toml");
     std::fs::write(&config, "[aliases]\ndangerous-alias=['undo']\nb=['undo']\n").unwrap();
@@ -475,7 +474,6 @@ fn assert_jj_aliases_fenced(launch: &Path, child: &Path, shim: &Path) {
     std::fs::remove_file(config).unwrap();
 }
 
-#[cfg(feature = "jj")]
 fn assert_secret_auto_track(child: &crate::workspace::occupancy_vcs::MintedCopy, shim: &Path) {
     std::fs::create_dir(child.path.join("sub")).unwrap();
     for name in [
@@ -564,7 +562,7 @@ fn assert_secret_auto_track(child: &crate::workspace::occupancy_vcs::MintedCopy,
         assert!(!listed.lines().any(|line| line == name), "{listed}");
     }
     assert!(listed.contains(".env.example"));
-    crate::workspace::native_jj::snapshot(&child.path).unwrap();
+    crate::workspace::occupancy_vcs::snapshot(&child.path, "auto-track").unwrap();
 }
 #[test]
 fn cwd_inside_copy_is_admitted() {

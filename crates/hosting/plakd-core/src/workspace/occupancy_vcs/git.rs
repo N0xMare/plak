@@ -42,7 +42,7 @@ fn output_within_reading(
     capture_output(command, timeout, stdin_path, usize::MAX)
 }
 
-fn capture_output(
+pub(super) fn capture_output(
     mut command: Command,
     timeout: std::time::Duration,
     stdin_path: Option<&Path>,
@@ -698,18 +698,6 @@ const STEERING_GIT_VARIABLES: &[&str] = &[
     "GIT_WORK_TREE",
 ];
 
-#[cfg(feature = "jj")]
-pub(crate) fn native_git_objects_are_local() -> bool {
-    [
-        "GIT_NAMESPACE",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_OBJECT_DIRECTORY",
-    ]
-    .into_iter()
-    .all(|key| std::env::var_os(key).is_none())
-}
-
 pub(super) fn strip_git_environment(command: &mut Command) {
     for name in STEERING_GIT_VARIABLES {
         command.env_remove(name);
@@ -738,7 +726,7 @@ pub(crate) fn git_query(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Er
     git_query_stdin(cwd, args, None)
 }
 
-fn git_query_stdin(
+pub(super) fn git_query_stdin(
     cwd: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,

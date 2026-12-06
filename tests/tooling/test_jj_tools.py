@@ -136,20 +136,14 @@ class JjToolsTests(unittest.TestCase):
             for command, _ in calls[1::2]:
                 self.assertEqual(command[-1], 'tests/tooling/test_vcs_listing.py')
 
-    def test_library_pin_supported_range_and_archive_versions_stay_in_lockstep(self):
+    def test_supported_cli_range_and_archive_versions_stay_in_lockstep(self):
         import re
-        import tomllib
 
-        manifest = tomllib.loads((ROOT / 'crates/hosting/plakd-core/Cargo.toml').read_text())
-        native = manifest['target']['cfg(not(target_arch = "wasm32"))']['dependencies']
-        pin = native['jj-lib']['version'].removeprefix('=')
         source = (ROOT / 'crates/hosting/plakd-core/src/workspace/mod.rs').read_text()
-        self.assertEqual(re.search(r'JJ_LIB_VERSION: &str = "([^"]+)"', source).group(1), pin)
-        minor = int(pin.split('.')[1])
+        self.assertNotIn('JJ_LIB_VERSION', source)
         low, high = map(
             int, re.search(r'JJ_CLI_SUPPORTED:.*?= (\d+)\.\.=([0-9]+)', source).groups()
         )
-        self.assertEqual((low, high), (minor - 2, minor))
         self.assertEqual(
             tuple(int(v.split('.')[1]) for v in jj_tools.VERSIONS), tuple(range(low, high + 1))
         )

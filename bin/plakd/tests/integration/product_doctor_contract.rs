@@ -544,9 +544,6 @@ fn jj_cli_doctor_versions_and_missing_are_nonblocking() {
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         let row = product_doctor::jj_cli::probe(Some(temp.path().as_os_str()), temp.path());
         assert_eq!(row.kind, CheckKind::JjCli);
-        if !cfg!(feature = "jj") {
-            assert!(row.detail.contains("library not built"));
-        }
         assert_eq!(row.result, result, "{text}: {}", row.detail);
         assert_eq!(row.severity, severity);
     }

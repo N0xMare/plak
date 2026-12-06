@@ -4,10 +4,10 @@
 //! workspace over a named base, seal what it changed as a candidate, land a
 //! candidate three-way onto a target, and unmint what is discarded. The
 //! [`occupancy_vcs::VcsOps`] port is the whole surface; [`occupancy_vcs::SystemVcs`]
-//! selects the native JJ library or optional Git CLI backend.
+//! drives the `jj` CLI where `.jj/` exists and the Git CLI otherwise.
 //!
 //! This crate is the product's VCS security surface: every `sh`, `git`, and
-//! model-facing JJ fence is here, and
+//! `jj` step and model-facing fence is here, and
 //! [`git_redirect_fence`] is what keeps a minted copy's tooling from
 //! reaching the launch checkout behind the copy's back. It runs no agent, owns
 //! no tree, and knows nothing about topology beyond the copy shape it is asked
@@ -46,19 +46,5 @@ pub mod workspace;
 )]
 pub mod vcs_fixtures;
 
-#[cfg(feature = "jj")]
-mod native_jj;
-#[cfg(not(feature = "jj"))]
-#[path = "native_jj_disabled.rs"]
-mod native_jj;
-
-/// jj-lib writer version used by this build (also reported without the jj feature).
-#[cfg(feature = "jj")]
-pub const JJ_LIB_VERSION: &str = "0.47.1";
 /// Tested external CLI minor range, inclusive, for major zero.
 pub const JJ_CLI_SUPPORTED: std::ops::RangeInclusive<u32> = 45..=47;
-
-/// The built native writer version, or None when JJ was not compiled in.
-pub fn built_jj_library_version() -> Option<&'static str> {
-    native_jj::BUILT_LIBRARY_VERSION
-}

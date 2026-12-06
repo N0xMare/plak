@@ -201,10 +201,10 @@ trees. Keep tree-scoped markers/pins until their recorded removal;
 automatic cleanup retains unadopted work, explicit discard relinquishes
 it. Recover unrecorded same-id copy/branch/registration before mint.
 
-Native JJ workspace operations are a separate in-process path (chapter 03
-§6.2). They use local objects and exact private refs, not Git subprocesses,
-network lookup, filters, hooks, signing or fsmonitor. They refuse unsupported
-Git metadata redirection, shallow or promisor objects, and filter policy.
+JJ workspace operations run the `jj` CLI under the same bounds (chapter 03
+§6.2): neutral Git environment, no user or repository JJ configuration,
+pager, fsmonitor or signing, private scratch and a process-group kill at the
+deadline. Provenance refs use Plak's own Git steps above.
 An unreadable object or an inconclusive ancestry query is a refusal, not
 evidence that an object or dependency is absent.
 
@@ -979,9 +979,9 @@ remaining cleanup. Never report failed cleanup as joined success.
 ## 7. Unsafe code and supply chain
 
 In-tree Rust forbids unsafe; vendor types, not upstream remote execution.
-Locked audited dependencies and sanitized fixtures only. Native JJ
-mutation uses its own locks outside the tree mutex; canceling a waiter
-does not release ownership or terminate in-process work. Evaluators
+Locked audited dependencies and sanitized fixtures only. JJ mutation
+takes a per-repository Plak lock outside the tree mutex; canceling a waiter
+does not stop a started step before its deadline. Evaluators
 have independent queue, heap, stack, frame and output bounds, not an OS
 sandbox. Saturation is loss; cancellation and bounded kill/reap remain
 available if the worker stalls. Validate exact worker identity pre-spawn.

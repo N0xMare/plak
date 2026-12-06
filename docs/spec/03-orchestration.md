@@ -812,32 +812,29 @@ filters, not the standard non-filter attributes or explicit filter unsets.
 
 ### 6.2 JJ
 
-See chapter 06 for backend feature support. Native JJ uses fixed library
-configuration on Git-backed repositories, no user aliases or CLI fallback.
-With support enabled JJ wins over colocated Git; without it JJ-only refuses
-and colocated falls back to Git with a diagnostic. A missing CLI can refuse a
-model process without changing native availability.
+JJ wins over colocated Git. Every JJ operation runs bounded `jj` CLI steps
+on a Git-backed repository, under the same subprocess bounds as Git, with
+provenance refs written through Git into its store. A step loads no user or
+repository configuration, so no alias redirects a revset or template; it
+names commits only by validated exact commit or change ids and paths only by
+quoted root-file patterns. A missing CLI refuses JJ operations, not Git ones.
 
-Colocated snapshots import exact external Git HEAD and actual files together
-under working-copy lock without resetting the index or exporting candidate
-refs. Incompatible simultaneous history/worktree changes need recovery.
-Native operations require one exact operation head; do not choose, restore or
-reconcile divergent heads. Compare the recorded operation/tree under the
-worktree lock: benign identical-tree advancement is allowed; rewritten stale
-trees refuse before checkout and retain dirty files. State-save or
-publication uncertainty requires recovery. Queue by physical repository
-before taking a shared native permit, including aliases; external JJ joins
-through library locks.
+Snapshots record actual files under JJ's working-copy lock; a colocated
+checkout imports external Git HEAD as JJ does. Plak's own steps in one
+physical repository, including aliases, hold one exclusive lock; external JJ
+joins through JJ's operation log. A stale working copy refuses before
+checkout and retains dirty files; Plak never updates a stale copy. A step
+whose outcome is unknown, such as one killed at its deadline, requires
+recovery.
 
-Keep immutable native commit and exact ordered merged-tree content identity,
+Keep immutable commit and exact ordered merged-tree content identity,
 including conflict terms; change id is lineage/presentation only. Git-backend
 pins do not follow rewrites. Omit machinery and protected new paths; refuse
 already tracked protected content before storing bytes.
 
 Mint a new empty working-copy commit over immutable base F. Without input, F
 has the parent's live tree and parent IDs, a sibling not descendant; with
-input, F is that exact candidate. Publish F and the new workspace together
-and pin F. Dirty-parent mint is zero ahead/behind (section 4.2). Ordinary
+input, F is that exact candidate. Create F with the new workspace and pin F. Dirty-parent mint is zero ahead/behind (section 4.2). Ordinary
 parent edits/commits do not move the copy; rewritten ancestors can stale it.
 An incomplete mint keeps its directory and reports recovery. Refuse a
 standalone repository in place of a minted JJ workspace.
@@ -1090,32 +1087,33 @@ Only textual contents/add-add conflicts pin a separate conflict candidate,
 leaving files/index/HEAD untouched. Mixed or nontextual conflict is only a
 refusal.
 
-### 7.3 The native JJ recipe
+### 7.3 The JJ recipe
 
-Merge exact immutable base, candidate and current target trees; do not
-rebase/squash child history or include post-seal edits. A new conflict
-leaves the target unpublished and reports contents paths. A wholly textual
-conflict pins its native conflicted tree over a frozen copy of the exact
-target tree. A resolver does not descend from the target's working-copy
-commit, even when the target is clean. Resolver checkout materializes its
-markers; a resolver must remove both native conflicts and remaining markers
-on the recorded paths, unless explicitly accepted. Explicit acceptance of a
-pinned conflict preserves it as a native JJ conflict; it does not accept
-new conflicts with later target edits. Snapshot under
-working-copy lock without publication, check expected identity and recheck
-files before commit. Compare sole operation head under the external-shared
-store lock. A stale plan does not publish. Rewrite only the target's
-working-copy commit, reparent descendants without rewriting their trees, then
-checkout and save under its lock. Child files/trees, staged Git index and Git
-HEAD parent are preserved. Count exact changed paths without guessing
-renames. Uncertain publish/checkout/save needs recovery, not global rollback.
-A caller timeout never detaches in-process mutation ownership.
+Merge exact immutable base, candidate and current target trees with JJ
+itself: rebase a scratch commit carrying the candidate tree over the base
+onto the snapshotted target working-copy commit. Do not rebase/squash child
+history or include post-seal edits. Check expected identity against the
+target snapshot. A new conflict leaves the target's files and working-copy
+commit unchanged and reports contents paths. A wholly textual conflict pins
+its JJ conflicted tree over a frozen copy of the exact target tree; both stay
+hidden and readable through their pins. A resolver does not descend from the
+target's working-copy commit, even when the target is clean. Resolver
+checkout materializes its markers; a resolver must remove both JJ conflicts
+and remaining markers on the recorded paths, unless explicitly accepted.
+Explicit acceptance of a pinned conflict preserves it as a JJ conflict; it
+does not accept new conflicts with later target edits. Refuse a landing that
+would overwrite an untracked target entry. Squash a clean result into only
+the target's working-copy commit, which JJ checks out. Child files and trees
+are preserved. Count exact changed paths. Abandon scratch commits afterwards.
+Uncertain squash or provenance publication needs recovery, not global
+rollback. A started step finishes or reaches its deadline even if the caller
+stops waiting.
 
 ### 7.4 Authority and refusals
 
 The root or a node with `may_adopt` can land only sealed candidates from its
 subtree, not its own work. Refuse wrong resolution target, spent/discarded
-resolution or already accepted work. Refuse native JJ landing into a copy on
+resolution or already accepted work. Refuse JJ landing into a copy on
 which an unfinished copy depends; Git does not rewrite that descendant.
 Refuse an input delta not already covered by this target, including a base
 accepted elsewhere without an adopted carrier. Read saved mint input
@@ -1141,10 +1139,10 @@ participating copies (reverse that first). Revert and marker acceptance are
 exclusive. Merge before into current against
 adopted-after, preserving unrelated edits. Conflict changes nothing and
 creates no conflict candidate. Apply through the same Git worktree patch or
-native JJ working-copy transaction as adoption, without overwriting original
-pins. JJ restores the exact prior tree, including native conflicts, when no
+JJ squash as adoption, without overwriting original
+pins. JJ restores the exact prior tree, including JJ conflicts, when no
 later edits intervene. It does not rewind the operation log or repository view.
-JJ refuses to reverse a native conflict if later edits changed that
+JJ refuses to reverse a JJ conflict if later edits changed that
 conflict on a path the reversal would touch. Hold all copies; interruption
 needs inspection, not auto-retry.
 

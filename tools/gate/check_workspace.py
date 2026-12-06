@@ -340,6 +340,7 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/product_doctor/runner_ssh.rs"),
     ("plakd", "src/terminal_application.rs"),
     ("plakd-core", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd-core", "src/workspace/occupancy_vcs/jj.rs"),
     ("plakd-core", "src/workspace/occupancy_vcs/mint.rs"),
     ("plakd-core", "src/workspace/vcs_fixtures.rs"),
 }

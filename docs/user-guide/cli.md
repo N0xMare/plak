@@ -774,7 +774,7 @@ Secrets dir        OK       available · /home/you/.plak/secrets           —
 Sessions dir       OK       available · /home/you/.plak/state/r28.e39.p40/sessions          —
 Carry files        OK       none · /home/you/.plak/carry                  —
 Cwd                OK       available · /home/you/project                 —
-Jj cli             OK       missing · native workspace operations need no jj CLI; library not built   —
+Jj cli             OK       missing · JJ workspaces need jj on PATH; Git checkouts do not   —
 Stdin tty          OK       terminal · observed without reading or writing the stream   —
 Stdout tty         OK       terminal · observed without reading or writing the stream   —
 Composition host   OK       included · not required by the selected …     —
