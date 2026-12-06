@@ -198,7 +198,7 @@ mod equal_binding {
         }));
         let relay = RelayClient::new(endpoint, None).unwrap();
         let control = RelayClient::call_control();
-        assert_eq!(relay.version(&control).await.unwrap(), 2);
+        assert_eq!(relay.version(&control).await.unwrap(), 3);
         let gateway: FactsReply = call::decode(
             &relay
                 .call(Endpoint::Facts, body.clone(), &control)
