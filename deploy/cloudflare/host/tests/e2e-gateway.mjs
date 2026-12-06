@@ -1,0 +1,237 @@
+// Offline gateway v3 fixture for the end-to-end host test: OpenAI Platform
+// Responses over relay frames with a scripted model. The script decides the
+// next output from the request's own input, so a replayed or recovered round
+// gets the same answer. Counters live in this service and survive object
+// resets. No real credential or network is used.
+const encoder = new TextEncoder();
+const json = value => encoder.encode(JSON.stringify(value));
+const instance = "00000000-0000-0000-0000-000000000002";
+const binding = "11".repeat(32);
+const caller = "offline-e2e-gateway";
+const account = "openai";
+const counts = { facts: 0, reservations: 0, dispatches: 0, invalid: 0, rounds: [] };
+const reservations = new Map();
+const stalls = new Set();
+let nextId = 0;
+
+function frame(kind, payload) {
+    const bytes = new Uint8Array(5 + payload.length);
+    bytes[0] = kind;
+    new DataView(bytes.buffer).setUint32(1, payload.length);
+    bytes.set(payload, 5);
+    return bytes;
+}
+
+function dataFrame(seq, offset, bytes) {
+    const payload = new Uint8Array(16 + bytes.length);
+    const view = new DataView(payload.buffer);
+    view.setBigUint64(0, BigInt(seq));
+    view.setBigUint64(8, BigInt(offset));
+    payload.set(bytes, 16);
+    return frame(2, payload);
+}
+
+function facts() {
+    return {
+        account, instance, observed_at_unix_ms: Date.now(),
+        credential: { status: "ready", generation: 1, access_expires_at_unix_ms: null, selection_epoch_digest: null },
+        identity: { account_binding: binding, credential_authority: "22".repeat(32), email: null, plan: null },
+        wire_identity: { key_binding: "33".repeat(32) },
+        profile: null, key: { source: "environment", fingerprint: "44".repeat(32), env_var: null },
+    };
+}
+
+let responses = 0;
+
+// One Responses stream: optional text, then optional function call.
+function events(model, { text, call }) {
+    const id = "resp_e2e_" + ++responses;
+    const output = [];
+    const stream = [{ type: "response.created", response: { id, object: "response", status: "in_progress", model } }];
+    if (text !== undefined) {
+        const part = { type: "output_text", text, annotations: [] };
+        const message = { type: "message", id: "msg_" + id, role: "assistant", status: "completed", content: [part] };
+        const index = output.length;
+        stream.push(
+            { type: "response.output_item.added", output_index: index, item: { ...message, status: "in_progress", content: [] } },
+            { type: "response.content_part.added", output_index: index, content_index: 0, item_id: message.id, part: { ...part, text: "" } },
+            { type: "response.output_text.delta", output_index: index, content_index: 0, item_id: message.id, delta: text.slice(0, 3) },
+            { type: "response.output_text.delta", output_index: index, content_index: 0, item_id: message.id, delta: text.slice(3) },
+            { type: "response.output_text.done", output_index: index, content_index: 0, item_id: message.id, text },
+            { type: "response.content_part.done", output_index: index, content_index: 0, item_id: message.id, part },
+            { type: "response.output_item.done", output_index: index, item: message },
+        );
+        output.push(message);
+    }
+    if (call !== undefined) {
+        const args = JSON.stringify(call.args);
+        const item = { type: "function_call", id: "fc_" + id, status: "completed", call_id: "call_" + id,
+            name: call.name, arguments: args };
+        const index = output.length;
+        stream.push(
+            { type: "response.output_item.added", output_index: index, item: { ...item, status: "in_progress", arguments: "" } },
+            { type: "response.function_call_arguments.delta", output_index: index, item_id: item.id, delta: args },
+            { type: "response.function_call_arguments.done", output_index: index, item_id: item.id, arguments: args },
+            { type: "response.output_item.done", output_index: index, item },
+        );
+        output.push(item);
+    }
+    stream.push({ type: "response.completed", response: { id, object: "response", status: "completed", model, output,
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
+    return stream.map((event, sequence_number) => "data: " + JSON.stringify({ ...event, sequence_number }) + "\n\n");
+}
+
+const textOf = item => typeof item.content === "string" ? item.content
+    : (item.content ?? []).map(part => part.text ?? "").join("");
+
+// The scripted model. A root asked to "spawn" runs spawn, mail and wait; a
+// child submits its assignment; "stall" streams and never ends.
+function script(input) {
+    const users = input.filter(item => item.role === "user").map(textOf);
+    const prompt = users.at(-1) ?? "";
+    const last = input.at(-1);
+    const calls = input.filter(item => item.type === "function_call");
+    const lastCall = calls.at(-1);
+    const outputOf = name => {
+        const call = calls.findLast(item => item.name === name);
+        const result = call && input.find(item => item.type === "function_call_output" && item.call_id === call.call_id);
+        return result && (typeof result.output === "string" ? result.output : JSON.stringify(result.output));
+    };
+    const token = users.join("\n").match(/Turn token: (\d+)/);
+    if (token) {
+        // A child: find its parent, mail it, then submit its result.
+        if (!calls.length) return { call: { name: "list_agents", args: {} } };
+        if (lastCall.name === "list_agents") {
+            const ids = [...(outputOf("list_agents") ?? "").matchAll(/"agent_id":"([^"]+)"/g)].map(match => match[1]);
+            const parent = ids.find(id => !/^c\d/.test(id)) ?? ids[0];
+            return { call: { name: "send_agent_message", args: { agent_id: parent, message: "hello from the child" } } };
+        }
+        if (lastCall.name === "send_agent_message") {
+            return { call: { name: "submit_result", args: { turn_token: Number(token[1]), output_json: "{\"answer\":\"pong\"}" } } };
+        }
+        return { text: "submitted" };
+    }
+    if (users.at(-1)?.startsWith("spawn")) {
+        if (last?.type !== "function_call_output") {
+            return { call: { name: "spawn_agent", args: { template: "helper", description: "pong", prompt: "answer pong",
+                output_schema_json: "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"]}",
+                tier: "read_only" } } };
+        }
+        let child = "c1";
+        try {
+            child = JSON.parse(outputOf("spawn_agent") ?? "{}").agent_id ?? child;
+        } catch {
+            return { text: "spawn failed: " + outputOf("spawn_agent") };
+        }
+        if (lastCall.name === "spawn_agent") {
+            return { call: { name: "wait_agent", args: { agent_ids: [child], timeout_ms: 30000 } } };
+        }
+        return { text: "child answered: " + (outputOf("wait_agent") ?? "").slice(0, 200) };
+    }
+    return { text: "echo " + prompt };
+}
+
+// Transmissions by id, so an attach after a reset replays the same body.
+const transmissions = new Map();
+
+function respond(parts, stall, cursor = 0) {
+    const frames = [frame(1, json({ status: 200, headers: [
+        ["content-type", btoa("text/event-stream")], ["x-request-id", btoa("req-e2e")],
+    ] }))];
+    let seq = 0;
+    let offset = 0;
+    for (const part of parts) {
+        const bytes = encoder.encode(part);
+        if (offset >= cursor) frames.push(dataFrame(seq, offset, bytes));
+        seq++;
+        offset += bytes.length;
+    }
+    if (!stall) frames.push(frame(4, json({ outcome: "complete" })));
+    let release;
+    const stream = new ReadableStream({
+        async pull(controller) {
+            const bytes = frames.shift();
+            if (bytes) {
+                controller.enqueue(bytes);
+                await new Promise(resolve => setTimeout(resolve, 5));
+            } else if (stall) {
+                stalls.add(stream);
+                await new Promise(resolve => { release = resolve; setTimeout(resolve, 60_000); });
+            } else {
+                controller.close();
+            }
+        },
+        cancel() { stalls.delete(stream); release?.(); },
+    });
+    return new Response(stream, { headers: {
+        "content-type": "application/vnd.plak.relay-frames", "plak-gateway-cursor": String(cursor),
+    } });
+}
+
+function invalid(reason) {
+    counts.invalid++;
+    console.error("e2e gateway fixture declined: " + reason);
+    return new Response("unexpected gateway fixture request", { status: 400 });
+}
+
+export default {
+    async fetch(request) {
+        const url = new URL(request.url);
+        if (url.origin !== "http://gateway.invalid" || request.headers.get("plak-gateway-key") !== caller) {
+            return new Response(null, { status: 403 });
+        }
+        if (request.method === "GET" && url.pathname === "/versions") return Response.json({ versions: [2, 3], instance });
+        if (request.method === "GET" && url.pathname === "/fixture-counts") {
+            return Response.json({ ...counts, open: stalls.size });
+        }
+        if (request.method !== "POST") return invalid("method");
+        if (url.pathname === "/v3/facts") {
+            const { accounts } = await request.json();
+            counts.facts++;
+            if (accounts.length !== 1 || accounts[0] !== account) return invalid("facts account");
+            return Response.json({ facts: [facts()] });
+        }
+        if (url.pathname === "/v3/reserve") {
+            const reservation = await request.json();
+            const id = "00000000-0000-4000-8000-" + String(++nextId).padStart(12, "0");
+            counts.reservations++;
+            reservations.set(id, reservation);
+            return Response.json({ instance, id });
+        }
+        if (url.pathname === "/v3/cancel") {
+            const token = await request.json();
+            reservations.delete(token.id);
+            return Response.json("claimed");
+        }
+        if (url.pathname === "/v3/attach") {
+            const attach = await request.json();
+            const sent = transmissions.get(attach.transmission?.id);
+            if (attach.transmission?.instance !== instance || !sent) return invalid("attach identity");
+            counts.attaches = (counts.attaches ?? 0) + 1;
+            return respond(sent.parts, sent.stall, attach.cursor ?? 0);
+        }
+        if (url.pathname !== "/v3/relay") return invalid("path " + url.pathname);
+        const bytes = await request.arrayBuffer();
+        const size = new DataView(bytes).getUint32(0);
+        const decoder = new TextDecoder();
+        const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
+        const body = JSON.parse(decoder.decode(bytes.slice(4 + size)));
+        if (envelope.account !== account || envelope.expected.account_binding !== binding
+            || envelope.url !== "https://api.openai.com/v1/responses") return invalid("custody envelope");
+        const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");
+        if (seenInstance !== instance || !reservations.delete(id)) return invalid("relay reservation");
+        if (body.stream !== true || body.store !== false) return invalid("responses lowering");
+        counts.dispatches++;
+        const step = script(body.input);
+        const prompt = body.input.filter(item => item.role === "user").map(textOf).at(-1) ?? "";
+        counts.rounds.push({ prompt: prompt.slice(0, 60), tools: (body.tools ?? []).map(tool => tool.name),
+            call: step.call?.name ?? null, output: (() => {
+                const item = body.input.at(-1);
+                return item?.type === "function_call_output" ? String(item.output).slice(0, 300) : null;
+            })() });
+        const stall = prompt.startsWith("stall");
+        const parts = stall ? events(body.model, { text: "streaming..." }).slice(0, 4) : events(body.model, step);
+        transmissions.set(id, { parts, stall });
+        return respond(parts, stall);
+    },
+};

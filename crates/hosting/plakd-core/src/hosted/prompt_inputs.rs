@@ -5,11 +5,9 @@
 //! module is the one place the product's own enums are translated into them,
 //! and the only place that has to change when either side does.
 
-#[cfg(not(target_arch = "wasm32"))]
 use plakous_host_protocol::topology::Tier;
 
 use crate::hosted::binding::CompositionSelection as ProductCompositionSelection;
-#[cfg(not(target_arch = "wasm32"))]
 use plakous::prompts::vocabulary::AgentTier;
 use plakous::prompts::vocabulary::Composition;
 
@@ -29,7 +27,6 @@ pub const fn prompt_composition(selection: ProductCompositionSelection) -> Compo
 
 /// The authority a spawn tier grants over the shared checkout.
 #[must_use]
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const fn prompt_agent_tier(tier: Tier) -> AgentTier {
     match tier {
         Tier::ReadOnly => AgentTier::ReadOnly,

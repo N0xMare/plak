@@ -271,20 +271,38 @@ async fn configure(
         |_| None,
     )?;
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
-    let configured = match account.vertical() {
-        Vertical::OpenAi => {
-            openai(&gateway, utc.clone(), &account, &binding.model, line.effort).await?
-        }
-        Vertical::OpenRouter => {
-            openrouter(&gateway, utc.clone(), &account, &binding.model, line.effort).await?
-        }
-        _ => return Err(host_error("this account's route is not hosted yet")),
-    };
     let mut tools = ToolRegistryBuilder::default();
     for registration in topology::topology_registrations(&binding.tools, topology)? {
         tools.register(registration)?;
     }
     let registry = tools.freeze();
+    // Every registered tool is presented directly and executed locally, in
+    // the canonical-name order of the agent's exposure map.
+    let mut presented: Vec<ConfiguredTool> = registry
+        .definitions()
+        .iter()
+        .map(|definition| {
+            ConfiguredTool::new(
+                definition.clone(),
+                ToolExecutionDisposition::Local,
+                ToolCallerDisposition::DirectOnly,
+            )
+        })
+        .collect();
+    presented.sort_by(|left, right| left.definition().name().cmp(right.definition().name()));
+    let route = Route {
+        gateway: &gateway,
+        utc: utc.clone(),
+        account: &account,
+        model: &binding.model,
+        effort: line.effort,
+        tools: presented,
+    };
+    let configured = match account.vertical() {
+        Vertical::OpenAi => openai(route).await?,
+        Vertical::OpenRouter => openrouter(route).await?,
+        _ => return Err(host_error("this account's route is not hosted yet")),
+    };
     let workspace = Arc::new(WorkspacePolicy::without_workspace());
     let plan = construct::harness_plan(
         &line,
@@ -307,12 +325,24 @@ async fn configure(
         reasoning,
     )
     .with_context_admission_requirement(effective.context_evidence_requirement);
+    // The tree enforces each topology call's grant; the line adds no policy.
     Ok(AgentBuilder::new(configured, registry, workspace)
+    .tool_policy(Arc::new(plakous::tools::AlwaysAllowPolicy))
     .harness_plan(plan)
     .config(AgentConfig::default().with_max_model_rounds(usize::from(settings.max_model_rounds)))
     .request_policy(policy)
     .runtime(runtime)
     .clock(utc))
+}
+
+/// The exact route inputs shared by every hosted provider.
+struct Route<'a> {
+    gateway: &'a GatewayCustody,
+    utc: Arc<dyn Clock>,
+    account: &'a AccountRef,
+    model: &'a str,
+    effort: Option<ReasoningEffort>,
+    tools: Vec<ConfiguredTool>,
 }
 
 fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
@@ -324,13 +354,15 @@ fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposi
 
 /// OpenAI Platform Responses for a reviewed model, stateless and without
 /// provider storage, bounded by the model's own output limit.
-async fn openai(
-    gateway: &GatewayCustody,
-    utc: Arc<dyn Clock>,
-    account: &AccountRef,
-    model: &str,
-    effort: Option<ReasoningEffort>,
-) -> Result<ConfiguredLanguageModel, HostError> {
+async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+    } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
         .ok_or_else(|| host_error("model is not a reviewed OpenAI Platform model"))?;
     let reference = CredentialReference::application(account.credential_reference())?;
@@ -369,7 +401,7 @@ async fn openai(
         reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
         replay: ReplayDisposition::StrictEncrypted,
         cache: CachePolicy::Disabled,
-        tools: Vec::new(),
+        tools,
         hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
@@ -390,13 +422,15 @@ async fn openai(
 
 /// OpenRouter Chat with strict retention for a discovered model, bounded by
 /// the route's reported output and input limits.
-async fn openrouter(
-    gateway: &GatewayCustody,
-    utc: Arc<dyn Clock>,
-    account: &AccountRef,
-    model: &str,
-    effort: Option<ReasoningEffort>,
-) -> Result<ConfiguredLanguageModel, HostError> {
+async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+    } = route;
     let authority = OpenRouterCredentialBinding::platform(
         "plak.openrouter",
         account.source_authority("plak.product-secrets.openrouter.v1"),
@@ -427,7 +461,7 @@ async fn openrouter(
         reasoning_include: ReasoningIncludeDisposition::Omit,
         replay: ReplayDisposition::DropUnreplayableReasoning,
         cache: CachePolicy::Disabled,
-        tools: Vec::new(),
+        tools,
         hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
@@ -528,12 +562,7 @@ impl LineObject {
             .transaction(|tx| actor.object().bind(tx)?.next_alarm())
             .map_err(js_error)?;
         actor.host().alarm(alarm);
-        let serving = actor.clone();
-        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-            runtime.clone(),
-            Arc::new(UtcClock),
-            async move { serving.serve_topology(requests).await },
-        ));
+        actor.attach_topology(requests);
         Ok(LineAdmission {
             object: Some(Self { actor, runtime }),
             revision: None,
@@ -572,7 +601,14 @@ impl LineObject {
 
     /// Prunes receipts at the sender's committed watermark.
     pub fn prune(&self, src: &str, ack: f64) -> Result<(), JsError> {
-        self.actor.prune(src, ack as i64).map_err(js_error)
+        self.actor.prune(src, ack as i64).map_err(js_error)?;
+        let actor = self.actor.clone();
+        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+            self.runtime.clone(),
+            Arc::new(UtcClock),
+            async move { actor.reclaim().await },
+        ));
+        Ok(())
     }
 
     /// Sends any requested cancellation and runs committed work. Returns

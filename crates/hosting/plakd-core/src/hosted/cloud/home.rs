@@ -1,5 +1,12 @@
 //! Durable state and admission for the hosted home.
 
+// TODO(retention): bound Home's request dedup rows (new/stop session),
+// historical settings revisions and directory tombstones. Keep pending
+// deliveries and retries, every settings revision a live tree still pins
+// (lines read their create revision through `settings_at`), and enough
+// directory revision history to refuse a delayed projection without
+// resurrecting a deleted row.
+
 mod sessions;
 mod settings;
 /// Portable v14 session dispatch for the hosted browser transport.

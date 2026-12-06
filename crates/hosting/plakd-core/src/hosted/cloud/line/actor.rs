@@ -174,6 +174,7 @@ pub struct LineActor<H: LineHost> {
     line_failures: Cell<u32>,
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
+    requests: RefCell<Option<UnboundedReceiver<TopologyRequest>>>,
 }
 
 enum Step {
@@ -225,6 +226,7 @@ impl<H: LineHost> LineActor<H> {
             line_failures: Cell::new(0),
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
+            requests: RefCell::new(None),
         }
     }
 
@@ -277,11 +279,29 @@ impl<H: LineHost> LineActor<H> {
         Ok(delivery)
     }
 
-    /// Serves the line's topology tool calls: records each for the tree,
-    /// delivers it, and answers it from the committed reply. Runs for the
-    /// activation's lifetime.
-    pub async fn serve_topology(&self, mut requests: UnboundedReceiver<TopologyRequest>) {
-        while let Some(request) = requests.next().await {
+    /// Takes the receiving half of the line's topology port. Calls are
+    /// served while a turn runs, in the turn's own task.
+    pub fn attach_topology(&self, requests: UnboundedReceiver<TopologyRequest>) {
+        *self.requests.borrow_mut() = Some(requests);
+    }
+
+    /// Serves topology tool calls for the running turn: records each for the
+    /// tree, delivers it, and answers it from the committed reply. Never
+    /// completes; the turn's end drops it.
+    async fn serve_topology(&self) {
+        loop {
+            let next = std::future::poll_fn(|context| {
+                self.requests
+                    .borrow_mut()
+                    .as_mut()
+                    .map_or(std::task::Poll::Pending, |requests| {
+                        requests.poll_next_unpin(context)
+                    })
+            })
+            .await;
+            let Some(request) = next else {
+                return std::future::pending().await;
+            };
             self.topology.borrow_mut().push(request);
             self.answer_topology();
             self.flush().await;
@@ -412,8 +432,10 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Reclaims unreferenced store objects; failures only defer it.
-    async fn reclaim(&self) {
+    /// Reclaims unreferenced store objects; failures only defer it. The
+    /// platform calls it after a prune; the actor after settle, close and
+    /// its first drive of an activation.
+    pub async fn reclaim(&self) {
         if let Err(error) = self.sessions().reclaim().await {
             self.host.report(&format!("line reclaim: {error}"));
         }
@@ -628,8 +650,12 @@ impl<H: LineHost> LineActor<H> {
             if let Some(mut live_turn) = submission.into_turn() {
                 let events = live_turn.take_events().ok();
                 let result = pin!(live_turn.result());
-                let live = pin!(self.forward_live(events, &state.tree, turn_id));
-                if let Either::Right(((), result)) = select(result, live).await {
+                let live = futures_util::future::join(
+                    self.forward_live(events, &state.tree, turn_id),
+                    self.serve_topology(),
+                );
+                let live = pin!(live);
+                if let Either::Right((((), ()), result)) = select(result, live).await {
                     let _ = result.await;
                 }
             }

@@ -93,7 +93,8 @@ pub fn topology_registrations(
                     name: name.to_owned(),
                     port: port.clone(),
                 }),
-            ))
+            )
+            .nested_eligible())
         })
         .collect()
 }

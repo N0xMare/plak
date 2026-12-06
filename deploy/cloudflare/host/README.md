@@ -61,20 +61,34 @@ The object is named `line:<line id>`, where the line id is the genesis branch
 of the tree's create `operation_id`. It accepts `deliver(stream, batch, ack)`
 from its owning tree only: `LineControl` create, interrupt, close and wait
 results, and `CommandEffect` starts, each applied once with a stored receipt.
-A repeated create must equal the first in every field, and a command id is
-remembered for the line's life. Committed feed records go back as
+A repeated create must carry the same immutable identity (line, operation,
+node identity and binding, home, settings revision, seed, template, runner
+and tools), and a command id is remembered for the line's life. Committed feed records go back as
 `TreeRequest::Facts` through the outbox, at most 32 records per message with
 the projector reads they need; text deltas go to the tree's `projectDeltas`
 as latest-wins batches. Model calls use OpenAI Platform Responses or
 OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding.
 
+The line builds its agent from Home's settings revision recorded at tree
+create (`Home.settingsAt`): the node's template supplies effort, the
+settings prompt is compiled into the harness plan, `max_model_rounds`
+bounds each turn, and the route supplies the output bound. The tree sends
+the node's granted topology tools (spawn, mail, list, wait, interrupt,
+close and, for children, submit) with the create. The line presents them
+directly; each call is keyed by its turn and provider call id, sent to the
+tree as `TreeRequest::Topology` through the outbox, and answered from the
+tree's receipt or, for a parked wait, its later wait result.
+
 A turn settles only on a published feed fact naming its command: its
 `CommandRejected` or its single `TurnTerminal`. A start the runtime refused
-without recording it is retried on the drive timer, or after the session is
-released and reopened when the driver shut down; it is re-issued under the
-same command id. A reset after dispatch settles the turn as an abandoned
-model request under spec 01 §5.5; it is never redispatched. Gateway v3
-reattach is not implemented yet.
+without recording it is retried with exponential backoff, or after the
+session is released and reopened when the driver shut down; it is re-issued
+under the same command id. After eight consecutive refused starts or
+reopens without a retry hint the line settles `refused` and reports
+`TreeRequest::LineRefused`, and the tree holds the node for recovery. A
+reset after dispatch reopens the session, which reattaches to the gateway
+v3 response journal (spec 01 §5.5); without journal evidence the round
+settles as an abandoned model request. It is never redispatched.
 
 A seeded create records the tree's `HistorySeed`. The line fetches the
 source line's `exportHistory(head)` document and lets the facade install it
@@ -94,6 +108,32 @@ checks one dispatch per round and one terminal per admitted turn, the
 stored receipt for a duplicate submit, interrupt, close and seeded forks.
 The reset controls live only in the harness's `TestLine` subclass;
 `check-config.py` refuses a `LINE_TEST_HOOKS` variable.
+
+`tests/e2e.mjs` runs the real Home, Tree and Line with a scripted OpenAI
+gateway and a v14 wire client: create, a streamed prompt, a stop mid-turn,
+a reconnect, and a root that spawns a child, mails it and waits while the
+child submits its result.
+
+## Deploying
+
+`deploy.py` renders the Wrangler config from an owner-private env file
+outside the checkout (account, Access audiences, VPC service and secret
+file paths), provisions the `GATEWAY_KEY` and `ACCESS_ADMIN_CLIENT_ID`
+Worker secrets from files, and deploys the built bundle. Its docstring
+lists the keys. Deploys keep the default deferred Durable Object code
+updates; the tool has no immediate option.
+
+    python3 deploy/cloudflare/host/deploy.py render  ~/host.env ~/host/wrangler.toml --env preview
+    python3 deploy/cloudflare/host/deploy.py secrets ~/host.env ~/host/wrangler.toml --env preview
+    python3 deploy/cloudflare/host/deploy.py deploy  ~/host.env ~/host/wrangler.toml --env preview
+
+The `preview` environment may set two test-only knobs that `check-config.py`
+refuses elsewhere: `HOME_TEST_HOOKS=enabled` lets the owner stage a runner
+pin without pairing proof (`PUT /admin/test/runner-pins/<name>`), for
+sessions that never reach a runner; `ACCESS_BROWSER_SERVICE_CLIENT_ID`
+lets one Access service token act as the browser principal
+`service:<client id>` for a scripted wire client. Both still require the
+Access assertion and, for the wire, the Home allowlist.
 
 The relay from `deploy/cloudflare/runner-link` remains a separate Worker
 script. When available, configure its class and script in the cross-script

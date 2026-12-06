@@ -4,12 +4,13 @@
 use std::path::Path;
 
 use plakd_wire_types::HostedSettings;
-use plakous::agent::ResolvedHarnessPlan;
+use plakous::agent::{HarnessProfileSpecBuilder, ResolvedHarnessPlan, ToolExposureStrategy};
 use plakous::model::ConfiguredLanguageModel;
 use plakous::prompts::identity::PromptWorkspace;
 use plakous::tools::{
     CodingPresentation, ExecutionBackendDescriptor, FrozenToolRegistry,
-    PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2, WorkspacePolicy,
+    PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, ProviderModelProjectionIdentityV2,
+    ToolPack, WorkspacePolicy,
 };
 
 use super::LineBinding;
@@ -55,8 +56,10 @@ pub fn resolve<'a>(
     )
 }
 
-/// Compiles the settings prompt against the line's exact tool registry. A
-/// hosted line has no runner workspace yet, so the prompt names none.
+/// Compiles the settings prompt against the line's exact tool registry. The
+/// line has no coding packs, so every registered tool is presented under its
+/// canonical name. A hosted line has no runner workspace yet, so the prompt
+/// names none.
 ///
 /// # Errors
 /// Refuses a route without an exact model family, or a profile that does
@@ -86,20 +89,40 @@ pub fn harness_plan(
         configuration.effective_identity(),
         PROCESS_TOOL_PROJECTION_REVISION,
     )?;
+    let names = registry
+        .definitions()
+        .iter()
+        .map(|definition| definition.name().clone());
+    let packs: [std::sync::Arc<dyn ToolPack>; 1] =
+        [std::sync::Arc::new(PassthroughPack::new(names))];
     let surface = plakous::tools::compile_over(
-        &[],
+        &packs,
         CodingPresentation::Pi,
         registry.clone(),
         target,
         None,
     )?;
     let root = Path::new("/");
-    let profile = line.prompt_profile(
+    let product = line.prompt_profile(
         subagents,
         &surface,
         PromptWorkspace::new(root, root, "unknown"),
     )?;
-    Ok(plakous::agent::compile_explicit_runtime_profile(
+    let profile = HarnessProfileSpecBuilder::new()
+        .id(product.id().clone())
+        .semantic_version(product.semantic_version())
+        .provenance(product.provenance())
+        .base_instructions(product.base_instructions())
+        .instruction_strategy(product.instruction_strategy())
+        .instruction_sources(product.instruction_sources().to_vec())
+        .tool_exposure_strategy(ToolExposureStrategy::CanonicalAll)
+        .tool_overrides(product.tool_overrides().to_vec())
+        .reasoning_strategy(product.reasoning_strategy())
+        .preferred_reasoning_effort(product.preferred_reasoning_effort())
+        .continuation_strategy(product.continuation_strategy())
+        .cache_strategy(product.cache_strategy())
+        .build()?;
+    let plan = plakous::agent::compile_explicit_runtime_profile(
         &profile,
         configured.model().as_ref(),
         configuration,
@@ -107,5 +130,6 @@ pub fn harness_plan(
         workspace,
         backend,
         Vec::new(),
-    )?)
+    )?;
+    Ok(plan)
 }

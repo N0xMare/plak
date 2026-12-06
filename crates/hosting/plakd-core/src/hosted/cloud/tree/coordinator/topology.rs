@@ -510,6 +510,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let (prompt, mail) = framed_mail(tree, id, &node.prompt);
+            // The child's first Start is its assignment: template, tier,
+            // brief, output schema and the token submit_result echoes.
+            let prompt = match tree.attempt(id) {
+                Some(attempt) => crate::hosted::child_prompts::ChildAssignmentStart {
+                    kind: crate::hosted::child_prompts::ChildAssignmentStartKind::Direct,
+                    template: node.template.as_ref().map_or("", |name| name.as_str()),
+                    tier: crate::hosted::prompt_inputs::prompt_agent_tier(node.tier),
+                    description: &node.description,
+                    prompt: &prompt,
+                    schema: &attempt.output_schema_json,
+                    turn_token: attempt.turn_token,
+                    workspace_path: None,
+                    message: None,
+                }
+                .render(),
+                None => prompt,
+            };
             tree.hosted_prune_commands();
             if tree.hosted_command_capacity() {
                 tree.hosted_line_refused(id);
