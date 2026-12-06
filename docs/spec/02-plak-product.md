@@ -4102,9 +4102,10 @@ state home omits native model sections instead of refusing the picker.
 ### 4.8 The hosted host (preview)
 
 The hosted host serves a plakd home from Cloudflare Workers and Durable
-Objects. The credential gateway and runners stay on owner machines.
-It runs the same `plakd-core` transitions and facade driver as
+Objects (chapter 06 §2). The credential gateway and runners stay on owner
+machines. It runs the same `plakd-core` transitions and facade driver as
 the native host on a different substrate; it is not a second runtime.
+`plakd-cloudflare` (chapter 00) only binds platform events to them.
 
 - **Objects.** A Worker routes requests. A **home object** holds the
   stable home identity and home-wide state. One **tree object** per root

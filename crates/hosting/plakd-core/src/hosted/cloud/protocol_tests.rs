@@ -574,7 +574,10 @@ fn successor_delivers_predecessor_frames_unchanged_and_rebuilds_alarms() {
             51,
             |_, _| panic!("unsupported newer stores cannot run migrations")
         )),
-        Err(Error::Sql(sql::Error::Admission))
+        Err(Error::Sql(sql::Error::NewerRevision {
+            stored: 2,
+            readable: 1
+        }))
     ));
     sender
         .transaction(|p| {

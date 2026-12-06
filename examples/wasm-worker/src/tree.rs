@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use js_sys::Function;
-use plakd_core::hosted::cloud::sql::{DoDatabase, Sql as _};
+use plakd_core::hosted::cloud::sql::Sql as _;
 use plakd_core::orchestration::{
     epoch::OrchestrationSnapshot,
     store::DoTreeStore,
@@ -14,6 +14,8 @@ use plakd_core::orchestration::{
 use plakous_host_protocol::topology::{MessagePriority, MessagePurpose, WriterMode};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
+
+use crate::database::DoDatabase;
 
 const TREE: &str = "worker-tree";
 const WIDE: u64 = 9_007_199_254_740_993;
@@ -27,7 +29,7 @@ pub struct TreeProof {
 impl TreeProof {
     #[wasm_bindgen(constructor)]
     pub fn new(host: Function) -> Result<TreeProof, JsValue> {
-        let database = DoDatabase::new(host.into()).map_err(js)?;
+        let database = DoDatabase::new(host).map_err(js)?;
         let store = DoTreeStore::open(TREE.to_owned(), database, 0).map_err(js)?;
         Ok(Self { store })
     }

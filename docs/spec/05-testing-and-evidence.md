@@ -122,6 +122,7 @@ paperwork or source-size quota. Canonical groups:
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
+| cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: object admission and reset, protocol and store revisions, outbox redelivery, socket hibernation, fake gateway and runner, size and startup budgets; required tools are pinned and a missing tool fails the group |
 
 The opt-in `just wasm-worker` smoke runs the same Node SQL harness and
 exercises fixture-backed Responses API-key memory and durable sessions and a
@@ -136,7 +137,8 @@ platform-sensitive test lanes on a shared build. Linux install is builds,
 workspace rustdoc, full tooling/parallel and complete install; Mac
 install-checks runs all four unscoped lanes. Full selects every group
 and ignored retirement soaks; soak alone is selected long evidence.
-Batch does not include install. Install-family changes require
+Batch includes cloudflare when the hosted package or its portable
+dependencies change. Batch does not include install. Install-family changes require
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 

@@ -21,14 +21,11 @@ neutral = false
 plakous-host-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-serde = { workspace = true, features = ["derive"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 plakous = { workspace = true, features = ["store"] }
 sha2.workspace = true
 uuid.workspace = true
-js-sys = "0.3.106"
-wasm-bindgen = "0.2.129"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 plakous = { workspace = true, features = [

@@ -75,8 +75,9 @@ pub fn admit<D: Database, E: From<Error>>(
 /// created and install the write revision. An existing catalog is validated
 /// at its stored revision, then migrated one revision at a time through the
 /// write revision. The final catalog is validated after creation or migration.
-/// A revision above the read ceiling or a foreign marker is refused before
-/// the callback runs. An admitted newer revision is not downgraded.
+/// A foreign marker is refused before the callback runs, and a revision
+/// above the read ceiling returns [`Error::NewerRevision`] without a write.
+/// An admitted newer revision is not downgraded.
 pub fn admit_in<S: Sql, E: From<Error>>(
     tx: &S,
     app: &str,
@@ -91,7 +92,16 @@ pub fn admit_in<S: Sql, E: From<Error>>(
     {
         return Err(Error::Admission.into());
     }
-    tx.run(SCHEMA, &[])?;
+    if tx
+        .optional(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name='cloud_admission'",
+            &[],
+            |_| Ok(()),
+        )?
+        .is_none()
+    {
+        tx.run(SCHEMA, &[])?;
+    }
     let prior = tx.optional(READ, &[], |row| {
         Ok((row.text(0)?.to_owned(), row.u64(1)?, row.u64(2)?))
     })?;
@@ -109,9 +119,15 @@ pub fn admit_in<S: Sql, E: From<Error>>(
             (write_revision, 1)
         }
         Some((stored_app, revision, prior)) => {
-            if stored_app != app || revision == 0 || revision > max_readable_revision || prior == 0
-            {
+            if stored_app != app || revision == 0 || prior == 0 {
                 return Err(Error::Admission.into());
+            }
+            if revision > max_readable_revision {
+                return Err(Error::NewerRevision {
+                    stored: revision,
+                    readable: max_readable_revision,
+                }
+                .into());
             }
             let next = prior.checked_add(1).ok_or(Error::Admission)?;
             schema(tx, SchemaStep::Validate(revision))?;

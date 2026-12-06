@@ -47,6 +47,11 @@ runner-link:
 gateway-vpc-offline:
     sh deploy/cloudflare/host/tests/offline.sh
 
+[doc("offline Cloudflare host wasm build and Durable Object admission smoke")]
+cloudflare-host:
+    source tools/gate/dev-tools-prefix.sh; \
+    PATH="$(plak_dev_tools_prefix "$(pwd -P)")/bin:$PATH" sh deploy/cloudflare/host/tests/smoke.sh
+
 [doc("compatibility no-op (placement ceilings retired)")]
 tighten-ceilings:
     python3 tools/gate/check_workspace.py --tighten-ceilings

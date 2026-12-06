@@ -4,7 +4,7 @@ set -eu
 node=${PLAK_WASM_NODE:-node}
 workerd=${PLAK_WASM_WORKERD:-workerd}
 here=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
-worker_version=$(cat "$here/../../../../examples/wasm-worker/tests/workerd-version")
+worker_version=$(awk '$1 == "workerd" { print $2; exit }' "$here/../../../../tools/gate/dev-tools.pins")
 skip() {
     printf 'SKIP runner-link: %s\n' "$1"
     exit 0

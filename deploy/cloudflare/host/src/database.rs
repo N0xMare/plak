@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use js_sys::{Array, ArrayBuffer, Function, Number, Uint8Array};
 use wasm_bindgen::{JsCast as _, JsValue, closure::ScopedClosure};
 
-use super::{Bind, Cell, Database, Error, Row, Sql, check_cell, prepare};
+use plakd_core::hosted::cloud::sql::{Bind, Cell, Database, Error, Row, Sql, check_cell, prepare};
 
 thread_local! {
     static HOSTS: RefCell<BTreeMap<u32, Function>> = const { RefCell::new(BTreeMap::new()) };
@@ -15,7 +15,7 @@ thread_local! {
 ///
 /// The Rust handle holds an opaque id so JavaScript references are never
 /// transported across threads or isolates.
-pub struct DoDatabase(u32);
+pub(crate) struct DoDatabase(u32);
 
 impl DoDatabase {
     /// Registers the trusted callback for the current object.
@@ -24,8 +24,7 @@ impl DoDatabase {
     /// throws on a false Rust result; it returns true only on commit.
     /// It takes ("run" or "select", statement, bindings) inside that callback,
     /// returning changes() or an iterable of raw positional rows respectively.
-    pub fn new(host: JsValue) -> Result<Self, Error> {
-        let host = host.dyn_into::<Function>().map_err(|_| Error::Shape)?;
+    pub(crate) fn new(host: Function) -> Result<Self, Error> {
         let id = NEXT.with(|next| {
             let id = next.get();
             next.set(id.checked_add(1).ok_or(Error::Limit)?);
@@ -43,7 +42,7 @@ impl Drop for DoDatabase {
 }
 
 /// A closure-scoped Durable Object transaction.
-pub struct DoTransaction<'a>(&'a Function);
+pub(crate) struct DoTransaction<'a>(&'a Function);
 
 impl Database for DoDatabase {
     type Tx<'a> = DoTransaction<'a>;
@@ -146,7 +145,7 @@ impl Sql for DoTransaction<'_> {
                 .map_err(js_sql_error)?
                 .dyn_into()
                 .map_err(|_| Error::Shape)?;
-            visit(&Row(row.iter().map(cell).collect::<Result<_, _>>()?))?;
+            visit(&Row::new(row.iter().map(cell).collect::<Result<_, _>>()?))?;
         }
         Ok(())
     }

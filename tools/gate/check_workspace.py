@@ -192,6 +192,7 @@ SUPPORTED_COMPILE_FIXTURE_PATHS = frozenset(
 )
 
 PORTABLE_CRATES = (
+    "plakd-cloudflare",
     "plakd-core",
     "plakd-wire-types",
     "plakous-host-protocol",

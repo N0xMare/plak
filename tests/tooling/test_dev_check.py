@@ -24,6 +24,7 @@ GROUPS = (
     'tests-durability',
     'tests-serial',
     'tests-install',
+    'cloudflare',
 )
 BATCH_GROUPS = (
     'static',
@@ -33,6 +34,7 @@ BATCH_GROUPS = (
     'tests-parallel',
     'tests-durability',
     'tests-serial',
+    'cloudflare',
 )
 INSTALL_GROUPS = ('builds', 'rustdoc', 'tooling', 'tests-parallel', 'tests-install')
 SUPPORTED = ('plakous', 'plakous-agent', 'plakous-model', 'plakous-tools', 'plakd')
@@ -141,9 +143,13 @@ class DevCheckWorkerTests(unittest.TestCase):
         shutil.copyfile(
             ROOT / "tools/gate/test-processes.py", self.root / "tools/gate/test-processes.py"
         )
-        smoke = self.root / "examples/wasm-worker/tests/smoke.sh"
-        smoke.parent.mkdir(parents=True)
-        smoke.write_text("exit 0\n")
+        for path in (
+            "examples/wasm-worker/tests/smoke.sh",
+            "deploy/cloudflare/host/tests/smoke.sh",
+        ):
+            smoke = self.root / path
+            smoke.parent.mkdir(parents=True)
+            smoke.write_text("exit 0\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "calls.jsonl"
@@ -366,6 +372,8 @@ if sys.argv[1].endswith('changed_packages.py'):
         print(os.environ.get('GATE_DEPENDENTS', '\n'.join(sys.argv[3:])), end='')
     elif '--batch-filter' in sys.argv:
         print(os.environ.get('GATE_BATCH_FILTER', 'all()') if os.environ.get('PLAK_BATCH_BASE') else 'all()')
+    elif '--batch-cloudflare' in sys.argv:
+        print(os.environ.get('GATE_BATCH_CLOUDFLARE', 'no' if os.environ.get('PLAK_BATCH_BASE') else 'yes'))
     else:
         print(os.environ.get('GATE_CHANGED', ''), end='')
 if sys.argv[1].endswith('check_workspace.py') and '--wasm-libraries' in sys.argv:
@@ -1582,6 +1590,23 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(
             [call['args'][0] for call in calls if call['args'][0] != 'nextest'], ['test']
         )
+
+    def test_cloudflare_runs_only_for_an_affected_scoped_batch_or_explicit_steps(self):
+        self.env['PLAK_BATCH_BASE'] = 'unused-batch-base'
+        result, _, _ = self.run_gate('--batch')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('== group: cloudflare ==', result.stdout)
+
+        self.env['GATE_BATCH_CLOUDFLARE'] = 'yes'
+        result, _, _ = self.run_gate('--batch')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('== group: cloudflare ==', result.stdout)
+
+        smoke = self.root / 'deploy/cloudflare/host/tests/smoke.sh'
+        smoke.write_text('exit 2\n')
+        result, _, _ = self.run_gate('--steps', 'cloudflare')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('== failed groups: cloudflare ==', result.stdout)
 
     def test_bad_step_groups_fail_before_builds(self):
         for groups in ('', 'static,typo', ',static', 'static,', 'package'):

@@ -17,6 +17,7 @@ Usage:
   changed_packages.py PATH...    # map the given repository-relative paths
   changed_packages.py --dependents PACKAGE...  # conservative workspace rdeps
   changed_packages.py --batch-filter          # nextest filter, using PLAK_BATCH_BASE
+  changed_packages.py --batch-cloudflare      # whether the hosted gate is affected
 """
 
 from __future__ import annotations
@@ -163,6 +164,36 @@ def batch_filter(touched: list[str], packages: list[dict]) -> str:
     return " | ".join(terms) or "none()"
 
 
+def batch_cloudflare(paths: list[str] | None) -> bool:
+    if paths is None or any(path.startswith("deploy/cloudflare/") for path in paths):
+        return True
+    touched = touched_packages(paths, package_dirs())
+    if touched == [WORKSPACE]:
+        return True
+    if not touched:
+        return False
+    tree = subprocess.check_output(
+        [
+            "cargo",
+            "tree",
+            "--locked",
+            "-p",
+            "plakd-cloudflare",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ],
+        cwd=REPO_ROOT,
+        text=True,
+    )
+    return bool(set(touched).intersection(line.split()[0] for line in tree.splitlines() if line))
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--dependents"]:
         try:
@@ -172,6 +203,9 @@ def main(argv: list[str]) -> int:
         print("\n".join(names))
         return 0
     base = os.environ.get("PLAK_BATCH_BASE")
+    if argv == ["--batch-cloudflare"]:
+        print("yes" if batch_cloudflare(batch_changes(REPO_ROOT, base)) else "no")
+        return 0
     if argv == ["--batch-filter"]:
         paths = batch_changes(REPO_ROOT, base)
         if paths is None:

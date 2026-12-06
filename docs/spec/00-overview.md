@@ -43,6 +43,14 @@ the agent tree and its store. The core consumes the facade and host protocol,
 selects image normalization directly (chapter 06 §3), and never depends on
 the binary package. Neither product library supplies a supported Rust API.
 
+The repository-only `plakd-cloudflare` package under
+`deploy/cloudflare/host` is the composition root of the preview hosted
+host (chapter 02 §4.8). It depends on `plakd-core`, `plakd-wire-types`
+and the facade, never on the `plakd` binary, and contains only platform
+bindings: object entry points and storage, socket, alarm, RPC and binding
+adapters. It adds no agent loop, tree logic, wire semantics or
+configuration parser.
+
 Product catalog construction and attachment eligibility are host services,
 independent of client presentation. CLI inspection and hosted session options
 consume the same product-owned catalog facts.
@@ -92,6 +100,7 @@ production code.
 | `x86_64-unknown-linux-musl` | Supported; process tools and evaluator workers run with host authority, without an OS sandbox (chapter 04) |
 | `aarch64-apple-darwin` | Supported; process tools and evaluator workers run with host authority, without an OS sandbox (chapter 04) |
 | `x86_64-apple-darwin` | Not supported for process tools or Code Mode; fails closed |
+| `wasm32-unknown-unknown` on Cloudflare Workers | Preview hosted host only (chapter 06 §2); not supported |
 
 SQLite is statically embedded (3.54.0) with the reviewed compile options.
 
@@ -120,6 +129,7 @@ classes and directory policy.
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence, product session rows, intents and projections |
 | `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, native product store files and admission, the telemetry store, and the composition root |
+| `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
 | `plakous-codex-code-mode-protocol` | `crates/plakous/vendor/codex-code-mode-protocol` | `vendor` | Pinned Codex prompt and schema renderer |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
 | `plakous-offline-crash-harness` | `tests/harnesses/offline-crash` | `test` | Offline crash and recovery driver |

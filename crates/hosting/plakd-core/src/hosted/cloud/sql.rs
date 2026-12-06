@@ -3,14 +3,10 @@
 mod admission;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
-#[cfg(target_arch = "wasm32")]
-mod wasm;
 
 pub use admission::{Admission, SchemaStep, admit, admit_in};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{NativeDatabase, NativeTransaction};
-#[cfg(target_arch = "wasm32")]
-pub use wasm::{DoDatabase, DoTransaction};
 
 /// A typed, redacted SQL failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +21,13 @@ pub enum Error {
     Unavailable,
     /// This store or schema revision cannot be opened.
     Admission,
+    /// The stored schema is newer than this build can read.
+    NewerRevision {
+        /// Revision found in the admission row.
+        stored: u64,
+        /// Highest revision supported by this build.
+        readable: u64,
+    },
     /// The instance no longer owns this database.
     Fenced,
 }
@@ -64,12 +67,17 @@ impl Bind<'_> {
     }
 }
 
+/// A decoded positional SQL value for use by database adapters.
 #[derive(Clone)]
-enum Cell {
+pub enum Cell {
+    /// SQL NULL.
     Null,
     #[cfg(not(target_arch = "wasm32"))]
+    /// A native SQLite INTEGER.
     Integer(i64),
+    /// UTF-8 text.
     Text(String),
+    /// Binary data.
     Blob(Vec<u8>),
 }
 
@@ -78,6 +86,11 @@ enum Cell {
 pub struct Row(Vec<Cell>);
 
 impl Row {
+    /// Builds a row from values validated by the database adapter.
+    pub fn new(cells: Vec<Cell>) -> Self {
+        Self(cells)
+    }
+
     /// Whether a column holds SQL NULL.
     pub fn is_null(&self, index: usize) -> Result<bool, Error> {
         self.0
@@ -189,7 +202,8 @@ pub trait Database {
 const CELL_LIMIT: usize = 2_000_000;
 const ROW_BUDGET: usize = CELL_LIMIT - 1024;
 
-fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
+/// Checks a port statement and prepares exact signed integer bindings.
+pub fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
     let body = statement.trim().trim_end_matches(';');
     if body.contains(';') || body.starts_with("--") || body.starts_with("/*") {
         return Err(Error::Shape);
@@ -244,7 +258,8 @@ fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
     Ok(exact)
 }
 
-fn check_cell(bytes: usize) -> Result<(), Error> {
+/// Checks the byte length of a returned text or binary value.
+pub fn check_cell(bytes: usize) -> Result<(), Error> {
     if bytes > CELL_LIMIT {
         Err(Error::Limit)
     } else {
@@ -263,7 +278,10 @@ mod tests {
         let upgraded = admit::<_, Error>(&db, "test", 2, 2, |_, _| Ok(())).unwrap();
         assert_eq!(
             admit::<_, Error>(&db, "test", 1, 1, |_, _| panic!("unreadable catalog")),
-            Err(Error::Admission)
+            Err(Error::NewerRevision {
+                stored: 2,
+                readable: 1
+            })
         );
         let compatible = admit::<_, Error>(&db, "test", 1, 2, |_, step| {
             assert_eq!(step, SchemaStep::Validate(2));
@@ -289,6 +307,72 @@ mod tests {
             )),
             Ok(Some(2))
         );
+    }
+
+    fn stored(db: &NativeDatabase) -> Option<(String, u64, u64)> {
+        db.transaction(|tx| {
+            tx.optional(
+                "SELECT app,schema_revision,generation FROM cloud_admission",
+                &[],
+                |row| Ok((row.text(0)?.to_owned(), row.u64(1)?, row.u64(2)?)),
+            )
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn admission_refuses_unwritable_and_newer_revisions_without_writing() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        for (written, readable) in [(0, 1), (2, 1)] {
+            assert_eq!(
+                admit::<_, Error>(&db, "test", written, readable, |_, _| panic!("no schema")),
+                Err(Error::Admission)
+            );
+        }
+        assert_eq!(
+            db.transaction(|tx| tx.optional(
+                "SELECT name FROM sqlite_schema WHERE name='cloud_admission'",
+                &[],
+                |_| Ok(())
+            )),
+            Ok(None)
+        );
+
+        let mut created = Vec::new();
+        admit::<_, Error>(&db, "test", 1, 1, |tx, step| {
+            created.push(step);
+            if step == SchemaStep::Create(1) {
+                tx.run("CREATE TABLE object(value TEXT)", &[])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(created, [SchemaStep::Create(1), SchemaStep::Validate(1)]);
+        admit::<_, Error>(&db, "test", 2, 3, |_, _| Ok(())).unwrap();
+        assert_eq!(stored(&db), Some(("test".to_owned(), 2, 2)));
+
+        assert_eq!(
+            admit::<_, Error>(&db, "test", 1, 1, |_, _| panic!("newer store")),
+            Err(Error::NewerRevision {
+                stored: 2,
+                readable: 1
+            })
+        );
+        assert_eq!(stored(&db), Some(("test".to_owned(), 2, 2)));
+        assert_eq!(
+            admit::<_, Error>(&db, "other", 2, 2, |_, _| panic!("foreign store")),
+            Err(Error::Admission)
+        );
+
+        let mut steps = Vec::new();
+        let kept = admit::<_, Error>(&db, "test", 1, 2, |_, step| {
+            steps.push(step);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(steps, [SchemaStep::Validate(2)]);
+        assert_eq!((kept.schema_revision(), kept.generation()), (2, 3));
+        assert_eq!(stored(&db), Some(("test".to_owned(), 2, 3)));
     }
 
     #[test]

@@ -1,4 +1,27 @@
-# Private gateway binding
+# Cloudflare hosted entry (preview)
+
+`just steps cloudflare` (or `just cloudflare-host`) builds the Wasm entry and
+tests Durable Object admission against pinned workerd with local SQLite.
+Run `just dev-tools install` first; missing or wrong tool versions fail the
+gate. With the pinned tools on PATH, build only the bundle with
+`sh deploy/cloudflare/host/build.sh`. The Wrangler template points at
+the default bundle under `target/worker` relative to this package. Use default
+deferred code updates.
+
+This entry does not serve assets, expose routes or run sessions yet. W12–W16
+will connect line, tree, home, wire and authenticated ingress to these bindings.
+The `cloud_admission` table is owned by `plakd-core`; each new instance advances its
+generation before answering RPC. This build writes and reads revision 1, whose
+catalog holds only that table; an object is created only when it has no other
+tables. A newer unreadable revision returns `retry_later` without a write.
+A later build that adds revision 2 reads it before any build writes it.
+
+The relay from `deploy/cloudflare/runner-link` remains a separate Worker
+script. When available, configure its class and script in the cross-script
+`RUNNER_LINK` binding; W18 connects the runner RPC subchannel through that
+binding. The host and relay never share endpoint keys.
+
+## Private gateway binding
 
 This adapter requires v3 for custody. It does not enable production hosted-line
 custody. See the [gateway guide](../../../docs/user-guide/gateway.md#private-workers-vpc-binding)
@@ -25,7 +48,7 @@ No account, binding ID, key, service address, or routing table belongs in the
 Worker source. The logical URL `http://gateway.invalid` is not a DNS
 destination.
 
-## Offline proof
+### Offline proof
 
 `just gateway-vpc-offline` runs the production JavaScript adapter with a fake
 binding over real loopback TCP to an offline test-support build of the
@@ -35,7 +58,7 @@ tooling gate runs it when Node supports lossless JSON integers. The standalone
 gate compiles the wasm adapter; `just wasm-worker` runs version discovery and
 streamed relay through it with a fake service binding.
 
-## Owner-environment proof (opt-in)
+### Owner-environment proof (opt-in)
 
 Use a separate, disposable gateway and private VPC binding with only a
 synthetic upstream and a separately issued scoped key. Build

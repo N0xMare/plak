@@ -25,6 +25,8 @@ deny_version="$(pin_version cargo-deny)"
 ruff_version="$(pin_version ruff)"
 public_api_version="$(pin_version cargo-public-api)"
 bindgen_version="$(pin_version wasm-bindgen-cli)"
+worker_version="$(pin_version workerd)"
+wasm_opt_version="$(pin_version wasm-opt)"
 [[ -n "$nextest_version" && -n "$deny_version" && -n "$ruff_version" ]] \
   || fail 'tools/gate/dev-tools.pins does not pin cargo-nextest, cargo-deny and ruff'
 
@@ -89,6 +91,17 @@ case "${1:-check}" in
     require_version cargo-nextest "$nextest_version" cargo nextest --version
     printf 'cargo-nextest %s or newer is available.\n' "$nextest_version"
     ;;
+  check-cloudflare)
+    [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check-cloudflare'
+    [[ -n "$worker_version" && "$(workerd --version 2>/dev/null)" == "workerd $worker_version" ]] \
+      || fail "workerd $worker_version is required; run just dev-tools install"
+    [[ -n "$wasm_opt_version" && "$(wasm-opt --version 2>/dev/null)" == "wasm-opt version $wasm_opt_version (version_$wasm_opt_version)" ]] \
+      || fail "wasm-opt $wasm_opt_version is required; run just dev-tools install"
+    [[ -n "$bindgen_version" && "$(wasm-bindgen --version 2>/dev/null)" == "wasm-bindgen $bindgen_version" ]] \
+      || fail "wasm-bindgen $bindgen_version is required; run just dev-tools install"
+    rustup target list --installed | grep -qx wasm32-unknown-unknown \
+      || fail 'wasm32-unknown-unknown is required; run just dev-tools install'
+    ;;
   deny)
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
     require_version cargo-deny "$deny_version" cargo deny --version
@@ -116,13 +129,14 @@ case "${1:-check}" in
     python3 tools/gate/check_public_compile.py --fetch
     [[ -n "$bindgen_version" ]] || fail 'tools/gate/dev-tools.pins does not pin wasm-bindgen-cli'
     install_crate wasm-bindgen-cli "$bindgen_version" wasm-bindgen
+    python3 tools/gate/install_cloudflare_tools.py "$prefix"
     python3 tools/dev/jj-tools.py install "$prefix"
     command -v rustup >/dev/null 2>&1 || fail 'rustup is required to install the wasm32-unknown-unknown target; install the repository-pinned Rust toolchain'
     rustup target add wasm32-unknown-unknown
     printf 'Installed verification tools in %s/bin and the rustc target wasm32-unknown-unknown; the gates and just dev-tools deny use this prefix.\n' "$prefix"
     ;;
   -h|--help)
-    printf 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny\n'
+    printf 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny (or check-cloudflare)\n'
     printf 'Install pins: cargo-nextest %s, cargo-deny %s, ruff %s, wasm-bindgen-cli %s. Installation is explicit and repository-local.\n' "$nextest_version" "$deny_version" "$ruff_version" "$bindgen_version"
     ;;
   *) fail 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny' ;;

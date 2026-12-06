@@ -1,4 +1,6 @@
 //! Offline Worker proofs for the facade and coordinator storage.
+#[path = "../../../deploy/cloudflare/host/src/database.rs"]
+mod database;
 mod fetch;
 #[cfg(feature = "gateway-binding-proof")]
 #[path = "../../../deploy/cloudflare/host/gateway.rs"]

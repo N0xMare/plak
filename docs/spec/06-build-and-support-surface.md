@@ -27,11 +27,20 @@ toolchain file, so offline toolchain entry does not try to download it.
 | `x86_64-unknown-linux-musl` | Supported target; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
 | `aarch64-apple-darwin` | Supported for daily maintainer builds and the product |
 | `x86_64-apple-darwin` | Not supported. Process tools and Code Mode fail closed |
+| `wasm32-unknown-unknown` on Cloudflare Workers | Preview hosted host (`plakd-cloudflare`); not supported |
 
 Anything else is unsupported: it may compile, and compiling is not support.
 `wasm32-unknown-unknown` is not a supported product target. The `standalone` group
 checks it for the portable crates and the external Worker example. The
 example is not a product target or an install artifact.
+
+The hosted host on Cloudflare Workers and Durable Objects (chapter 02
+§4.8) is a **preview**: it carries no support, compatibility or
+production-install promise and is not a release artifact. Its evidence
+is the cloudflare gate group (chapter 05 §1) plus one real-deployment
+check per hosted milestone; local workerd numbers do not
+qualify Cloudflare limits. Native Linux and macOS hosts remain the
+production authority.
 
 The ordinary release commands use the selected Cargo target (the host target
 by default); a Linux build without `--target` produces GNU/Linux binaries, and

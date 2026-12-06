@@ -7,6 +7,7 @@ exclude = [
 ]
 members = [
     "bin/plakd",
+    "deploy/cloudflare/host",
     "crates/hosting/host-protocol",
     "crates/hosting/plakd-wire-types",
     "crates/hosting/plakd-core",
@@ -153,6 +154,7 @@ plakous = ["plakous-codex-code-mode-protocol"]
 # re-export it rather than own a second one.
 plakous-tools = ["plakous-image"]
 plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
+plakd-cloudflare = ["plakd-core", "plakd-wire-types"]
 plakd-wire-types = ["plakous-host-protocol"]
 plakd-core = ["plakous-host-protocol", "plakous-image"]
 
@@ -163,7 +165,7 @@ engine = ["crates/runtimes/{short}"]
 provider = ["crates/providers/{name}"]
 facade = ["crates/plakous"]
 host = ["crates/hosting/{short}"]
-bin = ["bin/{name}"]
+bin = ["bin/{name}", "deploy/cloudflare/host"]
 test = ["tests/**"]
 vendor = ["crates/plakous/vendor/{short}"]
 

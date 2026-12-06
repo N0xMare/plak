@@ -2,7 +2,7 @@
 set -eu
 
 example=$(CDPATH="" cd -- "$(dirname -- "$0")/.." && pwd)
-worker_version=$(cat "$example/tests/workerd-version")
+worker_version=$(awk '$1 == "workerd" { print $2; exit }' "$example/../../tools/gate/dev-tools.pins")
 bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' "$example/../../tools/gate/dev-tools.pins")
 [ -n "$bindgen_version" ] || { printf '%s\n' 'Missing wasm-bindgen-cli pin' >&2; exit 2; }
 

@@ -10,7 +10,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$root"
 
 # Canonical group order, including replay of overlapped groups.
-all_groups=(static builds rustdoc rustdoc-alone standalone contracts tooling tests-parallel tests-durability tests-serial tests-install)
+all_groups=(static builds rustdoc rustdoc-alone standalone contracts tooling tests-parallel tests-durability tests-serial tests-install cloudflare)
 batch_groups=static,standalone,contracts,tooling,tests-parallel,tests-durability,tests-serial
 
 tier=batch
@@ -30,7 +30,10 @@ case "${1:-}" in
   --batch-mac) tier=batch-mac; selection=static,tests-parallel,tests-durability,tests-serial; shift ;;
   --install) tier=install; selection=builds,rustdoc,tooling,tests-parallel,tests-install; shift ;;
   --install-checks) tier=install-checks; selection=tests-parallel,tests-durability,tests-serial,tests-install; shift ;;
-  --full) tier=full; selection="$(IFS=,; echo "${all_groups[*]}")"; shift ;;
+  --full)
+    tier=full; selection="$(IFS=,; echo "${all_groups[*]}")"; shift
+    # The native-only musl qualification image does not contain hosted tools.
+    if [[ "$qual_container" == true ]]; then selection=${selection%,cloudflare}; fi ;;
   --soak) tier=soak; selection=tests-serial,tests-durability; shift ;;
   --steps)
     tier=steps; selection="${2:-}"; shift
@@ -136,6 +139,11 @@ if [[ "$tier" == fast ]]; then
       rm -f "$package_file"
     fi
   fi
+fi
+
+if [[ "$tier" == batch || "$tier" == batch-mac ]]; then
+  hosted_batch="$(python3 tools/gate/changed_packages.py --batch-cloudflare)"
+  if [[ "$hosted_batch" == yes ]]; then selection+=",cloudflare"; fi
 fi
 
 # Explicit fan-out steps with a batch base share named batch policy.
@@ -578,7 +586,7 @@ wasm_target_installed() {
 }
 
 run_wasm_portability_checks() {
-  local triple="$wasm_portability_target" crates crate feature
+  local triple="$wasm_portability_target" crates crate feature action
   local -a feature_args targets
   if ! wasm_target_installed "$triple"; then
     if [[ "$qual_container" == true ]]; then
@@ -599,12 +607,14 @@ run_wasm_portability_checks() {
     feature_args=()
     if [[ -n "$feature" ]]; then feature_args=(--no-default-features --features "$feature"); fi
     targets=(--lib)
+    action=check
     if [[ "$crate" == plakd-core ]]; then targets+=(--example wasm_portable); fi
+    if [[ "$crate" == plakd-cloudflare ]]; then action=build; fi
     echo "== wasm: ${crate}${feature:+/${feature}} (${triple}) =="
     # Override the process target for this command only, including the rustflags
     # the warning-denial helper selects for that triple.
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-      nice -n 5 cargo check --locked -p "$crate" "${targets[@]}" --target "$triple" "${feature_args[@]}" || return 1
+      nice -n 5 cargo "$action" --locked -p "$crate" "${targets[@]}" --target "$triple" "${feature_args[@]}" || return 1
   done <<<"$crates"
   echo "== wasm: plakous-wasm-worker (${triple}) =="
   CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
@@ -844,6 +854,8 @@ run_group() {
         python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" || tooling_status=$?
       PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
       return "$((tooling_status ? tooling_status : binding_status))" ;;
+    cloudflare)
+      nice -n 5 sh deploy/cloudflare/host/tests/smoke.sh ;;
     test-build)
       prepare_tests "$test_build_mode" ;;
     *) echo "unimplemented step group: $1" >&2; exit 2 ;;
@@ -1038,6 +1050,7 @@ for group in "${all_groups[@]}"; do
   if ! selected "$group"; then continue; fi
   if [[ "$parallel_handled" == true && ( "$group" == tooling || "$group" == tests-parallel ) ]]; then continue; fi
   case "$group" in
+    cloudflare) run_timed "$group" ;;
     tooling|tests-*)
       if [[ "$test_build_ok" == true ]]; then
         run_timed "$group"

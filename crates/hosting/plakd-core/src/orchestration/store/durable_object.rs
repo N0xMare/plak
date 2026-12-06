@@ -517,7 +517,7 @@ impl From<crate::hosted::cloud::sql::Error> for TreeStoreError {
         use crate::hosted::cloud::sql::Error;
         match error {
             Error::Fenced => Self::not_in_custody("stale tree coordinator generation"),
-            Error::Shape | Error::Admission => bad_schema(),
+            Error::Shape | Error::Admission | Error::NewerRevision { .. } => bad_schema(),
             _ => super::write_error(
                 sql::Error::Hosted(error),
                 "could not access coordinator tree SQL".to_owned(),
