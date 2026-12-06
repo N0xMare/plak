@@ -190,6 +190,10 @@ impl NativeRouteAuthority {
             .ensure_resolution_receipt_current(&receipt)
             .map_err(transient)?;
         drop(catalog);
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(clippy::drop_non_drop, reason = "the wasm32 lease is uninhabited")
+        )]
         drop(resolution_lease);
         Ok(renewed)
     }

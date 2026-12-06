@@ -57,6 +57,6 @@ pub fn unix_seconds() -> Option<u64> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        plakous_model::local_runtime::wall_now().map(|now| now.seconds())
+        plakous_model::local_runtime::wall_now().map(plakous_model::Timestamp::seconds)
     }
 }

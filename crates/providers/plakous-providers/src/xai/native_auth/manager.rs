@@ -863,6 +863,10 @@ impl XaiNativeAuthManager {
         let model = XaiLanguageModel::with_config(resolved, client, config)?;
         self.core.ensure_resolution_receipt_current(&receipt)?;
         drop(catalog);
+        #[cfg_attr(
+            target_arch = "wasm32",
+            expect(clippy::drop_non_drop, reason = "the wasm32 lease is uninhabited")
+        )]
         drop(resolution_lease);
         Ok((Arc::new(model), evidence))
     }

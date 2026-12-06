@@ -1007,7 +1007,7 @@ impl CodexSubscriptionCredentialManager {
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(NativeCodexAuthError::Transport(None)),
-            () = crate::exchange::time::sleep_until(deadline.into()) => {
+            () = crate::exchange::time::sleep_until(crate::exchange::time::from_model(deadline)) => {
                 Err(NativeCodexAuthError::Transport(None))
             }
             result = &mut operation => result,
