@@ -48671,6 +48671,7 @@ impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::transport::rel
 pub struct plakous_providers::transport::relay_server::RelayRecord
 pub plakous_providers::transport::relay_server::RelayRecord::account: core::option::Option<plakous_providers::gateway::protocol::GatewayAccount>
 pub plakous_providers::transport::relay_server::RelayRecord::bytes_down: u64
+pub plakous_providers::transport::relay_server::RelayRecord::bytes_up: u64
 pub plakous_providers::transport::relay_server::RelayRecord::duration: core::time::Duration
 pub plakous_providers::transport::relay_server::RelayRecord::method: core::option::Option<alloc::string::String>
 pub plakous_providers::transport::relay_server::RelayRecord::operation: core::option::Option<(plakous_providers::gateway::protocol::UuidText, u32)>
@@ -48733,7 +48734,7 @@ pub trait plakous_providers::transport::relay_server::GatewayService: core::mark
 pub type plakous_providers::transport::relay_server::GatewayService::Principal: core::marker::Send + core::marker::Sync + 'static
 pub fn plakous_providers::transport::relay_server::GatewayService::admit_relay(&self, &Self::Principal) -> core::result::Result<core::option::Option<alloc::boxed::Box<(dyn core::any::Any + core::marker::Send)>>, plakous_providers::gateway::protocol::refusal::GatewayRefusal>
 pub fn plakous_providers::transport::relay_server::GatewayService::audit(&self, plakous_providers::transport::relay_server::RelayRecord)
-pub fn plakous_providers::transport::relay_server::GatewayService::audit_delivery(&self, &str, &plakous_providers::gateway::protocol::GatewayAccount, plakous_providers::transport::relay_server::DeliveryEvent)
+pub fn plakous_providers::transport::relay_server::GatewayService::audit_delivery(&self, &str, &plakous_providers::gateway::protocol::GatewayAccount, (&plakous_providers::gateway::protocol::UuidText, u32), plakous_providers::transport::relay_server::DeliveryEvent)
 pub fn plakous_providers::transport::relay_server::GatewayService::audit_for(&self, &Self::Principal, plakous_providers::transport::relay_server::RelayRecord)
 pub fn plakous_providers::transport::relay_server::GatewayService::authenticate(&self, &plakous_providers::transport::relay_server::Peer, core::option::Option<&[u8]>) -> core::result::Result<Self::Principal, plakous_providers::gateway::protocol::refusal::GatewayRefusal>
 pub fn plakous_providers::transport::relay_server::GatewayService::authenticate_control(&self, &plakous_providers::transport::relay_server::Peer, core::option::Option<&[u8]>) -> core::result::Result<Self::Principal, plakous_providers::gateway::protocol::refusal::GatewayRefusal>
