@@ -12,7 +12,7 @@ export function assertTree(proof) {
     assert.deepEqual(proof.alongside, proof.seeded);
     assert.deepEqual(proof.committed, {
         ...proof.seeded,
-        revision: "9007199254740995", epoch: "1", epoch_tuple: "next", disposition: "steered", large_command_bytes: 3_000_000,
+        revision: "9007199254740996", epoch: "1", epoch_tuple: "next", disposition: "steered", large_command_bytes: 3_000_000,
     });
     assert.equal(proof.stale, true);
     assert.equal(proof.injected, 1);
