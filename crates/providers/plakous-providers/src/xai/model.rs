@@ -12,7 +12,7 @@ use plakous_model::{
 };
 use thiserror::Error;
 
-use crate::xai::{XaiDialect, XaiGrokSubscriptionRoute, XaiRouteKind};
+use crate::xai::XaiGrokSubscriptionRoute;
 
 /// A route-independent xAI model identity and family classification.
 ///
@@ -353,21 +353,6 @@ pub enum XaiModelError {
     /// A canonical route, protocol, model, or profile identity was invalid.
     #[error(transparent)]
     Identity(#[from] IdentityError),
-}
-
-/// Returns whether a route kind and dialect form a public built-in pair.
-#[must_use]
-pub const fn dialect_matches_route(route: XaiRouteKind, dialect: XaiDialect) -> bool {
-    matches!(
-        (route, dialect),
-        (
-            XaiRouteKind::PlatformApiKey,
-            XaiDialect::PlatformResponses2026_08
-        ) | (
-            XaiRouteKind::GrokSubscription,
-            XaiDialect::GrokSubscriptionResponses2026_07
-        )
-    )
 }
 
 #[cfg(feature = "xai-native-auth")]

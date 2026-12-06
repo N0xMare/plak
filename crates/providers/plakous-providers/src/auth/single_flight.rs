@@ -72,24 +72,6 @@ impl AuthSingleFlight {
         drop(active);
         Ok(AuthSingleFlightGuard { entry })
     }
-
-    /// Runs a synchronous operation as the only in-process flight for a scope.
-    ///
-    /// # Errors
-    ///
-    /// Returns coordination failures directly and closure failures as
-    /// [`SingleFlightRunError::Operation`].
-    pub fn run<T, E>(
-        &self,
-        profile_id: &SubscriptionIntegrationProfileId,
-        account_binding: &AccountBinding,
-        operation: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, SingleFlightRunError<E>> {
-        let _guard = self
-            .enter(profile_id, account_binding)
-            .map_err(SingleFlightRunError::Coordination)?;
-        operation().map_err(SingleFlightRunError::Operation)
-    }
 }
 
 impl fmt::Debug for AuthSingleFlight {
@@ -125,28 +107,6 @@ pub enum SingleFlightError {
     /// A previous panic poisoned synchronization state.
     #[error("authentication single-flight coordination failed")]
     CoordinationFailed,
-}
-
-/// Failure from [`AuthSingleFlight::run`].
-#[derive(Error)]
-pub enum SingleFlightRunError<E> {
-    /// Single-flight coordination could not be established.
-    #[error(transparent)]
-    Coordination(#[from] SingleFlightError),
-    /// The protected operation failed.
-    #[error("single-flight operation failed")]
-    Operation(E),
-}
-
-impl<E> fmt::Debug for SingleFlightRunError<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Coordination(error) => {
-                formatter.debug_tuple("Coordination").field(error).finish()
-            }
-            Self::Operation(_) => formatter.write_str("Operation(<redacted error>)"),
-        }
-    }
 }
 
 #[derive(Eq, Hash, PartialEq)]

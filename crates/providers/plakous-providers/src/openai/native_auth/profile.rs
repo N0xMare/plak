@@ -7,14 +7,6 @@ use super::{
     PROFILE_REVIEW_DUE_AT, PROFILE_REVIEWED_AT, Timestamp, fmt,
 };
 
-/// Non-coercible provenance for this integration profile.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SubscriptionIntegrationProvenance {
-    /// Observed compatibility, not provider support or endorsement.
-    PinnedCompatibility,
-}
-
 /// Credential-free immutable facts for the built-in native profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CodexSubscriptionIntegrationProfile;
@@ -37,12 +29,6 @@ impl CodexSubscriptionIntegrationProfile {
     #[must_use]
     pub const fn notice_revision(self) -> &'static str {
         OPENAI_CODEX_COMPATIBILITY_NOTICE_REVISION
-    }
-
-    /// Returns compatibility provenance; this is not provider authorization.
-    #[must_use]
-    pub const fn provenance(self) -> SubscriptionIntegrationProvenance {
-        SubscriptionIntegrationProvenance::PinnedCompatibility
     }
 
     /// Returns the review timestamp.

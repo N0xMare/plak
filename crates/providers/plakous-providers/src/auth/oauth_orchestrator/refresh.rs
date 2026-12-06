@@ -65,28 +65,6 @@ where
     super::operation::run(store, client, claim, &mut Refresh(hooks), started).await
 }
 
-/// Continue the claimed-refresh ladder from an already-taken unstarted claim.
-///
-/// Used when a dialect (or test) must hold the claim before other store
-/// activity, then finish the same linear exchange/complete path.
-///
-/// Requires a Tokio runtime with its blocking pool and time driver enabled.
-///
-/// # Errors
-///
-/// Same durable failure rules as [`run_claimed_refresh`].
-pub async fn run_claimed_refresh_from_claim<H>(
-    store: &PrivateCredentialStore,
-    client: &HttpClient,
-    claim: RefreshClaim,
-    hooks: &mut H,
-) -> Result<H::Output, H::Error>
-where
-    H: ClaimedRefreshHooks,
-{
-    super::operation::run(store, client, claim, &mut Refresh(hooks), Instant::now()).await
-}
-
 struct Refresh<'a, H>(&'a mut H);
 
 impl<H: ClaimedRefreshHooks> super::operation::Operation for Refresh<'_, H> {

@@ -22,7 +22,6 @@ mod emit;
 mod facts;
 mod ledger;
 mod lifecycle;
-mod map;
 mod retry;
 mod summary;
 mod terminal;
@@ -47,9 +46,6 @@ pub use lifecycle::{
     ADMITTED, AttemptLifecycleError, DECODE_FAILED, DECODED, DECODING, FAILED,
     MAX_ADMITTED_CLEANUP_POLLS, PREPARED, TERMINAL, begin_decoding, claim_protocol_failure,
     is_active, is_decoding, mark_decode_failed, mark_decoded, seal_service_attempt,
-};
-pub use map::{
-    FamilyAuthError, FamilyObservationError, map_auth_reservation, map_core, map_observation,
 };
 pub use retry::{
     FailurePoint, Jitter, LongStreamReplayBudget, ReplaySafety, RetryPolicy, RetryWait,

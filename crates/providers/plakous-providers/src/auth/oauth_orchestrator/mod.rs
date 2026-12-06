@@ -59,7 +59,7 @@ pub use hooks::{
     CredentialRefreshObserver, CredentialRefreshPhase, HttpStatusClass,
 };
 pub use jwks::{FetchedJwks, JwksCache, JwksResolvePolicy, parse_cache_control_max_age};
-pub use refresh::{run_claimed_refresh, run_claimed_refresh_from_claim};
+pub use refresh::run_claimed_refresh;
 pub use revoke::run_claimed_revoke;
 
 pub use crate::auth::oauth_workflow::RefreshForce;

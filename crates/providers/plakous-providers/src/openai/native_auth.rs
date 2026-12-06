@@ -65,7 +65,6 @@ pub use local_admin::CodexSubscriptionLocalAdmin;
 pub use manager::CodexSubscriptionCredentialManager;
 pub use profile::{
     CodexCompatibilityAcceptance, CodexCredentialStatus, CodexSubscriptionIntegrationProfile,
-    SubscriptionIntegrationProvenance,
 };
 use renewal::{
     CatalogRenewal, ExpectedSelection, credential_selection_epoch, resolution_route_fingerprint,

@@ -4,10 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use plakous_model::{
-    Capability, CapabilityConstraints, CapabilitySet, Clock, CompiledProviderConfiguration,
-    FactProvenance, FactSource, FeatureSupport, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    ProtocolId, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
-    SelectedProviderConfiguration, Support, SystemClock, Timestamp,
+    Capability, CapabilityConstraints, CapabilitySet, Clock, FactProvenance, FactSource,
+    FeatureSupport, ModelAdapterProfileId, ModelFamilyId, ModelId, ProtocolId,
+    ResolvedModelDescriptor, Support, SystemClock, Timestamp,
 };
 
 use crate::anthropic::{
@@ -50,9 +49,6 @@ pub(in crate::anthropic) const CLAUDE_SONNET_5_CLIENT_TOOLS_PROFILE_ID: &str =
 /// Sonnet 5 Platform profile for exact hosted programmatic tool calling.
 pub const CLAUDE_SONNET_5_HOSTED_PTC_PROFILE_ID: &str =
     "anthropic.messages.sonnet-5-hosted-ptc-20260120.v1";
-/// Exact conservative Messages integration revision.
-pub(in crate::anthropic) const ANTHROPIC_SONNET_5_INTEGRATION_REVISION: &str =
-    "anthropic.messages.sonnet-5.2026-08-11.v1";
 /// Exact direct API-key auth profile.
 pub(in crate::anthropic) const ANTHROPIC_API_KEY_AUTH_PROFILE_ID: &str =
     "anthropic.platform.api-key";
@@ -80,40 +76,6 @@ const REVIEWED_MAXIMUM_OUTPUT_TOKENS: u32 = 8_192;
 /// enrollment table (the Models API `max_tokens`).
 const CLAUDE_5_MAXIMUM_OUTPUT_TOKENS: u32 =
     crate::anthropic::oauth::CLAUDE_ENROLLMENTS[0].max_output_tokens;
-
-/// Compiles one exact conservative Sonnet 5 selection through the Messages kernel.
-pub fn compile_anthropic_sonnet_5_configuration(
-    selected: &SelectedProviderConfiguration,
-    resolved: &ResolvedAnthropicMessages,
-    authority: ResolvedProviderAuthorityBinding,
-) -> Result<CompiledProviderConfiguration, AnthropicError> {
-    let route = selected.route();
-    let exact = route.protocol().as_str() == "anthropic.messages"
-        && route.route().as_str() == "anthropic.platform"
-        && route.integration_profile().as_str() == CLAUDE_SONNET_5_CLIENT_TOOLS_PROFILE_ID
-        && route.integration_revision().as_str() == ANTHROPIC_SONNET_5_INTEGRATION_REVISION
-        && route.auth_profile().as_str() == ANTHROPIC_API_KEY_AUTH_PROFILE_ID
-        && route.auth_revision().as_str() == ANTHROPIC_API_KEY_AUTH_REVISION
-        && route.authority_class().as_str() == ANTHROPIC_API_KEY_AUTHORITY_CLASS
-        && route.credential_selection().as_str() == ANTHROPIC_API_KEY_CREDENTIAL_SELECTION
-        && route.requested_model().as_str() == CLAUDE_SONNET_5_MODEL_ID
-        && resolved.model().remote_id().as_str() == CLAUDE_SONNET_5_MODEL_ID
-        && resolved.profile().id().as_str() == CLAUDE_SONNET_5_CLIENT_TOOLS_PROFILE_ID
-        && resolved.dialect() == &AnthropicMessagesDialect::stable();
-    if !exact {
-        return Err(configuration_identity(
-            "Anthropic selected provider configuration drifted",
-        ));
-    }
-    crate::families::messages::compile_messages_configuration(
-        selected,
-        resolved.descriptor().clone(),
-        authority,
-        crate::anthropic::ANTHROPIC_API_VERSION,
-        "",
-    )
-    .map_err(configuration_identity)
-}
 
 #[derive(Clone, Copy)]
 struct AdmissionRecord {

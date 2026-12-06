@@ -63,9 +63,7 @@ pub use dialect::{XaiAccessMode, XaiDialect, XaiRouteKind};
 pub use hosted_support::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
 #[cfg(not(target_arch = "wasm32"))]
 pub use images::{XAI_IMAGE_EDITS_PATH, XAI_IMAGE_GENERATIONS_PATH, XAI_IMAGE_MODEL, XaiImages};
-pub use model::{
-    GrokCodingProfile, XaiModel, XaiModelError, XaiResolvedModel, dialect_matches_route,
-};
+pub use model::{GrokCodingProfile, XaiModel, XaiModelError, XaiResolvedModel};
 #[cfg(feature = "xai-native-auth")]
 pub use model::{StandardXaiHttpConfig, XaiLanguageModel, XaiLanguageModelConfigError};
 #[cfg(feature = "xai-native-auth")]
@@ -90,10 +88,7 @@ pub use platform::{
     XAI_PLATFORM_GROK_46_CONTEXT_TOKENS, XAI_PLATFORM_GROK_46_HOSTED_CODE_PROFILE,
     XAI_PLATFORM_GROK_46_HOSTED_CODE_REVISION, XAI_PLATFORM_GROK_46_MODEL,
     XAI_PLATFORM_MAX_OUTPUT_TOKENS, XaiPlatformApiKeyAuthority, XaiPlatformConfigurationError,
-    XaiPlatformHostedCodeWitness, XaiPlatformHttpErrorClass, XaiPlatformRequestLoweringFacts,
-    XaiPlatformStreamEventPolicy, compile_xai_platform_grok_46_hosted_code_configuration,
-    xai_platform_http_error_policy, xai_platform_request_lowering_facts,
-    xai_platform_stream_event_policy,
+    XaiPlatformHostedCodeWitness, compile_xai_platform_grok_46_hosted_code_configuration,
 };
 pub use platform_binding::{
     ApiKey, XAI_PLATFORM_EXECUTION_REVISION, XAI_PLATFORM_GROK_46_PROFILE,

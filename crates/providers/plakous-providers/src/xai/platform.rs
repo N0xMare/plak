@@ -18,10 +18,6 @@ use crate::xai::{XaiDialect, XaiRouteKind};
 pub(in crate::xai) const XAI_PLATFORM_API_KEY_ORIGIN: &str = "https://api.x.ai";
 /// Exact create-response resource path.
 pub(in crate::xai) const XAI_PLATFORM_RESPONSES_PATH: &str = "/v1/responses";
-/// Earlier model retained only as documentation reference.
-pub(in crate::xai) const XAI_PLATFORM_GROK_45_MODEL: &str = "grok-4.5";
-/// Documentation-reported context for the exact model, retained as reference evidence only.
-pub(in crate::xai) const XAI_PLATFORM_GROK_45_REFERENCE_CONTEXT_TOKENS: u32 = 500_000;
 /// Exact model admitted for Platform execution and the separate hosted-code witness.
 pub const XAI_PLATFORM_GROK_46_MODEL: &str = "grok-4.6";
 /// Input window of the admitted model: `context_length` in the authenticated
@@ -235,101 +231,6 @@ pub fn compile_xai_platform_grok_46_hosted_code_configuration(
     }
     let _ = (witness, authority);
     Err(XaiPlatformConfigurationError::HostedCodeProductExtensionDisabled)
-}
-
-/// Documentation-backed facts used only to check deterministic request lowering.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct XaiPlatformRequestLoweringFacts;
-
-impl XaiPlatformRequestLoweringFacts {
-    /// Exact documented model slug.
-    #[must_use]
-    pub const fn model(self) -> &'static str {
-        XAI_PLATFORM_GROK_45_MODEL
-    }
-
-    /// Exact documented encrypted-reasoning include selector.
-    #[must_use]
-    pub const fn reasoning_include(self) -> &'static str {
-        XAI_PLATFORM_ENCRYPTED_REASONING_INCLUDE
-    }
-
-    /// Documentation-reported context value, explicitly not admission authority.
-    #[must_use]
-    pub const fn reference_context_tokens(self) -> u32 {
-        XAI_PLATFORM_GROK_45_REFERENCE_CONTEXT_TOKENS
-    }
-}
-
-/// Returns request-lowering research without creating an executable descriptor.
-#[must_use]
-pub const fn xai_platform_request_lowering_facts() -> XaiPlatformRequestLoweringFacts {
-    XaiPlatformRequestLoweringFacts
-}
-
-/// Documented public SSE event disposition; no undocumented lifecycle is promoted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum XaiPlatformStreamEventPolicy {
-    /// Documented visible text delta.
-    TextDelta,
-    /// Documented raw reasoning text delta.
-    ReasoningTextDelta,
-    /// Documented reasoning summary text delta.
-    ReasoningSummaryDelta,
-    /// Bounded observational retention only; no semantic claim.
-    PreserveUnknown,
-}
-
-/// Returns the exact event policy proven by current public documentation.
-#[must_use]
-pub fn xai_platform_stream_event_policy(event: &str) -> XaiPlatformStreamEventPolicy {
-    match event {
-        "response.output_text.delta" => XaiPlatformStreamEventPolicy::TextDelta,
-        "response.reasoning_text.delta" => XaiPlatformStreamEventPolicy::ReasoningTextDelta,
-        "response.reasoning_summary_text.delta" => {
-            XaiPlatformStreamEventPolicy::ReasoningSummaryDelta
-        }
-        _ => XaiPlatformStreamEventPolicy::PreserveUnknown,
-    }
-}
-
-/// Conservative documented HTTP status classification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum XaiPlatformHttpErrorClass {
-    /// HTTP 400 invalid request.
-    InvalidRequest,
-    /// HTTP 401 authentication failure.
-    Authentication,
-    /// HTTP 403 permission failure.
-    Permission,
-    /// HTTP 404 model or endpoint not found.
-    NotFound,
-    /// HTTP 405 wrong method.
-    Method,
-    /// HTTP 415 content-type/body failure.
-    ContentType,
-    /// HTTP 422 invalid field format.
-    InvalidField,
-    /// HTTP 429 inference rate limit.
-    RateLimited,
-    /// Status without a documented exact classification.
-    Unknown,
-}
-
-/// Classifies only documented xAI public HTTP status values.
-#[must_use]
-pub const fn xai_platform_http_error_policy(status: u16) -> XaiPlatformHttpErrorClass {
-    match status {
-        400 => XaiPlatformHttpErrorClass::InvalidRequest,
-        401 => XaiPlatformHttpErrorClass::Authentication,
-        403 => XaiPlatformHttpErrorClass::Permission,
-        404 => XaiPlatformHttpErrorClass::NotFound,
-        405 => XaiPlatformHttpErrorClass::Method,
-        415 => XaiPlatformHttpErrorClass::ContentType,
-        422 => XaiPlatformHttpErrorClass::InvalidField,
-        429 => XaiPlatformHttpErrorClass::RateLimited,
-        _ => XaiPlatformHttpErrorClass::Unknown,
-    }
 }
 
 /// Closed configuration failure.
