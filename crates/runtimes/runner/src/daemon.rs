@@ -272,18 +272,13 @@ async fn serve_socket_inner(
         std::fs::remove_file(socket)?;
     }
     let listener = UnixListener::bind(socket)?;
+    // Declared after the lock, so the socket goes before the lock on every
+    // exit: a daemon that takes the lock next finds no socket of this one.
+    let mut bound = BoundSocket::new(socket);
     set_mode(socket, 0o600)?;
-    let endpoint = std::fs::symlink_metadata(socket)?;
+    let endpoint = bound.identify()?;
     let owner = owner_uid(directory)?;
-    let retention = match retention_endpoint(retention_directory, &service, socket).await {
-        Ok(retention) => retention,
-        Err(error) => {
-            if matches!(same_endpoint(socket, &endpoint), Ok(true)) {
-                let _ = std::fs::remove_file(socket);
-            }
-            return Err(error);
-        }
-    };
+    let retention = retention_endpoint(retention_directory, &service, socket).await?;
     let mut retained = tokio::task::JoinSet::new();
     let mut connections = tokio::task::JoinSet::new();
     let mut idle_since: Option<tokio::time::Instant> = None;
@@ -347,19 +342,52 @@ async fn serve_socket_inner(
             }
         }
     };
-    // The socket goes before the lock: a daemon that takes the lock next
-    // finds no socket of this one.
     service.close_links();
     connections.abort_all();
     while connections.join_next().await.is_some() {}
     retained.abort_all();
     while retained.join_next().await.is_some() {}
     service.shutdown().await;
-    if matches!(same_endpoint(socket, &endpoint), Ok(true)) {
-        let _ = std::fs::remove_file(socket);
-    }
+    drop(bound);
     drop(lock);
     result
+}
+
+/// A socket this process bound, unlinked when dropped unless another
+/// endpoint has replaced it since. Before its identity is read, the path is
+/// still the one just bound under the caller's lock, so it is unlinked
+/// unconditionally.
+struct BoundSocket {
+    path: PathBuf,
+    identity: Option<std::fs::Metadata>,
+}
+
+impl BoundSocket {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            identity: None,
+        }
+    }
+
+    /// Records the bound socket's identity and returns it.
+    fn identify(&mut self) -> io::Result<std::fs::Metadata> {
+        let identity = std::fs::symlink_metadata(&self.path)?;
+        self.identity = Some(identity.clone());
+        Ok(identity)
+    }
+}
+
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        let ours = match &self.identity {
+            Some(identity) => matches!(same_endpoint(&self.path, identity), Ok(true)),
+            None => true,
+        };
+        if ours {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 fn record_lock_holder(lock: &std::fs::File) -> io::Result<()> {
@@ -827,6 +855,26 @@ mod tests {
         let refused = check_socket_path(&long).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         assert!(refused.to_string().contains(&long.display().to_string()));
+    }
+
+    /// A bound socket goes with its guard on any exit, even before its
+    /// identity is read, but a socket that replaced it stays.
+    #[tokio::test]
+    async fn a_bound_socket_is_unlinked_on_every_exit_unless_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("s.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        drop(BoundSocket::new(&socket));
+        assert!(!socket.exists());
+
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let mut bound = BoundSocket::new(&socket);
+        bound.identify().unwrap();
+        // Kept linked elsewhere so the replacement cannot reuse its inode.
+        std::fs::rename(&socket, root.path().join("old.sock")).unwrap();
+        let _replacement = UnixListener::bind(&socket).unwrap();
+        drop(bound);
+        assert!(socket.exists());
     }
 
     /// The retention endpoint's name is the longer one: a build directory

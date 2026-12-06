@@ -136,27 +136,41 @@ fn a_runner_bind_names_the_process_custody_instance() {
 /// with a bare refusal.
 #[test]
 fn an_overlong_retention_endpoint_is_refused_before_a_daemon_starts() {
-    let root = tempfile::tempdir().unwrap();
-    let probe = PlakPaths::explicit(root.path().to_path_buf());
-    let machine = daemon::retention_socket_path(&RunnerHome::of(&probe).build_directory());
-    // One byte past the limit's 107 usable bytes.
-    let padding = 108 - machine.as_os_str().len() - 1;
-    let paths = PlakPaths::explicit(root.path().join("h".repeat(padding)));
+    // `sockaddr_un`'s path size with its NUL: a path this long is refused.
+    const LIMIT: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
+    // Only paths are computed, so a short fixed root keeps the budget
+    // independent of the platform's TMPDIR.
+    let root = Path::new("/plak");
+    let probe = PlakPaths::explicit(root.to_path_buf());
+    // A home one directory longer than `probe` whose `longest` path is
+    // exactly the limit.
+    let padded = |longest: &Path| {
+        let padding = LIMIT
+            .checked_sub(longest.as_os_str().len() + 1)
+            .filter(|padding| *padding > 0)
+            .unwrap_or_else(|| panic!("{} leaves no room to pad", longest.display()));
+        PlakPaths::explicit(root.join("h".repeat(padding)))
+    };
+
+    let paths = padded(&daemon::retention_socket_path(
+        &RunnerHome::of(&probe).build_directory(),
+    ));
     let home = RunnerHome::of(&paths);
     let retention = daemon::retention_socket_path(&home.build_directory());
-    assert_eq!(retention.as_os_str().len(), 108);
+    assert_eq!(retention.as_os_str().len(), LIMIT);
     assert!(daemon::check_socket_path(&home.run_directory().join("s.sock")).is_ok());
     let refused = checked_socket(&home).unwrap_err();
     assert!(refused.message().contains(&retention.display().to_string()));
 
-    let local = LocalRunnerHome::of(&probe);
-    let longest = daemon::retention_socket_path(local.retention_directory());
-    assert!(longest.as_os_str().len() > local.socket_path().as_os_str().len());
-    let padding = 108 - longest.as_os_str().len() - 1;
-    let paths = PlakPaths::explicit(root.path().join("h".repeat(padding)));
+    let paths = padded(&daemon::retention_socket_path(
+        LocalRunnerHome::of(&probe).retention_directory(),
+    ));
     let local = LocalRunnerHome::of(&paths);
+    let retention = daemon::retention_socket_path(local.retention_directory());
+    assert_eq!(retention.as_os_str().len(), LIMIT);
     assert!(daemon::check_socket_path(&local.socket_path()).is_ok());
-    assert!(checked_local_socket(&local).is_err());
+    let refused = checked_local_socket(&local).unwrap_err();
+    assert!(refused.message().contains(&retention.display().to_string()));
 }
 
 /// `connect --stdio`, which a host's ssh runs, bridges only to the machine
