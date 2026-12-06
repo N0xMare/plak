@@ -505,8 +505,8 @@ a fresh empty private directory, not the remote workspace spelling or your home.
 For local sessions the existing local workspace cwd is unchanged.
 
 A stdio MCP server starts when the first session that names it binds, is
-shared by every session in the same workspace, and stops five minutes after
-the last one ends. Its tool list is frozen when the session is created; a
+shared by every session in the same workspace, and stops when the last one
+ends. Its tool list is frozen when the session is created; a
 server that later changes a tool answers that tool with an error telling you to
 start a new session. The root's tools are frozen the same way: editing the
 `[root] agent` template's `tools`, a `[tools.*]` table or an `[mcp_servers.*]`
@@ -522,33 +522,24 @@ data. An `http` server is reached at its `url` (HTTPS, or plain HTTP only to
 `127.0.0.1` or `[::1]`); `bearer_secret` and `secret_headers` name stored
 secrets that are sent as `Authorization: Bearer` and as those headers.
 
-Incoming stdio messages are limited to 16 MiB per JSON-RPC line; oversized
-lines are discarded, so a call without a valid response times out. HTTP
-responses are limited to 64 MiB, with a 4 MiB limit per server-sent event.
-These are transport limits, before tool-result text spilling or prompt limits.
-
-An `http` server that uses OAuth takes `auth = "oauth"` instead of a bearer
-secret, and you log in to it once with `plakd mcp login <id>`. The login is
-stored in your home's secrets, never in `config.toml`, and is used only for
-that server's exact URL. A server whose authorization server needs a client
-registered in advance also names it:
+An `http` server speaks Streamable HTTP: every message is one `POST` to
+`url`, answered with JSON (a single reply or a batch) or a single server-sent
+event stream, or `202` for a notification. No `GET` stream is opened, the
+server's `Mcp-Session-Id` is echoed, and a `DELETE` ends the session when the
+connection closes. Literal `headers` carry routing values such as a workspace
+or mode header:
 
 ```toml
-[mcp_servers.docs]
+[mcp_servers.lebop]
 transport = "http"
-url = "https://docs.example.com/mcp"
-auth = "oauth"
-oauth_issuer = "https://auth.example.com"     # required with oauth_client_id
-oauth_client_id = "plak-docs"
-oauth_client_secret = "docs-client"           # a stored secret's name, if the client has one
-oauth_callback_port = 8976                    # only if the client allows just that redirect port
-resources = true
+url = "https://lebop.example.com/mcp"
+bearer_secret = "lebop"
+headers = { X-Lebop-Workspace = "main" }
 ```
 
-`resources = true` gives templates that list the server one more tool,
-`mcp__<id>__read_resource`, which reads one of the server's resources by URI.
-It works with either transport, and the server must offer resources. Without
-it a server's resources never reach the model.
+A stdio JSON-RPC line and an HTTP response are each limited to 16 MiB; a
+result's text over 256 KiB keeps its first and last 16 KiB. Plak does not run
+MCP OAuth logins and does not expose MCP resources or prompts.
 
 A child gets exactly its own template's tools, whatever its parent has: the
 spawn graph is the grant. A root with no optional tools can spawn a researcher
@@ -621,7 +612,7 @@ trusted, the project config is skipped entirely and `plakd config show` marks
 it `untrusted — ignored`.
 
 Orchestration controls (`[orchestration]`), `turn.auto_continue`,
-`host.reload_requests`, `mcp.client_id_metadata_url`, `[host]`, `[runners]` and
+`host.reload_requests`, `[host]`, `[runners]` and
 `[web]` always come from your home config. Project values for them are ignored
 with a warning, even after trust. Use
 `plakd config set <key> <value> --scope user` for supported scalar keys;

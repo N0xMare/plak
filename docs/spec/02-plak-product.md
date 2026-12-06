@@ -155,9 +155,9 @@ workspace paths; never consult or change process cwd. Use the same project
 discovery for all contexts (chapter 07 section 1). The host has no implicit launch
 workspace: options use admitted recents and explicit probes. Omit invalid
 implicit recents with a path-free diagnostic; explicit creation returns the
-typed refusal. Process starts, per-account request budgets, MCP pools
-(keyed by server, definition digest and workspace), and custody identity
-are home-wide. Job roots, registries, counts, stops and release are scoped
+typed refusal. Process starts, per-account request budgets, live MCP
+clients (keyed by server, definition, runner and workspace), and custody
+identity are home-wide. Job roots, registries, counts, stops and release are scoped
 to the owning session.
 
 The home separates configuration, secrets, caches, host sockets, and
@@ -186,7 +186,7 @@ doctor reports the same as an error. Read-only inspection reports the
 problem and remedy too. Set 0700 on creation or on an owned empty
 directory, never on an existing nonempty home. Create `secrets/` at 0700.
 Subscription
-OAuth state is outside the home, unlike MCP OAuth (section 2.3); the tree's
+OAuth state is outside the home; the tree's
 workspaces belong to the launch checkout (chapter 03).
 
 ### 2.2 The databases
@@ -340,17 +340,9 @@ The Claude client installation identity uses the same hardened subscription
 metadata owner, is created under a lock and survives logout and account
 changes. Unsafe or malformed identity refuses rather than rotating it.
 
-**MCP server logins.** `plakd mcp login <id>` stores the OAuth login of one
-`[mcp_servers.<id>]` table with `auth = "oauth"` at
-`secrets/mcp-oauth/<id>/credential.json` in the home, through the same Plakous
-private store, refresh claims and quarantine as subscriptions (chapter 04 section 3).
-It is a home secret, shared by every build that uses the home and versioned
-so that a build never uses or silently replaces another build's newer record.
-A login belongs to its server id and is used only while the server's canonical
-URI, issuer and client id still match; `plakd mcp list` and `show` report each
-OAuth server as logged in (with the access token's remaining lifetime and the
-granted scope), not logged in, refreshing, quarantined or bound to another
-server, without contacting it.
+**MCP server credentials.** An MCP server authenticates only with named
+secrets (`bearer_secret`, `secret_headers`, `secret_env`) read when Plak
+connects; Plak runs no MCP OAuth login and stores no MCP login state.
 
 Chapter 04 section 3.1 owns environment precedence, invalid-variable refusal
 and the prohibition on writes masked by a variable. Only the gateway
@@ -1406,16 +1398,10 @@ without job bodies; local inspection counts held/orphaned jobs or
 reports no runner. Unpair removes only the pairing and refuses live
 durable jobs, including children of other roots. Runner secrets stay
 on that runner; set reads only a hidden prompt. Placement is explicit.
-MCP setup and OAuth follow chapter 07 section 3.5 and sections 2.3 and
-8.3. Add requires --replace for an existing ID. Test uses the real bind
-path and an isolated pool, reports omitted tools and enabled resources,
-stops the server, and exits nonzero with the cause on refusal. Prompt
-inspection lists arguments or prints a sanitized flattened invocation
-without a model. Remove retains login state. Login refuses non-OAuth
-servers and unions --scope with the replaced grant. Logout revokes where
-offered; otherwise or with --local it retires locally and warns that
-the remote grant may remain. Failed revocation retires nothing and
-names --local.
+MCP setup follows chapter 07 section 3.5. Add requires --replace for an
+existing ID. Test uses the real bind path on its own connection, reports
+omitted tools, closes the connection, and exits nonzero with the cause on
+refusal.
 
 Unpair inspects root records and child trees whose saved placement can
 involve that runner; an unreadable unrelated session is not a job refusal.
@@ -3579,10 +3565,10 @@ An undeployed Mac runner can be deferred (chapter 06 section 8); absence
 does not fail verification. It remains unavailable until deployed
 and qualified.
 
-Shutdown bars new source helpers, closes MCP pool and reaps owned
+Shutdown bars new source helpers, closes live MCP clients and reaps owned
 SSH, launch, evaluator, Changes and MCP helpers within shared budget.
 Log incomplete cleanup without waiting on unrelated children or daemons.
-Successor uses new transports and pool entries under frozen bindings.
+Successor uses new transports and MCP clients under frozen bindings.
 Account login worker is separate from session/host loops. Only the
 owning authenticated connection gets challenge; poll returns sanitized
 phase. Disconnect cancels locally, not SIGINT; restart loses attempts.
@@ -5196,14 +5182,6 @@ trimming. Keep cooked editing/signals but no echo. Restore terminal
 modes and flags on every exit including unwind; discard pending
 input before echo on refusal or cancellation.
 
-MCP uses the same explicit Local/Remote split. Local opens the
-configured loopback callback without paste and refuses over SSH.
-Remote binds nothing: use advertised device authorization, else
-accept the full pasted callback, including device refusal before a
-code was shown. Show the authorization server and requested scope
-before writing. A failed or cancelled login does not replace the
-old record; commit replacement only after successful storage.
-
 ### 8.4 Refresh, quarantine, and recovery
 
 Claim refresh with outcome-unknown marker before dispatch. Unknown
@@ -5359,10 +5337,10 @@ product does not keep. The agent tree's own limits are chapter 03 section 17, an
 distribution and platform limits are chapter 06.
 
 MCP servers bind through template tools (section 6.3); `plakd mcp` provides
-setup, login and prompt inspection. Clients can request the read-only session
-MCP view. MCP resource subscriptions, sampling and elicitation are not supported.
-Streamable HTTP does not resume dropped legacy receive streams or support the
-separate deprecated HTTP+SSE transport.
+setup and inspection. Clients can request the read-only session MCP view.
+MCP OAuth, resources, prompts, sampling and elicitation are not supported;
+Streamable HTTP opens no `GET` stream and does not support the deprecated
+HTTP+SSE transport.
 
 **Claude OAuth thinking has no body.** That route returns empty thinking
 blocks -- billed, with a signature and no text -- because it selects

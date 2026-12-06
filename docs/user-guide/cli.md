@@ -276,7 +276,7 @@ input (the value is never an argument) and writes
 prints names only. A name matches `[a-z][a-z0-9-]{0,31}`. There is no
 environment override.
 
-### `plakd mcp add|list|show|test|login|logout|prompts|remove|enable|disable`
+### `plakd mcp add|list|show|test|remove|enable|disable`
 
 MCP server setup without editing `config.toml` by hand.
 
@@ -289,11 +289,6 @@ plakd mcp add ghlocal --secret-env GITHUB_PERSONAL_ACCESS_TOKEN=github \
 plakd mcp list
 plakd mcp show github
 plakd mcp test github
-plakd mcp add linear --url https://mcp.linear.app/mcp --oauth
-plakd mcp login linear                                  # or --remote over SSH
-plakd mcp logout linear
-plakd mcp prompts github                                # the server's prompts
-plakd mcp prompts github review --arg target=main       # what one expands to
 plakd mcp enable github --template root-agent             # every allowed tool
 plakd mcp enable github --template root-agent --tool get_me   # or one at a time
 plakd mcp disable github --template root-agent
@@ -305,59 +300,20 @@ plakd mcp remove github
   `user`; `project` writes the trusted project's `.plak/config.toml`),
   `--env KEY=VALUE`, `--secret-env KEY=SECRET_NAME` (stdio), `--bearer-secret
   SECRET_NAME`, `--header NAME=VALUE`, `--header-secret NAME=SECRET_NAME` (http),
-  `--oauth` with `--oauth-issuer <url>`, `--oauth-client-id <id>`,
-  `--oauth-client-secret SECRET_NAME` and `--oauth-callback-port <port>` (an
-  http server that you log in to instead of giving a bearer secret),
-  `--tools a,b` (the server allowlist), `--resources` (give templates the
-  server's `read_resource` tool), `--startup-seconds`, `--call-seconds`
+  `--tools a,b` (the server allowlist), `--startup-seconds`, `--call-seconds`
   and `--replace` to overwrite an existing id. The table is written in place,
   keeping the rest of the file, and anything a config load would refuse is
   refused before the file changes. Secrets are named, never given; `add` tells
   you which are not stored yet.
 - `list` prints each server's transport, scope and target, the templates that
-  enable it, the secrets it names that are not stored, whether resources are
-  enabled, and for an OAuth server whether you are logged in (with the access
-  token's remaining lifetime and scope), read without contacting the server.
+  enable it and the secrets it names that are not stored, read without
+  contacting the server.
   `show <id>` prints the full table as a session freezes it, plus the same
   facts.
 - `test <id>` starts or connects to the server the way a session does (same
-  spawn, environment, secret and login path), lists the tools `mcp:<id>` would
-  bind (with `read_resource` when resources are enabled) and the ones left out
-  with the reason, with resources enabled says how many resources and resource
-  templates the server lists, then stops it. A failure exits non-zero with the
-  cause. It calls no model.
-- `login <id> [--scope "<scopes>"] [--remote]` logs in to a server added with
-  `--oauth`. It finds the server's authorization server, prints it and the
-  scope it will request, and opens the authorize URL in your browser; the
-  browser returns to `http://127.0.0.1:<port>/callback` (the table's
-  `oauth_callback_port`, else a free port). `--scope` requests these scopes
-  instead of the discovered ones, which is how you grant more when a tool
-  call says a scope is missing. `--remote` is for a browser on another
-  device, as with `plakd login --remote`: when the authorization server offers
-  the device grant you enter a one-time code there, otherwise you paste back
-  the URL the browser was sent to. A refused device request prints its HTTP
-  status and says it is falling back to paste-back. An advertised device endpoint
-  skipped by policy prints a policy-skip notice and uses paste-back without
-  sending a device request. Over SSH, `login` without `--remote` is
-  refused with that hint. The login is stored under
-  `<PLAK_HOME>/secrets/mcp-oauth/<id>/` and used only for that server's URL.
-  A session never starts a login: when the login expires and cannot be
-  renewed, is revoked, or lacks a scope, the tool call fails and names the
-  `plakd mcp login` command to run.
-- `logout <id> [--local]` revokes the login at the authorization server and
-  removes it here. When a dispatched revocation fails (including HTTP 503), the login is
-  quarantined because the server may already have changed the grant; calls
-  refuse it until a new login or local logout. No record is removed; `--local`
-  removes it here without revoking, and the grant may stay active at the
-  authorization server.
-- `prompts <id>` starts the server the way `test` does and lists its prompts
-  with their arguments. `prompts <id> <prompt> [--arg NAME=VALUE]...` gets one
-  prompt and prints the single user message it expands to: a first line
-  naming the prompt and marking its content as coming from an untrusted
-  server, then each of the server's messages under a `user:` or `assistant:`
-  label. A required argument that is missing, or one the prompt does not
-  take, is refused before the server is asked. It calls no model; only you
-  invoke prompts, never the model.
+  spawn, environment and secret path), lists the tools `mcp:<id>` would
+  bind and the ones left out with the reason, then stops it. A failure exits
+  non-zero with the cause. It calls no model.
 - `enable <id> --template <name> [--tool <t>]...` adds `mcp:<id>` (or one
   `mcp:<id>/<t>` per `--tool`) to that template file's `tools`; `disable`
   removes every entry for the server. Only the `tools` line changes. New

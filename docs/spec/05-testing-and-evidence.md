@@ -883,16 +883,3 @@ current/previous codecs and exact original/receiver owners, no foreground
 adoption or double capacity; actual daemon loss resolves receipts without
 inventing death or resetting lifetime. Install owns restart, durability
 owns publication SIGKILL, wall-clock discovery remains serial.
-
-### 6.5 Opt-In MCP OAuth Interoperability
-
-This is local zero-inference interoperability, never a gate or owner
-credential qualification. Use pinned disposable authorization server/
-browser and test-support builds, isolated homes and local gateways,
-independent metadata/dispatch/effect witnesses and sanitized hashes.
-An alternate state key needs a second explicit binary; absence is
-blocked, not pass. Check split-origin issuer verification, failed
-revocation pre-secret refusal, ignored callback extensions and refused
-duplicate state independently of device preference. Keep no tokens/
-URLs and tear down grants/state on failure too. Tooling runs only
-offline parser/redaction checks, not Compose/browser.

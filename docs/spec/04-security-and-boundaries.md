@@ -579,10 +579,8 @@ references, never values; a trusted project supplies no secrets. Masked
 set and names-only list are local operator actions. Runner names resolve at
 spawn in its own shelf, not the host shelf. Cookie key is private random
 state created exclusively, used only for endpoint cookies and never
-carried; rotation invalidates all cookies. MCP OAuth has one private
-record per server; bind canonical URI, issuer and client, not another
-endpoint. Registered client secrets resolve each use; dynamic issuance
-stays private. Tokens, secrets and registrations never enter config,
+carried; rotation invalidates all cookies. MCP servers authenticate only
+with named secrets read at connect; their values never enter config,
 definition digests, frozen tool records or logs. Optional log targets are
 verified owned regular no-follow opens; unsafe targets degrade logging.
 
@@ -661,9 +659,6 @@ Claude's admission floor is resolution time, not concurrent sample order.
 Codex 401 refresh binds the rejected receipt's exact selection/generation;
 legacy payloads without selection refuse login-required, aren't repaired
 in place or remotely revoked, and a claim restores them only if unsent.
-
-MCP login binds its exact server URI/id and issuer/client, not another
-server's token; refresh never re-sends a tool call.
 
 Under a credential gateway (chapter 01 §7.5) a credential is used only at
 the gateway that holds it. The gateway relays a custodied credential only to
@@ -748,16 +743,8 @@ device-code with server verifier checked against S256; secret codes/
 verifiers are never logged/stored. Show one-time user code only to the
 initiator; cancellation before approval writes no credential.
 
-MCP resource audience equals endpoint ignoring one trailing slash, or
-covers its same-origin path by segment only from that resource's own
-well-known location. Reject ambiguous/normalized paths and unsafe URI
-characters; send published audience exactly without widening token
-delivery. Discovery URLs obey HTTPS/allowed loopback, bounds and no
-redirect/proxy. Metadata issuer must exactly match fetched issuer;
-require PKCE S256 and callback iss. Registered clients require issuer
-pin; send secrets only to advertised, reverified token/device/revocation
-endpoints even across allowed origins. Verification failure sends none
-and retains login, with local logout as remedy.
+An MCP HTTP credential goes only to its configured endpoint URL; the client
+runs no authorization discovery and follows no redirect.
 
 MCP ignores unknown callback parameters but refuses duplicate recognized
 ones, keeping redirect/state/issuer fences. Local uses the chosen

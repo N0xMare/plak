@@ -627,28 +627,18 @@ or token failures caused by the network say to check it and retry. Contract
 drift calls for a newer build, not another login; a turn-time contract refusal
 is an agent failure (exit 5 in `plakd run`) with that same newer-build remedy.
 
-## `plakd mcp login` finds no authorization metadata
+## An MCP stdio server fails to start
 
-Discovery never follows redirects: a well-known metadata URL that redirects
-counts as absent, and any other redirect fails the login.
+The client sends one `initialize` and waits for its answer within the
+server's `startup_seconds`. A server that writes logs to stdout, or a JSON-RPC
+line over 16 MiB, breaks that exchange: send server logs to stderr. `plakd mcp
+test <id>` prints the server's stderr tail with the cause.
 
-## An MCP stdio server falls back to legacy initialization or fails to start
+## An MCP http server answers `401` or `403`
 
-Stdio discovery waits for half the remaining startup time, up to 15 seconds.
-If a fully written discovery probe gets no reply in that window, the client
-tries legacy `initialize` without extending the startup deadline. If a stdout
-line is discarded for exceeding the size or wire budget while the probe is
-in flight, startup fails rather than falling back. Send server logs to stderr.
-
-## MCP Metadata Issuer Mismatch
-
-`authorization server metadata found … but its issuer … differs from expected
-issuer …` means discovery found a document, but its `issuer` is not identical
-to the issuer listed in protected-resource metadata (including a trailing
-slash). Ask the server operator to align those values; plakd will not send
-registration or token requests using that document. This is not missing
-metadata or a resource-path mismatch. Diagnostic URLs omit user information,
-query and fragment.
+Plak sends only the `bearer_secret` and `secret_headers` the table names, and
+never runs an OAuth login. Store a valid token with `plakd secret set <name>`
+and run `plakd mcp test <id>`.
 
 ## `model re-resolution refused: …`
 
@@ -1067,22 +1057,9 @@ which learns from the runtime whether the prompt was recorded and otherwise
 sends the same queued item again under its own identity, exactly once; do not
 resubmit it as a new prompt.
 
-## MCP Resource Mismatch
-
-OAuth discovery requires the published `resource` to share the endpoint's
-scheme, host and port. An origin resource covers `/mcp` only when served at
-`origin/.well-known/oauth-protected-resource`. More generally, path-segment
-coverage (`/mcp` covers `/mcp/x`, not `/mcp2`) is allowed only at the published
-resource's own RFC 9728 well-known URL. plakd normalizes that location by
-stripping one trailing slash from the resource path. Elsewhere, including
-custom challenge and endpoint-path documents, resource and endpoint must be
-equal ignoring one trailing slash. Check both the published resource and the
-location serving it; do not substitute a sibling path or another origin.
-Diagnostics omit user information, query and fragment.
-
-For live MCP testing, use a dedicated `PLAK_HOME` (mode 0700). New `[mcp]`,
-`auth`, `oauth_*` and `resources` configuration keys do not load in earlier
-builds; keep the installed build's home and any running session unchanged.
+For live MCP testing, use a dedicated `PLAK_HOME` (mode 0700). The `[mcp]`
+table and the `auth`, `oauth_*` and `resources` keys of `[mcp_servers.<id>]`
+no longer load; remove them from configuration this build reads.
 
 OpenRouter sessions bound to the older wire-admission identity refuse exact
 reopen with Revalidation after the input-admission derivation changes. Start a
