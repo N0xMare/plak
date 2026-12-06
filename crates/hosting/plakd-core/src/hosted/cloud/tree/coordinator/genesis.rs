@@ -1,0 +1,275 @@
+use std::collections::BTreeMap;
+
+use plakous::sessions::SessionLocator;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::hosted::binding::TargetSelection;
+use crate::hosted::product::{ProductTransaction, SessionRow, line_object};
+use crate::hosted::sessions::{SessionNode, digest_parts};
+use crate::orchestration::protocol::NodeStatus;
+use crate::orchestration::store::conversations::child_id;
+use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
+use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
+
+use super::super::{CreateTree, CreateTreeReceipt, HistorySeed, TreeProjection};
+use super::{
+    Database, Expectations, LineControl, ProductAgentTree, Result, Stream, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, encode, refusal, topology_error,
+};
+
+const GENESIS: &str = "hosted:genesis";
+
+/// Directory projection and terminal Line streams from the same Tree revision.
+#[derive(Serialize)]
+pub struct DirectoryUpdate {
+    /// Latest-wins directory row.
+    pub projection: TreeProjection<Option<Value>>,
+    /// Closed Lines that no longer publish live deltas.
+    pub closed_lines: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GenesisContext {
+    home_id: String,
+    settings_revision: u64,
+    profile_name: Option<String>,
+    seed: Option<HistorySeed>,
+}
+
+impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    pub(super) fn create(
+        &self,
+        tx: &D::Tx<'_>,
+        slot: &mut Option<ProductAgentTree>,
+        request: &CreateTree,
+        operation_id: &str,
+        now: i64,
+    ) -> Result<Value> {
+        let (id, epoch, runner) = (&request.tree_id, &request.profile.epoch, &request.runner);
+        if id != &self.store.claim().tree_id
+            || request.home_id.is_empty()
+            || request.settings_revision == 0
+            || runner.validate().is_err()
+            || !epoch.digest_matches()
+        {
+            return refusal(TopologyErrorCode::SchemaMismatch, "invalid tree genesis");
+        }
+        let canonical = encode(request)?.to_string();
+        let digest = digest_parts(&[operation_id, &canonical]);
+        if let Some(tree) = slot {
+            if tree
+                .operations()
+                .get(GENESIS)
+                .is_some_and(|prior| prior.request_digest == digest)
+            {
+                return encode(CreateTreeReceipt::Created);
+            }
+            return refusal(
+                TopologyErrorCode::RequestKeyConflict,
+                "tree genesis already bound to another create",
+            );
+        }
+        let line = line_for_node(id, id).map_err(topology_error)?;
+        if request.seed.as_ref().is_some_and(|seed| {
+            seed.source_line == line
+                || seed.source_head.parse::<SessionLocator>().is_err()
+                || seed.history_digest.len() != 64
+                || !seed
+                    .history_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            return refusal(
+                TopologyErrorCode::SchemaMismatch,
+                "invalid portable history seed",
+            );
+        }
+        let placement = NodePlacement {
+            runner_id: Some(runner.runner_id.clone()),
+            workspace: Some(NodeWorkspace {
+                root: runner.workspace_root.clone(),
+                cwd: runner.workspace_cwd.clone(),
+            }),
+        };
+        let mut tree = match ProductAgentTree::bootstrap_root_at(
+            id.clone(),
+            id.clone(),
+            "root".to_owned(),
+            runner.workspace_cwd.clone(),
+            epoch.root_tuple.clone(),
+            epoch.writer_mode,
+            placement,
+        ) {
+            Ok(tree) => tree,
+            Err(error) => return refusal(error.code, error.message),
+        };
+        if let Err(error) = tree.install_hosted_genesis(epoch.clone(), line, self.generation()) {
+            return refusal(error.code, error.message);
+        }
+        tree.put_hosted_operation(OperationRecord {
+            operation_id: GENESIS.to_owned(),
+            caller_agent_id: id.clone(),
+            tool_name: "hosted_genesis".to_owned(),
+            request_digest: digest,
+            canonical_request: encode(GenesisContext {
+                home_id: request.home_id.clone(),
+                settings_revision: request.settings_revision,
+                profile_name: request.profile.name.clone(),
+                seed: request.seed.clone(),
+            })?
+            .to_string(),
+            terminal_response: None,
+            terminal_code: None,
+            fold: None,
+        });
+        let now_u64 = now.max(0).unsigned_abs();
+        ProductTransaction::new(tx, &tree).save_session(&SessionRow {
+            id: request.session_id.clone(),
+            revision: 0,
+            create_operation_id: operation_id.to_owned(),
+            workspace_root: runner.workspace_root.to_string_lossy().into_owned(),
+            workspace_identity: digest_parts(&[
+                &runner.runner_id,
+                &runner.workspace_root.to_string_lossy(),
+            ]),
+            created_at: now_u64,
+            updated_at: now_u64,
+            account: None,
+            model: None,
+            effort: None,
+            title: None,
+            source_session_id: None,
+            source_operation_id: None,
+            locator: None,
+            composition: request.profile.composition,
+            target: TargetSelection::default(),
+            frozen_tools: None,
+            carry_intent: None,
+            node: SessionNode::genesis(id),
+            root_profile: None,
+            runner: Some(runner.clone()),
+            title_override: None,
+            archived: false,
+            account_choices: BTreeMap::new(),
+        })?;
+        self.enqueue_create(tx, &tree, id, now)?;
+        *slot = Some(tree);
+        encode(CreateTreeReceipt::Created)
+    }
+
+    pub(super) fn enqueue_create(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+        now: i64,
+    ) -> Result<()> {
+        let context = genesis_context(tree)?;
+        let node = tree.node(id).map_err(topology_error)?;
+        let line = node
+            .line_id
+            .as_ref()
+            .ok_or_else(|| TreeStoreError::corrupt("node has no line"))?;
+        self.enqueue_control(
+            tx,
+            line,
+            &format!("create:{line}"),
+            Expectations::default(),
+            &LineControl::Create {
+                line: line.clone(),
+                operation_id: line_create_id(&tree.tree_id, id),
+                node: Box::new(node.clone()),
+                home_id: context.home_id,
+                settings_revision: context.settings_revision,
+                seed: (id == tree.root_agent_id).then_some(context.seed).flatten(),
+            },
+            now,
+        )
+    }
+
+    pub(super) fn conversation(
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+    ) -> Result<Option<String>> {
+        if id == tree.root_agent_id {
+            return ProductTransaction::new(tx, tree)
+                .root_session_id()
+                .map(Some);
+        }
+        tree.node(id)
+            .map_err(topology_error)?
+            .session_locator
+            .as_ref()
+            .map(|head| {
+                let locator: SessionLocator = head
+                    .parse()
+                    .map_err(|_| TreeStoreError::corrupt("invalid child head"))?;
+                Ok(child_id(
+                    &tree.tree_id,
+                    id,
+                    &locator.session_id().to_string(),
+                    &locator.branch_id().to_string(),
+                ))
+            })
+            .transpose()
+    }
+
+    /// Latest directory projection for Home. A lost publication is repaired
+    /// by reading this snapshot again, not by replaying project RPCs.
+    pub fn directory(&self) -> Result<Option<DirectoryUpdate>> {
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            let product = ProductTransaction::new(tx, tree);
+            let id = product.root_session_id()?;
+            let session = product
+                .session(&id)?
+                .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
+            let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+            let context = genesis_context(tree)?;
+            let projection = TreeProjection {
+                proto: 1,
+                stream: Stream {
+                    src: format!("tree:{}", tree.tree_id),
+                    dst: "home".to_owned(),
+                },
+                revision: tree.revision,
+                body: Some(serde_json::json!({
+                    "session": id,
+                    "node": session.node,
+                    "title": session.title_override.or(session.title),
+                    "workspace": session.workspace_root,
+                    "runner": session.runner,
+                    "profile": context.profile_name,
+                    "status": root.status,
+                    "busy": tree.hosted_active_turn(&root.agent_id).is_some(),
+                    "archived": session.archived,
+                    "created_at": session.created_at,
+                    "updated_at": session.updated_at,
+                })),
+            };
+            let closed_lines = tree
+                .nodes()
+                .values()
+                .filter(|node| node.status == NodeStatus::Closed)
+                .filter_map(|node| node.line_id.as_ref().map(line_object))
+                .collect();
+            Ok(Some(DirectoryUpdate {
+                projection,
+                closed_lines,
+            }))
+        })
+    }
+}
+
+fn genesis_context(tree: &ProductAgentTree) -> Result<GenesisContext> {
+    let genesis = tree
+        .operations()
+        .get(GENESIS)
+        .ok_or_else(|| TreeStoreError::corrupt("missing hosted genesis"))?;
+    serde_json::from_str(&genesis.canonical_request)
+        .map_err(|error| TreeStoreError::corrupt(error.to_string()))
+}

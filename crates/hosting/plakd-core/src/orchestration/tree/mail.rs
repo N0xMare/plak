@@ -1114,42 +1114,6 @@ impl ProductAgentTree {
         Ok(settled)
     }
 
-    pub(super) fn check_mailbox_budget(
-        &self,
-        recipient: &str,
-        body_bytes: usize,
-    ) -> Result<(), TopologyError> {
-        if self.inbound.get(recipient).is_some_and(|inbound| {
-            inbound
-                .iter()
-                .filter(|id| {
-                    self.messages
-                        .get(*id)
-                        .is_some_and(|mail| mail.durable == MailDurableState::Accepted)
-                })
-                .count()
-                >= MAX_MAILBOX_RECORDS
-        }) {
-            return Err(TopologyError::new(
-                TopologyErrorCode::MailboxFull,
-                "recipient mailbox record budget is exhausted",
-            ));
-        }
-        let queued_bytes: usize = self
-            .messages
-            .values()
-            .filter(|mail| mail.durable == MailDurableState::Accepted)
-            .map(|mail| mail.body.len())
-            .sum();
-        if queued_bytes.saturating_add(body_bytes) > MAX_QUEUED_MAIL_BYTES {
-            return Err(TopologyError::new(
-                TopologyErrorCode::MailboxFull,
-                "tree queued-mail byte budget is exhausted",
-            ));
-        }
-        Ok(())
-    }
-
     pub(super) fn inbox_for(&self, caller_id: &str, include_read: bool) -> Vec<InboxMail> {
         let Some(ids) = self.inbound.get(caller_id) else {
             return Vec::new();

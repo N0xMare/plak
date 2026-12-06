@@ -7,6 +7,7 @@
 mod bootstrap;
 #[cfg(not(target_arch = "wasm32"))]
 mod effects;
+pub(crate) mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
 mod ledger;
 #[cfg(test)]
@@ -26,8 +27,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // The tree's only clock is `now_unix_millis`: attempt start and end stamps and
 // candidate seal stamps. Millisecond resolution so
 // `usage.elapsed_ms` is a real measurement rather than whole seconds.
+use crate::orchestration::protocol::MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES;
+use crate::orchestration::protocol::SpawnAgentRequest;
+use plakous::model::PortableToolSchemaV2;
 #[cfg(not(target_arch = "wasm32"))]
-use plakous::model::{PortableToolSchemaV2, now_unix_millis};
+use plakous::model::now_unix_millis;
 #[cfg(not(target_arch = "wasm32"))]
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -39,9 +43,8 @@ use crate::orchestration::epoch::RosterBinding;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::orchestration::protocol::{
     AdoptCandidateRequest, AdoptOutcome, AttemptScopedRequest, ListAgentsRequest,
-    MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES, MAX_DIRECT_CHILDREN, MAX_MAILBOX_RECORDS,
-    MAX_PENDING_SPAWNS, MAX_QUEUED_MAIL_BYTES, MAX_TREE_DEPTH, MAX_TREE_NODES,
-    SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WaitAgentRequest,
+    MAX_DIRECT_CHILDREN, MAX_MAILBOX_RECORDS, MAX_PENDING_SPAWNS, MAX_QUEUED_MAIL_BYTES,
+    MAX_TREE_DEPTH, MAX_TREE_NODES, SendAgentMessageRequest, SubmitResultRequest, WaitAgentRequest,
     WorkspaceIdRequest,
 };
 use crate::orchestration::protocol::{
@@ -57,8 +60,7 @@ use crate::workspace::occupancy_vcs::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use text::errors::{
-    topology_mail_request_invalid_message, topology_output_schema_mismatch_message,
-    topology_submit_request_invalid_message,
+    topology_mail_request_invalid_message, topology_submit_request_invalid_message,
 };
 
 pub use crate::orchestration::protocol::{TopologyError, TreeAdmissionState};
@@ -217,7 +219,6 @@ pub struct SpawnIdentity {
     inputs: Vec<String>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl SpawnIdentity {
     fn admitted(caller_id: &str, request: &SpawnAgentRequest, schema_digest: String) -> Self {
         Self {
@@ -1263,14 +1264,12 @@ impl ProductAgentTree {
         &self.retired_children
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn grant(&self, id: &str) -> Result<&TopologyGrant, TopologyError> {
         self.grants
             .get(id)
             .ok_or_else(|| TopologyError::new(TopologyErrorCode::GrantDenied, "grant is missing"))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn require_live(&self) -> Result<(), TopologyError> {
         match self.state {
             // A stored `restored_paused` reads as live (the reopen law).
@@ -1302,7 +1301,6 @@ impl ProductAgentTree {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn bound_text(&self, value: &str) -> Result<(), TopologyError> {
         if value.len() > MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES {
             return Err(TopologyError::new(
@@ -1342,7 +1340,6 @@ impl ProductAgentTree {
         out
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn collect_subtree(&self, id: &str, out: &mut Vec<String>) {
         out.push(id.to_owned());
         let children: Vec<_> = self
@@ -1470,11 +1467,9 @@ fn copy_id(tree_id: &str, agent_id: &str) -> String {
 }
 
 /// The exact root dialect the portable V2 subset requires.
-#[cfg(not(target_arch = "wasm32"))]
 pub const OUTPUT_SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// The copyable shape quoted by the `spawn_agent` advice and every refusal.
-#[cfg(not(target_arch = "wasm32"))]
 pub const OUTPUT_SCHEMA_EXAMPLE: &str =
     r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#;
 
@@ -1483,7 +1478,6 @@ pub const OUTPUT_SCHEMA_EXAMPLE: &str =
 /// The message is the model's only repair instruction: the Code Mode `exec`
 /// catalog renders nested tools as TypeScript declarations and drops per-field
 /// descriptions, so a content-free code is unrecoverable in that composition.
-#[cfg(not(target_arch = "wasm32"))]
 fn output_schema_error(detail: &str) -> TopologyError {
     TopologyError::new(
         TopologyErrorCode::SchemaMismatch,
@@ -1509,7 +1503,6 @@ fn output_schema_error(detail: &str) -> TopologyError {
 /// handed to the child, so the child is told exactly the closed contract its
 /// `submit_result` is validated against. `additionalProperties: true` is the
 /// one omission that cannot be filled in truthfully, so it is refused by name.
-#[cfg(not(target_arch = "wasm32"))]
 fn normalize_output_schema(value: &mut serde_json::Value, root: bool) -> Result<(), TopologyError> {
     let Some(object) = value.as_object_mut() else {
         return Ok(());
@@ -1563,7 +1556,6 @@ fn normalize_output_schema(value: &mut serde_json::Value, root: bool) -> Result<
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn admit_output_schema(raw: &str) -> Result<(String, String), TopologyError> {
     let mut value: serde_json::Value =
         serde_json::from_str(raw).map_err(|_| output_schema_error("is not JSON"))?;
@@ -1597,7 +1589,6 @@ fn admit_output_schema(raw: &str) -> Result<(String, String), TopologyError> {
     Ok((frozen, schema.digest().to_string()))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_output_json(schema_json: &str, output_json: &str) -> Result<(), TopologyError> {
     let value: serde_json::Value = serde_json::from_str(schema_json).map_err(|_| {
         TopologyError::new(
@@ -1614,7 +1605,7 @@ fn validate_output_json(schema_json: &str, output_json: &str) -> Result<(), Topo
     schema.parse_instance(output_json).map_err(|error| {
         TopologyError::new(
             TopologyErrorCode::SchemaMismatch,
-            topology_output_schema_mismatch_message(&error.to_string()),
+            text::errors::topology_output_schema_mismatch_message(&error.to_string()),
         )
     })?;
     Ok(())
@@ -1673,7 +1664,6 @@ const INBOX_BODY_BYTES: usize = 2048;
 use plakous_host_protocol::topology::MAX_MESSAGE_BYTES;
 
 /// `text` truncated on a character boundary.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn bounded_text(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();

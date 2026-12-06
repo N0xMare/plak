@@ -1,6 +1,7 @@
 import worker, {
     Home as WorkerHome, Tree as WorkerTree, Line as WorkerLine,
 } from "./worker.mjs";
+import { DurableObject } from "cloudflare:workers";
 import { objectStub } from "./adapters.mjs";
 
 // These fixture RPCs never ship in the Worker bundle.
@@ -27,15 +28,169 @@ function inspectable(Base) {
     };
 }
 
-export const Home = inspectable(WorkerHome);
-export const Tree = inspectable(WorkerTree);
-export const Line = inspectable(WorkerLine);
+export class Home extends inspectable(WorkerHome) {
+    socketExpiry() {
+        return this.ctx.storage.sql.exec(
+            "SELECT deadline FROM object_protocol_timer WHERE kind='socket_expiry'",
+        ).one().deadline;
+    }
+
+    socketMetadata() {
+        const socket = this.ctx.getWebSockets().find(socket => socket.deserializeAttachment()?.node);
+        const state = socket.deserializeAttachment();
+        const tag = this.ctx.getTags(socket)[0];
+        const wide = "18446744073709551615";
+        const large = Number.MAX_SAFE_INTEGER;
+        Object.assign(state, { principal: "p".repeat(320), exp: large, retry: large,
+            generation: wide, checked: wide, next: large, rateAt: large, outputAt: large,
+            rate: 59.99999999999999, outputBytes: 8388607.999999999,
+            ids: Array.from({ length: 9 }, () => [wide, wide]),
+            watch: { attachment: large, seq: large, include_archived: true } });
+        Object.assign(state.node, { agent_id: "a".repeat(128), tree_id: "t".repeat(128), line: "l".repeat(64),
+            attachment: large, seq: large, cursor: wide, turn, terminal: turn, live: large,
+            liveStart: large, liveBytes: 65_536, liveOffset: 65_536, baselines: large });
+        return { tag, bytes: new TextEncoder().encode(JSON.stringify(state)).byteLength };
+    }
+    primeRunner() {
+        this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
+            "INSERT INTO home_runner_pin VALUES(?,?,?)", "remote", pin.machine, JSON.stringify(pin),
+        ));
+    }
+
+    readPin() {
+        return JSON.parse(this.ctx.storage.sql.exec("SELECT pin FROM home_runner_pin").one().pin);
+    }
+
+    remember(value) { return this.ctx.storage.put("test-creation", value); }
+    rememberCreation() { return this.ctx.storage.get("test-creation"); }
+
+    pendingDeliveries() {
+        return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM object_protocol_outbox").one().count;
+    }
+
+    alarmDeadline() { return this.ctx.storage.getAlarm(); }
+}
+
+export class Tree extends inspectable(WorkerTree) {
+    #failNextSeed = false;
+
+    tick() { return this.alarm(); }
+    failNextSeed() { this.#failNextSeed = true; }
+
+    async wireAttach(node, read) {
+        const { id, seed } = JSON.parse(read);
+        if (seed && this.#failNextSeed) {
+            this.#failNextSeed = false;
+            throw new Error("fixture live refresh failed");
+        }
+        if (id === "97") throw new Error("fixture attach RPC failed");
+        if (id === "98") return { frames: ["x".repeat(2 * 1024 * 1024 + 1)] };
+        if (id === "99") await new Promise(resolve => setTimeout(resolve, 300));
+        return super.wireAttach(node, read);
+    }
+
+    async deliver(stream, batch, ack) {
+        if (batch[0]?.msg_id === refusedRequestId) {
+            const [frame] = batch;
+            return super.deliver(stream, [{ ...frame, body: { ...frame.body, home_id: "" } }], ack);
+        }
+        if (batch[0]?.msg_id === malformedRequestId) {
+            const replies = await super.deliver(stream, batch, ack);
+            replies[0].body.settlement.body = { kind: "pending" };
+            return replies;
+        }
+        const replies = await super.deliver(stream, batch, ack);
+        if (batch[0]?.msg_id === mismatchedRequestId && !await this.ctx.storage.get("mismatched-receipt")) {
+            await this.ctx.storage.put("mismatched-receipt", true);
+            replies[0].body.msg_id = "not-the-request";
+            return replies;
+        }
+        if (batch[0]?.msg_id !== request.request_id) return replies;
+        // The real Tree and its inbox commit before the fixture loses the reply.
+        const [frame] = batch;
+        check(ack === 0 && batch.length === 1 && stream.dst.startsWith("tree:"), "creation stream");
+        check(frame.proto === 1 && frame.seq === 1 && frame.msg_id === request.request_id
+            && frame.body.kind === "create_tree" && frame.body.session_id !== frame.msg_id
+            && frame.body.session_id !== frame.body.tree_id
+            && stream.dst === "tree:" + frame.body.tree_id && frame.body.runner.runner_id === pin.machine
+            && frame.body.profile.epoch.root_template === "coder",
+        "creation seed and request identity");
+        const previous = await this.ctx.storage.get("create");
+        if (!previous) {
+            check(replies[0]?.body.settlement.body.kind === "created", "real Tree committed genesis");
+            await this.ctx.storage.put("create", frame);
+            return [{ kind: "retry_later" }];
+        }
+        check(JSON.stringify(previous) === JSON.stringify(frame), "creation replay unchanged");
+        return replies;
+    }
+}
+
+const InspectableLine = inspectable(WorkerLine);
+
+export class Line extends DurableObject {
+    #entry;
+
+    constructor(ctx, env) {
+        super(ctx, env);
+        if (!ctx.id.name?.startsWith("line:")) this.#entry = new InspectableLine(ctx, env);
+    }
+
+    admission() { return this.#entry.admission(); }
+    row() { return this.#entry.row(); }
+    stageRevision(revision) { return this.#entry.stageRevision(revision); }
+
+    async deliver(stream, batch, ack) {
+        if (this.#entry) return this.#entry.deliver(stream, batch, ack);
+        const sql = this.ctx.storage.sql;
+        return this.ctx.storage.transactionSync(() => {
+            sql.exec("CREATE TABLE IF NOT EXISTS fake_receipts(seq INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+            sql.exec("CREATE TABLE IF NOT EXISTS fake_line(head TEXT NOT NULL, attempt TEXT, command TEXT, interrupted INTEGER DEFAULT 0, closed INTEGER DEFAULT 0)");
+            return batch.map(frame => {
+                const prior = [...sql.exec("SELECT body FROM fake_receipts WHERE seq=?", frame.seq)][0];
+                if (prior) return JSON.parse(prior.body);
+                const { body, msg_id, seq, expect } = frame;
+                const line = [...sql.exec("SELECT * FROM fake_line")][0];
+                let settlement;
+                if (body.op === "create") {
+                    check(stream.dst === "line:" + body.line && !line, "exact line create");
+                    const head = body.line + "/" + body.line + "/" + checkpoint;
+                    sql.exec("INSERT INTO fake_line(head,attempt) VALUES(?,?)", head, body.node.attempt_id);
+                    settlement = { kind: "applied", body: { line: body.line, head, seed: body.seed } };
+                } else if ((expect.line_head && expect.line_head !== line?.head) ||
+                    (expect.attempt && expect.attempt !== line?.attempt)) {
+                    settlement = { kind: "fenced" };
+                } else {
+                    if (body.op === "interrupt") {
+                        check(body.turn === turn, "exact interrupt");
+                        sql.exec("UPDATE fake_line SET interrupted=1");
+                    } else if (body.op === "close") {
+                        sql.exec("UPDATE fake_line SET closed=1");
+                    } else if (!body.op) {
+                        sql.exec("UPDATE fake_line SET command=?", JSON.stringify(body));
+                    }
+                    settlement = { kind: "applied", body: "accepted" };
+                }
+                const result = { kind: "receipt", body: { proto: 1, admitted_revision: 1, stream, seq, msg_id, settlement } };
+                sql.exec("INSERT INTO fake_receipts VALUES(?,?)", seq, JSON.stringify(result));
+                return result;
+            });
+        });
+    }
+
+    facts() { return this.ctx.storage.sql.exec("SELECT * FROM fake_line").one(); }
+    commands() {
+        return [...this.ctx.storage.sql.exec("SELECT body FROM fake_receipts")]
+            .map(row => JSON.parse(row.body).body.msg_id);
+    }
+    advanceHead() { this.ctx.storage.sql.exec("UPDATE fake_line SET head=head || ':advanced'"); }
+}
 
 const stream = { src: "tree:test", dst: "line:test" };
 const cases = [
-    ["HOME", stub => stub.openWire({ principal: "test", exp: 0 })],
-    ["TREE", stub => stub.attach({ conn: "test", node: "test", cursor: null })],
-    ["LINE", stub => stub.deliver(stream, [])],
+    ["HOME", "smoke", stub => stub.openWire({ principal: "test", exp: 0 })],
+    ["TREE", "tree:smoke", stub => stub.deliver({ src: "home", dst: "tree:smoke" }, [])],
+    ["LINE", "smoke", stub => stub.deliver(stream, [])],
 ];
 
 function check(condition, message) {
@@ -43,22 +198,116 @@ function check(condition, message) {
 }
 
 async function admitted(env, generation, revision, stageRevision) {
-    for (const [name, rpc] of cases) {
-        const stub = objectStub(env[name], "smoke");
+    for (const [name, key, rpc] of cases) {
+        const stub = objectStub(env[name], key);
         const reply = await stub.admission();
         check(reply.kind === "admitted" && reply.generation === generation, name + " admission");
         check(reply.revision === revision, name + " admitted revision");
-        check((await rpc(stub)).kind === "unsupported", name + " stub");
+        const response = await rpc(stub);
+        check(name === "TREE" ? Array.isArray(response) && response.length === 0 :
+            response.kind === (name === "HOME" ? "refused" : "unsupported"), name + " RPC");
         if (name === "HOME") {
             const admin = await stub.admin({ principal: "test", exp: 0 }, { kind: "getSettings" }, null);
-            check(admin.kind === "unsupported", "Home admin stub");
+            check(admin.kind === "refused", "expired non-owner refused");
         }
         check((await stub.admission()).generation === generation, name + " repeated admission lookup");
         const row = await stub.row();
-        check(row.app === name.toLowerCase() && row.generation === generation &&
+        check(row.app === (name === "TREE" ? "plakd.tree" : name.toLowerCase()) && row.generation === generation &&
             row.revision === reply.revision, name + " persisted row");
         if (stageRevision !== undefined) await stub.stageRevision(stageRevision);
     }
+}
+
+const identity = principal => ({ principal, exp: Math.floor(Date.now() / 1000) + 300 });
+const browser = () => identity("test-browser");
+const refusedRequestId = "de68993b-29f6-4b8f-9d26-bfc5d5775b27";
+const malformedRequestId = "bb02163a-3b08-4239-af97-b7769bd2fedd";
+const mismatchedRequestId = "9b27caee-7b0d-43f7-a51e-d5acfdbed503";
+const owner = () => identity("test-owner");
+const pin = { machine: "test-machine", runner_key: "runner-public", host_key: "host-public" };
+const request = {
+    request_id: "00000000-0000-4000-8000-000000000001",
+    runner: { name: "remote", runner_id: pin.machine }, workspace: "/work",
+};
+const settings = principals => ({
+    revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
+    templates: { coder: {
+        account: "openai-api", model: "example-model", composition: "direct", protocol: "auto",
+        description: "Root", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+        delegation: "explicit", requires_native_mint: false, show_model: false,
+    } },
+    prompts: { variant: "parity" }, principals, subagents: false, max_model_rounds: 1,
+    compaction_enabled: false,
+    tools: {
+        web_search_max_uses: 1, web_search_allowed_domains: [],
+        web_search_blocked_domains: [], x_search_allowed_handles: [],
+    },
+});
+
+async function homeInitial(env) {
+    const home = objectStub(env.HOME, "home");
+    const get = { kind: "getSettings" };
+    const put = (expectedRevision, document) => home.admin(owner(), {
+        kind: "putSettings", expectedRevision,
+    }, new Response(JSON.stringify(document)).body);
+    const empty = await home.admin(owner(), get, null);
+    check(empty.status === 200 && empty.headers.get("etag") === '"0"' && await empty.json() === null,
+        "unconfigured settings at initial revision");
+    const first = await put("0", settings([browser().principal]));
+    check(first.status === 204 && first.headers.get("etag") === '"1"', "initial settings CAS");
+    check((await home.admin(browser(), get, null)).kind === "refused", "allowlisted browser is not owner");
+    check((await home.admin({ principal: owner().principal, exp: 0 }, get, null)).kind === "refused",
+        "expired owner refused");
+    check((await home.openWire(browser())).kind === "upgrade", "allowlisted principal can open wire");
+    check((await home.admin(owner(), { kind: "pair", runner: "remote" }, null)).kind === "unsupported", "pair proof stub");
+    await home.primeRunner();
+    check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).kind === "unsupported", "unpair proof stub");
+    check((await home.admin(owner(), { kind: "import" }, null)).kind === "unsupported", "W21 import stub");
+    const mutate = settings([browser().principal]);
+    mutate.runner_pins = { remote: { ...pin, runner_key: "different-public" } };
+    check((await put("1", mutate)).status === 400, "settings cannot change the runner pin");
+    check((await home.readPin()).runner_key === pin.runner_key, "runner pin survived refusal");
+    check((await put("0", settings([]))).status === 412, "stale settings CAS");
+    const second = await put("1", settings([browser().principal, "revoked-next"]));
+    check(second.status === 204 && second.headers.get("etag") === '"2"', "next settings revision");
+
+    const projection = (revision, body) => home.projectDirectory({
+        proto: 1, stream: { src: "tree:directory-test", dst: "home" }, revision, body,
+    });
+    check((await projection(2, { title: "new" })).kind === "applied", "directory projection applied");
+    check((await projection(1, { title: "old" })).kind === "unchanged", "older directory projection ignored");
+    check((await home.directory(browser())).rows[0].body.title === "new", "latest directory row retained");
+    const wide = 0xffff_ffff_ffff_ffffn;
+    check((await projection(wide, { title: "wide counter" })).kind === "applied"
+        && (await home.directory(browser())).rows[0].revision === wide, "directory revision survives RPC exactly");
+
+    const socket = await openSocket(home);
+    const client = wireClient(socket);
+    client.hello();
+    await client.read(frame => frame.frame === "welcome");
+    const close = new Promise(resolve => socket.addEventListener("close", resolve));
+    check((await put("2", settings(["revoked-next"]))).status === 204, "allowlist updated");
+    check((await close).code === 1008, "removed principal's socket closed");
+    check((await home.openWire(browser())).kind === "refused", "removed principal cannot reopen");
+    check((await put("3", settings([browser().principal]))).headers.get("etag") === '"4"', "settings revision monotonic");
+
+    const pending = await home.newSession(browser(), request);
+    check(pending.kind === "pending", "Home cannot report created without a receipt");
+    const admission = await home.admission();
+    await home.remember({ tree: pending.tree_id, homeId: admission.homeId });
+}
+
+async function openSocket(home, verified = browser()) {
+    const { kind, ticket } = await home.openWire(verified);
+    check(kind === "upgrade", "Home issued a wire ticket");
+    const url = "https://home.invalid/wire/" + ticket;
+    const init = { headers: { upgrade: "websocket" } };
+    const upgrade = await home.fetch(url, init);
+    check(upgrade.status === 101 && upgrade.webSocket, "Home upgraded the socket");
+    check((await home.fetch(url, init)).status === 403, "upgrade ticket is single-use");
+    const socket = upgrade.webSocket;
+    socket.accept();
+    return socket;
 }
 
 export const initial = {
@@ -66,20 +315,107 @@ export const initial = {
         check((await worker.fetch(new Request("https://host.invalid"), env)).status === 503,
             "unconfigured ingress must fail closed");
         await admitted(env, 1n, 1n);
+        await homeInitial(env);
     },
 };
 
 export const reopen = {
     async test(_ctrl, env) {
         await admitted(env, 2n, 1n, 2n);
+        const stub = objectStub(env.HOME, "home");
+        const previous = await stub.rememberCreation();
+        const admission = await stub.admission();
+        check(admission.generation === 2n && admission.homeId === previous.homeId, "one admission, stable Home ID");
+        const created = await stub.newSession(browser(), request);
+        check(created.kind === "created" && created.tree_id === previous.tree && created.session_id !== request.request_id,
+            "request resumed the same tree after reset");
+        const replay = await stub.newSession(browser(), request);
+        check(replay.kind === "created" && replay.tree_id === created.tree_id && replay.session_id === created.session_id,
+            "settled request replayed both allocated IDs");
+        const invalid = await stub.newSession(browser(), { ...request, request_id: "invalid" });
+        check(invalid.kind === "refused" && (await stub.admission()).generation === admission.generation,
+            "invalid input does not reset Home");
+        const refused = { ...request, request_id: refusedRequestId };
+        const refusal = await stub.newSession(browser(), refused);
+        check(refusal.kind === "refused" && refusal.code === "schema_mismatch" && refusal.message === "invalid tree genesis",
+            "real Tree's genesis refusal retains code and message");
+        check(JSON.stringify(await stub.newSession(browser(), refused)) === JSON.stringify(refusal),
+            "typed genesis refusal is replayed");
+        const malformed = { ...request, request_id: malformedRequestId };
+        check((await stub.newSession(browser(), malformed)).kind === "refused"
+            && (await stub.newSession(browser(), malformed)).kind === "refused"
+            && await stub.pendingDeliveries() === 0,
+        "unexpected Applied body settles terminally without retrying");
+        const tree = "tree:" + created.tree_id;
+        const treeObject = objectStub(env.TREE, tree);
+        await treeObject.tick(); // Bind the root Line before it can publish observations.
+        const { roster: [root] } = await treeObject.attach({ node: created.tree_id, conn: "test", cursor: null });
+        const line = "line:" + root.line_id;
+        check(await treeObject.projectDeltas({
+            proto: 1, stream: { src: line, dst: tree }, revision: 2, body: [{ text: "new delta" }],
+        }), "real Tree forwarded live deltas");
+        const older = await stub.projectDeltas({
+            proto: 1, stream: { src: tree, dst: "home" }, revision: 1, body: { line, deltas: ["old delta"] },
+        });
+        const latest = await stub.liveDeltas(browser(), tree, line, 1);
+        check(older.kind === "unchanged" && latest.kind === "deltas" && latest.deltas[0].text === "new delta",
+            "live projection is latest-wins");
+        const gap = await stub.liveDeltas(browser(), tree, line, 0);
+        check(gap.kind === "snapshot_required" && gap.revision === 2,
+            "lagging live cursor requires snapshot and supplies its next live cursor");
+        check((await stub.projectDeltas({
+            proto: 1, stream: { src: tree, dst: "home" }, revision: 3,
+            body: { line, deltas: ["x".repeat(65_536)] },
+        })).kind === "snapshot_required", "oversized live delta is not buffered");
+        check((await stub.liveDeltas(browser(), tree, line, 2)).kind === "snapshot_required",
+            "oversized latest batch cannot look like a complete stream");
+
+        const cacheTree = "tree:lru";
+        const cacheFrame = (id, revision) => ({
+            proto: 1, stream: { src: cacheTree, dst: "home" }, revision,
+            body: { line: "line:" + id, deltas: ["update"] },
+        });
+        await stub.closeLiveStream(tree, line);
+        for (let id = 0; id < 64; id++) await stub.projectDeltas(cacheFrame(id, 1));
+        await stub.projectDeltas(cacheFrame(0, 2));
+        await stub.liveDeltas(browser(), cacheTree, "line:1", 0);
+        check((await stub.projectDeltas(cacheFrame(64, 1))).kind === "applied", "LRU admits a new stream");
+        check((await stub.liveDeltas(browser(), cacheTree, "line:1", 0)).kind === "snapshot_required"
+            && (await stub.liveDeltas(browser(), cacheTree, "line:0", 1)).kind === "deltas",
+        "only updates, not reads, refresh LRU recency");
+        await stub.closeLiveStream(cacheTree, "line:0");
+        check((await stub.liveDeltas(browser(), cacheTree, "line:0", 1)).kind === "snapshot_required",
+            "closing a line drops its buffer");
+        await stub.projectDirectory({ ...cacheFrame(64, 9), body: null });
+        check((await stub.liveDeltas(browser(), cacheTree, "line:64", 0)).kind === "snapshot_required",
+            "closing a tree drops remaining line buffers");
+
+        const stop = { request_id: crypto.randomUUID(), tree_id: created.tree_id, turn: "not-the-current-turn" };
+        const stopped = await stub.stopSession(browser(), stop);
+        check(stopped.kind === "rejected" && stopped.code === "attempt_mismatch",
+            "real Tree refused an exact-turn stop against an idle root");
+        check(JSON.stringify(await stub.stopSession(browser(), stop)) === JSON.stringify(stopped),
+            "the same request replays its refusal");
+        check((await stub.stopSession(browser(), { ...stop, turn: "another-turn" })).kind === "conflict",
+            "a retry cannot retarget the stop");
+
+        const mismatched = { ...request, request_id: mismatchedRequestId };
+        const before = Date.now();
+        const pending = await stub.newSession(browser(), mismatched);
+        const deadline = await stub.alarmDeadline();
+        check(pending.kind === "pending" && deadline !== null && deadline >= before + 2_000,
+            "mismatched receipt leaves the request pending and moves its alarm forward");
+        const retried = await stub.newSession(browser(), mismatched);
+        check(retried.kind === "created" && retried.tree_id === pending.tree_id,
+            "a matching replay settles the same creation after the bad receipt");
     },
 };
 
 
 export const newer = {
     async test(_ctrl, env) {
-        for (const [name, rpc] of cases) {
-            const stub = objectStub(env[name], "smoke");
+        for (const [name, key, rpc] of cases) {
+            const stub = objectStub(env[name], key);
             const reply = await stub.admission();
             check(reply.kind === "retry_later" && reply.revision === reply.supportedRevision + 1n,
                 name + " newer admission");
@@ -87,5 +423,488 @@ export const newer = {
             const row = await stub.row();
             check(row.generation === 2n && row.revision === reply.revision, name + " changed newer row");
         }
+        const stub = objectStub(env.HOME, "home");
+        const previous = await stub.rememberCreation();
+        const admission = await stub.admission();
+        const replay = await stub.newSession(browser(), request);
+        check(admission.generation === 3n && replay.kind === "created" && replay.tree_id === previous.tree,
+            "settled request survived another reset");
     },
 };
+
+const treeId = "00000000-0000-4000-8000-000000000201";
+const checkpoint = "00000000-0000-4000-8000-000000000202";
+const turn = "00000000-0000-4000-8000-000000000203";
+const treeKey = "tree:" + treeId;
+
+function treeStub(env) { return objectStub(env.TREE, treeKey); }
+
+async function apply(stub, src, seq, body) {
+    const stream = { src, dst: treeKey };
+    const [reply] = await stub.deliver(stream, [{
+        proto: 1, stream, seq, msg_id: src + ":" + seq, expect: {}, body,
+    }], 0);
+    check(reply?.kind === "receipt" && reply.body.settlement.kind === "applied", "applied tree receipt");
+    return reply.body.settlement.body;
+}
+
+async function roster(stub) {
+    return (await stub.attach({ node: treeId, conn: "test", cursor: null })).roster;
+}
+
+async function topology(stub, seq, name, args) {
+    const [root] = await roster(stub);
+    return apply(stub, "line:" + root.line_id, seq, {
+        kind: "topology", call: name + ":" + seq, attempt: null, tool: { name, args },
+    });
+}
+
+async function epoch() {
+    const body = {
+        root_template: null, root_account: "fixture", root_tuple: "test", root_effort: null,
+        writer_mode: "single_lease", max_depth: 2, max_children: 4, max_nodes: 8,
+        workspace_idle_seconds: 600, workspace_budget_mib: 1024,
+        child_retention_days: 30, child_retention_count: 50,
+        max_attempts: 16, max_agents_per_cell: 8, require_review_evidence: false,
+        transient_resumes: 0, working_set: ["review"], templates_digest: "",
+        root_delegation: "explicit", bind_hints: { pinnable: ["fixture"] },
+        roster: { review: {
+            template: "review", account: "fixture", tuple_id: "test", processing_tier: "Standard",
+            description: "Review", max_tier: "read_only", may_adopt: false,
+            delegation: "explicit",
+            show_model: false,
+        } },
+    };
+    const ordered = value => {
+        if (Array.isArray(value)) return value.map(ordered);
+        if (value !== null && typeof value === "object") {
+            return Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])]));
+        }
+        return value;
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(ordered(body)));
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return { ...body, digest: [...hash].map(byte => byte.toString(16).padStart(2, "0")).join("") };
+}
+
+export const treeCreate = {
+    async test(_ctrl, env) {
+        const stub = treeStub(env);
+        const result = await apply(stub, "home", 1, {
+            kind: "create_tree", home_id: "fixture-home", tree_id: treeId, session_id: treeId,
+            settings_revision: 1, profile: { name: null, epoch: await epoch(), composition: "direct" },
+            runner: { name: "fixture", runner_id: "fixture", workspace_root: "/repo", workspace_cwd: "/repo" },
+        });
+        check(result.kind === "created", "tree genesis receipt");
+        await stub.tick();
+    },
+};
+
+export const treeSpawn = {
+    async test(_ctrl, env) {
+        const stub = treeStub(env);
+        check((await stub.admission()).generation > 1n, "reopened tree");
+        const result = await topology(stub, 1, "spawn_agent", {
+            template: "review", prompt: "review the fixture", tier: "read_only",
+            output_schema_json: '{"type":"object","properties":{}}',
+        });
+        check(result.result.agent_id === "c1", "spawn child");
+        await stub.tick();
+    },
+};
+
+export const treeMail = {
+    async test(_ctrl, env) {
+        const stub = treeStub(env);
+        check((await topology(stub, 2, "send_agent_message", {
+            agent_id: "c1", message: "check the results",
+        })).kind === "refused", "mail to an unreachable child must be refused");
+        await stub.tick();
+    },
+};
+
+export const treeWait = {
+    async test(_ctrl, env) {
+        const stub = treeStub(env);
+        const [, child] = await roster(stub);
+        const line = objectStub(env.LINE, "line:" + child.line_id);
+        const { command } = await line.facts();
+        await apply(stub, "line:" + child.line_id, 1, {
+            kind: "facts", reads: [], records: [{
+                header: {
+                    seq: 1, session_id: child.line_id, branch_id: child.line_id, committed_at_ms: 1,
+                    change: { advanced: { parent: checkpoint, checkpoint, revision: 1, head: "working" } },
+                },
+                facts: [{ command_accepted: {
+                    command_id: JSON.parse(command).command.command_id, kind: { root: { origin: "user_prompt" } },
+                    turn_id: turn, sequence: 1, operation_id: null,
+                } }],
+            }],
+        });
+        const [root] = await roster(stub);
+        check((await apply(stub, "line:" + child.line_id, 2, {
+            kind: "topology", call: "send-root", attempt: child.attempt_id,
+            tool: { name: "send_agent_message", args: { agent_id: root.agent_id, message: "check the results" } },
+        })).result.message_id === "m1", "mail receipt");
+        check((await topology(stub, 3, "wait_agent", {
+            agent_ids: ["c1"], timeout_ms: 60000,
+        })).result.mail[0].message_id === "m1", "returned mail");
+    },
+};
+
+export const treeInterrupt = {
+    async test(_ctrl, env) {
+        const stub = treeStub(env);
+        check((await topology(stub, 4, "wait_agent", {
+            agent_ids: ["c1"], timeout_ms: 60000,
+        })).kind === "pending", "second wait parks after draining mail");
+        check((await topology(stub, 5, "interrupt_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "interrupt receipt");
+        const [, child] = await roster(stub);
+        await objectStub(env.LINE, "line:" + child.line_id).advanceHead();
+        await stub.tick();
+    },
+};
+
+export const treeClose = {
+    async test(_ctrl, env) {
+        const stub = treeStub(env);
+        const [, current] = await roster(stub);
+        const line = "line:" + current.line_id;
+        const home = objectStub(env.HOME, "home");
+        const frame = { proto: 1, stream: { src: line, dst: treeKey }, revision: 1, body: ["live child"] };
+        check(await stub.projectDeltas(frame) && (await home.liveDeltas(browser(), treeKey, line, 0)).kind === "deltas",
+            "bound child has live deltas before closure");
+        check((await topology(stub, 6, "close_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "close receipt");
+        await objectStub(env.LINE, line).advanceHead();
+        await stub.tick();
+        await stub.tick();
+        const [, child] = await roster(stub);
+        const facts = await objectStub(env.LINE, "line:" + child.line_id).facts();
+        check(facts.interrupted === 1 && facts.closed === 1, "controls reached exact line");
+        await apply(stub, line, 3, {
+            kind: "facts",
+            records: [{
+                header: {
+                    seq: 2, session_id: child.line_id, branch_id: child.line_id, committed_at_ms: 2,
+                    change: { advanced: { parent: checkpoint, checkpoint, revision: 2, head: "working" } },
+                },
+                facts: [{ turn_terminal: {
+                    turn_id: turn, command_id: JSON.parse(facts.command).command.command_id,
+                    outcome: { cancelled: { cause: "requested" } },
+                    closed_exchange: true, steering_settled_unapplied: false,
+                    usage: {
+                        model: {
+                            input_tokens: 0, output_tokens: 0, reasoning_tokens: 0,
+                            cached_input_tokens: 0, cache_write_tokens: 0, cost_micros: null,
+                        },
+                        model_operations: 0, model_operations_reporting_usage: 0,
+                        local_tool_attempts: 0, usage_reports_missing_cost: 0,
+                    },
+                } }],
+            }],
+            reads: [[{ Terminal: { branch: child.line_id, checkpoint, turn_id: turn } }, { Terminal: "Other" }]],
+        });
+        check((await roster(stub))[1].status === "closed", "terminal fact finishes the child's closure");
+        for (let attempt = 0; attempt < 10; attempt++) {
+            if ((await home.liveDeltas(browser(), treeKey, line, 0)).kind === "snapshot_required") break;
+            await scheduler.wait(10);
+        }
+        check((await home.liveDeltas(browser(), treeKey, line, 0)).kind === "snapshot_required"
+            && !await stub.projectDeltas({ ...frame, revision: 2 }),
+        "Tree closure clears the child buffer and fences later deltas");
+    },
+};
+
+function wireClient(socket) {
+    const frames = [];
+    let wake;
+    socket.addEventListener("message", event => {
+        frames.push(event.data === "pong" ? "pong" : JSON.parse(event.data));
+        wake?.();
+    });
+    socket.addEventListener("close", () => wake?.());
+    return {
+        socket,
+        frames,
+        req(id, op) { socket.send(JSON.stringify({ frame: "request", id, op })); },
+        hello(proto = 14) { socket.send(JSON.stringify({ frame: "hello", proto, binary_id: "fixture", caps: [] })); },
+        async read(predicate) {
+            const end = Date.now() + 8_000;
+            for (;;) {
+                const at = frames.findIndex(predicate);
+                if (at >= 0) return frames.splice(at, 1)[0];
+                check(socket.readyState === WebSocket.OPEN && Date.now() < end, "timed out waiting for wire frame");
+                await new Promise(resolve => {
+                    const handle = setTimeout(resolve, end - Date.now());
+                    wake = () => { clearTimeout(handle); resolve(); };
+                });
+                wake = null;
+            }
+        },
+    };
+}
+
+function equal(actual, expected, description) {
+    const normalize = value => Array.isArray(value) ? value.map(normalize) :
+        value && typeof value === "object" ? Object.fromEntries(
+            Object.keys(value).sort().map(key => [key, normalize(value[key])])) : value;
+    check(JSON.stringify(normalize(actual)) === JSON.stringify(normalize(expected)), description);
+}
+
+export const wire = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const opened = [];
+        const connect = async verified => {
+            const socket = await openSocket(home, verified);
+            opened.push(socket);
+            return socket;
+        };
+        try {
+            await wire.exercise(env, home, connect);
+        } finally {
+            for (const socket of opened) if (socket.readyState === WebSocket.OPEN) socket.close(1000);
+        }
+    },
+    async exercise(env, home, connect) {
+        const native = JSON.parse(env.NATIVE_WIRE);
+        const old = wireClient(await connect());
+        old.hello(13);
+        equal(await old.read(frame => frame.frame === "refused"), native.version_mismatch, "native version refusal");
+
+        const client = wireClient(await connect());
+        client.hello();
+        const welcome = await client.read(frame => frame.frame === "welcome");
+        const before = await home.admission();
+        check(welcome.proto === 14 && /^[a-f0-9]{12}$/.test(welcome.binary_id) && welcome.state_key === "hosted:" + before.homeId
+            && BigInt(welcome.host_generation) === before.generation, "hosted welcome identity");
+        client.req(7, { op: "host", request: { request: "terminal_list" } });
+        check((await client.read(frame => frame.id === 7)).outcome.refused?.refusal === "unsupported", "terminal is unsupported");
+
+        const request_id = crypto.randomUUID();
+        client.req(2, { op: "new_session", ...request, request_id });
+        const created = (await client.read(frame => frame.id === 2)).outcome.ok;
+        const id = created?.session;
+        check(created?.answer === "created" && /^[0-9a-f-]{36}$/.test(id)
+            && id !== request_id && created.environment === "host", "created with a server UUID after Tree receipt");
+        const node = created.node;
+        const tree = objectStub(env.TREE, "tree:" + node.tree_id);
+        await tree.tick();
+        const { roster: [root] } = await tree.attach({ node: node.agent_id, conn: "fixture", cursor: null });
+        const lineKey = "line:" + root.line_id;
+        const line = objectStub(env.LINE, lineKey);
+
+        client.req(1, { op: "attach", node });
+        const attached = await client.read(frame => frame.id === 1);
+        equal(attached, native.attach, "native first-page attach response");
+        const first = await client.read(frame => frame.frame === "snapshot");
+        const attachment = attached.outcome.ok.attachment;
+        const metadata = await home.socketMetadata();
+        check(/^[a-f0-9]{64}$/.test(metadata.tag), "principal is tagged by digest");
+        check(metadata.bytes < 1900, "worst-case attachment has margin below 2048 bytes: " + metadata.bytes);
+
+        client.req(3, { op: "watch_sessions" });
+        const watch = (await client.read(frame => frame.id === 3)).outcome.ok.attachment;
+        const directory = await client.read(frame => frame.frame === "directory");
+        check(directory.seq === 1 && directory.snapshot && directory.attachment === watch
+            && directory.rows.some(row => row.session === id && row.environment === "host" && !Object.hasOwn(row, "hosted_elsewhere")),
+        "wire directory snapshot");
+        client.req(4, { op: "list_sessions", runner: "bad" });
+        equal((await client.read(frame => frame.id === 4)).outcome.ok.rows, [], "directory filters");
+        client.req(5, { op: "unwatch_sessions", attachment: watch });
+        check((await client.read(frame => frame.id === 5)).outcome.ok.answer === "detached", "directory unwatch");
+
+        const second = wireClient(await connect());
+        second.hello();
+        await second.read(frame => frame.frame === "welcome");
+        second.req(1, { op: "attach", node, retained: first.revision });
+        check((await second.read(frame => frame.id === 1)).outcome.ok.transcript.mode === "replay", "exact reconnect cursor");
+        second.socket.close(1000);
+
+        const draft = crypto.randomUUID();
+        const prompt = { op: "intent", attachment, client_id: draft, blobs: [], intent: { kind: "prompt", body: { text: "hello", images: [] } } };
+        client.req(6, prompt);
+        check((await client.read(frame => frame.id === 6)).outcome.ok?.answer === "accepted", "durable prompt receipt");
+        await client.read(frame => frame.client_id === draft && frame.observation?.kind === "draft_accepted");
+        await tree.tick();
+        check(JSON.parse((await line.facts()).command).command.command_id === draft, "exact Line submission identity");
+        const stream = { src: lineKey, dst: "tree:" + node.tree_id };
+        const fact = async (seq, facts, change, reads = []) => {
+            const [reply] = await tree.deliver(stream, [{
+                proto: 1, stream, seq, msg_id: lineKey + ":" + seq, expect: {},
+                body: { kind: "facts", reads, records: [{
+                    header: { seq, session_id: root.line_id, branch_id: root.line_id, committed_at_ms: seq, change },
+                    facts,
+                }] },
+            }], 0);
+            const settlement = reply?.body?.settlement;
+            check(settlement?.kind === "applied" && settlement.body === seq,
+                "Tree did not publish Line facts: " + JSON.stringify(settlement));
+        };
+        await fact(1, [{ session_created: { operation_id: "fixture-genesis", seeded: false } }],
+            { created: { genesis: checkpoint, revision: 1, line: root.line_id, generation: 1 } });
+        const advanced = (revision, head) => ({ advanced: { parent: checkpoint, checkpoint, revision, head } });
+        await fact(2, [{ command_accepted: { command_id: draft, kind: { root: { origin: "user_prompt" } },
+            turn_id: turn, sequence: 1, operation_id: null } }], advanced(2, "working"));
+        await client.read(frame => frame.observation?.body?.turn_id === turn && frame.observation.body.phase === "admitted");
+        const delta = (counter, text) => tree.projectDeltas({
+            proto: 1, stream, revision: 0x1000000 + counter, body: [{ kind: "text", turn, text }],
+        });
+        check(await delta(1, "Café ☕"), "Tree forwarded the first Line text chunk");
+        const provisional = await client.read(frame => frame.frame === "snapshot" && frame.live_rows.length === 1);
+        check(provisional.live_rows[0].len === 9, "initial provisional row reports UTF-8 length");
+        check(await delta(2, "!"), "Tree forwarded the contiguous Line text chunk");
+        equal((await client.read(frame => frame.observation?.kind === "transcript_stream")).observation,
+            native.stream, "native UTF-8 live append");
+        client.frames.splice(0, client.frames.length);
+        check(await delta(4, "not contiguous"), "Tree forwarded a live batch with a gap");
+        await client.read(frame => frame.frame === "snapshot" && frame.items.some(item => item.row.text === "not contiguous"));
+        check(!client.frames.some(frame => frame.observation?.kind === "transcript_stream"), "gapped delta re-seeded, not appended");
+
+        const first_entry = crypto.randomUUID();
+        const range = { first_ordinal: 0, count: 1, first_entry, last_entry: first_entry };
+        await fact(3, [{ history_appended: {
+            turn_id: turn, segment: "conversation", ...range, tool_results: [],
+        } }], advanced(3, "working"), [[
+            { Items: { branch: root.line_id, checkpoint, ...range } },
+            { Items: [{ actor: "Assistant", harness_authored: false, parts: [{ Text: "Café ☕!" }] }] },
+        ]]);
+        const transcript = await client.read(frame => frame.frame === "snapshot"
+            && frame.items.some(item => item.row.text === "Café ☕!"));
+        const key = transcript.items.find(item => item.row.text === "Café ☕!").key;
+        client.req(8, { op: "read_transcript_row", attachment, row: key, offset: 3 });
+        equal(await client.read(frame => frame.id === 8), {
+            ...native.row_read, id: 8,
+        }, "native UTF-8 row-read response");
+        await tree.failNextSeed();
+        check(await delta(5, "after commit"), "Tree forwarded text after a mid-turn commit");
+        await client.read(frame => frame.frame === "snapshot"
+            && frame.items.some(item => item.row.text === "after commit"));
+        let after = before;
+        let ping = 10;
+        for (const quiet of [2_000, 4_000, 8_000, 12_000, 16_000]) {
+            await new Promise(resolve => setTimeout(resolve, quiet));
+            client.socket.send("ping");
+            await client.read(frame => frame === "pong");
+            client.req(ping, { op: "ping" });
+            check((await client.read(frame => frame.id === ping)).outcome.ok.answer === "pong", "v14 ping after idle");
+            ping++;
+            after = await home.admission();
+            if (after.generation > before.generation) break;
+        }
+        check(after.generation > before.generation && after.homeId === before.homeId, "Home hibernated with an open wire socket");
+        check(await delta(6, "after wake"), "Tree forwarded text after hibernation");
+        await client.read(frame => frame.frame === "snapshot"
+            && frame.items.some(item => item.row.text === "after wake"));
+        client.req(6, prompt); // exact same connection id, including after hibernation
+        client.req(20, prompt); // a fresh wire id, but the same durable draft
+        check((await client.read(frame => frame.id === 20)).outcome.ok?.duplicate === true, "draft replay recovered receipt");
+        await tree.tick();
+        check((await line.commands()).filter(msg => msg === draft).length === 1
+            && !client.frames.some(frame => frame.id === 6), "no duplicate dispatch or wire response");
+
+        client.req(21, { op: "intent", attachment, intent: { kind: "interrupt" }, blobs: [] });
+        check((await client.read(frame => frame.id === 21)).outcome.ok?.answer === "accepted", "rehydrated exact-turn interrupt");
+        await tree.tick();
+        check((await line.facts()).interrupted === 1, "exact interrupt reached Line");
+        const outcome = { turn_terminal: { turn_id: turn, command_id: draft, outcome: { cancelled: { cause: "requested" } },
+            closed_exchange: true, steering_settled_unapplied: false, usage: {
+                model: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0 },
+                model_operations: 0, model_operations_reporting_usage: 0, local_tool_attempts: 0, usage_reports_missing_cost: 0,
+            } } };
+        await fact(4, [outcome], advanced(4, "quiescent"));
+        check(await tree.rootTurn() === null, "terminal cleared the exact root turn");
+        const terminal = frame => frame.observation?.body?.phase === "cancelled";
+        check((await client.read(terminal)).observation.body.turn_id === turn, "one exact terminal");
+        await fact(4, [outcome], advanced(4, "quiescent")); // transport replay of the same terminal
+        client.req(22, { op: "ping" });
+        await client.read(frame => frame.id === 22);
+        check(!client.frames.some(terminal), "terminal is not re-emitted");
+
+        const gap = wireClient(await connect());
+        gap.hello();
+        await gap.read(frame => frame.frame === "welcome");
+        gap.req(1, { op: "attach", node, retained: first.revision });
+        check((await gap.read(frame => frame.id === 1)).outcome.ok.transcript.mode === "first_page", "stale cursor replaced");
+        check((await gap.read(frame => frame.frame === "snapshot")).revision.revision > first.revision.revision, "fresh snapshot after gap");
+        gap.socket.close(1000);
+
+        client.req(23, { op: "stop_session", session: id });
+        check((await client.read(frame => frame.id === 23)).outcome.ok?.answer === "stopped", "idle session stop");
+        client.req(24, { op: "release_session", session: id });
+        check((await client.read(frame => frame.id === 24)).outcome.ok?.answer === "released", "release only unloads");
+        await client.read(frame => frame.frame === "detached" && frame.attachment === attachment);
+        client.socket.close(1000);
+
+        const expiry = Math.floor(Date.now() / 1000) + 3;
+        const expiring = await connect({ ...browser(), exp: expiry });
+        const idle = wireClient(expiring);
+        idle.hello();
+        await idle.read(frame => frame.frame === "welcome");
+        check(await home.socketExpiry() === expiry * 1000, "earliest JWT expiry has a durable timer row");
+        const closed = await new Promise(resolve => expiring.addEventListener("close", resolve, { once: true }));
+        check(closed.code === 1008, "idle socket closed at Access expiry");
+
+        await exerciseWireBounds(connect, node);
+    },
+};
+
+function wireClosed(socket) {
+    return new Promise(resolve => {
+        const timeout = setTimeout(() => resolve({ code: -1, reason: "timeout" }), 12_000);
+        socket.addEventListener("close", event => { clearTimeout(timeout); resolve(event); }, { once: true });
+    });
+}
+
+async function exerciseWireBounds(connect, node) {
+    const welcome = async () => {
+        const client = wireClient(await connect());
+        client.hello();
+        await client.read(frame => frame.frame === "welcome");
+        return client;
+    };
+    const silent = wireClient(await connect());
+    const timeout = wireClosed(silent.socket);
+    const client = await welcome();
+    for (let id = 10; id < 90; id += 4) {
+        client.req(id, { op: "ping" });
+        check((await client.read(frame => frame.id === id)).outcome.ok?.answer === "pong", "holes do not close the wire");
+    }
+    client.req(97, { op: "attach", node });
+    check((await client.read(frame => frame.id === 97)).outcome.refused?.refusal === "session_unavailable",
+        "attach RPC failure answers its request");
+    client.req(99, { op: "attach", node });
+    client.req(99, { op: "attach", node });
+    const first = await client.read(frame => frame.id === 99);
+    const second = await client.read(frame => frame.id === 99);
+    check([first, second].some(frame => frame.outcome.ok?.answer === "attached")
+        && [first, second].some(frame => frame.outcome.refused?.refusal === "malformed"), "in-flight duplicate is malformed");
+    client.socket.close(1000);
+
+    const longInput = await welcome();
+    const limit = wireClosed(longInput.socket);
+    longInput.socket.send("x".repeat(16 * 1024 * 1024 + 1));
+    check((await limit).reason === "input queue full", "input byte limit");
+
+    const flood = await welcome();
+    const queued = wireClosed(flood.socket);
+    flood.req(99, { op: "attach", node });
+    for (let id = 100; id < 120; id++) flood.req(id, { op: "ping" });
+    check((await queued).reason === "input queue full", "input queue count limit");
+
+    const output = await welcome();
+    const backlog = wireClosed(output.socket);
+    output.req(98, { op: "attach", node });
+    check((await backlog).reason === "output queue full", "output byte limit");
+
+    const rate = await welcome();
+    const throttled = wireClosed(rate.socket);
+    for (let id = 1; id <= 80 && rate.socket.readyState === WebSocket.OPEN; id++) {
+        rate.req(id, { op: "ping" });
+        const response = await Promise.race([rate.read(frame => frame.id === id).catch(() => null), throttled]);
+        if (!response?.outcome?.ok) break;
+    }
+    check((await throttled).reason === "message rate", "message rate limit");
+    check((await timeout).code === 1008 && silent.frames.some(frame => frame.frame === "refused" && frame.kind === "malformed"),
+        "hello deadline sends a malformed refusal");
+}

@@ -1,0 +1,216 @@
+use plakous::sessions::{
+    SessionLocator,
+    feed::{FeedFact, FeedRecord, FeedTurnOutcome},
+};
+
+use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
+use crate::orchestration::tree::CommandFact;
+
+use super::super::{LineFacts, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
+use super::waits::ReceiptEnd;
+use super::{
+    Database, NodeLineId, ProductAgentTree, ProductTransaction, Result, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, Value, encode, refusal,
+};
+
+impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    pub(super) fn project(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        facts: &LineFacts,
+        now: i64,
+    ) -> Result<Value> {
+        let Some(node) = tree.hosted_line_node(line) else {
+            return refusal(TopologyErrorCode::GrantDenied, "unbound line");
+        };
+        let Some(head) = node.session_locator.as_ref() else {
+            return refusal(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "line has no admitted genesis",
+            );
+        };
+        let head: SessionLocator = head
+            .parse()
+            .map_err(|_| TreeStoreError::corrupt("invalid line head"))?;
+        let node = node.agent_id.clone();
+        let id = Self::conversation(tx, tree, &node)?
+            .ok_or_else(|| TreeStoreError::corrupt("missing line conversation"))?;
+        let product = ProductTransaction::new(tx, tree);
+        let views = product.views(&id)?.unwrap_or_else(SessionViews::empty);
+        let intents = if node == tree.root_agent_id {
+            product.intents(&id)?
+        } else {
+            ProductIntents::default()
+        };
+        if facts.records.len() > MAX_LINE_FACT_RECORDS || facts.reads.len() > MAX_LINE_FACT_READS {
+            return fact_fault(
+                tree,
+                &node,
+                TopologyErrorCode::BoundExceeded,
+                "line fact batch exceeds bound",
+            );
+        }
+        let mut cursor = views.cursor;
+        let start = facts
+            .records
+            .iter()
+            .position(|record| record.header().seq > cursor)
+            .unwrap_or(facts.records.len());
+        let records = &facts.records[start..];
+        for header in facts.records.iter().map(FeedRecord::header) {
+            if header.session_id != head.session_id() || header.branch_id != head.branch_id() {
+                return fact_fault(
+                    tree,
+                    &node,
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "foreign line feed",
+                );
+            }
+        }
+        for record in records {
+            let header = record.header();
+            if Some(header.seq) != cursor.checked_next() {
+                return fact_fault(
+                    tree,
+                    &node,
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "noncontiguous line feed",
+                );
+            }
+            cursor = header.seq;
+        }
+        if records.is_empty() {
+            return encode(cursor);
+        }
+        let mut reads = ReadCache::default();
+        for (request, answer) in &facts.reads {
+            reads.insert(*request, answer.clone());
+        }
+        let projection = match projector::project(views, &intents, records, &reads) {
+            Ok(projection) => projection,
+            Err(error) => {
+                return fact_fault(
+                    tree,
+                    &node,
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    error.to_string(),
+                );
+            }
+        };
+        for record in records {
+            let header = record.header();
+            for fact in record.facts() {
+                match fact {
+                    FeedFact::CommandAccepted {
+                        command_id,
+                        turn_id,
+                        ..
+                    } => {
+                        tree.hosted_command_fact(
+                            &node,
+                            command_id.as_str(),
+                            CommandFact::Accepted,
+                            turn_id.map(|turn| turn.to_string()),
+                            header.seq.get(),
+                        );
+                        if let Some(turn) = turn_id {
+                            self.interrupt_withdrawn_start(
+                                tx,
+                                tree,
+                                &node,
+                                command_id.as_str(),
+                                &turn.to_string(),
+                                now,
+                            )?;
+                        }
+                    }
+                    FeedFact::CommandRejected { command_id, .. } => {
+                        tree.hosted_command_fact(
+                            &node,
+                            command_id.as_str(),
+                            CommandFact::Rejected,
+                            None,
+                            header.seq.get(),
+                        );
+                    }
+                    FeedFact::HistoryAppended { tool_results, .. } if !tool_results.is_empty() => {
+                        self.finalize_topology_receipts(
+                            tx,
+                            tree,
+                            &node,
+                            ReceiptEnd::History(tool_results),
+                        )?;
+                    }
+                    FeedFact::TurnTerminal {
+                        command_id,
+                        turn_id,
+                        outcome,
+                        usage,
+                        closed_exchange,
+                        ..
+                    } => {
+                        self.finalize_topology_receipts(
+                            tx,
+                            tree,
+                            &node,
+                            ReceiptEnd::Terminal {
+                                turn: &turn_id.to_string(),
+                                closed: *closed_exchange,
+                                recovering: matches!(outcome, FeedTurnOutcome::RecoveryRequired),
+                            },
+                        )?;
+                        tree.hosted_terminal(
+                            &node,
+                            command_id.as_str(),
+                            &turn_id.to_string(),
+                            *outcome,
+                            *usage,
+                            header.committed_at_ms,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(checkpoint) = projector::record_checkpoint(record) {
+                tree.hosted_set_head(
+                    &node,
+                    SessionLocator::new(header.session_id, header.branch_id, checkpoint),
+                );
+            }
+        }
+        for abandoned in &projection.abandonments {
+            self.finalize_topology_receipts(
+                tx,
+                tree,
+                &node,
+                ReceiptEnd::Terminal {
+                    turn: &abandoned.turn_id.to_string(),
+                    closed: false,
+                    recovering: false,
+                },
+            )?;
+        }
+        tree.seed_feed_cursor(&head.session_id().to_string(), cursor.get());
+        ProductTransaction::new(tx, tree).save_line_views(
+            &id,
+            &node,
+            &projection.writes,
+            &projection.views.state,
+        )?;
+        self.settle_waits(tx, tree, now)?;
+        tree.hosted_prune_commands();
+        encode(cursor)
+    }
+}
+
+fn fact_fault(
+    tree: &mut ProductAgentTree,
+    node: &str,
+    code: TopologyErrorCode,
+    message: impl Into<String>,
+) -> Result<Value> {
+    tree.hosted_line_refused(node);
+    refusal(code, message)
+}

@@ -21,6 +21,7 @@ use crate::orchestration::tree::{
 use crate::orchestration::store::rows::{Row, delete_row, write_row};
 
 /// One persisted tree's maps at this revision and grant.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct TreeImage {
     /// Diagnostic only; validity always comes from the revision and grant.
     #[cfg(not(target_arch = "wasm32"))]

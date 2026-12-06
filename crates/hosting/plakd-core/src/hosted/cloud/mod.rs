@@ -1,10 +1,12 @@
 //! Hosted object protocol and durable timers. Network I/O and alarm
 //! publication run outside the local SQL transaction.
 
+pub mod home;
 mod protocol;
 mod revision;
 pub mod sql;
 mod timers;
+pub mod tree;
 
 pub use protocol::{
     Acknowledgement, Delivery, Envelope, Expectations, Object, ObjectTransaction, Receipt,

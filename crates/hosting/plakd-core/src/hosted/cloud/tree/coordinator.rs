@@ -1,0 +1,500 @@
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::hosted::product::{self, ProductTransaction, line_object};
+use crate::orchestration::protocol::TopologyErrorCode;
+use crate::orchestration::store::DoTreeStore;
+use crate::orchestration::tree::{
+    AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStore, TreeStoreError,
+};
+
+use super::{
+    ControlReply, LineControl, Submission, TopologyReply, TreeDelivery, TreeFrame, TreeRequest,
+};
+use crate::hosted::cloud::sql::Database;
+use crate::hosted::cloud::{
+    Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
+    Receipt, RevisionCodec, Settlement, Stream,
+};
+
+mod genesis;
+mod projection;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+mod topology;
+mod waits;
+
+pub use genesis::DirectoryUpdate;
+
+type Result<T> = std::result::Result<T, TreeStoreError>;
+const BATCH_LIMIT: usize = 32;
+
+/// Coordinator held only for the current Durable Object activation.
+pub struct TreeCoordinator<D> {
+    store: DoTreeStore<D>,
+    object: Object,
+}
+
+impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    /// Admit one generation, rebuild timers and reconcile durable state
+    /// before accepting work. A Tree wake does not imply a Line owner died.
+    pub fn open(tree_id: String, database: D, now: i64) -> Result<Self> {
+        let (store, object) = DoTreeStore::open_object(
+            tree_id.clone(),
+            database,
+            now.max(0).unsigned_abs(),
+            format!("tree:{tree_id}"),
+            RevisionCodec::initial(1),
+            now,
+        )?;
+        let coordinator = Self { store, object };
+        if coordinator.store.exists(&tree_id)? {
+            coordinator.store.update_with(|tx, tree| {
+                tree.reopen_coordinator();
+                coordinator.rebuild_wait_timers(tx, tree)?;
+                coordinator.rebuild_child_start_timers(tx, tree)?;
+                Ok(())
+            })?;
+        }
+        Ok(coordinator)
+    }
+
+    /// Object admission generation (a local custody fence, not an RPC fence).
+    pub fn generation(&self) -> u64 {
+        self.store.generation()
+    }
+
+    /// Admitted Tree storage revision, distinct from the wire codec revision.
+    pub fn schema_revision(&self) -> u64 {
+        self.store.schema_revision()
+    }
+
+    /// Apply one stream batch in order. An error leaves earlier receipts
+    /// committed and retryable under their original sequence.
+    pub fn deliver(
+        &self,
+        stream: &Stream,
+        batch: &[Envelope],
+        ack: i64,
+        now: i64,
+    ) -> Result<Vec<Delivery>> {
+        if batch.len() > BATCH_LIMIT || batch.iter().any(|frame| frame.stream != *stream) {
+            return Err(TreeStoreError::corrupt("invalid tree delivery batch"));
+        }
+        let mut replies = Vec::with_capacity(batch.len());
+        for envelope in batch {
+            let delivery = self.store.coordinate(|tx, tree| {
+                let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+                let revision = tree.as_ref().map(|tree| tree.revision);
+                protocol
+                    .receive(
+                        envelope,
+                        ack,
+                        |_, expect| {
+                            Ok(expect
+                                .tree_revision
+                                .is_none_or(|value| Some(value) == revision))
+                        },
+                        |_, frame, _| self.apply(tx, tree, frame, now).map_err(operation),
+                    )
+                    .map_err(product::protocol_error)
+            })?;
+            let stop = !matches!(delivery, Delivery::Receipt(_));
+            replies.push(delivery);
+            if stop {
+                break;
+            }
+        }
+        Ok(replies)
+    }
+
+    fn apply(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut Option<ProductAgentTree>,
+        frame: &Envelope,
+        now: i64,
+    ) -> Result<Value> {
+        let Ok(request) = decode::<TreeRequest>(&frame.body) else {
+            return refusal(TopologyErrorCode::SchemaMismatch, "invalid Tree request");
+        };
+        if let TreeRequest::CreateTree(create) = request {
+            if frame.stream.src != "home" {
+                return refusal(TopologyErrorCode::GrantDenied, "line cannot create a tree");
+            }
+            return self.create(tx, tree, &create, &frame.msg_id, now);
+        }
+        let Some(tree) = tree.as_mut() else {
+            return refusal(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "tree genesis is not published",
+            );
+        };
+        if frame.stream.src == "home" {
+            return match request {
+                TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
+                TreeRequest::InterruptRoot { turn } => {
+                    let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+                    if tree.hosted_active_turn(&root.agent_id) != Some(turn.as_str()) {
+                        return refusal(TopologyErrorCode::AttemptMismatch, "root turn changed");
+                    }
+                    let line = root
+                        .line_id
+                        .as_ref()
+                        .ok_or_else(|| TreeStoreError::corrupt("root line missing"))?;
+                    self.enqueue_control(
+                        tx,
+                        line,
+                        &format!("root-interrupt:{}", frame.msg_id),
+                        Expectations::default(),
+                        &LineControl::Interrupt { turn },
+                        now,
+                    )?;
+                    encode(ControlReply::Accepted)
+                }
+                TreeRequest::CloseNode { caller, target } => {
+                    let request = crate::orchestration::protocol::AttemptScopedRequest {
+                        agent_id: target,
+                        expected_attempt_id: None,
+                    };
+                    match self.control_nodes(
+                        tx,
+                        tree,
+                        &caller,
+                        &request,
+                        &frame.msg_id,
+                        true,
+                        now,
+                    )? {
+                        Ok(_) => encode(ControlReply::Accepted),
+                        Err(error) => refusal(error.code, error.message),
+                    }
+                }
+                TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
+                    Ok(epoch) => encode(epoch),
+                    Err(error) => refusal(error.code, error.message),
+                },
+                _ => refusal(TopologyErrorCode::GrantDenied, "Home sent a line request"),
+            };
+        }
+        let Some(line) = frame
+            .stream
+            .src
+            .strip_prefix("line:")
+            .and_then(|line| NodeLineId::parse(line).ok())
+        else {
+            return refusal(TopologyErrorCode::GrantDenied, "unknown tree stream source");
+        };
+        match request {
+            TreeRequest::Topology(call) => self.topology(tx, tree, &line, &call, now),
+            TreeRequest::Facts(facts) => self.project(tx, tree, &line, &facts, now),
+            _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
+        }
+    }
+
+    fn submit(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        submission: &Submission,
+        now: i64,
+    ) -> Result<Value> {
+        let id = ProductTransaction::new(tx, tree).root_session_id()?;
+        let node = tree.root_agent_id.clone();
+        if matches!(
+            tree.node(&node).map_err(topology_error)?.status,
+            crate::orchestration::protocol::NodeStatus::Closed
+                | crate::orchestration::protocol::NodeStatus::RecoveryRequired
+        ) {
+            return refusal(
+                TopologyErrorCode::RecipientRecoveryRequired,
+                "root line cannot accept submissions",
+            );
+        }
+        if let Some(prior) =
+            ProductTransaction::new(tx, tree).submission(&id, &submission.command_id)?
+        {
+            if prior == *submission {
+                return encode(&submission.command_id);
+            }
+            return refusal(
+                TopologyErrorCode::RequestKeyConflict,
+                "command id is bound to a different submission",
+            );
+        }
+        if plakous::agent::CommandId::new(&submission.command_id).is_err()
+            || submission.queue_item_revision > i64::MAX.unsigned_abs()
+            || submission.submitted_at_ms > i64::MAX.unsigned_abs()
+        {
+            return refusal(TopologyErrorCode::SchemaMismatch, "invalid root submission");
+        }
+        let command = AgentCommand::intent(
+            &submission.command_id,
+            &node,
+            None,
+            AgentCommandKind::RootBatch,
+            &submission.canonical_command,
+            Vec::new(),
+        );
+        let known = tree.command(&command.command_id).is_some();
+        tree.hosted_prune_commands();
+        if let Err(error) = tree.record_command(command) {
+            let code = if error.code == TopologyErrorCode::OperationRecoveryRequired {
+                TopologyErrorCode::RequestKeyConflict
+            } else {
+                error.code
+            };
+            return refusal(code, error.message);
+        }
+        let product = ProductTransaction::new(tx, tree);
+        product.submit(&id, submission)?;
+        if !known
+            && tree
+                .node(&node)
+                .map_err(topology_error)?
+                .session_locator
+                .is_some()
+        {
+            let effect = product.command_effect(&submission.command_id, Some(&id))?;
+            product.enqueue_effect(&self.object, &effect, now)?;
+        }
+        encode(&submission.command_id)
+    }
+
+    /// Reconcile the exact outbox head and its product effect receipt in
+    /// one publication. A fenced command is never queued again.
+    pub fn acknowledge(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
+        self.store.update_with(|tx, tree| {
+            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+            // Dispatch on the committed outbox head, not on untrusted receipt contents.
+            let head = protocol
+                .pending(&receipt.stream.dst, 1)
+                .map_err(product::protocol_error)?;
+            if head
+                .first()
+                .is_some_and(|frame| frame.seq == receipt.seq && frame.body.get("op").is_some())
+            {
+                return protocol
+                    .acknowledge(receipt, now, |_, frame, receipt| {
+                        self.reconcile_control(tx, tree, frame, receipt, now)
+                            .map_err(operation)
+                    })
+                    .map_err(product::protocol_error);
+            }
+            let (result, effect) = ProductTransaction::new(tx, tree).acknowledge_receipt(
+                &self.object,
+                receipt,
+                now,
+            )?;
+            if let Some((effect, outcome)) = effect {
+                if outcome != ControlReply::Accepted {
+                    tree.withdraw_command(&effect.command.command_id);
+                    if outcome == ControlReply::OutcomeUnknown
+                        || (effect.command.kind == AgentCommandKind::Start
+                            && tree.node(&effect.command.recipient).is_ok_and(|node| {
+                                node.status == crate::orchestration::protocol::NodeStatus::Pending
+                            }))
+                    {
+                        tree.hosted_line_refused(&effect.command.recipient);
+                        self.settle_waits(tx, tree, now)?;
+                    }
+                }
+            }
+            Ok(result)
+        })
+    }
+
+    /// Consume due local wait timers and read due outbox heads. The RPCs
+    /// must run outside the local transaction; only their receipt acks settle.
+    pub fn alarm(&self, now: i64) -> Result<Vec<TreeDelivery>> {
+        let timers = self
+            .store
+            .outbox_due(&self.object, now, BATCH_LIMIT as u32)?;
+        let mut pending = Vec::new();
+        for timer in timers {
+            match &timer.effect {
+                DueTimer::Redelivery { dst, seq } => {
+                    let (ack, frames) = self.store.outbox_pending(&self.object, dst, 1)?;
+                    if let Some(envelope) =
+                        frames.into_iter().next().filter(|frame| frame.seq == *seq)
+                    {
+                        pending.push(TreeDelivery { envelope, ack });
+                    }
+                }
+                DueTimer::Local {
+                    kind: LocalTimerKind::WaitAgent,
+                    key,
+                } => {
+                    self.expire_wait(&timer, key, now)?;
+                }
+                DueTimer::Local {
+                    kind: LocalTimerKind::ChildStart,
+                    key,
+                } => pending.extend(self.dispatch_child_start(&timer, key, now)?),
+                DueTimer::Local { .. } => {
+                    return Err(TreeStoreError::corrupt("unknown tree timer"));
+                }
+            }
+        }
+        Ok(pending)
+    }
+
+    /// Postpone a still-pending delivery after a transport failure.
+    pub fn retry_at(&self, dst: &str, seq: i64, deadline: i64) -> Result<bool> {
+        self.store
+            .reschedule_redelivery(&self.object, dst, seq, deadline)
+    }
+
+    /// Time to program the platform alarm after the transaction commits.
+    pub fn next_alarm(&self) -> Result<Option<i64>> {
+        self.store.outbox_next_alarm(&self.object)
+    }
+
+    /// Verify that an ephemeral observation came from a bound Line.
+    pub fn has_line(&self, source: &str) -> Result<bool> {
+        use crate::orchestration::protocol::NodeStatus;
+
+        let Some(line) = source
+            .strip_prefix("line:")
+            .and_then(|value| NodeLineId::parse(value).ok())
+        else {
+            return Ok(false);
+        };
+        Ok(self
+            .store
+            .load(&self.store.claim().tree_id)?
+            .is_some_and(|tree| {
+                tree.rows().hosted_line_node(&line).is_some_and(|node| {
+                    node.status != NodeStatus::Closed && node.session_locator.is_some()
+                })
+            }))
+    }
+
+    /// Latest committed attachment baseline. An exact cursor needs no frame.
+    pub fn attach(&self, node: &str, cursor: Option<u64>) -> Result<Option<TreeFrame>> {
+        self.store.update_with(|tx, tree| {
+            let _ = tree.node(node).map_err(topology_error)?;
+            if cursor == Some(tree.revision) {
+                return Ok(None);
+            }
+            let conversation = Self::conversation(tx, tree, node)?;
+            let views = conversation
+                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+                .transpose()?
+                .flatten();
+            let roster = tree
+                .preorder_ids()
+                .into_iter()
+                .filter_map(|id| tree.nodes().get(&id).cloned())
+                .collect();
+            Ok(Some(TreeFrame {
+                sequence: tree.revision,
+                node: node.to_owned(),
+                roster,
+                transcript: views
+                    .into_iter()
+                    .flat_map(|view| view.rows.into_values())
+                    .collect(),
+                state: tree.state,
+            }))
+        })
+    }
+
+    /// Render a wire viewport in the same transaction as its committed cursor.
+    pub fn wire_attach(
+        &self,
+        node: &str,
+        read: &crate::hosted::cloud::home::wire::AttachmentRead,
+    ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
+        use crate::hosted::cloud::home::wire::Viewport;
+        use plakous_host_protocol::views::transcript::TranscriptScope;
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            let Ok(record) = tree.node(node) else {
+                return Ok(None);
+            };
+            let id = Self::conversation(tx, tree, node)?;
+            let mut views = id
+                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+                .transpose()?
+                .flatten();
+            let rows = views
+                .as_mut()
+                .map(|view| std::mem::take(&mut view.rows))
+                .unwrap_or_default();
+            Viewport {
+                scope: if node == tree.root_agent_id {
+                    TranscriptScope::Root
+                } else {
+                    TranscriptScope::Agent(node.to_owned())
+                },
+                revision: tree.revision,
+                line: record.line_id.as_ref().map(line_object),
+                node_key: &format!("{}:{node}", tree.tree_id),
+                active: tree.hosted_active_turn(node),
+                latest: views
+                    .as_ref()
+                    .and_then(|view| view.state.last_root_turn.as_ref()),
+                rows,
+            }
+            .render(read)
+            .map(Some)
+            .map_err(|error| TreeStoreError::corrupt(error.to_string()))
+        })
+    }
+
+    /// The exact root turn used to fence a non-attached stop at Tree admission.
+    pub fn root_turn(&self) -> Result<Option<String>> {
+        self.store.coordinate(|_, tree| {
+            Ok(tree.as_ref().and_then(|tree| {
+                tree.hosted_active_turn(&tree.root_agent_id)
+                    .map(str::to_owned)
+            }))
+        })
+    }
+
+    fn enqueue_control(
+        &self,
+        tx: &D::Tx<'_>,
+        line: &NodeLineId,
+        id: &str,
+        expect: Expectations,
+        control: &LineControl,
+        now: i64,
+    ) -> Result<()> {
+        self.object
+            .bind(tx)
+            .and_then(|protocol| {
+                protocol.enqueue(&line_object(line), id, expect, now, |_| {
+                    Ok(serde_json::to_value(control)?)
+                })
+            })
+            .map_err(product::protocol_error)?;
+        Ok(())
+    }
+}
+
+fn encode(value: impl Serialize) -> Result<Value> {
+    serde_json::to_value(value).map_err(|error| TreeStoreError::corrupt(error.to_string()))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T> {
+    T::deserialize(value).map_err(|error| TreeStoreError::corrupt(error.to_string()))
+}
+
+fn operation(error: TreeStoreError) -> Error {
+    Error::Operation(Box::new(error))
+}
+
+fn refusal(code: TopologyErrorCode, message: impl Into<String>) -> Result<Value> {
+    encode(TopologyReply::Refused {
+        code,
+        message: message.into(),
+    })
+}
+
+fn topology_error(error: crate::orchestration::tree::TopologyError) -> TreeStoreError {
+    TreeStoreError::unavailable(error.message)
+}

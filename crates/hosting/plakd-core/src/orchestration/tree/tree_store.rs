@@ -49,6 +49,15 @@ pub enum TreeStoreErrorKind {
     },
     /// Rows came back that do not decode as a tree.
     Corrupt,
+    /// The command's message identity is already pending or settled.
+    MessageIdInUse,
+    /// The store was opened by a newer build and could not be admitted.
+    NewerRevision {
+        /// Stored format revision.
+        stored: u64,
+        /// Maximum supported format revision.
+        readable: u64,
+    },
     /// Another host process holds the tree's custody; nothing was written.
     HostedElsewhere(Box<TreeHostedElsewhere>),
     /// The write's custody claim no longer holds the tree: it was released or
@@ -141,6 +150,8 @@ impl std::fmt::Display for TreeStoreError {
     }
 }
 
+impl std::error::Error for TreeStoreError {}
+
 impl From<TreeStoreError> for TopologyError {
     fn from(error: TreeStoreError) -> Self {
         let code = if error.kind == TreeStoreErrorKind::StorageFull {
@@ -161,10 +172,16 @@ impl From<String> for TreeStoreError {
 /// A tree as its rows came back: no reopen law applied yet. Only
 /// [`ProductAgentTree::reopen`] turns one into a live tree, so a caller
 /// cannot forget the law.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PersistedTree(pub(super) ProductAgentTree);
 
 impl PersistedTree {
+    pub(crate) fn hosted_publication(tree: &ProductAgentTree) -> Self {
+        let mut tree = tree.clone();
+        tree.stored_revision = tree.revision;
+        Self(tree)
+    }
+
     /// Attaches local retirement summaries without restoring the child runtimes.
     #[must_use]
     pub fn with_retired_children(mut self, rows: BTreeMap<String, super::RetiredChild>) -> Self {
@@ -255,6 +272,10 @@ impl PersistedTree {
     #[must_use]
     pub fn rows(&self) -> &ProductAgentTree {
         &self.0
+    }
+
+    pub(crate) fn into_rows(self) -> ProductAgentTree {
+        self.0
     }
 }
 

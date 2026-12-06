@@ -203,10 +203,6 @@ impl ProductAgentTree {
         epoch.digest = epoch.compute_digest();
     }
 
-    /// Refusal shown after stop-all until the next admitted root prompt.
-    pub const TREE_STOPPED_REFUSAL: &str = "delegation is stopped for this turn; send a new prompt after all agents \
-         have retired, or resolve any recovery-required agents first";
-
     /// Whether the tree is quiescent enough for a successor epoch: no spawn
     /// mid-mint and no live descendant.
     #[must_use]

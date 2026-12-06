@@ -4160,6 +4160,10 @@ the native host on a different substrate; it is not a second runtime.
   cannot read the written revision requires a fresh hosted home.
 - **Generations, deploys and timers.** Each object records its schema
   revision and advances its durable generation in one admission row.
+  Each class uses the owning store's admission identity and storage
+  revision, including for the protocol kernel's tables. The tree object
+  admits through its tree store. The protocol codec revision is separate
+  from these storage revisions.
   The runner host instance is the object key and admitted generation in
   the form `<key>:<generation>`. The object rebuilds from its storage on
   every wake; in-memory tasks, sockets and streams are never authority.
@@ -4169,11 +4173,35 @@ the native host on a different substrate; it is not a second runtime.
   transaction that performs its effect; a redelivery timer is deleted when
   its receipt is acknowledged. Timer rows belong to the generation that
   wrote them; at admission a successor deletes its predecessor's rows and
-  derives the timers its committed state needs.
+  derives the timers its committed state needs. The tree may rebuild local
+  wait and child-start timers in a second generation-checked transaction
+  before serving requests. If it resets between transactions, the next
+  admission repeats the rebuild from the unchanged tree state.
 - **Providers.** Line objects call the credential gateway. Hosted lines
   require gateway protocol v3 and its recovery locator; a reset after
   possible dispatch reattaches or settles as `OutcomeUnknown` under
   chapter 01 §5.5 and never redispatches.
+- **Wire.** The home object holds the session directory index and every
+  browser socket, and serves client protocol 14 over hibernating
+  WebSockets at `/wire` using the version 14 frames of section 4.4. Welcome
+  carries the stable hosted state key and Home's durable admission
+  generation. The generation advances on activation because the earlier
+  activation's live cache is gone. A hibernating socket keeps the
+  generation it was welcomed with and refreshes its view on wake. Directory requests
+  read the home's index, which tree objects update as latest-wins rows.
+  `new_session` is idempotent on `request_id` and answers `created` after
+  the new tree object's receipt. The owning tree renders the bounded
+  committed viewport. Home relays it and frames live text against a
+  bounded, evictable text segment; recovery never invents missing text.
+  Socket metadata holds identity, expiry, attachments, cursors and
+  bounded delivery accounting, not transcript text or queued requests.
+  The earliest socket JWT expiry is a durable timer; Home sweeps
+  expired sockets on alarm and checks expiry before each message.
+  An exact retained committed revision can be reused; an unavailable
+  revision or live gap gets a fresh snapshot. Rows report `environment: host`
+  and never `hosted_elsewhere`; `release_session` only unloads. Console
+  configuration, credential, login and terminal requests answer
+  `unsupported`.
 - **Not hosted.** Code Mode, JavaScript and Python cells, MCP servers,
   operator terminals, the web fetch tool, host-local files and VCS, home
   skills and the telemetry store are absent; their requests refuse

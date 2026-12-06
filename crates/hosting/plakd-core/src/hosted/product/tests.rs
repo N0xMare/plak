@@ -5,8 +5,8 @@ use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed:
 use plakous_host_protocol::topology::WriterMode;
 
 use crate::hosted::binding::{CompositionSelection, TargetSelection};
+use crate::hosted::cloud::Delivery;
 use crate::hosted::cloud::sql::{self, Bind, Database as _, NativeDatabase, Sql};
-use crate::hosted::cloud::{Acknowledgement, Delivery, Receipt, RevisionCodec};
 use crate::hosted::sessions::SessionNode;
 use crate::hosted::sessions::projector::{Lane, RowKey, SubmissionKind};
 use crate::orchestration::epoch::OrchestrationSnapshot;
@@ -80,7 +80,7 @@ impl Line {
                             "INSERT INTO applied VALUES(?1)",
                             &[Bind::Text(&effect.command.command_id)],
                         )?;
-                        Ok(serde_json::Value::Null)
+                        Ok(serde_json::to_value(EffectOutcome::Accepted)?)
                     },
                 )
             })
@@ -252,16 +252,12 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
         .unwrap();
     let (reopened, object) = open(&path);
     assert!(store.product_session(ROOT).is_err());
-    assert!(store.with_outbox(&object, |p| p.pending("x", 1)).is_err());
+    assert!(store.outbox_pending(&object, "x", 1).is_err());
     let root_line = line_object(&staged[0].line_id);
     let child_line = line_object(&staged[1].line_id);
     assert_eq!(root_line, format!("line:{ROOT_LINE}"));
     assert_eq!(child_line, format!("line:{CHILD_LINE}"));
-    let pending = |dst: &str| {
-        reopened
-            .with_outbox(&object, |p| p.pending(dst, 10))
-            .unwrap()
-    };
+    let pending = |dst: &str| reopened.outbox_pending(&object, dst, 10).unwrap().1;
     let decoded = |frames: &[Envelope]| {
         frames
             .iter()
@@ -298,16 +294,75 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     let second = receipt(child.receive(&child_frames[1]));
     assert_eq!(receipt(child.receive(&child_frames[0])), first);
     assert_eq!(child.applied(), ["a-child", "b-child"]);
-    let acknowledge = |receipt: &Receipt| {
+    let Settlement::Applied(body) = &first.settlement else {
+        panic!("line did not apply the exact command");
+    };
+    let outcome = serde_json::from_value::<EffectOutcome>(body.clone()).unwrap();
+    assert_eq!(outcome, EffectOutcome::Accepted);
+
+    let tree = reopened.load(ROOT).unwrap().unwrap().into_rows();
+    let duplicate = reopened.save_product_with(&tree, reopened.claim(), |product| {
+        product.enqueue_effect(&object, &staged[1], 50)
+    });
+    assert_eq!(
+        duplicate.unwrap_err().kind,
+        crate::orchestration::tree::TreeStoreErrorKind::MessageIdInUse
+    );
+    let aborted = reopened.save_product_with(&tree, reopened.claim(), |product| {
+        let (result, effect) = product.acknowledge_receipt(&object, &first, 60)?;
+        assert_eq!(result, Acknowledgement::Settled);
+        assert_eq!(effect, Some((staged[1].clone(), outcome)));
+        Err::<(), _>(TreeStoreError::unavailable(
+            "publication aborted after receipt settlement",
+        ))
+    });
+    assert!(aborted.is_err());
+    let (reopened, object) = open(&path);
+    let pending = |dst: &str| reopened.outbox_pending(&object, dst, 10).unwrap().1;
+    let has_product_receipt = |id: &str| {
         reopened
-            .with_outbox(&object, |p| p.acknowledge(receipt, 60, |_, _, _| Ok(())))
+            .read_with(|tx| {
+                Ok(tx.optional(
+                "SELECT identity FROM identity_bindings WHERE identity=?1 AND kind='delivery'",
+                &[Bind::Text(&format!("plak:effect-receipt:{id}"))], |_| Ok(()),
+            )?.is_some())
+            })
             .unwrap()
     };
+    assert_eq!(
+        reopened.outbox_pending(&object, &child_line, 10).unwrap().0,
+        0
+    );
+    assert_eq!(pending(&child_line), child_frames);
+    assert!(!has_product_receipt("a-child"));
+    let acknowledge = |receipt: &Receipt| {
+        reopened
+            .save_product_with(&tree, reopened.claim(), |product| {
+                product.acknowledge_receipt(&object, receipt, 60)
+            })
+            .unwrap()
+            .1
+            .0
+    };
     assert_eq!(acknowledge(&second), Acknowledgement::Skipped);
+    assert!(!has_product_receipt("b-child"));
     assert_eq!(acknowledge(&first), Acknowledgement::Settled);
     assert_eq!(decoded(&pending(&child_line)), staged[2..]);
+    assert_eq!(
+        reopened.outbox_pending(&object, &child_line, 10).unwrap().0,
+        1
+    );
+    assert!(has_product_receipt("a-child"));
+    assert_eq!(acknowledge(&first), Acknowledgement::Skipped);
+    let (_, applied_again) = reopened
+        .save_product_with(&tree, reopened.claim(), |product| {
+            product.acknowledge_effect(&staged[1], &first.msg_id, outcome)
+        })
+        .unwrap();
+    assert!(!applied_again);
     assert_eq!(acknowledge(&second), Acknowledgement::Settled);
     assert_eq!(pending(&child_line), Vec::<Envelope>::new());
+    assert!(has_product_receipt("b-child"));
     assert_eq!(decoded(&pending(&root_line)), staged[..1]);
     assert_eq!(
         reopened.product_intents(ROOT).unwrap().submissions,

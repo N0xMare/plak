@@ -3,6 +3,8 @@
 #![cfg(target_arch = "wasm32")]
 
 mod database;
+mod home;
+mod tree;
 
 use js_sys::Function;
 use plakd_core::hosted::cloud::sql::{Error, SchemaStep, Sql, admit};
@@ -16,11 +18,9 @@ const WRITE_REVISION: u64 = 1;
 /// for that revision; a newer store answers `retry_later` without a write.
 const READABLE_REVISION: u64 = 1;
 
-/// Stable admission identity for each class's store.
+/// Classes that still use the placeholder admission store.
 #[wasm_bindgen]
 pub enum ObjectKind {
-    Home,
-    Tree,
     Line,
 }
 
@@ -40,8 +40,6 @@ pub struct AdmissionReply {
 pub fn admit_object(host: Function, kind: ObjectKind) -> Result<AdmissionReply, JsError> {
     let database = DoDatabase::new(host)?;
     let app = match kind {
-        ObjectKind::Home => "home",
-        ObjectKind::Tree => "tree",
         ObjectKind::Line => "line",
     };
     match admit(

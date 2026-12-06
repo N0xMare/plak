@@ -1,0 +1,542 @@
+use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
+
+use plakd_wire_types::{PlakExtension, v14};
+use plakous_host_protocol::observation::{Delivery, ObservationClass, TurnLifecycle, TurnPhase};
+use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptRow, TranscriptScope};
+use plakous_host_protocol::wire::{
+    AttachmentId, ClientDraftId, FramedTranscriptRow, RequestId, RequestRefusal, WireError,
+};
+use plakous_host_protocol::{SessionIntent, SessionObservation};
+use serde::{Deserialize, Serialize};
+
+use super::{answer, refused, text};
+use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
+
+/// Internal request for an exact attachment and last delivered cursor.
+#[derive(Deserialize)]
+pub struct AttachmentRead {
+    attachment: AttachmentId,
+    generation: String,
+    id: Option<String>,
+    retained: Option<v14::RetainedRevision>,
+    cursor: Option<String>,
+    turn: Option<String>,
+    terminal: Option<String>,
+    seq: u64,
+    history: Option<HistoryRead>,
+    seed: Option<LineDelta>,
+}
+
+/// The Line's unkeyed live projection.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LineDelta {
+    /// One UTF-8 assistant text segment, fenced to a turn.
+    Text(LiveText),
+}
+
+/// Text before it is assigned to a v14 presentation row.
+#[derive(Deserialize)]
+pub struct LiveText {
+    turn: String,
+    text: String,
+}
+
+// Native provisional rows also use the upper half of the key space, away
+// from committed feed sequence numbers.
+const LIVE_ROW: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
+
+/// One read scoped to the active attachment.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HistoryRead {
+    Older { cursor: v14::HistoryCursor },
+    Row { row: RowKey, offset: u64 },
+}
+
+/// Current committed cursor and encoded socket frames.
+#[derive(Serialize)]
+pub struct AttachmentView {
+    cursor: String,
+    seq: u64,
+    line: Option<String>,
+    turn: Option<String>,
+    terminal: Option<String>,
+    baseline: bool,
+    live_bytes: Option<u64>,
+    frames: Vec<String>,
+}
+
+pub(in crate::hosted::cloud) struct Viewport<'a> {
+    pub scope: TranscriptScope,
+    pub revision: u64,
+    pub line: Option<String>,
+    pub node_key: &'a str,
+    pub active: Option<&'a str>,
+    pub latest: Option<&'a LastRootTurn>,
+    pub rows: BTreeMap<RowKey, TranscriptRow>,
+}
+
+impl Viewport<'_> {
+    pub fn render(self, read: &AttachmentRead) -> Result<AttachmentView, WireError> {
+        let generation = read.generation.parse::<u64>().map_err(|_| invalid())?;
+        let id = read
+            .id
+            .as_deref()
+            .map(str::parse::<RequestId>)
+            .transpose()
+            .map_err(|_| invalid())?;
+        let live = read
+            .seed
+            .as_ref()
+            .map(|LineDelta::Text(seed)| seed)
+            .filter(|seed| Some(seed.turn.as_str()) == self.active);
+        let token = self.token(&read.generation, "committed")?;
+        let revision = v14::RetainedRevision {
+            host_generation: generation,
+            revision: self.revision,
+            token: if live.is_some() {
+                self.token(&read.generation, "live")?
+            } else {
+                token.clone()
+            },
+        };
+        let cursor = self.revision.to_string();
+        let mut seq = read.seq;
+        let mut frames = Vec::new();
+        let mut baseline = false;
+        let terminal = self.latest.filter(|latest| latest.outcome.is_some());
+        if let Some(history) = &read.history {
+            frames = self.history(
+                read.attachment,
+                id.ok_or_else(invalid)?,
+                history,
+                &revision.token,
+            )?;
+        } else if read.cursor.as_ref() != Some(&cursor) || id.is_some() || live.is_some() {
+            let replay = read.retained.as_ref() == Some(&revision);
+            if let Some(id) = id {
+                frames.push(answer(
+                    id,
+                    v14::AnswerV14::Attached {
+                        attachment: read.attachment,
+                        transcript: if replay {
+                            v14::AttachTranscript::Replay {
+                                from: revision.clone(),
+                                to: revision.clone(),
+                            }
+                        } else {
+                            v14::AttachTranscript::FirstPage
+                        },
+                    },
+                )?);
+            }
+            if !replay {
+                baseline = true;
+                let mut page = page(&self.rows, None, &token)?;
+                let live_rows = if let Some(seed) = live {
+                    page.items.push(v14::PageItem {
+                        key: LIVE_ROW,
+                        row: FramedTranscriptRow(TranscriptRow::assistant(seed.text.clone())),
+                        truncated_bytes: None,
+                    });
+                    vec![v14::LiveRowLength {
+                        row: LIVE_ROW,
+                        len: seed.text.len() as u64,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                frames.push(text(&v14::HostFrameV14::Snapshot(v14::Baseline {
+                    attachment: read.attachment,
+                    scope: self.scope,
+                    revision,
+                    part: 0,
+                    last: true,
+                    items: page.items,
+                    has_older: page.cursor.is_some(),
+                    older_rows: page.older_rows,
+                    older_bytes: page.older_bytes,
+                    older_cursor: page.cursor,
+                    live_rows,
+                }))?);
+            }
+            // Initial attach seeds the terminal watermark from the baseline.
+            // A repair reports a new terminal once, even if admission and
+            // settlement coalesced into one observation.
+            if let Some(latest) = terminal
+                && id.is_none()
+                && Some(latest.turn_id.as_str()) != read.terminal.as_deref()
+                && let Some(outcome) = latest.outcome
+            {
+                seq += 1;
+                frames.push(lifecycle(
+                    read.attachment,
+                    seq,
+                    &latest.turn_id,
+                    match outcome {
+                        LastRootOutcome::Completed => TurnPhase::Completed,
+                        LastRootOutcome::Failed => TurnPhase::Failed,
+                        LastRootOutcome::Cancelled => TurnPhase::Cancelled,
+                        LastRootOutcome::RecoveryRequired => TurnPhase::RecoveryRequired,
+                    },
+                )?);
+            }
+            if read.turn.as_deref() != self.active || id.is_some() {
+                if let Some(turn) = self.active {
+                    seq += 1;
+                    frames.push(lifecycle(read.attachment, seq, turn, TurnPhase::Admitted)?);
+                }
+                seq += 1;
+                frames.push(event(
+                    read.attachment,
+                    seq,
+                    SessionObservation::SetBusy(self.active.is_some()),
+                )?);
+            }
+        }
+        Ok(AttachmentView {
+            cursor,
+            seq,
+            line: self.line,
+            turn: self.active.map(str::to_owned),
+            terminal: terminal
+                .map(|turn| turn.turn_id.clone())
+                .or_else(|| read.terminal.clone()),
+            baseline,
+            live_bytes: live.map(|seed| seed.text.len() as u64),
+            frames,
+        })
+    }
+
+    fn token(&self, generation: &str, scope: &str) -> Result<String, WireError> {
+        let digest = crate::hosted::sessions::digest_parts(&[
+            self.node_key,
+            self.line.as_deref().unwrap_or_default(),
+            generation,
+            scope,
+        ]);
+        digest
+            .get(..32)
+            .and_then(|key| uuid::Uuid::parse_str(key).ok())
+            .map(|key| key.to_string())
+            .ok_or_else(invalid)
+    }
+
+    fn history(
+        &self,
+        attachment: AttachmentId,
+        id: RequestId,
+        read: &HistoryRead,
+        token: &str,
+    ) -> Result<Vec<String>, WireError> {
+        match read {
+            HistoryRead::Older { cursor } => {
+                let before = cursor
+                    .0
+                    .strip_prefix(token)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .and_then(|key| serde_json::from_str::<RowKey>(key).ok())
+                    .filter(|key| self.rows.contains_key(key));
+                let Some(before) = before else {
+                    return Ok(vec![text(&v14::HostFrameV14::Response {
+                        id,
+                        outcome: v14::Outcome::Refused(Box::new(v14::RequestRefusal::Draft(
+                            v14::RequestRefusalV14::CursorExpired,
+                        ))),
+                    })?]);
+                };
+                let page = page(&self.rows, Some(before), token)?;
+                Ok(vec![
+                    answer(id, v14::AnswerV14::HistoryStarted)?,
+                    text(&v14::HostFrameV14::HistoryPage {
+                        attachment,
+                        id,
+                        part: 0,
+                        last: true,
+                        items: page.items,
+                        has_older: page.cursor.is_some(),
+                        older_rows: page.older_rows,
+                        older_bytes: page.older_bytes,
+                        older_cursor: page.cursor,
+                    })?,
+                ])
+            }
+            HistoryRead::Row { row, offset } => {
+                let result = self.rows.get(row).and_then(body).and_then(|body| {
+                    let start = usize::try_from(*offset).ok()?;
+                    if !body.is_char_boundary(start) {
+                        return None;
+                    }
+                    let end =
+                        body.floor_char_boundary(start.saturating_add(32 * 1024).min(body.len()));
+                    Some(v14::AnswerV14::TranscriptRow {
+                        row: *row,
+                        offset: *offset,
+                        end: end as u64,
+                        text: body[start..end].to_owned(),
+                        last: end == body.len(),
+                    })
+                });
+                Ok(vec![if let Some(result) = result {
+                    answer(id, result)?
+                } else {
+                    refused(
+                        id,
+                        RequestRefusal::Malformed {
+                            detail: "invalid transcript row or offset".into(),
+                        },
+                    )?
+                }])
+            }
+        }
+    }
+}
+
+fn lifecycle(
+    attachment: AttachmentId,
+    seq: u64,
+    turn: &str,
+    phase: TurnPhase,
+) -> Result<String, WireError> {
+    event(
+        attachment,
+        seq,
+        SessionObservation::TurnLifecycle(TurnLifecycle {
+            turn_id: turn.to_owned(),
+            phase,
+            model_error_kind: None,
+            http_status: None,
+            usage_limit: None,
+        }),
+    )
+}
+
+fn event(
+    attachment: AttachmentId,
+    seq: u64,
+    observation: SessionObservation<PlakExtension>,
+) -> Result<String, WireError> {
+    let class = observation.class();
+    let observation = v14::Observation::unchanged(observation).ok_or_else(invalid)?;
+    event_frame(attachment, seq, class, observation)
+}
+
+/// Frame bounded Line deltas; malformed delta batches require a baseline.
+pub fn live(
+    attachment: AttachmentId,
+    mut seq: u64,
+    deltas: Vec<v14::Observation>,
+) -> Result<Vec<String>, WireError> {
+    deltas
+        .into_iter()
+        .map(|observation| {
+            if !matches!(
+                &observation,
+                v14::Observation::Draft(
+                    v14::ObservationV14::TranscriptStream(_)
+                        | v14::ObservationV14::TranscriptToolStream { .. }
+                )
+            ) {
+                return Err(invalid());
+            }
+            if let v14::Observation::Draft(v14::ObservationV14::TranscriptStream(delta)) =
+                &observation
+                && delta.offset.checked_add(delta.text.len() as u64) != Some(delta.end)
+            {
+                return Err(invalid());
+            }
+            seq += 1;
+            event_frame(
+                attachment,
+                seq,
+                ObservationClass::Event(Delivery::Droppable),
+                observation,
+            )
+        })
+        .collect()
+}
+
+/// Frame a contiguous Line chunk at the provisional row's delivered offset.
+pub fn live_text(
+    attachment: AttachmentId,
+    seq: u64,
+    offset: u64,
+    delta: LineDelta,
+) -> Result<String, WireError> {
+    let LineDelta::Text(delta) = delta;
+    let end = offset
+        .checked_add(delta.text.len() as u64)
+        .ok_or_else(invalid)?;
+    event_frame(
+        attachment,
+        seq,
+        ObservationClass::Event(Delivery::Droppable),
+        v14::Observation::Draft(v14::ObservationV14::TranscriptStream(
+            v14::TranscriptStream {
+                row: LIVE_ROW,
+                offset,
+                end,
+                text: delta.text,
+            },
+        )),
+    )
+}
+
+fn event_frame(
+    attachment: AttachmentId,
+    seq: u64,
+    class: ObservationClass,
+    observation: v14::Observation,
+) -> Result<String, WireError> {
+    text(&v14::HostFrameV14::Event {
+        attachment,
+        seq,
+        class,
+        observation: Box::new(observation),
+        client_id: None,
+        blobs: Vec::new(),
+    })
+}
+
+fn invalid() -> WireError {
+    WireError::Malformed("invalid hosted viewport".into())
+}
+
+/// Correlate the product's durable admission with the originating composer.
+pub fn draft_accepted(
+    attachment: AttachmentId,
+    seq: u64,
+    client_id: ClientDraftId,
+    draft: &str,
+) -> Result<String, WireError> {
+    let observation = v14::Observation::unchanged(SessionObservation::DraftAccepted(
+        SessionIntent::Prompt(draft.into()),
+    ))
+    .ok_or_else(invalid)?;
+    text(&v14::HostFrameV14::Event {
+        attachment,
+        seq,
+        class: ObservationClass::Addressed,
+        observation: Box::new(observation),
+        client_id: Some(client_id),
+        blobs: Vec::new(),
+    })
+}
+
+struct Page {
+    items: Vec<v14::PageItem>,
+    older_rows: u64,
+    older_bytes: u64,
+    cursor: Option<v14::HistoryCursor>,
+}
+
+fn page(
+    rows: &BTreeMap<RowKey, TranscriptRow>,
+    before: Option<RowKey>,
+    token: &str,
+) -> Result<Page, WireError> {
+    let mut page = Page {
+        items: Vec::new(),
+        older_rows: 0,
+        older_bytes: 0,
+        cursor: None,
+    };
+    let mut size = 0;
+    for (&key, row) in rows
+        .range((Unbounded, before.map_or(Unbounded, Excluded)))
+        .rev()
+    {
+        if size < v14::PAGE_TARGET_BYTES {
+            let mut row = row.clone();
+            let truncated_bytes = body_mut(&mut row).and_then(|body| {
+                let end = body.floor_char_boundary((24 * 1024).min(body.len()));
+                let removed = body.len() - end;
+                body.truncate(end);
+                (removed > 0).then_some(removed as u64)
+            });
+            let item = v14::PageItem {
+                key,
+                row: FramedTranscriptRow(row),
+                truncated_bytes,
+            };
+            size += text(&item)?.len();
+            page.items.push(item);
+        } else {
+            page.older_rows += 1;
+            page.older_bytes += body(row).map_or(0, |body| body.len() as u64);
+        }
+    }
+    if page.older_rows != 0
+        && let Some(first) = page.items.last()
+    {
+        page.cursor = Some(v14::HistoryCursor(format!("{token}:{}", text(&first.key)?)));
+    }
+    page.items.reverse();
+    Ok(page)
+}
+
+fn body(row: &TranscriptRow) -> Option<&str> {
+    match row {
+        TranscriptRow::Tool(tool) => tool.detail.as_deref(),
+        TranscriptRow::Process(process) => process.subject.as_deref(),
+        TranscriptRow::Retry(retry) => Some(&retry.cause),
+        TranscriptRow::Milestone(milestone) => milestone.text.as_deref(),
+        _ => row.text(),
+    }
+}
+
+/// Mutable access to the same row body the v14 row-read endpoint slices.
+pub fn body_mut(row: &mut TranscriptRow) -> Option<&mut String> {
+    match row {
+        TranscriptRow::User { text, .. }
+        | TranscriptRow::Steer { text, .. }
+        | TranscriptRow::Assistant { text } => Some(text),
+        TranscriptRow::Thinking(thinking) => Some(&mut thinking.text),
+        TranscriptRow::Notice(notice) => Some(&mut notice.text),
+        TranscriptRow::Tool(tool) => tool.detail.as_mut(),
+        TranscriptRow::Process(process) => process.subject.as_mut(),
+        TranscriptRow::Retry(retry) => Some(&mut retry.cause),
+        TranscriptRow::Milestone(milestone) => milestone.text.as_mut(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "viewport fixtures")]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_seed_is_only_applied_to_its_current_turn_and_is_not_replayable() {
+        let viewport = || Viewport {
+            scope: TranscriptScope::Root,
+            revision: 7,
+            line: Some("line:fixture".into()),
+            node_key: "tree:root",
+            active: Some("turn"),
+            latest: None,
+            rows: BTreeMap::new(),
+        };
+        let mut input = json!({"attachment":1,"generation":"2","seq":1,"cursor":"7",
+            "seed":{"kind":"text","turn":"wrong","text":"é"}});
+        let render = |value: &Value| {
+            viewport()
+                .render(&serde_json::from_value(value.clone()).unwrap())
+                .unwrap()
+        };
+        assert_eq!(render(&input).frames, Vec::<String>::new());
+        input["seed"]["turn"] = json!("turn");
+        let view = render(&input);
+        assert_eq!(view.live_bytes, Some(2));
+        let snapshot: Value = serde_json::from_str(&view.frames[0]).unwrap();
+        assert_eq!(snapshot["live_rows"][0]["len"], 2);
+        let attach = json!({"id":"1","attachment":1,"generation":"2","seq":0,
+            "retained":snapshot["revision"]});
+        let frames = render(&attach).frames;
+        let reply: Value = serde_json::from_str(&frames[0]).unwrap();
+        assert_eq!(reply["outcome"]["ok"]["transcript"]["mode"], "first_page");
+    }
+}

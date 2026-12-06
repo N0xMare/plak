@@ -1,0 +1,403 @@
+import { DurableObject } from "cloudflare:workers";
+import { HomeActivation, HomeTreeRequest, initSync } from "../plakd_cloudflare.js";
+import wasm from "../plakd_cloudflare_bg.wasm";
+import { objectStub, socketHost, sqlHost } from "../adapters.mjs";
+import { WireSockets } from "./wire.mjs";
+
+const DECODER = new TextDecoder("utf-8", { fatal: true });
+const SETTINGS_BYTES = 1_000_000;
+const LIVE_BATCH_BYTES = 64 * 1024;
+const LIVE_STREAM_LIMIT = 64;
+const ENCODER = new TextEncoder();
+const RETRY_MS = 2_000;
+const now = () => BigInt(Date.now());
+const etag = revision => ({ etag: '"' + revision + '"' });
+const response = (status, headers) => new Response(null, { status, headers });
+const liveKey = (tree, line) => JSON.stringify([tree, line]);
+
+async function readSettings(body) {
+    if (!body) return null;
+    const reader = body.getReader();
+    try {
+        let size = 0;
+        const chunks = [];
+        for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > SETTINGS_BYTES) {
+                await reader.cancel();
+                return null;
+            }
+            chunks.push(value);
+        }
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) {
+            bytes.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return DECODER.decode(bytes);
+    } catch {
+        return null;
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+// W18 supplies an edge bind / terminal-job proof hook here. This route has
+// no way to manufacture such evidence from a request or mutate a pin yet.
+function beginPairing(_operation, _body) {
+    return { kind: "unsupported" };
+}
+
+export class Home extends DurableObject {
+    #ready;
+    #activation;
+    #wire;
+    #liveDeltas = new Map();
+
+    constructor(ctx, env) {
+        super(ctx, env);
+        this.#ready = ctx.blockConcurrencyWhile(async () => {
+            initSync({ module: wasm });
+            this.#activation = new HomeActivation(sqlHost(ctx.storage), crypto.randomUUID(), now());
+            const result = JSON.parse(this.#activation.admission());
+            result.revision = BigInt(result.revision);
+            if (result.kind === "retry_later") {
+                result.supportedRevision = BigInt(result.supportedRevision);
+            } else {
+                result.generation = BigInt(result.generation);
+                this.#wire = new WireSockets(ctx, env, this, this.#activation, result.generation, HomeActivation,
+                    deadline => this.#arm(BigInt(deadline)));
+                this.#recheckSocketAllowlist();
+                await this.#publishAlarm();
+            }
+            return result;
+        });
+    }
+
+    admission() { return this.#ready; }
+
+    #allows(identity) {
+        return this.#activation.allows(JSON.stringify(identity), now());
+    }
+
+    /** The Worker passes only a verified RPC argument, never client headers. */
+    async openWire(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        return this.#wire.open(identity);
+    }
+
+    async fetch(request) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return response(503);
+        return this.ctx.blockConcurrencyWhile(async () => {
+            const upgrade = await this.#wire.fetch(request, deadline => this.#arm(BigInt(deadline)));
+            if (upgrade.status === 101) await this.#publishAlarm();
+            return upgrade;
+        });
+    }
+
+    async webSocketMessage(socket, message) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return socket.close(1012, "");
+        return this.#wire.message(socket, message);
+    }
+
+    async webSocketClose(socket, code) {
+        if (socket.readyState !== WebSocket.CLOSED) socket.close(code === 1005 || code === 1006 ? 1000 : code, "");
+        const admission = await this.#ready;
+        if (admission.kind === "admitted") await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
+    }
+
+    webSocketError(socket) {
+        if (socket.readyState === WebSocket.OPEN) socket.close(1011, "");
+    }
+
+    /** Internal socket-registry hook; never independently routed from ingress. */
+    closePrincipal(principal) {
+        for (const socket of socketHost(this.ctx).sockets(HomeActivation.principal_tag(principal))) {
+            this.#closeSocket(socket);
+        }
+    }
+
+    #closeSocket(socket) {
+        // A closing socket may still be returned by getWebSockets.
+        if (socket.readyState === WebSocket.OPEN) socket.close(1008, "access revoked");
+    }
+
+    #recheckSocketAllowlist() {
+        const registry = socketHost(this.ctx);
+        const sockets = registry.sockets();
+        if (!sockets.length) return;
+        const { document } = JSON.parse(this.#activation.settings());
+        const principals = new Set(document?.principals);
+        for (const socket of sockets) {
+            const identity = registry.attachment(socket);
+            if (!principals.has(identity?.principal)) this.#closeSocket(socket);
+        }
+    }
+
+    /** Owner and expiry are separate from browser allowlist admission. */
+    async admin(identity, operation, body) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        const owner = this.env.ACCESS_ADMIN_CLIENT_ID ?? "";
+        const verified = JSON.stringify(identity);
+        if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
+        switch (operation.kind) {
+            case "getSettings": {
+                const snapshot = JSON.parse(this.#activation.settings());
+                return Response.json(snapshot.document, { headers: etag(snapshot.revision) });
+            }
+            case "putSettings": {
+                if (typeof operation.expectedRevision !== "string"
+                    || !/^(0|[1-9][0-9]{0,19})$/.test(operation.expectedRevision)) return response(428);
+                const document = await readSettings(body);
+                if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
+                if (document === null) return response(400);
+                const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document));
+                if (result.kind === "stale") return response(412);
+                if (result.kind === "invalid") return response(400);
+                for (const principal of result.removed) this.closePrincipal(principal);
+                return response(204, etag(result.revision));
+            }
+            case "pair":
+            case "unpair":
+                return beginPairing(operation, body);
+            case "import": // The settled-session import transition belongs to W21.
+                return { kind: "unsupported" };
+            default:
+                return response(404);
+        }
+    }
+
+    async projectDirectory(frame, closedLines = []) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        const value = frame.revision;
+        if (!Object.hasOwn(frame, "body") || (typeof value !== "bigint" && !Number.isSafeInteger(value))
+            || value < 0 || value > 0xffff_ffff_ffff_ffffn) return { kind: "refused" };
+        const encoded = JSON.stringify({ ...frame, revision: JSON.rawJSON(String(value)) });
+        const kind = JSON.parse(this.#activation.project_directory(encoded));
+        if (kind === "applied") {
+            if (frame.body === null || frame.body?.status === "closed") {
+                for (const [key, batch] of this.#liveDeltas) {
+                    if (batch.tree === frame.stream.src) this.#liveDeltas.delete(key);
+                }
+            }
+            for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
+            this.#wire.refresh(frame.stream.src.slice(5), true);
+        }
+        return { kind };
+    }
+
+    /** A live observation is not durable evidence. W15 repairs gaps with a Tree snapshot. */
+    async projectDeltas({ proto, stream, revision, body }) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (proto > 1) return { kind: "retry_later" };
+        const tree = stream?.src;
+        const { line, deltas } = body ?? {};
+        if (proto !== 1 || stream?.dst !== "home"
+            || typeof tree !== "string" || !tree.startsWith("tree:") || tree.length <= 5 || tree.length > 64
+            || typeof line !== "string" || !line.startsWith("line:") || line.length <= 5 || line.length > 64
+            || !Number.isSafeInteger(revision) || revision <= 0
+            || !Array.isArray(deltas) || deltas.length > 32) return { kind: "refused" };
+        const key = liveKey(tree, line);
+        const previous = this.#liveDeltas.get(key);
+        if (previous && revision <= previous.revision) return { kind: "unchanged" };
+        this.#liveDeltas.delete(key);
+        if (this.#liveDeltas.size >= LIVE_STREAM_LIMIT) {
+            this.#liveDeltas.delete(this.#liveDeltas.keys().next().value);
+        }
+        const oversized = ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES;
+        const [chunk] = deltas;
+        let prefix;
+        if (!oversized && deltas.length === 1 && chunk?.kind === "text"
+            && typeof chunk.text === "string" && typeof chunk.turn === "string" && chunk.turn.length <= 128) {
+            const prior = previous?.prefix;
+            const size = ENCODER.encode(chunk.text).byteLength;
+            prefix = prior?.turn === chunk.turn && revision === previous.revision + 1
+                && prior.bytes + size <= LIVE_BATCH_BYTES
+                ? { start: prior.start, turn: chunk.turn, text: prior.text + chunk.text, bytes: prior.bytes + size }
+                : { start: revision, turn: chunk.turn, text: chunk.text, bytes: size };
+        }
+        this.#liveDeltas.set(key, { tree, revision, deltas: oversized ? null : deltas, prefix });
+        this.#wire.refresh(tree.slice(5), false, true);
+        return { kind: oversized ? "snapshot_required" : "applied" };
+    }
+
+    /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
+    closeLiveStream(tree, line) {
+        this.#liveDeltas.delete(liveKey(tree, line));
+    }
+
+    /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */
+    async liveDeltas(identity, tree, line, after) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const latest = this.#liveDeltas.get(liveKey(tree, line));
+        if (!Number.isSafeInteger(after) || after < 0 || !latest) {
+            return { kind: "snapshot_required" };
+        }
+        if (latest.revision <= after) return { kind: "unchanged" };
+        // A gap may still have a bounded raw-text segment to re-seed against
+        // the committed baseline.
+        if (latest.revision > after + 1 || latest.deltas === null) {
+            return { kind: "snapshot_required", revision: latest.revision, prefix: latest.prefix };
+        }
+        return { kind: "deltas", revision: latest.revision, deltas: latest.deltas, prefix: latest.prefix };
+    }
+
+    /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */
+    async settingsAt(revision) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        return JSON.parse(this.#activation.settings_at(BigInt(revision)));
+    }
+
+    /** The wire dispatcher checks identity on each read, including after a wake. */
+    async directory(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const rows = JSON.parse(this.#activation.directory(), (key, value, context) =>
+            key === "revision" && !Number.isSafeInteger(value) && /^\d+$/.test(context?.source ?? "")
+                ? BigInt(context.source) : value);
+        return { kind: "directory", rows };
+    }
+
+    newSession(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.create(verified, input, crypto.randomUUID(), crypto.randomUUID()));
+    }
+
+    /** W15 supplies the verified identity and the exact turn from the attachment. */
+    stopSession(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) => HomeTreeRequest.stop(verified, input));
+    }
+
+    submitSession(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.submit(verified, input), true);
+    }
+
+    closeNode(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.close_node(verified, input));
+    }
+
+    async #sendTreeRequest(identity, request, parse, draft = false) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        let input;
+        try {
+            if (!this.#allows(identity)) return { kind: "refused" };
+            input = parse(JSON.stringify(identity), JSON.stringify(request));
+        } catch {
+            return { kind: "refused" };
+        }
+        try {
+            const reserve = () => {
+                try {
+                    return JSON.parse(this.#activation.reserve(input, now()));
+                } catch {
+                    console.warn("home.tree_request.reserve_failed");
+                    return { kind: "refused" };
+                }
+            };
+            const result = await this.ctx.blockConcurrencyWhile(async () => {
+                try {
+                    // Arm before committing an outbox entry that must survive a reset.
+                    await this.#arm(now() + BigInt(RETRY_MS));
+                    return reserve();
+                } catch {
+                    console.warn("home.tree_request.arm_failed");
+                    return { kind: "refused" };
+                }
+            });
+            const sending = result.kind === "pending" || result.kind === "reserved";
+            if (sending) await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
+            await this.ctx.blockConcurrencyWhile(async () => {
+                try {
+                    await this.#publishAlarm();
+                } catch {
+                    console.warn("home.tree_request.publish_alarm_failed");
+                }
+            });
+            if (sending) {
+                const receipt = reserve();
+                return receipt.kind === "pending" && result.kind === "reserved" ? result : receipt;
+            }
+            return draft ? { ...result, duplicate: true } : result;
+        } finally {
+            input.free();
+        }
+    }
+
+    async #deliverToTree(dst) {
+        const { batch, ack } = JSON.parse(this.#activation.pending_delivery(dst));
+        if (!batch.length) return;
+        const frame = batch[0];
+        let response;
+        try {
+            response = await objectStub(this.env.TREE, dst).deliver(frame.stream, batch, ack);
+        } catch {
+            // The Tree may have committed even though its reply did not arrive.
+            response = { kind: "retry_later" };
+        }
+        const reply = Array.isArray(response) ? response[0] : response;
+        if (reply?.kind === "receipt") {
+            try {
+                const receipt = reply.body;
+                if (receipt?.settlement?.kind === "applied" && !Object.hasOwn(receipt.settlement, "body")) {
+                    receipt.settlement.body = null;
+                }
+                const result = JSON.parse(this.#activation.settle_delivery(JSON.stringify(receipt), now()));
+                if (result.invalid_applied) console.warn("home.tree_delivery.invalid_applied_body");
+                if (result.settled) return;
+            } catch {
+                // An invalid receipt envelope cannot acknowledge the outbox head.
+                console.warn("home.tree_delivery.receipt_settlement_failed");
+            }
+        } else if (reply?.kind !== "gap" && reply?.kind !== "retry_later") {
+            console.warn("home.tree_delivery.unexpected_reply");
+        }
+        const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
+        this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
+    }
+
+    async #arm(deadline) {
+        const current = await this.ctx.storage.getAlarm();
+        if (current === null || BigInt(current) > deadline) {
+            await this.ctx.storage.setAlarm(Number(deadline));
+        }
+    }
+
+    #publishAlarm() {
+        const { expiry, deadline: sockets } = this.#wire.deadlines();
+        const due = this.#activation.schedule_socket_expiry(expiry === undefined ? undefined : BigInt(expiry));
+        const deadline = sockets === undefined ? due : Math.min(Number(due ?? sockets), sockets);
+        return deadline === undefined
+            ? this.ctx.storage.deleteAlarm()
+            : this.ctx.storage.setAlarm(Number(deadline));
+    }
+
+    async alarm() {
+        const admitted = await this.#ready;
+        if (admitted.kind !== "admitted") return;
+        this.#recheckSocketAllowlist();
+        this.#wire.sweep();
+        const due = JSON.parse(this.#activation.due_deliveries(now()));
+        if (due.length) {
+            await this.ctx.blockConcurrencyWhile(() => this.#arm(now() + BigInt(RETRY_MS)));
+            for (const dst of due) await this.#deliverToTree(dst);
+        }
+        await this.#wire.retry();
+        await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
+    }
+}

@@ -1,0 +1,501 @@
+use plakous::sessions::SessionLocator;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::hosted::cloud::{LocalTimerKind, Timer};
+use crate::hosted::sessions::digest_parts;
+use crate::orchestration::protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
+use crate::orchestration::tree::{OperationRecord, TopologyError};
+
+use super::super::{ControlReply, CreatedLine, TopologyCall, TopologyReply, TopologyTool};
+use super::waits::{ReceiptScope, TOPOLOGY, WAIT, prune_closed_receipts};
+use super::{
+    AgentCommand, AgentCommandKind, Database, Envelope, Expectations, LineControl, NodeLineId,
+    ProductAgentTree, ProductTransaction, Receipt, Result, Settlement, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, decode, encode, product, refusal, topology_error,
+};
+
+pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
+
+impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    pub(super) fn control_nodes(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        caller: &str,
+        request: &AttemptScopedRequest,
+        operation: &str,
+        close: bool,
+        now: i64,
+    ) -> Result<std::result::Result<Vec<String>, TopologyError>> {
+        let ids = match tree.hosted_control_scope(caller, request, close) {
+            Ok(ids) => ids,
+            Err(error) => return Ok(Err(error)),
+        };
+        for id in &ids {
+            let node = tree.node(id).map_err(topology_error)?.clone();
+            if node.status == NodeStatus::Closed {
+                continue;
+            }
+            tree.hosted_withdraw_starts(id);
+            self.object
+                .bind(tx)
+                .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))
+                .map_err(product::protocol_error)?;
+            if node.session_locator.is_none() {
+                tree.hosted_control_settled(id, close, now.max(0).unsigned_abs());
+                continue;
+            }
+            let control = if close {
+                LineControl::Close
+            } else if let Some(turn) = tree.attempt(id).and_then(|attempt| attempt.turn_id.clone())
+            {
+                LineControl::Interrupt { turn }
+            } else {
+                tree.hosted_control_settled(id, false, now.max(0).unsigned_abs());
+                continue;
+            };
+            let line = node
+                .line_id
+                .as_ref()
+                .ok_or_else(|| TreeStoreError::corrupt("missing target line"))?;
+            let expect = Expectations {
+                attempt: node.attempt_id,
+                ..Expectations::default()
+            };
+            self.enqueue_control(
+                tx,
+                line,
+                &format!("control:{operation}:{id}"),
+                expect,
+                &control,
+                now,
+            )?;
+            if close {
+                tree.hosted_control_settled(id, true, now.max(0).unsigned_abs());
+            }
+        }
+        Ok(Ok(ids))
+    }
+
+    pub(super) fn topology(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        call: &TopologyCall,
+        now: i64,
+    ) -> Result<Value> {
+        if plakous::agent::CommandId::new(&call.call).is_err() {
+            return refusal(
+                TopologyErrorCode::SchemaMismatch,
+                "invalid topology call id",
+            );
+        }
+        let attempt = call
+            .attempt
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string);
+        let id = format!(
+            "topology:{}",
+            digest_parts(&[line.as_str(), &call.call, &attempt])
+        );
+        let request = encode(&call.tool)?.to_string();
+        let digest = digest_parts(&[&request]);
+        if let Some(prior) = tree.operations().get(&id) {
+            if prior.request_digest != digest {
+                return refusal(
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "topology call identity changed".to_owned(),
+                );
+            }
+            return prior.terminal_response.as_deref().map_or_else(
+                || encode(TopologyReply::Pending),
+                |body| {
+                    serde_json::from_str(body)
+                        .map_err(|error| TreeStoreError::corrupt(error.to_string()))
+                },
+            );
+        }
+        let Some(caller) = tree
+            .hosted_line_node(line)
+            .filter(|node| node.attempt_id == call.attempt)
+        else {
+            return refusal(
+                TopologyErrorCode::AttemptMismatch,
+                "topology caller line or attempt moved".to_owned(),
+            );
+        };
+        if matches!(
+            caller.status,
+            NodeStatus::Closed | NodeStatus::RecoveryRequired
+        ) || tree
+            .attempt(&caller.agent_id)
+            .is_some_and(|attempt| attempt.status != AttemptStatus::Running)
+        {
+            return refusal(
+                TopologyErrorCode::RecipientAttemptTerminal,
+                "caller cannot issue topology calls",
+            );
+        }
+        let caller = caller.agent_id.clone();
+        if tree
+            .operations()
+            .values()
+            .filter(|record| {
+                record.caller_agent_id == caller
+                    && matches!(record.tool_name.as_str(), WAIT | TOPOLOGY)
+            })
+            .count()
+            >= MAX_TOPOLOGY_RECEIPTS
+        {
+            return refusal(
+                TopologyErrorCode::Capacity,
+                "caller topology receipt capacity reached",
+            );
+        }
+        let mut record = OperationRecord {
+            operation_id: id,
+            caller_agent_id: caller.clone(),
+            tool_name: TOPOLOGY.to_owned(),
+            canonical_request: encode(ReceiptScope {
+                call: call.call.clone(),
+                turn: tree.hosted_active_turn(&caller).map(str::to_owned),
+            })?
+            .to_string(),
+            request_digest: digest,
+            terminal_code: None,
+            terminal_response: None,
+            fold: None,
+        };
+        let reply = match self.run_tool(tx, tree, &caller, line, call, &mut record, now)? {
+            Ok(Some(result)) => {
+                let body = encode(TopologyReply::Completed { result })?;
+                record.terminal_response = Some(body.to_string());
+                body
+            }
+            Ok(None) => encode(TopologyReply::Pending)?,
+            Err(error) => {
+                record.terminal_code = Some(error.code);
+                let body = refusal(error.code, error.message)?;
+                record.terminal_response = Some(body.to_string());
+                body
+            }
+        };
+        tree.put_hosted_operation(record);
+        if matches!(call.tool, TopologyTool::CloseAgent(_)) {
+            prune_closed_receipts(tree);
+        }
+        self.settle_waits(tx, tree, now)?;
+        Ok(reply)
+    }
+
+    fn run_tool(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        caller: &str,
+        line: &NodeLineId,
+        call: &TopologyCall,
+        record: &mut OperationRecord,
+        now: i64,
+    ) -> Result<std::result::Result<Option<Value>, TopologyError>> {
+        let result = match &call.tool {
+            TopologyTool::SpawnAgent(request) => match tree.hosted_spawn(caller, request, now.max(0).unsigned_abs()) {
+                Ok((output, fresh)) => {
+                    if fresh {
+                        self.enqueue_create(tx, tree, &output.agent_id, now)?;
+                    }
+                    encode(output).map(Some).map(Ok)?
+                }
+                Err(error) => Err(error),
+            },
+            TopologyTool::SendAgentMessage(request) => tree.hosted_send(caller, request).map(|mail|
+                Some(json!({"message_id": mail.message_id, "disposition": mail.disposition}))
+            ),
+            TopologyTool::ListAgents => tree.grant(caller).map(|grant| {
+                Some(json!({"agents": tree.preorder_ids().into_iter()
+                    .filter(|id| grant.visible_ids.contains(id))
+                    .filter_map(|id| tree.nodes().get(&id))
+                    .map(|node| json!({"agent_id": node.agent_id, "status": node.status, "attempt_id": node.attempt_id}))
+                    .collect::<Vec<_>>() }))
+            }),
+            TopologyTool::WaitAgent(request) => self.wait_tool(tx, tree, line, call, request, record, now)?,
+            TopologyTool::InterruptAgent(request) | TopologyTool::CloseAgent(request) => {
+                let close = matches!(call.tool, TopologyTool::CloseAgent(_));
+                self.control_nodes(tx, tree, caller, request, &record.operation_id, close, now)?
+                    .map(|ids| Some(json!({"agent_ids": ids})))
+            }
+            TopologyTool::SubmitResult(request) => match tree.hosted_submit_result(caller, request) {
+                Ok(output) => Ok(Some(encode(output)?)),
+                Err(error) => Err(error),
+            },
+            TopologyTool::AdoptCandidate(_) | TopologyTool::DiscardWorkspace(_) => Err(TopologyError::new(
+                TopologyErrorCode::MintUnavailable, "hosted runner workspace effects are unavailable",
+            )),
+        };
+        Ok(result)
+    }
+
+    fn stage_child(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        id: &str,
+        command: &str,
+        text: &str,
+        mail: Vec<String>,
+        now: i64,
+    ) -> Result<()> {
+        let node = tree.node(id).map_err(topology_error)?;
+        let command = AgentCommand::intent(
+            command,
+            id,
+            node.attempt_id.clone(),
+            AgentCommandKind::Start,
+            text,
+            mail,
+        );
+        if tree.command(&command.command_id).is_none() {
+            let id = command.command_id.clone();
+            tree.record_command(command).map_err(topology_error)?;
+            let product = ProductTransaction::new(tx, tree);
+            product.enqueue_effect(&self.object, &product.command_effect(&id, None)?, now)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reconcile_control(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        frame: &Envelope,
+        receipt: &Receipt,
+        now: i64,
+    ) -> Result<()> {
+        let control: LineControl = decode(&frame.body)?;
+        if matches!(control, LineControl::WaitResult { .. }) {
+            return Ok(());
+        }
+        let line = frame
+            .stream
+            .dst
+            .strip_prefix("line:")
+            .ok_or_else(|| TreeStoreError::corrupt("misrouted line control"))?;
+        let line = NodeLineId::parse(line).map_err(TreeStoreError::corrupt)?;
+        let node = tree
+            .hosted_line_node(&line)
+            .ok_or_else(|| TreeStoreError::corrupt("unknown line control target"))?
+            .clone();
+        match control {
+            LineControl::Create { line, seed, .. } => {
+                let installed = match &receipt.settlement {
+                    Settlement::Applied(body) => decode::<CreatedLine>(body).ok(),
+                    _ => None,
+                };
+                let head = installed
+                    .filter(|installed| installed.line == line && installed.seed == seed)
+                    .and_then(|installed| installed.head.parse::<SessionLocator>().ok())
+                    .filter(|head| head.branch_id().to_string() == line.as_str());
+                let Some(head) = head else {
+                    tree.hosted_line_refused(&node.agent_id);
+                    if node.agent_id == tree.root_agent_id {
+                        let commands: Vec<_> = tree
+                            .commands()
+                            .values()
+                            .filter(|command| {
+                                command.recipient == node.agent_id && command.unresolved()
+                            })
+                            .map(|command| command.command_id.clone())
+                            .collect();
+                        for command in commands {
+                            ProductTransaction::new(tx, tree)
+                                .reject_unready_root(&command, &frame.msg_id)?;
+                            tree.withdraw_command(&command);
+                        }
+                    }
+                    return self.settle_waits(tx, tree, now);
+                };
+                tree.hosted_set_head(&node.agent_id, head);
+                if node.agent_id == tree.root_agent_id {
+                    let product = ProductTransaction::new(tx, tree);
+                    let id = product.root_session_id()?;
+                    let mut row = product
+                        .session(&id)?
+                        .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
+                    row.locator = Some(head);
+                    product.save_session(&row)?;
+                    for command in tree.commands().values().filter(|command| {
+                        command.recipient == node.agent_id && command.unresolved()
+                    }) {
+                        product.enqueue_effect(
+                            &self.object,
+                            &product.command_effect(&command.command_id, Some(&id))?,
+                            now,
+                        )?;
+                    }
+                } else if !matches!(
+                    node.status,
+                    NodeStatus::Closed | NodeStatus::RecoveryRequired | NodeStatus::Interrupted
+                ) {
+                    self.object
+                        .bind(tx)
+                        .and_then(|protocol| {
+                            protocol.set_timer(LocalTimerKind::ChildStart, &node.agent_id, now)
+                        })
+                        .map_err(product::protocol_error)?;
+                } else if node.status == NodeStatus::Closed {
+                    self.enqueue_control(
+                        tx,
+                        &line,
+                        &format!("close-created:{line}"),
+                        Expectations {
+                            attempt: node.attempt_id,
+                            ..Expectations::default()
+                        },
+                        &LineControl::Close,
+                        now,
+                    )?;
+                }
+            }
+            LineControl::Interrupt { .. } | LineControl::Close => {
+                if matches!(&receipt.settlement, Settlement::Applied(body) if matches!(ControlReply::deserialize(body), Ok(ControlReply::Accepted)))
+                    && node.attempt_id == frame.expect.attempt
+                {
+                    tree.hosted_control_settled(
+                        &node.agent_id,
+                        matches!(control, LineControl::Close),
+                        now.max(0).unsigned_abs(),
+                    );
+                } else if matches!(control, LineControl::Close)
+                    && node.attempt_id == frame.expect.attempt
+                {
+                    tree.hosted_line_refused(&node.agent_id);
+                }
+                self.settle_waits(tx, tree, now)?;
+            }
+            LineControl::WaitResult { .. } => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn interrupt_withdrawn_start(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+        command_id: &str,
+        turn: &str,
+        now: i64,
+    ) -> Result<()> {
+        let node = tree.node(id).map_err(topology_error)?;
+        if node.status == NodeStatus::Interrupted
+            && tree
+                .command(command_id)
+                .is_some_and(|command| command.withdrawn && command.kind == AgentCommandKind::Start)
+        {
+            let line = node
+                .line_id
+                .as_ref()
+                .ok_or_else(|| TreeStoreError::corrupt("missing interrupted line"))?;
+            self.enqueue_control(
+                tx,
+                line,
+                &format!("interrupt-withdrawn:{line}"),
+                Expectations {
+                    attempt: node.attempt_id.clone(),
+                    ..Expectations::default()
+                },
+                &LineControl::Interrupt {
+                    turn: turn.to_owned(),
+                },
+                now,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn dispatch_child_start(
+        &self,
+        timer: &Timer,
+        id: &str,
+        now: i64,
+    ) -> Result<Option<super::super::TreeDelivery>> {
+        self.store.update_with(|tx, tree| {
+            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+            if !protocol
+                .take_timer(timer, now)
+                .map_err(product::protocol_error)?
+            {
+                return Ok(None);
+            }
+            let node = tree.node(id).map_err(topology_error)?;
+            let Some(line) = node
+                .line_id
+                .clone()
+                .filter(|_| node.status == NodeStatus::Pending && node.session_locator.is_some())
+            else {
+                return Ok(None);
+            };
+            let (prompt, mail) = framed_mail(tree, id, &node.prompt);
+            tree.hosted_prune_commands();
+            if tree.hosted_command_capacity() {
+                tree.hosted_line_refused(id);
+                self.settle_waits(tx, tree, now)?;
+                return Ok(None);
+            }
+            let command = format!("start:{line}");
+            self.stage_child(tx, tree, id, &command, &prompt, mail, now)?;
+            // Hand the Start to the very alarm that stages it. An earlier
+            // interrupt cancels the timer; a later one may race the Line.
+            let dst = product::line_object(&line);
+            let ack = protocol
+                .ack_watermark(&dst)
+                .map_err(product::protocol_error)?;
+            Ok(protocol
+                .pending(&dst, 1)
+                .map_err(product::protocol_error)?
+                .into_iter()
+                .next()
+                .map(|envelope| super::super::TreeDelivery { envelope, ack }))
+        })
+    }
+
+    pub(super) fn rebuild_child_start_timers(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+    ) -> Result<()> {
+        let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+        for node in tree.nodes().values().filter(|node| {
+            node.agent_id != tree.root_agent_id
+                && node.status == NodeStatus::Pending
+                && node.session_locator.is_some()
+        }) {
+            if let Some(line) = &node.line_id
+                && tree.command(&format!("start:{line}")).is_none()
+            {
+                protocol
+                    .set_timer(LocalTimerKind::ChildStart, &node.agent_id, 0)
+                    .map_err(product::protocol_error)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn framed_mail(tree: &ProductAgentTree, node: &str, prompt: &str) -> (String, Vec<String>) {
+    let mut text = prompt.to_owned();
+    let mut ids = Vec::new();
+    for id in tree.hosted_mail_ids(node) {
+        if let Some(mail) = tree.mail(&id) {
+            let block = crate::hosted::projection_text::child_message_block(mail, ids.is_empty());
+            if text.len().saturating_add(block.len()) > crate::hosted::sessions::MAX_PROMPT_BYTES {
+                break;
+            }
+            text.push_str(&block);
+            ids.push(id);
+        }
+    }
+    (text, ids)
+}

@@ -1,0 +1,42 @@
+{
+  "attach": {
+    "frame": "response",
+    "id": 1,
+    "outcome": {
+      "ok": {
+        "answer": "attached",
+        "attachment": 1,
+        "transcript": { "mode": "first_page" }
+      }
+    }
+  },
+  "row_read": {
+    "frame": "response",
+    "id": 2,
+    "outcome": {
+      "ok": {
+        "answer": "transcript_row",
+        "row": { "anchor": 3, "lane": "runtime", "ordinal": 0 },
+        "offset": 3,
+        "end": 10,
+        "text": "é ☕!",
+        "last": true
+      }
+    }
+  },
+  "stream": {
+    "kind": "transcript_stream",
+    "body": {
+      "row": { "anchor": 9223372036854775808, "lane": "runtime", "ordinal": 0 },
+      "offset": 9,
+      "end": 10,
+      "text": "!"
+    }
+  },
+  "version_mismatch": {
+    "frame": "refused",
+    "kind": "version_mismatch",
+    "host": 14,
+    "client": 13
+  }
+}

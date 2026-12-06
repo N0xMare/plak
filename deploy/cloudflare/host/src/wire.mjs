@@ -1,0 +1,565 @@
+import { objectStub } from "../adapters.mjs";
+import { binaryId } from "../binary-id.mjs";
+
+const HELLO_MS = 10_000;
+const MAX_CONNECTIONS = 64;
+const MAX_TICKETS = 64;
+const MAX_QUEUED = 16;
+const MAX_MESSAGE = 16 * 1024 * 1024;
+const MAX_OUTPUT = 2 * 1024 * 1024;
+const MAX_OUTPUT_RATE = 4 * MAX_OUTPUT;
+const MAX_ID_RANGES = 9;
+const REFRESH_RETRY_MS = 500;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const revoked = socket => socket.close(1008, "access revoked");
+const identity = ({ principal, exp }) => ({ principal, exp });
+const encode = JSON.stringify;
+
+// Retained revisions and row keys cross JS unchanged, even above 2^53.
+function decode(json) {
+    return JSON.parse(json, (_, value, context) =>
+        typeof value === "number" && !Number.isSafeInteger(value)
+            ? JSON.rawJSON(context.source) : value);
+}
+
+function remember(state, id) {
+    const value = BigInt(id);
+    const ranges = state.ids;
+    let at = ranges.findIndex(([, end]) => BigInt(end) + 1n >= value);
+    if (at === -1) at = ranges.length;
+    const range = ranges[at];
+    if (range && BigInt(range[0]) <= value && value <= BigInt(range[1])) return false;
+    if (range && BigInt(range[1]) + 1n === value) {
+        range[1] = id;
+        const next = ranges[at + 1];
+        if (next && BigInt(next[0]) === value + 1n) {
+            range[1] = next[1];
+            ranges.splice(at + 1, 1);
+        }
+    } else if (range && BigInt(range[0]) === value + 1n) {
+        range[0] = id;
+    } else {
+        ranges.splice(at, 0, [id, id]);
+        if (ranges.length > MAX_ID_RANGES) {
+            // Reserve the oldest hole rather than disconnecting the client
+            // or forgetting the identities that surrounded it.
+            ranges.splice(0, 2, [ranges[0][0], ranges[1][1]]);
+        }
+    }
+    return true;
+}
+
+// A v14 wire id is scoped to a connection. Domain ids supplied by the
+// browser (creation/draft) already have a wider retry scope.
+async function operationId(conn, id) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(conn + ":" + id)));
+    const hex = [...digest.subarray(0, 16)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+    return hex.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5");
+}
+
+export class WireSockets {
+    #tickets = new Map();
+    #work = new WeakMap();
+
+    constructor(ctx, env, home, activation, generation, Binding, arm) {
+        this.ctx = ctx;
+        this.env = env;
+        this.home = home;
+        this.activation = activation;
+        this.generation = String(generation);
+        this.Binding = Binding;
+        this.arm = arm;
+        // Protocol Ping requests retain their v14 request id. This separate
+        // transport keepalive can be handled without waking the object.
+        ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    }
+
+    open(verified) {
+        if (typeof verified.principal !== "string" || encoder.encode(encode(verified.principal)).byteLength > 322
+            || !this.#allows(verified)) return { kind: "refused" };
+        const now = Date.now();
+        for (const [key, entry] of this.#tickets) if (entry.until <= now) this.#tickets.delete(key);
+        if (this.#tickets.size >= MAX_TICKETS) return { kind: "retry_later" };
+        const ticket = crypto.randomUUID();
+        this.#tickets.set(ticket, { verified, until: now + HELLO_MS });
+        return { kind: "upgrade", ticket };
+    }
+
+    async fetch(request, arm) {
+        const path = new URL(request.url).pathname;
+        const ticket = path.slice("/wire/".length);
+        const entry = this.#tickets.get(ticket);
+        this.#tickets.delete(ticket);
+        const now = Date.now();
+        if (!path.startsWith("/wire/") || request.method !== "GET"
+            || request.headers.get("upgrade")?.toLowerCase() !== "websocket"
+            || !entry || entry.until <= now || !this.#allows(entry.verified)) {
+            return new Response(null, { status: 403 });
+        }
+        await arm(Math.min(now + HELLO_MS, entry.verified.exp * 1000));
+        if (!this.#allows(entry.verified) || this.ctx.getWebSockets().length >= MAX_CONNECTIONS) {
+            return new Response(null, { status: 503 });
+        }
+        const [client, server] = Object.values(new WebSocketPair());
+        this.ctx.acceptWebSocket(server, [this.Binding.principal_tag(entry.verified.principal)]);
+        server.serializeAttachment({
+            conn: crypto.randomUUID(), ...entry.verified, helloBy: now + HELLO_MS,
+            generation: null, checked: this.generation, ids: [], next: 1, node: null, watch: null,
+            rateAt: now, rate: 60,
+            outputAt: now, outputBytes: 0,
+        });
+        return new Response(null, { status: 101, webSocket: client });
+    }
+
+    deadlines() {
+        let expiry;
+        let deadline;
+        for (const socket of this.ctx.getWebSockets()) {
+            if (socket.readyState !== WebSocket.OPEN) continue;
+            const state = socket.deserializeAttachment();
+            if (!state) continue;
+            expiry = Math.min(expiry ?? Infinity, state.exp * 1000);
+            const next = Math.min(state.helloBy ?? Infinity, state.retry ?? Infinity);
+            if (Number.isFinite(next)) deadline = Math.min(deadline ?? Infinity, next);
+        }
+        return { expiry, deadline };
+    }
+
+    sweep() {
+        const now = Date.now();
+        for (const socket of this.ctx.getWebSockets()) {
+            if (socket.readyState !== WebSocket.OPEN) continue;
+            const state = socket.deserializeAttachment();
+            if (!state || state.exp * 1000 <= now) revoked(socket);
+            else if (state.helloBy <= now) this.#helloTimeout(socket, state);
+        }
+    }
+
+    #helloTimeout(socket, state) {
+        const { text, code } = decode(this.activation.wire_input("", true, binaryId));
+        if (this.#send(socket, state, [text])) socket.close(code, "");
+    }
+
+    async retry() {
+        const now = Date.now();
+        await Promise.all(this.ctx.getWebSockets().map(socket => {
+            if (socket.readyState !== WebSocket.OPEN || !(socket.deserializeAttachment()?.retry <= now)) return;
+            return this.#drain(socket, this.#pending(socket));
+        }));
+    }
+
+    message(socket, message) {
+        const state = socket.deserializeAttachment();
+        if (!state || state.exp * 1000 <= Date.now()) {
+            revoked(socket);
+            return;
+        }
+        if (typeof message !== "string") {
+            socket.close(1003, "text messages only");
+            return;
+        }
+        const work = this.#pending(socket);
+        // Check length before an encoding allocation.
+        const bytes = message.length > MAX_MESSAGE ? Infinity : encoder.encode(message).byteLength;
+        if (work.messages.length === MAX_QUEUED || work.bytes + bytes > MAX_MESSAGE) {
+            socket.close(1008, "input queue full");
+            return;
+        }
+        let action;
+        if (state.generation) {
+            try { action = decode(this.activation.wire_input(message, false, binaryId)); }
+            catch { socket.close(1008, "bad wire frame"); return; }
+        }
+        const id = action?.id;
+        const duplicate = id != null && work.ids.has(id);
+        if (id != null) work.ids.add(id);
+        work.messages.push({ message, bytes, action, duplicate });
+        work.bytes += bytes;
+        return this.#drain(socket, work);
+    }
+
+    refresh(tree, changed, live = false) {
+        for (const socket of this.ctx.getWebSockets()) {
+            const saved = socket.deserializeAttachment();
+            if (socket.readyState !== WebSocket.OPEN || !saved?.generation) continue;
+            const work = this.#pending(socket);
+            if (saved.node?.tree_id === tree || work.running) {
+                // The request in flight may itself be attaching this tree.
+                work.node ||= !live;
+                work.live ||= live;
+            }
+            if (changed && (saved.watch || work.running)) {
+                work.changed = work.changed === undefined || work.changed === tree ? tree : null;
+            }
+            this.ctx.waitUntil(this.#drain(socket, work));
+        }
+    }
+
+    #pending(socket) {
+        let work = this.#work.get(socket);
+        if (!work) {
+            work = { messages: [], ids: new Set(), bytes: 0, node: false, live: false,
+                changed: undefined, releases: new Set() };
+            this.#work.set(socket, work);
+        }
+        return work;
+    }
+
+    #drain(socket, work) {
+        work.running ??= this.#run(socket, work).catch(() => {
+            if (socket.readyState === WebSocket.OPEN) socket.close(1011, "wire delivery failed");
+        }).finally(() => { work.running = null; });
+        return work.running;
+    }
+
+    async #run(socket, work) {
+        while (socket.readyState === WebSocket.OPEN) {
+            const state = socket.deserializeAttachment();
+            if (!state || !this.#allows(identity(state))) {
+                revoked(socket);
+                return;
+            }
+            if (state.helloBy <= Date.now()) {
+                this.#helloTimeout(socket, state);
+                return;
+            }
+            const queued = work.messages.shift();
+            if (queued) {
+                await this.#message(socket, state, queued);
+                if (!queued.duplicate) work.ids.delete(queued.action?.id);
+                work.bytes -= queued.bytes;
+                continue;
+            }
+            const { node, live, changed } = work;
+            work.node = false;
+            work.live = false;
+            work.changed = undefined;
+            const woke = state.checked !== this.generation;
+            const retry = state.retry <= Date.now();
+            const released = work.releases.delete(state.node?.tree_id);
+            work.releases.clear();
+            if (!node && !live && changed === undefined && !woke && !released && !retry) return;
+            if (released) this.#detach(socket, state);
+            try {
+                if (woke || node || live || retry) await this.#refreshNode(socket, state, node || retry, live || retry, woke);
+                if (state.watch && (woke || changed !== undefined || retry)) {
+                    this.#publishWatch(socket, state, woke || retry ? null : changed);
+                }
+                state.checked = this.generation;
+                delete state.retry;
+            } catch {
+                state.retry = Date.now() + REFRESH_RETRY_MS;
+                socket.serializeAttachment(state);
+                await this.arm(state.retry);
+                return;
+            }
+            socket.serializeAttachment(state);
+        }
+    }
+
+    #allows(verified) {
+        return this.activation.allows(encode(verified), BigInt(Date.now()));
+    }
+
+    #send(socket, state, frames) {
+        if (socket.readyState !== WebSocket.OPEN) return false;
+        if (!this.#allows(identity(state))) {
+            revoked(socket);
+            return false;
+        }
+        const bytes = frames.reduce((total, frame) => total + encoder.encode(frame).byteLength, 0);
+        const now = Date.now();
+        state.outputBytes = Math.max(0, state.outputBytes - (now - state.outputAt) * (MAX_OUTPUT_RATE / 1000)) + bytes;
+        state.outputAt = now;
+        if (bytes > MAX_OUTPUT || (socket.bufferedAmount ?? 0) + bytes > MAX_OUTPUT || state.outputBytes > MAX_OUTPUT_RATE) {
+            socket.close(1008, "output queue full");
+            return false;
+        }
+        for (const frame of frames) socket.send(frame);
+        return true;
+    }
+
+    #reply(socket, state, id, kind, fields = {}) {
+        return this.#send(socket, state, [this.Binding.wire_reply(BigInt(id), encode({ kind, ...fields }))]);
+    }
+
+    #publishWatch(socket, state, changed) {
+        const watch = state.watch;
+        const seq = watch.seq + 1;
+        if (this.#send(socket, state, [this.activation.wire_watch(encode({ ...watch, seq, changed }))])) watch.seq = seq;
+    }
+
+    #tree(tree) { return objectStub(this.env.TREE, "tree:" + tree); }
+
+    #read(state, attached, extra = {}) {
+        const { attachment, cursor, seq, turn, terminal } = attached;
+        return this.#tree(attached.tree_id).wireAttach(attached.agent_id, encode({
+            attachment, cursor, seq, turn, terminal, generation: state.generation, ...extra,
+        }));
+    }
+
+    #applyView(socket, state, attached, view) {
+        if (!view || !this.#send(socket, state, view.frames)) return false;
+        if (attached.turn !== view.turn) Object.assign(attached, { liveBytes: null, liveStart: null, liveOffset: 0 });
+        else if (view.baseline) attached.liveBytes = null;
+        if (Number.isSafeInteger(view.live_bytes)) attached.liveBytes = view.live_bytes;
+        Object.assign(attached, { cursor: view.cursor, seq: view.seq,
+            turn: validTurn(view.turn), terminal: validTurn(view.terminal), line: view.line });
+        attached.baselines += Number(view.baseline);
+        return true;
+    }
+
+    async #refreshNode(socket, state, committed, live, woke) {
+        const attached = state.node;
+        if (!attached) return;
+        let baseline = false;
+        if (committed || woke) {
+            const view = await this.#read(state, attached);
+            if (!this.#applyView(socket, state, attached, view)) return;
+            baseline = view.baseline;
+        }
+        if (!live && !(woke && attached.live > 0)) return;
+        const observed = attached.line && await this.home.liveDeltas(
+            identity(state), "tree:" + attached.tree_id, attached.line, woke ? 0 : attached.live);
+        if (observed?.kind === "unchanged") return;
+        if (observed?.prefix) {
+            await this.#liveText(socket, state, attached, observed.prefix, woke);
+        } else if (!baseline && !this.#keyedFrames(socket, state, attached, observed, woke)) {
+            this.#applyView(socket, state, attached, await this.#read(state, attached, { cursor: null }));
+        }
+        attached.live = observed?.revision ?? 0;
+    }
+
+    #keyedFrames(socket, state, attached, observed, woke) {
+        if (observed?.kind !== "deltas" || woke) return false;
+        let frames;
+        try {
+            frames = JSON.parse(this.Binding.wire_live(BigInt(attached.attachment), BigInt(attached.seq), encode(observed.deltas)));
+        } catch {
+            return false;
+        }
+        if (this.#send(socket, state, frames)) attached.seq += frames.length;
+        return true;
+    }
+
+    async #liveText(socket, state, attached, prefix, woke) {
+        if (prefix.turn !== attached.turn) {
+            // Acceptance and its directory notification may be crossing the
+            // first chunk. Read the committed turn before seeding a row.
+            const view = await this.#read(state, attached);
+            if (!this.#applyView(socket, state, attached, view) || prefix.turn !== attached.turn) return;
+        }
+        const sameSegment = prefix.start === attached.liveStart;
+        const offset = sameSegment && !woke ? attached.liveOffset : 0;
+        const text = decoder.decode(encoder.encode(prefix.text).subarray(offset));
+        const delta = { kind: "text", turn: prefix.turn, text };
+        if (woke || !sameSegment || attached.liveBytes === null) {
+            const view = await this.#read(state, attached, { seed: delta });
+            if (!this.#applyView(socket, state, attached, view) || !Number.isSafeInteger(view.live_bytes)) return;
+        } else {
+            const seq = attached.seq + 1;
+            const frame = this.Binding.wire_live_text(BigInt(attached.attachment), BigInt(seq),
+                BigInt(attached.liveBytes), encode(delta));
+            if (!this.#send(socket, state, [frame])) return;
+            attached.seq = seq;
+            attached.liveBytes += prefix.bytes - offset;
+        }
+        attached.liveStart = prefix.start;
+        attached.liveOffset = prefix.bytes;
+    }
+
+    async #message(socket, state, queued) {
+        const hello = state.generation === null;
+        let op;
+        try {
+            op = queued.action ?? decode(this.activation.wire_input(queued.message, hello, binaryId));
+            if (!queued.duplicate && op.id !== null && !remember(state, op.id)) return;
+        } catch {
+            socket.close(1008, "bad wire frame");
+            return;
+        }
+        if (!hello) {
+            const now = Date.now();
+            state.rate = Math.min(60, state.rate + (now - state.rateAt) * 0.02) - 1;
+            state.rateAt = now;
+            if (state.rate < 0) {
+                socket.close(1008, "message rate");
+                return;
+            }
+        }
+        // Fence the id before any await or durable command. A connection that
+        // lost its reply can reread or recover a domain receipt on reconnect.
+        socket.serializeAttachment(state);
+        try {
+            if (queued.duplicate) this.#reply(socket, state, op.id, "duplicate_pending");
+            else await this.#dispatch(socket, state, op);
+        } catch (error) {
+            if (op.id === null) throw error;
+            if (!op.answered) this.#reply(socket, state, op.id, "refused");
+        } finally {
+            socket.serializeAttachment(state);
+        }
+    }
+
+    async #dispatch(socket, state, op) {
+        const reply = (kind, fields) => {
+            const sent = this.#reply(socket, state, op.id, kind, fields);
+            op.answered = sent;
+            return sent;
+        };
+        const send = (...frames) => this.#send(socket, state, frames);
+        const attached = state.node;
+        switch (op.kind) {
+            case "close":
+                if (send(op.text)) socket.close(op.code, "");
+                return;
+            case "welcome":
+                if (send(op.text)) {
+                    state.generation = this.generation;
+                    delete state.helloBy;
+                }
+                return;
+            case "reply": send(op.text); return;
+            case "list": send(this.activation.wire_list(BigInt(op.id), encode(op))); return;
+            case "watch":
+                if (state.watch) { reply("one_in_flight"); return; }
+                state.watch = { attachment: state.next++, seq: 0, include_archived: op.include_archived };
+                if (reply("watching", { attachment: state.watch.attachment })) this.#publishWatch(socket, state, null);
+                return;
+            case "unwatch":
+                if (state.watch?.attachment !== op.attachment) { reply("not_attached"); return; }
+                state.watch = null;
+                reply("detached");
+                return;
+            case "attach": {
+                if (!this.activation.owns_tree(op.node.tree_id)) { reply("unknown_node"); return; }
+                const node = { ...op.node, attachment: state.next++, cursor: null, seq: 0, turn: null,
+                    live: 0, liveBytes: null, liveStart: null, liveOffset: 0, baselines: 0 };
+                let view;
+                try { view = await this.#read(state, node, { id: op.id, retained: op.retained }); }
+                catch { reply("refused"); return; }
+                if (!view) { reply("unknown_node"); return; }
+                if (attached) this.#detach(socket, state);
+                if (this.#applyView(socket, state, node, view)) state.node = node;
+                return;
+            }
+            case "create": {
+                const { request_id, runner, workspace, profile } = op;
+                const result = await this.home.newSession(identity(state), { request_id, runner, workspace, profile });
+                reply("creation", { result });
+                return;
+            }
+            case "stop":
+            case "release": {
+                const directory = await this.home.directory(identity(state));
+                const row = directory.rows?.find(entry => entry.body?.session === op.session)?.body;
+                if (!row) { reply("unknown_session"); return; }
+                if (op.kind === "release") {
+                    const turn = await this.#tree(row.node.tree_id).rootTurn();
+                    this.#release(socket, state, row.node.tree_id);
+                    reply(turn === null ? "released" : "resident");
+                } else {
+                    const turn = await this.#tree(row.node.tree_id).rootTurn();
+                    if (turn === null) reply("stopped");
+                    else await this.#stop(state, op.id, row.node.tree_id, turn, true, reply);
+                }
+                return;
+            }
+            default: break;
+        }
+        if (!attached || attached.attachment !== op.attachment) { reply("not_attached"); return; }
+        switch (op.kind) {
+            case "detach": state.node = null; reply("detached"); break;
+            case "quit": reply("accepted"); this.#detach(socket, state); break;
+            case "submit": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                const result = await this.home.submitSession(identity(state), { ...op.request, tree_id: attached.tree_id });
+                const { duplicate = false, ...receipt } = result;
+                const client_id = op.request.request_id;
+                if (reply("control", { result: receipt, stop: false, client_id, duplicate }) &&
+                    result.kind === "settled" && result.outcome === "accepted" && !duplicate) {
+                    const seq = attached.seq + 1;
+                    if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text))) {
+                        attached.seq = seq;
+                    }
+                }
+                break;
+            }
+            case "interrupt":
+                if (attached.tree_id !== attached.agent_id) reply("unsupported");
+                else if (attached.turn === null) reply("accepted");
+                else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
+                break;
+            case "close_node": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                const request_id = await operationId(state.conn, op.id);
+                const result = await this.home.closeNode(identity(state), {
+                    request_id, tree_id: attached.tree_id, caller: attached.agent_id, target: op.target,
+                });
+                reply("control", { result, stop: false, client_id: null });
+                break;
+            }
+            case "resync":
+                {
+                    const view = await this.#read(state, attached, { cursor: null });
+                    reply("accepted");
+                    this.#applyView(socket, state, attached, view);
+                }
+                break;
+            case "older":
+            case "row": {
+                const view = await this.#read(state, attached, { id: op.id, history: op });
+                if (view) send(...view.frames);
+                else reply("unknown_node");
+                break;
+            }
+            case "status":
+                send(...JSON.parse(this.Binding.wire_status(BigInt(op.id), BigInt(attached.attachment),
+                    BigInt(attached.baselines))));
+                break;
+            default: throw new Error("unrecognized wire action");
+        }
+    }
+
+    async #stop(state, id, tree_id, turn, stop, reply) {
+        const request_id = await operationId(state.conn, id);
+        const result = await this.home.stopSession(identity(state), { request_id, tree_id, turn });
+        if (stop && result.kind === "settled" && result.outcome === "accepted") {
+            // A Tree receipt proves that it queued the exact interrupt,
+            // not that the Line's turn already ended.
+            const until = Date.now() + 2_000;
+            const tree = this.#tree(tree_id);
+            try {
+                do {
+                    if (await tree.rootTurn() !== turn) { reply("stopped"); return; }
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                } while (Date.now() < until);
+            } catch {
+                // Do not turn loss of the observation into proof of a stop.
+            }
+            reply("unknown");
+            return;
+        }
+        reply("control", { result, stop, client_id: null });
+    }
+
+    #detach(socket, state) {
+        this.#send(socket, state, [this.Binding.wire_detached(BigInt(state.node.attachment))]);
+        state.node = null;
+    }
+
+    #release(socket, state, tree) {
+        if (state.node?.tree_id === tree) this.#detach(socket, state);
+        for (const peer of this.ctx.getWebSockets()) {
+            if (peer === socket || peer.deserializeAttachment()?.node?.tree_id !== tree) continue;
+            const work = this.#pending(peer);
+            work.releases.add(tree);
+            this.ctx.waitUntil(this.#drain(peer, work));
+        }
+    }
+}
+
+function validTurn(turn) {
+    return typeof turn === "string" && /^[0-9a-f-]{36}$/.test(turn) ? turn : null;
+}

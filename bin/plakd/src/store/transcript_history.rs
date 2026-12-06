@@ -406,20 +406,7 @@ fn render(row: TranscriptRow) -> Option<TranscriptRow> {
     Some(row)
 }
 
-pub(crate) fn body_mut(row: &mut TranscriptRow) -> Option<&mut String> {
-    match row {
-        TranscriptRow::User { text, .. }
-        | TranscriptRow::Steer { text, .. }
-        | TranscriptRow::Assistant { text } => Some(text),
-        TranscriptRow::Thinking(thinking) => Some(&mut thinking.text),
-        TranscriptRow::Notice(notice) => Some(&mut notice.text),
-        TranscriptRow::Tool(tool) => tool.detail.as_mut(),
-        TranscriptRow::Process(process) => process.subject.as_mut(),
-        TranscriptRow::Retry(retry) => Some(&mut retry.cause),
-        TranscriptRow::Milestone(milestone) => milestone.text.as_mut(),
-        _ => None,
-    }
-}
+pub(crate) use plakd_core::hosted::cloud::home::wire::body_mut;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "offline SQLite fixtures")]

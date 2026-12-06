@@ -14,6 +14,8 @@ pub enum LocalTimerKind {
     OwnerRenewal,
     /// Settle a wait-agent deadline.
     WaitAgent,
+    /// Stage a child's initial Start after its genesis receipt.
+    ChildStart,
     /// Release an idle session.
     IdleRelease,
     /// Run retention or garbage collection.
@@ -27,6 +29,7 @@ impl LocalTimerKind {
         match self {
             Self::OwnerRenewal => "owner_renewal",
             Self::WaitAgent => "wait_agent",
+            Self::ChildStart => "child_start",
             Self::IdleRelease => "idle_release",
             Self::Retention => "retention",
             Self::SocketExpiry => "socket_expiry",
@@ -37,6 +40,7 @@ impl LocalTimerKind {
         match name {
             "owner_renewal" => Ok(Self::OwnerRenewal),
             "wait_agent" => Ok(Self::WaitAgent),
+            "child_start" => Ok(Self::ChildStart),
             "idle_release" => Ok(Self::IdleRelease),
             "retention" => Ok(Self::Retention),
             "socket_expiry" => Ok(Self::SocketExpiry),
