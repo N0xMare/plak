@@ -60,7 +60,8 @@ pub fn topology_registrations(
     tools: &[ToolContract],
     port: &TopologyPort,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
-    let invalid = |message: &str| ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, message);
+    let invalid =
+        |message: &str| ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, message);
     tools
         .iter()
         .map(|contract| {
@@ -154,7 +155,10 @@ impl ToolExecutor for LineTopologyTool {
                     "the line's tree link is unavailable",
                 )
             };
-            self.port.0.unbounded_send(request).map_err(|_| unavailable())?;
+            self.port
+                .0
+                .unbounded_send(request)
+                .map_err(|_| unavailable())?;
             let cancelled = std::pin::pin!(context.cancellation().cancelled());
             match select(receiver, cancelled).await {
                 Either::Left((Ok(reply), _)) => present(reply),

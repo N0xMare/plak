@@ -700,7 +700,9 @@ impl<H: LineHost> LineActor<H> {
             return Ok(Step::Progress);
         }
         let (first, cap) = START_RETRY_MS;
-        let delay = first.saturating_mul(1_i64 << (failures - 1).min(16)).min(cap);
+        let delay = first
+            .saturating_mul(1_i64 << (failures - 1).min(16))
+            .min(cap);
         Ok(Step::RetryAt(self.host.now_ms().saturating_add(delay)))
     }
 

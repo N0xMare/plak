@@ -547,7 +547,9 @@ struct ExecutorOwnerState {
 
 #[cfg(target_arch = "wasm32")]
 struct ExecutorTask {
-    join: std::sync::Mutex<Option<crate::executor::JoinHandle<Result<ToolOutcome, ToolRuntimeError>>>>,
+    join: std::sync::Mutex<
+        Option<crate::executor::JoinHandle<Result<ToolOutcome, ToolRuntimeError>>>,
+    >,
     abort: futures_util::future::AbortHandle,
     abort_requested: std::sync::atomic::AtomicBool,
     completed: std::sync::atomic::AtomicBool,
@@ -557,7 +559,9 @@ struct ExecutorTask {
 fn owner_lock(
     inner: &std::sync::Mutex<ExecutorOwnerState>,
 ) -> std::sync::MutexGuard<'_, ExecutorOwnerState> {
-    inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -566,7 +570,10 @@ impl ExecutorToolTaskOwner {
         let abort_requested = state
             .active
             .iter()
-            .filter(|task| task.abort_requested.load(std::sync::atomic::Ordering::Acquire))
+            .filter(|task| {
+                task.abort_requested
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
             .count();
         ToolTaskOwnerStatus::new(state.active.len(), abort_requested).with_closed(state.closed)
     }
@@ -695,7 +702,10 @@ impl ToolTask for ExecutorTask {
     fn status(&self) -> ToolTaskStatus {
         if self.completed.load(std::sync::atomic::Ordering::Acquire) {
             ToolTaskStatus::Completed
-        } else if self.abort_requested.load(std::sync::atomic::Ordering::Acquire) {
+        } else if self
+            .abort_requested
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             ToolTaskStatus::AbortRequested
         } else {
             ToolTaskStatus::Running

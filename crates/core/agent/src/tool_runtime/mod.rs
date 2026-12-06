@@ -155,7 +155,6 @@ impl ToolTimer for ScopedToolTimer {
     }
 }
 
-
 /// Drop guard for one entry in the bounded live-attempt table.
 ///
 /// Durable replay protection for mutating work belongs to the caller's effect

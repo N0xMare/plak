@@ -1,12 +1,12 @@
 //! Atomic, fair, bounded scheduling and timers owned by the agent driver.
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) use plakous_model::local_runtime::Instant;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll, Waker};
-#[cfg(target_arch = "wasm32")]
-pub(crate) use plakous_model::local_runtime::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use std::time::Instant;
 

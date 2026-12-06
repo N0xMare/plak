@@ -9,8 +9,8 @@ use plakous::model::ConfiguredLanguageModel;
 use plakous::prompts::identity::PromptWorkspace;
 use plakous::tools::{
     CodingPresentation, ExecutionBackendDescriptor, FrozenToolRegistry,
-    PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, ProviderModelProjectionIdentityV2,
-    ToolPack, WorkspacePolicy,
+    PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, ProviderModelProjectionIdentityV2, ToolPack,
+    WorkspacePolicy,
 };
 
 use super::LineBinding;

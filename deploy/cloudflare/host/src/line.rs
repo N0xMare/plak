@@ -17,10 +17,10 @@ use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
     self, ExportReply, LineBinding, LineExport, LineHistory, construct,
 };
-use plakd_wire_types::HostedSettings;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
+use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentConfig, AgentRequestPolicy};
 use plakous::api_key::CredentialProviderTag;
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
@@ -327,12 +327,14 @@ async fn configure(
     .with_context_admission_requirement(effective.context_evidence_requirement);
     // The tree enforces each topology call's grant; the line adds no policy.
     Ok(AgentBuilder::new(configured, registry, workspace)
-    .tool_policy(Arc::new(plakous::tools::AlwaysAllowPolicy))
-    .harness_plan(plan)
-    .config(AgentConfig::default().with_max_model_rounds(usize::from(settings.max_model_rounds)))
-    .request_policy(policy)
-    .runtime(runtime)
-    .clock(utc))
+        .tool_policy(Arc::new(plakous::tools::AlwaysAllowPolicy))
+        .harness_plan(plan)
+        .config(
+            AgentConfig::default().with_max_model_rounds(usize::from(settings.max_model_rounds)),
+        )
+        .request_policy(policy)
+        .runtime(runtime)
+        .clock(utc))
 }
 
 /// The exact route inputs shared by every hosted provider.

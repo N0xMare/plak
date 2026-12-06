@@ -33,11 +33,11 @@ use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
     Result, RevisionCodec, Settlement, Timer,
 };
-use crate::orchestration::protocol::TopologyErrorCode;
 use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
 use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
+use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::tree::NodeLineId;
 use crate::orchestration::tree::tool_surface::ToolContract;
 use plakous::agent::CommandId;
@@ -1000,10 +1000,7 @@ pub fn topology_call<S: Sql>(
         },
         Some(None) => Ok(None),
         None => {
-            tx.run(
-                "INSERT INTO line_topology VALUES(?1,NULL)",
-                &[Text(call)],
-            )?;
+            tx.run("INSERT INTO line_topology VALUES(?1,NULL)", &[Text(call)])?;
             let request = TreeRequest::Topology(TopologyCall {
                 call: call.to_owned(),
                 attempt: state.attempt.clone(),
@@ -1034,12 +1031,12 @@ pub fn record_topology_receipt<S: Sql>(
         return Ok(());
     };
     let reply = match &receipt.settlement {
-        Settlement::Applied(body) => serde_json::from_value(body.clone()).unwrap_or_else(|_| {
-            TopologyReply::Refused {
+        Settlement::Applied(body) => {
+            serde_json::from_value(body.clone()).unwrap_or_else(|_| TopologyReply::Refused {
                 code: TopologyErrorCode::SchemaMismatch,
                 message: "the tree's reply was unreadable".to_owned(),
-            }
-        }),
+            })
+        }
         Settlement::Fenced | Settlement::AlreadyApplied => TopologyReply::Refused {
             code: TopologyErrorCode::AttemptMismatch,
             message: "the tree fenced this call".to_owned(),
