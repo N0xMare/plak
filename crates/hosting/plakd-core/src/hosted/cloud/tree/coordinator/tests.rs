@@ -525,7 +525,7 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
     };
     let created = record(
         1,
-        json!({"created": {"genesis": locator.checkpoint_id(), "revision": 1}}),
+        json!({"created": {"genesis": locator.checkpoint_id(), "revision": 1, "line": line, "generation": 1}}),
         vec![],
     );
     let history = record(
