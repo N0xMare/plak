@@ -1,15 +1,59 @@
 use js_sys::Function;
 use plakd_core::hosted::cloud::home::{
-    DirectoryProjection, Home, HomeTransaction, IngressIdentity, SettingsUpdate,
+    DirectoryProjection, Home, HomeTransaction, IngressIdentity, NewSession, SettingsUpdate,
+    StopSession,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
-use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
+use plakd_core::hosted::cloud::{DueTimer, Error, Result};
+use plakd_core::hosted::sessions::digest_parts;
 use plakd_wire_types::HostedSettings;
 use serde::Serialize;
 use serde_json::json;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
 use crate::database::{DoDatabase, DoTransaction};
+
+enum Request {
+    New(NewSession, String, String),
+    Stop(StopSession),
+}
+
+/// Parsed input, ready to reserve without decoding client input inside the barrier.
+#[wasm_bindgen]
+pub struct HomeTreeRequest {
+    identity: IngressIdentity,
+    request: Request,
+}
+
+#[wasm_bindgen]
+impl HomeTreeRequest {
+    pub fn create(
+        identity: &str,
+        request: &str,
+        tree: String,
+        session: String,
+    ) -> std::result::Result<Self, JsError> {
+        let request: NewSession = serde_json::from_str(request)?;
+        if !request.valid() {
+            return Err(JsError::new("invalid creation request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::New(request, tree, session),
+        })
+    }
+
+    pub fn stop(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
+        let request: StopSession = serde_json::from_str(request)?;
+        if !request.valid() {
+            return Err(JsError::new("invalid stop request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::Stop(request),
+        })
+    }
+}
 
 /// Bind the Rust activation to one DO context. No operation repeats admission.
 #[wasm_bindgen]
@@ -60,6 +104,10 @@ impl HomeActivation {
         Ok(self.run(|home| home.allows(&identity, now))?)
     }
 
+    pub fn principal_tag(principal: &str) -> String {
+        digest_parts(&["home-socket", principal])
+    }
+
     pub fn settings(&self) -> std::result::Result<String, JsError> {
         let settings = self.run(|home| home.settings())?;
         encode(&json!({"revision": settings.revision.to_string(), "document": settings.document}))
@@ -94,27 +142,19 @@ impl HomeActivation {
         encode(&self.run(|home| home.project_directory(&frame))?)
     }
 
-    pub fn new_session(
+    pub fn reserve(
         &self,
-        identity: &str,
-        request: &str,
-        candidate_tree_id: &str,
+        input: &HomeTreeRequest,
         now: i64,
     ) -> std::result::Result<String, JsError> {
-        let identity = serde_json::from_str(identity)?;
-        let request = serde_json::from_str(request)?;
-        encode(&self.run(|home| home.new_session(&identity, &request, candidate_tree_id, now))?)
-    }
-
-    pub fn stop_session(
-        &self,
-        identity: &str,
-        request: &str,
-        now: i64,
-    ) -> std::result::Result<String, JsError> {
-        let identity = serde_json::from_str(identity)?;
-        let request = serde_json::from_str(request)?;
-        encode(&self.run(|home| home.stop_session(&identity, &request, now))?)
+        match &input.request {
+            Request::New(request, tree, session) => encode(
+                &self.run(|home| home.new_session(&input.identity, request, tree, session, now))?,
+            ),
+            Request::Stop(request) => {
+                encode(&self.run(|home| home.stop_session(&input.identity, request, now))?)
+            }
+        }
     }
 
     pub fn pending_delivery(&self, dst: &str) -> std::result::Result<String, JsError> {
@@ -127,7 +167,7 @@ impl HomeActivation {
 
     pub fn settle_delivery(&self, receipt: &str, now: i64) -> std::result::Result<bool, JsError> {
         let receipt = serde_json::from_str(receipt)?;
-        Ok(self.run(|home| home.settle_delivery(&receipt, now))? == Acknowledgement::Settled)
+        Ok(self.run(|home| home.settle_delivery(&receipt, now))?)
     }
 
     pub fn retry_delivery(

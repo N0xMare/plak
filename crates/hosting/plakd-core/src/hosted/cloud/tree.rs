@@ -318,4 +318,4 @@ pub struct TreeProjection<T> {
 pub type LineDeltas = TreeProjection<Vec<Value>>;
 
 mod coordinator;
-pub use coordinator::TreeCoordinator;
+pub use coordinator::{DirectoryUpdate, TreeCoordinator};

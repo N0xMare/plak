@@ -118,7 +118,7 @@ export class Tree extends DurableObject {
 
     async directory() {
         const { tree, admission } = await this.#ready;
-        return admission.kind === "admitted" ? JSON.parse(tree.directory()) : null;
+        return admission.kind === "admitted" ? JSON.parse(tree.directory())?.projection ?? null : null;
     }
 
     async projectDeltas(projection) {
@@ -167,8 +167,10 @@ export class Tree extends DurableObject {
 
     async #projectDirectory(tree) {
         try {
-            const projection = JSON.parse(tree.directory());
-            if (projection) await objectStub(this.env.HOME, "home").projectDirectory(projection);
+            const update = JSON.parse(tree.directory());
+            if (!update) return;
+            for (const line of update.closed_lines) this.#liveRevisions.delete(line);
+            await objectStub(this.env.HOME, "home").projectDirectory(update.projection, update.closed_lines);
         } catch {
             // Latest-wins observation. Home can read the durable snapshot again.
         }

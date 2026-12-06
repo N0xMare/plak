@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { HomeActivation, initSync } from "../plakd_cloudflare.js";
+import { HomeActivation, HomeTreeRequest, initSync } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { objectStub, socketHost, sqlHost } from "../adapters.mjs";
 
@@ -66,7 +66,7 @@ export class Home extends DurableObject {
                 result.supportedRevision = BigInt(result.supportedRevision);
             } else {
                 result.generation = BigInt(result.generation);
-                this.#recheckSockets();
+                this.#recheckSocketAllowlist();
                 await this.#publishAlarm();
             }
             return result;
@@ -90,13 +90,14 @@ export class Home extends DurableObject {
     async registerSocket(socket, identity, attachment) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted" || !this.#allows(identity)) return false;
-        socketHost(this.ctx).accept(socket, { ...attachment, ...identity }, [identity.principal]);
+        const tag = HomeActivation.principal_tag(identity.principal);
+        socketHost(this.ctx).accept(socket, { ...attachment, ...identity }, [tag]);
         return true;
     }
 
     /** Internal socket-registry hook; never independently routed from ingress. */
     closePrincipal(principal) {
-        for (const socket of socketHost(this.ctx).sockets(principal)) {
+        for (const socket of socketHost(this.ctx).sockets(HomeActivation.principal_tag(principal))) {
             this.#closeSocket(socket);
         }
     }
@@ -106,16 +107,15 @@ export class Home extends DurableObject {
         if (socket.readyState === WebSocket.OPEN) socket.close(1008, "access revoked");
     }
 
-    #recheckSockets() {
+    #recheckSocketAllowlist() {
         const registry = socketHost(this.ctx);
         const sockets = registry.sockets();
         if (!sockets.length) return;
         const { document } = JSON.parse(this.#activation.settings());
         const principals = new Set(document?.principals);
-        const time = Math.floor(Date.now() / 1000);
         for (const socket of sockets) {
             const identity = registry.attachment(socket);
-            if (!principals.has(identity?.principal) || !(time < identity.exp)) this.#closeSocket(socket);
+            if (!principals.has(identity?.principal)) this.#closeSocket(socket);
         }
     }
 
@@ -153,14 +153,23 @@ export class Home extends DurableObject {
         }
     }
 
-    async projectDirectory(frame) {
+    async projectDirectory(frame, closedLines = []) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         const value = frame.revision;
         if (!Object.hasOwn(frame, "body") || (typeof value !== "bigint" && !Number.isSafeInteger(value))
             || value < 0 || value > 0xffff_ffff_ffff_ffffn) return { kind: "refused" };
         const encoded = JSON.stringify({ ...frame, revision: JSON.rawJSON(String(value)) });
-        return { kind: JSON.parse(this.#activation.project_directory(encoded)) };
+        const kind = JSON.parse(this.#activation.project_directory(encoded));
+        if (kind === "applied") {
+            if (frame.body === null || frame.body?.status === "closed") {
+                for (const [key, batch] of this.#liveDeltas) {
+                    if (batch.tree === frame.stream.src) this.#liveDeltas.delete(key);
+                }
+            }
+            for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
+        }
+        return { kind };
     }
 
     /** A live observation is not durable evidence. W15 repairs gaps with a Tree snapshot. */
@@ -178,14 +187,18 @@ export class Home extends DurableObject {
         const key = liveKey(tree, line);
         const previous = this.#liveDeltas.get(key);
         if (previous && revision <= previous.revision) return { kind: "unchanged" };
-        if (!previous && this.#liveDeltas.size >= LIVE_STREAM_LIMIT) return { kind: "snapshot_required" };
-        if (ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES) {
-            this.#liveDeltas.set(key, { revision, deltas: null });
-            return { kind: "snapshot_required" };
+        this.#liveDeltas.delete(key);
+        if (this.#liveDeltas.size >= LIVE_STREAM_LIMIT) {
+            this.#liveDeltas.delete(this.#liveDeltas.keys().next().value);
         }
-        // Do not evict a retained stream's fence to make space for another.
-        this.#liveDeltas.set(key, { revision, deltas });
-        return { kind: "applied" };
+        const oversized = ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES;
+        this.#liveDeltas.set(key, { tree, revision, deltas: oversized ? null : deltas });
+        return { kind: oversized ? "snapshot_required" : "applied" };
+    }
+
+    /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
+    closeLiveStream(tree, line) {
+        this.#liveDeltas.delete(liveKey(tree, line));
     }
 
     /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */
@@ -202,7 +215,7 @@ export class Home extends DurableObject {
         if (latest.revision > after + 1 || latest.deltas === null) {
             return { kind: "snapshot_required", revision: latest.revision };
         }
-        return { kind: "deltas", ...latest };
+        return { kind: "deltas", revision: latest.revision, deltas: latest.deltas };
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */
@@ -224,47 +237,94 @@ export class Home extends DurableObject {
     }
 
     newSession(identity, request) {
-        const candidate = crypto.randomUUID();
         return this.#sendTreeRequest(identity, request, (verified, input) =>
-            this.#activation.new_session(verified, input, candidate, now()));
+            HomeTreeRequest.create(verified, input, crypto.randomUUID(), crypto.randomUUID()));
     }
 
     /** W15 supplies the verified identity and the exact turn from the attachment. */
     stopSession(identity, request) {
-        return this.#sendTreeRequest(identity, request, (verified, input) =>
-            this.#activation.stop_session(verified, input, now()));
+        return this.#sendTreeRequest(identity, request, (verified, input) => HomeTreeRequest.stop(verified, input));
     }
 
-    async #sendTreeRequest(identity, request, begin) {
+    async #sendTreeRequest(identity, request, parse) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
-        if (!this.#allows(identity)) return { kind: "refused" };
-        const input = JSON.stringify(request);
-        const verified = JSON.stringify(identity);
-        const reserve = () => JSON.parse(begin(verified, input));
-        const result = await this.ctx.blockConcurrencyWhile(async () => {
-            // Schedule before enqueuing. A reset between SQL commit
-            // and RPC must still wake the sender; an extra alarm is harmless.
-            await this.#arm(now() + BigInt(RETRY_MS));
-            return reserve();
-        });
-        if (result.kind === "pending") await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
-        await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
-        return result.kind === "pending" ? reserve() : result;
+        let input;
+        try {
+            if (!this.#allows(identity)) return { kind: "refused" };
+            input = parse(JSON.stringify(identity), JSON.stringify(request));
+        } catch {
+            return { kind: "refused" };
+        }
+        try {
+            const reserve = () => {
+                try {
+                    return JSON.parse(this.#activation.reserve(input, now()));
+                } catch {
+                    console.warn("home.tree_request.reserve_failed");
+                    return { kind: "refused" };
+                }
+            };
+            const result = await this.ctx.blockConcurrencyWhile(async () => {
+                try {
+                    // Arm before committing an outbox entry that must survive a reset.
+                    await this.#arm(now() + BigInt(RETRY_MS));
+                    return reserve();
+                } catch {
+                    console.warn("home.tree_request.arm_failed");
+                    return { kind: "refused" };
+                }
+            });
+            if (result.kind === "pending") await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
+            await this.ctx.blockConcurrencyWhile(async () => {
+                try {
+                    await this.#publishAlarm();
+                } catch {
+                    console.warn("home.tree_request.publish_alarm_failed");
+                }
+            });
+            return result.kind === "pending" ? reserve() : result;
+        } finally {
+            input.free();
+        }
     }
 
     async #deliverToTree(dst) {
         const { batch, ack } = JSON.parse(this.#activation.pending_delivery(dst));
         if (!batch.length) return;
         const frame = batch[0];
+        let response;
         try {
-            const [reply] = await objectStub(this.env.TREE, dst).deliver(frame.stream, batch, ack);
-            if (reply?.kind === "receipt" && this.#activation.settle_delivery(JSON.stringify(reply.body), now())) return;
+            response = await objectStub(this.env.TREE, dst).deliver(frame.stream, batch, ack);
         } catch {
-            // A Tree receipt may have been lost or failed local settlement.
+            // The Tree may have committed even though its reply did not arrive.
+            response = { kind: "retry_later" };
         }
-        const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
-        this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
+        const reply = Array.isArray(response) ? response[0] : response;
+        switch (reply?.kind) {
+            case "receipt":
+                try {
+                    const receipt = reply.body;
+                    if (receipt?.settlement?.kind === "applied" && !Object.hasOwn(receipt.settlement, "body")) {
+                        receipt.settlement.body = null;
+                    }
+                    if (this.#activation.settle_delivery(JSON.stringify(receipt), now())) {
+                        console.warn("home.tree_delivery.invalid_applied_body");
+                    }
+                } catch {
+                    // An invalid receipt envelope cannot acknowledge the outbox head.
+                    console.warn("home.tree_delivery.receipt_settlement_failed");
+                }
+                break;
+            case "gap":
+            case "retry_later": {
+                const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
+                this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
+                break;
+            }
+            default:
+                console.warn("home.tree_delivery.unexpected_reply");
+        }
     }
 
     async #arm(deadline) {

@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::hosted::product::{self, ProductTransaction, line_object};
-use crate::orchestration::protocol::TopologyErrorCode;
+use crate::orchestration::protocol::{NodeStatus, TopologyErrorCode};
 use crate::orchestration::store::DoTreeStore;
 use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStore, TreeStoreError,
@@ -23,6 +23,8 @@ mod projection;
 mod tests;
 mod topology;
 mod waits;
+
+pub use genesis::DirectoryUpdate;
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
@@ -183,8 +185,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let node = tree.root_agent_id.clone();
         if matches!(
             tree.node(&node).map_err(topology_error)?.status,
-            crate::orchestration::protocol::NodeStatus::Closed
-                | crate::orchestration::protocol::NodeStatus::RecoveryRequired
+            NodeStatus::Closed | NodeStatus::RecoveryRequired
         ) {
             return refusal(
                 TopologyErrorCode::RecipientRecoveryRequired,
@@ -271,9 +272,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     tree.withdraw_command(&effect.command.command_id);
                     if outcome == ControlReply::OutcomeUnknown
                         || (effect.command.kind == AgentCommandKind::Start
-                            && tree.node(&effect.command.recipient).is_ok_and(|node| {
-                                node.status == crate::orchestration::protocol::NodeStatus::Pending
-                            }))
+                            && tree
+                                .node(&effect.command.recipient)
+                                .is_ok_and(|node| node.status == NodeStatus::Pending))
                     {
                         tree.hosted_line_refused(&effect.command.recipient);
                         self.settle_waits(tx, tree, now)?;
@@ -342,9 +343,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .store
             .load(&self.store.claim().tree_id)?
             .is_some_and(|tree| {
-                tree.rows()
-                    .hosted_line_node(&line)
-                    .is_some_and(|node| node.session_locator.is_some())
+                tree.rows().hosted_line_node(&line).is_some_and(|node| {
+                    node.status != NodeStatus::Closed && node.session_locator.is_some()
+                })
             }))
     }
 

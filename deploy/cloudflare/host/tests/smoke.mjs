@@ -32,6 +32,8 @@ export class Home extends inspectable(WorkerHome) {
     async fetch() {
         const [client, server] = Object.values(new WebSocketPair());
         check(await this.registerSocket(server, browser(), {}), "allowed socket registered");
+        const [tag] = this.ctx.getTags(server);
+        check(/^[a-f0-9]{64}$/.test(tag), "socket is tagged with a fixed-length digest");
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -47,19 +49,33 @@ export class Home extends inspectable(WorkerHome) {
 
     remember(value) { return this.ctx.storage.put("test-creation", value); }
     rememberCreation() { return this.ctx.storage.get("test-creation"); }
+
+    pendingDeliveries() {
+        return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM object_protocol_outbox").one().count;
+    }
 }
 
 export class Tree extends inspectable(WorkerTree) {
     tick() { return this.alarm(); }
 
     async deliver(stream, batch, ack) {
+        if (batch[0]?.msg_id === refusedRequestId) {
+            const [frame] = batch;
+            return super.deliver(stream, [{ ...frame, body: { ...frame.body, home_id: "" } }], ack);
+        }
+        if (batch[0]?.msg_id === malformedRequestId) {
+            const replies = await super.deliver(stream, batch, ack);
+            replies[0].body.settlement.body = { kind: "pending" };
+            return replies;
+        }
         const replies = await super.deliver(stream, batch, ack);
         if (batch[0]?.msg_id !== request.request_id) return replies;
         // The real Tree and its inbox commit before the fixture loses the reply.
         const [frame] = batch;
         check(ack === 0 && batch.length === 1 && stream.dst.startsWith("tree:"), "creation stream");
         check(frame.proto === 1 && frame.seq === 1 && frame.msg_id === request.request_id
-            && frame.body.kind === "create_tree" && frame.body.session_id === frame.msg_id
+            && frame.body.kind === "create_tree" && frame.body.session_id !== frame.msg_id
+            && frame.body.session_id !== frame.body.tree_id
             && stream.dst === "tree:" + frame.body.tree_id && frame.body.runner.runner_id === pin.machine
             && frame.body.profile.epoch.root_template === "coder",
         "creation seed and request identity");
@@ -164,6 +180,8 @@ async function admitted(env, generation, revision, stageRevision) {
 
 const identity = principal => ({ principal, exp: Math.floor(Date.now() / 1000) + 300 });
 const browser = () => identity("test-browser");
+const refusedRequestId = "de68993b-29f6-4b8f-9d26-bfc5d5775b27";
+const malformedRequestId = "bb02163a-3b08-4239-af97-b7769bd2fedd";
 const owner = () => identity("test-owner");
 const pin = { machine: "test-machine", runner_key: "runner-public", host_key: "host-public" };
 const request = {
@@ -256,10 +274,25 @@ export const reopen = {
         const admission = await stub.admission();
         check(admission.generation === 2n && admission.homeId === previous.homeId, "one admission, stable Home ID");
         const created = await stub.newSession(browser(), request);
-        check(created.kind === "created" && created.tree_id === previous.tree && created.session_id === request.request_id,
+        check(created.kind === "created" && created.tree_id === previous.tree && created.session_id !== request.request_id,
             "request resumed the same tree after reset");
         const replay = await stub.newSession(browser(), request);
-        check(replay.kind === "created" && replay.tree_id === created.tree_id, "settled request replayed");
+        check(replay.kind === "created" && replay.tree_id === created.tree_id && replay.session_id === created.session_id,
+            "settled request replayed both allocated IDs");
+        const invalid = await stub.newSession(browser(), { ...request, request_id: "invalid" });
+        check(invalid.kind === "refused" && (await stub.admission()).generation === admission.generation,
+            "invalid input does not reset Home");
+        const refused = { ...request, request_id: refusedRequestId };
+        const refusal = await stub.newSession(browser(), refused);
+        check(refusal.kind === "refused" && refusal.code === "schema_mismatch" && refusal.message === "invalid tree genesis",
+            "real Tree's genesis refusal retains code and message");
+        check(JSON.stringify(await stub.newSession(browser(), refused)) === JSON.stringify(refusal),
+            "typed genesis refusal is replayed");
+        const malformed = { ...request, request_id: malformedRequestId };
+        check((await stub.newSession(browser(), malformed)).kind === "refused"
+            && (await stub.newSession(browser(), malformed)).kind === "refused"
+            && await stub.pendingDeliveries() === 0,
+        "unexpected Applied body settles terminally without retrying");
         const tree = "tree:" + created.tree_id;
         const treeObject = objectStub(env.TREE, tree);
         await treeObject.tick(); // Bind the root Line before it can publish observations.
@@ -283,6 +316,26 @@ export const reopen = {
         })).kind === "snapshot_required", "oversized live delta is not buffered");
         check((await stub.liveDeltas(browser(), tree, line, 2)).kind === "snapshot_required",
             "oversized latest batch cannot look like a complete stream");
+
+        const cacheTree = "tree:lru";
+        const cacheFrame = (id, revision) => ({
+            proto: 1, stream: { src: cacheTree, dst: "home" }, revision,
+            body: { line: "line:" + id, deltas: ["update"] },
+        });
+        await stub.closeLiveStream(tree, line);
+        for (let id = 0; id < 64; id++) await stub.projectDeltas(cacheFrame(id, 1));
+        await stub.projectDeltas(cacheFrame(0, 2));
+        await stub.liveDeltas(browser(), cacheTree, "line:1", 0);
+        check((await stub.projectDeltas(cacheFrame(64, 1))).kind === "applied", "LRU admits a new stream");
+        check((await stub.liveDeltas(browser(), cacheTree, "line:1", 0)).kind === "snapshot_required"
+            && (await stub.liveDeltas(browser(), cacheTree, "line:0", 1)).kind === "deltas",
+        "only updates, not reads, refresh LRU recency");
+        await stub.closeLiveStream(cacheTree, "line:0");
+        check((await stub.liveDeltas(browser(), cacheTree, "line:0", 1)).kind === "snapshot_required",
+            "closing a line drops its buffer");
+        await stub.projectDirectory({ ...cacheFrame(64, 9), body: null });
+        check((await stub.liveDeltas(browser(), cacheTree, "line:64", 0)).kind === "snapshot_required",
+            "closing a tree drops remaining line buffers");
 
         const stop = { request_id: crypto.randomUUID(), tree_id: created.tree_id, turn: "not-the-current-turn" };
         const stopped = await stub.stopSession(browser(), stop);
@@ -452,13 +505,25 @@ export const treeInterrupt = {
 export const treeClose = {
     async test(_ctrl, env) {
         const stub = treeStub(env);
-        check((await topology(stub, 6, "close_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "close receipt");
         const [, current] = await roster(stub);
-        await objectStub(env.LINE, "line:" + current.line_id).advanceHead();
+        const line = "line:" + current.line_id;
+        const home = objectStub(env.HOME, "home");
+        const frame = { proto: 1, stream: { src: line, dst: treeKey }, revision: 1, body: ["live child"] };
+        check(await stub.projectDeltas(frame) && (await home.liveDeltas(browser(), treeKey, line, 0)).kind === "deltas",
+            "bound child has live deltas before closure");
+        check((await topology(stub, 6, "close_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "close receipt");
+        await objectStub(env.LINE, line).advanceHead();
         await stub.tick();
         await stub.tick();
         const [, child] = await roster(stub);
         const facts = await objectStub(env.LINE, "line:" + child.line_id).facts();
         check(facts.interrupted === 1 && facts.closed === 1, "controls reached exact line");
+        for (let attempt = 0; attempt < 10; attempt++) {
+            if ((await home.liveDeltas(browser(), treeKey, line, 0)).kind === "snapshot_required") break;
+            await scheduler.wait(10);
+        }
+        check((await home.liveDeltas(browser(), treeKey, line, 0)).kind === "snapshot_required"
+            && !await stub.projectDeltas({ ...frame, revision: 2 }),
+        "Tree closure clears the child buffer and fences later deltas");
     },
 };

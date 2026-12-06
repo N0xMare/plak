@@ -8,7 +8,7 @@ use super::super::sql::Sql;
 use super::super::tree::{
     ControlReply, CreateTree, CreateTreeReceipt, TopologyReply, TreeProfile, TreeRequest,
 };
-use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
+use super::super::{Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
 use crate::{hosted::sessions::RunnerDisplay, orchestration::protocol::TopologyErrorCode};
 
@@ -25,6 +25,25 @@ pub struct NewSession {
     pub workspace: String,
     /// Exact profile name, or the default.
     pub profile: Option<String>,
+}
+
+impl NewSession {
+    /// Check the request identity and placement without opening the store.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.placement().is_some()
+    }
+
+    fn placement(&self) -> Option<RunnerDisplay> {
+        let runner = RunnerDisplay {
+            name: self.runner.name.clone(),
+            runner_id: self.runner.runner_id.clone(),
+            workspace_root: self.workspace.clone().into(),
+            workspace_cwd: self.workspace.clone().into(),
+        };
+        (request_uuid(&self.request_id) && runner.name != "local" && runner.validate().is_ok())
+            .then_some(runner)
+    }
 }
 
 /// The durable result for a client's creation request.
@@ -44,7 +63,21 @@ pub enum SessionCreation {
         session_id: String,
     },
     /// Creation was refused by Home or settled with a Tree refusal.
-    Refused,
+    Refused {
+        /// Machine-readable Tree refusal, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<TopologyErrorCode>,
+        /// Tree's explanation, when available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+impl SessionCreation {
+    const REFUSED: Self = Self::Refused {
+        code: None,
+        message: None,
+    };
 }
 
 /// An exact-turn stop request, supplied by the hosted wire dispatcher.
@@ -57,6 +90,17 @@ pub struct StopSession {
     pub tree_id: String,
     /// Exact turn observed by the caller.
     pub turn: String,
+}
+
+impl StopSession {
+    /// Check the request and target identifiers without opening the store.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        request_uuid(&self.request_id)
+            && request_uuid(&self.tree_id)
+            && !self.turn.trim().is_empty()
+            && self.turn.len() <= 128
+    }
 }
 
 /// Durable status of the request to interrupt the root, not the turn outcome.
@@ -83,6 +127,13 @@ pub enum SessionStop {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
+enum CreateReply {
+    Created(CreateTreeReceipt),
+    Topology(TopologyReply),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
 enum InterruptReply {
     Control(ControlReply),
     Topology(TopologyReply),
@@ -100,11 +151,15 @@ impl<S: Sql> HomeTransaction<'_, S> {
         identity: &IngressIdentity,
         request: &NewSession,
         candidate_tree_id: &str,
+        candidate_session_id: &str,
         now: i64,
     ) -> Result<SessionCreation> {
+        let Some(runner) = request.placement() else {
+            return Ok(SessionCreation::REFUSED);
+        };
         let settings = self.settings()?;
-        if !request_uuid(&request.request_id) || !settings.allows(identity, now) {
-            return Ok(SessionCreation::Refused);
+        if !settings.allows(identity, now) {
+            return Ok(SessionCreation::REFUSED);
         }
         let tx = self.object.sql();
         let input = serde_json::to_string(&(&identity.principal, request))?;
@@ -125,7 +180,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )?;
         if let Some((previous, tree_id, result)) = recorded {
             if previous != input {
-                return Ok(SessionCreation::Refused);
+                return Ok(SessionCreation::REFUSED);
             }
             return if let Some(result) = result {
                 Ok(serde_json::from_str(&result)?)
@@ -141,30 +196,22 @@ impl<S: Sql> HomeTransaction<'_, S> {
             )?
             .is_some()
         {
-            return Ok(SessionCreation::Refused);
+            return Ok(SessionCreation::REFUSED);
         }
 
-        let runner = RunnerDisplay {
-            name: request.runner.name.clone(),
-            runner_id: request.runner.runner_id.clone(),
-            workspace_root: request.workspace.clone().into(),
-            workspace_cwd: request.workspace.clone().into(),
-        };
-        if runner.validate().is_err()
-            || runner.name == "local"
-            || self
-                .runner_pin(&runner.name)?
-                .is_none_or(|pin| runner.runner_id != pin.machine)
+        if self
+            .runner_pin(&runner.name)?
+            .is_none_or(|pin| runner.runner_id != pin.machine)
         {
-            return Ok(SessionCreation::Refused);
+            return Ok(SessionCreation::REFUSED);
         }
         let Some(document) = settings.document else {
-            return Ok(SessionCreation::Refused);
+            return Ok(SessionCreation::REFUSED);
         };
         let Ok((epoch, composition)) =
             profile::freeze_profile(&document, request.profile.as_deref(), &runner.name)
         else {
-            return Ok(SessionCreation::Refused);
+            return Ok(SessionCreation::REFUSED);
         };
         let tree_id = candidate_tree_id.to_owned();
         tx.run(
@@ -181,7 +228,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     CreateTree {
                         home_id: self.home_id.to_owned(),
                         tree_id: tree_id.clone(),
-                        session_id: request.request_id.clone(),
+                        session_id: candidate_session_id.to_owned(),
                         settings_revision: settings.revision,
                         runner,
                         profile: TreeProfile {
@@ -204,11 +251,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &StopSession,
         now: i64,
     ) -> Result<SessionStop> {
-        if !request_uuid(&request.request_id)
-            || request.turn.trim().is_empty()
-            || request.turn.len() > 128
-            || !self.allows(identity, now)?
-        {
+        if !request.valid() || !self.allows(identity, now)? {
             return Ok(SessionStop::Refused);
         }
         let tx = self.object.sql();
@@ -279,20 +322,33 @@ impl<S: Sql> HomeTransaction<'_, S> {
     }
 
     /// Commit a typed Tree receipt and remove its outbox row atomically.
-    pub fn settle_delivery(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
+    /// Returns whether an invalid applied reply was settled as a refusal.
+    pub fn settle_delivery(&self, receipt: &Receipt, now: i64) -> Result<bool> {
+        let mut invalid_applied = false;
         self.object
             .acknowledge(receipt, now, |operation, envelope, receipt| {
                 let (statement, result) = match serde_json::from_value(envelope.body.clone())? {
                     TreeRequest::CreateTree(seed) => {
                         let result = match &receipt.settlement {
-                            Settlement::Applied(body) => {
-                                serde_json::from_value::<CreateTreeReceipt>(body.clone())?;
-                                SessionCreation::Created {
-                                    tree_id: seed.tree_id,
-                                    session_id: seed.session_id,
+                            Settlement::Applied(body) => match CreateReply::deserialize(body) {
+                                Ok(CreateReply::Created(CreateTreeReceipt::Created)) => {
+                                    SessionCreation::Created {
+                                        tree_id: seed.tree_id,
+                                        session_id: seed.session_id,
+                                    }
                                 }
-                            }
-                            _ => SessionCreation::Refused,
+                                Ok(CreateReply::Topology(TopologyReply::Refused { code, message })) => {
+                                    SessionCreation::Refused {
+                                        code: Some(code),
+                                        message: Some(message),
+                                    }
+                                }
+                                _ => {
+                                    invalid_applied = true;
+                                    SessionCreation::REFUSED
+                                }
+                            },
+                            _ => SessionCreation::REFUSED,
                         };
                         (
                             "UPDATE home_new_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
@@ -301,13 +357,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     }
                     TreeRequest::InterruptRoot { .. } => {
                         let result = match &receipt.settlement {
-                            Settlement::Applied(body) => match serde_json::from_value(body.clone())? {
-                                InterruptReply::Control(outcome) => SessionStop::Settled { outcome },
-                                InterruptReply::Topology(TopologyReply::Refused { code, message }) => {
+                            Settlement::Applied(body) => match InterruptReply::deserialize(body) {
+                                Ok(InterruptReply::Control(outcome)) => SessionStop::Settled { outcome },
+                                Ok(InterruptReply::Topology(TopologyReply::Refused { code, message })) => {
                                     SessionStop::Rejected { code, message }
                                 }
-                                InterruptReply::Topology(_) => {
-                                    return Err(Error::Protocol("unexpected interrupt receipt"));
+                                _ => {
+                                    invalid_applied = true;
+                                    SessionStop::Refused
                                 }
                             },
                             _ => SessionStop::Refused,
@@ -327,6 +384,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     return Err(Error::Protocol("missing pending Home delivery"));
                 }
                 Ok(())
-            })
+            })?;
+        Ok(invalid_applied)
     }
 }

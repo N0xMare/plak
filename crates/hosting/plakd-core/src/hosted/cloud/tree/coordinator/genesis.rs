@@ -5,19 +5,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hosted::binding::TargetSelection;
-use crate::hosted::product::{ProductTransaction, SessionRow};
+use crate::hosted::product::{ProductTransaction, SessionRow, line_object};
 use crate::hosted::sessions::{SessionNode, digest_parts};
+use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::store::conversations::child_id;
 use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
 
-use super::super::{CreateTree, CreateTreeReceipt, HistorySeed};
+use super::super::{CreateTree, CreateTreeReceipt, HistorySeed, TreeProjection};
 use super::{
     Database, Expectations, LineControl, ProductAgentTree, Result, Stream, TopologyErrorCode,
     TreeCoordinator, TreeStoreError, encode, refusal, topology_error,
 };
 
 const GENESIS: &str = "hosted:genesis";
+
+/// Directory projection and terminal Line streams from the same Tree revision.
+#[derive(Serialize)]
+pub struct DirectoryUpdate {
+    /// Latest-wins directory row.
+    pub projection: TreeProjection<Option<Value>>,
+    /// Closed Lines that no longer publish live deltas.
+    pub closed_lines: Vec<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct GenesisContext {
@@ -208,7 +218,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// Latest directory projection for Home. A lost publication is repaired
     /// by reading this snapshot again, not by replaying project RPCs.
-    pub fn directory(&self) -> Result<Option<super::super::TreeProjection<Option<Value>>>> {
+    pub fn directory(&self) -> Result<Option<DirectoryUpdate>> {
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
                 return Ok(None);
@@ -220,7 +230,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
             let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
             let context = genesis_context(tree)?;
-            Ok(Some(super::super::TreeProjection {
+            let projection = TreeProjection {
                 proto: 1,
                 stream: Stream {
                     src: format!("tree:{}", tree.tree_id),
@@ -238,6 +248,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "created_at": session.created_at,
                     "updated_at": session.updated_at,
                 })),
+            };
+            let closed_lines = tree
+                .nodes()
+                .values()
+                .filter(|node| node.status == NodeStatus::Closed)
+                .filter_map(|node| node.line_id.as_ref().map(line_object))
+                .collect();
+            Ok(Some(DirectoryUpdate {
+                projection,
+                closed_lines,
             }))
         })
     }

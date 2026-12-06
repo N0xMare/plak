@@ -8,13 +8,14 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use super::super::sql::{Database, NativeDatabase, NativeTransaction};
-use super::super::{Envelope, Receipt};
+use super::super::{Envelope, Receipt, Settlement};
 use super::*;
 
 const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
 const TREE: &str = "00000000-0000-4000-8000-000000000002";
 const OTHER_TREE: &str = "00000000-0000-4000-8000-000000000003";
 const STOP: &str = "00000000-0000-4000-8000-000000000004";
+const SESSION: &str = "00000000-0000-4000-8000-000000000005";
 
 fn database() -> NativeDatabase {
     NativeDatabase::new(Connection::open_in_memory().unwrap())
@@ -188,7 +189,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             &PairingProof::Bound(pin()),
         )?;
         assert_eq!(
-            tx.new_session(&identity, &request, TREE, 0)?,
+            tx.new_session(&identity, &request, TREE, SESSION, 0)?,
             SessionCreation::Pending {
                 tree_id: TREE.into()
             }
@@ -204,7 +205,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
     ));
     operation(&db, &second, |tx| {
         assert_eq!(
-            tx.new_session(&identity, &request, OTHER_TREE, 10)?,
+            tx.new_session(&identity, &request, OTHER_TREE, OTHER_TREE, 10)?,
             SessionCreation::Pending {
                 tree_id: TREE.into()
             }
@@ -222,7 +223,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             stream: original.stream,
             seq: original.seq,
             msg_id: original.msg_id,
-            settlement: super::super::Settlement::Applied(json!({"kind":"created"})),
+            settlement: Settlement::Applied(json!({"kind":"created"})),
         };
         tx.settle_delivery(&receipt, 10)?;
         assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
@@ -231,20 +232,119 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
     let third = Home::open(&db, "still-discarded", 20).unwrap();
     operation(&db, &third, |tx| {
         assert_eq!(
-            tx.new_session(&identity, &request, OTHER_TREE, 20)?,
+            tx.new_session(&identity, &request, OTHER_TREE, OTHER_TREE, 20)?,
             SessionCreation::Created {
                 tree_id: TREE.into(),
-                session_id: REQUEST.into()
+                session_id: SESSION.into()
             }
         );
         request.workspace = "/different".into();
         assert_eq!(
-            tx.new_session(&identity, &request, OTHER_TREE, 20)?,
-            SessionCreation::Refused
+            tx.new_session(&identity, &request, OTHER_TREE, OTHER_TREE, 20)?,
+            SessionCreation::Refused {
+                code: None,
+                message: None
+            }
         );
         assert!(tx.protocol().next_alarm()?.is_none());
         Ok(())
     });
+}
+
+#[test]
+fn terminal_creation_refusals_settle_and_replay() {
+    use crate::orchestration::protocol::TopologyErrorCode;
+
+    for (settlement, expected, invalid) in [
+        (
+            Settlement::Applied(json!({
+                "kind":"refused", "code":"schema_mismatch", "message":"invalid tree genesis",
+            })),
+            SessionCreation::Refused {
+                code: Some(TopologyErrorCode::SchemaMismatch),
+                message: Some("invalid tree genesis".into()),
+            },
+            false,
+        ),
+        (
+            Settlement::Applied(json!({"kind":"pending"})),
+            SessionCreation::Refused {
+                code: None,
+                message: None,
+            },
+            true,
+        ),
+        (
+            Settlement::Applied(json!(null)),
+            SessionCreation::Refused {
+                code: None,
+                message: None,
+            },
+            true,
+        ),
+        (
+            Settlement::Fenced,
+            SessionCreation::Refused {
+                code: None,
+                message: None,
+            },
+            false,
+        ),
+    ] {
+        let db = database();
+        let home = Home::open(&db, "home-id", 0).unwrap();
+        let browser = identity("browser");
+        let request = NewSession {
+            request_id: REQUEST.into(),
+            runner: RunnerLabel {
+                name: "remote".into(),
+                runner_id: pin().machine,
+            },
+            workspace: "/work".into(),
+            profile: None,
+        };
+        let dst = format!("tree:{TREE}");
+        operation(&db, &home, |tx| {
+            tx.put_settings(0, &settings(&["browser"]))?;
+            tx.apply_pairing_proof(
+                PairingChange::Pair("remote"),
+                None,
+                &PairingProof::Bound(pin()),
+            )?;
+            assert_eq!(
+                tx.new_session(&browser, &request, TREE, SESSION, 0)?,
+                SessionCreation::Pending {
+                    tree_id: TREE.into()
+                },
+            );
+            let frame = tx.protocol().pending(&dst, 1)?.remove(0);
+            assert_eq!(
+                tx.settle_delivery(
+                    &Receipt {
+                        proto: frame.proto,
+                        admitted_revision: 1,
+                        stream: frame.stream,
+                        seq: frame.seq,
+                        msg_id: frame.msg_id,
+                        settlement,
+                    },
+                    1
+                )?,
+                invalid
+            );
+            assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
+            assert!(tx.protocol().next_alarm()?.is_none());
+            Ok(())
+        });
+        let reopened = Home::open(&db, "discarded-id", 2).unwrap();
+        operation(&db, &reopened, |tx| {
+            assert_eq!(
+                tx.new_session(&browser, &request, OTHER_TREE, OTHER_TREE, 2)?,
+                expected
+            );
+            Ok(())
+        });
+    }
 }
 
 #[test]
@@ -298,7 +398,7 @@ fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
                 stream: frame.stream,
                 seq: frame.seq,
                 msg_id: frame.msg_id,
-                settlement: super::super::Settlement::Applied(json!("outcome_unknown")),
+                settlement: Settlement::Applied(json!("outcome_unknown")),
             },
             10,
         )?;
