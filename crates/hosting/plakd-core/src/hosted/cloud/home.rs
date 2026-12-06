@@ -2,6 +2,8 @@
 
 mod sessions;
 mod settings;
+/// Portable v14 session dispatch for the hosted browser transport.
+pub mod wire;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +13,9 @@ use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
-pub use sessions::{NewSession, SessionCreation, SessionStop, StopSession};
+pub use sessions::{
+    CloseNode, NewSession, SessionCreation, SessionStop, StopSession, SubmitSession,
+};
 pub use settings::{
     PairingChange, PairingProof, RunnerPin, SettingsSnapshot, SettingsUpdate, SocketRegistry,
 };
@@ -197,6 +201,23 @@ pub struct HomeTransaction<'a, S: Sql> {
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
+    /// Reconcile the socket expiry timer with the hibernating socket registry.
+    /// The binding calls this after admission or after sweeping or changing
+    /// that registry. An interrupted sweep can safely close the same sockets
+    /// on the next alarm and derive the timer again.
+    pub fn schedule_socket_expiry(&self, deadline: Option<i64>) -> Result<Option<i64>> {
+        use super::LocalTimerKind;
+        const KEY: &str = "browser";
+        if let Some(deadline) = deadline {
+            self.object
+                .set_timer(LocalTimerKind::SocketExpiry, KEY, deadline)?;
+        } else {
+            self.object
+                .cancel_timer(LocalTimerKind::SocketExpiry, KEY)?;
+        }
+        self.object.next_alarm()
+    }
+
     /// Protocol timers and delivery state for the platform alarm adapter.
     pub fn protocol(&self) -> &ObjectTransaction<'_, S> {
         &self.object

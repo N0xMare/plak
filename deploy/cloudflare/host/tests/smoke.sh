@@ -18,8 +18,8 @@ sh "$host/tests/ingress.sh"
 bundle=$(mktemp -d)
 trap 'rm -rf -- "$bundle"' EXIT
 sh "$host/build.sh" "$bundle"
-cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$bundle/"
+cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$root/bin/plakd/src/web/socket/fixtures/wire-native-v14.json" "$bundle/"
 mkdir "$bundle/durable"
-for stage in initial reopen newer treeCreate treeSpawn treeMail treeWait treeInterrupt treeClose; do
+for stage in initial reopen newer treeCreate treeSpawn treeMail treeWait treeInterrupt treeClose wire; do
     workerd test -d "disk=$bundle/durable" "$bundle/smoke.capnp" "config:host:$stage"
 done

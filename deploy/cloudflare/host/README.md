@@ -12,9 +12,9 @@ deferred code updates.
 The Cloudflare gate also runs offline ingress tests with Node and pinned
 workerd. To run only ingress, use `sh deploy/cloudflare/host/tests/ingress.sh`.
 
-The Worker authenticates all served assets and routes. Home implements
-settings and directory state; wire, runner proof acquisition, and import
-remain unsupported until their handlers are connected. The
+The Worker authenticates all served assets and routes. Home serves the web
+client's v14 `/wire` socket and relays the owning Tree's view. Runner proof
+acquisition and import remain unsupported. The
 `cloud_admission` table is owned by `plakd-core`; each new instance advances
 its generation before answering RPC. An unreadable newer schema returns
 `retry_later` without a write.
@@ -46,6 +46,8 @@ set runner pins.
 Home reserves one Tree per creation request ID and waits for its committed
 genesis receipt before reporting creation. The workerd test lets the Tree
 commit genesis, discards its first reply, then verifies replay after reset.
+It also leaves a browser socket open across Home hibernation during a turn
+and checks retained attach, gap repair, and draft replay.
 
 The relay from `deploy/cloudflare/runner-link` remains a separate Worker
 script. When available, configure its class and script in the cross-script

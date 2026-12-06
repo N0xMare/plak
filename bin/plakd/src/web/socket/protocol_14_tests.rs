@@ -18,6 +18,10 @@ use crate::host::protocol_14;
 
 type Socket = WebSocketStream<tokio::io::DuplexStream>;
 
+fn transcript_fixture() -> Value {
+    serde_json::from_str(include_str!("fixtures/wire-native-v14.json")).unwrap()
+}
+
 async fn transfer<T: serde::de::DeserializeOwned>(
     from: &mut Socket,
     to: &mut Socket,
@@ -59,14 +63,9 @@ async fn attach(
     })));
     let received: Value =
         transfer(host, client, &v14::HostFrameV14::Response { id, outcome }).await;
-    assert_eq!(
-        received,
-        json!({
-            "frame": "response", "id": 1, "outcome": {"ok": {
-                "answer": "attached", "attachment": attachment, "transcript": {"mode": "first_page"}
-            }},
-        })
-    );
+    let mut expected = transcript_fixture()["attach"].clone();
+    expected["outcome"]["ok"]["attachment"] = json!(attachment);
+    assert_eq!(received, expected);
     attachment
 }
 
@@ -148,22 +147,14 @@ async fn protocol_14_websocket_late_attach_and_addressed_row_repair() {
         },
     )
     .await;
-    assert_eq!(
-        received["observation"],
-        json!({
-            "kind": "transcript_stream", "body": {"row": row, "offset": 9, "end": 10, "text": "!"},
-        })
-    );
+    let mut stream = transcript_fixture()["stream"].clone();
+    stream["body"]["row"] = row.clone();
+    assert_eq!(received["observation"], stream);
 
     let received = repair(&mut client, &mut host, &root, attachment, &row).await;
-    assert_eq!(
-        received,
-        json!({
-            "frame": "response", "id": 2, "outcome": {"ok": {
-                "answer": "transcript_row", "row": row, "offset": 3, "end": 10, "text": "é ☕!", "last": true,
-            }},
-        })
-    );
+    let mut expected = transcript_fixture()["row_read"].clone();
+    expected["outcome"]["ok"]["row"] = row;
+    assert_eq!(received, expected);
     assert!(
         service.take(attachment).is_empty(),
         "the read didn't publish a baseline"

@@ -109,6 +109,8 @@ impl StopSession {
 pub enum SessionStop {
     /// Waiting for the Tree's receipt.
     Pending,
+    /// A new draft entered the durable Home outbox on this attempt.
+    Reserved,
     /// Receipt from the Tree.
     Settled {
         /// Outcome of the interrupt request.
@@ -123,6 +125,59 @@ pub enum SessionStop {
     },
     /// Home or the stream fence refused the request.
     Refused,
+    /// The same operation ID already binds a different request.
+    Conflict,
+    /// The registry cannot admit any more identities without forgetting replay fences.
+    Full,
+}
+
+pub(super) const CONTROL_LIMIT: usize = 100_000;
+
+/// A text submission to the hosted root, keyed by the client's draft UUID.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitSession {
+    /// Immutable submission and delivery identity.
+    pub request_id: String,
+    /// Owning tree.
+    pub tree_id: String,
+    /// The original operator text.
+    pub text: String,
+}
+
+impl SubmitSession {
+    /// Validate the identity, target and supported text payload.
+    pub fn valid(&self) -> bool {
+        request_uuid(&self.request_id)
+            && request_uuid(&self.tree_id)
+            && !self.text.trim().is_empty()
+            && self.text.len() <= 256 * 1024
+    }
+}
+
+/// An operator's exact topology close, routed from its attachment.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseNode {
+    /// Connection-bound operation UUID.
+    pub request_id: String,
+    /// Owning tree.
+    pub tree_id: String,
+    /// The attached node.
+    pub caller: String,
+    /// The selected node.
+    pub target: String,
+}
+
+impl CloseNode {
+    /// Validate both node addresses and the request identity.
+    pub fn valid(&self) -> bool {
+        use crate::hosted::sessions::SessionNode;
+        request_uuid(&self.request_id)
+            && request_uuid(&self.tree_id)
+            && SessionNode::parse(&self.tree_id, &self.caller).is_ok()
+            && SessionNode::parse(&self.tree_id, &self.target).is_ok()
+    }
 }
 
 #[derive(Deserialize)]
@@ -251,12 +306,73 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &StopSession,
         now: i64,
     ) -> Result<SessionStop> {
-        if !request.valid() || !self.allows(identity, now)? {
+        if !request.valid() {
+            return Ok(SessionStop::Refused);
+        }
+        self.control(
+            identity,
+            &request.request_id,
+            &request.tree_id,
+            request,
+            now,
+            false,
+            || TreeRequest::InterruptRoot {
+                turn: request.turn.clone(),
+            },
+        )
+    }
+
+    /// Submit once, using the same reservation and outbox as an exact stop.
+    pub fn submit_session(
+        &self,
+        identity: &IngressIdentity,
+        request: &SubmitSession,
+        now: i64,
+    ) -> Result<SessionStop> {
+        use crate::hosted::sessions::projector::{Submission, SubmissionKind};
+        if !request.valid() {
+            return Ok(SessionStop::Refused);
+        }
+        self.control(
+            identity,
+            &request.request_id,
+            &request.tree_id,
+            request,
+            now,
+            true,
+            || TreeRequest::Submit {
+                submission: Submission {
+                    command_id: request.request_id.clone(),
+                    kind: SubmissionKind::RootStart,
+                    queue_item_id: request.request_id.clone(),
+                    queue_item_revision: 1,
+                    target_turn_id: None,
+                    canonical_command: request.text.clone(),
+                    submitted_at_ms: now.max(0).unsigned_abs(),
+                },
+            },
+        )
+    }
+
+    fn control(
+        &self,
+        identity: &IngressIdentity,
+        msg_id: &str,
+        tree_id: &str,
+        request: &impl Serialize,
+        now: i64,
+        draft: bool,
+        effect: impl FnOnce() -> TreeRequest,
+    ) -> Result<SessionStop> {
+        if !self.allows(identity, now)? {
             return Ok(SessionStop::Refused);
         }
         let tx = self.object.sql();
-        let msg_id = &request.request_id;
-        let input = serde_json::to_string(&(&identity.principal, request))?;
+        let mut input = serde_json::to_string(&(&identity.principal, request))?;
+        if draft {
+            // The Tree and its outbox own the text; Home only needs the replay fence.
+            input = crate::hosted::sessions::digest_parts(&["home-draft", &input]);
+        }
         if let Some((previous, result)) = tx.optional(
             "SELECT request,result FROM home_stop_session WHERE request_id=?1",
             &[Text(msg_id)],
@@ -272,7 +388,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             },
         )? {
             if previous != input {
-                return Ok(SessionStop::Refused);
+                return Ok(SessionStop::Conflict);
             }
             return match result {
                 Some(result) => Ok(serde_json::from_str(&result)?),
@@ -287,38 +403,86 @@ impl<S: Sql> HomeTransaction<'_, S> {
             )?
             .is_some()
         {
+            return Ok(SessionStop::Conflict);
+        }
+        if !self.owns_tree(tree_id)? {
             return Ok(SessionStop::Refused);
         }
-        let known = tx.optional(
-            "SELECT result FROM home_new_session WHERE tree_id=?1 AND result IS NOT NULL",
-            &[Text(&request.tree_id)],
-            |row| Ok(row.text(0)?.to_owned()),
-        )?;
-        let Some(known) = known else {
-            return Ok(SessionStop::Refused);
-        };
-        if !matches!(
-            serde_json::from_str(&known)?,
-            SessionCreation::Created { .. }
-        ) {
-            return Ok(SessionStop::Refused);
+        if tx
+            .optional(
+                "SELECT 1 FROM home_stop_session LIMIT 1 OFFSET ?1",
+                &[super::super::sql::Bind::I64(
+                    i64::try_from(CONTROL_LIMIT - 1).map_err(|_| Error::CounterExhausted)?,
+                )],
+                |_| Ok(()),
+            )?
+            .is_some()
+        {
+            return Ok(SessionStop::Full);
         }
         tx.run(
             "INSERT INTO home_stop_session(request_id,request) VALUES(?1,?2)",
             &[Text(msg_id), Text(&input)],
         )?;
         self.object.enqueue(
-            &format!("tree:{}", request.tree_id),
+            &format!("tree:{tree_id}"),
             msg_id,
             Expectations::default(),
             now,
-            |_| {
-                Ok(serde_json::to_value(TreeRequest::InterruptRoot {
-                    turn: request.turn.clone(),
-                })?)
-            },
+            |_| Ok(serde_json::to_value(effect())?),
         )?;
-        Ok(SessionStop::Pending)
+        Ok(if draft {
+            SessionStop::Reserved
+        } else {
+            SessionStop::Pending
+        })
+    }
+
+    /// Route topology close through the same durable outbox and Tree grant check.
+    pub fn close_node(
+        &self,
+        identity: &IngressIdentity,
+        request: &CloseNode,
+        now: i64,
+    ) -> Result<SessionStop> {
+        if !request.valid() {
+            return Ok(SessionStop::Refused);
+        }
+        self.control(
+            identity,
+            &request.request_id,
+            &request.tree_id,
+            request,
+            now,
+            false,
+            || TreeRequest::CloseNode {
+                caller: request.caller.clone(),
+                target: request.target.clone(),
+            },
+        )
+    }
+
+    /// Only route browser operations to a tree already registered in Home.
+    pub fn owns_tree(&self, tree_id: &str) -> Result<bool> {
+        let tx = self.object.sql();
+        let known = tx.optional(
+            "SELECT result FROM home_new_session WHERE tree_id=?1 AND result IS NOT NULL",
+            &[Text(tree_id)],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?;
+        if let Some(known) = known {
+            return Ok(matches!(
+                serde_json::from_str(&known)?,
+                SessionCreation::Created { .. }
+            ));
+        }
+        Ok(tx
+            .optional(
+                "SELECT 1 FROM home_directory WHERE tree=?1 AND row IS NOT NULL",
+                &[Text(&format!("tree:{tree_id}"))],
+                |_| Ok(()),
+            )?
+            .is_some())
     }
 
     /// Commit a typed Tree receipt and remove its outbox row atomically.
@@ -355,7 +519,26 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             serde_json::to_string(&result)?,
                         )
                     }
-                    TreeRequest::InterruptRoot { .. } => {
+                    TreeRequest::Submit { submission } => {
+                        let result = match &receipt.settlement {
+                            Settlement::Applied(body) if body.as_str() == Some(&submission.command_id) =>
+                                SessionStop::Settled { outcome: ControlReply::Accepted },
+                            Settlement::Applied(body) => {
+                                if let Ok(TopologyReply::Refused { code, message }) = TopologyReply::deserialize(body) {
+                                    SessionStop::Rejected { code, message }
+                                } else {
+                                    invalid_applied = true;
+                                    SessionStop::Refused
+                                }
+                            },
+                            _ => SessionStop::Refused,
+                        };
+                        (
+                            "UPDATE home_stop_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
+                            serde_json::to_string(&result)?,
+                        )
+                    }
+                    TreeRequest::InterruptRoot { .. } | TreeRequest::CloseNode { .. } => {
                         let result = match &receipt.settlement {
                             Settlement::Applied(body) => match InterruptReply::deserialize(body) {
                                 Ok(InterruptReply::Control(outcome)) => SessionStop::Settled { outcome },

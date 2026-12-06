@@ -121,6 +121,18 @@ export class Tree extends DurableObject {
         return admission.kind === "admitted" ? JSON.parse(tree.directory())?.projection ?? null : null;
     }
 
+    async wireAttach(node, read) {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return JSON.parse(tree.wire_attach(node, read));
+    }
+
+    async rootTurn() {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return tree.root_turn() ?? null;
+    }
+
     async projectDeltas(projection) {
         const { tree, admission, key } = await this.#ready;
         const { proto, stream, revision, body } = projection;

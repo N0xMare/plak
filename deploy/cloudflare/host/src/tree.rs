@@ -61,6 +61,14 @@ impl TreeBinding {
         encode(self.current()?.attach(node, cursor)?)
     }
 
+    pub fn wire_attach(&self, node: &str, read: &str) -> Result<String, JsError> {
+        encode(self.current()?.wire_attach(node, &decode(read)?)?)
+    }
+
+    pub fn root_turn(&self) -> Result<Option<String>, JsError> {
+        Ok(self.current()?.root_turn()?)
+    }
+
     pub fn has_line(&self, source: &str) -> Result<bool, JsError> {
         Ok(self.current()?.has_line(source)?)
     }

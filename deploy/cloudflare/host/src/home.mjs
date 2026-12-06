@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { HomeActivation, HomeTreeRequest, initSync } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { objectStub, socketHost, sqlHost } from "../adapters.mjs";
+import { WireSockets } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
@@ -53,6 +54,7 @@ function beginPairing(_operation, _body) {
 export class Home extends DurableObject {
     #ready;
     #activation;
+    #wire;
     #liveDeltas = new Map();
 
     constructor(ctx, env) {
@@ -66,6 +68,8 @@ export class Home extends DurableObject {
                 result.supportedRevision = BigInt(result.supportedRevision);
             } else {
                 result.generation = BigInt(result.generation);
+                this.#wire = new WireSockets(ctx, env, this, this.#activation, result.generation, HomeActivation,
+                    deadline => this.#arm(BigInt(deadline)));
                 this.#recheckSocketAllowlist();
                 await this.#publishAlarm();
             }
@@ -79,20 +83,37 @@ export class Home extends DurableObject {
         return this.#activation.allows(JSON.stringify(identity), now());
     }
 
-    /** Verified Worker RPC argument. W15 implements ticket and wire handling. */
+    /** The Worker passes only a verified RPC argument, never client headers. */
     async openWire(identity) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
-        return { kind: this.#allows(identity) ? "unsupported" : "refused" };
+        return this.#wire.open(identity);
     }
 
-    /** W15 calls this with the ticket's saved identity, never request headers. */
-    async registerSocket(socket, identity, attachment) {
+    async fetch(request) {
         const admission = await this.#ready;
-        if (admission.kind !== "admitted" || !this.#allows(identity)) return false;
-        const tag = HomeActivation.principal_tag(identity.principal);
-        socketHost(this.ctx).accept(socket, { ...attachment, ...identity }, [tag]);
-        return true;
+        if (admission.kind !== "admitted") return response(503);
+        return this.ctx.blockConcurrencyWhile(async () => {
+            const upgrade = await this.#wire.fetch(request, deadline => this.#arm(BigInt(deadline)));
+            if (upgrade.status === 101) await this.#publishAlarm();
+            return upgrade;
+        });
+    }
+
+    async webSocketMessage(socket, message) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return socket.close(1012, "");
+        return this.#wire.message(socket, message);
+    }
+
+    async webSocketClose(socket, code) {
+        if (socket.readyState !== WebSocket.CLOSED) socket.close(code === 1005 || code === 1006 ? 1000 : code, "");
+        const admission = await this.#ready;
+        if (admission.kind === "admitted") await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
+    }
+
+    webSocketError(socket) {
+        if (socket.readyState === WebSocket.OPEN) socket.close(1011, "");
     }
 
     /** Internal socket-registry hook; never independently routed from ingress. */
@@ -168,6 +189,7 @@ export class Home extends DurableObject {
                 }
             }
             for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
+            this.#wire.refresh(frame.stream.src.slice(5), true);
         }
         return { kind };
     }
@@ -192,7 +214,19 @@ export class Home extends DurableObject {
             this.#liveDeltas.delete(this.#liveDeltas.keys().next().value);
         }
         const oversized = ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES;
-        this.#liveDeltas.set(key, { tree, revision, deltas: oversized ? null : deltas });
+        const [chunk] = deltas;
+        let prefix;
+        if (!oversized && deltas.length === 1 && chunk?.kind === "text"
+            && typeof chunk.text === "string" && typeof chunk.turn === "string" && chunk.turn.length <= 128) {
+            const prior = previous?.prefix;
+            const size = ENCODER.encode(chunk.text).byteLength;
+            prefix = prior?.turn === chunk.turn && revision === previous.revision + 1
+                && prior.bytes + size <= LIVE_BATCH_BYTES
+                ? { start: prior.start, turn: chunk.turn, text: prior.text + chunk.text, bytes: prior.bytes + size }
+                : { start: revision, turn: chunk.turn, text: chunk.text, bytes: size };
+        }
+        this.#liveDeltas.set(key, { tree, revision, deltas: oversized ? null : deltas, prefix });
+        this.#wire.refresh(tree.slice(5), false, true);
         return { kind: oversized ? "snapshot_required" : "applied" };
     }
 
@@ -211,11 +245,12 @@ export class Home extends DurableObject {
             return { kind: "snapshot_required" };
         }
         if (latest.revision <= after) return { kind: "unchanged" };
-        // Recover the durable baseline before using this live cursor again.
+        // A gap may still have a bounded raw-text segment to re-seed against
+        // the committed baseline.
         if (latest.revision > after + 1 || latest.deltas === null) {
-            return { kind: "snapshot_required", revision: latest.revision };
+            return { kind: "snapshot_required", revision: latest.revision, prefix: latest.prefix };
         }
-        return { kind: "deltas", revision: latest.revision, deltas: latest.deltas };
+        return { kind: "deltas", revision: latest.revision, deltas: latest.deltas, prefix: latest.prefix };
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */
@@ -246,7 +281,17 @@ export class Home extends DurableObject {
         return this.#sendTreeRequest(identity, request, (verified, input) => HomeTreeRequest.stop(verified, input));
     }
 
-    async #sendTreeRequest(identity, request, parse) {
+    submitSession(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.submit(verified, input), true);
+    }
+
+    closeNode(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.close_node(verified, input));
+    }
+
+    async #sendTreeRequest(identity, request, parse, draft = false) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         let input;
@@ -275,7 +320,8 @@ export class Home extends DurableObject {
                     return { kind: "refused" };
                 }
             });
-            if (result.kind === "pending") await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
+            const sending = result.kind === "pending" || result.kind === "reserved";
+            if (sending) await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
             await this.ctx.blockConcurrencyWhile(async () => {
                 try {
                     await this.#publishAlarm();
@@ -283,7 +329,11 @@ export class Home extends DurableObject {
                     console.warn("home.tree_request.publish_alarm_failed");
                 }
             });
-            return result.kind === "pending" ? reserve() : result;
+            if (sending) {
+                const receipt = reserve();
+                return receipt.kind === "pending" && result.kind === "reserved" ? result : receipt;
+            }
+            return draft ? { ...result, duplicate: true } : result;
         } finally {
             input.free();
         }
@@ -329,7 +379,9 @@ export class Home extends DurableObject {
     }
 
     #publishAlarm() {
-        const deadline = this.#activation.next_alarm();
+        const { expiry, deadline: sockets } = this.#wire.deadlines();
+        const due = this.#activation.schedule_socket_expiry(expiry === undefined ? undefined : BigInt(expiry));
+        const deadline = sockets === undefined ? due : Math.min(Number(due ?? sockets), sockets);
         return deadline === undefined
             ? this.ctx.storage.deleteAlarm()
             : this.ctx.storage.setAlarm(Number(deadline));
@@ -338,11 +390,14 @@ export class Home extends DurableObject {
     async alarm() {
         const admitted = await this.#ready;
         if (admitted.kind !== "admitted") return;
+        this.#recheckSocketAllowlist();
+        this.#wire.sweep();
         const due = JSON.parse(this.#activation.due_deliveries(now()));
         if (due.length) {
             await this.ctx.blockConcurrencyWhile(() => this.#arm(now() + BigInt(RETRY_MS)));
             for (const dst of due) await this.#deliverToTree(dst);
         }
+        await this.#wire.retry();
         await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
     }
 }

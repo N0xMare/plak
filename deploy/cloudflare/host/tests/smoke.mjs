@@ -29,14 +29,28 @@ function inspectable(Base) {
 }
 
 export class Home extends inspectable(WorkerHome) {
-    async fetch() {
-        const [client, server] = Object.values(new WebSocketPair());
-        check(await this.registerSocket(server, browser(), {}), "allowed socket registered");
-        const [tag] = this.ctx.getTags(server);
-        check(/^[a-f0-9]{64}$/.test(tag), "socket is tagged with a fixed-length digest");
-        return new Response(null, { status: 101, webSocket: client });
+    socketExpiry() {
+        return this.ctx.storage.sql.exec(
+            "SELECT deadline FROM object_protocol_timer WHERE kind='socket_expiry'",
+        ).one().deadline;
     }
 
+    socketMetadata() {
+        const socket = this.ctx.getWebSockets().find(socket => socket.deserializeAttachment()?.node);
+        const state = socket.deserializeAttachment();
+        const tag = this.ctx.getTags(socket)[0];
+        const wide = "18446744073709551615";
+        const large = Number.MAX_SAFE_INTEGER;
+        Object.assign(state, { principal: "p".repeat(320), exp: large, retry: large,
+            generation: wide, checked: wide, next: large, rateAt: large, outputAt: large,
+            rate: 59.99999999999999, outputBytes: 8388607.999999999,
+            ids: Array.from({ length: 9 }, () => [wide, wide]),
+            watch: { attachment: large, seq: large, include_archived: true } });
+        Object.assign(state.node, { agent_id: "a".repeat(128), tree_id: "t".repeat(128), line: "l".repeat(64),
+            attachment: large, seq: large, cursor: wide, turn, terminal: turn, live: large,
+            liveStart: large, liveBytes: 65_536, liveOffset: 65_536, baselines: large });
+        return { tag, bytes: new TextEncoder().encode(JSON.stringify(state)).byteLength };
+    }
     primeRunner() {
         this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
             "INSERT INTO home_runner_pin VALUES(?,?,?)", "remote", pin.machine, JSON.stringify(pin),
@@ -58,7 +72,22 @@ export class Home extends inspectable(WorkerHome) {
 }
 
 export class Tree extends inspectable(WorkerTree) {
+    #failNextSeed = false;
+
     tick() { return this.alarm(); }
+    failNextSeed() { this.#failNextSeed = true; }
+
+    async wireAttach(node, read) {
+        const { id, seed } = JSON.parse(read);
+        if (seed && this.#failNextSeed) {
+            this.#failNextSeed = false;
+            throw new Error("fixture live refresh failed");
+        }
+        if (id === "97") throw new Error("fixture attach RPC failed");
+        if (id === "98") return { frames: ["x".repeat(2 * 1024 * 1024 + 1)] };
+        if (id === "99") await new Promise(resolve => setTimeout(resolve, 300));
+        return super.wireAttach(node, read);
+    }
 
     async deliver(stream, batch, ack) {
         if (batch[0]?.msg_id === refusedRequestId) {
@@ -150,6 +179,10 @@ export class Line extends DurableObject {
     }
 
     facts() { return this.ctx.storage.sql.exec("SELECT * FROM fake_line").one(); }
+    commands() {
+        return [...this.ctx.storage.sql.exec("SELECT body FROM fake_receipts")]
+            .map(row => JSON.parse(row.body).body.msg_id);
+    }
     advanceHead() { this.ctx.storage.sql.exec("UPDATE fake_line SET head=head || ':advanced'"); }
 }
 
@@ -225,7 +258,7 @@ async function homeInitial(env) {
     check((await home.admin(browser(), get, null)).kind === "refused", "allowlisted browser is not owner");
     check((await home.admin({ principal: owner().principal, exp: 0 }, get, null)).kind === "refused",
         "expired owner refused");
-    check((await home.openWire(browser())).kind === "unsupported", "allowlisted principal reaches W15 seam");
+    check((await home.openWire(browser())).kind === "upgrade", "allowlisted principal can open wire");
     check((await home.admin(owner(), { kind: "pair", runner: "remote" }, null)).kind === "unsupported", "pair proof stub");
     await home.primeRunner();
     check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).kind === "unsupported", "unpair proof stub");
@@ -248,12 +281,11 @@ async function homeInitial(env) {
     check((await projection(wide, { title: "wide counter" })).kind === "applied"
         && (await home.directory(browser())).rows[0].revision === wide, "directory revision survives RPC exactly");
 
-    const upgrade = await home.fetch("https://home.invalid/test-socket", {
-        headers: { upgrade: "websocket" },
-    });
-    const socket = upgrade.webSocket;
+    const socket = await openSocket(home);
+    const client = wireClient(socket);
+    client.hello();
+    await client.read(frame => frame.frame === "welcome");
     const close = new Promise(resolve => socket.addEventListener("close", resolve));
-    socket.accept();
     check((await put("2", settings(["revoked-next"]))).status === 204, "allowlist updated");
     check((await close).code === 1008, "removed principal's socket closed");
     check((await home.openWire(browser())).kind === "refused", "removed principal cannot reopen");
@@ -263,6 +295,19 @@ async function homeInitial(env) {
     check(pending.kind === "pending", "Home cannot report created without a receipt");
     const admission = await home.admission();
     await home.remember({ tree: pending.tree_id, homeId: admission.homeId });
+}
+
+async function openSocket(home, verified = browser()) {
+    const { kind, ticket } = await home.openWire(verified);
+    check(kind === "upgrade", "Home issued a wire ticket");
+    const url = "https://home.invalid/wire/" + ticket;
+    const init = { headers: { upgrade: "websocket" } };
+    const upgrade = await home.fetch(url, init);
+    check(upgrade.status === 101 && upgrade.webSocket, "Home upgraded the socket");
+    check((await home.fetch(url, init)).status === 403, "upgrade ticket is single-use");
+    const socket = upgrade.webSocket;
+    socket.accept();
+    return socket;
 }
 
 export const initial = {
@@ -351,7 +396,7 @@ export const reopen = {
             "real Tree refused an exact-turn stop against an idle root");
         check(JSON.stringify(await stub.stopSession(browser(), stop)) === JSON.stringify(stopped),
             "the same request replays its refusal");
-        check((await stub.stopSession(browser(), { ...stop, turn: "another-turn" })).kind === "refused",
+        check((await stub.stopSession(browser(), { ...stop, turn: "another-turn" })).kind === "conflict",
             "a retry cannot retarget the stop");
 
         const mismatched = { ...request, request_id: mismatchedRequestId };
@@ -569,3 +614,297 @@ export const treeClose = {
         "Tree closure clears the child buffer and fences later deltas");
     },
 };
+
+function wireClient(socket) {
+    const frames = [];
+    let wake;
+    socket.addEventListener("message", event => {
+        frames.push(event.data === "pong" ? "pong" : JSON.parse(event.data));
+        wake?.();
+    });
+    socket.addEventListener("close", () => wake?.());
+    return {
+        socket,
+        frames,
+        req(id, op) { socket.send(JSON.stringify({ frame: "request", id, op })); },
+        hello(proto = 14) { socket.send(JSON.stringify({ frame: "hello", proto, binary_id: "fixture", caps: [] })); },
+        async read(predicate) {
+            const end = Date.now() + 8_000;
+            for (;;) {
+                const at = frames.findIndex(predicate);
+                if (at >= 0) return frames.splice(at, 1)[0];
+                check(socket.readyState === WebSocket.OPEN && Date.now() < end, "timed out waiting for wire frame");
+                await new Promise(resolve => {
+                    const handle = setTimeout(resolve, end - Date.now());
+                    wake = () => { clearTimeout(handle); resolve(); };
+                });
+                wake = null;
+            }
+        },
+    };
+}
+
+function equal(actual, expected, description) {
+    const normalize = value => Array.isArray(value) ? value.map(normalize) :
+        value && typeof value === "object" ? Object.fromEntries(
+            Object.keys(value).sort().map(key => [key, normalize(value[key])])) : value;
+    check(JSON.stringify(normalize(actual)) === JSON.stringify(normalize(expected)), description);
+}
+
+export const wire = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const opened = [];
+        const connect = async verified => {
+            const socket = await openSocket(home, verified);
+            opened.push(socket);
+            return socket;
+        };
+        try {
+            await wire.exercise(env, home, connect);
+        } finally {
+            for (const socket of opened) if (socket.readyState === WebSocket.OPEN) socket.close(1000);
+        }
+    },
+    async exercise(env, home, connect) {
+        const native = JSON.parse(env.NATIVE_WIRE);
+        const old = wireClient(await connect());
+        old.hello(13);
+        equal(await old.read(frame => frame.frame === "refused"), native.version_mismatch, "native version refusal");
+
+        const client = wireClient(await connect());
+        client.hello();
+        const welcome = await client.read(frame => frame.frame === "welcome");
+        const before = await home.admission();
+        check(welcome.proto === 14 && /^[a-f0-9]{12}$/.test(welcome.binary_id) && welcome.state_key === "hosted:" + before.homeId
+            && BigInt(welcome.host_generation) === before.generation, "hosted welcome identity");
+        client.req(7, { op: "host", request: { request: "terminal_list" } });
+        check((await client.read(frame => frame.id === 7)).outcome.refused?.refusal === "unsupported", "terminal is unsupported");
+
+        const request_id = crypto.randomUUID();
+        client.req(2, { op: "new_session", ...request, request_id });
+        const created = (await client.read(frame => frame.id === 2)).outcome.ok;
+        const id = created?.session;
+        check(created?.answer === "created" && /^[0-9a-f-]{36}$/.test(id)
+            && id !== request_id && created.environment === "host", "created with a server UUID after Tree receipt");
+        const node = created.node;
+        const tree = objectStub(env.TREE, "tree:" + node.tree_id);
+        await tree.tick();
+        const { roster: [root] } = await tree.attach({ node: node.agent_id, conn: "fixture", cursor: null });
+        const lineKey = "line:" + root.line_id;
+        const line = objectStub(env.LINE, lineKey);
+
+        client.req(1, { op: "attach", node });
+        const attached = await client.read(frame => frame.id === 1);
+        equal(attached, native.attach, "native first-page attach response");
+        const first = await client.read(frame => frame.frame === "snapshot");
+        const attachment = attached.outcome.ok.attachment;
+        const metadata = await home.socketMetadata();
+        check(/^[a-f0-9]{64}$/.test(metadata.tag), "principal is tagged by digest");
+        check(metadata.bytes < 1900, "worst-case attachment has margin below 2048 bytes: " + metadata.bytes);
+
+        client.req(3, { op: "watch_sessions" });
+        const watch = (await client.read(frame => frame.id === 3)).outcome.ok.attachment;
+        const directory = await client.read(frame => frame.frame === "directory");
+        check(directory.seq === 1 && directory.snapshot && directory.attachment === watch
+            && directory.rows.some(row => row.session === id && row.environment === "host" && !Object.hasOwn(row, "hosted_elsewhere")),
+        "wire directory snapshot");
+        client.req(4, { op: "list_sessions", runner: "bad" });
+        equal((await client.read(frame => frame.id === 4)).outcome.ok.rows, [], "directory filters");
+        client.req(5, { op: "unwatch_sessions", attachment: watch });
+        check((await client.read(frame => frame.id === 5)).outcome.ok.answer === "detached", "directory unwatch");
+
+        const second = wireClient(await connect());
+        second.hello();
+        await second.read(frame => frame.frame === "welcome");
+        second.req(1, { op: "attach", node, retained: first.revision });
+        check((await second.read(frame => frame.id === 1)).outcome.ok.transcript.mode === "replay", "exact reconnect cursor");
+        second.socket.close(1000);
+
+        const draft = crypto.randomUUID();
+        const prompt = { op: "intent", attachment, client_id: draft, blobs: [], intent: { kind: "prompt", body: { text: "hello", images: [] } } };
+        client.req(6, prompt);
+        check((await client.read(frame => frame.id === 6)).outcome.ok?.answer === "accepted", "durable prompt receipt");
+        await client.read(frame => frame.client_id === draft && frame.observation?.kind === "draft_accepted");
+        await tree.tick();
+        check(JSON.parse((await line.facts()).command).command.command_id === draft, "exact Line submission identity");
+        const stream = { src: lineKey, dst: "tree:" + node.tree_id };
+        const fact = async (seq, facts, change, reads = []) => {
+            const [reply] = await tree.deliver(stream, [{
+                proto: 1, stream, seq, msg_id: lineKey + ":" + seq, expect: {},
+                body: { kind: "facts", reads, records: [{
+                    header: { seq, session_id: root.line_id, branch_id: root.line_id, committed_at_ms: seq, change },
+                    facts,
+                }] },
+            }], 0);
+            const settlement = reply?.body?.settlement;
+            check(settlement?.kind === "applied" && settlement.body === seq,
+                "Tree did not publish Line facts: " + JSON.stringify(settlement));
+        };
+        await fact(1, [{ session_created: { operation_id: "fixture-genesis", seeded: false } }],
+            { created: { genesis: checkpoint, revision: 1, line: root.line_id, generation: 1 } });
+        const advanced = (revision, head) => ({ advanced: { parent: checkpoint, checkpoint, revision, head } });
+        await fact(2, [{ command_accepted: { command_id: draft, kind: { root: { origin: "user_prompt" } },
+            turn_id: turn, sequence: 1, operation_id: null } }], advanced(2, "working"));
+        await client.read(frame => frame.observation?.body?.turn_id === turn && frame.observation.body.phase === "admitted");
+        const delta = (counter, text) => tree.projectDeltas({
+            proto: 1, stream, revision: 0x1000000 + counter, body: [{ kind: "text", turn, text }],
+        });
+        check(await delta(1, "Café ☕"), "Tree forwarded the first Line text chunk");
+        const provisional = await client.read(frame => frame.frame === "snapshot" && frame.live_rows.length === 1);
+        check(provisional.live_rows[0].len === 9, "initial provisional row reports UTF-8 length");
+        check(await delta(2, "!"), "Tree forwarded the contiguous Line text chunk");
+        equal((await client.read(frame => frame.observation?.kind === "transcript_stream")).observation,
+            native.stream, "native UTF-8 live append");
+        client.frames.splice(0, client.frames.length);
+        check(await delta(4, "not contiguous"), "Tree forwarded a live batch with a gap");
+        await client.read(frame => frame.frame === "snapshot" && frame.items.some(item => item.row.text === "not contiguous"));
+        check(!client.frames.some(frame => frame.observation?.kind === "transcript_stream"), "gapped delta re-seeded, not appended");
+
+        const first_entry = crypto.randomUUID();
+        const range = { first_ordinal: 0, count: 1, first_entry, last_entry: first_entry };
+        await fact(3, [{ history_appended: {
+            turn_id: turn, segment: "conversation", ...range, tool_results: [],
+        } }], advanced(3, "working"), [[
+            { Items: { branch: root.line_id, checkpoint, ...range } },
+            { Items: [{ actor: "Assistant", harness_authored: false, parts: [{ Text: "Café ☕!" }] }] },
+        ]]);
+        const transcript = await client.read(frame => frame.frame === "snapshot"
+            && frame.items.some(item => item.row.text === "Café ☕!"));
+        const key = transcript.items.find(item => item.row.text === "Café ☕!").key;
+        client.req(8, { op: "read_transcript_row", attachment, row: key, offset: 3 });
+        equal(await client.read(frame => frame.id === 8), {
+            ...native.row_read, id: 8,
+        }, "native UTF-8 row-read response");
+        await tree.failNextSeed();
+        check(await delta(5, "after commit"), "Tree forwarded text after a mid-turn commit");
+        await client.read(frame => frame.frame === "snapshot"
+            && frame.items.some(item => item.row.text === "after commit"));
+        let after = before;
+        let ping = 10;
+        for (const quiet of [2_000, 4_000, 8_000, 12_000, 16_000]) {
+            await new Promise(resolve => setTimeout(resolve, quiet));
+            client.socket.send("ping");
+            await client.read(frame => frame === "pong");
+            client.req(ping, { op: "ping" });
+            check((await client.read(frame => frame.id === ping)).outcome.ok.answer === "pong", "v14 ping after idle");
+            ping++;
+            after = await home.admission();
+            if (after.generation > before.generation) break;
+        }
+        check(after.generation > before.generation && after.homeId === before.homeId, "Home hibernated with an open wire socket");
+        check(await delta(6, "after wake"), "Tree forwarded text after hibernation");
+        await client.read(frame => frame.frame === "snapshot"
+            && frame.items.some(item => item.row.text === "after wake"));
+        client.req(6, prompt); // exact same connection id, including after hibernation
+        client.req(20, prompt); // a fresh wire id, but the same durable draft
+        check((await client.read(frame => frame.id === 20)).outcome.ok?.duplicate === true, "draft replay recovered receipt");
+        await tree.tick();
+        check((await line.commands()).filter(msg => msg === draft).length === 1
+            && !client.frames.some(frame => frame.id === 6), "no duplicate dispatch or wire response");
+
+        client.req(21, { op: "intent", attachment, intent: { kind: "interrupt" }, blobs: [] });
+        check((await client.read(frame => frame.id === 21)).outcome.ok?.answer === "accepted", "rehydrated exact-turn interrupt");
+        await tree.tick();
+        check((await line.facts()).interrupted === 1, "exact interrupt reached Line");
+        const outcome = { turn_terminal: { turn_id: turn, command_id: draft, outcome: { cancelled: { cause: "requested" } },
+            closed_exchange: true, steering_settled_unapplied: false, usage: {
+                model: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0 },
+                model_operations: 0, model_operations_reporting_usage: 0, local_tool_attempts: 0, usage_reports_missing_cost: 0,
+            } } };
+        await fact(4, [outcome], advanced(4, "quiescent"));
+        check(await tree.rootTurn() === null, "terminal cleared the exact root turn");
+        const terminal = frame => frame.observation?.body?.phase === "cancelled";
+        check((await client.read(terminal)).observation.body.turn_id === turn, "one exact terminal");
+        await fact(4, [outcome], advanced(4, "quiescent")); // transport replay of the same terminal
+        client.req(22, { op: "ping" });
+        await client.read(frame => frame.id === 22);
+        check(!client.frames.some(terminal), "terminal is not re-emitted");
+
+        const gap = wireClient(await connect());
+        gap.hello();
+        await gap.read(frame => frame.frame === "welcome");
+        gap.req(1, { op: "attach", node, retained: first.revision });
+        check((await gap.read(frame => frame.id === 1)).outcome.ok.transcript.mode === "first_page", "stale cursor replaced");
+        check((await gap.read(frame => frame.frame === "snapshot")).revision.revision > first.revision.revision, "fresh snapshot after gap");
+        gap.socket.close(1000);
+
+        client.req(23, { op: "stop_session", session: id });
+        check((await client.read(frame => frame.id === 23)).outcome.ok?.answer === "stopped", "idle session stop");
+        client.req(24, { op: "release_session", session: id });
+        check((await client.read(frame => frame.id === 24)).outcome.ok?.answer === "released", "release only unloads");
+        await client.read(frame => frame.frame === "detached" && frame.attachment === attachment);
+        client.socket.close(1000);
+
+        const expiry = Math.floor(Date.now() / 1000) + 3;
+        const expiring = await connect({ ...browser(), exp: expiry });
+        const idle = wireClient(expiring);
+        idle.hello();
+        await idle.read(frame => frame.frame === "welcome");
+        check(await home.socketExpiry() === expiry * 1000, "earliest JWT expiry has a durable timer row");
+        const closed = await new Promise(resolve => expiring.addEventListener("close", resolve, { once: true }));
+        check(closed.code === 1008, "idle socket closed at Access expiry");
+
+        await exerciseWireBounds(connect, node);
+    },
+};
+
+function wireClosed(socket) {
+    return new Promise(resolve => {
+        const timeout = setTimeout(() => resolve({ code: -1, reason: "timeout" }), 12_000);
+        socket.addEventListener("close", event => { clearTimeout(timeout); resolve(event); }, { once: true });
+    });
+}
+
+async function exerciseWireBounds(connect, node) {
+    const welcome = async () => {
+        const client = wireClient(await connect());
+        client.hello();
+        await client.read(frame => frame.frame === "welcome");
+        return client;
+    };
+    const silent = wireClient(await connect());
+    const timeout = wireClosed(silent.socket);
+    const client = await welcome();
+    for (let id = 10; id < 90; id += 4) {
+        client.req(id, { op: "ping" });
+        check((await client.read(frame => frame.id === id)).outcome.ok?.answer === "pong", "holes do not close the wire");
+    }
+    client.req(97, { op: "attach", node });
+    check((await client.read(frame => frame.id === 97)).outcome.refused?.refusal === "session_unavailable",
+        "attach RPC failure answers its request");
+    client.req(99, { op: "attach", node });
+    client.req(99, { op: "attach", node });
+    const first = await client.read(frame => frame.id === 99);
+    const second = await client.read(frame => frame.id === 99);
+    check([first, second].some(frame => frame.outcome.ok?.answer === "attached")
+        && [first, second].some(frame => frame.outcome.refused?.refusal === "malformed"), "in-flight duplicate is malformed");
+    client.socket.close(1000);
+
+    const longInput = await welcome();
+    const limit = wireClosed(longInput.socket);
+    longInput.socket.send("x".repeat(16 * 1024 * 1024 + 1));
+    check((await limit).reason === "input queue full", "input byte limit");
+
+    const flood = await welcome();
+    const queued = wireClosed(flood.socket);
+    flood.req(99, { op: "attach", node });
+    for (let id = 100; id < 120; id++) flood.req(id, { op: "ping" });
+    check((await queued).reason === "input queue full", "input queue count limit");
+
+    const output = await welcome();
+    const backlog = wireClosed(output.socket);
+    output.req(98, { op: "attach", node });
+    check((await backlog).reason === "output queue full", "output byte limit");
+
+    const rate = await welcome();
+    const throttled = wireClosed(rate.socket);
+    for (let id = 1; id <= 80 && rate.socket.readyState === WebSocket.OPEN; id++) {
+        rate.req(id, { op: "ping" });
+        const response = await Promise.race([rate.read(frame => frame.id === id).catch(() => null), throttled]);
+        if (!response?.outcome?.ok) break;
+    }
+    check((await throttled).reason === "message rate", "message rate limit");
+    check((await timeout).code === 1008 && silent.frames.some(frame => frame.frame === "refused" && frame.kind === "malformed"),
+        "hello deadline sends a malformed refusal");
+}

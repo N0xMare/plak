@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::hosted::cloud::{LocalTimerKind, Timer};
 use crate::hosted::sessions::digest_parts;
-use crate::orchestration::protocol::{AttemptStatus, NodeStatus};
+use crate::orchestration::protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
 use crate::orchestration::tree::{OperationRecord, TopologyError};
 
 use super::super::{ControlReply, CreatedLine, TopologyCall, TopologyReply, TopologyTool};
@@ -18,6 +18,66 @@ use super::{
 pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    pub(super) fn control_nodes(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        caller: &str,
+        request: &AttemptScopedRequest,
+        operation: &str,
+        close: bool,
+        now: i64,
+    ) -> Result<std::result::Result<Vec<String>, TopologyError>> {
+        let ids = match tree.hosted_control_scope(caller, request, close) {
+            Ok(ids) => ids,
+            Err(error) => return Ok(Err(error)),
+        };
+        for id in &ids {
+            let node = tree.node(id).map_err(topology_error)?.clone();
+            if node.status == NodeStatus::Closed {
+                continue;
+            }
+            tree.hosted_withdraw_starts(id);
+            self.object
+                .bind(tx)
+                .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))
+                .map_err(product::protocol_error)?;
+            if node.session_locator.is_none() {
+                tree.hosted_control_settled(id, close, now.max(0).unsigned_abs());
+                continue;
+            }
+            let control = if close {
+                LineControl::Close
+            } else if let Some(turn) = tree.attempt(id).and_then(|attempt| attempt.turn_id.clone())
+            {
+                LineControl::Interrupt { turn }
+            } else {
+                tree.hosted_control_settled(id, false, now.max(0).unsigned_abs());
+                continue;
+            };
+            let line = node
+                .line_id
+                .as_ref()
+                .ok_or_else(|| TreeStoreError::corrupt("missing target line"))?;
+            let expect = Expectations {
+                attempt: node.attempt_id,
+                ..Expectations::default()
+            };
+            self.enqueue_control(
+                tx,
+                line,
+                &format!("control:{operation}:{id}"),
+                expect,
+                &control,
+                now,
+            )?;
+            if close {
+                tree.hosted_control_settled(id, true, now.max(0).unsigned_abs());
+            }
+        }
+        Ok(Ok(ids))
+    }
+
     pub(super) fn topology(
         &self,
         tx: &D::Tx<'_>,
@@ -163,37 +223,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             TopologyTool::WaitAgent(request) => self.wait_tool(tx, tree, line, call, request, record, now)?,
             TopologyTool::InterruptAgent(request) | TopologyTool::CloseAgent(request) => {
                 let close = matches!(call.tool, TopologyTool::CloseAgent(_));
-                match tree.hosted_control_scope(caller, request, close) {
-                    Ok(ids) => {
-                        for id in &ids {
-                            let node = tree.node(id).map_err(topology_error)?.clone();
-                            if node.status == NodeStatus::Closed { continue; }
-                            tree.hosted_withdraw_starts(id);
-                            self.object.bind(tx).and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))
-                                .map_err(product::protocol_error)?;
-                            if node.session_locator.is_none() {
-                                tree.hosted_control_settled(id, close, now.max(0).unsigned_abs());
-                                continue;
-                            }
-                            let ctl = if close {
-                                LineControl::Close
-                            } else if let Some(turn) = tree.attempt(id).and_then(|attempt| attempt.turn_id.clone()) {
-                                LineControl::Interrupt { turn }
-                            } else {
-                                tree.hosted_control_settled(id, false, now.max(0).unsigned_abs());
-                                continue;
-                            };
-                            let line = node.line_id.as_ref().ok_or_else(|| TreeStoreError::corrupt("missing target line"))?;
-                            let expect = Expectations { attempt: node.attempt_id.clone(), ..Expectations::default() };
-                            self.enqueue_control(tx, line, &format!("control:{}:{id}", record.operation_id), expect, &ctl, now)?;
-                            if close {
-                                tree.hosted_control_settled(id, true, now.max(0).unsigned_abs());
-                            }
-                        }
-                        Ok(Some(json!({"agent_ids": ids})))
-                    }
-                    Err(error) => Err(error),
-                }
+                self.control_nodes(tx, tree, caller, request, &record.operation_id, close, now)?
+                    .map(|ids| Some(json!({"agent_ids": ids})))
             }
             TopologyTool::SubmitResult(request) => match tree.hosted_submit_result(caller, request) {
                 Ok(output) => Ok(Some(encode(output)?)),

@@ -411,9 +411,36 @@ fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
         request.turn = "turn-2".into();
         assert_eq!(
             tx.stop_session(&browser, &request, 10)?,
-            SessionStop::Refused
+            SessionStop::Conflict
         );
         assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
+        Ok(())
+    });
+}
+
+#[test]
+fn socket_expiry_replaces_and_cancels_the_registry_timer() {
+    let db = database();
+    let home = Home::open(&db, "first-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        assert_eq!(tx.schedule_socket_expiry(Some(5_000))?, Some(5_000));
+        assert_eq!(tx.schedule_socket_expiry(Some(7_000))?, Some(7_000));
+        assert_eq!(
+            tx.protocol().due_timers(6_000, 1)?,
+            Vec::<super::super::Timer>::new()
+        );
+        let timers = tx.protocol().due_timers(7_000, 1)?;
+        assert_eq!(
+            timers
+                .iter()
+                .map(|timer| timer.effect.clone())
+                .collect::<Vec<_>>(),
+            [super::super::DueTimer::Local {
+                kind: super::super::LocalTimerKind::SocketExpiry,
+                key: "browser".into(),
+            }]
+        );
+        assert_eq!(tx.schedule_socket_expiry(None)?, None);
         Ok(())
     });
 }

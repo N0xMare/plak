@@ -152,6 +152,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     )?;
                     encode(ControlReply::Accepted)
                 }
+                TreeRequest::CloseNode { caller, target } => {
+                    let request = crate::orchestration::protocol::AttemptScopedRequest {
+                        agent_id: target,
+                        expected_attempt_id: None,
+                    };
+                    match self.control_nodes(
+                        tx,
+                        tree,
+                        &caller,
+                        &request,
+                        &frame.msg_id,
+                        true,
+                        now,
+                    )? {
+                        Ok(_) => encode(ControlReply::Accepted),
+                        Err(error) => refusal(error.code, error.message),
+                    }
+                }
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -378,6 +396,61 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .flat_map(|view| view.rows.into_values())
                     .collect(),
                 state: tree.state,
+            }))
+        })
+    }
+
+    /// Render a wire viewport in the same transaction as its committed cursor.
+    pub fn wire_attach(
+        &self,
+        node: &str,
+        read: &crate::hosted::cloud::home::wire::AttachmentRead,
+    ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
+        use crate::hosted::cloud::home::wire::Viewport;
+        use plakous_host_protocol::views::transcript::TranscriptScope;
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            let Ok(record) = tree.node(node) else {
+                return Ok(None);
+            };
+            let id = Self::conversation(tx, tree, node)?;
+            let mut views = id
+                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+                .transpose()?
+                .flatten();
+            let rows = views
+                .as_mut()
+                .map(|view| std::mem::take(&mut view.rows))
+                .unwrap_or_default();
+            Viewport {
+                scope: if node == tree.root_agent_id {
+                    TranscriptScope::Root
+                } else {
+                    TranscriptScope::Agent(node.to_owned())
+                },
+                revision: tree.revision,
+                line: record.line_id.as_ref().map(line_object),
+                node_key: &format!("{}:{node}", tree.tree_id),
+                active: tree.hosted_active_turn(node),
+                latest: views
+                    .as_ref()
+                    .and_then(|view| view.state.last_root_turn.as_ref()),
+                rows,
+            }
+            .render(read)
+            .map(Some)
+            .map_err(|error| TreeStoreError::corrupt(error.to_string()))
+        })
+    }
+
+    /// The exact root turn used to fence a non-attached stop at Tree admission.
+    pub fn root_turn(&self) -> Result<Option<String>> {
+        self.store.coordinate(|_, tree| {
+            Ok(tree.as_ref().and_then(|tree| {
+                tree.hosted_active_turn(&tree.root_agent_id)
+                    .map(str::to_owned)
             }))
         })
     }

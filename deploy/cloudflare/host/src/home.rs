@@ -1,7 +1,8 @@
 use js_sys::Function;
+use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
-    DirectoryProjection, Home, HomeTransaction, IngressIdentity, NewSession, SettingsUpdate,
-    StopSession,
+    CloseNode, DirectoryProjection, Home, HomeTransaction, IngressIdentity, NewSession,
+    SettingsUpdate, StopSession, SubmitSession,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
@@ -16,6 +17,8 @@ use crate::database::{DoDatabase, DoTransaction};
 enum Request {
     New(NewSession, String, String),
     Stop(StopSession),
+    Submit(SubmitSession),
+    Close(CloseNode),
 }
 
 /// Parsed input, ready to reserve without decoding client input inside the barrier.
@@ -51,6 +54,28 @@ impl HomeTreeRequest {
         Ok(Self {
             identity: serde_json::from_str(identity)?,
             request: Request::Stop(request),
+        })
+    }
+
+    pub fn submit(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
+        let request: SubmitSession = serde_json::from_str(request)?;
+        if !request.valid() {
+            return Err(JsError::new("invalid submit request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::Submit(request),
+        })
+    }
+
+    pub fn close_node(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
+        let request: CloseNode = serde_json::from_str(request)?;
+        if !request.valid() {
+            return Err(JsError::new("invalid close request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::Close(request),
         })
     }
 }
@@ -137,6 +162,94 @@ impl HomeActivation {
         encode(&self.run(|home| home.directory())?)
     }
 
+    pub fn wire_input(
+        &self,
+        line: &str,
+        hello: bool,
+        binary: &str,
+    ) -> std::result::Result<String, JsError> {
+        let home = self
+            .home
+            .as_ref()
+            .map_err(|_| JsError::new("home is not admitted"))?;
+        encode(&if hello {
+            wire::hello(home, line, binary)?
+        } else {
+            wire::dispatch(line)?
+        })
+    }
+
+    pub fn wire_reply(id: u64, reply: &str) -> std::result::Result<String, JsError> {
+        Ok(wire::reply(id, reply)?)
+    }
+
+    pub fn wire_list(&self, id: u64, filter: &str) -> std::result::Result<String, JsError> {
+        Ok(wire::list(
+            id,
+            self.run(|home| home.directory())?,
+            &serde_json::from_str(filter)?,
+        )?)
+    }
+
+    pub fn wire_watch(&self, watch: &str) -> std::result::Result<String, JsError> {
+        Ok(wire::watch(
+            self.run(|home| home.directory())?,
+            &serde_json::from_str(watch)?,
+        )?)
+    }
+
+    pub fn wire_live(
+        attachment: u64,
+        seq: u64,
+        deltas: &str,
+    ) -> std::result::Result<String, JsError> {
+        encode(&wire::live(attachment, seq, serde_json::from_str(deltas)?)?)
+    }
+
+    pub fn wire_live_text(
+        attachment: u64,
+        seq: u64,
+        offset: u64,
+        delta: &str,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::live_text(
+            attachment,
+            seq,
+            offset,
+            serde_json::from_str(delta)?,
+        )?)
+    }
+
+    pub fn wire_detached(attachment: u64) -> std::result::Result<String, JsError> {
+        Ok(wire::detached(attachment)?)
+    }
+
+    pub fn wire_draft_accepted(
+        attachment: u64,
+        seq: u64,
+        client_id: &str,
+        draft: &str,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::draft_accepted(
+            attachment,
+            seq,
+            client_id.parse()?,
+            draft,
+        )?)
+    }
+
+    pub fn wire_status(
+        id: u64,
+        attachment: u64,
+        baselines_sent: u64,
+    ) -> std::result::Result<String, JsError> {
+        encode(&wire::status(id, attachment, baselines_sent)?)
+    }
+
+    pub fn owns_tree(&self, id: &str) -> std::result::Result<bool, JsError> {
+        Ok(self.run(|home| home.owns_tree(id))?)
+    }
+
     pub fn project_directory(&self, frame: &str) -> std::result::Result<String, JsError> {
         let frame: DirectoryProjection = serde_json::from_str(frame)?;
         encode(&self.run(|home| home.project_directory(&frame))?)
@@ -153,6 +266,12 @@ impl HomeActivation {
             ),
             Request::Stop(request) => {
                 encode(&self.run(|home| home.stop_session(&input.identity, request, now))?)
+            }
+            Request::Submit(request) => {
+                encode(&self.run(|home| home.submit_session(&input.identity, request, now))?)
+            }
+            Request::Close(request) => {
+                encode(&self.run(|home| home.close_node(&input.identity, request, now))?)
             }
         }
     }
@@ -197,8 +316,11 @@ impl HomeActivation {
         encode(&due)
     }
 
-    pub fn next_alarm(&self) -> std::result::Result<Option<i64>, JsError> {
-        Ok(self.run(|home| home.protocol().next_alarm())?)
+    pub fn schedule_socket_expiry(
+        &self,
+        deadline: Option<i64>,
+    ) -> std::result::Result<Option<i64>, JsError> {
+        Ok(self.run(|home| home.schedule_socket_expiry(deadline))?)
     }
 }
 

@@ -230,6 +230,13 @@ pub enum TreeRequest {
         /// Exact turn id observed by Home.
         turn: String,
     },
+    /// Close a managed node and its subtree on behalf of a wire attachment.
+    CloseNode {
+        /// Attached node whose grant authorizes the operation.
+        caller: String,
+        /// Exact selected node.
+        target: String,
+    },
 }
 
 /// An attachment baseline or a latest-wins frame. A skipped revision is

@@ -245,6 +245,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "runner": session.runner,
                     "profile": context.profile_name,
                     "status": root.status,
+                    "busy": tree.hosted_active_turn(&root.agent_id).is_some(),
+                    "archived": session.archived,
                     "created_at": session.created_at,
                     "updated_at": session.updated_at,
                 })),
