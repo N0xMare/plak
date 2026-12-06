@@ -172,7 +172,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     pub(super) fn conversation(
-        &self,
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
         id: &str,

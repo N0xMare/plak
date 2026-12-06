@@ -28,8 +28,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .parse()
             .map_err(|_| TreeStoreError::corrupt("invalid line head"))?;
         let node = node.agent_id.clone();
-        let id = self
-            .conversation(tx, tree, &node)?
+        let id = Self::conversation(tx, tree, &node)?
             .ok_or_else(|| TreeStoreError::corrupt("missing line conversation"))?;
         let product = ProductTransaction::new(tx, tree);
         let views = product.views(&id)?.unwrap_or_else(SessionViews::empty);

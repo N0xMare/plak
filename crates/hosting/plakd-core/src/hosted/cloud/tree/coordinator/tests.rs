@@ -20,7 +20,8 @@ use crate::hosted::sessions::projector::{
 };
 use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
 use crate::orchestration::protocol::{
-    AttemptScopedRequest, SendAgentMessageRequest, SpawnAgentRequest, Tier, WaitAgentRequest,
+    AttemptScopedRequest, SendAgentMessageRequest, SpawnAgentRequest, SpawnWorkspace, Tier,
+    WaitAgentRequest,
 };
 use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 
@@ -82,7 +83,7 @@ fn create(tree: &TreeCoordinator<NativeDatabase>, seed: Option<HistorySeed>) {
         profile: TreeProfile {
             name: None,
             epoch: OrchestrationSnapshot::freeze(RosterInput::test_working_set("fixture-tuple")),
-            composition: Default::default(),
+            composition: crate::hosted::binding::CompositionSelection::default(),
         },
         runner: RunnerDisplay {
             name: "fixture".to_owned(),
@@ -208,7 +209,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         prompt: "review this".to_owned(),
         output_schema_json: r#"{"type":"object","properties":{}}"#.to_owned(),
         tier: Tier::ReadOnly,
-        workspace: Default::default(),
+        workspace: SpawnWorkspace::Inherit,
         runner: None,
         inputs: None,
         request_key: None,

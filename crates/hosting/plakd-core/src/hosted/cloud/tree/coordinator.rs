@@ -14,7 +14,7 @@ use super::{
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
-    ObjectTransaction, Receipt, RevisionCodec, Settlement, Stream,
+    Receipt, RevisionCodec, Settlement, Stream,
 };
 
 mod genesis;
@@ -262,9 +262,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     /// Time to program the platform alarm after the transaction commits.
+    #[allow(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method item cannot bind the database transaction lifetime"
+    )]
     pub fn next_alarm(&self) -> Result<Option<i64>> {
         self.store
-            .with_outbox(&self.object, ObjectTransaction::next_alarm)
+            .with_outbox(&self.object, |protocol| protocol.next_alarm())
     }
 
     /// Verify that an ephemeral observation came from a bound Line.
@@ -292,7 +296,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if cursor == Some(tree.revision) {
                 return Ok(None);
             }
-            let conversation = self.conversation(tx, tree, node)?;
+            let conversation = Self::conversation(tx, tree, node)?;
             let views = conversation
                 .map(|id| ProductTransaction::new(tx, tree).views(&id))
                 .transpose()?
