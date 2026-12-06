@@ -1,5 +1,6 @@
 //! Hosted tree row transitions. A Tree reset does not replace its Line owners.
 
+use super::commands::MAX_TREE_COMMANDS;
 use plakous::sessions::SessionLocator;
 use plakous::sessions::feed::FeedTurnOutcome;
 
@@ -58,6 +59,25 @@ impl ProductAgentTree {
         self.bump();
     }
 
+    pub(crate) fn remove_hosted_operation(&mut self, id: &str) {
+        if self.operations.remove(id).is_some() {
+            self.bump();
+        }
+    }
+
+    pub(crate) fn hosted_active_turn(&self, id: &str) -> Option<&str> {
+        let node = self.nodes.get(id).filter(|node| node.active_turn)?;
+        if node.attempt_id.is_some() {
+            return self.attempt(id)?.turn_id.as_deref();
+        }
+        self.commands
+            .values()
+            .filter(|command| command.recipient == id && command.turn_id.is_some())
+            .max_by_key(|command| command.accepted_seq)?
+            .turn_id
+            .as_deref()
+    }
+
     pub(crate) fn hosted_line_node(&self, line: &NodeLineId) -> Option<&NodeRecord> {
         self.nodes
             .values()
@@ -104,6 +124,12 @@ impl ProductAgentTree {
             ));
         }
         self.require_live()?;
+        if self.hosted_command_capacity() {
+            return Err(TopologyError::new(
+                Code::Capacity,
+                "tree command capacity reached",
+            ));
+        }
         let grant = self.grant(caller)?;
         if !grant.may_spawn || parent.depth >= grant.max_depth.min(MAX_TREE_DEPTH) {
             return Err(TopologyError::new(
@@ -246,10 +272,107 @@ impl ProductAgentTree {
     }
 
     pub(crate) fn hosted_line_refused(&mut self, node: &str) {
-        if let Some(row) = self.nodes.get_mut(node) {
+        if let Some(row) = self.nodes.get_mut(node)
+            && !matches!(
+                row.status,
+                NodeStatus::Closed | NodeStatus::RecoveryRequired
+            )
+        {
             row.status = NodeStatus::RecoveryRequired;
+            if let Some(attempt) = row
+                .attempt_id
+                .as_ref()
+                .and_then(|id| self.attempts.get_mut(id))
+            {
+                attempt.status = AttemptStatus::RecoveryRequired;
+            }
             self.bump();
         }
+    }
+
+    pub(crate) fn hosted_withdraw_starts(&mut self, node: &str) {
+        let ids: Vec<_> = self
+            .commands
+            .values()
+            .filter(|command| {
+                command.recipient == node
+                    && command.kind == super::AgentCommandKind::Start
+                    && command.unresolved()
+            })
+            .map(|command| command.command_id.clone())
+            .collect();
+        for id in ids {
+            self.withdraw_command(&id);
+        }
+    }
+
+    pub(crate) fn hosted_command_capacity(&self) -> bool {
+        self.commands.len() >= MAX_TREE_COMMANDS
+    }
+
+    pub(crate) fn hosted_prune_commands(&mut self) {
+        // The product journal keeps root identities; a started child cannot
+        // restage its first Start. Keep commands for active turns and all
+        // unresolved or ambiguously withdrawn effects.
+        let excess = self
+            .commands
+            .len()
+            .saturating_sub(MAX_TREE_COMMANDS * 3 / 4);
+        let settled: Vec<_> = self
+            .commands
+            .values()
+            .filter(|command| {
+                (command.fact.is_some()
+                    || (command.recipient == self.root_agent_id && command.withdrawn))
+                    && self.nodes.get(&command.recipient).is_none_or(|node| {
+                        !(node.active_turn
+                            || node.status == NodeStatus::Pending
+                                && command.kind == super::AgentCommandKind::Start)
+                    })
+            })
+            .take(excess)
+            .map(|command| command.command_id.clone())
+            .collect();
+        if !settled.is_empty() {
+            for id in settled {
+                self.commands.remove(&id);
+            }
+            self.bump();
+        }
+    }
+
+    pub(crate) fn hosted_ack_wait_mail(&mut self, id: &str) {
+        let Some(mail) = self.messages.get_mut(id) else {
+            return;
+        };
+        mail.durable = MailDurableState::Acknowledged;
+        if let Some(ids) = self.inbound.get_mut(&mail.to) {
+            let mut read = 0;
+            for id in ids.iter().rev() {
+                if self
+                    .messages
+                    .get(id)
+                    .is_some_and(|mail| mail.durable == MailDurableState::Acknowledged)
+                {
+                    read += 1;
+                    if read > 64 {
+                        self.messages.remove(id);
+                    }
+                }
+            }
+            ids.retain(|id| self.messages.contains_key(id));
+        }
+        self.bump();
+    }
+
+    pub(crate) fn hosted_restore_wait_mail(&mut self, mail: MailRecord) {
+        let ids = self.inbound.entry(mail.to.clone()).or_default();
+        if !ids.contains(&mail.message_id) {
+            ids.push(mail.message_id.clone());
+            ids.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        }
+        self.messages.insert(mail.message_id.clone(), mail);
+        self.bump();
     }
 
     pub(crate) fn hosted_send(
@@ -295,6 +418,26 @@ impl ProductAgentTree {
             return Err(TopologyError::new(
                 Code::RecipientAttemptTerminal,
                 "recipient attempt settled",
+            ));
+        }
+        if target.agent_id != self.root_agent_id
+            && (target.active_turn
+                || target.status == NodeStatus::Pending
+                || target.session_locator.is_none()
+                || self
+                    .commands
+                    .values()
+                    .any(|command| command.recipient == target.agent_id && command.unresolved()))
+        {
+            return Err(TopologyError::new(
+                Code::RecoveryOwnerLive,
+                "recipient has no available hosted mail delivery",
+            ));
+        }
+        if target.agent_id != self.root_agent_id && self.hosted_command_capacity() {
+            return Err(TopologyError::new(
+                Code::Capacity,
+                "tree command capacity reached",
             ));
         }
         if let Some(id) = &request.in_reply_to
@@ -416,14 +559,18 @@ impl ProductAgentTree {
         } else {
             NodeStatus::Interrupted
         };
-        if close
-            && let Some(attempt) = node
-                .attempt_id
-                .as_ref()
-                .and_then(|id| self.attempts.get_mut(id))
+        if let Some(attempt) = node
+            .attempt_id
+            .as_ref()
+            .and_then(|id| self.attempts.get_mut(id))
         {
-            attempt.status = AttemptStatus::Closed;
-            attempt.ended_at.get_or_insert(now);
+            if close {
+                attempt.status = AttemptStatus::Closed;
+                attempt.ended_at.get_or_insert(now);
+            } else if !node.active_turn {
+                attempt.status = AttemptStatus::Cancelled;
+                attempt.ended_at.get_or_insert(now);
+            }
         }
         self.bump();
     }
@@ -493,7 +640,10 @@ impl ProductAgentTree {
                 && node.attempt_id == command.attempt_id
             {
                 node.active_turn = true;
-                if node.status == NodeStatus::Pending {
+                if node.status == NodeStatus::Pending
+                    || (node.agent_id == self.root_agent_id
+                        && node.status == NodeStatus::Interrupted)
+                {
                     node.status = NodeStatus::Running;
                 }
                 if let Some(attempt) = node
@@ -519,6 +669,9 @@ impl ProductAgentTree {
         usage: plakous::agent::TurnUsage,
         now: u64,
     ) {
+        if self.hosted_active_turn(node) != Some(turn) {
+            return;
+        }
         let Some(command) = self
             .commands
             .get(id)
@@ -558,7 +711,9 @@ impl ProductAgentTree {
                 .usage
                 .elapsed_ms
                 .max(now.saturating_sub(attempt.started_at));
-            if attempt.status == AttemptStatus::Closed {
+            if row.status == NodeStatus::RecoveryRequired {
+                attempt.status = AttemptStatus::RecoveryRequired;
+            } else if attempt.status == AttemptStatus::Closed {
                 row.status = NodeStatus::Closed;
             } else {
                 (row.status, attempt.status) = match outcome {

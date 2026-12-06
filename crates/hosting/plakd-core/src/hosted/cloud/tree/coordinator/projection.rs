@@ -1,12 +1,15 @@
-use plakous::sessions::{SessionLocator, feed::FeedFact};
+use plakous::sessions::{
+    SessionLocator,
+    feed::{FeedFact, FeedRecord, FeedTurnOutcome},
+};
 
 use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
 use crate::orchestration::tree::CommandFact;
 
-use super::super::LineFacts;
+use super::super::{LineFacts, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
 use super::{
-    BATCH_LIMIT, Database, NodeLineId, ProductAgentTree, ProductTransaction, Result,
-    TreeCoordinator, TreeStoreError, Value, encode,
+    Database, NodeLineId, ProductAgentTree, ProductTransaction, Result, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, Value, encode, refusal,
 };
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -18,13 +21,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         facts: &LineFacts,
         now: i64,
     ) -> Result<Value> {
-        let node = tree
-            .hosted_line_node(line)
-            .ok_or_else(|| TreeStoreError::not_in_custody("unbound line"))?;
-        let head: SessionLocator = node
-            .session_locator
-            .as_ref()
-            .ok_or_else(|| TreeStoreError::unavailable("line create receipt has not settled"))?
+        let Some(node) = tree.hosted_line_node(line) else {
+            return refusal(TopologyErrorCode::GrantDenied, "unbound line");
+        };
+        let Some(head) = node.session_locator.as_ref() else {
+            return refusal(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "line has no admitted genesis",
+            );
+        };
+        let head: SessionLocator = head
             .parse()
             .map_err(|_| TreeStoreError::corrupt("invalid line head"))?;
         let node = node.agent_id.clone();
@@ -37,8 +43,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         } else {
             ProductIntents::default()
         };
-        if facts.records.len() > BATCH_LIMIT || facts.reads.len() > BATCH_LIMIT * 16 {
-            return Err(TreeStoreError::corrupt("line fact batch exceeds bound"));
+        if facts.records.len() > MAX_LINE_FACT_RECORDS || facts.reads.len() > MAX_LINE_FACT_READS {
+            return fact_fault(
+                tree,
+                &node,
+                TopologyErrorCode::BoundExceeded,
+                "line fact batch exceeds bound",
+            );
         }
         let mut cursor = views.cursor;
         let start = facts
@@ -47,15 +58,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .position(|record| record.header().seq > cursor)
             .unwrap_or(facts.records.len());
         let records = &facts.records[start..];
+        for header in facts.records.iter().map(FeedRecord::header) {
+            if header.session_id != head.session_id() || header.branch_id != head.branch_id() {
+                return fact_fault(
+                    tree,
+                    &node,
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "foreign line feed",
+                );
+            }
+        }
         for record in records {
             let header = record.header();
-            if header.session_id != head.session_id()
-                || header.branch_id != head.branch_id()
-                || Some(header.seq) != cursor.checked_next()
-            {
-                return Err(TreeStoreError::unavailable(
-                    "noncontiguous or foreign line feed",
-                ));
+            if Some(header.seq) != cursor.checked_next() {
+                return fact_fault(
+                    tree,
+                    &node,
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "noncontiguous line feed",
+                );
             }
             cursor = header.seq;
         }
@@ -66,8 +87,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         for (request, answer) in &facts.reads {
             reads.insert(*request, answer.clone());
         }
-        let projection = projector::project(views, &intents, records, &reads)
-            .map_err(|error| TreeStoreError::unavailable(error.to_string()))?;
+        let projection = match projector::project(views, &intents, records, &reads) {
+            Ok(projection) => projection,
+            Err(error) => {
+                return fact_fault(
+                    tree,
+                    &node,
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    error.to_string(),
+                );
+            }
+        };
         for record in records {
             let header = record.header();
             for fact in record.facts() {
@@ -84,6 +114,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             turn_id.map(|turn| turn.to_string()),
                             header.seq.get(),
                         );
+                        if let Some(turn) = turn_id {
+                            self.interrupt_withdrawn_start(
+                                tx,
+                                tree,
+                                &node,
+                                command_id.as_str(),
+                                &turn.to_string(),
+                                now,
+                            )?;
+                        }
                     }
                     FeedFact::CommandRejected { command_id, .. } => {
                         tree.hosted_command_fact(
@@ -94,13 +134,38 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             header.seq.get(),
                         );
                     }
+                    FeedFact::HistoryAppended {
+                        turn_id: Some(turn),
+                        tool_results,
+                        ..
+                    } => {
+                        self.finalize_waits(
+                            tx,
+                            tree,
+                            &node,
+                            &turn.to_string(),
+                            Some(tool_results),
+                            true,
+                        )?;
+                    }
                     FeedFact::TurnTerminal {
                         command_id,
                         turn_id,
                         outcome,
                         usage,
+                        closed_exchange,
                         ..
                     } => {
+                        if !matches!(outcome, FeedTurnOutcome::RecoveryRequired) {
+                            self.finalize_waits(
+                                tx,
+                                tree,
+                                &node,
+                                &turn_id.to_string(),
+                                None,
+                                *closed_exchange,
+                            )?;
+                        }
                         tree.hosted_terminal(
                             &node,
                             command_id.as_str(),
@@ -128,6 +193,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             &projection.views.state,
         )?;
         self.settle_waits(tx, tree, now)?;
+        tree.hosted_prune_commands();
         encode(cursor)
     }
+}
+
+fn fact_fault(
+    tree: &mut ProductAgentTree,
+    node: &str,
+    code: TopologyErrorCode,
+    message: impl Into<String>,
+) -> Result<Value> {
+    tree.hosted_line_refused(node);
+    refusal(code, message)
 }

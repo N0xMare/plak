@@ -4173,7 +4173,10 @@ the native host on a different substrate; it is not a second runtime.
   transaction that performs its effect; a redelivery timer is deleted when
   its receipt is acknowledged. Timer rows belong to the generation that
   wrote them; at admission a successor deletes its predecessor's rows and
-  derives the timers its committed state needs.
+  derives the timers its committed state needs. The tree may rebuild local
+  wait and child-start timers in a second generation-checked transaction
+  before serving requests. If it resets between transactions, the next
+  admission repeats the rebuild from the unchanged tree state.
 - **Providers.** Line objects call the credential gateway. Hosted lines
   require gateway protocol v3 and its recovery locator; a reset after
   possible dispatch reattaches or settles as `OutcomeUnknown` under

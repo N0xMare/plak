@@ -211,6 +211,25 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
             .map_err(tree_error)
     }
 
+    pub(crate) fn reject_unready_root(
+        &self,
+        command: &str,
+        receipt_id: &str,
+    ) -> std::result::Result<(), TreeStoreError> {
+        let session = self.root_session_id()?;
+        let effect = self.command_effect(command, Some(&session))?;
+        self.acknowledge_effect(&effect, receipt_id, EffectOutcome::Rejected)?;
+        Ok(())
+    }
+
+    pub(crate) fn submission(
+        &self,
+        id: &str,
+        command: &str,
+    ) -> std::result::Result<Option<Submission>, TreeStoreError> {
+        intents::submission(&self.sql, id, command).map_err(tree_error)
+    }
+
     /// Acknowledge the exact command outbox head and bind its product
     /// receipt in this publication. A fenced command definitively did not
     /// start; a skipped receipt changes neither journal.
@@ -219,7 +238,10 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         outbox: &Object,
         receipt: &Receipt,
         next_retry_at: i64,
-    ) -> std::result::Result<(Acknowledgement, Option<CommandEffect>), TreeStoreError> {
+    ) -> std::result::Result<
+        (Acknowledgement, Option<(CommandEffect, EffectOutcome)>),
+        TreeStoreError,
+    > {
         use crate::hosted::cloud::Error;
 
         let mut acknowledged = None;
@@ -237,7 +259,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                     };
                     self.acknowledge_effect(&effect, &receipt.msg_id, outcome)
                         .map_err(|error| Error::Operation(Box::new(error)))?;
-                    acknowledged = Some(effect);
+                    acknowledged = Some((effect, outcome));
                     Ok(())
                 })
             })

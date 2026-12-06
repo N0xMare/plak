@@ -61,6 +61,7 @@ struct Baseline {
     generation: u64,
     revision: u64,
     image: TreeImage,
+    rows: Option<PersistedTree>,
 }
 
 impl<D: Database + Send + Sync> DoTreeStore<D> {
@@ -215,7 +216,9 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             self.require_claim(claim)?;
             let image = self.publish(tx, cached, tree)?;
             let extra = alongside(tx)?;
-            self.finish_publication(tx, cached, tree, image)?;
+            // An external save can carry process-local state. Cache rows
+            // only after reconstructing them from the committed tables.
+            self.finish_publication(tx, cached, tree, image, None)?;
             Ok((Revision::published(tree.revision), extra))
         })
     }
@@ -239,17 +242,51 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     ) -> Result<T, TreeStoreError> {
         let tree_id = &self.claim.tree_id;
         self.transaction(tree_id, |tx, cached| {
-            let mut tree = load_tree(&HostedRows(tx), tree_id)?.map(PersistedTree::into_rows);
+            let mut tree = self
+                .load_baseline(tx, tree_id, cached)?
+                .map(PersistedTree::into_rows);
             let original = tree.as_ref().map(|tree| tree.revision);
             let result = update(tx, &mut tree)?;
             if let Some(tree) = &tree
                 && Some(tree.revision) != original
             {
                 let image = self.publish(tx, cached, tree)?;
-                self.finish_publication(tx, cached, tree, image)?;
+                self.finish_publication(
+                    tx,
+                    cached,
+                    tree,
+                    image,
+                    Some(PersistedTree::hosted_publication(tree)),
+                )?;
             }
             Ok(result)
         })
+    }
+
+    fn load_baseline(
+        &self,
+        tx: &D::Tx<'_>,
+        tree_id: &str,
+        cached: &mut Option<Baseline>,
+    ) -> Result<Option<PersistedTree>, TreeStoreError> {
+        let revision = revision(tx, tree_id)?;
+        if let Some(rows) = cached
+            .as_ref()
+            .filter(|baseline| {
+                baseline.generation == self.generation() && Some(baseline.revision) == revision
+            })
+            .and_then(|baseline| baseline.rows.as_ref())
+        {
+            return Ok(Some(rows.clone()));
+        }
+        let tree = load_tree(&HostedRows(tx), tree_id)?;
+        *cached = tree.as_ref().map(|rows| Baseline {
+            generation: self.generation(),
+            revision: rows.rows().revision,
+            image: TreeImage::hosted(rows.rows()),
+            rows: Some(rows.clone()),
+        });
+        Ok(tree)
     }
 
     fn publish(
@@ -299,6 +336,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         cached: &mut Option<Baseline>,
         tree: &ProductAgentTree,
         image: TreeImage,
+        rows: Option<PersistedTree>,
     ) -> Result<(), TreeStoreError> {
         super::conversations::discard_hosted_settled_views(&HostedRows(tx), &tree.tree_id)
             .map_err(|error| {
@@ -308,6 +346,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             generation: self.generation(),
             revision: tree.revision,
             image,
+            rows,
         });
         Ok(())
     }
@@ -325,13 +364,7 @@ impl<D: Database + Send + Sync> TreeStore for DoTreeStore<D> {
 
     fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
         self.transaction(tree_id, |tx, cached| {
-            let tree = load_tree(&HostedRows(tx), tree_id)?;
-            *cached = tree.as_ref().map(|tree| Baseline {
-                generation: self.generation(),
-                revision: tree.rows().revision,
-                image: TreeImage::hosted(tree.rows()),
-            });
-            Ok(tree)
+            self.load_baseline(tx, tree_id, cached)
         })
     }
 

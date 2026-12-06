@@ -76,6 +76,10 @@ pub struct WaitResult {
     pub omitted_mail: usize,
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde requires a borrowed predicate"
+)]
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
@@ -139,7 +143,7 @@ pub enum LineControl {
         /// Original call identity.
         call: String,
         /// Outcome committed by the tree.
-        result: Value,
+        result: WaitResult,
     },
 }
 

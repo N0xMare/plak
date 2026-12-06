@@ -1,28 +1,21 @@
 use plakous::sessions::SessionLocator;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::hosted::cloud::{LocalTimerKind, Timer};
 use crate::hosted::sessions::digest_parts;
-use crate::orchestration::protocol::NodeStatus;
-use crate::orchestration::tree::{MailDurableState, OperationRecord, TopologyError};
+use crate::orchestration::protocol::{AttemptStatus, NodeStatus};
+use crate::orchestration::tree::{OperationRecord, TopologyError};
 
-use super::super::{CreatedLine, TopologyCall, TopologyTool};
+use super::super::{ControlReply, CreatedLine, TopologyCall, TopologyReply, TopologyTool};
+use super::waits::{WAIT, prune_topology_receipts};
 use super::{
     AgentCommand, AgentCommandKind, Database, Envelope, Expectations, LineControl, NodeLineId,
     ProductAgentTree, ProductTransaction, Receipt, Result, Settlement, TopologyErrorCode,
     TreeCoordinator, TreeStoreError, decode, encode, product, refusal, topology_error,
 };
 
-const WAIT: &str = "hosted_wait";
-
-#[derive(Serialize, Deserialize)]
-struct Wait {
-    call: String,
-    line: NodeLineId,
-    targets: Vec<String>,
-    deadline: i64,
-}
+const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
     pub(super) fn topology(
@@ -33,8 +26,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         call: &TopologyCall,
         now: i64,
     ) -> Result<Value> {
-        plakous::agent::CommandId::new(&call.call)
-            .map_err(|_| TreeStoreError::corrupt("invalid topology call id"))?;
+        if plakous::agent::CommandId::new(&call.call).is_err() {
+            return refusal(
+                TopologyErrorCode::SchemaMismatch,
+                "invalid topology call id",
+            );
+        }
         let attempt = call
             .attempt
             .as_ref()
@@ -53,7 +50,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 );
             }
             return prior.terminal_response.as_deref().map_or_else(
-                || Ok(json!({"kind": "pending"})),
+                || encode(TopologyReply::Pending),
                 |body| {
                     serde_json::from_str(body)
                         .map_err(|error| TreeStoreError::corrupt(error.to_string()))
@@ -69,7 +66,32 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 "topology caller line or attempt moved".to_owned(),
             );
         };
+        if matches!(
+            caller.status,
+            NodeStatus::Closed | NodeStatus::RecoveryRequired
+        ) || tree
+            .attempt(&caller.agent_id)
+            .is_some_and(|attempt| attempt.status != AttemptStatus::Running)
+        {
+            return refusal(
+                TopologyErrorCode::RecipientAttemptTerminal,
+                "caller cannot issue topology calls",
+            );
+        }
         let caller = caller.agent_id.clone();
+        prune_topology_receipts(tree, &caller);
+        if tree
+            .operations()
+            .values()
+            .filter(|record| matches!(record.tool_name.as_str(), WAIT | "hosted_topology"))
+            .count()
+            >= MAX_TOPOLOGY_RECEIPTS
+        {
+            return refusal(
+                TopologyErrorCode::Capacity,
+                "tree topology receipt capacity reached",
+            );
+        }
         let mut record = OperationRecord {
             operation_id: id,
             caller_agent_id: caller.clone(),
@@ -81,11 +103,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             fold: None,
         };
         let reply = match self.run_tool(tx, tree, &caller, line, call, &mut record, now)? {
-            Ok(Some(body)) => {
+            Ok(Some(result)) => {
+                let body = encode(TopologyReply::Completed { result })?;
                 record.terminal_response = Some(body.to_string());
                 body
             }
-            Ok(None) => json!({"kind": "pending"}),
+            Ok(None) => encode(TopologyReply::Pending)?,
             Err(error) => {
                 record.terminal_code = Some(error.code);
                 let body = refusal(error.code, error.message)?;
@@ -118,12 +141,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 Err(error) => Err(error),
             },
-            TopologyTool::SendAgentMessage(request) => match tree.hosted_send(caller, request) {
-                Ok(mail) => {
-                    self.stage_idle_mail(tx, tree, &mail.to, now)?;
-                    Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
+            TopologyTool::SendAgentMessage(request) => {
+                tree.hosted_prune_commands();
+                match tree.hosted_send(caller, request) {
+                    Ok(mail) => {
+                        self.stage_idle_mail(tx, tree, &mail.to, now)?;
+                        Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
             },
             TopologyTool::ListAgents => tree.grant(caller).map(|grant| {
                 Some(json!({"agents": tree.preorder_ids().into_iter()
@@ -132,28 +158,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .map(|node| json!({"agent_id": node.agent_id, "status": node.status, "attempt_id": node.attempt_id}))
                     .collect::<Vec<_>>() }))
             }),
-            TopologyTool::WaitAgent(request) => match tree.hosted_wait_scope(caller, request) {
-                Ok((targets, timeout)) => {
-                    if let Some(reply) = wait_result(tree, caller, &targets, false) {
-                        Ok(Some(reply))
-                    } else {
-                        let wait = Wait { call: call.call.clone(), line: line.clone(), targets, deadline: now.saturating_add(i64::try_from(timeout).unwrap_or(i64::MAX)) };
-                        record.tool_name = WAIT.to_owned();
-                        record.canonical_request = encode(&wait)?.to_string();
-                        self.object.bind(tx).and_then(|protocol| protocol.set_timer(LocalTimerKind::WaitAgent, &record.operation_id, wait.deadline))
-                            .map_err(product::protocol_error)?;
-                        Ok(None)
-                    }
-                }
-                Err(error) => Err(error),
-            },
+            TopologyTool::WaitAgent(request) => self.wait_tool(tx, tree, line, call, request, record, now)?,
             TopologyTool::InterruptAgent(request) | TopologyTool::CloseAgent(request) => {
                 let close = matches!(call.tool, TopologyTool::CloseAgent(_));
                 match tree.hosted_control_scope(caller, request, close) {
                     Ok(ids) => {
                         for id in &ids {
-                            let node = tree.node(id).map_err(topology_error)?;
+                            let node = tree.node(id).map_err(topology_error)?.clone();
                             if node.status == NodeStatus::Closed { continue; }
+                            tree.hosted_withdraw_starts(id);
+                            self.object.bind(tx).and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))
+                                .map_err(product::protocol_error)?;
+                            if node.session_locator.is_none() {
+                                tree.hosted_control_settled(id, close, now.max(0).unsigned_abs());
+                                continue;
+                            }
                             let ctl = if close {
                                 LineControl::Close
                             } else if let Some(turn) = tree.attempt(id).and_then(|attempt| attempt.turn_id.clone()) {
@@ -163,7 +182,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                                 continue;
                             };
                             let line = node.line_id.as_ref().ok_or_else(|| TreeStoreError::corrupt("missing target line"))?;
-                            let expect = Expectations { line_head: node.session_locator.clone(), attempt: node.attempt_id.clone(), ..Expectations::default() };
+                            let expect = Expectations { attempt: node.attempt_id.clone(), ..Expectations::default() };
                             self.enqueue_control(tx, line, &format!("control:{}:{id}", record.operation_id), expect, &ctl, now)?;
                             if close {
                                 tree.hosted_control_settled(id, true, now.max(0).unsigned_abs());
@@ -196,6 +215,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if id == tree.root_agent_id
             || node.active_turn
             || node.session_locator.is_none()
+            || node.status == NodeStatus::Pending
             || node.status.settles_a_wait()
             || tree
                 .commands()
@@ -264,16 +284,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .hosted_line_node(&line)
             .ok_or_else(|| TreeStoreError::corrupt("unknown line control target"))?
             .clone();
-        tree.put_hosted_operation(OperationRecord {
-            operation_id: format!("receipt:{}", frame.msg_id),
-            caller_agent_id: node.agent_id.clone(),
-            tool_name: "hosted_line_control".to_owned(),
-            canonical_request: "null".to_owned(),
-            request_digest: digest_parts(&[&frame.body.to_string()]),
-            terminal_response: Some(encode(&receipt.settlement)?.to_string()),
-            terminal_code: None,
-            fold: None,
-        });
         match control {
             LineControl::Create { line, seed, .. } => {
                 let installed = match &receipt.settlement {
@@ -286,6 +296,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .filter(|head| head.branch_id().to_string() == line.as_str());
                 let Some(head) = head else {
                     tree.hosted_line_refused(&node.agent_id);
+                    if node.agent_id == tree.root_agent_id {
+                        let commands: Vec<_> = tree
+                            .commands()
+                            .values()
+                            .filter(|command| {
+                                command.recipient == node.agent_id && command.unresolved()
+                            })
+                            .map(|command| command.command_id.clone())
+                            .collect();
+                        for command in commands {
+                            ProductTransaction::new(tx, tree)
+                                .reject_unready_root(&command, &frame.msg_id)?;
+                            tree.withdraw_command(&command);
+                        }
+                    }
                     return self.settle_waits(tx, tree, now);
                 };
                 tree.hosted_set_head(&node.agent_id, head);
@@ -308,23 +333,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     }
                 } else if !matches!(
                     node.status,
-                    NodeStatus::Closed | NodeStatus::RecoveryRequired
+                    NodeStatus::Closed | NodeStatus::RecoveryRequired | NodeStatus::Interrupted
                 ) {
-                    let (prompt, mail) = framed_mail(tree, &node.agent_id, &node.prompt);
-                    self.stage_child(
+                    self.object
+                        .bind(tx)
+                        .and_then(|protocol| {
+                            protocol.set_timer(LocalTimerKind::ChildStart, &node.agent_id, now)
+                        })
+                        .map_err(product::protocol_error)?;
+                } else if node.status == NodeStatus::Closed {
+                    self.enqueue_control(
                         tx,
-                        tree,
-                        &node.agent_id,
-                        &format!("start:{line}"),
-                        AgentCommandKind::Start,
-                        &prompt,
-                        mail,
+                        &line,
+                        &format!("close-created:{line}"),
+                        Expectations {
+                            attempt: node.attempt_id,
+                            ..Expectations::default()
+                        },
+                        &LineControl::Close,
                         now,
                     )?;
                 }
             }
             LineControl::Interrupt { .. } | LineControl::Close => {
-                if matches!(&receipt.settlement, Settlement::Applied(body) if *body == json!("accepted"))
+                if matches!(&receipt.settlement, Settlement::Applied(body) if matches!(ControlReply::deserialize(body), Ok(ControlReply::Accepted)))
                     && node.attempt_id == frame.expect.attempt
                 {
                     tree.hosted_control_settled(
@@ -344,95 +376,118 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(())
     }
 
-    pub(super) fn rebuild_wait_timers(
+    pub(super) fn interrupt_withdrawn_start(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        id: &str,
+        command_id: &str,
+        turn: &str,
+        now: i64,
+    ) -> Result<()> {
+        let node = tree.node(id).map_err(topology_error)?;
+        if node.status == NodeStatus::Interrupted
+            && tree
+                .command(command_id)
+                .is_some_and(|command| command.withdrawn && command.kind == AgentCommandKind::Start)
+        {
+            let line = node
+                .line_id
+                .as_ref()
+                .ok_or_else(|| TreeStoreError::corrupt("missing interrupted line"))?;
+            self.enqueue_control(
+                tx,
+                line,
+                &format!("interrupt-withdrawn:{line}"),
+                Expectations {
+                    attempt: node.attempt_id.clone(),
+                    ..Expectations::default()
+                },
+                &LineControl::Interrupt {
+                    turn: turn.to_owned(),
+                },
+                now,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn dispatch_child_start(
+        &self,
+        timer: &Timer,
+        id: &str,
+        now: i64,
+    ) -> Result<Option<super::super::TreeDelivery>> {
+        self.store.update_with(|tx, tree| {
+            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+            if !protocol
+                .take_timer(timer, now)
+                .map_err(product::protocol_error)?
+            {
+                return Ok(None);
+            }
+            let node = tree.node(id).map_err(topology_error)?;
+            let Some(line) = node
+                .line_id
+                .clone()
+                .filter(|_| node.status == NodeStatus::Pending && node.session_locator.is_some())
+            else {
+                return Ok(None);
+            };
+            let (prompt, mail) = framed_mail(tree, id, &node.prompt);
+            tree.hosted_prune_commands();
+            if tree.hosted_command_capacity() {
+                tree.hosted_line_refused(id);
+                self.settle_waits(tx, tree, now)?;
+                return Ok(None);
+            }
+            let command = format!("start:{line}");
+            self.stage_child(
+                tx,
+                tree,
+                id,
+                &command,
+                AgentCommandKind::Start,
+                &prompt,
+                mail,
+                now,
+            )?;
+            // Hand the Start to the very alarm that stages it. An earlier
+            // interrupt cancels the timer; a later one may race the Line.
+            let dst = product::line_object(&line);
+            let ack = protocol
+                .ack_watermark(&dst)
+                .map_err(product::protocol_error)?;
+            Ok(protocol
+                .pending(&dst, 1)
+                .map_err(product::protocol_error)?
+                .into_iter()
+                .next()
+                .map(|envelope| super::super::TreeDelivery { envelope, ack }))
+        })
+    }
+
+    pub(super) fn rebuild_child_start_timers(
         &self,
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
     ) -> Result<()> {
         let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
-        for record in pending_waits(tree) {
-            protocol
-                .set_timer(
-                    LocalTimerKind::WaitAgent,
-                    &record.operation_id,
-                    read_wait(record)?.deadline,
-                )
-                .map_err(product::protocol_error)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn settle_waits(
-        &self,
-        tx: &D::Tx<'_>,
-        tree: &mut ProductAgentTree,
-        now: i64,
-    ) -> Result<()> {
-        let records: Vec<_> = pending_waits(tree).cloned().collect();
-        for record in records {
-            self.settle_wait(tx, tree, record, now)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn expire_wait(&self, timer: &Timer, key: &str, now: i64) -> Result<()> {
-        self.store.update_with(|tx, tree| {
-            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
-            if protocol
-                .take_timer(timer, now)
-                .map_err(product::protocol_error)?
-                && let Some(record) = tree.operations().get(key).cloned()
-                && record.tool_name == WAIT
-                && record.terminal_response.is_none()
+        for node in tree.nodes().values().filter(|node| {
+            node.agent_id != tree.root_agent_id
+                && node.status == NodeStatus::Pending
+                && node.session_locator.is_some()
+        }) {
+            if let Some(line) = &node.line_id
+                && tree.command(&format!("start:{line}")).is_none()
             {
-                self.settle_wait(tx, tree, record, now)?;
+                protocol
+                    .set_timer(LocalTimerKind::ChildStart, &node.agent_id, 0)
+                    .map_err(product::protocol_error)?;
             }
-            Ok(())
-        })
-    }
-
-    fn settle_wait(
-        &self,
-        tx: &D::Tx<'_>,
-        tree: &mut ProductAgentTree,
-        mut record: OperationRecord,
-        now: i64,
-    ) -> Result<()> {
-        let wait = read_wait(&record)?;
-        if let Some(result) = wait_result(
-            tree,
-            &record.caller_agent_id,
-            &wait.targets,
-            wait.deadline <= now,
-        ) {
-            record.terminal_response = Some(result.to_string());
-            self.enqueue_control(
-                tx,
-                &wait.line,
-                &format!("wait:{}", record.operation_id),
-                Expectations::default(),
-                &LineControl::WaitResult {
-                    call: wait.call,
-                    result,
-                },
-                now,
-            )?;
-            self.object
-                .bind(tx)
-                .and_then(|protocol| {
-                    protocol.cancel_timer(LocalTimerKind::WaitAgent, &record.operation_id)
-                })
-                .map_err(product::protocol_error)?;
-            tree.put_hosted_operation(record);
         }
         Ok(())
     }
-}
-
-fn pending_waits(tree: &ProductAgentTree) -> impl Iterator<Item = &OperationRecord> {
-    tree.operations()
-        .values()
-        .filter(|record| record.tool_name == WAIT && record.terminal_response.is_none())
 }
 
 fn framed_mail(tree: &ProductAgentTree, node: &str, prompt: &str) -> (String, Vec<String>) {
@@ -449,28 +504,4 @@ fn framed_mail(tree: &ProductAgentTree, node: &str, prompt: &str) -> (String, Ve
         }
     }
     (text, ids)
-}
-
-fn read_wait(record: &OperationRecord) -> Result<Wait> {
-    serde_json::from_str(&record.canonical_request)
-        .map_err(|error| TreeStoreError::corrupt(error.to_string()))
-}
-
-fn wait_result(
-    tree: &ProductAgentTree,
-    caller: &str,
-    ids: &[String],
-    timed_out: bool,
-) -> Option<Value> {
-    let mail: Vec<_> = tree
-        .messages()
-        .values()
-        .filter(|mail| mail.to == caller && mail.durable == MailDurableState::Accepted)
-        .collect();
-    let agents: Vec<_> = ids.iter().filter_map(|id| tree.nodes().get(id))
-        .filter(|node| node.status.settles_a_wait()).map(|node| json!({
-            "agent_id": node.agent_id, "status": node.status, "attempt": tree.attempt(&node.agent_id),
-        })).collect();
-    (timed_out || !agents.is_empty() || !mail.is_empty() || ids.is_empty())
-        .then(|| json!({"agents": agents, "mail": mail, "timed_out": timed_out}))
 }

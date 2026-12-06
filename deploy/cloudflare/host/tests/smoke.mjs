@@ -86,6 +86,7 @@ export class Line extends DurableObject {
     }
 
     facts() { return this.ctx.storage.sql.exec("SELECT * FROM fake_line").one(); }
+    advanceHead() { this.ctx.storage.sql.exec("UPDATE fake_line SET head=head || ':advanced'"); }
 }
 
 const stream = { src: "tree:test", dst: "line:test" };
@@ -172,7 +173,7 @@ async function roster(stub) {
 async function topology(stub, seq, name, args) {
     const [root] = await roster(stub);
     return apply(stub, "line:" + root.line_id, seq, {
-        kind: "topology", call: name, attempt: null, tool: { name, args },
+        kind: "topology", call: name + ":" + seq, attempt: null, tool: { name, args },
     });
 }
 
@@ -225,7 +226,7 @@ export const treeSpawn = {
             template: "review", prompt: "review the fixture", tier: "read_only",
             output_schema_json: '{"type":"object","properties":{}}',
         });
-        check(result.agent_id === "c1", "spawn child");
+        check(result.result.agent_id === "c1", "spawn child");
         await stub.tick();
     },
 };
@@ -235,7 +236,7 @@ export const treeMail = {
         const stub = treeStub(env);
         check((await topology(stub, 2, "send_agent_message", {
             agent_id: "c1", message: "check the results",
-        })).message_id === "m1", "mail receipt");
+        })).kind === "refused", "mail to an unreachable child must be refused");
         await stub.tick();
     },
 };
@@ -243,9 +244,6 @@ export const treeMail = {
 export const treeWait = {
     async test(_ctrl, env) {
         const stub = treeStub(env);
-        check((await topology(stub, 3, "wait_agent", {
-            agent_ids: ["c1"], timeout_ms: 60000,
-        })).kind === "pending", "parked wait");
         const [, child] = await roster(stub);
         const line = objectStub(env.LINE, "line:" + child.line_id);
         const { command } = await line.facts();
@@ -261,13 +259,26 @@ export const treeWait = {
                 } }],
             }],
         });
+        const [root] = await roster(stub);
+        check((await apply(stub, "line:" + child.line_id, 2, {
+            kind: "topology", call: "send-root", attempt: child.attempt_id,
+            tool: { name: "send_agent_message", args: { agent_id: root.agent_id, message: "check the results" } },
+        })).result.message_id === "m1", "mail receipt");
+        check((await topology(stub, 3, "wait_agent", {
+            agent_ids: ["c1"], timeout_ms: 60000,
+        })).result.mail[0].message_id === "m1", "returned mail");
     },
 };
 
 export const treeInterrupt = {
     async test(_ctrl, env) {
         const stub = treeStub(env);
-        check((await topology(stub, 4, "interrupt_agent", { agent_id: "c1" })).agent_ids[0] === "c1", "interrupt receipt");
+        check((await topology(stub, 4, "wait_agent", {
+            agent_ids: ["c1"], timeout_ms: 60000,
+        })).kind === "pending", "second wait parks after draining mail");
+        check((await topology(stub, 5, "interrupt_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "interrupt receipt");
+        const [, child] = await roster(stub);
+        await objectStub(env.LINE, "line:" + child.line_id).advanceHead();
         await stub.tick();
     },
 };
@@ -275,7 +286,9 @@ export const treeInterrupt = {
 export const treeClose = {
     async test(_ctrl, env) {
         const stub = treeStub(env);
-        check((await topology(stub, 5, "close_agent", { agent_id: "c1" })).agent_ids[0] === "c1", "close receipt");
+        check((await topology(stub, 6, "close_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "close receipt");
+        const [, current] = await roster(stub);
+        await objectStub(env.LINE, "line:" + current.line_id).advanceHead();
         await stub.tick();
         await stub.tick();
         const [, child] = await roster(stub);

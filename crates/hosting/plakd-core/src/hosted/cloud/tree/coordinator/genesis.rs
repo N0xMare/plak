@@ -13,8 +13,8 @@ use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
 
 use super::super::{CreateTree, CreateTreeReceipt, HistorySeed};
 use super::{
-    Database, Expectations, LineControl, ProductAgentTree, Result, Stream, TreeCoordinator,
-    TreeStoreError, encode, topology_error,
+    Database, Expectations, LineControl, ProductAgentTree, Result, Stream, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, encode, refusal, topology_error,
 };
 
 const GENESIS: &str = "hosted:genesis";
@@ -43,7 +43,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             || runner.validate().is_err()
             || !epoch.digest_matches()
         {
-            return Err(TreeStoreError::corrupt("invalid tree genesis"));
+            return refusal(TopologyErrorCode::SchemaMismatch, "invalid tree genesis");
         }
         let canonical = encode(request)?.to_string();
         let digest = digest_parts(&[operation_id, &canonical]);
@@ -55,9 +55,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             {
                 return encode(CreateTreeReceipt::Created);
             }
-            return Err(TreeStoreError::corrupt(
+            return refusal(
+                TopologyErrorCode::RequestKeyConflict,
                 "tree genesis already bound to another create",
-            ));
+            );
         }
         let line = line_for_node(id, id).map_err(topology_error)?;
         if request.seed.as_ref().is_some_and(|seed| {
@@ -69,7 +70,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         }) {
-            return Err(TreeStoreError::corrupt("invalid portable history seed"));
+            return refusal(
+                TopologyErrorCode::SchemaMismatch,
+                "invalid portable history seed",
+            );
         }
         let placement = NodePlacement {
             runner_id: Some(runner.runner_id.clone()),
@@ -78,7 +82,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 cwd: runner.workspace_cwd.clone(),
             }),
         };
-        let mut tree = ProductAgentTree::bootstrap_root_at(
+        let mut tree = match ProductAgentTree::bootstrap_root_at(
             id.clone(),
             id.clone(),
             "root".to_owned(),
@@ -86,10 +90,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             epoch.root_tuple.clone(),
             epoch.writer_mode,
             placement,
-        )
-        .map_err(topology_error)?;
-        tree.install_hosted_genesis(epoch.clone(), line, self.generation())
-            .map_err(topology_error)?;
+        ) {
+            Ok(tree) => tree,
+            Err(error) => return refusal(error.code, error.message),
+        };
+        if let Err(error) = tree.install_hosted_genesis(epoch.clone(), line, self.generation()) {
+            return refusal(error.code, error.message);
+        }
         tree.put_hosted_operation(OperationRecord {
             operation_id: GENESIS.to_owned(),
             caller_agent_id: id.clone(),

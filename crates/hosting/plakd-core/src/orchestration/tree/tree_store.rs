@@ -172,10 +172,16 @@ impl From<String> for TreeStoreError {
 /// A tree as its rows came back: no reopen law applied yet. Only
 /// [`ProductAgentTree::reopen`] turns one into a live tree, so a caller
 /// cannot forget the law.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PersistedTree(pub(super) ProductAgentTree);
 
 impl PersistedTree {
+    pub(crate) fn hosted_publication(tree: &ProductAgentTree) -> Self {
+        let mut tree = tree.clone();
+        tree.stored_revision = tree.revision;
+        Self(tree)
+    }
+
     /// Attaches local retirement summaries without restoring the child runtimes.
     #[must_use]
     pub fn with_retired_children(mut self, rows: BTreeMap<String, super::RetiredChild>) -> Self {

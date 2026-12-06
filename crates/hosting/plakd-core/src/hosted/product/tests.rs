@@ -311,7 +311,7 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     let aborted = reopened.save_product_with(&tree, reopened.claim(), |product| {
         let (result, effect) = product.acknowledge_receipt(&object, &first, 60)?;
         assert_eq!(result, Acknowledgement::Settled);
-        assert_eq!(effect.as_ref(), Some(&staged[1]));
+        assert_eq!(effect, Some((staged[1].clone(), outcome)));
         Err::<(), _>(TreeStoreError::unavailable(
             "publication aborted after receipt settlement",
         ))

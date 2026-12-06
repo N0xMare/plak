@@ -8,7 +8,9 @@ use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStore, TreeStoreError,
 };
 
-use super::{LineControl, Submission, TreeDelivery, TreeFrame, TreeRequest};
+use super::{
+    ControlReply, LineControl, Submission, TopologyReply, TreeDelivery, TreeFrame, TreeRequest,
+};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
@@ -20,6 +22,7 @@ mod projection;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod topology;
+mod waits;
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
@@ -47,6 +50,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             coordinator.store.update_with(|tx, tree| {
                 tree.reopen_coordinator();
                 coordinator.rebuild_wait_timers(tx, tree)?;
+                coordinator.rebuild_child_start_timers(tx, tree)?;
                 Ok(())
             })?;
         }
@@ -109,36 +113,62 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         frame: &Envelope,
         now: i64,
     ) -> Result<Value> {
-        let request: TreeRequest = decode(&frame.body)?;
+        let Ok(request) = decode::<TreeRequest>(&frame.body) else {
+            return refusal(TopologyErrorCode::SchemaMismatch, "invalid Tree request");
+        };
         if let TreeRequest::CreateTree(create) = request {
             if frame.stream.src != "home" {
-                return Err(TreeStoreError::corrupt("line cannot create a tree"));
+                return refusal(TopologyErrorCode::GrantDenied, "line cannot create a tree");
             }
             return self.create(tx, tree, &create, &frame.msg_id, now);
         }
-        let tree = tree
-            .as_mut()
-            .ok_or_else(|| TreeStoreError::unavailable("tree genesis is not published"))?;
+        let Some(tree) = tree.as_mut() else {
+            return refusal(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "tree genesis is not published",
+            );
+        };
         if frame.stream.src == "home" {
             return match request {
                 TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
+                TreeRequest::InterruptRoot { turn } => {
+                    let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+                    if tree.hosted_active_turn(&root.agent_id) != Some(turn.as_str()) {
+                        return refusal(TopologyErrorCode::AttemptMismatch, "root turn changed");
+                    }
+                    let line = root
+                        .line_id
+                        .as_ref()
+                        .ok_or_else(|| TreeStoreError::corrupt("root line missing"))?;
+                    self.enqueue_control(
+                        tx,
+                        line,
+                        &format!("root-interrupt:{}", frame.msg_id),
+                        Expectations::default(),
+                        &LineControl::Interrupt { turn },
+                        now,
+                    )?;
+                    encode(ControlReply::Accepted)
+                }
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
                 },
-                _ => Err(TreeStoreError::corrupt("Home sent a line request")),
+                _ => refusal(TopologyErrorCode::GrantDenied, "Home sent a line request"),
             };
         }
-        let line = frame
+        let Some(line) = frame
             .stream
             .src
             .strip_prefix("line:")
-            .ok_or_else(|| TreeStoreError::corrupt("unknown tree stream source"))?;
-        let line = NodeLineId::parse(line).map_err(TreeStoreError::corrupt)?;
+            .and_then(|line| NodeLineId::parse(line).ok())
+        else {
+            return refusal(TopologyErrorCode::GrantDenied, "unknown tree stream source");
+        };
         match request {
             TreeRequest::Topology(call) => self.topology(tx, tree, &line, &call, now),
             TreeRequest::Facts(facts) => self.project(tx, tree, &line, &facts, now),
-            _ => Err(TreeStoreError::corrupt("Line sent a Home request")),
+            _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
         }
     }
 
@@ -151,6 +181,34 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<Value> {
         let id = ProductTransaction::new(tx, tree).root_session_id()?;
         let node = tree.root_agent_id.clone();
+        if matches!(
+            tree.node(&node).map_err(topology_error)?.status,
+            crate::orchestration::protocol::NodeStatus::Closed
+                | crate::orchestration::protocol::NodeStatus::RecoveryRequired
+        ) {
+            return refusal(
+                TopologyErrorCode::RecipientRecoveryRequired,
+                "root line cannot accept submissions",
+            );
+        }
+        if let Some(prior) =
+            ProductTransaction::new(tx, tree).submission(&id, &submission.command_id)?
+        {
+            if prior == *submission {
+                return encode(&submission.command_id);
+            }
+            tree.hosted_line_refused(&node);
+            return refusal(
+                TopologyErrorCode::RequestKeyConflict,
+                "command id is bound to a different submission",
+            );
+        }
+        if plakous::agent::CommandId::new(&submission.command_id).is_err()
+            || submission.queue_item_revision > i64::MAX.unsigned_abs()
+            || submission.submitted_at_ms > i64::MAX.unsigned_abs()
+        {
+            return refusal(TopologyErrorCode::SchemaMismatch, "invalid root submission");
+        }
         let command = AgentCommand::intent(
             &submission.command_id,
             &node,
@@ -160,7 +218,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Vec::new(),
         );
         let known = tree.command(&command.command_id).is_some();
-        tree.record_command(command).map_err(topology_error)?;
+        tree.hosted_prune_commands();
+        if let Err(error) = tree.record_command(command) {
+            if error.code == TopologyErrorCode::OperationRecoveryRequired {
+                tree.hosted_line_refused(&node);
+            }
+            return refusal(error.code, error.message);
+        }
         let product = ProductTransaction::new(tx, tree);
         product.submit(&id, submission)?;
         if !known
@@ -201,13 +265,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 receipt,
                 now,
             )?;
-            if matches!(receipt.settlement, Settlement::Fenced)
-                && let Some(effect) = effect
-            {
-                tree.withdraw_command(&effect.command.command_id);
-                if effect.command.kind == AgentCommandKind::Start {
-                    tree.hosted_line_refused(&effect.command.recipient);
-                    self.settle_waits(tx, tree, now)?;
+            if let Some((effect, outcome)) = effect {
+                if outcome != ControlReply::Accepted {
+                    tree.withdraw_command(&effect.command.command_id);
+                    if outcome == ControlReply::OutcomeUnknown
+                        || (effect.command.kind == AgentCommandKind::Start
+                            && tree.node(&effect.command.recipient).is_ok_and(|node| {
+                                node.status == crate::orchestration::protocol::NodeStatus::Pending
+                            }))
+                    {
+                        tree.hosted_line_refused(&effect.command.recipient);
+                        self.settle_waits(tx, tree, now)?;
+                    }
                 }
             }
             Ok(result)
@@ -237,6 +306,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 } => {
                     self.expire_wait(&timer, key, now)?;
                 }
+                DueTimer::Local {
+                    kind: LocalTimerKind::ChildStart,
+                    key,
+                } => pending.extend(self.dispatch_child_start(&timer, key, now)?),
                 DueTimer::Local { .. } => {
                     return Err(TreeStoreError::corrupt("unknown tree timer"));
                 }
@@ -337,8 +410,11 @@ fn operation(error: TreeStoreError) -> Error {
     Error::Operation(Box::new(error))
 }
 
-fn refusal(code: TopologyErrorCode, message: String) -> Result<Value> {
-    encode(serde_json::json!({ "code": code, "message": message }))
+fn refusal(code: TopologyErrorCode, message: impl Into<String>) -> Result<Value> {
+    encode(TopologyReply::Refused {
+        code,
+        message: message.into(),
+    })
 }
 
 fn topology_error(error: crate::orchestration::tree::TopologyError) -> TreeStoreError {
