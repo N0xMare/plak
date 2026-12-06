@@ -522,6 +522,8 @@ fn start_daemon(
     config: &home::RunnerToml,
     edge: bool,
 ) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
     let executable = std::env::current_exe()?;
     let user_home = config
         .home
@@ -551,7 +553,6 @@ fn start_daemon(
     if edge && cfg!(target_os = "linux") && crate::environment::service_managed() {
         return start_managed_edge_daemon(home, &command);
     }
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
