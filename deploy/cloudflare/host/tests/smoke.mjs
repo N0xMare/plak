@@ -518,6 +518,30 @@ export const treeClose = {
         const [, child] = await roster(stub);
         const facts = await objectStub(env.LINE, "line:" + child.line_id).facts();
         check(facts.interrupted === 1 && facts.closed === 1, "controls reached exact line");
+        await apply(stub, line, 3, {
+            kind: "facts",
+            records: [{
+                header: {
+                    seq: 2, session_id: child.line_id, branch_id: child.line_id, committed_at_ms: 2,
+                    change: { advanced: { parent: checkpoint, checkpoint, revision: 2, head: "working" } },
+                },
+                facts: [{ turn_terminal: {
+                    turn_id: turn, command_id: JSON.parse(facts.command).command.command_id,
+                    outcome: { cancelled: { cause: "requested" } },
+                    closed_exchange: true, steering_settled_unapplied: false,
+                    usage: {
+                        model: {
+                            input_tokens: 0, output_tokens: 0, reasoning_tokens: 0,
+                            cached_input_tokens: 0, cache_write_tokens: 0, cost_micros: null,
+                        },
+                        model_operations: 0, model_operations_reporting_usage: 0,
+                        local_tool_attempts: 0, usage_reports_missing_cost: 0,
+                    },
+                } }],
+            }],
+            reads: [[{ Terminal: { branch: child.line_id, checkpoint, turn_id: turn } }, { Terminal: "Other" }]],
+        });
+        check((await roster(stub))[1].status === "closed", "terminal fact finishes the child's closure");
         for (let attempt = 0; attempt < 10; attempt++) {
             if ((await home.liveDeltas(browser(), treeKey, line, 0)).kind === "snapshot_required") break;
             await scheduler.wait(10);
