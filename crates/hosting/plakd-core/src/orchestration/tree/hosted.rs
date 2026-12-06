@@ -402,13 +402,16 @@ impl ProductAgentTree {
                 "hosted followup is unavailable",
             ));
         }
-        if matches!(
-            target.status,
-            NodeStatus::Closed | NodeStatus::RecoveryRequired
-        ) {
+        if target.status == NodeStatus::Closed {
             return Err(TopologyError::new(
                 Code::RecipientClosed,
                 "recipient cannot receive mail",
+            ));
+        }
+        if target.status == NodeStatus::RecoveryRequired {
+            return Err(TopologyError::new(
+                Code::RecipientRecoveryRequired,
+                "recipient needs recovery",
             ));
         }
         if self
@@ -420,24 +423,10 @@ impl ProductAgentTree {
                 "recipient attempt settled",
             ));
         }
-        if target.agent_id != self.root_agent_id
-            && (target.active_turn
-                || target.status == NodeStatus::Pending
-                || target.session_locator.is_none()
-                || self
-                    .commands
-                    .values()
-                    .any(|command| command.recipient == target.agent_id && command.unresolved()))
-        {
+        if target.agent_id != self.root_agent_id {
             return Err(TopologyError::new(
-                Code::RecoveryOwnerLive,
-                "recipient has no available hosted mail delivery",
-            ));
-        }
-        if target.agent_id != self.root_agent_id && self.hosted_command_capacity() {
-            return Err(TopologyError::new(
-                Code::Capacity,
-                "tree command capacity reached",
+                Code::GrantDenied,
+                "this host cannot deliver mail to a child",
             ));
         }
         if let Some(id) = &request.in_reply_to
@@ -452,13 +441,7 @@ impl ProductAgentTree {
             ));
         }
         self.check_mailbox_budget(&request.agent_id, request.message.len())?;
-        let priority = request.priority.unwrap_or_else(|| {
-            if target.active_turn && target.parent_agent_id.as_deref() == Some(caller) {
-                MessagePriority::Urgent
-            } else {
-                MessagePriority::Deferred
-            }
-        });
+        let priority = request.priority.unwrap_or(MessagePriority::Deferred);
         let message_id = self.hosted_message_id()?;
         let mail = MailRecord {
             message_id,

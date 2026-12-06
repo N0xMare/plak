@@ -197,7 +197,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if prior == *submission {
                 return encode(&submission.command_id);
             }
-            tree.hosted_line_refused(&node);
             return refusal(
                 TopologyErrorCode::RequestKeyConflict,
                 "command id is bound to a different submission",
@@ -220,10 +219,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let known = tree.command(&command.command_id).is_some();
         tree.hosted_prune_commands();
         if let Err(error) = tree.record_command(command) {
-            if error.code == TopologyErrorCode::OperationRecoveryRequired {
-                tree.hosted_line_refused(&node);
-            }
-            return refusal(error.code, error.message);
+            let code = if error.code == TopologyErrorCode::OperationRecoveryRequired {
+                TopologyErrorCode::RequestKeyConflict
+            } else {
+                error.code
+            };
+            return refusal(code, error.message);
         }
         let product = ProductTransaction::new(tx, tree);
         product.submit(&id, submission)?;

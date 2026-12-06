@@ -225,6 +225,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     );
     let tree = reopen(dir, 30);
     assert_eq!(tool(&tree, 2, "spawn", spawn()), receipt);
+    tree.store.assert_hosted_baseline().unwrap();
     let mail = TopologyTool::SendAgentMessage(SendAgentMessageRequest {
         agent_id: "c1".to_owned(),
         message: "review the test".to_owned(),
@@ -307,6 +308,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         tool(&tree, 5, "wait", wait.clone()),
         Settlement::Applied(json!({"kind":"pending"}))
     );
+    tree.store.assert_hosted_baseline().unwrap();
     tree.store
         .update_with(|_, tree| {
             assert_eq!(tree.hosted_mail_ids(ID), [] as [String; 0]);
@@ -361,11 +363,16 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         matches!(tool(&tree, 7, "wait-terminal", wait.clone()), Settlement::Applied(body) if body["result"]["agents"][0]["agent_id"] == "c1")
     );
     drain(&tree, dir, 160);
-    assert_eq!(
+    assert!(matches!(
         tool(&tree, 8, "wait-again", wait),
-        Settlement::Applied(json!({"kind":"pending"}))
-    );
-    tool(&tree, 9, "close", TopologyTool::CloseAgent(scope()));
+        Settlement::Applied(body) if body["kind"] == "completed" && body["result"]["agents"][0]["attempt"].is_object()
+            && body["result"]["mail"] == json!([])
+    ));
+    assert!(matches!(
+        tool(&tree, 9, "bare-wait", TopologyTool::WaitAgent(WaitAgentRequest { agent_ids: None, timeout_ms: Some(1_000) })),
+        Settlement::Applied(body) if body["code"] == "no_pending_children"
+    ));
+    tool(&tree, 10, "close", TopologyTool::CloseAgent(scope()));
     let tree = reopen(dir, 170);
     let close = tree
         .alarm(170)
@@ -418,6 +425,247 @@ fn stale_generation_recovers_exact_receipt_and_fence_never_resends() {
     assert_eq!(tree.alarm(31).unwrap(), []);
     let rows = tree.store.load(ID).unwrap().unwrap();
     assert!(rows.rows().command("fence").unwrap().withdrawn);
+}
+
+fn root_submission(id: &str, content: &str) -> TreeRequest {
+    TreeRequest::Submit {
+        submission: Submission {
+            command_id: id.to_owned(),
+            kind: SubmissionKind::RootStart,
+            queue_item_id: id.to_owned(),
+            queue_item_revision: 1,
+            target_turn_id: None,
+            canonical_command: content.to_owned(),
+            submitted_at_ms: 11,
+        },
+    }
+}
+
+#[test]
+fn conflicting_resubmit_does_not_disable_root_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    send(&tree, "home", 2, root_submission("original", "first"), 11);
+    drain(&tree, dir, 11);
+    let tree = reopen(dir, 20);
+    assert!(matches!(
+        send(&tree, "home", 3, root_submission("original", "different"), 21).settlement,
+        Settlement::Applied(body) if body["code"] == "request_key_conflict"
+    ));
+    assert_eq!(
+        send(&tree, "home", 4, root_submission("next", "next turn"), 22).settlement,
+        Settlement::Applied(json!("next"))
+    );
+    let pending = tree.alarm(22).unwrap().remove(0);
+    let effect: CommandEffect = decode(&pending.envelope.body).unwrap();
+    assert_eq!(effect.command.command_id, "next");
+    tree.acknowledge(&fake_line(dir, &pending, true, false), 22)
+        .unwrap();
+    tree.store.assert_hosted_baseline().unwrap();
+}
+
+#[test]
+fn topology_receipt_capacity_is_released_by_the_callers_feed() {
+    use super::topology::MAX_TOPOLOGY_RECEIPTS;
+    use super::waits::TOPOLOGY;
+    use crate::hosted::sessions::projector::{CallRead, CallTarget};
+    use plakous::model::CallId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = line_for_node(ID, ID).unwrap();
+    let src = line_object(&line);
+    let locator = head(&line_create_id(ID, ID));
+    let as_record =
+        |seq, change, facts| {
+            FeedRecord::from_store(
+        serde_json::from_value::<FeedHeader>(json!({
+            "seq": seq, "session_id": locator.session_id(), "branch_id": locator.branch_id(),
+            "committed_at_ms": 100 + seq, "change": change,
+        })).unwrap(), facts,
+    )
+        };
+    let checkpoint = locator.checkpoint_id();
+    let advance = |seq| json!({"advanced": {"parent": checkpoint, "checkpoint": checkpoint, "revision": seq, "head": "working"}});
+    let turn: TurnId = "00000000-0000-4000-8000-000000000145".parse().unwrap();
+    let next_turn: TurnId = "00000000-0000-4000-8000-000000000146".parse().unwrap();
+    let command = CommandId::new("first").unwrap();
+    let admitted = |command_id, turn, sequence| FeedFact::CommandAccepted {
+        command_id,
+        kind: FeedCommandKind::Root {
+            origin: TurnOrigin::UserPrompt,
+        },
+        turn_id: Some(turn),
+        sequence,
+        operation_id: None,
+    };
+    let facts = |tree, seq, records, reads| {
+        send(
+            tree,
+            &src,
+            seq,
+            TreeRequest::Facts(LineFacts { records, reads }),
+            100 + seq,
+        )
+        .settlement
+    };
+    send(&tree, "home", 2, root_submission("first", "first"), 11);
+    drain(&tree, dir, 11);
+    assert_eq!(
+        facts(
+            &tree,
+            1,
+            vec![
+                as_record(
+                    1,
+                    json!({"created": {"genesis": checkpoint, "revision": 1, "line": line, "generation": 1}}),
+                    vec![]
+                ),
+                as_record(2, advance(2), vec![admitted(command.clone(), turn, 1)]),
+            ],
+            vec![]
+        ),
+        Settlement::Applied(json!(2))
+    );
+    let committed: CallId = "00000000-0000-4000-8000-000000000189".parse().unwrap();
+    let entry: EntryId = "00000000-0000-4000-8000-000000000190".parse().unwrap();
+    let make_call = |call| TopologyCall {
+        call,
+        attempt: None,
+        tool: TopologyTool::ListAgents,
+    };
+    tree.store
+        .update_with(|tx, rows| {
+            for index in 0..MAX_TOPOLOGY_RECEIPTS {
+                let call = if index == 0 {
+                    committed.to_string()
+                } else {
+                    format!("first-{index}")
+                };
+                assert_eq!(
+                    tree.topology(tx, rows, &line, &make_call(call), 110)?["kind"],
+                    "completed"
+                );
+            }
+            assert_eq!(
+                tree.topology(tx, rows, &line, &make_call("over-cap".into()), 110)?["code"],
+                "capacity"
+            );
+            Ok(())
+        })
+        .unwrap();
+    let tree = reopen(dir, 120);
+    assert_eq!(
+        facts(
+            &tree,
+            2,
+            vec![as_record(
+                3,
+                advance(3),
+                vec![FeedFact::HistoryAppended {
+                    turn_id: Some(turn),
+                    segment: HistorySegmentKind::ToolExchange,
+                    first_ordinal: 0,
+                    count: 1,
+                    first_entry: entry,
+                    last_entry: entry,
+                    tool_results: vec![committed],
+                }]
+            )],
+            vec![
+                (
+                    ReadRequest::Items {
+                        branch: locator.branch_id(),
+                        checkpoint,
+                        first_ordinal: 0,
+                        count: 1,
+                        first_entry: Some(entry),
+                        last_entry: Some(entry),
+                    },
+                    ReadValue::Items(None)
+                ),
+                (
+                    ReadRequest::Call {
+                        branch: locator.branch_id(),
+                        checkpoint,
+                        target: CallTarget::Call(committed)
+                    },
+                    ReadValue::Call(CallRead::NotRetained)
+                )
+            ]
+        ),
+        Settlement::Applied(json!(3))
+    );
+    assert!(
+        matches!(tool(&tree, 3, "freed-by-history", TopologyTool::ListAgents), Settlement::Applied(body) if body["kind"] == "completed")
+    );
+    assert_eq!(
+        facts(
+            &tree,
+            4,
+            vec![as_record(
+                4,
+                advance(4),
+                vec![FeedFact::TurnTerminal {
+                    turn_id: turn,
+                    command_id: command,
+                    outcome: FeedTurnOutcome::Completed {
+                        finish: FinishReason::Stop
+                    },
+                    closed_exchange: true,
+                    steering_settled_unapplied: false,
+                    usage: TurnUsage::default(),
+                }]
+            )],
+            vec![(
+                ReadRequest::Terminal {
+                    branch: locator.branch_id(),
+                    checkpoint,
+                    turn_id: turn
+                },
+                ReadValue::Terminal(TerminalRead::Other)
+            )]
+        ),
+        Settlement::Applied(json!(4))
+    );
+    let tree = reopen(dir, 130);
+    send(&tree, "home", 3, root_submission("second", "second"), 131);
+    drain(&tree, dir, 131);
+    assert_eq!(
+        facts(
+            &tree,
+            5,
+            vec![as_record(
+                5,
+                advance(5),
+                vec![admitted(CommandId::new("second").unwrap(), next_turn, 2)]
+            )],
+            vec![]
+        ),
+        Settlement::Applied(json!(5))
+    );
+    assert!(
+        matches!(tool(&tree, 6, "new-turn", TopologyTool::ListAgents), Settlement::Applied(body) if body["kind"] == "completed")
+    );
+    assert_eq!(
+        tree.store
+            .load(ID)
+            .unwrap()
+            .unwrap()
+            .rows()
+            .operations()
+            .values()
+            .filter(|row| row.tool_name == TOPOLOGY)
+            .count(),
+        1
+    );
+    tree.store.assert_hosted_baseline().unwrap();
 }
 
 #[test]

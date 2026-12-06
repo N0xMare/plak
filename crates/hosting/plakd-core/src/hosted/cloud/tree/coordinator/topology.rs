@@ -8,14 +8,14 @@ use crate::orchestration::protocol::{AttemptStatus, NodeStatus};
 use crate::orchestration::tree::{OperationRecord, TopologyError};
 
 use super::super::{ControlReply, CreatedLine, TopologyCall, TopologyReply, TopologyTool};
-use super::waits::{WAIT, prune_topology_receipts};
+use super::waits::{ReceiptScope, TOPOLOGY, WAIT, prune_closed_receipts};
 use super::{
     AgentCommand, AgentCommandKind, Database, Envelope, Expectations, LineControl, NodeLineId,
     ProductAgentTree, ProductTransaction, Receipt, Result, Settlement, TopologyErrorCode,
     TreeCoordinator, TreeStoreError, decode, encode, product, refusal, topology_error,
 };
 
-const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
+pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
     pub(super) fn topology(
@@ -79,24 +79,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             );
         }
         let caller = caller.agent_id.clone();
-        prune_topology_receipts(tree, &caller);
         if tree
             .operations()
             .values()
-            .filter(|record| matches!(record.tool_name.as_str(), WAIT | "hosted_topology"))
+            .filter(|record| {
+                record.caller_agent_id == caller
+                    && matches!(record.tool_name.as_str(), WAIT | TOPOLOGY)
+            })
             .count()
             >= MAX_TOPOLOGY_RECEIPTS
         {
             return refusal(
                 TopologyErrorCode::Capacity,
-                "tree topology receipt capacity reached",
+                "caller topology receipt capacity reached",
             );
         }
         let mut record = OperationRecord {
             operation_id: id,
             caller_agent_id: caller.clone(),
-            tool_name: "hosted_topology".to_owned(),
-            canonical_request: "null".to_owned(),
+            tool_name: TOPOLOGY.to_owned(),
+            canonical_request: encode(ReceiptScope {
+                call: call.call.clone(),
+                turn: tree.hosted_active_turn(&caller).map(str::to_owned),
+            })?
+            .to_string(),
             request_digest: digest,
             terminal_code: None,
             terminal_response: None,
@@ -117,6 +123,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         };
         tree.put_hosted_operation(record);
+        if matches!(call.tool, TopologyTool::CloseAgent(_)) {
+            prune_closed_receipts(tree);
+        }
         self.settle_waits(tx, tree, now)?;
         Ok(reply)
     }
@@ -141,16 +150,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 Err(error) => Err(error),
             },
-            TopologyTool::SendAgentMessage(request) => {
-                tree.hosted_prune_commands();
-                match tree.hosted_send(caller, request) {
-                    Ok(mail) => {
-                        self.stage_idle_mail(tx, tree, &mail.to, now)?;
-                        Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
-                    }
-                    Err(error) => Err(error),
-                }
-            },
+            TopologyTool::SendAgentMessage(request) => tree.hosted_send(caller, request).map(|mail|
+                Some(json!({"message_id": mail.message_id, "disposition": mail.disposition}))
+            ),
             TopologyTool::ListAgents => tree.grant(caller).map(|grant| {
                 Some(json!({"agents": tree.preorder_ids().into_iter()
                     .filter(|id| grant.visible_ids.contains(id))
@@ -204,55 +206,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(result)
     }
 
-    pub(super) fn stage_idle_mail(
-        &self,
-        tx: &D::Tx<'_>,
-        tree: &mut ProductAgentTree,
-        id: &str,
-        now: i64,
-    ) -> Result<()> {
-        let node = tree.node(id).map_err(topology_error)?;
-        if id == tree.root_agent_id
-            || node.active_turn
-            || node.session_locator.is_none()
-            || node.status == NodeStatus::Pending
-            || node.status.settles_a_wait()
-            || tree
-                .commands()
-                .values()
-                .any(|command| command.recipient == id && command.unresolved())
-        {
-            return Ok(());
-        }
-        let (text, ids) = framed_mail(tree, id, "");
-        if let Some(first) = ids.first() {
-            self.stage_child(
-                tx,
-                tree,
-                id,
-                &format!("mail:{first}"),
-                AgentCommandKind::MailStart,
-                &text,
-                ids,
-                now,
-            )?;
-        }
-        Ok(())
-    }
-
     fn stage_child(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         id: &str,
         command: &str,
-        kind: AgentCommandKind,
         text: &str,
         mail: Vec<String>,
         now: i64,
     ) -> Result<()> {
         let node = tree.node(id).map_err(topology_error)?;
-        let command = AgentCommand::intent(command, id, node.attempt_id.clone(), kind, text, mail);
+        let command = AgentCommand::intent(
+            command,
+            id,
+            node.attempt_id.clone(),
+            AgentCommandKind::Start,
+            text,
+            mail,
+        );
         if tree.command(&command.command_id).is_none() {
             let id = command.command_id.clone();
             tree.record_command(command).map_err(topology_error)?;
@@ -442,16 +414,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             }
             let command = format!("start:{line}");
-            self.stage_child(
-                tx,
-                tree,
-                id,
-                &command,
-                AgentCommandKind::Start,
-                &prompt,
-                mail,
-                now,
-            )?;
+            self.stage_child(tx, tree, id, &command, &prompt, mail, now)?;
             // Hand the Start to the very alarm that stages it. An earlier
             // interrupt cancels the timer; a later one may race the Line.
             let dst = product::line_object(&line);

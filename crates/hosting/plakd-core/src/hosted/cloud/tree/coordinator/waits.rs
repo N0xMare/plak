@@ -9,11 +9,27 @@ use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
 
 use super::super::{TopologyCall, TopologyReply, WAIT_OUTPUT_BYTES, WaitResult, WaitRow};
 use super::{
-    Database, Expectations, LineControl, NodeLineId, ProductAgentTree, Result, TreeCoordinator,
-    TreeStoreError, Value, encode, product,
+    Database, Expectations, LineControl, NodeLineId, ProductAgentTree, Result, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, Value, encode, product,
 };
 
 pub(super) const WAIT: &str = "hosted_wait";
+pub(super) const TOPOLOGY: &str = "hosted_topology";
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct ReceiptScope {
+    pub(super) call: String,
+    pub(super) turn: Option<String>,
+}
+
+pub(super) enum ReceiptEnd<'a> {
+    History(&'a [plakous::model::CallId]),
+    Terminal {
+        turn: &'a str,
+        closed: bool,
+        recovering: bool,
+    },
+}
 
 #[derive(Serialize, Deserialize)]
 struct Wait {
@@ -22,6 +38,8 @@ struct Wait {
     #[serde(default)]
     attempt: Option<crate::orchestration::protocol::AttemptId>,
     targets: Vec<String>,
+    #[serde(default)]
+    named: bool,
     deadline: i64,
     #[serde(default)]
     turn: Option<String>,
@@ -33,6 +51,12 @@ struct Wait {
 struct Consumption {
     mail: Vec<MailRecord>,
     witnesses: Vec<String>,
+}
+
+impl Consumption {
+    fn is_empty(&self) -> bool {
+        self.mail.is_empty() && self.witnesses.is_empty()
+    }
 }
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -56,28 +80,42 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             line: line.clone(),
             attempt: call.attempt.clone(),
             targets,
+            named: request.agent_ids.is_some(),
             deadline: now.saturating_add(i64::try_from(timeout).unwrap_or(i64::MAX)),
             turn: tree.hosted_active_turn(caller).map(str::to_owned),
             consumed: Consumption::default(),
         };
+        let reply = if let Some((reply, consumed)) =
+            wait_result(tree, caller, &wait.targets, wait.named, false)?
+        {
+            wait.consumed = consumed;
+            Some(encode(reply)?)
+        } else {
+            if !wait.named
+                && wait.targets.iter().all(|id| {
+                    tree.nodes()
+                        .get(id)
+                        .is_none_or(|node| node.status.settles_a_wait())
+                })
+            {
+                return Ok(Err(TopologyError::new(
+                    TopologyErrorCode::NoPendingChildren,
+                    "no pending children or unread mail",
+                )));
+            }
+            self.object
+                .bind(tx)
+                .and_then(|protocol| {
+                    protocol.set_timer(
+                        LocalTimerKind::WaitAgent,
+                        &record.operation_id,
+                        wait.deadline,
+                    )
+                })
+                .map_err(product::protocol_error)?;
+            None
+        };
         record.tool_name = WAIT.to_owned();
-        let reply =
-            if let Some((reply, consumed)) = wait_result(tree, caller, &wait.targets, false)? {
-                wait.consumed = consumed;
-                Some(encode(reply)?)
-            } else {
-                self.object
-                    .bind(tx)
-                    .and_then(|protocol| {
-                        protocol.set_timer(
-                            LocalTimerKind::WaitAgent,
-                            &record.operation_id,
-                            wait.deadline,
-                        )
-                    })
-                    .map_err(product::protocol_error)?;
-                None
-            };
         record.canonical_request = encode(&wait)?.to_string();
         Ok(Ok(reply))
     }
@@ -160,6 +198,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             tree,
             &record.caller_agent_id,
             &wait.targets,
+            wait.named,
             wait.deadline <= now,
         )? {
             wait.consumed = consumed;
@@ -204,67 +243,85 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(())
     }
 
-    pub(super) fn finalize_waits(
+    pub(super) fn finalize_topology_receipts(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         caller: &str,
-        turn: &str,
-        calls: Option<&[plakous::model::CallId]>,
-        closed: bool,
+        end: ReceiptEnd<'_>,
     ) -> Result<()> {
         let records: Vec<_> = tree
             .operations()
             .values()
-            .filter(|record| record.tool_name == WAIT && record.caller_agent_id == caller)
-            .cloned()
+            .filter(|record| {
+                matches!(record.tool_name.as_str(), WAIT | TOPOLOGY)
+                    && record.caller_agent_id == caller
+            })
+            .map(|record| record.operation_id.clone())
             .collect();
-        for mut record in records {
-            let mut wait = read_wait(&record)?;
-            if wait.turn.as_deref() != Some(turn)
-                || calls
-                    .is_some_and(|calls| !calls.iter().any(|call| call.to_string() == wait.call))
+        for id in records {
+            let Some(record) = tree.operations().get(&id) else {
+                continue;
+            };
+            // Old, unscoped receipts also expire on the caller's next terminal.
+            let scope = serde_json::from_str::<Option<ReceiptScope>>(&record.canonical_request)
+                .map_err(|error| TreeStoreError::corrupt(error.to_string()))?
+                .unwrap_or_default();
+            let matches = match &end {
+                ReceiptEnd::History(calls) => {
+                    calls.iter().any(|call| call.to_string() == scope.call)
+                }
+                ReceiptEnd::Terminal { turn, .. } => {
+                    scope.turn.as_deref().is_none_or(|bound| bound == *turn)
+                }
+            };
+            if !matches {
+                continue;
+            }
+            if record.tool_name != WAIT {
+                tree.remove_hosted_operation(&id);
+                continue;
+            }
+            let wait = read_wait(record)?;
+            if matches!(
+                end,
+                ReceiptEnd::Terminal {
+                    recovering: true,
+                    ..
+                }
+            ) && !wait.consumed.is_empty()
             {
                 continue;
             }
-            if closed && record.terminal_response.is_some() {
-                let consumed = std::mem::take(&mut wait.consumed);
-                if !consumed.mail.is_empty() || !consumed.witnesses.is_empty() {
-                    record.canonical_request = encode(&wait)?.to_string();
-                    tree.put_hosted_operation(record);
-                }
-            } else {
+            if matches!(end, ReceiptEnd::Terminal { closed: false, .. }) {
                 for witness in wait.consumed.witnesses {
                     tree.remove_hosted_operation(&witness);
                 }
                 for mail in wait.consumed.mail {
                     tree.hosted_restore_wait_mail(mail);
                 }
-                self.retire_wait(tx, tree, &record.operation_id)?;
             }
+            self.retire_wait(tx, tree, &id)?;
         }
         Ok(())
     }
 }
 
-pub(super) fn prune_topology_receipts(tree: &mut ProductAgentTree, caller: &str) {
+pub(super) fn prune_closed_receipts(tree: &mut ProductAgentTree) {
     // An obsolete caller cannot execute again even if it sends an old call
     // at a new sequence. Current attempts keep their replay identities.
     let stale: Vec<_> = tree
         .operations()
         .values()
         .filter(|record| {
-            record.caller_agent_id != caller
-                && matches!(record.tool_name.as_str(), WAIT | "hosted_topology")
+            matches!(record.tool_name.as_str(), WAIT | TOPOLOGY)
                 && record.terminal_response.is_some()
                 && tree
                     .nodes()
                     .get(&record.caller_agent_id)
                     .is_none_or(|node| node.status == NodeStatus::Closed)
                 && (record.tool_name != WAIT
-                    || read_wait(record).is_ok_and(|wait| {
-                        wait.consumed.mail.is_empty() && wait.consumed.witnesses.is_empty()
-                    }))
+                    || read_wait(record).is_ok_and(|wait| wait.consumed.is_empty()))
         })
         .map(|record| record.operation_id.clone())
         .collect();
@@ -288,6 +345,7 @@ fn wait_result(
     tree: &mut ProductAgentTree,
     caller: &str,
     ids: &[String],
+    named: bool,
     timed_out: bool,
 ) -> Result<Option<(WaitResult, Consumption)>> {
     let mut result = WaitResult {
@@ -304,6 +362,26 @@ fn wait_result(
         })
         .collect();
     let mail_ids = tree.hosted_mail_ids(caller);
+    if named
+        && !ids.is_empty()
+        && mail_ids.is_empty()
+        && result.agents.iter().all(|row| {
+            row.status.settles_a_wait()
+                && tree.attempt(&row.agent_id).is_some_and(|attempt| {
+                    tree.operations()
+                        .contains_key(&delivery_key(caller, attempt))
+                })
+        })
+    {
+        for index in 0..result.agents.len() {
+            result.agents[index].attempt = tree.attempt(&result.agents[index].agent_id).cloned();
+            if index > 0 && !wait_fits(&result)? {
+                result.agents[index].attempt = None;
+                result.omitted_outputs += 1;
+            }
+        }
+        return Ok(Some((result, Consumption::default())));
+    }
     let result_mail: BTreeMap<_, _> = mail_ids
         .iter()
         .filter_map(|id| {
@@ -402,7 +480,10 @@ fn wait_result(
 }
 
 fn delivery_key(caller: &str, attempt: &crate::orchestration::tree::AttemptRecord) -> String {
-    let status = if attempt.status == AttemptStatus::Adopted {
+    let status = if matches!(
+        attempt.status,
+        AttemptStatus::Submitted | AttemptStatus::Adopted
+    ) {
         AttemptStatus::Completed
     } else {
         attempt.status

@@ -289,6 +289,35 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         Ok(tree)
     }
 
+    #[cfg(test)]
+    pub(crate) fn assert_hosted_baseline(&self) -> Result<(), TreeStoreError> {
+        let id = &self.claim.tree_id;
+        self.transaction(id, |tx, cached| {
+            let baseline = cached
+                .as_ref()
+                .ok_or_else(|| TreeStoreError::corrupt("coordinator did not cache a baseline"))?;
+            let cached = baseline
+                .rows
+                .as_ref()
+                .ok_or_else(|| TreeStoreError::corrupt("coordinator did not cache rows"))?
+                .rows();
+            let fresh = load_tree(&HostedRows(tx), id)?
+                .ok_or_else(|| TreeStoreError::corrupt("coordinator did not publish rows"))?;
+            let fresh = fresh.rows();
+            let image = TreeImage::hosted(fresh);
+            assert_eq!(baseline.image, image);
+            assert_eq!(TreeImage::hosted(cached), image);
+            assert_eq!(cached.stored_revision, fresh.stored_revision);
+            assert_eq!(cached.state, fresh.state);
+            assert_eq!(cached.header_snapshot(), fresh.header_snapshot());
+            for id in cached.nodes().keys() {
+                assert_eq!(cached.hosted_mail_ids(id), fresh.hosted_mail_ids(id));
+                assert_eq!(cached.hosted_active_turn(id), fresh.hosted_active_turn(id));
+            }
+            Ok(())
+        })
+    }
+
     fn publish(
         &self,
         tx: &D::Tx<'_>,

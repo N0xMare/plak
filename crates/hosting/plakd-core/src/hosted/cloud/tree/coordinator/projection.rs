@@ -7,6 +7,7 @@ use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, Sessio
 use crate::orchestration::tree::CommandFact;
 
 use super::super::{LineFacts, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
+use super::waits::ReceiptEnd;
 use super::{
     Database, NodeLineId, ProductAgentTree, ProductTransaction, Result, TopologyErrorCode,
     TreeCoordinator, TreeStoreError, Value, encode, refusal,
@@ -134,18 +135,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             header.seq.get(),
                         );
                     }
-                    FeedFact::HistoryAppended {
-                        turn_id: Some(turn),
-                        tool_results,
-                        ..
-                    } => {
-                        self.finalize_waits(
+                    FeedFact::HistoryAppended { tool_results, .. } if !tool_results.is_empty() => {
+                        self.finalize_topology_receipts(
                             tx,
                             tree,
                             &node,
-                            &turn.to_string(),
-                            Some(tool_results),
-                            true,
+                            ReceiptEnd::History(tool_results),
                         )?;
                     }
                     FeedFact::TurnTerminal {
@@ -156,16 +151,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         closed_exchange,
                         ..
                     } => {
-                        if !matches!(outcome, FeedTurnOutcome::RecoveryRequired) {
-                            self.finalize_waits(
-                                tx,
-                                tree,
-                                &node,
-                                &turn_id.to_string(),
-                                None,
-                                *closed_exchange,
-                            )?;
-                        }
+                        self.finalize_topology_receipts(
+                            tx,
+                            tree,
+                            &node,
+                            ReceiptEnd::Terminal {
+                                turn: &turn_id.to_string(),
+                                closed: *closed_exchange,
+                                recovering: matches!(outcome, FeedTurnOutcome::RecoveryRequired),
+                            },
+                        )?;
                         tree.hosted_terminal(
                             &node,
                             command_id.as_str(),
@@ -184,6 +179,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     SessionLocator::new(header.session_id, header.branch_id, checkpoint),
                 );
             }
+        }
+        for abandoned in &projection.abandonments {
+            self.finalize_topology_receipts(
+                tx,
+                tree,
+                &node,
+                ReceiptEnd::Terminal {
+                    turn: &abandoned.turn_id.to_string(),
+                    closed: false,
+                    recovering: false,
+                },
+            )?;
         }
         tree.seed_feed_cursor(&head.session_id().to_string(), cursor.get());
         ProductTransaction::new(tx, tree).save_line_views(
