@@ -627,7 +627,7 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
         composition = composition.as_str(),
         session_id = plan_state_authority.as_str(),
     );
-    tracing::Instrument::instrument(async move {
+    Box::pin(tracing::Instrument::instrument(async move {
     let model = resolved.model();
 
     let resolved_tool_mode = resolved.native_tool_mode();
@@ -1176,7 +1176,7 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
             .tool_result_images(product_extensions.tool_result_images())
             .image_normalizer(crate::hosted::visual_read::normalizer()),
     )))
-    }, binding_span)
+    }, binding_span))
     .await
 }
 
