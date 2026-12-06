@@ -2,6 +2,20 @@ use super::*;
 use tokio::io::duplex;
 use tokio_tungstenite::tungstenite::protocol::Role as WebSocketRole;
 
+#[test]
+fn upgrade_diagnostics_include_status_not_response_content() {
+    use tokio_tungstenite::tungstenite::{Error, http::Response};
+    let rejected = Response::builder()
+        .status(403)
+        .header("x-fixture", "not for diagnostics")
+        .body(Some(b"not for diagnostics".to_vec()))
+        .unwrap();
+    assert_eq!(
+        diagnostic(&upgrade_error(Error::Http(Box::new(rejected)))),
+        "relay HTTP 403: Access or relay admission denied",
+    );
+}
+
 async fn fake_relay() -> (
     DuplexStream,
     WebSocketStream<DuplexStream>,

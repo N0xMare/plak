@@ -474,6 +474,23 @@ edge_key_file = "/absolute/private-directory/edge.key"
 edge_token_file = "/absolute/private-directory/access.token"
 ```
 
+On Linux, use a systemd **user** service for a supervised uplink and keep its
+user manager reachable. On-demand startup uses a separate transient
+service (systemd 254 or newer), so restarting the uplink does not stop the
+daemon or its jobs. The daemon logs to the user journal. If the user manager
+is unavailable, start
+`plakd runner serve` independently; the uplink does not fall back to starting
+it inside its own systemd unit. If running the uplink under launchd on macOS,
+set `AbandonProcessGroup` to true or supervise `runner serve` separately so
+launchd does not reap the daemon when the uplink exits.
+
+The uplink logs connection attempts, refusals, and reconnects to stderr
+without printing credentials. A pairing denial with relay HTTP 401 or 403
+means Access or relay admission refused; check the role, route, and Access
+policy. It is not proof that the runner revoked consent. Removing endpoint
+consent closes the link; a host that cannot authenticate the runner again
+cannot distinguish that loss from other transport failures.
+
 The native relay carries one host link per machine. Owner binds and
 reconnects can replace an existing link. `runner pair`, standalone
 `runner ps <name>`, and qualification by `session check-reopen` require a

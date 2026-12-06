@@ -32,6 +32,41 @@ const IO_WAIT: Duration = Duration::from_secs(10);
 
 type Socket = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
+#[derive(Debug)]
+struct Refusal(tokio_tungstenite::tungstenite::http::StatusCode);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self.0.as_u16() {
+            401 | 403 => "Access or relay admission denied",
+            404 => "relay route or WebSocket upgrade not accepted",
+            409 => "host leg occupied",
+            429 => "relay rate limited",
+            _ => "WebSocket upgrade refused",
+        };
+        write!(f, "relay HTTP {}: {reason}", self.0.as_u16())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub(in crate::commands::runner) fn diagnostic(error: &io::Error) -> String {
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<Refusal>())
+        .map_or_else(
+            || "transport failed or closed".to_owned(),
+            ToString::to_string,
+        )
+}
+
+fn upgrade_error(error: tokio_tungstenite::tungstenite::Error) -> io::Error {
+    if let tokio_tungstenite::tungstenite::Error::Http(response) = error {
+        return io::Error::other(Refusal(response.status()));
+    }
+    failed()
+}
+
 pub(super) async fn open(
     url: &Relay,
     role: Role,
@@ -161,7 +196,7 @@ async fn dial(relay: &Relay, role: Role, token: &[u8], no_replace: bool) -> io::
     }
     let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
         .await
-        .map_err(|_| failed())?;
+        .map_err(upgrade_error)?;
     Ok(socket)
 }
 

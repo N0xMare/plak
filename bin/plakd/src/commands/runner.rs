@@ -506,7 +506,7 @@ async fn connect(paths: &PlakPaths, no_start: bool) -> CliResult<()> {
         if no_start {
             return Err(std::io::Error::other("the runner must already be serving"));
         }
-        start_daemon(paths, &home, &config)
+        start_daemon(paths, &home, &config, false)
     };
     daemon::bridge_stdio(&socket, start, START_WAIT)
         .await
@@ -520,6 +520,7 @@ fn start_daemon(
     paths: &PlakPaths,
     home: &RunnerHome,
     config: &home::RunnerToml,
+    edge: bool,
 ) -> std::io::Result<()> {
     let executable = std::env::current_exe()?;
     let user_home = config
@@ -537,17 +538,6 @@ fn start_daemon(
         .map_err(|error| std::io::Error::other(error.message().to_owned()))?;
     home.prepare_build()
         .map_err(|error| std::io::Error::other(error.message().to_owned()))?;
-    let log = {
-        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(home.log_path())?;
-        // An older log keeps the mode it was created with.
-        log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        log
-    };
     let mut command = std::process::Command::new(executable);
     command
         .args(["runner", "serve"])
@@ -557,10 +547,80 @@ fn start_daemon(
         .env("PLAK_HOME", paths.home())
         .envs(crate::test_hooks::upgrade_runner_environment())
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(log);
+        .stdout(std::process::Stdio::null());
+    if edge && cfg!(target_os = "linux") && crate::environment::service_managed() {
+        return start_managed_edge_daemon(home, &command);
+    }
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(home.log_path())?;
+    // An older log keeps the mode it was created with.
+    log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    command.stderr(log);
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command.spawn().map(drop)
+}
+
+fn start_managed_edge_daemon(
+    home: &RunnerHome,
+    daemon: &std::process::Command,
+) -> std::io::Result<()> {
+    let mut child = managed_edge_command(home, daemon).spawn()?;
+    tokio::spawn(async move {
+        match tokio::time::timeout(START_WAIT, child.wait()).await {
+            Ok(Ok(status)) if status.success() => {}
+            _ => eprintln!("runner edge: user service manager did not confirm daemon startup"),
+        }
+    });
+    Ok(())
+}
+
+fn managed_edge_command(
+    home: &RunnerHome,
+    daemon: &std::process::Command,
+) -> tokio::process::Command {
+    use sha2::{Digest as _, Sha256};
+    let hash = Sha256::digest(home.build_directory().as_os_str().as_encoded_bytes());
+    let unit = format!(
+        "plak-edge-runner-{}",
+        crate::shipping_artifact::hex_digest(&hash[..16])
+    );
+    // A separate transient service, not a process group in the uplink unit.
+    // An unavailable manager is not permission to start in the uplink cgroup.
+    let mut manager = tokio::process::Command::new("/usr/bin/systemd-run");
+    manager.env_clear();
+    #[cfg(not(target_os = "macos"))]
+    manager.envs(crate::environment::user_manager_environment());
+    manager
+        .args([
+            "--user",
+            "--collect",
+            "--property=Type=exec",
+            "--expand-environment=no",
+            "--unit",
+        ])
+        .arg(unit)
+        .args(["--", "/usr/bin/env", "-i"]);
+    for (key, value) in daemon
+        .get_envs()
+        .filter_map(|(key, value)| value.map(|value| (key, value)))
+    {
+        let mut assignment = key.to_os_string();
+        assignment.push("=");
+        assignment.push(value);
+        manager.arg(assignment);
+    }
+    manager
+        .arg(daemon.get_program())
+        .args(daemon.get_args())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    manager
 }
 
 /// The `PATH` the user's login shell sets, asked once with a 5 s bound.

@@ -195,7 +195,12 @@ pub(super) async fn pair_edge(
         || true,
     )
     .await
-    .map_err(|_| CliFailure::new("runner edge pairing transport failed"))?;
+    .map_err(|error| {
+        CliFailure::new(format!(
+            "runner edge pairing: {}",
+            super::edge::relay_diagnostic(&error)
+        ))
+    })?;
     // Pairing reads the advertised workspace options. It issues no keyed calls
     // and does not need a call journal.
     let (client, hello) = RunnerClient::connect(

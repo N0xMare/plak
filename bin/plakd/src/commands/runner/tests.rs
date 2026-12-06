@@ -2,6 +2,42 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
+#[test]
+fn managed_edge_daemon_is_a_separate_user_service_with_a_clean_environment() {
+    let root = tempfile::tempdir().unwrap();
+    let home = RunnerHome::of(&PlakPaths::explicit(root.path().to_path_buf()));
+    let mut daemon = std::process::Command::new("/fixture/plakd");
+    daemon
+        .args(["runner", "serve"])
+        .env_clear()
+        .env("HOME", "/fixture/$literal");
+    let manager = managed_edge_command(&home, &daemon);
+    let args: Vec<_> = manager.as_std().get_args().collect();
+    assert_eq!(
+        args[..5],
+        [
+            "--user",
+            "--collect",
+            "--property=Type=exec",
+            "--expand-environment=no",
+            "--unit"
+        ]
+    );
+    assert!(args[5].to_str().unwrap().starts_with("plak-edge-runner-"));
+    assert_eq!(
+        args[6..],
+        [
+            "--",
+            "/usr/bin/env",
+            "-i",
+            "HOME=/fixture/$literal",
+            "/fixture/plakd",
+            "runner",
+            "serve"
+        ]
+    );
+}
+
 /// A stand-in login shell: `body` is its whole script, whatever arguments
 /// it is given.
 fn shell(root: &Path, name: &str, body: &str) -> String {

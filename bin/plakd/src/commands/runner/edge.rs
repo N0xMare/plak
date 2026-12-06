@@ -18,6 +18,7 @@ use crate::home::paths::PlakPaths;
 use crate::hosted::error::{CliFailure, CliResult};
 
 pub(crate) use keys::public_key;
+pub(super) use relay::diagnostic as relay_diagnostic;
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(8);
 
@@ -326,16 +327,27 @@ pub(super) async fn uplink(paths: &PlakPaths) -> CliResult<()> {
         .map_err(|error| CliFailure::new(format!("runner edge token file: {error}")))?;
     let start = || {
         let config = home.config().map_err(|_| failed())?;
-        super::start_daemon(paths, &home, &config)
+        super::start_daemon(paths, &home, &config, true)
     };
     let mut backoff = Duration::from_millis(250);
+    let mut last = None;
+    eprintln!("runner edge: connecting to relay");
     loop {
         let started = tokio::time::Instant::now();
-        if let Ok(ep) = endpoint(&home)
+        let reason = if let Ok(ep) = endpoint(&home)
             && ep.relay.matches_machine(&machine)
             && super::existing_host_id(paths).is_ok_and(|local| ep.relay.home != local)
         {
-            let _ = runner_link(&home, &socket, ep, start).await;
+            match runner_link(&home, &socket, ep, start).await {
+                Ok(()) => "link closed".to_owned(),
+                Err(error) => relay::diagnostic(&error),
+            }
+        } else {
+            "local configuration or consent unavailable".to_owned()
+        };
+        if last.as_ref() != Some(&reason) || started.elapsed() >= Duration::from_secs(10) {
+            eprintln!("runner edge: {reason}; reconnecting");
+            last = Some(reason);
         }
         if started.elapsed() >= Duration::from_secs(10) {
             backoff = Duration::from_millis(250);
@@ -386,6 +398,7 @@ async fn serve_link(
     if !allowed() {
         return Err(failed());
     }
+    eprintln!("runner edge: host authenticated");
     let mut daemon = intent.connect(socket, start).await?;
     forward(&mut stream, &mut daemon, &ep.relay.home, intent, allowed).await
 }
