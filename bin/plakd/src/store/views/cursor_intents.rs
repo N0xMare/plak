@@ -94,7 +94,10 @@ impl ProductStore {
 
 /// The applied cursor of an existing session and the next host intent
 /// ordinal at it.
-fn cursor_slot(tx: &Transaction<'_>, session_id: &str) -> Result<(i64, u32), RecordStoreError> {
+pub(super) fn cursor_slot(
+    tx: &Transaction<'_>,
+    session_id: &str,
+) -> Result<(i64, u32), RecordStoreError> {
     product_rows::cursor_slot(tx, session_id)
         .map_err(|error| write_error(error, "could not inspect host intent cursor"))?
         .ok_or_else(|| "session not found".into())

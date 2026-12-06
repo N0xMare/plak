@@ -36,7 +36,7 @@ case "${1:-}" in
     # The native-only musl qualification image does not contain hosted tools.
     if [[ "$qual_container" == true ]]; then
       selection=${selection%,cloudflare}
-      dropped_checks='cloudflare group (native-only qualification image)'
+      dropped_checks=$'cloudflare group (native-only qualification image)\n'
     fi ;;
   --soak) tier=soak; selection=tests-serial,tests-durability; shift ;;
   --steps)

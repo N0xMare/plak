@@ -1608,6 +1608,19 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('== failed groups: cloudflare ==', result.stdout)
 
+    def test_full_in_the_qualification_image_lists_each_skip_on_its_own_line(self):
+        shutil.rmtree(self.sysroot / 'lib/rustlib/wasm32-unknown-unknown')
+        result, _, _ = self.run_gate('--qual-container', '--full')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines()[-3:],
+            [
+                '== skipped: cloudflare group (native-only qualification image) ==',
+                self.WASM_SKIP,
+                '== ok: full gate passed ==',
+            ],
+        )
+
     def test_full_in_the_qualification_image_names_the_dropped_cloudflare_group(self):
         result, _, _ = self.run_gate('--qual-container', '--full')
         self.assertEqual(result.returncode, 0, result.stderr)

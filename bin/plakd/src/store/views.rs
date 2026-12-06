@@ -922,9 +922,7 @@ pub(super) fn insert_pause_cause(
     session_id: &str,
     cause: &HostPauseCause,
 ) -> Result<(), RecordStoreError> {
-    let (anchor, ordinal) = super::product_rows::cursor_slot(tx, session_id)
-        .map_err(|error| super::write_error(error, "product store write failed"))?
-        .ok_or_else(|| RecordStoreError::from("session not found"))?;
+    let (anchor, ordinal) = cursor_intents::cursor_slot(tx, session_id)?;
     let value = serde_json::to_string(cause)
         .map_err(|error| super::write_error(error, "pause cause is not encodable".to_owned()))?;
     super::product_rows::insert_host_intent(tx, session_id, PAUSE_CAUSE, anchor, ordinal, &value)
