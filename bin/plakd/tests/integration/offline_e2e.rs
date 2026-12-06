@@ -4926,11 +4926,11 @@ fn agent_sdk_hello_and_configured_mcp_refusal_are_offline() {
 }
 
 #[test]
-fn v8_exports_refuse_file_import_without_creating_sessions() {
+fn v12_exports_refuse_file_import_without_creating_sessions() {
     for field in ["empty_state", "null_state", "selection"] {
         let fixture = Fixture::new(&json!({"version":1,"steps":[]}));
         let mut document: Value =
-            serde_json::from_str(include_str!("../fixtures/session-export-v8.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/session-export-v12.json")).unwrap();
         document["workspace_root"] = json!(fixture.workspace());
         match field {
             "empty_state" => document["named_state"] = json!({}),
@@ -4944,7 +4944,7 @@ fn v8_exports_refuse_file_import_without_creating_sessions() {
         assert!(
             result
                 .stderr
-                .contains("version 8 session export; this build imports versions 13 and 14"),
+                .contains("version 12 session export; this build imports versions 13 and 14"),
             "{}",
             result.stderr
         );

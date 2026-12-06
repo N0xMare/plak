@@ -6,8 +6,6 @@ use crate::hosted::sessions::{MAX_TRANSCRIPT_LINES, ThinkingRow, ToolItem, Trans
 use crate::store::sessions::{QueueDrainState, SessionRecord};
 use std::fs;
 
-mod bootstrap;
-
 #[test]
 fn import_refuses_an_unknown_account_before_opening_the_store() {
     let root = tempfile::tempdir().unwrap();

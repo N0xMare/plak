@@ -2440,10 +2440,9 @@ typed reconciliation meaning.
 The protocol 14 schema pin is SHA-256
 `aac3305a1854ec580a4435ccef73da40216b8bf6be7acca3a70b7f53d0dd11f6`:
 compact JSON with sorted keys, removing only binary_id. The title
-is `plakd wire v2`. The [protocol 13 predecessor reference](../protocol/13/README.md)
-describes newest-first history, retained replay, keyed appends and
-addressed repair. The [protocol 14 contract](../protocol/14/README.md)
-defines attachment loss accounting. Neither changes the persisted transcript.
+is `plakd wire v2`. The [protocol 14 contract](../protocol/14/README.md) describes
+newest-first history, retained replay, keyed appends, addressed repair and
+attachment loss accounting. It does not change the persisted transcript.
 
 - **Framing.** One JSON object per line in both directions, each carrying
   `frame`, at most 16 MiB including the newline. A longer line is refused

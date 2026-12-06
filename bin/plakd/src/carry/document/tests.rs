@@ -197,11 +197,11 @@ fn current_and_previous_documents_reject_resolved_count_pseudo_work() {
 }
 
 #[test]
-fn v8_is_refused_before_import_regardless_of_named_state_or_selection() {
+fn v12_is_refused_before_import_regardless_of_named_state_or_selection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("export.json");
     let original: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/session-export-v8.json"
+        "../../../tests/fixtures/session-export-v12.json"
     ))
     .unwrap();
     for state in [
@@ -215,7 +215,7 @@ fn v8_is_refused_before_import_regardless_of_named_state_or_selection() {
         assert_eq!(
             read_document(&path).unwrap_err().to_string(),
             format!(
-                "{} is a version 8 session export; this build imports versions 13 and 14",
+                "{} is a version 12 session export; this build imports versions 13 and 14",
                 path.display()
             )
         );
@@ -227,7 +227,7 @@ fn v8_is_refused_before_import_regardless_of_named_state_or_selection() {
     assert_eq!(
         read_document(&path).unwrap_err().to_string(),
         format!(
-            "{} is a version 8 session export; this build imports versions 13 and 14",
+            "{} is a version 12 session export; this build imports versions 13 and 14",
             path.display()
         )
     );

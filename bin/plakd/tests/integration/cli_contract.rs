@@ -2046,15 +2046,11 @@ fn prune_keeps_orphaned_references_unless_explicitly_requested() {
 
 #[test]
 fn rejected_exports_do_not_create_state_or_reference_files() {
-    for version in [6, 7, 8, 10] {
+    for version in [6, 8, 10, 12] {
         let dir = isolated_home_dir();
         let path = dir.path().join("export.json");
-        let source = match version {
-            7 => include_str!("../fixtures/session-export-v7.json"),
-            10 => include_str!("../fixtures/session-export-v10.json"),
-            _ => include_str!("../fixtures/session-export-v8.json"),
-        };
-        let mut doc: serde_json::Value = serde_json::from_str(source).unwrap();
+        let mut doc: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/session-export-v12.json")).unwrap();
         doc["version"] = serde_json::json!(version);
         std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
         let rejected = run_plak(dir.path(), &["session", "import", path.to_str().unwrap()]);
