@@ -169,8 +169,12 @@ pub(super) async fn run(
     } else {
         SEED_OPERATION
     };
-    let request = CreateSessionRequest::new(SessionOperationId::new(op)?, binding)
-        .with_history(expected.clone());
+    let mut supplied = expected.clone();
+    if stage == "validate-replay" {
+        supplied = supplied.with_replay_validation();
+    }
+    let request =
+        CreateSessionRequest::new(SessionOperationId::new(op)?, binding).with_history(supplied);
     let result = if stage == "unseeded" {
         sessions.create(request).await
     } else {

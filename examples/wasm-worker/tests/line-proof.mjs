@@ -38,6 +38,7 @@ export async function checkLine(phase) {
         assert.deepEqual(await run("target", "seed", {...history, locator: genesis}), {refused: true});
         assert.deepEqual(await run("target", "seed", {...history, named: {imported: {value: 43}}}), {refused: true});
         assert.deepEqual(await run("target", "wrong-operation", history), {refused: true});
+        assert.deepEqual(await run("target", "validate-replay", history), {refused: true});
         assert.deepEqual(await run("target", "unseeded", history), {refused: true});
         return {
             seeded: await run("target", "seed", history),

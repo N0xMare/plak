@@ -1,4 +1,4 @@
-use plakous_model::{Digest, DigestDomain, LineId, hex_lower};
+use plakous_model::{LineId, sha256_hex};
 
 use super::reads::{portable_history, require_exportable};
 use super::{
@@ -20,7 +20,7 @@ impl PortableSessionHistory {
     /// The owning tree records this value before authorizing line creation.
     ///
     /// # Errors
-    /// Returns an error if the seed identity cannot be encoded.
+    /// Refuses a carrier that requests destination-dependent replay validation.
     #[doc(hidden)]
     pub fn wasm_line_seed(
         &self,
@@ -28,6 +28,11 @@ impl PortableSessionHistory {
         source_line: LineId,
         source: SessionLocator,
     ) -> Result<String, AgentSessionsError> {
+        const DOMAIN: &[u8] = b"plakous-hosted-line-seed\0";
+        const VERSION: u32 = 1;
+        if self.validate_replay {
+            return Err(seed_conflict());
+        }
         let segments: Vec<_> = self
             .segments()
             .iter()
@@ -35,24 +40,32 @@ impl PortableSessionHistory {
             .collect();
         // Named state is already validated and contains canonical JSON bytes.
         let named = self.named_state.values();
-        let mut fields: Vec<&[u8]> = Vec::with_capacity(named.len() * 2 + 7);
         let line = source_line.to_string();
         let head = source.to_string();
-        fields.extend([
-            b"hosted-line-seed".as_slice(),
+        let mut encoded = DOMAIN.to_vec();
+        encoded.extend_from_slice(&VERSION.to_be_bytes());
+        for field in [
             operation.as_str().as_bytes(),
             line.as_bytes(),
             head.as_bytes(),
             self.replay_account().as_bytes(),
             self.replay_model().as_str().as_bytes(),
             segments.as_slice(),
-        ]);
-        for (key, value) in named {
-            fields.extend([key.as_bytes(), value.as_ref()]);
+        ]
+        .into_iter()
+        .chain(
+            named
+                .iter()
+                .flat_map(|(key, value)| [key.as_bytes(), value.as_ref()]),
+        ) {
+            encoded.extend_from_slice(
+                &u64::try_from(field.len())
+                    .map_err(|_| seed_conflict())?
+                    .to_be_bytes(),
+            );
+            encoded.extend_from_slice(field);
         }
-        Digest::sha256(DigestDomain::Blob, 1, &fields)
-            .map(|id| hex_lower(id.bytes()))
-            .map_err(|_| seed_conflict())
+        Ok(sha256_hex(&[&encoded]))
     }
 }
 
@@ -98,7 +111,9 @@ impl AgentSessions {
     }
 
     /// Archives or recovers the archive receipt for the exact revision
-    /// recorded by the host before sending the archive request.
+    /// recorded by the host before sending the archive request. The session
+    /// revision is the only binding checked here; this does not compare the
+    /// branch's current checkpoint with a host-recorded head locator.
     ///
     /// # Errors
     /// Refuses an unexpected revision, an attached session, unsettled jobs,

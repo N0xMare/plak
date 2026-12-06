@@ -73,6 +73,9 @@ export class DurableSessionProof {
             this.ready ??= this.state.blockConcurrencyWhile(async () => {
                 initSync({module: wasm});
                 return new DurableProof(this.host, query.get("seed") ?? undefined);
+            }).catch(error => {
+                this.ready = undefined;
+                throw error;
             });
             const proof = await this.ready;
             if (stage?.startsWith("line-")) {
