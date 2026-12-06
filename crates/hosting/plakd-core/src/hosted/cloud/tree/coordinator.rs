@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::hosted::product::{self, ProductTransaction, line_object};
-use crate::orchestration::protocol::{NodeStatus, TopologyErrorCode};
+use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::DoTreeStore;
 use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStore, TreeStoreError,
@@ -185,7 +185,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let node = tree.root_agent_id.clone();
         if matches!(
             tree.node(&node).map_err(topology_error)?.status,
-            NodeStatus::Closed | NodeStatus::RecoveryRequired
+            crate::orchestration::protocol::NodeStatus::Closed
+                | crate::orchestration::protocol::NodeStatus::RecoveryRequired
         ) {
             return refusal(
                 TopologyErrorCode::RecipientRecoveryRequired,
@@ -272,9 +273,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     tree.withdraw_command(&effect.command.command_id);
                     if outcome == ControlReply::OutcomeUnknown
                         || (effect.command.kind == AgentCommandKind::Start
-                            && tree
-                                .node(&effect.command.recipient)
-                                .is_ok_and(|node| node.status == NodeStatus::Pending))
+                            && tree.node(&effect.command.recipient).is_ok_and(|node| {
+                                node.status == crate::orchestration::protocol::NodeStatus::Pending
+                            }))
                     {
                         tree.hosted_line_refused(&effect.command.recipient);
                         self.settle_waits(tx, tree, now)?;
@@ -333,6 +334,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// Verify that an ephemeral observation came from a bound Line.
     pub fn has_line(&self, source: &str) -> Result<bool> {
+        use crate::orchestration::protocol::NodeStatus;
+
         let Some(line) = source
             .strip_prefix("line:")
             .and_then(|value| NodeLineId::parse(value).ok())
