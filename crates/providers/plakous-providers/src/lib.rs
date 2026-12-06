@@ -15,16 +15,6 @@ pub mod gateway;
 #[cfg(feature = "hosted-retrieval")]
 pub mod hosted_retrieval;
 #[cfg(all(
-    not(feature = "hosted-retrieval"),
-    any(
-        feature = "anthropic",
-        feature = "openai",
-        feature = "openrouter",
-        feature = "xai"
-    )
-))]
-mod hosted_retrieval;
-#[cfg(all(
     test,
     any(
         feature = "anthropic-native-auth",

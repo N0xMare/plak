@@ -61,7 +61,8 @@ mod stream;
 mod subscription_usage;
 mod upstream_pins;
 
-pub use crate::hosted_retrieval::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
+mod hosted_support;
+pub use hosted_support::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
 pub use oauth_identity::{ClaudeAccountUuid, ClaudeClientDeviceId, ClaudeOAuthRequestIdentity};
 pub use retrieval::AnthropicRetrieval;
 pub use upstream_pins::{

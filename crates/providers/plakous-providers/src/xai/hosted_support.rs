@@ -3,7 +3,7 @@
 
 use plakous_model::{HostedRetrievalSupport, HostedRetrievalTable};
 
-/// SuperGrok subscription route.
+/// `SuperGrok` subscription route.
 pub const SUPERGROK_HOSTED_RETRIEVAL: HostedRetrievalTable = HostedRetrievalTable::new(
     HostedRetrievalSupport::Supported,
     HostedRetrievalSupport::NOT_OFFERED,

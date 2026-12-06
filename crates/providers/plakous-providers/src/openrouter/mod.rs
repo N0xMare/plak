@@ -67,7 +67,7 @@ pub use crate::families::chat_completions::{
     ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits, ChatRetrievalOutcome,
     ChatRetrievalRequest, ChatRetrievalSource, ChatRetrievalUsage,
 };
-pub use crate::hosted_retrieval::OPENROUTER_HOSTED_RETRIEVAL;
+mod hosted_support;
 pub use chat::{
     CHAT_COMPLETIONS_FAMILY_ID, OPENROUTER_CHAT_COMPLETIONS_PATH, OPENROUTER_CHAT_PROTOCOL_ID,
     OpenRouterChatBuildError, OpenRouterChatEndpointCandidate, OpenRouterChatHttpConfig,
@@ -84,6 +84,7 @@ pub use execution::{
     OpenRouterResponsesHttpConfig, OpenRouterResponsesLanguageModel,
     OpenRouterResponsesLanguageModelConfigError,
 };
+pub use hosted_support::OPENROUTER_HOSTED_RETRIEVAL;
 pub use key_usage::{OpenRouterKeyUsage, OpenRouterKeyUsageError, decode_openrouter_key_usage};
 pub use messages::{
     MESSAGES_FAMILY_ID, OPENROUTER_MESSAGES_PATH, OPENROUTER_MESSAGES_PROTOCOL_ID,

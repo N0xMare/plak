@@ -65,7 +65,7 @@ pub use crate::families::responses::{
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
     ResponsesRetrievalUsage, lowest_responses_effort,
 };
-pub use crate::hosted_retrieval::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
+mod hosted_support;
 #[cfg(not(target_arch = "wasm32"))]
 pub use api_models::list_openai_api_models;
 pub use api_models::{
@@ -94,6 +94,7 @@ pub use config::{
     static_openai_api_key_source,
 };
 pub use error::{ErrorPhase, MAX_PROVIDER_REQUEST_ID_BYTES, OpenAiError, RetryClass};
+pub use hosted_support::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
 #[cfg(feature = "openai-native-auth")]
 pub use images::CodexImages;
 #[cfg(not(target_arch = "wasm32"))]
