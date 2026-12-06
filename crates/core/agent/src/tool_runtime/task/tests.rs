@@ -134,3 +134,76 @@ async fn shutdown_closes_admission_aborts_and_is_clone_idempotent() -> Result<()
     assert!(repeated.is_drained());
     Ok(())
 }
+
+/// The owner contract both task owners satisfy.
+async fn owner_contract(owner: impl ToolTaskOwner + Clone) -> Result<(), ToolRuntimeError> {
+    let aborted = owner.spawn(Box::pin(std::future::pending()))?;
+    assert_eq!(owner.status().active(), 1);
+    aborted.request_abort();
+    assert_eq!(aborted.status(), ToolTaskStatus::AbortRequested);
+    assert_eq!(
+        aborted
+            .join()
+            .await
+            .map(|_| ())
+            .map_err(|error| error.kind()),
+        Err(ToolRuntimeErrorKind::Execution)
+    );
+    assert!(owner.drain().await.is_drained());
+
+    let panicked = owner.spawn(Box::pin(async {
+        panic!("intentional task panic");
+        #[allow(
+            unreachable_code,
+            reason = "the expression fixes the async output type"
+        )]
+        ToolOutcome::success_text("unreachable")
+    }))?;
+    assert!(panicked.join().await.is_err());
+    assert!(owner.drain().await.is_drained());
+
+    let pending = owner.spawn(Box::pin(std::future::pending()))?;
+    let (first, second) = (pending.join(), pending.join());
+    let (first_drain, second_drain) = (owner.drain(), owner.drain());
+    pending.request_abort();
+    let (first, second, first_status, second_status) =
+        tokio::join!(first, second, first_drain, second_drain);
+    assert!(first.is_err() && second.is_err());
+    assert!(first_status.is_drained() && second_status.is_drained());
+
+    let (release, gate) = tokio::sync::oneshot::channel::<()>();
+    let done = owner.spawn(Box::pin(async move {
+        let _ = gate.await;
+        ToolOutcome::success_text("done")
+    }))?;
+    let early = done.join();
+    let later = done.join();
+    let _ = release.send(());
+    let (early, later) = tokio::join!(early, later);
+    assert_eq!(early?.parts(), later?.parts());
+    assert_eq!(done.status(), ToolTaskStatus::Completed);
+    assert!(
+        done.join().await.is_ok(),
+        "a later join observes the stored result"
+    );
+
+    let clone = owner.clone();
+    let open = owner.spawn(Box::pin(std::future::pending()))?;
+    let shutdown = owner.shutdown();
+    assert!(owner.status().is_closed());
+    assert!(clone.spawn(Box::pin(std::future::pending())).is_err());
+    assert!(shutdown.await.is_drained());
+    assert!(open.join().await.is_err());
+    assert!(clone.shutdown().await.is_drained());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tokio_owner_meets_the_owner_contract() -> Result<(), ToolRuntimeError> {
+    owner_contract(TokioToolTaskOwner::new()).await
+}
+
+#[tokio::test]
+async fn executor_owner_meets_the_owner_contract() -> Result<(), ToolRuntimeError> {
+    owner_contract(ExecutorToolTaskOwner::default()).await
+}
