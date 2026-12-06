@@ -262,6 +262,7 @@ export const reopen = {
         check(replay.kind === "created" && replay.tree_id === created.tree_id, "settled request replayed");
         const tree = "tree:" + created.tree_id;
         const treeObject = objectStub(env.TREE, tree);
+        await treeObject.tick(); // Bind the root Line before it can publish observations.
         const { roster: [root] } = await treeObject.attach({ node: created.tree_id, conn: "test", cursor: null });
         const line = "line:" + root.line_id;
         check(await treeObject.projectDeltas({
