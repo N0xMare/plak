@@ -13,7 +13,12 @@ use crate::orchestration::store::sql::{
 
 use super::{decode, encode, to_i64};
 
-pub(super) fn require_projectable(db: &impl Sql, id: &str, state: &SessionViewState) -> Result<()> {
+pub(super) fn require_projectable(
+    db: &impl Sql,
+    id: &str,
+    state: &SessionViewState,
+    proposed_open: Option<bool>,
+) -> Result<()> {
     let (role, locator) = db.one(
         "SELECT r.role,COALESCE(s.locator,c.locator) FROM conversation_ids r LEFT JOIN sessions s ON s.id=r.id LEFT JOIN child_conversations c ON c.id=r.id WHERE r.id=?1",
         params![id],
@@ -36,7 +41,9 @@ pub(super) fn require_projectable(db: &impl Sql, id: &str, state: &SessionViewSt
             params![id],
             |row| Ok((row.get::<bool>(0)?, row.get::<bool>(1)?)),
         )?;
-        if !selected_and_open.0 || (!selected_and_open.1 && !state.open_turns.is_empty()) {
+        if !selected_and_open.0
+            || (!proposed_open.unwrap_or(selected_and_open.1) && !state.open_turns.is_empty())
+        {
             return Err(sql::Error::Shape);
         }
     }

@@ -308,6 +308,7 @@ impl ProductAgentTree {
                 "a tree epoch's digest does not match its roster",
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.root_pending_spawns > 0 {
             return Err(TopologyError::new(
                 TopologyErrorCode::GrantDenied,

@@ -8,7 +8,7 @@ pub mod admission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod conversations;
 #[cfg(target_arch = "wasm32")]
-mod conversations;
+pub(crate) mod conversations;
 #[cfg(not(target_arch = "wasm32"))]
 mod custody;
 #[cfg(not(target_arch = "wasm32"))]

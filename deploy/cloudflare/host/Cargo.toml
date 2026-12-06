@@ -22,6 +22,8 @@ plakd-core.workspace = true
 # Reserved for the hosted wire and line composition work.
 plakd-wire-types.workspace = true
 plakous.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 wasm-bindgen = "=0.2.129"
 
 [lints]

@@ -3,6 +3,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod database;
+mod tree;
 
 use js_sys::Function;
 use plakd_core::hosted::cloud::sql::{Error, SchemaStep, Sql, admit};

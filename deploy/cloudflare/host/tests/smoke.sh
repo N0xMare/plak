@@ -20,6 +20,6 @@ trap 'rm -rf -- "$bundle"' EXIT
 sh "$host/build.sh" "$bundle"
 cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$bundle/"
 mkdir "$bundle/durable"
-for stage in initial reopen newer; do
+for stage in initial reopen newer treeCreate treeSpawn treeMail treeWait treeInterrupt treeClose; do
     workerd test -d "disk=$bundle/durable" "$bundle/smoke.capnp" "config:host:$stage"
 done

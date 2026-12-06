@@ -2948,6 +2948,8 @@ dependencies = [
  "plakd-core",
  "plakd-wire-types",
  "plakous",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
 ]
 

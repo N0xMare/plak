@@ -7,7 +7,6 @@
 //! description constructs its own table and owns its own pins; nothing here
 //! is edited from outside.
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod errors;
 
 #[cfg(any(test, feature = "test-support"))]

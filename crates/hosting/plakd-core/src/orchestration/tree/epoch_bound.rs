@@ -4,6 +4,10 @@ use crate::orchestration::protocol::{
 };
 
 impl ProductAgentTree {
+    /// Refusal shown after stop-all until the next admitted root prompt.
+    pub const TREE_STOPPED_REFUSAL: &str = "delegation is stopped for this turn; send a new prompt after all agents \
+         have retired, or resolve any recovery-required agents first";
+
     /// Refusal shown when a rebind arrives while a spawn is mid-mint.
     pub const TREE_EPOCH_REBIND_PENDING_SPAWNS: &str =
         "cannot rebind while this tree epoch still has pending spawns";

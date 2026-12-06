@@ -103,7 +103,6 @@ impl ProductAgentTree {
     }
 
     /// Builds genesis on the coordinator from admitted placement facts.
-    #[cfg(target_arch = "wasm32")]
     pub fn bootstrap_root_at(
         tree_id: String,
         root_agent_id: String,
@@ -115,6 +114,8 @@ impl ProductAgentTree {
     ) -> Result<Self, TopologyError> {
         let workspace_id = root_workspace_id(&tree_id, &root_agent_id)?;
         Ok(Self::bootstrap_admitted_root(
+            #[cfg(not(target_arch = "wasm32"))]
+            session_vcs(&tree_id),
             tree_id,
             root_agent_id,
             root_role,

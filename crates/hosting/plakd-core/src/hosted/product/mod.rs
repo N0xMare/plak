@@ -11,7 +11,7 @@ use crate::orchestration::tree::TreeStoreError;
 use crate::hosted::cloud::{Envelope, Expectations, Object, ObjectTransaction, RevisionCodec};
 use crate::orchestration::store::{
     DoTreeStore,
-    sql::{self, HostedRows, Result},
+    sql::{self, HostedRows, Result, Sql as _},
 };
 use crate::orchestration::tree::{AgentCommandKind, CustodyClaim, ProductAgentTree, Revision};
 
@@ -40,7 +40,7 @@ fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
     serde_json::from_str(value).map_err(|error| sql::invalid_json(0, error))
 }
 
-fn protocol_error(error: crate::hosted::cloud::Error) -> TreeStoreError {
+pub(crate) fn protocol_error(error: crate::hosted::cloud::Error) -> TreeStoreError {
     use crate::hosted::cloud::Error;
     match error {
         Error::Sql(error) => error.into(),
@@ -71,7 +71,7 @@ pub struct ProductTransaction<'a, T> {
 }
 
 impl<'a, T: HostedSql> ProductTransaction<'a, T> {
-    fn new(tx: &'a T, tree: &'a ProductAgentTree) -> Self {
+    pub(crate) fn new(tx: &'a T, tree: &'a ProductAgentTree) -> Self {
         Self {
             sql: HostedRows(tx),
             tree,
@@ -203,6 +203,16 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
     pub fn session(&self, id: &str) -> std::result::Result<Option<SessionRow>, TreeStoreError> {
         session::load(&self.sql, id)
             .map(|row| row.filter(|row| row.node.tree_id == self.tree.tree_id))
+            .map_err(tree_error)
+    }
+
+    pub(crate) fn root_session_id(&self) -> std::result::Result<String, TreeStoreError> {
+        self.sql
+            .one(
+                "SELECT id FROM sessions WHERE node_tree_id=?1 AND node_agent_id=?2 AND archived=0",
+                sql::params![self.tree.tree_id, self.tree.root_agent_id],
+                |row| row.get(0),
+            )
             .map_err(tree_error)
     }
 
@@ -380,7 +390,35 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                 "product projection cursor cannot move backwards",
             ));
         }
-        views::require_projectable(&self.sql, id, state).map_err(tree_error)?;
+        views::require_projectable(&self.sql, id, state, None).map_err(tree_error)?;
+        self.commit_views(id, writes, state)
+    }
+
+    pub(crate) fn save_line_views(
+        &self,
+        id: &str,
+        node: &str,
+        writes: &ViewWrites,
+        state: &SessionViewState,
+    ) -> std::result::Result<(), TreeStoreError> {
+        let node = self
+            .tree
+            .node(node)
+            .map_err(|_| TreeStoreError::corrupt("line node missing"))?;
+        if !writes.successors.is_empty() || writes.cursor < writes.expected_cursor {
+            return Err(TreeStoreError::corrupt("invalid line projection frontier"));
+        }
+        views::require_projectable(&self.sql, id, state, Some(node.active_turn))
+            .map_err(tree_error)?;
+        self.commit_views(id, writes, state)
+    }
+
+    fn commit_views(
+        &self,
+        id: &str,
+        writes: &ViewWrites,
+        state: &SessionViewState,
+    ) -> std::result::Result<(), TreeStoreError> {
         if views::commit_views(&self.sql, id, writes, state)
             .map_err(tree_error)?
             .is_none()

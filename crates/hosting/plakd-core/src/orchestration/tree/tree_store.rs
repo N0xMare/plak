@@ -49,6 +49,13 @@ pub enum TreeStoreErrorKind {
     },
     /// Rows came back that do not decode as a tree.
     Corrupt,
+    /// The store was opened by a newer build and could not be admitted.
+    NewerRevision {
+        /// Stored format revision.
+        stored: u64,
+        /// Maximum supported format revision.
+        readable: u64,
+    },
     /// Another host process holds the tree's custody; nothing was written.
     HostedElsewhere(Box<TreeHostedElsewhere>),
     /// The write's custody claim no longer holds the tree: it was released or
@@ -140,6 +147,8 @@ impl std::fmt::Display for TreeStoreError {
         formatter.write_str(&self.detail)
     }
 }
+
+impl std::error::Error for TreeStoreError {}
 
 impl From<TreeStoreError> for TopologyError {
     fn from(error: TreeStoreError) -> Self {
@@ -255,6 +264,10 @@ impl PersistedTree {
     #[must_use]
     pub fn rows(&self) -> &ProductAgentTree {
         &self.0
+    }
+
+    pub(crate) fn into_rows(self) -> ProductAgentTree {
+        self.0
     }
 }
 

@@ -8,7 +8,9 @@ use super::TopologyRows;
 use super::ledger::RootLedger;
 use crate::hosted::sessions::{ResultMailBatch, SessionRecord};
 
+#[cfg(test)]
 pub(crate) use crate::hosted::projection_text::CHILD_MAIL_FRAME;
+pub(crate) use crate::hosted::projection_text::{child_message_block, purpose_name};
 
 /// Settles the root's retained await receipts against its committed
 /// canonical history (spec 03 section 4.4). Every open and in-place recovery
@@ -116,48 +118,6 @@ pub(super) async fn settle_terminal_waits(
             .map_err(String::from),
         crate::hosted::agent::TerminalExchange::Unresolved => Ok(()),
     }
-}
-
-pub(in crate::hosted::runtime) fn purpose_name(
-    purpose: crate::orchestration::protocol::MessagePurpose,
-) -> &'static str {
-    use crate::orchestration::protocol::MessagePurpose;
-    match purpose {
-        MessagePurpose::Coordinate => "coordinate",
-        MessagePurpose::Finding => "finding",
-        MessagePurpose::Question => "question",
-        MessagePurpose::Reply => "reply",
-        MessagePurpose::Followup => "followup",
-        MessagePurpose::Result => "result",
-    }
-}
-
-fn escape_mail(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// One escaped `<child_message>` block; the first block of a batch is
-/// preceded by the fixed untrusted-data sentence. Shared by root admissions
-/// and parked-child wakes.
-pub(crate) fn child_message_block(
-    mail: &crate::hosted::agent_tree::MailRecord,
-    first: bool,
-) -> String {
-    format!(
-        "{}\n\n<child_message message_id=\"{}\" from=\"{}\" purpose=\"{}\">\n{}\n</child_message>",
-        if first {
-            format!("\n\n{CHILD_MAIL_FRAME}")
-        } else {
-            String::new()
-        },
-        escape_mail(&mail.message_id),
-        escape_mail(&mail.from),
-        purpose_name(mail.purpose),
-        escape_mail(&mail.body)
-    )
 }
 
 /// The tree side of the product-to-tree join at open (spec 03 section

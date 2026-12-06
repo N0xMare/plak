@@ -31,6 +31,21 @@ pub struct HistorySeed {
     pub history_digest: String,
 }
 
+impl HistorySeed {
+    /// Verify all three facts against the source export before installing
+    /// history. A matching digest alone cannot authorize a different head.
+    pub fn matches(
+        &self,
+        source: &NodeLineId,
+        head: plakous::sessions::SessionLocator,
+        canonical_history: &[u8],
+    ) -> bool {
+        self.source_line == *source
+            && self.source_head == head.to_string()
+            && self.history_digest == plakous::model::sha256_hex(&[canonical_history])
+    }
+}
+
 /// Line effects other than the product's untagged [`CommandEffect`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -39,6 +54,8 @@ pub enum LineControl {
     Create {
         /// New line identity.
         line: NodeLineId,
+        /// Facade create identity; its genesis branch is this line's id.
+        operation_id: String,
         /// Owning tree node.
         node: Box<NodeRecord>,
         /// Home's stable id, used for runner consent.
@@ -150,7 +167,7 @@ pub struct TreeFrame {
     /// The requested node.
     pub node: String,
     /// Durable tree roster in preorder.
-    pub roster: Vec<crate::orchestration::tree::NodeRecord>,
+    pub roster: Vec<NodeRecord>,
     /// Exact committed transcript rows in key order.
     pub transcript: Vec<crate::hosted::sessions::TranscriptRow>,
     /// Current tree state.
@@ -225,3 +242,6 @@ pub struct TreeProjection<T> {
 /// One latest-wins batch of live line deltas sent to the Tree, separate from
 /// the committed fact stream. The tree can drop it on mismatch or reset.
 pub type LineDeltas = TreeProjection<Vec<Value>>;
+
+mod coordinator;
+pub use coordinator::TreeCoordinator;

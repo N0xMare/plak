@@ -1,0 +1,675 @@
+//! Hosted tree row transitions. A Tree reset does not replace its Line owners.
+
+use plakous::sessions::SessionLocator;
+use plakous::sessions::feed::FeedTurnOutcome;
+
+use crate::orchestration::protocol::{
+    AttemptScopedRequest, MAX_TREE_DEPTH, SendAgentMessageRequest, SubmitResultRequest,
+    WaitAgentRequest,
+};
+
+use super::{
+    AttemptId, AttemptRecord, AttemptStatus, BTreeSet, CellAgentBudget, CommandFact,
+    MailDisposition, MailDurableState, MailRecord, MessagePriority, MessagePurpose, NodeLineId,
+    NodeRecord, NodeStatus, OperationRecord, OrchestrationSnapshot, ProductAgentTree,
+    SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget, SubmitResultOutput,
+    Tier, TopologyError, TopologyErrorCode as Code, TopologyGrant, TreeAdmissionState, UsageRow,
+    WorkspaceMode, WorkspaceReceipt, admit_output_schema, validate_output_json,
+};
+
+type Result<T> = std::result::Result<T, TopologyError>;
+
+impl ProductAgentTree {
+    pub(crate) fn reopen_coordinator(&mut self) {
+        if matches!(
+            self.state,
+            TreeAdmissionState::Interrupted | TreeAdmissionState::RestoredPaused
+        ) {
+            self.state = TreeAdmissionState::Live;
+            self.bump();
+        }
+    }
+
+    pub(crate) fn install_hosted_genesis(
+        &mut self,
+        epoch: OrchestrationSnapshot,
+        line: NodeLineId,
+        generation: u64,
+    ) -> Result<()> {
+        let root = self
+            .nodes
+            .get_mut(&self.root_agent_id)
+            .ok_or_else(|| TopologyError::new(Code::OperationRecoveryRequired, "missing root"))?;
+        root.line_id = Some(line);
+        root.account.clone_from(&epoch.root_account);
+        root.effort.clone_from(&epoch.root_effort);
+        self.clamp_root_ceilings(&epoch);
+        self.cell_budgets.insert(
+            0,
+            std::sync::Arc::new(CellAgentBudget::for_snapshot(&epoch)),
+        );
+        self.snapshot = epoch;
+        self.host_generation = generation;
+        Ok(())
+    }
+
+    pub(crate) fn put_hosted_operation(&mut self, record: OperationRecord) {
+        self.operations.insert(record.operation_id.clone(), record);
+        self.bump();
+    }
+
+    pub(crate) fn hosted_line_node(&self, line: &NodeLineId) -> Option<&NodeRecord> {
+        self.nodes
+            .values()
+            .find(|node| node.line_id.as_ref() == Some(line))
+    }
+
+    pub(crate) fn hosted_spawn(
+        &mut self,
+        caller: &str,
+        request: &SpawnAgentRequest,
+        now: u64,
+    ) -> Result<(SpawnAgentOutput, bool)> {
+        request
+            .validate()
+            .map_err(|code| TopologyError::new(code, "invalid spawn arguments"))?;
+        for text in [
+            &request.description,
+            &request.prompt,
+            &request.output_schema_json,
+        ] {
+            self.bound_text(text)?;
+        }
+        let (schema, schema_digest) = admit_output_schema(&request.output_schema_json)?;
+        let identity = SpawnIdentity::admitted(caller, request, schema_digest.clone());
+        let parent = self.node(caller)?;
+        if let Some(key) = &request.request_key
+            && let Some(prior) = self.attempts.values().find(|attempt| {
+                attempt.request_key.as_ref() == Some(key)
+                    && self
+                        .nodes
+                        .get(&attempt.agent_id)
+                        .is_some_and(|node| node.parent_agent_id.as_deref() == Some(caller))
+            })
+        {
+            if prior.spawn_identity.as_ref() != Some(&identity) {
+                return Err(TopologyError::new(
+                    Code::OperationRecoveryRequired,
+                    "spawn request key changed",
+                ));
+            }
+            return Ok((
+                spawn_output(self.node(&prior.agent_id)?, prior.attempt_id.clone()),
+                false,
+            ));
+        }
+        self.require_live()?;
+        let grant = self.grant(caller)?;
+        if !grant.may_spawn || parent.depth >= grant.max_depth.min(MAX_TREE_DEPTH) {
+            return Err(TopologyError::new(
+                Code::GrantDenied,
+                "caller cannot spawn at this depth",
+            ));
+        }
+        let live = |node: &&NodeRecord| !node.status.settles_a_wait();
+        if self.nodes.values().filter(live).count() >= usize::from(grant.max_nodes)
+            || self
+                .nodes
+                .values()
+                .filter(live)
+                .filter(|n| n.parent_agent_id.as_deref() == Some(caller))
+                .count()
+                >= usize::from(grant.max_children)
+            || self.attempts.len() >= usize::from(self.current_epoch().max_attempts)
+        {
+            return Err(TopologyError::new(
+                Code::SpawnBudget,
+                "tree or caller spawn budget exhausted",
+            ));
+        }
+        let epoch = self.caller_epoch(caller)?;
+        let card = epoch.binding(&request.template).ok_or_else(|| {
+            TopologyError::new(
+                Code::TemplateUnknown,
+                "template is not in the caller's epoch",
+            )
+        })?;
+        if !epoch.menu_contains(
+            parent.template.as_ref().map(super::TemplateName::as_str),
+            &request.template,
+        ) {
+            return Err(TopologyError::new(
+                Code::TemplateNotSpawnable,
+                "template is not on the caller's menu",
+            ));
+        }
+        let tier = request.tier.clipped_to(card.max_tier);
+        if tier == Tier::Mutate
+            || !request.workspace.is_inherit()
+            || request.runner.is_some()
+            || card.runner.is_some()
+        {
+            return Err(TopologyError::new(
+                Code::MintUnavailable,
+                "hosted runner workspace effects are unavailable",
+            ));
+        }
+        let epoch_no = self.caller_epoch_no(caller)?;
+        let agent_id = (1..=u32::MAX)
+            .map(|n| format!("c{n}"))
+            .find(|id| !self.nodes.contains_key(id) && !self.retired_children.contains_key(id))
+            .ok_or_else(|| TopologyError::new(Code::Capacity, "node ids exhausted"))?;
+        let line = line_for_node(&self.tree_id, &agent_id)?;
+        let attempt_id = AttemptId::new(&agent_id, 1);
+        let node = NodeRecord {
+            agent_id: agent_id.clone(),
+            parent_agent_id: Some(caller.to_owned()),
+            depth: parent.depth.saturating_add(1),
+            description: request.description.clone(),
+            prompt: request.prompt.clone(),
+            output_schema_json: schema.clone(),
+            schema_digest: schema_digest.clone(),
+            template: Some(request.template.clone()),
+            tuple_id: card.tuple_id.clone(),
+            account: card.account.clone(),
+            effort: card.effort.clone(),
+            status: NodeStatus::Pending,
+            workspace_id: parent.workspace_id.clone(),
+            tier,
+            attempt_id: Some(attempt_id.clone()),
+            session_locator: None,
+            path: parent.path.clone(),
+            branch: parent.branch.clone(),
+            active_turn: false,
+            line_id: Some(line),
+            epoch_no,
+            placement: parent.placement.clone(),
+            parent_composition: None,
+            abandoned_turn: None,
+            fold_order: Some(0),
+        };
+        let mut child_grant = TopologyGrant {
+            visible_ids: vec![caller.to_owned(), agent_id.clone()],
+            max_depth: grant.max_depth,
+            max_nodes: grant.max_nodes,
+            max_children: grant.max_children,
+            ..TopologyGrant::default()
+        };
+        let mut parent_grant = grant.clone();
+        TopologyGrant::apply_spawn(&mut parent_grant, &mut child_grant, caller, &agent_id);
+        child_grant.may_spawn = epoch
+            .spawnable_template_names(Some(request.template.as_str()))
+            .next()
+            .is_some()
+            && node.depth < grant.max_depth;
+        child_grant.may_adopt = card.may_adopt && child_grant.may_spawn;
+        let output = spawn_output(&node, attempt_id.clone());
+        self.attempts.insert(
+            attempt_id.clone(),
+            AttemptRecord {
+                attempt_id,
+                agent_id: agent_id.clone(),
+                retry_of: None,
+                request_key: request.request_key.clone(),
+                spawn_identity: request.request_key.as_ref().map(|_| identity),
+                started_at: now,
+                ended_at: None,
+                output_schema_json: schema,
+                schema_digest,
+                blocked: None,
+                failure: None,
+                usage: UsageRow::default(),
+                status: AttemptStatus::Running,
+                turn_token: 1,
+                turn_id: None,
+                applied_terminal_read_seqs: BTreeSet::new(),
+                output_json: None,
+                submit_harness_nudge: SubmitNudgeBudget::NONE,
+                candidate_id: None,
+            },
+        );
+        self.nodes.insert(agent_id.clone(), node);
+        self.grants.insert(caller.to_owned(), parent_grant);
+        self.grants.insert(agent_id, child_grant);
+        self.bump();
+        Ok((output, true))
+    }
+
+    pub(crate) fn hosted_set_head(&mut self, node: &str, head: SessionLocator) {
+        if let Some(row) = self.nodes.get_mut(node) {
+            let head = head.to_string();
+            if row.session_locator.as_ref() != Some(&head) {
+                row.session_locator = Some(head);
+                self.bump();
+            }
+        }
+    }
+
+    pub(crate) fn hosted_line_refused(&mut self, node: &str) {
+        if let Some(row) = self.nodes.get_mut(node) {
+            row.status = NodeStatus::RecoveryRequired;
+            self.bump();
+        }
+    }
+
+    pub(crate) fn hosted_send(
+        &mut self,
+        caller: &str,
+        request: &SendAgentMessageRequest,
+    ) -> Result<MailRecord> {
+        self.require_live()?;
+        request
+            .validate(caller)
+            .map_err(|code| TopologyError::new(code, "invalid mail arguments"))?;
+        if !self
+            .grant(caller)?
+            .message_peers
+            .contains(&request.agent_id)
+        {
+            return Err(TopologyError::new(
+                Code::GrantDenied,
+                "recipient is not a message peer",
+            ));
+        }
+        let target = self.node(&request.agent_id)?;
+        let purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
+        if purpose == MessagePurpose::Followup {
+            return Err(TopologyError::new(
+                Code::OperationRecoveryRequired,
+                "hosted followup is unavailable",
+            ));
+        }
+        if matches!(
+            target.status,
+            NodeStatus::Closed | NodeStatus::RecoveryRequired
+        ) {
+            return Err(TopologyError::new(
+                Code::RecipientClosed,
+                "recipient cannot receive mail",
+            ));
+        }
+        if self
+            .attempt(&request.agent_id)
+            .is_some_and(|attempt| attempt.status.is_stopped())
+        {
+            return Err(TopologyError::new(
+                Code::RecipientAttemptTerminal,
+                "recipient attempt settled",
+            ));
+        }
+        if let Some(id) = &request.in_reply_to
+            && !self
+                .messages
+                .get(id)
+                .is_some_and(|mail| mail.from == request.agent_id && mail.to == caller)
+        {
+            return Err(TopologyError::new(
+                Code::ReplyInvalid,
+                "reply must reverse the referenced direction",
+            ));
+        }
+        self.check_mailbox_budget(&request.agent_id, request.message.len())?;
+        let priority = request.priority.unwrap_or_else(|| {
+            if target.active_turn && target.parent_agent_id.as_deref() == Some(caller) {
+                MessagePriority::Urgent
+            } else {
+                MessagePriority::Deferred
+            }
+        });
+        let message_id = self.hosted_message_id()?;
+        let mail = MailRecord {
+            message_id,
+            from: caller.to_owned(),
+            to: request.agent_id.clone(),
+            body: request.message.clone(),
+            purpose,
+            priority,
+            in_reply_to: request.in_reply_to.clone(),
+            disposition: MailDisposition::Queued,
+            durable: MailDurableState::Accepted,
+        };
+        self.insert_hosted_mail(mail.clone());
+        Ok(mail)
+    }
+
+    fn hosted_message_id(&mut self) -> Result<String> {
+        let sequence = self.next_message_sequence;
+        self.next_message_sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| TopologyError::new(Code::Capacity, "mail ids exhausted"))?;
+        Ok(format!("m{sequence}"))
+    }
+
+    fn insert_hosted_mail(&mut self, mail: MailRecord) {
+        self.inbound
+            .entry(mail.to.clone())
+            .or_default()
+            .push(mail.message_id.clone());
+        self.messages.insert(mail.message_id.clone(), mail);
+        self.bump();
+    }
+
+    pub(crate) fn hosted_wait_scope(
+        &self,
+        caller: &str,
+        request: &WaitAgentRequest,
+    ) -> Result<(Vec<String>, u64)> {
+        self.require_live()?;
+        let timeout = request
+            .validate()
+            .map_err(|code| TopologyError::new(code, "invalid wait arguments"))?;
+        let managed = &self.grant(caller)?.managed_ids;
+        let ids = request.agent_ids.clone().unwrap_or_else(|| managed.clone());
+        if !ids.iter().all(|id| managed.contains(id)) {
+            return Err(TopologyError::new(
+                Code::GrantDenied,
+                "wait target is not managed by caller",
+            ));
+        }
+        Ok((ids, timeout))
+    }
+
+    pub(crate) fn hosted_control_scope(
+        &self,
+        caller: &str,
+        request: &AttemptScopedRequest,
+        close: bool,
+    ) -> Result<Vec<String>> {
+        let grant = self.grant(caller)?;
+        let allowed = if close {
+            &grant.close_ids
+        } else {
+            &grant.interrupt_ids
+        };
+        if !allowed.contains(&request.agent_id) && !grant.managed_ids.contains(&request.agent_id) {
+            return Err(TopologyError::new(
+                Code::GrantDenied,
+                "target is not managed by caller",
+            ));
+        }
+        let target = self.node(&request.agent_id)?;
+        if request.expected_attempt_id.is_some() && target.attempt_id != request.expected_attempt_id
+        {
+            return Err(TopologyError::new(
+                Code::AttemptMismatch,
+                "target attempt changed",
+            ));
+        }
+        let mut ids = vec![request.agent_id.clone()];
+        if close {
+            self.collect_subtree(&request.agent_id, &mut ids);
+            ids.reverse();
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn hosted_control_settled(&mut self, id: &str, close: bool, now: u64) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        if node.status == NodeStatus::Closed || (!close && node.status.settles_a_wait()) {
+            return;
+        }
+        node.status = if close && !node.active_turn {
+            NodeStatus::Closed
+        } else {
+            NodeStatus::Interrupted
+        };
+        if close
+            && let Some(attempt) = node
+                .attempt_id
+                .as_ref()
+                .and_then(|id| self.attempts.get_mut(id))
+        {
+            attempt.status = AttemptStatus::Closed;
+            attempt.ended_at.get_or_insert(now);
+        }
+        self.bump();
+    }
+
+    pub(crate) fn hosted_submit_result(
+        &mut self,
+        id: &str,
+        request: &SubmitResultRequest,
+    ) -> Result<SubmitResultOutput> {
+        request
+            .validate(id == self.root_agent_id)
+            .map_err(|code| TopologyError::new(code, "invalid result submission"))?;
+        let attempt_id = self.node(id)?.attempt_id.clone().ok_or_else(|| {
+            TopologyError::new(Code::GrantDenied, "root cannot submit a child result")
+        })?;
+        let attempt = self.attempts.get_mut(&attempt_id).ok_or_else(|| {
+            TopologyError::new(Code::OperationRecoveryRequired, "attempt is missing")
+        })?;
+        if attempt.status != AttemptStatus::Running
+            || attempt.turn_token != request.turn_token
+            || attempt.turn_id.is_none()
+        {
+            return Err(TopologyError::new(
+                Code::AttemptMismatch,
+                "result does not name the bound turn",
+            ));
+        }
+        validate_output_json(&attempt.output_schema_json, &request.output_json)?;
+        attempt.output_json = Some(request.output_json.clone());
+        attempt.status = AttemptStatus::Submitted;
+        self.bump();
+        Ok(SubmitResultOutput {
+            agent_id: id.to_owned(),
+            attempt: AttemptStatus::Submitted,
+            candidate: None,
+        })
+    }
+
+    pub(crate) fn hosted_command_fact(
+        &mut self,
+        node: &str,
+        id: &str,
+        fact: CommandFact,
+        turn: Option<String>,
+        seq: u64,
+    ) {
+        let Some(command) = self
+            .commands
+            .get_mut(id)
+            .filter(|command| command.recipient == node && command.fact.is_none())
+        else {
+            return;
+        };
+        command.fact = Some(fact);
+        if fact == CommandFact::Accepted {
+            command.turn_id.clone_from(&turn);
+            command.accepted_seq = Some(seq);
+            for id in &command.message_ids {
+                if let Some(mail) = self.messages.get_mut(id)
+                    && mail.durable == MailDurableState::Accepted
+                {
+                    mail.durable = MailDurableState::Acknowledged;
+                }
+            }
+            if let Some(node) = self.nodes.get_mut(node)
+                && let Some(turn) = turn
+                && node.attempt_id == command.attempt_id
+            {
+                node.active_turn = true;
+                if node.status == NodeStatus::Pending {
+                    node.status = NodeStatus::Running;
+                }
+                if let Some(attempt) = node
+                    .attempt_id
+                    .as_ref()
+                    .and_then(|id| self.attempts.get_mut(id))
+                    && attempt.turn_id.is_none()
+                {
+                    attempt.turn_id = Some(turn);
+                    attempt.usage.turns = attempt.usage.turns.saturating_add(1);
+                }
+            }
+        }
+        self.bump();
+    }
+
+    pub(crate) fn hosted_terminal(
+        &mut self,
+        node: &str,
+        id: &str,
+        turn: &str,
+        outcome: FeedTurnOutcome,
+        usage: plakous::agent::TurnUsage,
+        now: u64,
+    ) {
+        let Some(command) = self
+            .commands
+            .get(id)
+            .filter(|c| c.recipient == node && c.turn_id.as_deref() == Some(turn))
+        else {
+            return;
+        };
+        let Some(row) = self
+            .nodes
+            .get_mut(node)
+            .filter(|row| row.attempt_id == command.attempt_id && row.active_turn)
+        else {
+            return;
+        };
+        if let Some(attempt) = row
+            .attempt_id
+            .as_ref()
+            .and_then(|id| self.attempts.get_mut(id))
+        {
+            if attempt.turn_id.as_deref() != Some(turn) {
+                return;
+            }
+            attempt.turn_id = None;
+            attempt.usage.tool_calls = attempt
+                .usage
+                .tool_calls
+                .saturating_add(u32::try_from(usage.local_tool_attempts()).unwrap_or(u32::MAX));
+            attempt.usage.input_tokens = attempt
+                .usage
+                .input_tokens
+                .saturating_add(usage.model().input_tokens());
+            attempt.usage.output_tokens = attempt
+                .usage
+                .output_tokens
+                .saturating_add(usage.model().output_tokens());
+            attempt.usage.elapsed_ms = attempt
+                .usage
+                .elapsed_ms
+                .max(now.saturating_sub(attempt.started_at));
+            if attempt.status == AttemptStatus::Closed {
+                row.status = NodeStatus::Closed;
+            } else {
+                (row.status, attempt.status) = match outcome {
+                    FeedTurnOutcome::Cancelled { .. } => {
+                        (NodeStatus::Interrupted, AttemptStatus::Cancelled)
+                    }
+                    FeedTurnOutcome::RecoveryRequired => (
+                        NodeStatus::RecoveryRequired,
+                        AttemptStatus::RecoveryRequired,
+                    ),
+                    FeedTurnOutcome::Completed { .. }
+                        if attempt.status == AttemptStatus::Submitted =>
+                    {
+                        (NodeStatus::Completed, AttemptStatus::Completed)
+                    }
+                    FeedTurnOutcome::Completed { .. } => (
+                        NodeStatus::Failed,
+                        AttemptStatus::CompletedWithoutSubmission,
+                    ),
+                    _ => (NodeStatus::Failed, AttemptStatus::Failed),
+                };
+            }
+            attempt.ended_at.get_or_insert(now);
+        }
+        row.active_turn = false;
+        let push = matches!(row.status, NodeStatus::Completed | NodeStatus::Failed);
+        self.bump();
+        if push {
+            self.push_hosted_result(node);
+        }
+    }
+
+    fn push_hosted_result(&mut self, node: &str) {
+        let Some(parent) = self
+            .nodes
+            .get(node)
+            .and_then(|node| node.parent_agent_id.clone())
+        else {
+            return;
+        };
+        let Some(attempt) = self.attempt(node) else {
+            return;
+        };
+        let output = attempt
+            .output_json
+            .as_ref()
+            .and_then(|output| output.lines().find(|line| !line.trim().is_empty()));
+        let body = serde_json::json!({
+            "purpose": "result", "from": node, "attempt_id": attempt.attempt_id, "status": attempt.status,
+            "output": output.map(|line| super::bounded_text(line, 256)),
+        }).to_string();
+        if self.check_mailbox_budget(&parent, body.len()).is_ok()
+            && let Ok(message_id) = self.hosted_message_id()
+        {
+            self.insert_hosted_mail(MailRecord {
+                message_id,
+                from: node.to_owned(),
+                to: parent,
+                body,
+                purpose: MessagePurpose::Result,
+                priority: MessagePriority::Deferred,
+                in_reply_to: None,
+                disposition: MailDisposition::Queued,
+                durable: MailDurableState::Accepted,
+            });
+        }
+    }
+
+    pub(crate) fn hosted_mail_ids(&self, node: &str) -> Vec<String> {
+        self.inbound
+            .get(node)
+            .into_iter()
+            .flatten()
+            .filter(|id| {
+                self.mail(id)
+                    .is_some_and(|mail| mail.durable == MailDurableState::Accepted)
+                    && !self
+                        .commands
+                        .values()
+                        .any(|command| command.unresolved() && command.message_ids.contains(id))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+pub(crate) fn line_create_id(tree: &str, node: &str) -> String {
+    format!(
+        "plak:hosted-create:{}",
+        crate::hosted::sessions::digest_parts(&[tree, node])
+    )
+}
+
+pub(crate) fn line_for_node(tree: &str, node: &str) -> Result<NodeLineId> {
+    use plakous::sessions::{AgentSessions, SessionOperationId};
+    let locator = SessionOperationId::new(line_create_id(tree, node))
+        .and_then(|operation| AgentSessions::genesis_locator_for(&operation))
+        .map_err(|error| TopologyError::new(Code::OperationRecoveryRequired, error.to_string()))?;
+    NodeLineId::parse(&locator.branch_id().to_string())
+        .map_err(|error| TopologyError::new(Code::OperationRecoveryRequired, error))
+}
+
+fn spawn_output(node: &NodeRecord, attempt_id: AttemptId) -> SpawnAgentOutput {
+    SpawnAgentOutput {
+        agent_id: node.agent_id.clone(),
+        attempt_id,
+        status: NodeStatus::Pending,
+        tier: node.tier,
+        workspace: WorkspaceReceipt {
+            id: node.workspace_id.clone(),
+            mode: WorkspaceMode::Inherit,
+            base: None,
+        },
+    }
+}

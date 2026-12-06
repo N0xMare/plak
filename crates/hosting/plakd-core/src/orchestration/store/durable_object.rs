@@ -207,51 +207,103 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         let tree_id = &tree.tree_id;
         self.transaction(tree_id, |tx, cached| {
             self.require_claim(claim)?;
-            let stored = revision(tx, tree_id)?;
-            fence_revision(stored, tree.stored_revision, tree.revision)?;
-            let rows = HostedRows(tx);
-            let generation = self.generation();
-            let image = if let Some(stored) = stored {
-                let mut image = match cached.take() {
-                    Some(baseline)
-                        if baseline.generation == generation && baseline.revision == stored =>
-                    {
-                        baseline.image
-                    }
-                    _ => {
-                        let baseline = load_tree(&rows, tree_id)?.ok_or_else(|| {
-                            TreeStoreError::corrupt("tree disappeared inside its transaction")
-                        })?;
-                        TreeImage::hosted(baseline.rows())
-                    }
-                };
-                if swap_agent_tree_header(&rows, tree)? != 1 {
-                    return Err(TreeStoreError::stale(stored, tree.revision));
-                }
-                image.write_changes(&rows, tree)?.fold_into(&mut image);
-                image
-            } else {
-                if identity(tx)?.1 {
-                    return Err(TreeStoreError::not_in_custody(
-                        "coordinator tree was deleted",
-                    ));
-                }
-                insert_tree(&rows, tree)?;
-                TreeImage::hosted(tree)
-            };
+            let image = self.publish(tx, cached, tree)?;
             let extra = alongside(tx)?;
-            super::conversations::discard_hosted_settled_views(&rows, tree_id).map_err(
-                |error| {
-                    super::write_error(error, "could not discard settled child views".to_owned())
-                },
-            )?;
-            *cached = Some(Baseline {
-                generation,
-                revision: tree.revision,
-                image,
-            });
+            self.finish_publication(tx, cached, tree, image)?;
             Ok((Revision::published(tree.revision), extra))
         })
+    }
+
+    pub(crate) fn update_with<T>(
+        &self,
+        update: impl FnOnce(&D::Tx<'_>, &mut ProductAgentTree) -> Result<T, TreeStoreError>,
+    ) -> Result<T, TreeStoreError> {
+        self.coordinate(|tx, tree| {
+            update(
+                tx,
+                tree.as_mut()
+                    .ok_or_else(|| TreeStoreError::unavailable("tree genesis is not published"))?,
+            )
+        })
+    }
+
+    pub(crate) fn coordinate<T>(
+        &self,
+        update: impl FnOnce(&D::Tx<'_>, &mut Option<ProductAgentTree>) -> Result<T, TreeStoreError>,
+    ) -> Result<T, TreeStoreError> {
+        let tree_id = &self.claim.tree_id;
+        self.transaction(tree_id, |tx, cached| {
+            let mut tree = load_tree(&HostedRows(tx), tree_id)?.map(PersistedTree::into_rows);
+            let original = tree.as_ref().map(|tree| tree.revision);
+            let result = update(tx, &mut tree)?;
+            if let Some(tree) = &tree
+                && Some(tree.revision) != original
+            {
+                let image = self.publish(tx, cached, tree)?;
+                self.finish_publication(tx, cached, tree, image)?;
+            }
+            Ok(result)
+        })
+    }
+
+    fn publish(
+        &self,
+        tx: &D::Tx<'_>,
+        cached: &mut Option<Baseline>,
+        tree: &ProductAgentTree,
+    ) -> Result<TreeImage, TreeStoreError> {
+        let tree_id = &tree.tree_id;
+        let stored = revision(tx, tree_id)?;
+        fence_revision(stored, tree.stored_revision, tree.revision)?;
+        let rows = HostedRows(tx);
+        let generation = self.generation();
+        Ok(if let Some(stored) = stored {
+            let mut image = match cached.take() {
+                Some(baseline)
+                    if baseline.generation == generation && baseline.revision == stored =>
+                {
+                    baseline.image
+                }
+                _ => {
+                    let baseline = load_tree(&rows, tree_id)?.ok_or_else(|| {
+                        TreeStoreError::corrupt("tree disappeared inside its transaction")
+                    })?;
+                    TreeImage::hosted(baseline.rows())
+                }
+            };
+            if swap_agent_tree_header(&rows, tree)? != 1 {
+                return Err(TreeStoreError::stale(stored, tree.revision));
+            }
+            image.write_changes(&rows, tree)?.fold_into(&mut image);
+            image
+        } else {
+            if identity(tx)?.1 {
+                return Err(TreeStoreError::not_in_custody(
+                    "coordinator tree was deleted",
+                ));
+            }
+            insert_tree(&rows, tree)?;
+            TreeImage::hosted(tree)
+        })
+    }
+
+    fn finish_publication(
+        &self,
+        tx: &D::Tx<'_>,
+        cached: &mut Option<Baseline>,
+        tree: &ProductAgentTree,
+        image: TreeImage,
+    ) -> Result<(), TreeStoreError> {
+        super::conversations::discard_hosted_settled_views(&HostedRows(tx), &tree.tree_id)
+            .map_err(|error| {
+                super::write_error(error, "could not discard settled child views".to_owned())
+            })?;
+        *cached = Some(Baseline {
+            generation: self.generation(),
+            revision: tree.revision,
+            image,
+        });
+        Ok(())
     }
 }
 
@@ -529,7 +581,16 @@ impl From<crate::hosted::cloud::sql::Error> for TreeStoreError {
         use crate::hosted::cloud::sql::Error;
         match error {
             Error::Fenced => Self::not_in_custody("stale tree coordinator generation"),
-            Error::Shape | Error::Admission | Error::NewerRevision { .. } => bad_schema(),
+            Error::NewerRevision { stored, readable } => Self {
+                kind: crate::orchestration::tree::TreeStoreErrorKind::NewerRevision {
+                    stored,
+                    readable,
+                },
+                detail: format!(
+                    "tree store revision {stored} exceeds readable revision {readable}"
+                ),
+            },
+            Error::Shape | Error::Admission => bad_schema(),
             _ => super::write_error(
                 sql::Error::Hosted(error),
                 "could not access coordinator tree SQL".to_owned(),
