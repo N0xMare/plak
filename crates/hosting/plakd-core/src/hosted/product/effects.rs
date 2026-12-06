@@ -45,8 +45,15 @@ pub enum EffectOutcome {
     Accepted,
     /// The line definitively did not admit the command.
     Rejected,
-    /// The outcome is unresolved; another identity must not retry it.
+    /// The outcome is unresolved; another identity must not retry it. The
+    /// receipt is terminal: a later outcome for the same effect is refused.
     OutcomeUnknown,
+}
+
+/// The protocol identity of the line object an effect is addressed to.
+#[must_use]
+pub fn line_object(line: &NodeLineId) -> String {
+    format!("line:{}", line.as_str())
 }
 
 pub(super) fn receipt(

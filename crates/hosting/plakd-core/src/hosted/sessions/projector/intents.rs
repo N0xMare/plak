@@ -68,11 +68,22 @@ pub struct Submission {
     pub submitted_at_ms: u64,
 }
 
+/// The prefix of a submission's identity claim, shared with the product SQL.
+macro_rules! submission_identity_prefix {
+    () => {
+        "plak:submission:"
+    };
+}
+pub(crate) use submission_identity_prefix;
+
 impl Submission {
     /// The permanent identity claim, independent of legacy delivery receipts.
     #[must_use]
     pub fn binding_identity(&self) -> String {
-        format!("plak:submission:{}", self.command_id)
+        format!(
+            concat!(submission_identity_prefix!(), "{}"),
+            self.command_id
+        )
     }
 
     /// Binds every immutable field, including the host's send time.

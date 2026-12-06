@@ -151,19 +151,27 @@ const VIEW_TABLES: [&str; 6] = [
 
 /// A child conversation's node is settled: it has no active turn and is not
 /// sealing, or retirement removed it.
-const SETTLED_NODE: &str = "(n.agent_id IS NULL OR (n.active_turn=0 AND n.status<>'sealing'))";
+macro_rules! settled_node {
+    () => {
+        "(n.agent_id IS NULL OR (n.active_turn=0 AND n.status<>'sealing'))"
+    };
+}
+
+/// Settled child conversations whose saved views still hold an open turn,
+/// of tree `?1`, or of every tree when it is NULL.
+const SETTLED_CHILD_OPEN_TURNS: &str = concat!(
+    "SELECT DISTINCT c.id FROM session_open_turn_views o
+     JOIN child_conversations c ON c.id=o.session_id
+     LEFT JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
+     WHERE ",
+    settled_node!(),
+    " AND (?1 IS NULL OR c.tree_id=?1)"
+);
 
 pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> sql::Result<()> {
-    let ids = tx.scan(
-        &format!(
-            "SELECT DISTINCT c.id FROM session_open_turn_views o
-             JOIN child_conversations c ON c.id=o.session_id
-             LEFT JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
-             WHERE c.tree_id=?1 AND {SETTLED_NODE}"
-        ),
-        params![tree],
-        |row| row.get::<String>(0),
-    )?;
+    let ids = tx.scan(SETTLED_CHILD_OPEN_TURNS, params![tree], |row| {
+        row.get::<String>(0)
+    })?;
     for id in ids {
         let id = id?;
         for table in VIEW_TABLES {
@@ -190,12 +198,7 @@ pub fn settled_child_open_turns(
     connection: &rusqlite::Connection,
     tree: Option<&str>,
 ) -> rusqlite::Result<Vec<String>> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT DISTINCT c.id FROM session_open_turn_views o
-         JOIN child_conversations c ON c.id=o.session_id
-         LEFT JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
-         WHERE {SETTLED_NODE} AND (?1 IS NULL OR c.tree_id=?1)"
-    ))?;
+    let mut statement = connection.prepare(SETTLED_CHILD_OPEN_TURNS)?;
     statement
         .query_map([tree], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()
@@ -206,10 +209,12 @@ pub fn settled_child_open_turns(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn child_node_settled(connection: &rusqlite::Connection, id: &str) -> rusqlite::Result<bool> {
     connection.query_row(
-        &format!(
+        concat!(
             "SELECT EXISTS(SELECT 1 FROM child_conversations c
              LEFT JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
-             WHERE c.id=?1 AND {SETTLED_NODE})"
+             WHERE c.id=?1 AND ",
+            settled_node!(),
+            ")"
         ),
         [id],
         |row| row.get(0),

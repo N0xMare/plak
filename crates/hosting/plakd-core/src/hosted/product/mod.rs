@@ -8,6 +8,7 @@ use crate::hosted::sessions::projector::{
 };
 use crate::orchestration::tree::TreeStoreError;
 
+use crate::hosted::cloud::{Envelope, Expectations, Object, ObjectTransaction, RevisionCodec};
 use crate::orchestration::store::{
     DoTreeStore,
     sql::{self, HostedRows, Result},
@@ -24,7 +25,7 @@ mod views;
 /// Native row adapters for the product's file store.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
-pub use effects::{CommandEffect, EffectOutcome, RootCommandSubmission};
+pub use effects::{CommandEffect, EffectOutcome, RootCommandSubmission, line_object};
 pub use session::SessionRow;
 
 pub(super) fn to_i64(value: u64) -> Result<i64> {
@@ -37,6 +38,18 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<String> {
 
 fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
     serde_json::from_str(value).map_err(|error| sql::invalid_json(0, error))
+}
+
+fn protocol_error(error: crate::hosted::cloud::Error) -> TreeStoreError {
+    use crate::hosted::cloud::Error;
+    match error {
+        Error::Sql(error) => error.into(),
+        Error::StaleGeneration => {
+            TreeStoreError::not_in_custody("stale tree coordinator generation")
+        }
+        Error::MessageIdInUse => TreeStoreError::corrupt("command effect is already queued"),
+        error => TreeStoreError::unavailable(format!("coordinator object protocol: {error}")),
+    }
 }
 
 fn tree_error(error: sql::Error) -> TreeStoreError {
@@ -65,10 +78,32 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         }
     }
 
-    /// The same transaction for the transport outbox/inbox. Do not dispatch
-    /// external work or mutate tree or product tables through this port.
-    pub const fn transport_sql(&self) -> &T {
-        self.sql.0
+    /// Queues a staged effect on the coordinator's object protocol outbox
+    /// in this publication, addressed to the effect's line object. The
+    /// command id is the message id, and the staged line head is the
+    /// receiver's expectation. Delivery happens only after commit.
+    pub fn enqueue_effect(
+        &self,
+        outbox: &Object,
+        effect: &CommandEffect,
+        first_retry_at: i64,
+    ) -> std::result::Result<Envelope, TreeStoreError> {
+        let expect = Expectations {
+            line_head: effect.expected_locator.clone(),
+            ..Expectations::default()
+        };
+        outbox
+            .bind(self.sql.0)
+            .and_then(|protocol| {
+                protocol.enqueue(
+                    &line_object(&effect.line_id),
+                    &effect.command.command_id,
+                    expect,
+                    first_retry_at,
+                    |_| Ok(serde_json::to_value(effect)?),
+                )
+            })
+            .map_err(protocol_error)
     }
 
     /// Builds an effect for the transport outbox from the proposed tree and
@@ -149,7 +184,9 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
 
     /// Records a receipt for an exact effect already matched by the
     /// transport. Returns false on identical replay; a contradictory receipt
-    /// refuses the whole publication. Unknown outcomes stay distinct.
+    /// refuses the whole publication. The first recorded outcome is terminal
+    /// for the effect, including `OutcomeUnknown`: a later accepted or
+    /// rejected receipt for it is a contradiction.
     pub fn acknowledge_effect(
         &self,
         effect: &CommandEffect,
@@ -355,6 +392,41 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
 }
 
 impl<D: crate::hosted::cloud::sql::Database + Send + Sync> DoTreeStore<D> {
+    /// Opens the tree and its object protocol kernel under one admission.
+    /// `object_id` is the coordinator's stable protocol identity; the kernel
+    /// shares the tree's generation fence and rebuilds its timers at `now`.
+    pub fn open_object(
+        tree_id: String,
+        database: D,
+        admitted_at_ms: u64,
+        object_id: String,
+        codec: RevisionCodec,
+        now: i64,
+    ) -> std::result::Result<(Self, Object), TreeStoreError> {
+        let tables: Vec<&str> = Object::tables().collect();
+        Self::open_with(
+            tree_id,
+            database,
+            admitted_at_ms,
+            &tables,
+            |tx, step| Object::schema(tx, step).map_err(protocol_error),
+            |tx, admission| {
+                Object::attach(tx, object_id, admission.clone(), codec, now).map_err(protocol_error)
+            },
+        )
+    }
+
+    /// Runs object protocol work, such as redelivery reads and receipt
+    /// acknowledgement, in a transaction fenced by this tree's generation.
+    /// Tree and product rows change only through tree publications.
+    pub fn with_outbox<T>(
+        &self,
+        object: &Object,
+        run: impl FnOnce(&ObjectTransaction<'_, D::Tx<'_>>) -> crate::hosted::cloud::Result<T>,
+    ) -> std::result::Result<T, TreeStoreError> {
+        self.read_with(|tx| run(&object.bind(tx).map_err(protocol_error)?).map_err(protocol_error))
+    }
+
     /// Loads a committed root row in the current coordinator generation.
     pub fn product_session(
         &self,

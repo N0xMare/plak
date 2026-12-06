@@ -44,9 +44,13 @@ pub fn admit_object(host: Function, kind: ObjectKind) -> Result<AdmissionReply, 
         ObjectKind::Tree => "tree",
         ObjectKind::Line => "line",
     };
-    match admit(&database, app, WRITE_REVISION, READABLE_REVISION, |tx, step| {
-        schema(tx, step)
-    }) {
+    match admit(
+        &database,
+        app,
+        WRITE_REVISION,
+        READABLE_REVISION,
+        |tx, step| schema(tx, step),
+    ) {
         Ok(admission) => Ok(AdmissionReply {
             revision: admission.schema_revision(),
             generation: Some(admission.generation()),
@@ -76,7 +80,11 @@ fn schema(tx: &impl Sql, step: SchemaStep) -> Result<(), Error> {
                     Ok(())
                 },
             )?;
-            if foreign { Err(Error::Admission) } else { Ok(()) }
+            if foreign {
+                Err(Error::Admission)
+            } else {
+                Ok(())
+            }
         }
         _ => Err(Error::Admission),
     }

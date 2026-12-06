@@ -123,10 +123,12 @@ pub(super) fn save(db: &impl Sql, row: &SessionRow) -> Result<u64> {
         if insert(db, row)? != 1 {
             return Err(sql::Error::Shape);
         }
-        db.run(
-            "INSERT INTO conversation_ids VALUES(?1,'root')",
-            params![row.id],
-        )?;
+        if db.hosted() {
+            db.run(
+                "INSERT INTO conversation_ids VALUES(?1,'root')",
+                params![row.id],
+            )?;
+        }
         if !bind_identity(
             db,
             "create",

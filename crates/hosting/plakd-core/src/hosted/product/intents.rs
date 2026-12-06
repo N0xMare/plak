@@ -1,7 +1,7 @@
 use crate::hosted::cloud::sql::Bind;
 use crate::hosted::sessions::projector::{
     AnchoredIntent, OperatorNotice, ProductIntents, RootContinuation, RootInterrupt, Submission,
-    SubmissionKind, WorkflowRequest,
+    SubmissionKind, WorkflowRequest, submission_identity_prefix,
 };
 use crate::hosted::sessions::{
     ProductCompactReason, SessionWorkflowKind, SwitchSelection, encode_workflow_kind,
@@ -200,11 +200,13 @@ pub(super) fn decode_submission(row: &Row<'_>, start: usize) -> Result<Submissio
     })
 }
 
-const SUBMISSION_FIELDS: &str = projection!(
-    "SELECT s.command_id,s.kind,s.queue_item_id,", ("s.queue_revision"),
-    ",s.target_turn_id,s.canonical_command,", ("s.submitted_at_ms"), ",", ("s.anchor"),
+const SUBMISSION_FIELDS: &str = concat!(
+    projection!(
+        "SELECT s.command_id,s.kind,s.queue_item_id,", ("s.queue_revision"),
+        ",s.target_turn_id,s.canonical_command,", ("s.submitted_at_ms"), ",", ("s.anchor")
+    ),
     ",b.binding_digest FROM submissions s LEFT JOIN identity_bindings b
-       ON b.identity='plak:submission:' || s.command_id AND b.kind='command'
+       ON b.identity='", submission_identity_prefix!(), "' || s.command_id AND b.kind='command'
          AND b.owner_session_id=s.session_id AND b.terminal_disposition IS NULL AND b.terminal_outcome IS NULL
      WHERE s.session_id=?1"
 );

@@ -5,7 +5,8 @@ use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed:
 use plakous_host_protocol::topology::WriterMode;
 
 use crate::hosted::binding::{CompositionSelection, TargetSelection};
-use crate::hosted::cloud::sql::{self, Bind, NativeDatabase, Sql};
+use crate::hosted::cloud::sql::{self, Bind, Database as _, NativeDatabase, Sql};
+use crate::hosted::cloud::{Acknowledgement, Delivery, Receipt, RevisionCodec};
 use crate::hosted::sessions::SessionNode;
 use crate::hosted::sessions::projector::{Lane, RowKey, SubmissionKind};
 use crate::orchestration::epoch::OrchestrationSnapshot;
@@ -22,19 +23,93 @@ fn locator(operation: &str) -> SessionLocator {
     AgentSessions::genesis_locator_for(&SessionOperationId::new(operation).unwrap()).unwrap()
 }
 
-fn open(path: &Path) -> DoTreeStore<NativeDatabase> {
+fn open(path: &Path) -> (DoTreeStore<NativeDatabase>, Object) {
     let connection = rusqlite::Connection::open(path).unwrap();
     connection
         .pragma_update(None, "foreign_keys", true)
         .unwrap();
-    let (store, ()) = DoTreeStore::open_with(
-        ROOT.to_owned(), NativeDatabase::new(connection), 10, &["test_outbox"],
-        |tx| {
-            tx.run("CREATE TABLE IF NOT EXISTS test_outbox(seq INTEGER PRIMARY KEY,command_id TEXT UNIQUE NOT NULL,body TEXT NOT NULL)", &[])?;
-            Ok(())
-        },
-    ).unwrap();
-    store
+    DoTreeStore::open_object(
+        ROOT.to_owned(),
+        NativeDatabase::new(connection),
+        10,
+        format!("tree:{ROOT}"),
+        RevisionCodec::initial(1),
+        10,
+    )
+    .unwrap()
+}
+
+/// A line object on its own database, recording applied effects in order.
+struct Line {
+    db: NativeDatabase,
+    object: Object,
+}
+
+impl Line {
+    fn open(line: &str) -> Self {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let object = db
+            .transaction(|tx| {
+                Object::admit(
+                    tx,
+                    format!("line:{line}"),
+                    RevisionCodec::initial(1),
+                    0,
+                    |tx, step| {
+                        if let sql::SchemaStep::Create(_) = step {
+                            tx.run("CREATE TABLE applied(command_id TEXT NOT NULL)", &[])?;
+                        }
+                        Ok(())
+                    },
+                )
+            })
+            .unwrap();
+        Self { db, object }
+    }
+
+    fn receive(&self, envelope: &Envelope) -> Delivery {
+        self.db
+            .transaction(|tx| {
+                self.object.bind(tx)?.receive(
+                    envelope,
+                    0,
+                    |_, expect| Ok(expect.line_head.is_some()),
+                    |protocol, envelope, _| {
+                        let effect: CommandEffect = serde_json::from_value(envelope.body.clone())?;
+                        protocol.sql().run(
+                            "INSERT INTO applied VALUES(?1)",
+                            &[Bind::Text(&effect.command.command_id)],
+                        )?;
+                        Ok(serde_json::Value::Null)
+                    },
+                )
+            })
+            .unwrap()
+    }
+
+    fn applied(&self) -> Vec<String> {
+        self.db
+            .transaction::<_, sql::Error>(|tx| {
+                let mut applied = Vec::new();
+                tx.visit(
+                    "SELECT command_id FROM applied ORDER BY rowid",
+                    &[],
+                    |row| {
+                        applied.push(row.text(0)?.to_owned());
+                        Ok(())
+                    },
+                )?;
+                Ok(applied)
+            })
+            .unwrap()
+    }
+}
+
+fn receipt(delivery: Delivery) -> Receipt {
+    match delivery {
+        Delivery::Receipt(receipt) => receipt,
+        other => panic!("expected a receipt, got {other:?}"),
+    }
 }
 
 async fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
@@ -134,6 +209,14 @@ async fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, Stri
             "child prompt",
             vec![],
         ),
+        AgentCommand::intent(
+            "b-child",
+            CHILD,
+            None,
+            AgentCommandKind::Wake,
+            "child wake",
+            vec![],
+        ),
     ] {
         tree.record_command(command).unwrap();
     }
@@ -151,7 +234,7 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("coordinator.sqlite3");
     let (tree, row, submission, _) = fixture(directory.path()).await;
-    let store = open(&path);
+    let (store, object) = open(&path);
     let (_, staged) = store
         .save_product_with(&tree, store.claim(), |product| {
             assert_eq!(product.save_session(&row)?, 1);
@@ -159,42 +242,73 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
             let staged = [
                 product.command_effect(&submission.command_id, Some(ROOT))?,
                 product.command_effect("a-child", None)?,
+                product.command_effect("b-child", None)?,
             ];
-            // Conformance sink for the transaction boundary; W3 owns the
-            // transport outbox in production. Persist its encoded bodies here.
             for effect in &staged {
-                let body = serde_json::to_string(effect).unwrap();
-                product.transport_sql().run(
-                    "INSERT INTO test_outbox(command_id,body) VALUES(?1,?2)",
-                    &[Bind::Text(&effect.command.command_id), Bind::Text(&body)],
-                )?;
+                product.enqueue_effect(&object, effect, 50)?;
             }
             Ok(staged)
         })
         .unwrap();
-    let reopened = open(&path);
+    let (reopened, object) = open(&path);
     assert!(store.product_session(ROOT).is_err());
-    let replayed = reopened
-        .read_with(|tx| {
-            let mut effects = Vec::new();
-            tx.visit("SELECT body FROM test_outbox ORDER BY seq", &[], |row| {
-                effects.push(
-                    serde_json::from_str::<CommandEffect>(row.text(0)?)
-                        .map_err(|_| sql::Error::Shape)?,
-                );
-                Ok(())
-            })?;
-            Ok(effects)
-        })
-        .unwrap();
-    assert_eq!(replayed, staged);
-    assert_eq!(staged[0].line_id.as_str(), ROOT_LINE);
-    assert_eq!(staged[1].line_id.as_str(), CHILD_LINE);
+    assert!(store.with_outbox(&object, |p| p.pending("x", 1)).is_err());
+    let root_line = line_object(&staged[0].line_id);
+    let child_line = line_object(&staged[1].line_id);
+    assert_eq!(root_line, format!("line:{ROOT_LINE}"));
+    assert_eq!(child_line, format!("line:{CHILD_LINE}"));
+    let pending = |dst: &str| {
+        reopened
+            .with_outbox(&object, |p| p.pending(dst, 10))
+            .unwrap()
+    };
+    let decoded = |frames: &[Envelope]| {
+        frames
+            .iter()
+            .map(|frame| serde_json::from_value::<CommandEffect>(frame.body.clone()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let root_frames = pending(&root_line);
+    let child_frames = pending(&child_line);
+    assert_eq!(decoded(&root_frames), staged[..1]);
+    assert_eq!(decoded(&child_frames), staged[1..]);
     assert_eq!(
-        staged[0].expected_locator,
+        child_frames
+            .iter()
+            .map(|frame| (frame.seq, frame.msg_id.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "a-child"), (2, "b-child")]
+    );
+    assert_eq!(
+        root_frames[0].expect.line_head,
         row.locator.map(|locator| locator.to_string())
     );
-    assert_ne!(staged[0].expected_locator, staged[1].expected_locator);
+    assert_ne!(
+        root_frames[0].expect.line_head,
+        child_frames[0].expect.line_head
+    );
+
+    // Redelivery after the reset reaches a real line object out of order.
+    let child = Line::open(CHILD_LINE);
+    assert_eq!(
+        child.receive(&child_frames[1]),
+        Delivery::Gap { expected: 1 }
+    );
+    let first = receipt(child.receive(&child_frames[0]));
+    let second = receipt(child.receive(&child_frames[1]));
+    assert_eq!(receipt(child.receive(&child_frames[0])), first);
+    assert_eq!(child.applied(), ["a-child", "b-child"]);
+    let acknowledge = |receipt: &Receipt| {
+        reopened
+            .with_outbox(&object, |p| p.acknowledge(receipt, 60, |_, _, _| Ok(())))
+            .unwrap()
+    };
+    assert_eq!(acknowledge(&second), Acknowledgement::Skipped);
+    assert_eq!(acknowledge(&first), Acknowledgement::Settled);
+    assert_eq!(decoded(&pending(&child_line)), staged[2..]);
+    assert_eq!(acknowledge(&second), Acknowledgement::Settled);
+    assert_eq!(pending(&child_line), Vec::<Envelope>::new());
+    assert_eq!(decoded(&pending(&root_line)), staged[..1]);
     assert_eq!(
         reopened.product_intents(ROOT).unwrap().submissions,
         [submission]
@@ -202,11 +316,48 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
 }
 
 #[tokio::test]
+async fn an_unknown_effect_receipt_is_terminal() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("coordinator.sqlite3");
+    let (mut tree, row, submission, _) = fixture(directory.path()).await;
+    let (store, _) = open(&path);
+    let (revision, effect) = store
+        .save_product_with(&tree, store.claim(), |product| {
+            product.save_session(&row)?;
+            product.submit(ROOT, &submission)?;
+            let effect = product.command_effect("a-child", None)?;
+            assert!(product.acknowledge_effect(
+                &effect,
+                "receipt",
+                EffectOutcome::OutcomeUnknown
+            )?);
+            Ok(effect)
+        })
+        .unwrap();
+    tree.acknowledge_revision(revision);
+    for outcome in [EffectOutcome::Accepted, EffectOutcome::Rejected] {
+        assert!(
+            store
+                .save_product_with(&tree, store.claim(), |product| {
+                    product.acknowledge_effect(&effect, "receipt", outcome)
+                })
+                .is_err()
+        );
+    }
+    let (_, repeated) = store
+        .save_product_with(&tree, store.claim(), |product| {
+            product.acknowledge_effect(&effect, "receipt", EffectOutcome::OutcomeUnknown)
+        })
+        .unwrap();
+    assert!(!repeated);
+}
+
+#[tokio::test]
 async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conflicts() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("coordinator.sqlite3");
     let (mut tree, row, submission, child) = fixture(directory.path()).await;
-    let store = open(&path);
+    let (store, _) = open(&path);
     let mut view = SessionViews::empty();
     view.cursor = FeedSeq::new(9_007_199_254_740_993);
     // Over the DO cell limit, but within the product transcript row limit.
@@ -228,7 +379,7 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
         .unwrap();
     tree.acknowledge_revision(revision);
     drop(store);
-    let store = open(&path);
+    let (store, _) = open(&path);
     assert_eq!(store.product_views(ROOT).unwrap().unwrap(), view);
     assert_eq!(store.product_views(&child).unwrap().unwrap(), view);
     let mut edited = store.product_session(ROOT).unwrap().unwrap();

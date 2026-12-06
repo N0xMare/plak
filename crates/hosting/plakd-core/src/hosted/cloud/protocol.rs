@@ -202,6 +202,41 @@ impl Object {
                 schema(tx, step)
             },
         )?;
+        Self::attach(tx, id, admission, codec, now)
+    }
+
+    /// The kernel's tables, for an owner whose storage admission also
+    /// covers this object.
+    pub fn tables() -> impl Iterator<Item = &'static str> {
+        SCHEMA
+            .iter()
+            .chain(super::timers::SCHEMA)
+            .map(|(name, _)| *name)
+    }
+
+    /// Runs the kernel's schema step inside an owner's storage admission.
+    ///
+    /// # Errors
+    /// Returns an error if a validated kernel table differs or SQL fails.
+    pub fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
+        protocol_schema(tx, step)
+    }
+
+    /// Binds the kernel to an admission another storage owner ran in this
+    /// transaction, after [`Object::schema`] took part in its schema steps.
+    /// The admission generation fences both. Publish the handle only after
+    /// the transaction commits.
+    ///
+    /// # Errors
+    /// Returns an error if the admission is not current or timers cannot be rebuilt.
+    pub fn attach<S: Sql>(
+        tx: &S,
+        id: String,
+        admission: Admission,
+        codec: RevisionCodec,
+        now: i64,
+    ) -> Result<Self> {
+        admission.require_current(tx)?;
         super::timers::rebuild(tx, admission.generation(), now)?;
         Ok(Self {
             id,

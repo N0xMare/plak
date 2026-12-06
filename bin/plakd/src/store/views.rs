@@ -922,24 +922,13 @@ pub(super) fn insert_pause_cause(
     session_id: &str,
     cause: &HostPauseCause,
 ) -> Result<(), RecordStoreError> {
-    let anchor: i64 = tx
-        .query_row(
-            "SELECT applied_seq FROM projector_cursors WHERE session_id=?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()
+    let (anchor, ordinal) = super::product_rows::cursor_slot(tx, session_id)
         .map_err(|error| super::write_error(error, "product store write failed"))?
-        .unwrap_or(0);
-    let ordinal: u32 = tx.query_row("SELECT COALESCE(MAX(ordinal)+1,0) FROM host_intents WHERE session_id=?1 AND kind=?2 AND anchor=?3", params![session_id, PAUSE_CAUSE, anchor], |row| row.get(0)).map_err(|error| super::write_error(error, "product store write failed"))?;
+        .ok_or_else(|| RecordStoreError::from("session not found"))?;
     let value = serde_json::to_string(cause)
         .map_err(|error| super::write_error(error, "pause cause is not encodable".to_owned()))?;
-    tx.execute(
-        "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
-        params![session_id, PAUSE_CAUSE, anchor, ordinal, value],
-    )
-    .map_err(|error| super::write_error(error, "product store write failed"))?;
-    Ok(())
+    super::product_rows::insert_host_intent(tx, session_id, PAUSE_CAUSE, anchor, ordinal, &value)
+        .map_err(|error| super::write_error(error, "product store write failed"))
 }
 
 /// The queue command join needs no transcript or per-call bookkeeping reads.

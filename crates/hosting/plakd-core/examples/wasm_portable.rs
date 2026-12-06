@@ -52,12 +52,12 @@ const _: fn(
 const _: fn(&ChildAssignmentStart<'static>) -> String = ChildAssignmentStart::render;
 
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code, reason = "type-checked on wasm32 against any object SQL database")]
+#[allow(
+    dead_code,
+    reason = "type-checked on wasm32 against any object SQL database"
+)]
 mod portable {
-    use plakd_core::hosted::cloud::{
-        Expectations, Object, Result, RevisionCodec,
-        sql::Database,
-    };
+    use plakd_core::hosted::cloud::{Expectations, Object, Result, RevisionCodec, sql::Database};
     use plakd_core::hosted::{
         product::{CommandEffect, EffectOutcome, SessionRow},
         sessions::projector::{ProductIntents, ReadCache, SessionViews, ViewWrites, project},

@@ -20,6 +20,7 @@ pub(crate) mod read_fault;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use intents::submission_identity_prefix;
 pub use intents::{
     AnchoredIntent, HostPauseCause, IMPORTED_NOTICE_PREFIX, OperatorNotice, ProductIntents,
     RootContinuation, RootContinuationCause, RootContinuationDecision, RootInterrupt,
