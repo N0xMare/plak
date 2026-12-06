@@ -1,6 +1,7 @@
-// Offline gateway v3 fixture for the Line object tests: OpenRouter Chat over
-// relay frames with a synthetic upstream. Counters live in this service, so
-// they survive Line object resets. No real credential or network is used.
+// Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
+// Anthropic Messages and xAI Responses over relay frames with a synthetic
+// upstream. Counters live in this service, so they survive Line object
+// resets. No real credential or network is used.
 const encoder = new TextEncoder();
 const json = value => encoder.encode(JSON.stringify(value));
 const instance = "00000000-0000-0000-0000-000000000001";
@@ -8,7 +9,14 @@ const binding = "11".repeat(32);
 const caller = "offline-line-gateway";
 const model = "vendor/model-v1";
 const origin = "https://openrouter.ai/api/v1";
-const counts = { facts: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [] };
+const counts = { facts: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
+    routes: [], models: [] };
+// Each account's exact inference endpoint.
+const inference = new Map([
+    ["openrouter", origin + "/chat/completions"],
+    ["anthropic", "https://api.anthropic.com/v1/messages"],
+    ["xai-api", "https://api.x.ai/v1/responses"],
+]);
 const reservations = new Map();
 const streams = new Set();
 let nextId = 0;
@@ -78,9 +86,51 @@ function toolChunks(command) {
     ];
 }
 
+// One Anthropic Messages stream whose text arrives in two deltas.
+function messagesEvents(model, text) {
+    const event = (type, body) => `event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`;
+    const delta = part => event("content_block_delta", { index: 0, delta: { type: "text_delta", text: part } });
+    return [
+        event("message_start", { message: { id: "msg_fixture", type: "message", role: "assistant", model,
+            content: [], stop_reason: null, usage: { input_tokens: 8, output_tokens: 0 } } }),
+        event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+        delta(text.slice(0, 4)),
+        delta(text.slice(4)),
+        event("content_block_stop", { index: 0 }),
+        event("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 4 } }),
+        event("message_stop", {}),
+    ];
+}
+
+// One xAI Responses stream whose text arrives in two deltas.
+function responsesEvents(model, text) {
+    const message = { type: "message", id: "msg_fixture", status: "completed", role: "assistant",
+        content: [{ type: "output_text", text, annotations: [] }] };
+    const part = { output_index: 0, content_index: 0, item_id: message.id };
+    return [
+        { type: "response.created", response: { id: "resp_fixture", object: "response", status: "in_progress", model } },
+        { type: "response.output_item.added", output_index: 0, item: { ...message, status: "in_progress", content: [] } },
+        { type: "response.content_part.added", ...part, part: { type: "output_text", text: "", annotations: [] } },
+        { type: "response.output_text.delta", ...part, delta: text.slice(0, 4) },
+        { type: "response.output_text.delta", ...part, delta: text.slice(4) },
+        { type: "response.output_text.done", ...part, text },
+        { type: "response.content_part.done", ...part, part: message.content[0] },
+        { type: "response.output_item.done", output_index: 0, item: message },
+        { type: "response.completed", response: { id: "resp_fixture", object: "response", status: "completed", model,
+            output: [message], usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } },
+    ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
+}
+
+// The last user message's text in a Chat, Messages or Responses request.
+function userText(request) {
+    const users = (request.messages ?? request.input ?? []).filter(item => item.role === "user");
+    const content = users.at(-1)?.content;
+    return typeof content === "string" ? content : content?.map(part => part.text).join("");
+}
+
 function response(status, media, parts, stall) {
     const frames = [frame(1, json({ status, headers: [
-        ["content-type", btoa(media)], ["x-request-id", btoa("req-fixture")],
+        ["content-type", btoa(media)], ["x-request-id", btoa("req-fixture")], ["request-id", btoa("req-fixture")],
     ] }))];
     let seq = 0;
     let offset = 0;
@@ -131,7 +181,7 @@ export default {
         if (url.pathname === "/v3/facts") {
             const { accounts } = await request.json();
             counts.facts++;
-            if (accounts.length !== 1 || accounts[0] !== "openrouter") return invalid("facts account");
+            if (accounts.length !== 1 || !inference.has(accounts[0])) return invalid("facts account");
             return Response.json({ facts: accounts.map(facts) });
         }
         if (url.pathname === "/v3/reserve") {
@@ -153,10 +203,10 @@ export default {
         const decoder = new TextDecoder();
         const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
         const body = decoder.decode(bytes.slice(4 + size));
-        if (envelope.account !== "openrouter" || envelope.expected.account_binding !== binding) {
+        if (!inference.has(envelope.account) || envelope.expected.account_binding !== binding) {
             return invalid("custody envelope");
         }
-        if (envelope.method === "GET") {
+        if (envelope.method === "GET" && envelope.account === "openrouter") {
             const catalog = catalogs.get(envelope.url);
             if (!catalog) return invalid("catalog " + envelope.url);
             return response(200, "application/json", [JSON.stringify(catalog)], false);
@@ -166,8 +216,23 @@ export default {
         if (seenInstance !== instance || !reserved || reserved.operation !== envelope.operation) {
             return invalid("relay reservation");
         }
-        if (envelope.url !== origin + "/chat/completions") return invalid("inference url");
+        if (envelope.url !== inference.get(envelope.account)) return invalid("inference url");
         const selected = JSON.parse(body);
+        if (envelope.account !== "openrouter") {
+            const text = userText(selected);
+            if (selected.stream !== true || typeof selected.model !== "string" || typeof text !== "string") {
+                return invalid(envelope.account + " lowering");
+            }
+            if (envelope.account === "xai-api" && selected.store !== false) return invalid("xai storage");
+            counts.dispatches++;
+            counts.prompts.push(text);
+            counts.routes.push(envelope.account);
+            counts.models.push(selected.model);
+            reservations.delete(id);
+            return envelope.account === "anthropic"
+                ? response(200, "text/event-stream", messagesEvents(selected.model, "echo " + text), false)
+                : response(200, "text/event-stream", responsesEvents(selected.model, "echo " + text), false);
+        }
         const users = selected.messages.filter(message => message.role === "user");
         const prompt = users.at(-1)?.content;
         const text = typeof prompt === "string" ? prompt : prompt?.map(part => part.text).join("");

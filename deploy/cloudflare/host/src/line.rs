@@ -24,6 +24,7 @@ use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentConfig, AgentRequestPolicy};
+use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::model::LineId;
@@ -41,6 +42,9 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
+use plakous::xai::{
+    XaiApiModel, XaiApiModelStatus, XaiPlatformApiKeyAuthority, XaiPlatformKeySource,
+};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -306,14 +310,34 @@ async fn configure(
         .account
         .parse()
         .map_err(|_| refused("invalid line account"))?;
-    match account.vertical() {
+    // A route that requires an effort names its model's published efforts.
+    let efforts = match account.vertical() {
         Vertical::OpenAi if OpenAiPlatformModelFacts::from_model_id(&binding.model).is_none() => {
             return Err(refused("model is not a reviewed OpenAI Platform model"));
         }
-        Vertical::OpenAi | Vertical::OpenRouter => {}
+        Vertical::OpenAi | Vertical::OpenRouter => None,
+        Vertical::Anthropic => Some(
+            AnthropicApiModel::bundled(&binding.model)
+                .map_err(|_| refused("model is not a reviewed Anthropic API model"))?
+                .efforts()
+                .to_vec(),
+        ),
+        Vertical::XaiApi => Some(
+            xai_model(&binding.model)
+                .ok_or_else(|| refused("model is not a reviewed xAI API model"))?
+                .efforts()
+                .to_vec(),
+        ),
         _ => return Err(refused("this account's route is not hosted yet")),
-    }
+    };
     let line = construct::resolve(settings, binding, account.clone()).map_err(refused)?;
+    if let Some(efforts) = efforts
+        && !line.effort.is_some_and(|effort| efforts.contains(&effort))
+    {
+        return Err(refused(
+            "this route requires a template effort the model publishes",
+        ));
+    }
     let gateway = GatewayCustody::with_http_transport(
         Arc::new(GatewayBindingTransport),
         SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
@@ -357,6 +381,8 @@ async fn configure(
     // Gateway custody, credential facts and discovery may recover.
     let configured = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
+        Vertical::Anthropic => anthropic(route).await,
+        Vertical::XaiApi => xai(route).await,
         _ => openrouter(route).await,
     }
     .map_err(|error| transient(&error))?;
@@ -480,6 +506,162 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
     };
     let selected = authority.selected_configuration(behavior)?;
     Ok(plakous::openai::configured_with_gateway(gateway, utc, authority, selected).await?)
+}
+
+/// The reviewed xAI API model `id`, when it is usable.
+fn xai_model(id: &str) -> Option<XaiApiModel> {
+    let listed = plakous::xai::xai_api_bundled_listing().ok()?;
+    plakous::xai::xai_api_models(&listed)
+        .ok()?
+        .into_iter()
+        .find(|model| model.id() == id && *model.status() == XaiApiModelStatus::Usable)
+}
+
+/// The admitted facts and the input window a line binds: a changed review or
+/// window changes the line's configuration identity.
+fn binding_evidence(facts: &str, window: u64) -> Vec<u8> {
+    format!("plak.cloud.model-binding.v1;{facts};window:{window};").into_bytes()
+}
+
+/// Behavior shared by the direct API-key routes: the template's effort,
+/// local tools only, no provider storage, the model's own output bound and
+/// the `kind` route's API-key retention contract.
+fn api_key_behavior(
+    kind: &str,
+    effort: Option<ReasoningEffort>,
+    output: u32,
+    tools: Vec<ConfiguredTool>,
+    reasoning_include: ReasoningIncludeDisposition,
+    storage: ProviderStorageDisposition,
+) -> Result<ProviderBehaviorConfiguration, HostError> {
+    let effort = effort.ok_or_else(|| host_error("this route requires a reasoning effort"))?;
+    Ok(ProviderBehaviorConfiguration {
+        processing_tier: ProcessingTierDisposition::Standard,
+        tool_mode: ToolPresentationMode::Direct,
+        reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
+        reasoning_summary: ReasoningSummaryDisposition::Omit,
+        reasoning_include,
+        replay: ReplayDisposition::StrictEncrypted,
+        cache: CachePolicy::Disabled,
+        tools,
+        hosted_tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        parallel_tools: ParallelToolDisposition::Disabled,
+        output: OutputPolicy::default(),
+        output_bound: OutputBoundDisposition::Enforced(
+            NonZeroU32::new(output).ok_or_else(|| host_error("model has no output limit"))?,
+        ),
+        storage,
+        retention: RetentionDisposition::RouteContract {
+            profile: ModelAdapterProfileId::new(format!("{kind}.platform.api-key"))?,
+            revision: ProviderProfileRevisionId::new("platform-api-key-retention-v1")?,
+        },
+        response_state: ResponseStateDisposition::Stateless,
+        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+        local_durability: LocalDurabilityDisposition::DurableRequired,
+    })
+}
+
+/// Anthropic Messages for a reviewed model with adaptive thinking at the
+/// template's effort, bounded by the model's output limit and its input
+/// window below the long-context price threshold.
+async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+    } = route;
+    let model = AnthropicApiModel::bundled(model)?;
+    let window = model
+        .price_threshold_input_tokens()
+        .map_or(model.max_input_tokens(), |threshold| {
+            threshold.min(model.max_input_tokens())
+        });
+    let source: Arc<AnthropicKeySource> = Arc::new(gateway.key_source(
+        account.as_str(),
+        CredentialProviderTag::AnthropicPlatform,
+        ANTHROPIC_PLATFORM_ORIGIN,
+        None,
+        (),
+    )?);
+    let behavior = api_key_behavior(
+        "anthropic",
+        effort,
+        model.max_tokens(),
+        tools,
+        ReasoningIncludeDisposition::Omit,
+        ProviderStorageDisposition::OmittedRouteContract,
+    )?;
+    Ok(plakous::anthropic::configured_with_gateway(
+        gateway,
+        utc,
+        source,
+        &account.source_authority("plak/anthropic"),
+        &model,
+        &binding_evidence(&model.facts_digest(), window),
+        behavior,
+        NonZeroU64::new(window).ok_or_else(|| host_error("zero context"))?,
+    )
+    .await?)
+}
+
+/// xAI Platform Responses for a reviewed model, stateless with encrypted
+/// reasoning replay, bounded by its reserved output and its input window
+/// below the long-context price threshold.
+async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+    } = route;
+    let model = xai_model(model).ok_or_else(|| host_error("model is not a reviewed xAI model"))?;
+    let window = model.working_window();
+    let authority = XaiPlatformApiKeyAuthority::new(
+        "plak/xai-api",
+        &account.source_authority("plak/xai/environment-or-file"),
+        1,
+    )?;
+    let source: Arc<XaiPlatformKeySource> = Arc::new(gateway.key_source(
+        account.as_str(),
+        CredentialProviderTag::XaiPlatform,
+        "https://api.x.ai",
+        None,
+        authority.clone(),
+    )?);
+    // The exact route's own integration contract is its retention.
+    let provisional = plakous::xai::xai_platform_selection_for(
+        model.id(),
+        api_key_behavior(
+            "xai-api",
+            effort,
+            model.max_tokens(),
+            tools,
+            ReasoningIncludeDisposition::EncryptedContent,
+            ProviderStorageDisposition::DisabledOnWire,
+        )?,
+    )?;
+    let mut behavior = provisional.behavior().clone();
+    behavior.retention = RetentionDisposition::RouteContract {
+        profile: provisional.route().integration_profile().clone(),
+        revision: provisional.route().integration_revision().clone(),
+    };
+    let selected = plakous::xai::xai_platform_selection_for(model.id(), behavior)?;
+    Ok(plakous::xai::configured_with_gateway(
+        gateway,
+        utc,
+        authority,
+        source,
+        NonZeroU64::new(window).ok_or_else(|| host_error("zero context"))?,
+        selected,
+        &binding_evidence(&model.facts_digest(), window),
+    )
+    .await?)
 }
 
 /// OpenRouter Chat with strict retention for a discovered model, bounded by

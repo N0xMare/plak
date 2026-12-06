@@ -78,8 +78,11 @@ the projector reads they need. Live text goes straight to Home's
 most every 100 ms or 2 KiB, with the rest when the turn settles. Home asks
 the owning tree's `hasLine` once per line and keeps the answer until the
 line or tree closes, so a streaming line does not wake its tree. Model calls
-use OpenAI Platform Responses or OpenRouter Chat through gateway v3 custody
-over the `GATEWAY` binding.
+use OpenAI Platform Responses, Anthropic Messages, xAI Platform Responses or
+OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding. The
+Anthropic and xAI routes take a reviewed model and require a template effort
+that model publishes; they bound input at the model's working window (below
+its long-context price threshold) and output at its own limit.
 
 The line builds its agent from Home's settings revision recorded at tree
 create (`Home.settingsAt`): the node's template supplies effort, the

@@ -37,14 +37,22 @@ const OPERATION = "tree:t1:root:create";
 const ATTEMPT = "c1-a1";
 const SEED_FIXTURE_DIGEST = "6355a77032bf3d44aff3e490d908cdb7194aaae2b194e8bf50b027843ef53a40";
 
+function template(account, model, effort) {
+    return {
+        account, model, ...(effort && { effort }), composition: "direct", protocol: "auto",
+        description: "Root", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+        delegation: "explicit", requires_native_mint: false, show_model: false,
+    };
+}
+
 // Home's settings revision 1, the only one the harness lines name.
 const SETTINGS = {
     revision: 1, default_profile: { root: "root", working_set: [] }, profiles: {},
-    templates: { root: {
-        account: "openrouter", model: "vendor/model-v1", composition: "direct", protocol: "auto",
-        description: "Root", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
-        delegation: "explicit", requires_native_mint: false, show_model: false,
-    } },
+    templates: {
+        root: template("openrouter", "vendor/model-v1"),
+        anthropic: template("anthropic", "claude-sonnet-5", "low"),
+        xai: template("xai-api", "grok-4.6", "low"),
+    },
     prompts: { variant: "parity" }, principals: [], subagents: false, max_model_rounds: 8,
     compaction_enabled: false,
     tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
@@ -161,13 +169,14 @@ function submit(line, command, text) {
     };
 }
 
-function create(line, operation = OPERATION, seed = null) {
+function create(line, operation = OPERATION, seed = null, template = "root") {
+    const { account, model, effort = null } = SETTINGS.templates[template];
     return {
         op: "create", line, operation_id: operation, home_id: "home", settings_revision: 1, seed,
-        template: "root", runner: "remote", tools: [],
+        template, runner: "remote", tools: [],
         node: { agent_id: "root", parent_agent_id: null, depth: 0, description: "", prompt: "",
-            output_schema_json: "", schema_digest: "", template: null, tuple_id: "vendor/model-v1",
-            account: "openrouter", effort: null, status: "running", workspace_id: "w", tier: "mutate",
+            output_schema_json: "", schema_digest: "", template: null, tuple_id: model,
+            account, effort, status: "running", workspace_id: "w", tier: "mutate",
             attempt_id: ATTEMPT, session_locator: null, path: "/work", branch: null, active_turn: false,
             fold_order: 0, line_id: line, epoch_no: 0, placement: { runner_id: null, workspace: null },
             parent_composition: null, abandoned_turn: null },
@@ -321,5 +330,54 @@ export const line = {
         check(all.length === 7, "one terminal per admitted turn", all.length);
         console.log("line object passed: " + JSON.stringify({ dispatches: final.dispatches,
             reservations: final.reservations, cancelled: final.cancelled, terminals: all.length }));
+    },
+};
+
+// One Anthropic Messages turn and one xAI Responses turn over gateway v3
+// custody: each line configures its route from its template, dispatches
+// once, streams live text to Home and settles one completed terminal.
+export const providers = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const home = env.HOME.getByName("home");
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const routes = [
+            ["anthropic", "anthropic", "claude-sonnet-5", "hello claude"],
+            ["xai", "xai-api", "grok-4.6", "hello grok"],
+        ];
+        for (const [template, account, model, prompt] of routes) {
+            const operation = `tree:t1:${template}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            const line = () => env.LINE.getByName(key);
+            const created = applied(await tree.send(key, "create", {}, create(id, operation, null, template)));
+            check(created?.line === id, template + " create reply", created);
+            await waitFor(template + " session", async () => {
+                try { return (await line().testState()).state.created; } catch { return false; }
+            });
+            const command = "cmd-" + template;
+            check(applied(await tree.send(key, "s", { attempt: ATTEMPT }, submit(id, command, prompt))) === "accepted",
+                template + " submit");
+            const facts = await waitFor(template + " terminal", async () => {
+                const facts = await tree.facts();
+                return terminals(facts, command).length > 0 && facts;
+            }, 30_000);
+            const [terminal] = terminals(facts, command);
+            check(JSON.stringify(terminal.outcome).includes("completed"), template + " turn completed", terminal);
+            const turn = accepted(facts, command).turn_id;
+            const live = (await home.deltas()).filter(p => p.stream.src === key && p.body.tree === TREE)
+                .sort((a, b) => a.revision - b.revision);
+            const text = live.flatMap(p => p.body.deltas).filter(delta => delta.turn === turn)
+                .map(delta => delta.text).join("");
+            check(text === "echo " + prompt, template + " live text reached Home", live);
+            const seen = await counts();
+            check(seen.routes.at(-1) === account && seen.models.at(-1) === model && seen.prompts.at(-1) === prompt,
+                template + " dispatch", seen);
+        }
+        const final = await counts();
+        check(final.dispatches === routes.length && final.invalid === 0, "one dispatch per provider turn", final);
+        console.log("provider lines passed: " + JSON.stringify(final.routes));
     },
 };

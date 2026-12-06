@@ -32,6 +32,9 @@ mkdir -p "$line/src" "$line/durable"
 cp "$bundle"/src/*.mjs "$line/src/"
 cp "$host/tests/line.capnp" "$host/tests/line-harness.mjs" "$host/tests/line-gateway.mjs" "$line/"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:line"
+# Anthropic Messages and xAI Responses lines over the same fake gateway.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:providers"
 
 # Home, Tree and Line end to end with a v14 wire client and a scripted gateway.
 cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "$line/"
