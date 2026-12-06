@@ -34,7 +34,7 @@ default = []
 # The credential gateway: the remote custodian a caller dispatches through and
 # the hidden relay server core a gateway serves (`plakous::gateway`).
 gateway = ["gateway-client", "plakous-providers/auth-refresh", "plakous-providers/gateway-server"]
-gateway-client = ["auth", "dep:futures-util", "plakous-providers/auth-gateway"]
+gateway-client = ["auth", "dep:futures-util", "dep:thiserror", "plakous-providers/auth-gateway"]
 anthropic = ["plakous-providers/anthropic", "dep:futures-util"]
 auth = ["dep:plakous-providers", "plakous-providers/auth"]
 web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-util"]

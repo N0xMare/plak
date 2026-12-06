@@ -1,7 +1,10 @@
 //! The exact upstream request shapes an OpenAI credential may be relayed to.
+//! wasm32 names only the credential headers: the gateway enforces the pins.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::custody::{PinPath, PinQuery, UpstreamPin};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::openai::config::{
     OPENAI_CHATGPT_ORIGIN, OPENAI_CODEX_MODELS_PATH, OPENAI_CODEX_RESPONSES_PATH,
     OPENAI_PLATFORM_ORIGIN, OPENAI_PLATFORM_RESPONSES_PATH,
@@ -12,6 +15,7 @@ pub const OPENAI_API_CREDENTIAL_HEADERS: &[&str] = &["authorization"];
 /// The Codex subscription's credential headers, in injection order.
 pub const CODEX_CREDENTIAL_HEADERS: &[&str] = &["authorization", "chatgpt-account-id"];
 
+#[cfg(not(target_arch = "wasm32"))]
 const fn api(method: &'static str, path: &'static str, query: PinQuery) -> UpstreamPin {
     UpstreamPin {
         origin: OPENAI_PLATFORM_ORIGIN,
@@ -23,6 +27,7 @@ const fn api(method: &'static str, path: &'static str, query: PinQuery) -> Upstr
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const fn codex(method: &'static str, path: &'static str, query: PinQuery) -> UpstreamPin {
     UpstreamPin {
         origin: OPENAI_CHATGPT_ORIGIN,
@@ -34,6 +39,7 @@ const fn codex(method: &'static str, path: &'static str, query: PinQuery) -> Ups
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Platform API-key rows: Responses, the model list and images.
 pub const OPENAI_API_UPSTREAM_PINS: &[UpstreamPin] = &[
     api("POST", OPENAI_PLATFORM_RESPONSES_PATH, PinQuery::None).pooled(),
@@ -54,6 +60,7 @@ pub const OPENAI_API_UPSTREAM_PINS: &[UpstreamPin] = &[
     ),
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Codex subscription rows: Responses, the versioned catalog, usage, search
 /// and images. Login, token, revoke, JWKS and userinfo are never relayed.
 pub const CODEX_UPSTREAM_PINS: &[UpstreamPin] = &[

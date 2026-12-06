@@ -39,7 +39,6 @@ pub(crate) const CONFIGURED_POST_BINDING: &str = "configured_post_binding";
 pub use credential_probe::CredentialProbeFailure;
 
 /// Each compiled provider's exact upstream pins and credential header names.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod pins {
     /// Anthropic Platform and Claude subscription rows.
     #[cfg(any(feature = "anthropic", feature = "claude"))]
@@ -53,9 +52,10 @@ pub mod pins {
     #[cfg(any(feature = "openai", feature = "codex"))]
     pub mod openai {
         pub use plakous_providers::openai::{
-            CODEX_CREDENTIAL_HEADERS, CODEX_UPSTREAM_PINS, OPENAI_API_CREDENTIAL_HEADERS,
-            OPENAI_API_UPSTREAM_PINS,
+            CODEX_CREDENTIAL_HEADERS, OPENAI_API_CREDENTIAL_HEADERS,
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        pub use plakous_providers::openai::{CODEX_UPSTREAM_PINS, OPENAI_API_UPSTREAM_PINS};
     }
     /// OpenRouter rows.
     #[cfg(feature = "openrouter")]

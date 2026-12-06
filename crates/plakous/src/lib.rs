@@ -532,10 +532,37 @@ pub mod application;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;
-/// Subscription route identity, without native credential or model machinery.
+/// Subscription route identity and the gateway-custodied subscription routes.
+///
+/// A hosted line holds no subscription secret, consent or refresh loop: the
+/// credential gateway's custodian holds each login. The route constructors
+/// configure one exact selected model whose catalog reads and inference relay
+/// through the gateway, each physical dispatch under the caller's
+/// subscription request gate.
 #[cfg(target_arch = "wasm32")]
 pub mod subscriptions {
     pub use crate::native_provider::NativeProvider;
+    pub use plakous_model::subscription_limit::{
+        InMemorySubscriptionRequestGate, SubscriptionGateClock, SubscriptionRequestGate,
+        SubscriptionRequestLimits,
+    };
+
+    #[cfg(all(
+        feature = "gateway-client",
+        any(feature = "claude", feature = "codex", feature = "grok")
+    ))]
+    mod gateway_routes;
+    #[cfg(all(feature = "gateway-client", feature = "claude"))]
+    pub use gateway_routes::claude_with_gateway;
+    #[cfg(all(feature = "gateway-client", feature = "codex"))]
+    pub use gateway_routes::codex_with_gateway;
+    #[cfg(all(feature = "gateway-client", feature = "grok"))]
+    pub use gateway_routes::grok_with_gateway;
+    #[cfg(all(
+        feature = "gateway-client",
+        any(feature = "claude", feature = "codex", feature = "grok")
+    ))]
+    pub use gateway_routes::{GatewaySubscriptionError, gateway_route_selection};
 }
 
 /// Curated Anthropic integration configuration.
@@ -854,7 +881,7 @@ mod packs;
 pub mod openai {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_images::OpenAiImagePort;
-    #[cfg(feature = "codex")]
+    #[cfg(all(feature = "codex", not(target_arch = "wasm32")))]
     pub use crate::responses_retrieval::CodexRetrievalPort;
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::OpenAiRetrievalPort;
@@ -893,7 +920,9 @@ pub mod openai {
     };
 
     #[cfg(feature = "codex")]
-    pub use plakous_providers::openai::{CodexImages, CodexRetrieval, OpenAiLanguageModel};
+    pub use plakous_providers::openai::OpenAiLanguageModel;
+    #[cfg(all(feature = "codex", not(target_arch = "wasm32")))]
+    pub use plakous_providers::openai::{CodexImages, CodexRetrieval};
 
     /// Configures the exact Platform Responses route over the host's v3 credential gateway.
     ///

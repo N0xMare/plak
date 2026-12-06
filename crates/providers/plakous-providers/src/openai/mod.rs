@@ -51,7 +51,6 @@ mod platform_local;
 #[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod subscription_usage;
-#[cfg(not(target_arch = "wasm32"))]
 mod upstream_pins;
 
 pub use crate::families::responses::ResponsesProviderConfigurationError;
@@ -129,11 +128,9 @@ pub use platform_local::{OpenAiPlatformBuildError, OpenAiPlatformModel};
 #[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::OpenAiRetrieval;
 pub use subscription_usage::decode_codex_subscription_usage;
+pub use upstream_pins::{CODEX_CREDENTIAL_HEADERS, OPENAI_API_CREDENTIAL_HEADERS};
 #[cfg(not(target_arch = "wasm32"))]
-pub use upstream_pins::{
-    CODEX_CREDENTIAL_HEADERS, CODEX_UPSTREAM_PINS, OPENAI_API_CREDENTIAL_HEADERS,
-    OPENAI_API_UPSTREAM_PINS,
-};
+pub use upstream_pins::{CODEX_UPSTREAM_PINS, OPENAI_API_UPSTREAM_PINS};
 
 // Crate-internal paths resolve through the crate root; the public surface is
 // the explicit lists above.
