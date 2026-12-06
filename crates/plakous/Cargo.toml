@@ -96,8 +96,6 @@ store = [
 sessions-sqlite = ["store"]
 # The Durable Object SQLite store on wasm32, behind a host SQL function.
 sessions-wasm-sql = ["store", "dep:js-sys", "dep:wasm-bindgen"]
-# Former name of `sessions-wasm-sql`, kept for the Worker host.
-wasm-sql-test = ["sessions-wasm-sql"]
 xai = ["plakous-providers/xai", "dep:futures-util"]
 
 [package.metadata.docs.rs]

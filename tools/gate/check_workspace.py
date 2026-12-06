@@ -69,7 +69,6 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "sessions-wasm-sql",
         "store",
         "test-support",
-        "wasm-sql-test",
         "web-fetch",
         "xai",
     }

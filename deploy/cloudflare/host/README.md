@@ -125,9 +125,10 @@ only if its seed commitment equals the recorded `history_digest` (spec 03
 `seed_refused` and reports `TreeRequest::SeedRefused`; a transient export
 failure backs off.
 
-The session store is the repository-only `wasm-sql-test` SQL-port fixture.
-Replace it with a supported Durable Object backend before any non-preview
-hosted session.
+Each line object keeps its sessions in the facade's `sessions-wasm-sql`
+store over its own SQLite storage (spec 01 §5.2): one session and branch,
+fenced by a durable generation on every open, with object bytes chunked
+below the platform's row limit.
 
 The cloudflare gate runs `tests/line-harness.mjs` under workerd with a fake
 gateway: it resets the object before and after admission, before the start,

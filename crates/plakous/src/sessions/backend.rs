@@ -59,35 +59,6 @@ impl SessionBackend {
         Self::open_wasm_line(runtime, host, Some(recorded_seed))
     }
 
-    /// Former name of [`Self::open_wasm_sql`]; kept until the Worker host
-    /// moves to it.
-    ///
-    /// # Errors
-    /// See [`Self::open_wasm_sql`].
-    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-    #[doc(hidden)]
-    pub fn open_wasm_sql_fixture(
-        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
-        host: js_sys::Function,
-    ) -> Result<Self, AgentSessionsError> {
-        Self::open_wasm_sql(runtime, host)
-    }
-
-    /// Former name of [`Self::open_seeded_wasm_sql`]; kept until the Worker
-    /// host moves to it.
-    ///
-    /// # Errors
-    /// See [`Self::open_seeded_wasm_sql`].
-    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-    #[doc(hidden)]
-    pub fn open_seeded_wasm_sql_fixture(
-        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
-        host: js_sys::Function,
-        recorded_seed: &str,
-    ) -> Result<Self, AgentSessionsError> {
-        Self::open_seeded_wasm_sql(runtime, host, recorded_seed)
-    }
-
     #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     fn open_wasm_line(
         runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,

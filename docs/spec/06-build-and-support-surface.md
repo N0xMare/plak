@@ -88,8 +88,8 @@ libraries. Network packs share transport and auth; transport and gateway
 framing cannot depend on auth or provider dialects. The provider crate's
 agent, facade session fixture and shared fixture edges are dev-only. The
 facade owns the session backends and exports raw store fixtures only under
-`test-support`; `sessions-wasm-sql` (alias `wasm-sql-test`) gates the Durable
-Object store without exposing its raw store type. API-key providers re-export one common
+`test-support`; `sessions-wasm-sql` gates the Durable Object store without
+exposing its raw store type. API-key providers re-export one common
 secret type, not compatibility aliases.
 
 ### 3.1 What each supported package promises

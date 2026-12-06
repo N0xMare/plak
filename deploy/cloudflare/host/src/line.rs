@@ -207,7 +207,7 @@ impl LineHost for Host {
                 SessionOperationId::new(operation).map_err(|error| transient(&error))?;
             // The store admits the tree's recorded commitment; the facade then
             // checks the delivered history against it.
-            let sessions = SessionBackend::open_seeded_wasm_sql_fixture(
+            let sessions = SessionBackend::open_seeded_wasm_sql(
                 self.runtime.clone(),
                 self.sql.clone(),
                 &seed.history_digest,
@@ -1036,7 +1036,7 @@ impl LineObject {
             Err(error) => return Err(js_error(error)),
         };
         let runtime = Arc::new(WorkerRuntime::new());
-        let sessions = SessionBackend::open_wasm_sql_fixture(runtime.clone(), sql.clone())
+        let sessions = SessionBackend::open_wasm_sql(runtime.clone(), sql.clone())
             .and_then(AgentSessions::new)
             .map_err(js_error)?;
         let (topology, requests) = topology::topology_port();

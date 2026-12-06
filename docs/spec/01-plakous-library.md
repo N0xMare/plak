@@ -7757,8 +7757,8 @@ Product owns parsing, named secrets, credential location and views.
 
 Store gates session workflows, feeds, portability and the SQLite engine;
 `sessions-sqlite` is an alias. Native builds bundle SQLite, file-backed or
-`:memory:`, on OS lease time. On wasm32, `sessions-wasm-sql` (alias
-`wasm-sql-test`) adds the Durable Object store, whose leases use the host's
+`:memory:`, on OS lease time. On wasm32, `sessions-wasm-sql` adds the
+Durable Object store, whose leases use the host's
 monotonic clock in a store-local domain. The manifest defines the combined
 `full` closure. Hidden Unix child seal/reap is
 feature-independent; worker shutdown requires composition. Neither is supported

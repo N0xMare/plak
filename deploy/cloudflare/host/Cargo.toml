@@ -37,10 +37,8 @@ plakd-core.workspace = true
 ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 # Reserved for the hosted wire composition work.
 plakd-wire-types.workspace = true
-# The line session store is the repository-only `wasm-sql-test` SQL-port
-# fixture; replace it with a supported Durable Object backend before any
-# non-preview hosted session.
-plakous = { workspace = true, features = ["anthropic", "claude", "codex", "gateway-client", "grok", "openai", "openrouter", "runner-protocol", "store", "wasm-sql-test", "xai"] }
+# Each line keeps its sessions in its object's SQLite storage.
+plakous = { workspace = true, features = ["anthropic", "claude", "codex", "gateway-client", "grok", "openai", "openrouter", "runner-protocol", "sessions-wasm-sql", "xai"] }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.129"

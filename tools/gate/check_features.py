@@ -392,10 +392,9 @@ def validate_test_only_dependency_features() -> list[str]:
         ("plakous", ((), ("full",))),
         ("plakous-tools", ((),)),
     ):
-        test_seams = {"test-support", "wasm-sql-test"} if package == "plakous" else {"test-support"}
         for profile in profiles:
             enabled = resolved_dependency_features(package, profile, package)
-            for seam in sorted(enabled & test_seams):
+            for seam in sorted(enabled & {"test-support"}):
                 errors.append(f"{package} [{','.join(profile) or 'default'}]: {seam} is test-only")
     for package in ("plakous-cell", "plakous-agent"):
         if "test-hooks" in resolved_dependency_features(package, (), package):
@@ -641,8 +640,6 @@ def optional_features(manifest: dict[str, object]) -> list[str]:
     name = package.get("name") if isinstance(package, dict) else None
     if name in {"plakous", "plakous-tools"}:
         hidden.add("test-support")
-    if name == "plakous":
-        hidden.add("wasm-sql-test")
     if name == "plakd-cloudflare":
         hidden.add("runner-fixture")
     if name in {"plakous-cell", "plakous-agent"}:
