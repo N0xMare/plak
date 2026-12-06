@@ -127,9 +127,10 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
 
 #[test]
 fn admission_refuses_invalid_hosted_settings() {
+    type InvalidCase = (&'static str, fn(&mut HostedSettings));
     let valid = settings();
     assert!(admit_hosted_settings(&valid).is_ok());
-    let cases: [(&str, fn(&mut HostedSettings)); 11] = [
+    let cases: [InvalidCase; 11] = [
         ("allowed_domains", |s| {
             s.tools
                 .web_search_allowed_domains
@@ -141,25 +142,25 @@ fn admission_refuses_invalid_hosted_settings() {
         ("max_uses", |s| s.tools.web_search_max_uses = 0),
         ("max_uses", |s| s.tools.web_search_max_uses = 21),
         ("trigger_percent", |s| {
-            s.compaction_trigger_percent = Some(0)
+            s.compaction_trigger_percent = Some(0);
         }),
         ("trigger_percent", |s| {
-            s.compaction_trigger_percent = Some(101)
+            s.compaction_trigger_percent = Some(101);
         }),
         ("template", |s| {
             s.templates
                 .get_mut("lead")
                 .unwrap()
-                .compaction_trigger_percent = Some(101)
+                .compaction_trigger_percent = Some(101);
         }),
         ("max_model_rounds", |s| s.max_model_rounds = 0),
         ("max_model_rounds", |s| s.max_model_rounds = u16::MAX),
         ("max_turns", |s| {
-            s.templates.get_mut("lead").unwrap().max_turns = Some(0)
+            s.templates.get_mut("lead").unwrap().max_turns = Some(0);
         }),
         ("principal", |s| s.principals.push("operator name".into())),
         ("principal", |s| {
-            s.principals = vec!["operator@example.com".into(); 2]
+            s.principals = vec!["operator@example.com".into(); 2];
         }),
     ];
     for (field, change) in cases {
