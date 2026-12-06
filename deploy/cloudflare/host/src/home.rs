@@ -15,8 +15,7 @@ use crate::database::{DoDatabase, DoTransaction};
 #[wasm_bindgen]
 pub struct HomeActivation {
     database: DoDatabase,
-    home: Option<Home>,
-    stored_revision: u64,
+    home: std::result::Result<Home, (u64, u64)>,
 }
 
 #[wasm_bindgen]
@@ -24,25 +23,31 @@ impl HomeActivation {
     #[wasm_bindgen(constructor)]
     pub fn new(host: Function, candidate_id: &str, now: i64) -> std::result::Result<Self, JsError> {
         let database = DoDatabase::new(host)?;
-        let (home, stored_revision) =
-            match database.transaction(|tx| Home::admit(tx, candidate_id, now)) {
-                Ok(home) => (Some(home), 1),
-                Err(Error::Sql(SqlError::NewerRevision { stored, .. })) => (None, stored),
-                Err(error) => return Err(error.into()),
-            };
-        Ok(Self {
-            database,
-            home,
-            stored_revision,
-        })
+        let home = match Home::open(&database, candidate_id, now) {
+            Ok(home) => Ok(home),
+            Err(Error::Sql(SqlError::NewerRevision { stored, readable })) => {
+                Err((stored, readable))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self { database, home })
     }
 
     pub fn admission(&self) -> std::result::Result<String, JsError> {
-        let revision = self.stored_revision.to_string();
-        encode(&self.home.as_ref().map_or_else(
-            || json!({"kind":"retry_later","revision":revision,"supportedRevision":"1"}),
-            |home| json!({"kind":"admitted","revision":revision,"generation":home.generation().to_string(),"homeId":home.id()}),
-        ))
+        let result = match &self.home {
+            Ok(home) => json!({
+                "kind": "admitted",
+                "revision": home.schema_revision().to_string(),
+                "generation": home.generation().to_string(),
+                "homeId": home.id(),
+            }),
+            Err((stored, readable)) => json!({
+                "kind": "retry_later",
+                "revision": stored.to_string(),
+                "supportedRevision": readable.to_string(),
+            }),
+        };
+        encode(&result)
     }
 
     pub fn is_owner(identity: &str, owner: &str, now: i64) -> std::result::Result<bool, JsError> {
@@ -150,7 +155,7 @@ impl HomeActivation {
         let home = self
             .home
             .as_ref()
-            .ok_or(Error::Protocol("home is not admitted"))?;
+            .map_err(|_| Error::Protocol("home is not admitted"))?;
         self.database.transaction(|tx| operation(home.bind(tx)?))
     }
 }

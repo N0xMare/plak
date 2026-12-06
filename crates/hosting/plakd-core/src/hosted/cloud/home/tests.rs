@@ -62,7 +62,7 @@ fn identity(principal: &str) -> IngressIdentity {
 #[test]
 fn directory_reordering_does_not_resurrect_a_tombstone() {
     let db = database();
-    let home = db.transaction(|tx| Home::admit(tx, "home-id", 0)).unwrap();
+    let home = Home::open(&db, "home-id", 0).unwrap();
     operation(&db, &home, |home| {
         let frame = |src: &str, revision, body| DirectoryProjection {
             proto: 1,
@@ -108,7 +108,7 @@ impl SocketRegistry for FakeSockets {
 #[test]
 fn settings_cas_only_revokes_after_a_committed_update() {
     let db = database();
-    let home = db.transaction(|tx| Home::admit(tx, "home-id", 0)).unwrap();
+    let home = Home::open(&db, "home-id", 0).unwrap();
     let sockets = FakeSockets::default();
     assert_eq!(operation(&db, &home, |tx| tx.settings()).revision, 0);
     operation(&db, &home, |tx| {
@@ -133,7 +133,7 @@ fn settings_cas_only_revokes_after_a_committed_update() {
 #[test]
 fn pin_changes_require_proof_outside_settings() {
     let db = database();
-    let home = db.transaction(|tx| Home::admit(tx, "home-id", 0)).unwrap();
+    let home = Home::open(&db, "home-id", 0).unwrap();
     let current = pin();
     let pair = PairingChange::Pair("remote");
     let unpair = PairingChange::Unpair("remote");
@@ -167,7 +167,7 @@ fn pin_changes_require_proof_outside_settings() {
 #[test]
 fn new_session_retains_both_pending_and_created_identity_over_resets() {
     let db = database();
-    let first = db.transaction(|tx| Home::admit(tx, "first-id", 0)).unwrap();
+    let first = Home::open(&db, "first-id", 0).unwrap();
     let identity = identity("browser");
     let mut request = NewSession {
         request_id: REQUEST.into(),
@@ -194,9 +194,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
         );
         Ok(tx.protocol().pending(&dst, 1)?.remove(0))
     });
-    let second = db
-        .transaction(|tx| Home::admit(tx, "discarded-id", 10))
-        .unwrap();
+    let second = Home::open(&db, "discarded-id", 10).unwrap();
     assert_eq!(second.id(), first.id());
     assert_eq!(second.generation(), first.generation() + 1);
     assert!(matches!(
@@ -229,9 +227,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
         assert!(tx.protocol().pending(&dst, 1)?.is_empty());
         Ok(())
     });
-    let third = db
-        .transaction(|tx| Home::admit(tx, "still-discarded", 20))
-        .unwrap();
+    let third = Home::open(&db, "still-discarded", 20).unwrap();
     operation(&db, &third, |tx| {
         assert_eq!(
             tx.new_session(&identity, &request, OTHER_TREE, 20)?,

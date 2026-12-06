@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::sql::Bind::{Text, U64};
-use super::sql::{SchemaStep, Sql};
+use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
@@ -17,6 +17,8 @@ pub use settings::{
 };
 
 const KEY: &str = "home";
+const WRITE_REVISION: u64 = 1;
+const READABLE_REVISION: u64 = 1;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -84,39 +86,50 @@ impl IngressIdentity {
 pub struct Home {
     object: Object,
     id: String,
+    schema_revision: u64,
 }
 
 impl Home {
-    /// Admit the object, create its stable identity once and recover its timers.
-    /// The caller supplies a fresh random UUID, ignored on reopen.
-    pub fn admit(tx: &impl Sql, candidate_id: &str, now: i64) -> Result<Self> {
-        let object = Object::admit(tx, KEY.to_owned(), CODEC, now, |tx, step| {
-            match step {
-                SchemaStep::Create(1) => {
-                    for (_, ddl) in SCHEMA {
-                        tx.run(ddl, &[])?;
+    /// Admit the Home store and attach the protocol kernel under that one
+    /// admission. A fresh store uses the supplied random UUID; a reopened
+    /// store keeps its existing identity and recovers its timers.
+    pub fn open(database: &impl Database, candidate_id: &str, now: i64) -> Result<Self> {
+        database.transaction(|tx| {
+            let admission = admit_in(tx, KEY, WRITE_REVISION, READABLE_REVISION, |tx, step| {
+                Object::schema(tx, step)?;
+                match step {
+                    SchemaStep::Create(1) => {
+                        for (_, ddl) in SCHEMA {
+                            tx.run(ddl, &[])?;
+                        }
+                        tx.run(
+                            "INSERT INTO home_identity VALUES(1,?1)",
+                            &[Text(candidate_id)],
+                        )?;
                     }
-                    tx.run(
-                        "INSERT INTO home_identity VALUES(1,?1)",
-                        &[Text(candidate_id)],
-                    )?;
+                    SchemaStep::Validate(1) => validate_schema(tx)?,
+                    _ => return Err(Error::Protocol("unsupported home schema")),
                 }
-                SchemaStep::Validate(1) => validate_schema(tx)?,
-                _ => return Err(Error::Protocol("unsupported home schema")),
+                Ok(())
+            })?;
+            let id = tx
+                .optional(
+                    "SELECT id FROM home_identity WHERE singleton=1",
+                    &[],
+                    |row| Ok(row.text(0)?.to_owned()),
+                )?
+                .ok_or(Error::Protocol("missing home identity"))?;
+            if id.is_empty() {
+                return Err(Error::Protocol("empty home identity"));
             }
-            Ok(())
-        })?;
-        let id = tx
-            .optional(
-                "SELECT id FROM home_identity WHERE singleton=1",
-                &[],
-                |row| Ok(row.text(0)?.to_owned()),
-            )?
-            .ok_or(Error::Protocol("missing home identity"))?;
-        if id.is_empty() {
-            return Err(Error::Protocol("empty home identity"));
-        }
-        Ok(Self { object, id })
+            let schema_revision = admission.schema_revision();
+            let object = Object::attach(tx, KEY.to_owned(), admission, CODEC, now)?;
+            Ok(Self {
+                object,
+                id,
+                schema_revision,
+            })
+        })
     }
 
     /// Stable runner-consent home identity.
@@ -127,6 +140,11 @@ impl Home {
     /// Durable generation of this activation.
     pub const fn generation(&self) -> u64 {
         self.object.generation()
+    }
+
+    /// Admitted Home storage revision, independent of the object wire codec.
+    pub const fn schema_revision(&self) -> u64 {
+        self.schema_revision
     }
 
     /// Bind reads and writes to the current admission and a local transaction.
