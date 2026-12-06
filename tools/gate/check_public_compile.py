@@ -600,7 +600,7 @@ AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
         "the trait bound `ExternalFactory: plakd_core::hosted::runtime::factory::sealed::Sealed` is not satisfied"
     ),
     "tree_custody_liveness": (
-        "the trait bound `FabricatedLiveness: tree::custody::sealed::Sealed` is not satisfied"
+        "the trait bound `FabricatedLiveness: plakd_core::orchestration::tree::custody::sealed::Sealed` is not satisfied"
     ),
     "hosted_registered_authority": "cannot initialize a tuple struct which contains private fields",
     "issued_invocation": (
