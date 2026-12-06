@@ -73,7 +73,12 @@ async function assertAccess(request, env, admin, fetchKeys) {
     const audience = admin ? adminAudience : browserAudience;
     const otherAudience = admin ? browserAudience : adminAudience;
     const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
-    const principal = admin ? claims.common_name : claims.email;
+    // A preview deployment may name one service token that acts as a browser
+    // principal, for scripted wire clients. Production leaves it unset.
+    const serviceBrowser = !admin && !!env.ACCESS_BROWSER_SERVICE_CLIENT_ID
+        && claims.common_name === env.ACCESS_BROWSER_SERVICE_CLIENT_ID && !claims.email;
+    const principal = admin ? claims.common_name
+        : serviceBrowser ? "service:" + claims.common_name : claims.email;
     const now = Math.floor(Date.now() / 1000);
     if (jose.alg !== "RS256" || jose.crit !== undefined
         || typeof jose.kid !== "string" || !jose.kid || jose.kid.length > 128
@@ -81,7 +86,7 @@ async function assertAccess(request, env, admin, fetchKeys) {
         || !Array.isArray(audiences) || !audiences.includes(audience) || audiences.includes(otherAudience)
         || typeof principal !== "string" || !principal || principal.length > 320
         || (admin ? principal !== env.ACCESS_ADMIN_CLIENT_ID || claims.sub !== "" || !!claims.email
-            : claims.common_name !== undefined)
+            : claims.common_name !== undefined && !serviceBrowser)
         || !Number.isSafeInteger(claims.exp) || claims.exp <= now
         || !Number.isSafeInteger(claims.iat) || claims.iat > now + clockLeeway || claims.iat >= claims.exp
         || (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf)

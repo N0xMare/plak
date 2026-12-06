@@ -15,11 +15,18 @@ def check_assets(config: dict) -> None:
         raise ValueError("every assets block requires run_worker_first = true")
 
 
-def check_vars(config: dict) -> None:
+PREVIEW_ONLY = ("HOME_TEST_HOOKS", "ACCESS_BROWSER_SERVICE_CLIENT_ID")
+
+
+def check_vars(config: dict, preview: bool = False) -> None:
     # Harness controls exist only in the offline test entry; a deployment
     # never names them.
-    if "LINE_TEST_HOOKS" in config.get("vars", {}):
+    variables = config.get("vars", {})
+    if "LINE_TEST_HOOKS" in variables:
         raise ValueError("LINE_TEST_HOOKS is a test-only setting")
+    for name in PREVIEW_ONLY:
+        if name in variables and not preview:
+            raise ValueError(f"{name} is allowed only in the preview environment")
 
 
 def main() -> None:
@@ -33,9 +40,9 @@ def main() -> None:
     try:
         check_assets(config)
         check_vars(config)
-        for environment in config.get("env", {}).values():
+        for name, environment in config.get("env", {}).items():
             check_assets(environment)
-            check_vars(environment)
+            check_vars(environment, preview=name == "preview")
     except (AttributeError, TypeError):
         sys.exit("invalid Wrangler environment configuration")
     except ValueError as error:

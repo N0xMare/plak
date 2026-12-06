@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Render, provision and deploy the hosted Worker from an owner-private env file.
+
+The env file holds deployment identifiers (account, Access audiences, VPC
+service, hostname) and paths to secret files; this checkout holds none of
+them. Commands:
+
+    deploy.py render  ENV_FILE OUT_TOML        # write the Wrangler config
+    deploy.py secrets ENV_FILE OUT_TOML [--env preview]
+    deploy.py deploy  ENV_FILE OUT_TOML [--env preview] [--bundle DIR] [--prebuilt]
+
+`deploy` builds the bundle, checks the rendered config and runs `wrangler
+deploy`. Durable Object code updates stay deferred (the platform default):
+running objects keep the old build until they restart. This tool has no
+immediate-update option; that is an incident action taken by hand.
+
+Env file keys (KEY=VALUE, `#` comments). Production keys start `PLAK_HOST_`;
+the optional preview environment uses the same names with `PLAK_PREVIEW_`:
+
+    NAME                 Worker script name (required)
+    WORKERS_DEV          true to serve on workers.dev, else false
+    ROUTE                optional custom-domain pattern, e.g. host.example.com
+    ACCESS_ISSUER        https://<team>.cloudflareaccess.com
+    ACCESS_BROWSER_AUD   browser Access application audience
+    ACCESS_ADMIN_AUD     admin Access application audience
+    WEB_ORIGIN           https origin the browser uses
+    GATEWAY_SERVICE_ID   Workers VPC service of the credential gateway
+    ASSETS_DIR           optional absolute path to an operator web build
+    RUNNER_LINK_SCRIPT   optional runner-link Worker script name
+    GATEWAY_KEY_FILE     file holding the gateway caller key (secret)
+    ADMIN_CLIENT_ID_FILE file holding the owner's admin service-token client ID
+    HOME_TEST_HOOKS      preview only: `enabled` allows staged runner pins
+    ACCESS_BROWSER_SERVICE_CLIENT_ID  preview only: one scripted wire client
+
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` come from the process
+environment, as Wrangler reads them.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HOST = Path(__file__).resolve().parent
+COMPATIBILITY_DATE = "2026-11-29"
+PREFIXES = {"production": "PLAK_HOST_", "preview": "PLAK_PREVIEW_"}
+VARS = (
+    "ACCESS_ISSUER",
+    "ACCESS_BROWSER_AUD",
+    "ACCESS_ADMIN_AUD",
+    "WEB_ORIGIN",
+    "HOME_TEST_HOOKS",
+    "ACCESS_BROWSER_SERVICE_CLIENT_ID",
+)
+SECRETS = {"GATEWAY_KEY": "GATEWAY_KEY_FILE", "ACCESS_ADMIN_CLIENT_ID": "ADMIN_CLIENT_ID_FILE"}
+
+
+def read_env(path: Path) -> dict[str, str]:
+    values = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or not key.isidentifier():
+            sys.exit(f"{path}:{number}: expected KEY=VALUE")
+        values[key.strip()] = value.strip()
+    return values
+
+
+def settings(values: dict[str, str], environment: str) -> dict[str, str] | None:
+    prefix = PREFIXES[environment]
+    found = {key[len(prefix) :]: value for key, value in values.items() if key.startswith(prefix)}
+    if not found:
+        return None
+    if not found.get("NAME"):
+        sys.exit(f"{prefix}NAME is required")
+    if environment == "production":
+        for name in ("HOME_TEST_HOOKS", "ACCESS_BROWSER_SERVICE_CLIENT_ID"):
+            if name in found:
+                sys.exit(f"{prefix}{name} is allowed only in the preview environment")
+    return found
+
+
+def quote(value: str) -> str:
+    return json.dumps(value)
+
+
+def block(found: dict[str, str], table: str) -> list[str]:
+    """One environment's keys. `table` is "" for the top level."""
+    dot = table + "." if table else ""
+    lines = [
+        f"workers_dev = {'true' if found.get('WORKERS_DEV', 'false') == 'true' else 'false'}",
+        "preview_urls = false",
+    ]
+    if found.get("ROUTE"):
+        lines.append(f"routes = [{{ pattern = {quote(found['ROUTE'])}, custom_domain = true }}]")
+    lines += ["", f"[{dot}vars]"]
+    lines += [f"{name} = {quote(found[name])}" for name in VARS if found.get(name)]
+    if found.get("ASSETS_DIR"):
+        directory = Path(found["ASSETS_DIR"])
+        if not directory.is_absolute():
+            sys.exit("ASSETS_DIR must be absolute")
+        lines += [
+            "",
+            f"[{dot}assets]",
+            f"directory = {quote(str(directory))}",
+            'binding = "ASSETS"',
+            "run_worker_first = true",
+        ]
+    for binding, name in (("HOME", "Home"), ("TREE", "Tree"), ("LINE", "Line")):
+        lines += ["", f"[[{dot}durable_objects.bindings]]", f'name = "{binding}"', f'class_name = "{name}"']
+    if found.get("RUNNER_LINK_SCRIPT"):
+        lines += [
+            "",
+            f"[[{dot}durable_objects.bindings]]",
+            'name = "RUNNER_LINK"',
+            'class_name = "RunnerLink"',
+            f"script_name = {quote(found['RUNNER_LINK_SCRIPT'])}",
+        ]
+    lines += ["", f"[[{dot}migrations]]", 'tag = "v1"', 'new_sqlite_classes = ["Home", "Tree", "Line"]']
+    if found.get("GATEWAY_SERVICE_ID"):
+        lines += [
+            "",
+            f"[[{dot}vpc_services]]",
+            'binding = "GATEWAY"',
+            f"service_id = {quote(found['GATEWAY_SERVICE_ID'])}",
+        ]
+    return lines
+
+
+def render(values: dict[str, str], bundle: Path) -> str:
+    production = settings(values, "production")
+    if production is None:
+        sys.exit("the env file names no PLAK_HOST_ settings")
+    lines = [
+        "# Rendered by deploy/cloudflare/host/deploy.py; do not commit.",
+        f"name = {quote(production['NAME'])}",
+        f"main = {quote(str(bundle / 'worker.mjs'))}",
+        f'compatibility_date = "{COMPATIBILITY_DATE}"',
+    ]
+    lines += block(production, "")
+    preview = settings(values, "preview")
+    if preview is not None:
+        lines += ["", "[env.preview]", f"name = {quote(preview['NAME'])}"]
+        lines += block(preview, "env.preview")
+    return "\n".join(lines) + "\n"
+
+
+def wrangler(*arguments: str, stdin: str | None = None) -> None:
+    command = ["npx", "-y", "wrangler@4", *arguments]
+    result = subprocess.run(command, input=stdin, text=True, check=False)
+    if result.returncode != 0:
+        sys.exit(f"wrangler {arguments[0]} failed ({result.returncode})")
+
+
+def environment_args(environment: str) -> list[str]:
+    return ["--env", "preview"] if environment == "preview" else []
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("render", "secrets", "deploy"))
+    parser.add_argument("env_file", type=Path)
+    parser.add_argument("config", type=Path, help="rendered Wrangler TOML, outside the checkout")
+    parser.add_argument("--env", choices=("production", "preview"), default="production")
+    parser.add_argument("--bundle", type=Path, default=HOST / "target" / "worker")
+    parser.add_argument("--prebuilt", action="store_true", help="deploy --bundle as built")
+    args = parser.parse_args()
+    if args.config.resolve().is_relative_to(HOST.parents[2]):
+        sys.exit("write the rendered config outside the checkout")
+    values = read_env(args.env_file)
+    bundle = args.bundle.resolve()
+    args.config.write_text(render(values, bundle), encoding="utf-8")
+    os.chmod(args.config, 0o600)
+    found = settings(values, args.env)
+    if found is None:
+        sys.exit(f"the env file has no {args.env} settings")
+    if args.command == "render":
+        return
+    if args.command == "secrets":
+        for secret, key in SECRETS.items():
+            if not found.get(key):
+                continue
+            value = Path(found[key]).read_text(encoding="utf-8").strip()
+            wrangler(
+                "secret", "put", secret, "--config", str(args.config), *environment_args(args.env),
+                stdin=value,
+            )
+        return
+    env = dict(os.environ, PLAK_CLOUDFLARE_CONFIG=str(args.config))
+    if args.prebuilt:
+        if subprocess.run([sys.executable, str(HOST / "check-config.py"), str(args.config)], check=False).returncode:
+            sys.exit("rendered config refused")
+    elif subprocess.run(["sh", str(HOST / "build.sh"), str(bundle)], env=env, check=False).returncode != 0:
+        sys.exit("bundle build failed")
+    wrangler("deploy", "--config", str(args.config), *environment_args(args.env))
+
+
+if __name__ == "__main__":
+    main()

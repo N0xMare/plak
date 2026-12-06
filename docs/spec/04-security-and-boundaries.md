@@ -483,7 +483,10 @@ expiry passes. The host sets no cookie of its own. Objects are reachable
 only through the Worker's bindings. The browser application serves only
 GET/HEAD and the upgrade; CSP, framing, CORS and consent rules are those
 of §2.10. The web static build is an operator-supplied artifact deployed
-with the Worker, never checked into the repository.
+with the Worker, never checked into the repository. A preview deployment
+may name one Access service token as a browser principal for a scripted
+client and may stage a runner pin without pairing proof through the admin
+route; production configuration refuses both.
 
 **Admin ingress.** The admin route is home-owner authority, equivalent to
 editing the native home configuration, including the web allowlist and
