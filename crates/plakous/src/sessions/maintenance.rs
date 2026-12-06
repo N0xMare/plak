@@ -54,27 +54,6 @@ impl AgentSessions {
             .map_err(store_error)
     }
 
-    /// Inspects a deterministic spawn in an offline migration image.
-    ///
-    /// # Errors
-    /// Refuses inaccessible or corrupt evidence.
-    #[doc(hidden)]
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn inspect_spawn_genesis_sqlite(
-        path: &std::path::Path,
-        operation: &super::SessionOperationId,
-    ) -> Result<SpawnGenesis, AgentSessionsError> {
-        let genesis = Self::genesis_locator_for(operation)?;
-        super::store::SqliteSessionStore::inspect_spawn_genesis(
-            path,
-            genesis.session_ref(),
-            genesis.checkpoint_id(),
-            operation.as_str(),
-        )
-        .map(SpawnGenesis::from_store)
-        .map_err(store_error)
-    }
-
     /// Reads the revision to bind a child-retirement intent without changing runtime state.
     ///
     /// # Errors

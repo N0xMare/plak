@@ -1,28 +1,14 @@
 //! Evidence that a deterministic spawn's genesis never admitted work.
 
 use super::{
-    BranchRevision, CheckpointId, Connection, FeedChange, FeedPage, FeedSeq, NonZeroUsize, Path,
-    SessionRef, SessionRevision, SessionStoreError, SqliteSessionStore, admit_inspection_snapshot,
-    branch_row, feed, id, load_checkpoint, map_sqlite, ops, retirement_head, session_head,
+    BranchRevision, CheckpointId, Connection, FeedChange, FeedPage, FeedSeq, NonZeroUsize,
+    SessionRef, SessionRevision, SessionStoreError, branch_row, feed, id, load_checkpoint,
+    map_sqlite, ops, retirement_head, session_head,
 };
 use plakous_agent::internal::{FeedFact, RuntimeLifecycle, RuntimeTopology, SpawnGenesis};
 
 #[cfg(test)]
 mod tests;
-
-impl SqliteSessionStore {
-    pub(crate) fn inspect_spawn_genesis(
-        path: &Path,
-        selector: SessionRef,
-        genesis: CheckpointId,
-        operation: &str,
-    ) -> Result<SpawnGenesis, SessionStoreError> {
-        let connection = Self::open_inspection(path)?.ok_or(SessionStoreError::NotFound)?;
-        let db = connection.unchecked_transaction().map_err(map_sqlite)?;
-        admit_inspection_snapshot(&db)?;
-        inspect(&db, selector, genesis, operation)
-    }
-}
 
 pub(super) fn inspect(
     db: &Connection,

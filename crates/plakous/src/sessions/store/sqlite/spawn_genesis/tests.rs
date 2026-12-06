@@ -1,11 +1,11 @@
 use std::num::NonZeroU64;
-use std::path::Path;
 
 use plakous_agent::internal::{CreateSession, RuntimeDurability, SessionStore, Timestamp};
 use plakous_model::{BranchId, RunId, SessionId};
 use rusqlite::params;
 
 use super::*;
+use crate::sessions::store::SqliteSessionStore;
 use crate::sessions::store::integrity_fixture as fixture;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -43,9 +43,8 @@ async fn create_released(
     Ok((selector, genesis))
 }
 
-async fn check_both(
+async fn check(
     store: &SqliteSessionStore,
-    path: &Path,
     selector: SessionRef,
     genesis: CheckpointId,
     expected: SpawnGenesis,
@@ -57,11 +56,6 @@ async fn check_both(
         expected,
         "store actor"
     );
-    assert_eq!(
-        SqliteSessionStore::inspect_spawn_genesis(path, selector, genesis, OPERATION)?,
-        expected,
-        "offline inspector"
-    );
     Ok(())
 }
 
@@ -72,9 +66,8 @@ async fn spawn_genesis_refuses_integrity_checked_non_genesis_feed_shapes() -> Te
         let path = root.path().join("runtime.sqlite3");
         let store = SqliteSessionStore::open(&path)?;
         let (selector, genesis) = create_released(&store, 28_100, 0).await?;
-        check_both(
+        check(
             &store,
-            &path,
             selector,
             genesis,
             SpawnGenesis::Unstarted(SessionRevision::INITIAL),
@@ -135,7 +128,7 @@ async fn spawn_genesis_refuses_integrity_checked_non_genesis_feed_shapes() -> Te
                 tx.commit().map_err(map_sqlite)
             })
             .await?;
-        check_both(&store, &path, selector, genesis, SpawnGenesis::Other).await?;
+        check(&store, selector, genesis, SpawnGenesis::Other).await?;
     }
     Ok(())
 }
@@ -147,9 +140,8 @@ async fn spawn_genesis_refuses_each_other_retained_authority() -> TestResult {
     let store = SqliteSessionStore::open(&path)?;
     let (selector, genesis) = create_released(&store, 28_200, 0).await?;
     let (history_selector, history_genesis) = create_released(&store, 28_300, 1).await?;
-    check_both(
+    check(
         &store,
-        &path,
         history_selector,
         history_genesis,
         SpawnGenesis::Other,
@@ -157,7 +149,7 @@ async fn spawn_genesis_refuses_each_other_retained_authority() -> TestResult {
     .await?;
 
     let clean = SpawnGenesis::Unstarted(SessionRevision::INITIAL);
-    check_both(&store, &path, selector, genesis, clean).await?;
+    check(&store, selector, genesis, clean).await?;
     let db = Connection::open(&path)?;
     db.execute(
         "INSERT INTO commit_receipts
@@ -166,12 +158,12 @@ async fn spawn_genesis_refuses_each_other_retained_authority() -> TestResult {
          FROM create_receipts WHERE session_id=?1",
         [id(selector.session_id())],
     )?;
-    check_both(&store, &path, selector, genesis, SpawnGenesis::Other).await?;
+    check(&store, selector, genesis, SpawnGenesis::Other).await?;
     db.execute(
         "DELETE FROM commit_receipts WHERE session_id=?1",
         [id(selector.session_id())],
     )?;
-    check_both(&store, &path, selector, genesis, clean).await?;
+    check(&store, selector, genesis, clean).await?;
 
     // Retain an extra checkpoint under the target session without changing
     // its selected branch, receipt, or feed.
@@ -179,6 +171,6 @@ async fn spawn_genesis_refuses_each_other_retained_authority() -> TestResult {
         "UPDATE checkpoints SET session_id=?1 WHERE checkpoint_id=?2",
         params![id(selector.session_id()), id(history_genesis)],
     )?;
-    check_both(&store, &path, selector, genesis, SpawnGenesis::Other).await?;
+    check(&store, selector, genesis, SpawnGenesis::Other).await?;
     Ok(())
 }
