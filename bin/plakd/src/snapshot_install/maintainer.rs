@@ -26,17 +26,6 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
-    pub(crate) fn parse(bytes: &[u8]) -> CliResult<Self> {
-        let manifest: Self = serde_json::from_slice(bytes)
-            .map_err(|_| fail("invalid maintainer snapshot manifest"))?;
-        check(
-            shipping::canonical(&manifest)? == bytes,
-            "noncanonical maintainer snapshot manifest",
-        )?;
-        manifest.validate()?;
-        Ok(manifest)
-    }
-
     pub(super) fn from_build(
         path: &Path,
         files: &BTreeMap<String, FileFacts>,

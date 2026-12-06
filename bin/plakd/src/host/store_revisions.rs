@@ -37,7 +37,7 @@ pub(super) fn upgrade_stopped(
         return Ok(());
     }
     // Exclude pre-existing embedded writers before taking either SQLite lock.
-    let _admission = crate::writers::exclusive_writer(paths)?;
+    let _admission = crate::writers::admission(paths, true)?;
     let databases = databases(paths);
     let locks = databases
         .iter()

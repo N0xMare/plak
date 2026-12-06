@@ -5,11 +5,7 @@
 filter = "test(host_skeleton::restart::)"
 
 [predecessor]
-filter = '''
-test(host_skeleton::predecessor::)
-| test(=store_cut::activation::tests::pinned_predecessor_backup_reopens_through_the_cut_and_rollback)
-| test(=store_cut::activation::tests::pinned_predecessor_cannot_start_or_create_state_after_promotion)
-'''
+filter = "test(host_skeleton::predecessor::)"
 
 [ledger-retirement]
 filter = '''

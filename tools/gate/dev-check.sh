@@ -192,12 +192,6 @@ predecessor_source=()
 if [[ -n "${PLAK_PREDECESSOR_SOURCE_ARCHIVE:-}" ]]; then
   predecessor_source=(--source-archive "$PLAK_PREDECESSOR_SOURCE_ARCHIVE")
 fi
-store_cut_source=(--store-cut)
-if [[ -n "${PLAK_STORE_CUT_SOURCE_ARCHIVE:-}" ]]; then
-  store_cut_source+=(--source-archive "$PLAK_STORE_CUT_SOURCE_ARCHIVE")
-fi
-needs_store_cut=false
-if [[ "$(uname -s)" == Linux ]]; then needs_store_cut=true; fi
 
 prepare_predecessor() {
   local name=$1
@@ -806,35 +800,22 @@ run_group() {
       fi
       return "$durability_status" ;;
     tests-install)
-      local predecessor cut_source=''
+      local predecessor
       if [[ ! -s "$group_spool/predecessor.path" ]] \
         || ! read -r predecessor <"$group_spool/predecessor.path" || [[ ! -d "$predecessor" ]]; then
         echo 'tests-install requires the pinned predecessor build' >&2
         return 1
       fi
-      if [[ "$needs_store_cut" == true ]] && {
-        [[ ! -s "$group_spool/store-cut.path" ]] \
-          || ! read -r cut_source <"$group_spool/store-cut.path" || [[ ! -d "$cut_source" ]]
-      }; then
-        echo 'tests-install requires the pinned store-cut source build' >&2
-        return 1
-      fi
       if [[ ${#install_filter[@]} -gt 0 ]]; then
-        local digest cut_digest=none
+        local digest
         digest="$(python3 tools/gate/install_shards.py predecessor "$predecessor/manifest.json")" || return
-        if [[ -n "$cut_source" ]]; then
-          cut_digest="$(python3 tools/gate/install_shards.py predecessor "$cut_source/manifest.json")" || return
-        fi
-        echo "== install shard: $PLAK_INSTALL_SHARD predecessor=$digest store-cut=$cut_digest =="
+        echo "== install shard: $PLAK_INSTALL_SHARD predecessor=$digest =="
       fi
-      PLAK_INSTALL_PREDECESSOR="$predecessor" PLAK_STORE_CUT_SOURCE="$cut_source" \
+      PLAK_INSTALL_PREDECESSOR="$predecessor" \
         run_weighted_lane install ${install_filter[@]+"${install_filter[@]}"} ;;
     predecessor-build)
       if [[ ! -s "$group_spool/predecessor.path" ]]; then
-        prepare_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"} || return
-      fi
-      if [[ "$needs_store_cut" == true && ! -s "$group_spool/store-cut.path" ]]; then
-        prepare_predecessor store-cut "${store_cut_source[@]}"
+        prepare_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"}
       fi ;;
     contracts)
       echo "== crates.io cohort packaging rehearsal =="
@@ -962,9 +943,6 @@ if selected contracts; then compile_only+=(contracts); fi
 if selected tests-install; then
   missing_predecessor=false
   check_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"} || missing_predecessor=true
-  if [[ "$needs_store_cut" == true ]]; then
-    check_predecessor store-cut "${store_cut_source[@]}" || missing_predecessor=true
-  fi
   if [[ "$missing_predecessor" == true ]]; then
     if ((${#install_filter[@]} > 0)); then
       run_timed predecessor-build

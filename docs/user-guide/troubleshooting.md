@@ -752,13 +752,7 @@ automatically.
 
 Each plakd build keeps its state in `~/.plak/state/<format key>/`, where the
 key names the database schemas and runtime format it reads, for example
-`r28.e39.p40`. For the declared generation-40 cut, a predecessor home
-reports `offline_cut_required` until explicitly migrated.
-`offline_cut_not_activated` means a staged transfer is not yet native
-authority; use `plakd store cut-status` and the stopped migration procedure.
-`offline_cut_atomic_exchange_unavailable` means the cut needs Linux and an
-atomic-exchange filesystem; do not substitute a manual move.
-On macOS, keep using the predecessor or use the
+`r28.e39.p40`. To carry sessions from an older key, use the
 [portable migration procedure](host-service.md#offline-migration-at-a-format-cut)
 to import into a separate home before pruning the old state. Portable
 imports do not preserve exact tree or runtime identities.

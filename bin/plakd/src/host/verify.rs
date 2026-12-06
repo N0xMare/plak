@@ -32,7 +32,6 @@ pub(super) fn serve(paths: &PlakPaths, socket: &Path) -> CliResult<ProcessOutcom
     let binary = crate::build_identity::known_binary_id().unwrap_or_else(|| "unknown".into());
     let _home = super::lock::HostLock::take_home_only(paths, &binary)?;
     let _writers = crate::writers::admission(paths, true)?;
-    crate::home::state::refuse_unqualified_cut(paths).map_err(CliFailure::new)?;
     super::legacy_upgrade::refuse_unresolved(paths)?;
     for directory in [paths.state_root(), paths.state_dir()] {
         if !std::fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {

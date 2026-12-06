@@ -148,7 +148,7 @@ pub(crate) fn abort_child_retirement(
     }
     paths.ensure_private_state_home().map_err(CliFailure::new)?;
     let _host = lock::HostLock::take_home(paths, crate::build_identity::binary_id())?;
-    let _writers = crate::writers::exclusive_writer(paths)?;
+    let _writers = crate::writers::admission(paths, true)?;
     crate::store::revisions::refuse_incompatible(paths).map_err(CliFailure::new)?;
     let store = crate::store::tree::open_tree_store(paths).map_err(CliFailure::new)?;
     let mut tree = store
@@ -194,14 +194,11 @@ fn serve_host(services: &Services, command: &HostCommand) -> CliResult<ProcessOu
     let _ = services.child_retirement_policy()?;
     runtime.block_on(refuse_external_gateway(services, &custody))?;
     paths.ensure_private_state_home().map_err(CliFailure::new)?;
-    crate::home::state::refuse_unqualified_cut(paths).map_err(CliFailure::new)?;
     crate::store::revisions::refuse_incompatible(paths).map_err(CliFailure::new)?;
     paths.ensure_layout().map_err(CliFailure::new)?;
     let binary = crate::build_identity::known_binary_id().unwrap_or_else(|| "unknown".into());
     let (home, state) = lock::HostLock::take_home(paths, &binary)?;
     let ownership = HostOwnership { state, home };
-    crate::home::state::refuse_unqualified_cut(paths).map_err(CliFailure::new)?;
-    crate::store_cut::activation::mark_writer(paths)?;
     legacy_upgrade::refuse_unresolved(paths)?;
     let stores_pending = store_revisions::pending(paths)?;
     let web_policy = command

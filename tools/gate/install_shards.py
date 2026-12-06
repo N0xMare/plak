@@ -16,7 +16,6 @@ FAMILIES = {
 }
 TARGET = "x86_64-unknown-linux-musl"
 PIN_PATH = "bin/plakd/install-predecessor"
-CUT_PIN_PATH = "bin/plakd/store-cut-source"
 IMAGE_ID = r"[0-9a-f]{40}:[0-9a-f]{64}"
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PASS = re.compile(r"^\s*PASS\s+\[\s*[\d.]+s\]\s+(.+)$", re.M)
@@ -74,15 +73,12 @@ def read_log(path, commit, tree, group, shard=""):
         raise ValueError(f"{path}: unclean nextest result")
     row = {"sha256": hashlib.sha256(raw).hexdigest(), "tests": len(tests)}
     if shard:
-        ((predecessor, store_cut),) = re.findall(
-            rf"^== install shard: {shard} predecessor=({IMAGE_ID}) store-cut=({IMAGE_ID}) ==$",
-            text,
-            re.M,
+        (predecessor,) = re.findall(
+            rf"^== install shard: {shard} predecessor=({IMAGE_ID}) ==$", text, re.M
         )
         if re.findall(r"^== group: (tests-\w+) ==$", text, re.M) != ["tests-install"]:
             raise ValueError(f"{path}: did not run the install profile")
         row["predecessor"] = predecessor
-        row["store_cut_source"] = store_cut
     else:
         if (
             re.findall(r"^== group: ([\w-]+) ==$", text, re.M)
@@ -94,23 +90,20 @@ def read_log(path, commit, tree, group, shard=""):
     return row, set(tests)
 
 
-def verify(commit, tree, predecessor, store_cut, preflight, logs):
+def verify(commit, tree, predecessor, preflight, logs):
     if set(logs) != set(SHARDS):
         raise ValueError("install evidence needs each shard exactly once")
     preparation, expected = read_log(preflight, commit, tree, "install-preflight")
-    seen, images, cut_images, rows = set(), set(), set(), {}
+    seen, images, rows = set(), set(), {}
     for shard in SHARDS:
         row, tests = read_log(logs[shard], commit, tree, "install", shard)
         if seen & tests:
             raise ValueError(f"{shard}: overlaps a prior install shard")
         seen.update(tests)
         images.add(row.pop("predecessor"))
-        cut_images.add(row.pop("store_cut_source"))
         rows[shard] = row
     if len(images) != 1 or not next(iter(images)).startswith(predecessor + ":"):
         raise ValueError("install shards did not share the pinned predecessor images")
-    if len(cut_images) != 1 or not next(iter(cut_images)).startswith(store_cut + ":"):
-        raise ValueError("install shards did not share the pinned store-cut source images")
     if seen != expected:
         raise ValueError(
             f"install inventory mismatch: missing={sorted(expected - seen)[:8]}, "
@@ -122,7 +115,6 @@ def verify(commit, tree, predecessor, store_cut, preflight, logs):
         tree=tree,
         target=TARGET,
         predecessor=images.pop(),
-        store_cut_source=cut_images.pop(),
         preparation=preparation,
         shards=rows,
         tests=len(seen),
@@ -135,13 +127,9 @@ def git(*argv):
 
 def pinned_predecessor(commit):
     # Read the tracked target, not the bytes of the .config symlink.
-    return revision_pin(commit, PIN_PATH)
-
-
-def revision_pin(commit, path):
-    pin = git("show", f"{commit}:{path}")
+    pin = git("show", f"{commit}:{PIN_PATH}")
     if not re.fullmatch(r"[0-9a-f]{40}", pin):
-        raise ValueError(f"invalid image revision pin: {path}")
+        raise ValueError(f"invalid image revision pin: {PIN_PATH}")
     return pin
 
 
@@ -170,13 +158,10 @@ def main():
             commit = git("rev-parse", "--verify", "--end-of-options", f"{args.commit}^{{commit}}")
             tree = git("rev-parse", f"{commit}^{{tree}}")
             pin = pinned_predecessor(commit)
-            cut_pin = revision_pin(commit, CUT_PIN_PATH)
             if args.command == "smoke":
                 row, _ = read_log(args.log, commit, tree, "install-restart-smoke", "restart")
                 if not row["predecessor"].startswith(pin + ":"):
                     raise ValueError("install smoke did not use the pinned predecessor")
-                if not row["store_cut_source"].startswith(cut_pin + ":"):
-                    raise ValueError("install smoke did not use the pinned store-cut source")
                 return
             logs = {}
             for entry in args.logs:
@@ -184,7 +169,7 @@ def main():
                 if name in logs:
                     raise ValueError(f"duplicate shard: {name}")
                 logs[name] = Path(path)
-            print(json.dumps(verify(commit, tree, pin, cut_pin, args.preflight, logs), indent=2))
+            print(json.dumps(verify(commit, tree, pin, args.preflight, logs), indent=2))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
 

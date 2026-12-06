@@ -510,7 +510,7 @@ Production install requires exact-tree Linux batch and complete Linux
 install tier on shipped musl, including artifact linkage and the whole
 install profile. A merged receipt is equivalent only when it verifies
 complete disjoint profile coverage and unscoped install preparation on
-the same tree, with the same verified predecessor and store-cut source images across
+the same tree, with the same verified predecessor images across
 shards. Mac deployment or RC also requires exact-tree
 `install-checks`. An offline Mac runner stays disconnected until
 qualified and deployed. No prior-tree install evidence. Detached Mac
@@ -520,12 +520,11 @@ only as allowed by chapter 05 §1.
 
 Pin the deployed predecessor in `.config/install-predecessor` before
 gating; advance it after the cut to the revision actually deployed, not
-an evidence commit. The historical store-cut source stays pinned separately
-as the install predecessor advances. Build the predecessor's matched host/workers
+an evidence commit. Build the predecessor's matched host/workers
 with the candidate toolchain and predecessor lockfile. Offline container archive and caches
 must verify source and dependencies even on a hit; require matching
 revision/target/toolchain/recipe/executable digests. Missing input fails.
-Keep both pinned images and the most recent unpinned revision.
+Keep the pinned image and the most recent unpinned revision.
 
 Require strict full/merged crash-sweep evidence on the shipped target
 for the candidate, or main first-parent ancestor within 24 hours with

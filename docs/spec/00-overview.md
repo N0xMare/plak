@@ -217,10 +217,7 @@ epoch component at the last declared cut, separate from the writer epoch
 (chapter 02 §2.5). Batch incompatible stored-format changes into declared
 cuts. Running host upgrades stay within their current key. Migrate across
 keys offline, never by opening a foreign key as native session authority.
-Settled export and import is the portable carrier. For the product-generation
-40 cut only, a private offline transfer carries the sealed unchanged L0 image
-from the exact generation-39 source cohort together with schema-bound
-product and tree rows (chapter 02 §2.5.1).
+Settled export and import is the portable carrier (chapter 02 §2.5.1).
 
 The first exception is the session export document. A build MUST import
 export documents of its own version and of the immediately previous version;

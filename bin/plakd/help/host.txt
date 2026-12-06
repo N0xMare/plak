@@ -30,7 +30,7 @@ starting a host or session.
 --verify-only serves Welcome and saved directory rows on a new private
 socket outside PLAK_HOME. It needs a checkpointed product store and opens
 no sessions.
-Stop it before starting the ordinary service or rolling back the cut.
+Stop it before starting the ordinary service.
 
 An upgrade is a restart: stop the host through its service and start the new
 build on the same stores. The stop hands every resident session off within

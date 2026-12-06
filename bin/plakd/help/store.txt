@@ -1,15 +1,8 @@
-plakd store — SQLite backup, rehearsal and offline cut
+plakd store — SQLite backup and rehearsal
 
 USAGE:
   plakd store backup <directory> [--stopped] [--budget-secs <seconds>]
   plakd store rehearse --into <directory>
-  plakd store stage-cut --backup <directory> --source-artifact <directory>
-                       --manifest-sha256 <digest> --into <directory>
-  plakd store promote-cut --from <directory> --transfer-sha256 <digest>
-  plakd store cut-status
-  plakd store abort-cut
-  plakd store rollback-cut [--discard-candidate]
-  plakd store retire-cut --yes
 
 Copy the runtime and product databases at a shared point in time.
 Use a new directory outside PLAK_HOME under a parent you own. The private
@@ -21,22 +14,8 @@ and applies this build's pending revisions to the copies; the live stores are
 only read. <directory> must be new and directly under the product home. Pass
 <directory>/stores to session check-binding or check-reopen as --store-probe.
 
-For the declared Linux-only cut, stage-cut qualifies a stopped backup and
-promote-cut activates the approved transfer. cut-status reports the durable
-phase and leftover private scratch. abort-cut ends an unexchanged promotion.
-rollback-cut restores the retained predecessor only before candidate work.
-retire-cut permanently removes the retained predecessor. Follow the stopped
-procedure in the operator guide.
-
 OPTIONS:
   --stopped                Require host and standalone writer vacancy during backup
-  --into <directory>       New rehearsal or staging directory
+  --into <directory>       New rehearsal directory
   --budget-secs <seconds>  Maximum seconds to spend copying before timing out
                            (default: 600; override with PLAK_STORE_BACKUP_BUDGET_SECS)
-  --from <directory>       Qualified staged transfer directory
-  --backup <directory>     Stopped predecessor backup for staging
-  --source-artifact <directory>  Pinned cut source release or maintainer snapshot
-  --manifest-sha256 <digest>  Approved SHA-256 of the backup manifest
-  --transfer-sha256 <digest>  Approved SHA-256 of transfer.json
-  --discard-candidate      Abandon candidate authority only if work did not dispatch
-  --yes                    Confirm permanent predecessor retirement

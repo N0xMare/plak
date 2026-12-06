@@ -1562,7 +1562,6 @@ fn only_the_projector_commit_writes_view_tables() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let own = manifest.join("../../crates/hosting/plakd-core/src/hosted/product/views.rs");
     let own_tests = manifest.join("src/store/views/tests.rs");
-    let offline_source_fixture = manifest.join("src/store_cut/tests.rs");
     let mut offenders = Vec::new();
     let mut stack = vec![
         manifest.join("src"),
@@ -1578,7 +1577,6 @@ fn only_the_projector_commit_writes_view_tables() {
         if path.extension().is_none_or(|extension| extension != "rs")
             || path.canonicalize().unwrap() == own.canonicalize().unwrap()
             || path == own_tests
-            || path == offline_source_fixture
         {
             continue;
         }

@@ -941,9 +941,5 @@ fn tombstone_id(path: &Path) -> Option<String> {
     (id.to_string() == name).then(|| name.to_owned())
 }
 
-pub(crate) fn valid_deleted_artifact(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Artifacts>(bytes).is_ok()
-}
-
 #[cfg(test)]
 mod tests;

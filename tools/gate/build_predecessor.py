@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and cache the install predecessor or historical store-cut test images."""
+"""Build and cache the install predecessor test images."""
 
 import argparse
 import fcntl
@@ -22,8 +22,8 @@ CACHE_VERSION = 3
 MANIFEST = "manifest.json"
 
 
-def revision(store_cut=False):
-    path = "bin/plakd/store-cut-source" if store_cut else ".config/install-predecessor"
+def revision():
+    path = ".config/install-predecessor"
     pin = (ROOT / path).read_text()
     if not re.fullmatch(r"[0-9a-f]{40}\n", pin):
         raise ValueError(f"expected one full Git revision in {path}")
@@ -133,12 +133,12 @@ def verify_image(binary, rev):
         raise ValueError("predecessor image did not report the pinned source and test build")
 
 
-def prune_revisions(root, rev, other_rev):
+def prune_revisions(root, rev):
     previous = sorted(
         (
             path
             for path in root.iterdir()
-            if path.name not in (rev, other_rev)
+            if path.name != rev
             and not path.is_symlink()
             and path.is_dir()
             and re.fullmatch(r"[0-9a-f]{40}", path.name)
@@ -150,7 +150,7 @@ def prune_revisions(root, rev, other_rev):
         shutil.rmtree(path)
 
 
-def build(root, cache, channel, target_args, args, rev, source_archive, *, other_rev):
+def build(root, cache, channel, target_args, args, rev, source_archive):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -202,7 +202,7 @@ def build(root, cache, channel, target_args, args, rev, source_archive, *, other
             cache.parent.mkdir(parents=True, exist_ok=True)
             publish.rename(cache)
         os.utime(root / rev, None)
-        prune_revisions(root, rev, other_rev)
+        prune_revisions(root, rev)
         print(
             f"== predecessor {rev}: cold build ({time.monotonic() - started:.2f} s) ==",
             file=sys.stderr,
@@ -219,14 +219,11 @@ def main():
     archive_mode.add_argument("--write-archive", type=Path)
     archive_mode.add_argument("--source-archive", type=Path)
     parser.add_argument("--check", action="store_true", help="report a cache hit without building")
-    parser.add_argument(
-        "--store-cut", action="store_true", help="use the historical cut source pin"
-    )
     args = parser.parse_args()
     if args.check and args.write_archive is not None:
         parser.error("--check cannot be used with --write-archive")
     try:
-        rev = revision(args.store_cut)
+        rev = revision()
         if args.write_archive is not None:
             archive(args.write_archive, rev)
             return
@@ -241,18 +238,7 @@ def main():
             print(f"== predecessor {rev}: cache hit ==", file=sys.stderr)
             print(cache)
             return
-        print(
-            build(
-                root,
-                cache,
-                channel,
-                target_args,
-                recipe,
-                rev,
-                args.source_archive,
-                other_rev=revision(not args.store_cut),
-            )
-        )
+        print(build(root, cache, channel, target_args, recipe, rev, args.source_archive))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(
             f"install suite requires a build of its pinned predecessor: {error}"

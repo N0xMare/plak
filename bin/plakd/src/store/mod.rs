@@ -381,8 +381,6 @@ impl ProductStore {
                 "the rehearsal product store is read-only",
             ));
         }
-        crate::home::state::refuse_unqualified_cut(paths)
-            .map_err(ProductStoreOpenError::unavailable)?;
         paths
             .ensure_layout()
             .map_err(ProductStoreOpenError::unavailable)?;

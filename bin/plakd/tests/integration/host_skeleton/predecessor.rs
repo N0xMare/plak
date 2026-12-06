@@ -1,6 +1,6 @@
 //! The restart-upgrade path from a literal production predecessor, without
 //! test overrides: planned stop of the predecessor, stopped backup, start of
-//! the candidate on the same stores, or refusal at an offline format cut.
+//! the candidate on the same stores.
 
 use super::*;
 use crate::gateway_process::GatewayProcess;
@@ -22,8 +22,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 mod browser;
-#[cfg(target_os = "linux")]
-mod cut;
 mod source;
 use browser::Browser;
 
@@ -55,30 +53,10 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
 
     let (old_facts, new_facts) = probe_pair(&fixture, &old, &candidate);
     let new_id = binary_id(&fixture, &candidate);
-    if old_facts["state_key"] != new_facts["state_key"] {
-        let mut source = start_host(
-            &fixture,
-            &old,
-            Startup::Predecessor,
-            &paired,
-            &socket,
-            &workspace,
-        );
-        let refusal = fixture
-            .base_command_from(&candidate)
-            .arg("host")
-            .output()
-            .unwrap();
-        assert!(!refusal.status.success(), "{refusal:?}");
-        assert!(
-            String::from_utf8_lossy(&refusal.stderr).contains("offline_cut_required"),
-            "{refusal:?}"
-        );
-        assert!(!PlakPaths::explicit(fixture.home()).state_dir().exists());
-        Client::connect_at_version(&source.socket, source_wire_version(&fixture, &old));
-        stop(&mut source);
-        return;
-    }
+    assert_eq!(
+        old_facts["state_key"], new_facts["state_key"],
+        "running host upgrades are same-key; pin a same-key install predecessor"
+    );
     let same_runner_protocol = old_facts["runner"]["protocol"] == new_facts["runner"]["protocol"];
     seed_script(&fixture, &script, !same_runner_protocol);
 

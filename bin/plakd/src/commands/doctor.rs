@@ -21,7 +21,6 @@ pub(crate) fn run_doctor(
     stdout: &mut dyn io::Write,
 ) -> CliResult<ProcessOutcome> {
     let paths = services.paths()?;
-    let _cut = crate::store_cut::activation::doctor_guard(paths)?;
     let doctor_paths = product_doctor::DoctorPaths::under(paths.home().to_path_buf());
     let loaded = product_config::ProductConfig::load(paths);
     let config = product_doctor::inspect_config(&paths.config_file(), |_| {

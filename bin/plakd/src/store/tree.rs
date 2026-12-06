@@ -119,7 +119,6 @@ pub fn open_tree_store(paths: &PlakPaths) -> Result<SqliteTreeStore, String> {
     if paths.probing_stores() {
         return Err("the rehearsal tree store is read-only".to_owned());
     }
-    crate::home::state::refuse_unqualified_cut(paths)?;
     paths.ensure_layout()?;
     bind_custody_host(paths)?;
     let store = SqliteTreeStore::open(&paths.product_database())

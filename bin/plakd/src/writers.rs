@@ -11,32 +11,10 @@ use crate::{CliFailure, CliResult};
 /// standalone writer and this build fence each other.
 const LOCK: &str = "run/upgrade-admission.lock";
 
-/// Exclusive admission for callers that actually intend to modify native
-/// authority. Cut operations and stopped backups take a vacancy lock only.
-pub(crate) fn exclusive_writer(paths: &crate::home::paths::PlakPaths) -> CliResult<std::fs::File> {
-    let lock = admission(paths, true)?;
-    crate::store_cut::activation::mark_writer(paths)?;
-    Ok(lock)
-}
-
 pub(crate) fn admission(
     paths: &crate::home::paths::PlakPaths,
     exclusive: bool,
 ) -> CliResult<std::fs::File> {
-    let lock = take(paths, exclusive)?;
-    if !exclusive {
-        crate::store_cut::activation::mark_writer(paths)?;
-    }
-    Ok(lock)
-}
-
-/// A diagnostic that may create SQLite sidecars must exclude a cut without
-/// marking the candidate as writable.
-pub(crate) fn inspect(paths: &crate::home::paths::PlakPaths) -> CliResult<std::fs::File> {
-    take(paths, false)
-}
-
-fn take(paths: &crate::home::paths::PlakPaths, exclusive: bool) -> CliResult<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
     use std::os::unix::fs::MetadataExt as _;
     crate::commands::runner::private_directory(&paths.home().join("run"))?;

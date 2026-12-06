@@ -25,8 +25,7 @@ PATHS = {
     "all": r"(?:Cargo\.(?:lock|toml)$|tools/dev/crash[_-]sweep[^/]*\.py$|"
     r"bin/plakd/(?:src/test_hooks[./]|tests/integration/crash_sweep/shard_inventory\.json$))",
     "smoke": r"(?:\.config/(?:nextest(?:-install)?\.toml|install-predecessor)$|"
-    r"bin/plakd/(?:(?:install-predecessor|store-cut-source)$|src/(?:store_cut/(?:activation/|(?:artifacts|evidence|identities|tests)[./])|"
-    r"store/(?:views|directory(?:_projection)?|acknowledgements|tests)[./])|"
+    r"bin/plakd/(?:install-predecessor$|src/store/(?:views|directory(?:_projection)?|acknowledgements|tests)[./]|"
     r"tests/integration/(?:crash_sweep/|host_skeleton/predecessor[./]))|"
     r"tests/harnesses/offline-crash/(?:tests/|src/fixture/))",
     "wire": r"(?:crates/hosting/(?:host-protocol/src/(?:wire|wire_identity_goldens)[./]|plakd-wire-types/|"
@@ -49,7 +48,7 @@ PATHS = {
     r"hosting/plakd-core/src/hosted/(?:agent/(?:recovery[./]|children/reopen(?:[._/]))|driver/reopen[./]|"
     r"runtime/(?:host_loop/recover|reopen|recover_tests)[./])))",
     "store": r"(?:bin/plakd/(?:src/(?:store\.(?:rs)$|store/(?!views[./]|directory(?:_projection)?[./]|"
-    r"acknowledgements[./]|tests[./])|store_cut(?:\.rs$|/(?:activation\.rs$|settled[./]))|"
+    r"acknowledgements[./]|tests[./])|"
     r"(?:store_backup|host/store_revisions|commands/session_delete_tests)[./])|"
     r"tests/integration/host_skeleton/retirement[./])|"
     r"crates/(?:plakous/src/sessions/store[./]|core/agent/src/(?:store|session/store|checkpoint_bundle|runtime/(?:durable/store|checkpoint))[./]))",

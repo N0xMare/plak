@@ -461,9 +461,6 @@ enum TopCommand {
         /// Also scan and verify every retained runtime record.
         #[arg(long)]
         audit_runtime: bool,
-        /// Check the sealed cut candidate without creating SQLite sidecars.
-        #[arg(long, requires = "json", conflicts_with = "audit_runtime")]
-        verify_cut: bool,
     },
     /// Back up the current runtime and product stores.
     Store {
@@ -1026,38 +1023,6 @@ enum StoreAction {
         #[arg(long)]
         into: std::path::PathBuf,
     },
-    /// Stage a verified offline generation-cut candidate outside native state.
-    StageCut {
-        #[arg(long)]
-        backup: std::path::PathBuf,
-        #[arg(long)]
-        source_artifact: std::path::PathBuf,
-        #[arg(long)]
-        manifest_sha256: String,
-        #[arg(long)]
-        into: std::path::PathBuf,
-    },
-    /// Activate an approved stopped-store transfer.
-    PromoteCut {
-        #[arg(long)]
-        from: std::path::PathBuf,
-        #[arg(long)]
-        transfer_sha256: String,
-    },
-    /// Restore the retained predecessor state after a cut.
-    RollbackCut {
-        #[arg(long)]
-        discard_candidate: bool,
-    },
-    /// Close a prepared promotion before the state-key exchange.
-    AbortCut,
-    /// Permanently remove the retained predecessor after promotion.
-    RetireCut {
-        #[arg(long)]
-        yes: bool,
-    },
-    /// Show the durable activation or rollback state.
-    CutStatus,
 }
 
 #[derive(Debug, Subcommand)]

@@ -33,8 +33,7 @@ fn restart_upgrade_verbs_parse_and_the_handoff_verbs_are_gone() {
         parse(args(&["doctor", "--json"])).unwrap(),
         Command::Doctor {
             json: true,
-            audit_runtime: false,
-            verify_cut: false
+            audit_runtime: false
         }
     ));
     assert!(matches!(
@@ -892,8 +891,7 @@ fn product_command_argv_matrix() {
                 c,
                 Command::Doctor {
                     json: false,
-                    audit_runtime: false,
-                    verify_cut: false
+                    audit_runtime: false
                 }
             )
         }),

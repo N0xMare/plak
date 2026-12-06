@@ -67,7 +67,7 @@ BUILDS = [
 
 
 class DevCheckWorkerTests(unittest.TestCase):
-    predecessor_count = 2 if sys.platform == 'linux' else 1
+    predecessor_count = 1
 
     def test_batch_and_install_reuse_distinct_subsets_of_full(self):
         for tier, groups in (
@@ -154,8 +154,6 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.worker = self.root / "custom target" / "host-triple" / "debug" / "plakous-py-host"
         self.predecessor = self.root / 'predecessor images'
         self.predecessor.mkdir()
-        self.cut_source = self.root / 'cut source images'
-        self.cut_source.mkdir()
         # The gate probes the wasm target in the sysroot; other rustc calls are real.
         self.sysroot = self.root / 'sysroot'
         (self.sysroot / 'lib/rustlib/wasm32-unknown-unknown/lib').mkdir(parents=True)
@@ -166,7 +164,6 @@ class DevCheckWorkerTests(unittest.TestCase):
             GATE_CALLS=str(self.log),
             GATE_WORKER=str(self.worker),
             GATE_PREDECESSOR=str(self.predecessor),
-            GATE_STORE_CUT_SOURCE=str(self.cut_source),
             CARGO_TARGET_DIR=str(self.root / 'custom target'),
             CARGO_BUILD_TARGET='host-triple',
             GATE_SYSROOT=str(self.sysroot),
@@ -177,7 +174,6 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.env.pop('PLAK_MCP_SERVER', None)
         self.env.pop('PLAK_TEST_BINARY', None)
         self.env.pop('PLAK_INSTALL_PREDECESSOR', None)
-        self.env.pop('PLAK_STORE_CUT_SOURCE', None)
         self.env.pop('PLAK_NEXTEST_PARTITION', None)
         self.env.pop('PLAK_BATCH_BASE', None)
         self.env.pop('GATE_REAL_PROCESS_GUARD', None)
@@ -210,7 +206,6 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(args=args, worker=os.environ.get('PLAK_PY_HOST'),
                              jobs=os.environ.get('CARGO_BUILD_JOBS'),
                              predecessor=os.environ.get('PLAK_INSTALL_PREDECESSOR'),
-                             cut_source=os.environ.get('PLAK_STORE_CUT_SOURCE'),
                              js_worker=os.environ.get('PLAK_JS_HOST'),
                              mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                              test_binary=os.environ.get('PLAK_TEST_BINARY'),
@@ -330,8 +325,6 @@ if sys.argv[1].endswith('install_shards.py'):
     raise SystemExit(0)
 if sys.argv[1].endswith('build_predecessor.py'):
     mode = os.environ.get('GATE_PREDECESSOR_MODE', 'miss')
-    if '--store-cut' in sys.argv:
-        mode = os.environ.get('GATE_STORE_CUT_MODE', mode)
     if '--check' in sys.argv and mode != 'hit':
         raise SystemExit(1)
     if phases := os.environ.get('GATE_PREDECESSOR_PHASES'):
@@ -344,7 +337,7 @@ if sys.argv[1].endswith('build_predecessor.py'):
             time.sleep(0.02)
         (phases / 'predecessor-finished').touch()
     if mode != 'empty':
-        print(os.environ['GATE_STORE_CUT_SOURCE' if '--store-cut' in sys.argv else 'GATE_PREDECESSOR'])
+        print(os.environ['GATE_PREDECESSOR'])
     raise SystemExit(23 if mode == 'fail' else 0)
 if sys.argv[1].endswith('check_public_compile.py') and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
     open(os.environ['GATE_TEST_BUILD_WAITS_FOR'], 'w').close()
@@ -800,8 +793,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.env['GATE_TEST_BUILD_WAITS_FOR'] = str(self.root / 'predecessor-started')
         archive = str(self.root / 'predecessor source.tar')
         self.env['PLAK_PREDECESSOR_SOURCE_ARCHIVE'] = archive
-        cut_archive = str(self.root / 'historical cut source.tar')
-        self.env['PLAK_STORE_CUT_SOURCE_ARCHIVE'] = cut_archive
         result, calls, _ = self.run_gate('--steps', 'tests-parallel,tests-durability,tests-install')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.profiles(calls), ['offline', 'durability', 'install'])
@@ -809,16 +800,11 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(len(checks), self.predecessor_count)
         self.assertEqual(len(builds), self.predecessor_count)
         for call in checks + builds:
-            expected_archive = cut_archive if '--store-cut' in call['python'] else archive
-            self.assertEqual(call['python'][-2:], ['--source-archive', expected_archive])
+            self.assertEqual(call['python'][-2:], ['--source-archive', archive])
         self.assertEqual([call['jobs'] for call in builds], ['4'] * self.predecessor_count)
         self.assertEqual(next(c['jobs'] for c in calls if c['args'][0] == 'test'), '4')
         self.assertEqual(
             [c['predecessor'] for c in self.lanes(calls)], [None, None, str(self.predecessor)]
-        )
-        self.assertEqual(
-            [c['cut_source'] for c in self.lanes(calls)],
-            [None, None, str(self.cut_source) if sys.platform == 'linux' else ''],
         )
 
     def test_predecessor_hit_needs_no_build_or_candidate_jobs(self):
@@ -853,7 +839,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         (lane,) = self.lanes(calls)
         self.assertEqual(lane['args'][-3:], ['-E', 'test(=fixture)', '--no-tests=fail'])
         self.assertIn(
-            '== install shard: restart predecessor=fixture-pin:fixture-digest store-cut=fixture-pin:fixture-digest ==',
+            '== install shard: restart predecessor=fixture-pin:fixture-digest ==',
             result.stdout,
         )
 
@@ -888,38 +874,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                 self.assertIn('tests-install requires the pinned predecessor build', result.stderr)
                 self.assertEqual(self.profiles(calls), ['serial'])
-
-    @unittest.skipUnless(sys.platform == 'linux', 'the historical store cut is Linux-only')
-    def test_partial_predecessor_cache_hit_builds_only_the_missing_pin(self):
-        for cut_misses in (False, True):
-            with self.subTest(cut_misses=cut_misses):
-                self.log.unlink(missing_ok=True)
-                self.env['GATE_PREDECESSOR_MODE'] = 'hit' if cut_misses else 'miss'
-                self.env['GATE_STORE_CUT_MODE'] = 'miss' if cut_misses else 'hit'
-                result, calls, _ = self.run_gate('--steps', 'tests-install')
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                checks, builds = self.predecessor_calls()
-                self.assertEqual(len(checks), 2)
-                self.assertEqual(len(builds), 1)
-                self.assertEqual('--store-cut' in builds[0]['python'], cut_misses)
-                [lane] = self.lanes(calls)
-                self.assertEqual(lane['predecessor'], str(self.predecessor))
-                self.assertEqual(lane['cut_source'], str(self.cut_source))
-
-    @unittest.skipUnless(sys.platform == 'linux', 'the historical store cut is Linux-only')
-    def test_missing_store_cut_source_fails_install_without_running_it(self):
-        self.env['GATE_PREDECESSOR_MODE'] = 'hit'
-        for mode, status in (('fail', 23), ('empty', 1)):
-            with self.subTest(mode=mode):
-                self.log.unlink(missing_ok=True)
-                self.env['GATE_STORE_CUT_MODE'] = mode
-                result, calls, _ = self.run_gate('--steps', 'tests-install')
-                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                self.assertIn(
-                    'tests-install requires the pinned store-cut source build', result.stderr
-                )
-                self.assertNotIn('store-cut.path:', result.stderr)
-                self.assertEqual(self.profiles(calls), [])
 
     def predecessor_calls(self):
         calls = [c for c in self.python_calls if c['python'][0].endswith('build_predecessor.py')]

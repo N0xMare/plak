@@ -349,11 +349,9 @@ impl TopCommand {
             Self::Doctor {
                 json,
                 audit_runtime,
-                verify_cut,
             } => Ok(Command::Doctor {
                 json,
                 audit_runtime,
-                verify_cut,
             }),
             Self::Store { action: None } => Ok(Command::CommandHelp {
                 command: "store".to_owned(),
@@ -373,46 +371,6 @@ impl TopCommand {
             Self::Store {
                 action: Some(super::StoreAction::Rehearse { into }),
             } => Ok(Command::StoreRehearse { into }),
-            Self::Store {
-                action:
-                    Some(super::StoreAction::StageCut {
-                        backup,
-                        source_artifact,
-                        manifest_sha256,
-                        into,
-                    }),
-            } => Ok(Command::StoreStageCut {
-                backup,
-                source_artifact,
-                manifest_sha256,
-                into,
-            }),
-            Self::Store {
-                action:
-                    Some(super::StoreAction::PromoteCut {
-                        from,
-                        transfer_sha256,
-                    }),
-            } => Ok(Command::StoreCut(crate::command::CutCommand::Promote {
-                from,
-                transfer_sha256,
-            })),
-            Self::Store {
-                action: Some(super::StoreAction::RollbackCut { discard_candidate }),
-            } => Ok(Command::StoreCut(crate::command::CutCommand::Rollback {
-                discard_candidate,
-            })),
-            Self::Store {
-                action: Some(super::StoreAction::CutStatus),
-            } => Ok(Command::StoreCut(crate::command::CutCommand::Status)),
-            Self::Store {
-                action: Some(super::StoreAction::AbortCut),
-            } => Ok(Command::StoreCut(crate::command::CutCommand::Abort)),
-            Self::Store {
-                action: Some(super::StoreAction::RetireCut { yes }),
-            } => Ok(Command::StoreCut(crate::command::CutCommand::Retire {
-                yes,
-            })),
             Self::State { action: None } => Ok(Command::CommandHelp {
                 command: "state".to_owned(),
             }),

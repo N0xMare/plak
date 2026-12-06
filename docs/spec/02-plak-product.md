@@ -626,81 +626,6 @@ export output paths, never files or their read admission.
 
 #### 2.5.1 Carry-forward
 
-The cut from `r28.e39.p39.t11` to `r28.e39.p40` uses stopped-store image
-transfer, not portable session import. The source stays intact and vacant.
-`plakd store stage-cut` verifies a stopped, synced backup against
-its manifest, admitted source build, and the final source contents while
-holding the writer and custody fences. The source build must match the
-store-cut source pin and the source state key. Staging accepts
-one canonical release or maintainer deployment manifest in a private owned
-directory. A maintainer directory is named by its snapshot ID. Staging
-verifies the plakd image digest and any manifest binary ID; the deployment
-manifest requires the binary ID. Vacant leases and custody do not settle
-submitted work, pending effects or a handed-off continuation; staging refuses
-those until the predecessor settles them and a fresh stopped backup is taken.
-The one held-child exception carries an original, folded recovery-required
-attempt with the legacy runner job-read create refusal, no live or recorded
-turn, and no locator, line, child binding, retirement or pending workspace
-effect. The sealed runtime must prove either absence at the deterministic
-spawn identity or an accepted, never-started genesis there. A retained genesis
-must be unleased and unarchived, without other branches, dependents or work;
-its complete feed may contain only creation and lease releases at that
-genesis. A tombstone is not admission evidence. Transfer the evidence
-unchanged and do not treat the genesis as executable. Candidate recovery
-retires it without constructing or replaying a session. All other settlement
-checks still apply. A quiescent head owned only by a closed child with a
-successful exact predecessor close receipt can retain undelivered job
-outcomes as history. That head cannot reopen; an executable head still
-requires recorded terminal job outcomes.
-It carries the sealed runtime image
-byte for byte, verifies exact runtime admission on disposable copies, and
-transforms schema-bound product and tree rows into a new, private product
-instance. It copies verified retained job outputs, event logs and deleted
-artifact inventories, but not live job registrations or derived log indexes.
-For a runner-free home, staging records remote placement as deferred after
-validating the saved workspace scope. It grants no runner authority. A home
-with configured runners must have a matching pairing for retained placement.
-Staging refuses unrecognized entries in the source key. Copied logs, job
-outputs and ownership inventories confer no execution authority. A staged
-or manually copied candidate is not native authority. Activation requires
-exclusive source and destination ownership, equivalence evidence and Linux
-atomic exchange. Stage outside native state on the same filesystem as the
-home and state keys. Before publishing intent or candidate, promotion
-probes exchange support. With both writer fences held, `plakd store promote-cut`
-verifies the approved transfer digest and rechecks the stopped source.
-It puts the candidate under its native key without enabling startup, then
-atomically exchanges the predecessor key directory with a regular-file
-refusal stub. The original directory stays intact in private rollback
-custody. There is no two-rename fallback. Native startup requires both the
-stub and a synced promotion receipt. A durable intent and the two namespace
-entries give status and safe retry after interruption; status does not
-advance publication. Before the exchange, explicit abort leaves the
-predecessor directory untouched, moves any unexchanged candidate out of
-native state and receipts the decision. After promotion, confirmed retirement
-deletes only the retained predecessor and receipts that decision. The stub
-and journal continue to authorize native startup; rollback is closed as
-soon as retirement is recorded.
-
-Explicit rollback uses the inverse exchange and verifies the restored source
-post-lock-probe image's digest: SQLite lock inspection may leave sidecars
-before sealing. The candidate remains fenced and is not silently deleted.
-Once the candidate has been admitted to a writable open, or its image has
-changed, rollback refuses unless the operator explicitly discards candidate
-authority. Owned, empty SQLite WAL and SHM sidecars alone are not a change.
-Rollback compares the stopped candidate's runtime commit receipts and feed
-history to the transfer and refuses divergence even with discard. Fix
-forward after dispatch. The runtime comparison cannot prove that an
-external VCS, runner or workspace effect did not run; do not discard if
-one may have run. A discard is not reverse migration. Rollback records
-that decision and the verified source digest
-in a synced receipt. Use the source build only after rollback completes.
-Do not run predecessor maintenance after promotion.
-
-Ordinary startup reports `offline_cut_required` for an untransferred
-predecessor and `offline_cut_not_activated` for a staged but inactive
-candidate. Mutating cut commands refuse unsupported platforms, and promotion
-refuses unavailable filesystem exchange, as `offline_cut_atomic_exchange_unavailable`.
-
 See section 8.2 for exact account admission, including unknown and mismatched
 bindings, named API credentials and unbound shells.
 
@@ -711,7 +636,7 @@ or inference. A changed key points to offline migration without
 probing history; timeout does not trigger a second probe. Host restart
 follows section 4.6, not client authority.
 
-Outside the image cut, portable export is the sole cross-build carrier.
+Portable export is the sole cross-build carrier.
 Write v14; read v14 and v13 only. A format change bumps the version,
 retaining the previous reader for one bump. Both versions require a
 closed kind; only `portable_session` imports, not reserved `host_upgrade`.

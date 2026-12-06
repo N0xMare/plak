@@ -448,165 +448,14 @@ on the store requires an epoch-40-capable build, even after the request closes
 or its locator is pruned. To roll back across that publication, restore a
 backup taken before it rather than downgrading the live database.
 
-The Linux-only generation-40 product cut from `r28.e39.p39.t11` is separate. Portable
-session import does not preserve the exact tree or runtime identities needed
-for that cut. Keep the source key and stopped backup intact and do not start a
-fresh candidate in place of a qualified transfer.
-
-On macOS, the new build reports `offline_cut_required` for a home with
-`r28.e39.p39.t11`. Stay on the predecessor if you need exact tree and
-runtime identities. Otherwise, follow the portable export steps above with
-the predecessor, then set `PLAK_HOME` to a separate, private home for the new
-build and import there. The exported conversation carries over, but the
-imports have new identities and do not carry tree topology or jobs. Verify
-that the imported sessions reopen and keep the exports. Only then, when you
-no longer need the old state, run the new build's `plakd state prune-legacy`
-against the original home and review what it proposes to remove.
-
-For the exact 9p → 9q cut on Linux:
-
-1. Stop sending new work and disable anything that can auto-start the host.
-   While 9p is still serving in the original workspace and runner placement,
-   verify that the root is idle and no agents are running. Let running turns
-   finish or stop them through the host controls, then wait for their results
-   and seals to settle. Resolve pending workspace adoption or discard and profile switches,
-   and finish or explicitly stop retained runner jobs. Wait for terminal
-   outcomes; disconnecting a client does not stop its work.
-2. Stop the predecessor with `systemctl --user stop plakd-host.service` or send
-   SIGTERM to the foreground host and wait for it to exit successfully. Close
-   standalone writers as well. A clean stop after settlement releases the
-   live branch leases and tree custody. A planned stop with work in flight
-   can hand that work off instead of settling it. A crash, escalated stop or
-   incomplete release can leave leases, turns or seals behind even with no
-   process running.
-3. With everything stopped, use the approved predecessor executable to run
-   `plakd store backup <backup-directory> --stopped`. Keep this backup separate
-   from native state. A nightly or live backup is not a substitute. Staging
-   checks the actual stopped source and refuses unreleased leases, unsettled
-   turns or seals, handed-off continuations, unsettled submissions, pending
-   effects, or held tree custody. The refusal lists total counts and up to
-   20 affected records per class. UUIDs and canonical child selectors such
-   as `c1` are shown directly; other keys are shown as short SHA-256
-   fingerprints.
-
-Staging can carry a recovery-required child from the legacy runner job-read
-failure during spawn creation if its original attempt has no recorded turn,
-session locator, line, or child binding, and no pending workspace effects or
-retirement. Staging checks the deterministic create in the sealed runtime.
-It admits either no retained session or tombstone, or an exact accepted
-genesis with no turns, items, jobs, leases, additional branches or dependents.
-Only its creation and lease-release records may be in the retained feed.
-9p may leave such a child recovery-required even after close. Do not start
-another turn to clear it. After promotion, recover the owning root with the
-candidate only once you have decided to proceed: reopening the root for
-recovery advances runtime history, after which rollback refuses even with
-`--discard-candidate`. Child recovery retires any proven unstarted genesis
-and records `spawn_refused` without retrying the spawn or revalidating its
-runtime binding. It leaves inherited workspaces untouched. If the child has
-its own minted copy, recovery waits for that copy's original placement to
-be ready before settling the refusal and removing the copy.
-If the retained runtime shows work or cannot prove that the child never
-started, this exception does not apply. Keep 9p in place and preserve the
-stopped backup. Do not edit either SQLite database. Escalate with the cut
-refusal's blocker counts and safe identifiers.
-For this legacy failure, 9p recovery can refuse create replay with
-`Revalidation`, and 9p `close_agent` can leave the child unchanged.
-All other settlement checks still apply.
-
-If staging refuses, keep the predecessor in place. Diagnose the reported
-IDs with the predecessor build and in the original workspace and runner
-placement. Old or archived records are not exempt:
-
-- **Root turns, submissions, continuations and workflows.** Inspect the
-  root with `plakd session show <id>`. If archived, use
-  `plakd session unarchive <id>` before `plakd session recover <id>`.
-  Reopen in the predecessor host to let a continuation or workflow settle,
-  or use its stop controls to cancel held work rather than dispatch it.
-  For an orphan runtime lease, wait 30 seconds from its last renewal before
-  retrying the open that can recover and release it.
-- **Tree commands, child turns, seals and workspace or profile effects.**
-  Recover the owning root (unarchive it first if needed). Inspect the
-  reported node in the predecessor's tree view. Let admitted work settle
-  or use the child close controls when recovery names close as the remedy.
-  Inspect the workspace before settling an interrupted adopt, discard or
-  refresh. Finish a pending profile switch through the predecessor that
-  reserved it. Terminal trees can accept some cleanup, but a closed tree
-  cannot be reopened to admit work.
-- **Pending child retirement.** Let predecessor recovery finish it. To
-  cancel before the child runtime is archived or deleted, stop writers and
-  use `plakd tree abort-retirement <tree-id> <child>`. It does not undo an
-  irreversible retirement.
-- **Custody and stale closed records.** Ordinary recovery takes over custody
-  from a dead local holder. Use `plakd tree release --force <tree-id>` only
-  after verifying an otherwise unverifiable holder is stopped; it releases
-  custody, not work. For an interrupted root deletion, retry the original
-  `plakd session delete <id>` with its approved options, or use
-  `plakd session gc --all` to finish eligible interrupted deletions.
-  An obsolete closed tree owned by a root may be removed through normal
-  `session delete` only if its history can be discarded and deletion admits
-  it. Neither GC nor `state prune-legacy` clears arbitrary current-key
-  rows. If there is no recoverable owner, deletion refuses, or a runtime
-  move fence has no supported recovery path, keep the source and resolve
-  the reported blocker before cutting. Do not edit SQLite or remove the
-  state key to bypass the refusal.
-
-The stopped-store counts do not enumerate live runner processes. Job-related
-refusals can arrive later as runtime reopen-probe errors. Inspect and settle
-retained jobs through the predecessor and their original runner. Once all
-blockers are resolved, repeat the clean stop and take a fresh stopped backup.
-
-Use the approved, unchanged, private 9p artifact directory
-owned by the operator (not a symlink) for
-`--source-artifact`: a release directory with `manifest.json` or an installed
-maintainer snapshot with `deploy-manifest.json`. Compare the deploy manifest's
-`snapshot_id` to the final directory name in the installed snapshot path;
-they must match. Do not rename the manifest or
-substitute a locally rebuilt binary. Run
-`sha256sum "<backup-directory>/manifest.json"` and use the first column as
-the backup manifest digest. With the candidate executable,
-run `plakd store stage-cut --backup <backup-directory> --source-artifact
-<source-snapshot-directory> --manifest-sha256 <backup-manifest-digest>
---into <staged-directory>`. Stage outside `state/` on the same filesystem.
-Keep the source stopped until promotion. Run
-`sha256sum "<staged-directory>/transfer.json"` and supply the approved first
-column to `--transfer-sha256`. The staged directory also carries
-verified retained job output, session event logs and deleted artifact
-inventories, not live jobs,
-credentials, workspaces, or derived log indexes.
-The files keep their paths relative to the state key. Historical text
-that contains an old absolute output path is not rewritten.
-
-On Linux with an atomic-exchange filesystem, run
-`plakd store promote-cut --from <staged-directory> --transfer-sha256 <digest>`.
-This does not change the installed executable or start a host. The old key
-becomes a refusal file, and its entire directory is retained under
-`store-cut/` in the product home. Start only the candidate build after
-`plakd store cut-status` reports `promoted`. Keep the journal and refusal
-file; do not prune or manually relink either state directory. Do not run
-predecessor-build maintenance commands (including prune, backup and doctor)
-after promotion. They do not understand the new authority and may touch SQLite
-sidecars even if they cannot start the old host.
-
-Before committing the cut, keep the ordinary host service stopped. In an
-existing private scratch directory owned by the host user, outside
-`PLAK_HOME`, choose an unused absolute socket path and run the candidate
-with the selected `PLAK_HOME`:
-
-```sh
-"$new" host --verify-only /absolute/private/verify.sock
-```
-
-Read Welcome and the protocol-14 `list_sessions` response on that socket
-(set `include_archived: true` to include archived sessions). This is saved inventory for checking
-identities and counts, not a live activity or attention report. The verifier
-does not need a gateway, publish the normal socket or web endpoint, or open
-sessions. Stop it with SIGTERM and wait for it to exit. With the service
-still stopped, run the candidate's `doctor --verify-cut --json` for the
-database health check. Do not run ordinary doctor during this window:
-SQLite inspection can otherwise create sidecars. If verification passed
-and the cut is committed, start the ordinary service without
-`--verify-only`; otherwise leave that service stopped for rollback. A
-normal start is writable and may continue work even without a client.
+For the product generation cut (`r28.e39.p39.t11` → `r28.e39.p40`), follow
+the portable export steps above with the predecessor, then set `PLAK_HOME`
+to a separate, private home for the new build and import there. The
+exported conversation carries over, but the imports have new identities and
+do not carry tree topology or jobs. Verify that the imported sessions reopen
+and keep the exports. Only then, when you no longer need the old state, run
+the new build's `plakd state prune-legacy` against the original home and
+review what it proposes to remove.
 
 SIGUSR2 marks only cross-key upgrades; same-key restarts still use the
 ordinary stop and report `stopping / shutdown`. On a build that supports
@@ -616,54 +465,10 @@ Sending the signal does not stop the unit: wait for the handoff and verify
 that the unit is inactive, or follow with
 `systemctl --user stop plakd-host.service` and confirm it is inactive
 before touching the stores. The unit can restart on failure. Keep automatic
-starts disabled during the cut. On a predecessor without SIGUSR2 support,
+starts disabled during the migration. On a predecessor without SIGUSR2 support,
 use its ordinary graceful stop. The advisory does not prove that the host
-has stopped or the cut has committed.
+has stopped.
 
-Use a fresh settled stopped backup for a rehearsal in a disposable copy, too.
-Before staging, remove all runner configuration from the disposable copy.
-This leaves runner pairings and their allowed roots unverified. The transfer
-records the deferred checks; the copy retains the saved placements but cannot
-open work on those runners.
-The candidate host needs a reachable gateway but not provider credentials
-to start. Use the copy's private
-`PLAK_HOME` and a short absolute Unix socket path in a private scratch
-directory. Set `socket = "/absolute/private/g.sock"` in that copy's
-`gateway.toml`. Replace any existing `[gateway]` settings in the copy's
-`config.toml` with `address = "unix:/absolute/private/g.sock"`; do not add a
-second table or retain the production address. Start `plakd gateway serve` with that home,
-wait for the socket, then start the candidate `plakd host` with the same
-home and wait for startup completion. Keep credentials out of the copy;
-do not submit prompts or enable anything that dispatches work. A writable
-host start still counts as candidate write admission for rollback.
-
-If interrupted, inspect `plakd store cut-status`; repeat the interrupted
-command to finish its receipt. In `promotion_prepared`, use
-`plakd store abort-cut` to leave the source in place. Any published but
-unexchanged candidate is preserved under `store-cut/aborted-candidate`.
-A later promotion with a freshly qualified transfer archives the abort journal.
-Status reports leftover private scratch under the product home and state
-root. Also inspect the chosen staging parent for `.plak-cut-*` leftovers.
-Do not remove scratch until no cut command is running.
-
-To go back, stop the candidate
-and run `plakd store rollback-cut`. Only restart the predecessor after the
-status is `rolled_back`. Use `cut-status` rather than opening SQLite files
-directly: even a read-only SQLite open can create sidecars. If the candidate
-has been admitted for writing or its bytes changed, the command refuses
-without `--discard-candidate`. Owned, zero-length WAL or SHM sidecars alone
-do not count as changes. Rollback refuses even with discard if runtime
-commit receipts or feed history differ from the transfer. Fix forward
-after work has dispatched. The comparison cannot rule out external VCS,
-runner, or workspace effects: do not discard if any may have occurred.
-Rollback restores the predecessor directory as sealed after SQLite lock
-inspection, which may have left sidecars.
-
-When rollback is no longer needed, stop the candidate and run
-`plakd store retire-cut --yes` to permanently remove the retained predecessor
-image. Rollback is closed once the retirement intent is recorded. The stub,
-journal and receipts remain; restart the candidate after status shows
-`retired`.
 If startup reports `host_upgrade_legacy_receipt_pending`, inspect the old
 coordinated upgrade using its original builds. This host refuses pending
 upgrades and acknowledged upgrades with abandoned mappings. Do not delete

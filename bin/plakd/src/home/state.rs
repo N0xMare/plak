@@ -54,7 +54,6 @@ fn ensure_usable_state_with_notice(
     reported: &Once,
 ) -> Result<(), String> {
     paths.ensure_private_state_home()?;
-    refuse_unqualified_cut(paths)?;
     crate::store::revisions::refuse_incompatible(paths)?;
     paths.ensure_layout()?;
     report_other_state_once(paths, notice, reported);
@@ -65,32 +64,6 @@ fn ensure_usable_state_with_notice(
             "{} was created by an incompatible plakd build: {error}",
             paths.runtime_database().display()
         ));
-    }
-    Ok(())
-}
-
-/// Staging is not activation, whether the candidate directory or just its
-/// database files were copied into place.
-pub(crate) fn refuse_unqualified_cut(paths: &PlakPaths) -> Result<(), String> {
-    if crate::store_cut::activation::admits_native(paths)? {
-        return Ok(());
-    }
-    if paths
-        .state_dir()
-        .join("transfer.json")
-        .try_exists()
-        .map_err(|error| error.to_string())?
-    {
-        return Err("offline_cut_not_activated: a staged transfer is not a native home".to_owned());
-    }
-    if state_key() != crate::store_cut::SOURCE_KEY
-        && paths
-            .state_root()
-            .join(crate::store_cut::SOURCE_KEY)
-            .try_exists()
-            .map_err(|error| error.to_string())?
-    {
-        return Err("offline_cut_required: generation-39 state requires explicit offline activation; refusing ordinary store startup".to_owned());
     }
     Ok(())
 }
@@ -450,9 +423,7 @@ fn build_prune_inventory(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
-    entries.retain(|path| {
-        *path != paths.state_dir() && !crate::store_cut::activation::protects_entry(paths, path)
-    });
+    entries.retain(|path| *path != paths.state_dir());
     entries.extend(old_telemetry_files(paths)?);
     entries.sort();
     let mut removals = Vec::new();
@@ -806,40 +777,6 @@ fn probe_legacy_locks(
     databases: &mut Vec<(PathBuf, rusqlite::Connection)>,
 ) -> Result<(), String> {
     probe_state_locks(path, holders, databases, None)
-}
-
-/// Keep schema-blind SQLite and runtime holder proofs until the offline
-/// staging operation finishes. The caller also holds the home writer fence.
-pub(crate) fn with_cut_source<T>(
-    paths: &PlakPaths,
-    key: &str,
-    stage: impl FnOnce(&[(PathBuf, rusqlite::Connection)]) -> crate::CliResult<T>,
-) -> crate::CliResult<T> {
-    let mut holders = Vec::new();
-    let mut databases = Vec::new();
-    probe_legacy_locks(&paths.state_root().join(key), &mut holders, &mut databases)
-        .map_err(crate::CliFailure::new)?;
-    match fs::symlink_metadata(paths.state_dir()) {
-        Ok(_) => probe_legacy_locks(&paths.state_dir(), &mut holders, &mut databases)
-            .map_err(crate::CliFailure::new)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(crate::CliFailure::new(error.to_string())),
-    }
-    stage(&databases)
-}
-
-/// Hold the predecessor namespace's database and holder locks through the
-/// exchange. Do not open the sealed candidate, which must remain untouched.
-pub(crate) fn with_cut_predecessor<T>(
-    paths: &PlakPaths,
-    key: &str,
-    exchange: impl FnOnce() -> crate::CliResult<T>,
-) -> crate::CliResult<T> {
-    let mut holders = Vec::new();
-    let mut databases = Vec::new();
-    probe_legacy_locks(&paths.state_root().join(key), &mut holders, &mut databases)
-        .map_err(crate::CliFailure::new)?;
-    exchange()
 }
 
 /// Probes legacy state (`current_job_outputs: None`) or the current state

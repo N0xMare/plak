@@ -73,7 +73,6 @@ mod session_attention;
 mod shipping_artifact;
 mod snapshot_install;
 mod store_backup;
-mod store_cut;
 pub(crate) mod surface_protocol;
 /// Terminal-only application adapters.
 pub(crate) mod terminal_application;
@@ -445,40 +444,6 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
     if let Command::StoreRehearse { into } = &command {
         return host::rehearse_stores(&services, into, &mut io::stdout().lock());
     }
-    if let Command::StoreStageCut {
-        backup,
-        source_artifact,
-        manifest_sha256,
-        into,
-    } = &command
-    {
-        return store_cut::stage(
-            services.paths()?,
-            backup,
-            source_artifact,
-            manifest_sha256,
-            into,
-            &mut io::stdout().lock(),
-        );
-    }
-    if let Command::StoreCut(cut) = &command {
-        use crate::command::CutCommand;
-        use crate::store_cut::activation;
-        let paths = services.paths()?;
-        let mut out = io::stdout().lock();
-        return match cut {
-            CutCommand::Promote {
-                from,
-                transfer_sha256,
-            } => activation::promote(paths, from, transfer_sha256, &mut out),
-            CutCommand::Rollback { discard_candidate } => {
-                activation::rollback(paths, *discard_candidate, &mut out)
-            }
-            CutCommand::Status => activation::status(paths, &mut out),
-            CutCommand::Abort => activation::abort(paths, &mut out),
-            CutCommand::Retire { yes } => activation::retire(paths, *yes, &mut out),
-        };
-    }
     if let Command::HostInstall(install) = &command {
         return commands::host_install::run(install, services.paths(), &mut io::stdout().lock());
     }
@@ -707,9 +672,7 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
         Command::BuildInfo
         | Command::WriteBinaryManifest { .. }
         | Command::SessionCheckReopen { .. }
-        | Command::StoreRehearse { .. }
-        | Command::StoreStageCut { .. }
-        | Command::StoreCut(_) => Err(CliFailure::new("internal command dispatch error")),
+        | Command::StoreRehearse { .. } => Err(CliFailure::new("internal command dispatch error")),
         Command::StateKey => {
             writeln!(stdout, "{}", home::state::state_key())
                 .map_err(|_| CliFailure::new("stdout failed"))?;
@@ -744,12 +707,8 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
             &mut stdout,
         ),
         Command::Doctor {
-            verify_cut: true, ..
-        } => store_cut::activation::verify_health(services.paths()?, &mut stdout),
-        Command::Doctor {
             json,
             audit_runtime,
-            verify_cut: false,
         } => run_doctor(&services, json, audit_runtime, &mut stdout),
         Command::StatusJson => runtime_headroom::write_status(services.paths()?, &mut stdout, true),
         Command::StoreBackup {
@@ -1294,8 +1253,6 @@ fn execute_command<Backend: AccountOps>(
         | Command::SessionCheckBinding { .. }
         | Command::SessionCheckReopen { .. }
         | Command::StoreRehearse { .. }
-        | Command::StoreStageCut { .. }
-        | Command::StoreCut(_)
         | Command::SessionTraceReceipt(_)
         | Command::Snapshot(_)
         | Command::Help
