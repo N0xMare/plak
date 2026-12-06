@@ -207,12 +207,15 @@ function lineKey(ctx) {
     return "line:" + row.line;
 }
 
+// Symbol-keyed members are not RPC methods. Only the offline harness's
+// subclass overrides them.
+export const lineHooks = { cut: Symbol("line cut"), ready: Symbol("line ready") };
+
 // A Line holds one agent line's session store and drives its turns. The tree
 // reaches it only through `deliver`; every reply is a stored receipt.
 export class Line extends DurableObject {
     #ready;
     #id;
-    #cuts = new Set();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -257,11 +260,7 @@ export class Line extends DurableObject {
             alarm: at => (at === undefined || at === null ? ctx.storage.deleteAlarm()
                 : ctx.storage.setAlarm(at)),
             report: message => console.error(message),
-            cut: name => {
-                if (!this.#cuts.delete(name)) return false;
-                setTimeout(() => ctx.abort("line test cut " + name), 0);
-                return true;
-            },
+            cut: name => this[lineHooks.cut](name),
         };
     }
 
@@ -287,9 +286,9 @@ export class Line extends DurableObject {
             if (envelope.stream?.src !== stream.src || envelope.stream?.dst !== stream.dst) {
                 throw new Error("envelope does not match its stream");
             }
-            if (this.#cuts.delete("before_receive")) this.ctx.abort("line test cut before_receive");
+            this[lineHooks.cut]("before_receive");
             deliveries.push(JSON.parse(object.receive(JSON.stringify(envelope), ack)));
-            if (this.#cuts.delete("after_receive")) this.ctx.abort("line test cut after_receive");
+            this[lineHooks.cut]("after_receive");
         }
         object.wake();
         return deliveries;
@@ -299,6 +298,9 @@ export class Line extends DurableObject {
     async prune(stream, ack) {
         const { object, admission } = await this.#ready;
         if (!object) return admission;
+        if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
+            throw new Error("misrouted line stream");
+        }
         object.prune(stream.src, ack);
         return { kind: "pruned" };
     }
@@ -320,16 +322,13 @@ export class Line extends DurableObject {
         return object.export_history(head);
     }
 
-    // Harness controls, refused unless the test configuration enables them.
-    async testCut(name) {
-        if (this.env.LINE_TEST_HOOKS !== "enabled") throw new Error("not available");
-        this.#cuts.add(name);
+    /** A reset point; production never resets. @param {string} _name */
+    [lineHooks.cut](_name) {
+        return false;
     }
 
-    async testState() {
-        if (this.env.LINE_TEST_HOOKS !== "enabled") throw new Error("not available");
-        const { object } = await this.#ready;
-        return { state: JSON.parse(object.state()), hostInstance: object.host_instance };
+    [lineHooks.ready]() {
+        return this.#ready;
     }
 }
 

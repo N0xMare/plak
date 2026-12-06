@@ -66,8 +66,7 @@ pub(super) async fn run(
                 sessions.export_history(locator).await? == history,
                 "export routes disagree",
             )?;
-            let seed =
-                history.wasm_line_seed(&SessionOperationId::new(SEED_OPERATION)?, line, locator)?;
+            let seed = history.line_seed_digest(line, locator)?;
             return Ok(json!({"seed": seed, "history": History {
                 locator: locator.to_string(),
                 line,
@@ -164,17 +163,12 @@ pub(super) async fn run(
     let source = history.locator.parse()?;
     let source_line = history.line;
     let expected = history.load()?;
-    let op = if stage == "wrong-operation" {
-        "another-seed-operation"
-    } else {
-        SEED_OPERATION
-    };
     let mut supplied = expected.clone();
     if stage == "validate-replay" {
         supplied = supplied.with_replay_validation();
     }
-    let request =
-        CreateSessionRequest::new(SessionOperationId::new(op)?, binding).with_history(supplied);
+    let request = CreateSessionRequest::new(SessionOperationId::new(SEED_OPERATION)?, binding)
+        .with_history(supplied);
     let result = if stage == "unseeded" {
         sessions.create(request).await
     } else {

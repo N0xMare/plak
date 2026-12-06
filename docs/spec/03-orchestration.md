@@ -2119,9 +2119,18 @@ reconciles against receipts and never erases them.
 Fork and a rebind that starts a new line seed the new line object from
 portable history (chapter 01 §5.10). The tree object first records the
 seed (source line, source head and history digest) in a tree
-transaction, then creates the line object through its outbox. The line
-object accepts only a seed that matches that record, and a repeated
-create returns the existing line.
+transaction, then creates the line object through its outbox. The
+history digest is the facade's seed commitment, which the source line
+reports with its export of that exact head: it covers the source line and
+head, the replay account and model, every segment identity in order and
+each named value's canonical bytes, and not the destination create
+operation. The new line fetches the export from the source line and
+installs it only when the facade finds its commitment equal to the
+recorded digest; it never compares against a value recomputed from the
+transferred document. A repeated create returns the existing line only
+when every create field is equal. A refused seed or a head the source
+cannot export settles the line as `seed_refused`, reported to the tree;
+a transient export failure is retried with backoff.
 
 Workspace effects (mint, seal, adopt, unmint, refresh, pin) are runner
 tree operations keyed by tree and recorded operation id and issued by the

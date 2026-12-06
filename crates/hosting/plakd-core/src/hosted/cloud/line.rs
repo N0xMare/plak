@@ -36,6 +36,8 @@ use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
 use crate::orchestration::tree::NodeLineId;
+use plakous::agent::CommandId;
+use plakous::model::TextBlock;
 
 /// Revision of the line's storage and message bodies.
 pub const LINE_REVISION: u32 = 1;
@@ -77,6 +79,8 @@ pub enum Phase {
     Closing,
     /// Released.
     Closed,
+    /// The recorded seed could not be installed; nothing was created.
+    SeedRefused,
 }
 
 impl Phase {
@@ -85,6 +89,7 @@ impl Phase {
             Self::Open => "open",
             Self::Closing => "closing",
             Self::Closed => "closed",
+            Self::SeedRefused => "seed_refused",
         }
     }
 
@@ -93,6 +98,7 @@ impl Phase {
             "open" => Ok(Self::Open),
             "closing" => Ok(Self::Closing),
             "closed" => Ok(Self::Closed),
+            "seed_refused" => Ok(Self::SeedRefused),
             _ => Err(Error::Protocol("unknown line phase")),
         }
     }
@@ -109,6 +115,35 @@ pub struct ActiveTurn {
     pub turn: Option<String>,
     /// Whether cancellation was requested.
     pub interrupt: bool,
+    /// The published feed fact that names this command, if any.
+    pub fact: Option<TurnFact>,
+}
+
+/// A published feed fact naming the active command. A turn settles only on
+/// one of these, never on a refusal the runtime did not record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnFact {
+    /// `CommandRejected`: nothing was admitted.
+    Rejected,
+    /// `TurnTerminal`: the admitted turn's single terminal.
+    Terminal,
+}
+
+impl TurnFact {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Rejected => "rejected",
+            Self::Terminal => "terminal",
+        }
+    }
+
+    fn parse(name: &str) -> Result<Self> {
+        match name {
+            "rejected" => Ok(Self::Rejected),
+            "terminal" => Ok(Self::Terminal),
+            _ => Err(Error::Protocol("unknown turn fact")),
+        }
+    }
 }
 
 /// The committed line state the actor works from.
@@ -147,7 +182,7 @@ impl LineState {
         match self.phase {
             Phase::Open => !self.created || self.turn.is_some(),
             Phase::Closing => true,
-            Phase::Closed => false,
+            Phase::Closed | Phase::SeedRefused => false,
         }
     }
 }
@@ -158,7 +193,8 @@ const SCHEMA: &[(&str, &str)] = &[
         "CREATE TABLE line_state(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), tree TEXT NOT NULL, line TEXT NOT NULL,
         operation TEXT NOT NULL, attempt TEXT, account TEXT NOT NULL, model TEXT NOT NULL,
-        genesis TEXT NOT NULL, seed TEXT, created INTEGER NOT NULL, head TEXT NOT NULL,
+        genesis TEXT NOT NULL, seed TEXT, request TEXT NOT NULL, created INTEGER NOT NULL,
+        head TEXT NOT NULL,
         feed_seq INTEGER NOT NULL, phase TEXT NOT NULL)",
     ),
     (
@@ -170,7 +206,12 @@ const SCHEMA: &[(&str, &str)] = &[
         "line_turn",
         "CREATE TABLE line_turn(
         command TEXT PRIMARY KEY, ord INTEGER NOT NULL UNIQUE, text TEXT NOT NULL,
-        turn TEXT, interrupt INTEGER NOT NULL, settled INTEGER NOT NULL) WITHOUT ROWID",
+        turn TEXT, interrupt INTEGER NOT NULL, fact TEXT, settled INTEGER NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "line_command",
+        "CREATE TABLE line_command(
+        command TEXT PRIMARY KEY, text_sha TEXT NOT NULL) WITHOUT ROWID",
     ),
 ];
 
@@ -247,7 +288,7 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
     let tx = protocol.sql();
     let row = tx.optional(
         concat!(
-            "SELECT tree,line,operation,attempt,account,model,genesis,seed,",
+            "SELECT tree,line,operation,attempt,account,model,genesis,seed,request,",
             sql_i64!("created"),
             ",head,",
             sql_i64!("feed_seq"),
@@ -276,10 +317,10 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
                 } else {
                     Some(row.text(7)?.to_owned())
                 },
-                row.i64(8)?,
-                row.text(9)?.to_owned(),
-                row.i64(10)?,
-                row.text(11)?.to_owned(),
+                row.i64(9)?,
+                row.text(10)?.to_owned(),
+                row.i64(11)?,
+                row.text(12)?.to_owned(),
             ))
         },
     )?;
@@ -313,15 +354,15 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
 }
 
 fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
-    Ok(tx.optional(
+    tx.optional(
         concat!(
             "SELECT command,text,turn,",
             sql_i64!("interrupt"),
-            " FROM line_turn WHERE settled=0"
+            ",fact FROM line_turn WHERE settled=0"
         ),
         &[],
         |row| {
-            Ok(ActiveTurn {
+            Ok(StoredTurn {
                 command: row.text(0)?.to_owned(),
                 text: row.text(1)?.to_owned(),
                 turn: if row.is_null(2)? {
@@ -330,9 +371,32 @@ fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
                     Some(row.text(2)?.to_owned())
                 },
                 interrupt: row.i64(3)? != 0,
+                fact: if row.is_null(4)? {
+                    None
+                } else {
+                    Some(row.text(4)?.to_owned())
+                },
             })
         },
-    )?)
+    )?
+    .map(|turn| -> Result<ActiveTurn> {
+        Ok(ActiveTurn {
+            command: turn.command,
+            text: turn.text,
+            turn: turn.turn,
+            interrupt: turn.interrupt,
+            fact: turn.fact.as_deref().map(TurnFact::parse).transpose()?,
+        })
+    })
+    .transpose()
+}
+
+struct StoredTurn {
+    command: String,
+    text: String,
+    turn: Option<String>,
+    interrupt: bool,
+    fact: Option<String>,
 }
 
 /// Applies one tree command exactly once and stores its receipt. A failed
@@ -395,7 +459,8 @@ fn apply<S: Sql>(
     let Some(state) = state(protocol)? else {
         return rejected();
     };
-    if effect.line_id != state.line
+    if envelope.stream.src != state.tree
+        || effect.line_id != state.line
         || effect
             .root
             .as_ref()
@@ -405,12 +470,18 @@ fn apply<S: Sql>(
     }
     let tx = protocol.sql();
     let command = &effect.command;
+    if CommandId::new(command.command_id.as_str()).is_err()
+        || TextBlock::new(command.text.as_str(), None).is_err()
+    {
+        return rejected();
+    }
+    let text_sha = plakous::model::sha256_hex(&[command.text.as_bytes()]);
     // A command ID is never recycled; a resend under a new sequence gets the
-    // original acceptance.
+    // original acceptance, however long ago the turn settled.
     let known = tx.optional(
-        "SELECT text FROM line_turn WHERE command=?1",
+        "SELECT text_sha FROM line_command WHERE command=?1",
         &[Text(&command.command_id)],
-        |row| Ok(row.text(0)? == command.text),
+        |row| Ok(row.text(0)? == text_sha),
     )?;
     if let Some(same) = known {
         return reply(if same {
@@ -424,8 +495,12 @@ fn apply<S: Sql>(
     }
     tx.run(
         "INSERT INTO line_turn
-         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,0 FROM line_turn",
+         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
         &[Text(&command.command_id), Text(&command.text)],
+    )?;
+    tx.run(
+        "INSERT INTO line_command VALUES(?1,?2)",
+        &[Text(&command.command_id), Text(&text_sha)],
     )?;
     arm_drive(protocol, now)?;
     reply(EffectOutcome::Accepted)
@@ -440,6 +515,13 @@ fn control_line<S: Sql>(
     let rejected = || reply(EffectOutcome::Rejected);
     let tx = protocol.sql();
     let current = state(protocol)?;
+    if current
+        .as_ref()
+        .is_some_and(|state| state.tree != envelope.stream.src)
+    {
+        return rejected();
+    }
+    let request = serde_json::to_string(&control)?;
     match (control, current) {
         (
             LineControl::Create {
@@ -452,10 +534,15 @@ fn control_line<S: Sql>(
             current,
         ) => {
             if let Some(state) = current {
-                return if state.operation == operation_id
-                    && state.line == line
-                    && state.seed == seed
-                {
+                // A repeated create must be the same create in every field.
+                let recorded = tx
+                    .optional(
+                        "SELECT request FROM line_state WHERE singleton=1",
+                        &[],
+                        |row| Ok(row.text(0)? == request),
+                    )?
+                    .unwrap_or(false);
+                return if recorded {
                     created_reply(&state.line, state.genesis, state.seed)
                 } else {
                     rejected()
@@ -476,7 +563,7 @@ fn control_line<S: Sql>(
             let genesis_text = genesis.to_string();
             let seed_text = seed.as_ref().map(serde_json::to_string).transpose()?;
             tx.run(
-                "INSERT INTO line_state VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,0,?7,0,'open')",
+                "INSERT INTO line_state VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?7,0,'open')",
                 &[
                     Text(&envelope.stream.src),
                     Text(line.as_str()),
@@ -486,6 +573,7 @@ fn control_line<S: Sql>(
                     Text(&node.tuple_id),
                     Text(&genesis_text),
                     seed_text.as_deref().map_or(Null, Text),
+                    Text(&request),
                 ],
             )?;
             arm_drive(protocol, now)?;
@@ -513,13 +601,20 @@ fn control_line<S: Sql>(
             }
         }
         (LineControl::Close, Some(state)) => {
-            if state.phase == Phase::Open {
-                tx.run(
-                    "UPDATE line_state SET phase=?1 WHERE singleton=1",
-                    &[Text(Phase::Closing.name())],
-                )?;
-                tx.run("UPDATE line_turn SET interrupt=1 WHERE settled=0", &[])?;
-                arm_drive(protocol, now)?;
+            // Nothing to release when no session was created.
+            let next = match (state.phase, state.created) {
+                (Phase::Open, true) => Some(Phase::Closing),
+                (Phase::Open, false) | (Phase::SeedRefused, _) => Some(Phase::Closed),
+                (Phase::Closing | Phase::Closed, _) => None,
+            };
+            if let Some(next) = next {
+                set_phase(protocol, next)?;
+                if next == Phase::Closing {
+                    tx.run("UPDATE line_turn SET interrupt=1 WHERE settled=0", &[])?;
+                    arm_drive(protocol, now)?;
+                } else {
+                    protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+                }
             }
             reply(EffectOutcome::Accepted)
         }
@@ -559,9 +654,9 @@ fn created_reply(
     })?)
 }
 
-/// Portable line history carried between line objects for a seeded fork or
-/// rebind. Its canonical bytes are its JSON encoding; their SHA-256 is the
-/// seed's history digest.
+/// Portable line history carried from a source line to a seeded fork or
+/// rebind. This is only the transfer encoding: the destination admits it by
+/// the facade's seed commitment, never by digesting this document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineHistory {
@@ -600,17 +695,10 @@ impl LineHistory {
             .with_named_state(self.named)
             .map_err(|error| Error::Operation(error.to_string().into()))
     }
-
-    /// The canonical bytes the seed digest covers.
-    ///
-    /// # Errors
-    /// Returns an error if the history cannot be encoded.
-    pub fn canonical(&self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(self)?)
-    }
 }
 
-/// A source line's export at one exact head.
+/// A source line's export at one exact head, with the facade's seed
+/// commitment for that line, head and history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineExport {
@@ -620,43 +708,159 @@ pub struct LineExport {
     pub head: String,
     /// The history.
     pub history: LineHistory,
-    /// SHA-256 of the history's canonical bytes.
+    /// The commitment a tree records as `HistorySeed::history_digest`.
     pub history_digest: String,
 }
 
 impl LineExport {
-    /// Builds an export and its digest.
+    /// The source head, when the export names the recorded source line and
+    /// head. The history itself is checked by the facade against the
+    /// recorded commitment.
     ///
     /// # Errors
-    /// Returns an error if the history cannot be encoded.
-    pub fn new(line: NodeLineId, head: SessionLocator, history: LineHistory) -> Result<Self> {
-        let history_digest = plakous::model::sha256_hex(&[&history.canonical()?]);
-        Ok(Self {
-            line,
-            head: head.to_string(),
-            history,
-            history_digest,
-        })
-    }
-
-    /// The source head, when the export is exactly the recorded seed's
-    /// source line, head and history.
-    ///
-    /// # Errors
-    /// Refuses a mismatched export.
+    /// Refuses another line or head.
     pub fn admit(&self, seed: &HistorySeed) -> Result<SessionLocator> {
-        let head = locator(&self.head)?;
-        if !seed.matches(&self.line, head, &self.history.canonical()?) {
+        if self.line != seed.source_line || self.head != seed.source_head {
             return Err(Error::Protocol(
-                "exported history does not match the recorded seed",
+                "export does not name the recorded source line and head",
             ));
         }
-        Ok(head)
+        locator(&self.head)
     }
+}
+
+/// A source line's answer to an export request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExportReply {
+    /// The exact export.
+    Export(Box<LineExport>),
+    /// The head cannot be exported: stale, unknown, unsettled or pruned.
+    Refused {
+        /// Redacted reason.
+        reason: String,
+    },
+}
+
+/// A fixed history and source for the cross-build seed commitment test.
+///
+/// # Errors
+/// Returns an error if the fixture cannot be built.
+#[doc(hidden)]
+pub fn seed_fixture() -> Result<(
+    PortableSessionHistory,
+    plakous::model::LineId,
+    SessionLocator,
+)> {
+    use plakous::model::{Actor, ContentBlock, ConversationItem, HistorySegmentKind, Provenance};
+    let fail = |error: &dyn std::fmt::Display| Error::Operation(error.to_string().into());
+    let item = |id: &str, actor, text: &str, provenance| -> Result<ConversationItem> {
+        ConversationItem::new(
+            id.parse().map_err(|error| fail(&error))?,
+            actor,
+            vec![ContentBlock::Text(
+                TextBlock::new(text, None).map_err(|error| fail(&error))?,
+            )],
+            provenance,
+        )
+        .map_err(|error| fail(&error))
+    };
+    let segment = HistorySegment::new(
+        HistorySegmentKind::Conversation,
+        vec![
+            item(
+                "00000000-0000-4000-8000-000000000001",
+                Actor::User,
+                "seed question",
+                Provenance::UserInput,
+            )?,
+            item(
+                "00000000-0000-4000-8000-000000000002",
+                Actor::Assistant,
+                "seed café",
+                Provenance::ModelOutput,
+            )?,
+        ],
+    )
+    .map_err(|error| fail(&error))?;
+    let history = PortableSessionHistory::new(
+        vec![segment],
+        "seed-account".to_owned(),
+        ModelId::new("gpt-5.6-luna").map_err(|error| fail(&error))?,
+    )
+    .with_named_state(BTreeMap::from([(
+        "imported".to_owned(),
+        serde_json::json!({"value": 42}),
+    )]))
+    .map_err(|error| fail(&error))?;
+    let source =
+        genesis_of("seed-fixture-source").ok_or(Error::Protocol("seed fixture locator"))?;
+    let line = source
+        .branch_id()
+        .to_string()
+        .parse()
+        .map_err(|error| fail(&error))?;
+    Ok((history, line, source))
 }
 
 fn arm_drive<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<()> {
     protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, now)
+}
+
+fn set_phase<S: Sql>(protocol: &ObjectTransaction<'_, S>, phase: Phase) -> Result<()> {
+    protocol.sql().run(
+        "UPDATE line_state SET phase=?1 WHERE singleton=1",
+        &[Text(phase.name())],
+    )?;
+    Ok(())
+}
+
+/// Moves the drive timer to `at`, for a timed retry the runtime asked for
+/// or a backoff.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn defer_drive<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Result<()> {
+    if require_state(protocol)?.unsettled() {
+        protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, at)?;
+    }
+    Ok(())
+}
+
+/// Records that the recorded seed cannot be installed and queues
+/// `SeedRefused` for the tree once. Returns false when already refused.
+///
+/// # Errors
+/// Returns an error if the line was created or SQL fails.
+pub fn refuse_seed<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<bool> {
+    let state = require_state(protocol)?;
+    if state.phase == Phase::SeedRefused {
+        return Ok(false);
+    }
+    if state.created || state.seed.is_none() {
+        return Err(Error::Protocol(
+            "only an uncreated seeded line can refuse its seed",
+        ));
+    }
+    set_phase(protocol, Phase::SeedRefused)?;
+    protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    protocol.enqueue(
+        &state.tree,
+        "seed-refused",
+        Expectations::default(),
+        now + FIRST_RETRY_MS,
+        |_| {
+            Ok(serde_json::to_value(TreeRequest::SeedRefused {
+                line: state.line.clone(),
+                reason: reason.to_owned(),
+            })?)
+        },
+    )?;
+    Ok(true)
 }
 
 fn require_state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<LineState> {
@@ -714,6 +918,8 @@ pub fn publish_feed<S: Sql>(
 ) -> Result<usize> {
     let state = require_state(protocol)?;
     let genesis = state.genesis;
+    let active = state.turn.as_ref().map(|turn| turn.command.as_str());
+    let mut fact = None;
     let mut head = state.head;
     let mut seq = state.feed_seq;
     let mut batch = LineFacts {
@@ -736,6 +942,21 @@ pub fn publish_feed<S: Sql>(
             };
             if let Some(checkpoint) = checkpoint {
                 head = SessionLocator::new(genesis.session_id(), genesis.branch_id(), checkpoint);
+            }
+        }
+        for item in record.facts() {
+            match item {
+                FeedFact::CommandRejected { command_id, .. }
+                    if Some(command_id.as_str()) == active =>
+                {
+                    fact = Some(TurnFact::Rejected);
+                }
+                FeedFact::TurnTerminal { command_id, .. }
+                    if Some(command_id.as_str()) == active =>
+                {
+                    fact = Some(TurnFact::Terminal);
+                }
+                _ => {}
             }
         }
         let record_reads: Vec<_> = reads_for(record)
@@ -774,6 +995,12 @@ pub fn publish_feed<S: Sql>(
     }
     if !batch.records.is_empty() {
         queue_facts(protocol, &state.tree, genesis, batch, now)?;
+    }
+    if let (Some(fact), Some(command)) = (fact, active) {
+        protocol.sql().run(
+            "UPDATE line_turn SET fact=?2 WHERE command=?1 AND settled=0",
+            &[Text(command), Text(fact.name())],
+        )?;
     }
     if queued > 0 {
         protocol.sql().run(
@@ -830,8 +1057,9 @@ pub fn record_turn<S: Sql>(
     }
 }
 
-/// Settles the active turn once its single terminal is in the published
-/// feed. Returns false when it was already settled.
+/// Settles the active turn once a published feed fact names its command:
+/// its `CommandRejected` or its single `TurnTerminal`. Returns false when it
+/// was already settled.
 ///
 /// # Errors
 /// Returns an error if SQL fails.
@@ -841,6 +1069,20 @@ pub fn settle_turn<S: Sql>(
     turn: Option<&str>,
 ) -> Result<bool> {
     let tx = protocol.sql();
+    let fact = tx.optional(
+        "SELECT fact FROM line_turn WHERE command=?1 AND settled=0",
+        &[Text(command)],
+        |row| row.is_null(0).map(|null| !null),
+    )?;
+    match fact {
+        None => return Ok(false),
+        Some(false) => {
+            return Err(Error::Protocol(
+                "a turn settles only on a published fact naming its command",
+            ));
+        }
+        Some(true) => {}
+    }
     let changed = tx.run(
         "UPDATE line_turn SET settled=1,turn=coalesce(turn,?2) WHERE command=?1 AND settled=0",
         &[Text(command), turn.map_or(Null, Text)],

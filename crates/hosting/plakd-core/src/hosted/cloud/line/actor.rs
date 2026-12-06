@@ -13,25 +13,24 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use futures_util::future::{Either, select};
 use plakous::agent::{
-    Agent, AgentBuilder, AgentErrorKind, AgentEventKind, CommandAckDisposition, CommandId,
-    TurnCommand, TurnControl, TurnEvents, TurnResultOutcome,
+    Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, ControlErrorKind,
+    TurnCommand, TurnControl, TurnEvents,
 };
 use plakous::construction::AgentBuilderSessionExt as _;
 use plakous::model::{ModelEvent, TurnId};
-use plakous::sessions::feed::{
-    FeedCursor, FeedPage, FeedPageRequest, FeedSeq, FeedTerminalOutcome, FeedTerminalRequest,
-};
+use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq};
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, OpenedSession,
     SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use serde_json::json;
 
-use super::{ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase};
+use super::{
+    ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
+};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
 use crate::hosted::cloud::{
@@ -43,6 +42,36 @@ use crate::hosted::sessions::projector::{ReadCache, load_reads};
 pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// A platform failure.
 pub type HostError = Box<dyn std::error::Error>;
+
+/// Why a seeded create did not install.
+#[derive(Debug)]
+pub enum SeedFailure {
+    /// The source cannot export the recorded head, or the history does not
+    /// match the recorded commitment. Final: the line settles `seed_refused`.
+    Refused(String),
+    /// The export or create may succeed later; retried with backoff.
+    Transient(HostError),
+}
+
+/// What a start refusal without a published `CommandRejected` means.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartRefusal {
+    /// The driver is gone or its outcome is unknown: release the session,
+    /// reopen it and re-issue the same command.
+    Reopen,
+    /// Admission is temporarily unavailable: retry on the drive timer.
+    Retry,
+}
+
+/// Classifies a start refusal the runtime did not record. Nothing here
+/// settles the turn; only a published fact naming the command does.
+#[must_use]
+pub const fn start_refusal(kind: ControlErrorKind) -> StartRefusal {
+    match kind {
+        ControlErrorKind::Shutdown | ControlErrorKind::OutcomeUnknown => StartRefusal::Reopen,
+        _ => StartRefusal::Retry,
+    }
+}
 
 /// A point at which a test harness may reset the object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,7 +110,7 @@ pub trait LineHost {
         seed: &'a HistorySeed,
         operation: &'a str,
         builder: AgentBuilder,
-    ) -> LocalFuture<'a, std::result::Result<(AgentSessions, OpenedSession), HostError>>;
+    ) -> LocalFuture<'a, std::result::Result<(AgentSessions, OpenedSession), SeedFailure>>;
 
     /// Delivers one committed outbox batch by RPC.
     fn deliver<'a>(
@@ -113,6 +142,12 @@ const LIVE_BATCH_MS: i64 = 100;
 const OUTBOX_BATCH: u32 = 32;
 /// Feed records read per page, one facts message each.
 const FEED_PAGE: usize = super::FACTS_RECORDS;
+/// Delay before retrying a temporarily refused start.
+const START_RETRY_MS: i64 = 2_000;
+/// Bounds for the backoff after a transient seed failure.
+const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
+/// Session reopens one drive pass makes before waiting for the timer.
+const MAX_REOPENS: u32 = 3;
 
 /// One line object's actor for one admitted generation.
 pub struct LineActor<H: LineHost> {
@@ -128,11 +163,27 @@ pub struct LineActor<H: LineHost> {
     opens: Cell<u32>,
     live_revision: Cell<u64>,
     live_pending: RefCell<Vec<u8>>,
+    seed_failures: Cell<u32>,
+    reclaimed: Cell<bool>,
 }
 
 enum Step {
     Idle,
     Progress,
+    /// Release the session, then reopen it on the next pass.
+    Reopen,
+    /// Wait for the drive timer at this time.
+    RetryAt(i64),
+}
+
+enum Ensured {
+    Ready(Agent),
+    Step(Step),
+}
+
+enum Opened {
+    Session(Box<OpenedSession>),
+    RetryAt(i64),
 }
 
 fn failure(error: impl std::fmt::Display) -> Error {
@@ -161,6 +212,8 @@ impl<H: LineHost> LineActor<H> {
             opens: Cell::new(0),
             live_revision: Cell::new(0),
             live_pending: RefCell::new(Vec::new()),
+            seed_failures: Cell::new(0),
+            reclaimed: Cell::new(false),
         }
     }
 
@@ -250,12 +303,18 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Runs committed work until the line is idle or waiting. Concurrent
-    /// calls coalesce into the running one.
+    /// calls coalesce into the running one. The session survives transient
+    /// failures; it is dropped only when the driver lost ownership, and then
+    /// released before it is reopened.
     pub async fn drive(&self) {
         if self.driving.replace(true) {
             self.again.set(true);
             return;
         }
+        if !self.reclaimed.replace(true) {
+            self.reclaim().await;
+        }
+        let mut reopens = 0;
         loop {
             self.again.set(false);
             match self.step().await {
@@ -263,11 +322,25 @@ impl<H: LineHost> LineActor<H> {
                     self.flush().await;
                     continue;
                 }
-                Ok(Step::Idle) => {}
-                Err(error) => {
-                    self.host.report(&format!("line drive: {error}"));
-                    self.session.borrow_mut().take();
+                Ok(Step::Reopen) => {
+                    self.drop_session().await;
+                    reopens += 1;
+                    if reopens <= MAX_REOPENS {
+                        self.flush().await;
+                        continue;
+                    }
+                    self.host
+                        .report("line drive: reopen limit; waiting for the drive timer");
                 }
+                Ok(Step::RetryAt(at)) => {
+                    if let Err(error) =
+                        self.transaction(|protocol| super::defer_drive(protocol, at))
+                    {
+                        self.host.report(&format!("line drive: {error}"));
+                    }
+                }
+                Ok(Step::Idle) => {}
+                Err(error) => self.host.report(&format!("line drive: {error}")),
             }
             self.flush().await;
             if !self.again.get() {
@@ -277,17 +350,41 @@ impl<H: LineHost> LineActor<H> {
         self.driving.set(false);
     }
 
+    /// Releases and forgets the in-memory session, awaiting the release.
+    async fn drop_session(&self) {
+        self.running.borrow_mut().take();
+        let session = self.session.borrow_mut().take();
+        if let Some(session) = session
+            && let Err(error) = session.release().await
+        {
+            self.host.report(&format!("line release: {error}"));
+        }
+    }
+
+    /// Reclaims unreferenced store objects; failures only defer it.
+    async fn reclaim(&self) {
+        if let Err(error) = self.sessions().reclaim().await {
+            self.host.report(&format!("line reclaim: {error}"));
+        }
+    }
+
     async fn step(&self) -> Result<Step> {
         let Some(state) = self.state()? else {
             return Ok(Step::Idle);
         };
         match state.phase {
-            Phase::Closed => Ok(Step::Idle),
+            Phase::Closed | Phase::SeedRefused => {
+                // A create that raced a close leaves nothing held.
+                self.drop_session().await;
+                Ok(Step::Idle)
+            }
             _ if !state.created || state.turn.is_some() => {
-                let agent = self.ensure_session(&state).await?;
-                match self.state()?.and_then(|state| state.turn) {
-                    Some(turn) => self.run_turn(&state, &agent, turn).await,
-                    None => Ok(Step::Progress),
+                match self.ensure_session(&state).await? {
+                    Ensured::Step(step) => Ok(step),
+                    Ensured::Ready(agent) => match self.state()?.and_then(|state| state.turn) {
+                        Some(turn) => self.run_turn(&state, &agent, turn).await,
+                        None => Ok(Step::Progress),
+                    },
                 }
             }
             Phase::Closing => self.close().await,
@@ -295,9 +392,9 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    async fn ensure_session(&self, state: &LineState) -> Result<Agent> {
+    async fn ensure_session(&self, state: &LineState) -> Result<Ensured> {
         if let Some(session) = self.session.borrow().as_ref() {
-            return Ok(session.agent().clone());
+            return Ok(Ensured::Ready(session.agent().clone()));
         }
         let create = SessionOperationId::new(state.operation.as_str()).map_err(failure)?;
         let builder = self
@@ -316,16 +413,32 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
-            self.open(head, builder).await?
+            match self.open(head, builder).await? {
+                Opened::Session(session) => *session,
+                Opened::RetryAt(at) => return Ok(Ensured::Step(Step::RetryAt(at))),
+            }
         } else if let Some(seed) = &state.seed {
-            let (sessions, session) = self
-                .host
-                .seed(seed, &state.operation, builder)
-                .await
-                .map_err(|error| failure(format!("seed: {error}")))?;
-            *self.sessions.borrow_mut() = Rc::new(sessions);
-            self.transaction(|protocol| super::record_created(protocol))?;
-            session
+            match self.host.seed(seed, &state.operation, builder).await {
+                Ok((sessions, session)) => {
+                    *self.sessions.borrow_mut() = Rc::new(sessions);
+                    self.seed_failures.set(0);
+                    self.transaction(|protocol| super::record_created(protocol))?;
+                    session
+                }
+                Err(SeedFailure::Refused(reason)) => {
+                    let now = self.host.now_ms();
+                    self.transaction(|protocol| super::refuse_seed(protocol, &reason, now))?;
+                    return Ok(Ensured::Step(Step::Progress));
+                }
+                Err(SeedFailure::Transient(error)) => {
+                    self.host.report(&format!("line seed: {error}"));
+                    let failures = self.seed_failures.get().saturating_add(1);
+                    self.seed_failures.set(failures);
+                    let (first, cap) = SEED_RETRY_MS;
+                    let delay = first.saturating_mul(1_i64 << failures.min(16)).min(cap);
+                    return Ok(Ensured::Step(Step::RetryAt(self.host.now_ms() + delay)));
+                }
+            }
         } else {
             let CreateSessionOutcome::Created { session, .. } = builder
                 .create_session(&self.sessions(), create)
@@ -340,10 +453,10 @@ impl<H: LineHost> LineActor<H> {
         let agent = session.agent().clone();
         *self.session.borrow_mut() = Some(session);
         self.publish_feed().await?;
-        Ok(agent)
+        Ok(Ensured::Ready(agent))
     }
 
-    async fn open(&self, head: SessionLocator, builder: AgentBuilder) -> Result<OpenedSession> {
+    async fn open(&self, head: SessionLocator, builder: AgentBuilder) -> Result<Opened> {
         let attempt = self.opens.get() + 1;
         self.opens.set(attempt);
         let operation = SessionOperationId::new(format!(
@@ -363,12 +476,20 @@ impl<H: LineHost> LineActor<H> {
             .map_err(failure)?;
         match outcome {
             OpenSessionOutcome::Opened { session, .. }
-            | OpenSessionOutcome::RestoredWorking { session, .. } => Ok(session),
+            | OpenSessionOutcome::RestoredWorking { session, .. } => {
+                Ok(Opened::Session(Box::new(session)))
+            }
+            OpenSessionOutcome::RecoveryRequired {
+                retry_after_seconds: Some(seconds),
+                ..
+            } => {
+                let delay = i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+                Ok(Opened::RetryAt(self.host.now_ms().saturating_add(delay)))
+            }
             _ => Err(Error::Protocol("line session requires operator recovery")),
         }
     }
 
-    /// Publishes committed feed records the tree has not been sent.
     async fn publish_feed(&self) -> Result<()> {
         let Some(state) = self.state()? else {
             return Ok(());
@@ -405,6 +526,10 @@ impl<H: LineHost> LineActor<H> {
     }
 
     async fn run_turn(&self, state: &LineState, agent: &Agent, turn: ActiveTurn) -> Result<Step> {
+        // A published fact already names this command: settle it.
+        if turn.fact.is_some() {
+            return self.settle(&turn.command, turn.turn.as_deref()).await;
+        }
         self.host.cut(LineCut::BeforeStart).await;
         let command_id = CommandId::new(turn.command.as_str()).map_err(failure)?;
         let submission = match agent
@@ -415,16 +540,13 @@ impl<H: LineHost> LineActor<H> {
             .await
         {
             Ok(submission) => submission,
-            Err(error) if error.kind() == plakous::agent::ControlErrorKind::Backpressure => {
-                return Err(failure(error));
-            }
-            // The runtime recorded the refusal in the feed.
-            Err(_) => return self.settle(&turn.command, None).await,
+            Err(error) => return self.refused(&turn.command, Some(error.kind())).await,
         };
         let ack = submission.acknowledgement().clone();
         let turn_id = match (ack.disposition(), ack.turn_id()) {
             (CommandAckDisposition::Rejected, _) | (_, None) => {
-                return self.settle(&turn.command, None).await;
+                let kind = ack.rejection().map(plakous::agent::ControlError::kind);
+                return self.refused(&turn.command, kind).await;
             }
             (_, Some(turn_id)) => turn_id,
         };
@@ -440,79 +562,72 @@ impl<H: LineHost> LineActor<H> {
         if let Some(control) = self.interrupt_target()? {
             let _ = control.cancel().await;
         }
-        // A fresh admission carries the live turn; a duplicate only its result.
-        let result = if submission.turn().is_some() {
-            match submission.into_turn() {
-                Some(mut turn) => {
-                    let events = turn.take_events().ok();
-                    let result = pin!(turn.result());
-                    let live = pin!(self.forward_live(events, &state.tree, turn_id));
-                    match select(result, live).await {
-                        Either::Left((result, _)) => result.ok().map(Arc::new),
-                        Either::Right(((), result)) => result.await.ok().map(Arc::new),
-                    }
+        // Wait for the runtime to finish. A fresh admission carries the live
+        // turn; a duplicate only its result. What settles the turn is the
+        // committed feed, not the in-memory result.
+        if submission.turn().is_some() {
+            if let Some(mut live_turn) = submission.into_turn() {
+                let events = live_turn.take_events().ok();
+                let result = pin!(live_turn.result());
+                let live = pin!(self.forward_live(events, &state.tree, turn_id));
+                if let Either::Right(((), result)) = select(result, live).await {
+                    let _ = result.await;
                 }
-                None => None,
             }
-        } else {
-            match submission.into_result() {
-                Some(handle) => handle.result().await.ok(),
-                None => None,
-            }
-        };
+        } else if let Some(handle) = submission.into_result() {
+            let _ = handle.result().await;
+        }
         self.running.borrow_mut().take();
         self.send_live(&state.tree, &turn_text);
         self.live_pending.borrow_mut().clear();
-        let lost = match result {
-            Some(result) => matches!(result.outcome(),
-                TurnResultOutcome::RecoveryRequired(error)
-                    if error.kind() == AgentErrorKind::OutcomeUnknown),
-            None => !self.terminal_committed(turn_id).await?,
-        };
-        if lost {
-            // The live driver lost ownership; reopen and let recovery settle.
-            self.session.borrow_mut().take();
-            return Ok(Step::Progress);
-        }
         self.publish_feed().await?;
+        if !self.published_fact(&turn.command)? {
+            // No terminal is committed: the driver lost ownership. Reopen and
+            // let recovery commit the terminal; the start is never re-sent
+            // under another identity.
+            return Ok(Step::Reopen);
+        }
         self.host.cut(LineCut::BeforeSettle).await;
         self.settle(&turn.command, Some(&turn_text)).await
+    }
+
+    /// A start the runtime refused. It settles only when the published feed
+    /// records `CommandRejected` for the command.
+    async fn refused(&self, command: &str, kind: Option<ControlErrorKind>) -> Result<Step> {
+        self.publish_feed().await?;
+        if self.published_fact(command)? {
+            return self.settle(command, None).await;
+        }
+        Ok(match kind.map(start_refusal) {
+            Some(StartRefusal::Reopen) => Step::Reopen,
+            Some(StartRefusal::Retry) | None => {
+                Step::RetryAt(self.host.now_ms().saturating_add(START_RETRY_MS))
+            }
+        })
+    }
+
+    fn published_fact(&self, command: &str) -> Result<bool> {
+        Ok(self
+            .state()?
+            .and_then(|state| state.turn)
+            .is_some_and(|turn| {
+                turn.command == command
+                    && matches!(turn.fact, Some(TurnFact::Rejected | TurnFact::Terminal))
+            }))
     }
 
     async fn settle(&self, command: &str, turn: Option<&str>) -> Result<Step> {
         self.publish_feed().await?;
         self.transaction(|protocol| super::settle_turn(protocol, command, turn))?;
+        self.reclaim().await;
         Ok(Step::Progress)
     }
 
-    /// Whether the turn's terminal is in the committed feed at the head.
-    async fn terminal_committed(&self, turn_id: TurnId) -> Result<bool> {
-        let head = self
-            .session
-            .borrow()
-            .as_ref()
-            .map(OpenedSession::locator)
-            .ok_or(Error::Protocol("line session is not open"))?;
-        let outcome = self
-            .sessions()
-            .feed_terminal(FeedTerminalRequest {
-                session: head.session_id(),
-                branch: head.branch_id(),
-                checkpoint: head.checkpoint_id(),
-                turn_id,
-            })
-            .await
-            .map_err(failure)?;
-        Ok(matches!(outcome, FeedTerminalOutcome::Terminal(_)))
-    }
-
     async fn close(&self) -> Result<Step> {
-        let session = self.session.borrow_mut().take();
-        if let Some(session) = session {
-            session.release().await.map_err(failure)?;
-        }
+        self.drop_session().await;
         self.publish_feed().await?;
         self.transaction(|protocol| super::settle_close(protocol))?;
+        self.reclaim().await;
         Ok(Step::Idle)
     }
 

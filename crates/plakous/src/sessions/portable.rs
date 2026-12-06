@@ -31,6 +31,59 @@ pub struct PortableSessionHistory {
 }
 
 impl PortableSessionHistory {
+    /// The canonical commitment to a hosted seed: the exact source line and
+    /// head, the replay account and model, every segment identity in order
+    /// and each named value's canonical bytes. It excludes the destination
+    /// create operation. The source line exports it with the history; the
+    /// owning tree records it, and the destination admits only a history
+    /// whose commitment equals the recorded value.
+    ///
+    /// # Errors
+    /// Returns invalid content if the commitment cannot be encoded.
+    #[cfg(any(
+        test,
+        feature = "test-support",
+        all(target_arch = "wasm32", feature = "wasm-sql-test")
+    ))]
+    #[doc(hidden)]
+    pub fn line_seed_digest(
+        &self,
+        source_line: plakous_model::LineId,
+        source: super::SessionLocator,
+    ) -> Result<String, AgentSessionsError> {
+        const DOMAIN: &[u8] = b"plakous-hosted-line-seed\0";
+        const VERSION: u32 = 1;
+        let segments: Vec<_> = self
+            .segments
+            .iter()
+            .flat_map(|segment| *segment.identity().bytes())
+            .collect();
+        // Named state is already validated and holds canonical JSON bytes.
+        let named = self.named_state.values();
+        let line = source_line.to_string();
+        let head = source.to_string();
+        let mut encoded = DOMAIN.to_vec();
+        encoded.extend_from_slice(&VERSION.to_be_bytes());
+        for field in [
+            line.as_bytes(),
+            head.as_bytes(),
+            self.replay_account.as_bytes(),
+            self.replay_model.as_str().as_bytes(),
+            segments.as_slice(),
+        ]
+        .into_iter()
+        .chain(
+            named
+                .iter()
+                .flat_map(|(key, value)| [key.as_bytes(), value.as_ref()]),
+        ) {
+            let length = u64::try_from(field.len()).map_err(|error| invalid_history(&error))?;
+            encoded.extend_from_slice(&length.to_be_bytes());
+            encoded.extend_from_slice(field);
+        }
+        Ok(plakous_model::sha256_hex(&[&encoded]))
+    }
+
     /// Reassembles a carried history.
     ///
     /// `replay_account` is the account reference the source runtime admitted

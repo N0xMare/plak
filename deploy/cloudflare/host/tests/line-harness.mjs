@@ -2,14 +2,38 @@
 // Tree object: it sends W3 envelopes to the Line, stores the Line's facts
 // with receipts, and records live deltas. A fake gateway counts dispatches.
 import { DurableObject } from "cloudflare:workers";
-import { initSync, line_for_operation } from "./plakd_cloudflare.js";
+import { initSync, line_for_operation, line_seed_fixture_digest } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 
-export { Line } from "./worker.mjs";
+import { Line, lineHooks } from "./worker.mjs";
+
+// The harness-only Line: resets at armed cuts and exposes committed state.
+export class TestLine extends Line {
+    #cuts = new Set();
+
+    testCut(name) {
+        this.#cuts.add(name);
+    }
+
+    async testState() {
+        const { object } = await this[lineHooks.ready]();
+        return { state: JSON.parse(object.state()), hostInstance: object.host_instance };
+    }
+
+    [lineHooks.cut](name) {
+        if (!this.#cuts.delete(name)) return false;
+        // Receive cuts reset inside the RPC; later cuts reset after the
+        // Rust future yields, so no JS exception unwinds through Wasm.
+        if (name.endsWith("_receive")) this.ctx.abort("line test cut " + name);
+        setTimeout(() => this.ctx.abort("line test cut " + name), 0);
+        return true;
+    }
+}
 
 const TREE = "tree:t1";
 const OPERATION = "tree:t1:root:create";
 const ATTEMPT = "c1-a1";
+const SEED_FIXTURE_DIGEST = "abebe73f95baab31f66d9f30a919fa8e96be268881a8aa71b29f50fc30539197";
 
 export class TreeDriver extends DurableObject {
     #deltas = [];
@@ -133,6 +157,8 @@ const applied = reply => reply.delivery?.kind === "receipt" && reply.delivery.bo
 export const line = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
+        // The native unit test pins the same commitment for this fixture.
+        check(line_seed_fixture_digest() === SEED_FIXTURE_DIGEST, "cross-build seed commitment");
         const id = line_for_operation(OPERATION);
         const key = "line:" + id;
         const tree = env.TREE.getByName(TREE);
@@ -259,8 +285,10 @@ export const line = {
         const badId = line_for_operation(badOperation);
         const bad = { ...seed, history_digest: "00".repeat(32) };
         check(applied(await tree.send("line:" + badId, "bad", {}, create(badId, badOperation, bad)))?.seed !== undefined, "recorded bad seed");
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await waitFor("seed refusal", async () => (await env.LINE.getByName("line:" + badId).testState()).state.phase === "SeedRefused");
         check(!(await env.LINE.getByName("line:" + badId).testState()).state.created, "mismatched seed installs nothing");
+        await waitFor("seed refusal fact", async () =>
+            (await tree.facts()).some(body => body.kind === "seed_refused" && body.line === badId));
 
         const final = await counts();
         check(final.dispatches === 7 && final.invalid === 0, "dispatch per round", final);

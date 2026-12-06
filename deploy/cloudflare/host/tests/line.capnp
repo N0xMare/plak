@@ -7,15 +7,14 @@ const config :Workerd.Config = (
             compatibilityDate = "2026-11-29",
             durableObjectStorage = (localDisk = "disk"),
             durableObjectNamespaces = [
-                (className = "Line", uniqueKey = "test-line-object", enableSql = true),
+                (className = "TestLine", uniqueKey = "test-line-object", enableSql = true),
                 (className = "TreeDriver", uniqueKey = "test-tree-driver", enableSql = true),
             ],
             bindings = [
-                (name = "LINE", durableObjectNamespace = "Line"),
+                (name = "LINE", durableObjectNamespace = "TestLine"),
                 (name = "TREE", durableObjectNamespace = "TreeDriver"),
                 (name = "GATEWAY", service = "gateway"),
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
-                (name = "LINE_TEST_HOOKS", text = "enabled"),
             ],
             modules = [
                 (name = "line-harness.mjs", esModule = embed "line-harness.mjs"),

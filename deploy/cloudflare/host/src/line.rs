@@ -9,10 +9,11 @@ use js_sys::{Function, Promise};
 use std::num::NonZeroU64;
 
 use plakd_core::hosted::account::{AccountRef, Vertical};
+use plakd_core::hosted::cloud::line::actor::SeedFailure;
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
-use plakd_core::hosted::cloud::line::{self, LineBinding, LineExport, LineHistory};
+use plakd_core::hosted::cloud::line::{self, ExportReply, LineBinding, LineExport, LineHistory};
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
@@ -30,8 +31,8 @@ use plakous::openrouter::{
     OpenRouterChatClient, OpenRouterCredentialBinding, OpenRouterRetentionPolicy,
 };
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenedSession, SessionBackend,
-    SessionLocator, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, AgentSessionsErrorKind, CreateSessionOutcome, CreateSessionRequest,
+    OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 use wasm_bindgen::prelude::*;
@@ -86,7 +87,7 @@ impl LineHost for Host {
         &'a self,
         binding: &'a LineBinding,
     ) -> LocalFuture<'a, Result<AgentBuilder, HostError>> {
-        Box::pin(configure(&self.gateway_key, binding))
+        Box::pin(configure(&self.gateway_key, self.runtime.clone(), binding))
     }
 
     fn seed<'a>(
@@ -94,37 +95,71 @@ impl LineHost for Host {
         seed: &'a HistorySeed,
         operation: &'a str,
         builder: AgentBuilder,
-    ) -> LocalFuture<'a, Result<(AgentSessions, OpenedSession), HostError>> {
+    ) -> LocalFuture<'a, Result<(AgentSessions, OpenedSession), SeedFailure>> {
+        let transient =
+            |error: &dyn std::fmt::Display| SeedFailure::Transient(host_error(error.to_string()));
         Box::pin(async move {
             let promise = self
                 .platform
                 .export_history(seed.source_line.as_str(), &seed.source_head)
-                .map_err(|_| host_error("source export refused"))?;
-            let export = JsFuture::from(promise)
+                .map_err(|_| SeedFailure::Transient(host_error("source export refused")))?;
+            let reply = JsFuture::from(promise)
                 .await
-                .map_err(|_| host_error("source export failed"))?
+                .map_err(|_| SeedFailure::Transient(host_error("source export failed")))?
                 .as_string()
-                .ok_or_else(|| host_error("source export returned no document"))?;
-            let export: LineExport = serde_json::from_str(&export)?;
-            let source = export.admit(seed)?;
-            let source_line: LineId = export.line.as_str().parse()?;
-            let history = export.history.into_portable()?;
-            let operation = SessionOperationId::new(operation)?;
-            let recorded = history.wasm_line_seed(&operation, source_line, source)?;
-            let sessions = AgentSessions::new(SessionBackend::open_seeded_wasm_sql_fixture(
+                .ok_or_else(|| {
+                    SeedFailure::Transient(host_error("source export returned no document"))
+                })?;
+            let export = match serde_json::from_str::<ExportReply>(&reply)
+                .map_err(|error| SeedFailure::Refused(format!("invalid export: {error}")))?
+            {
+                ExportReply::Export(export) => export,
+                ExportReply::Refused { reason } => return Err(SeedFailure::Refused(reason)),
+            };
+            let source = export
+                .admit(seed)
+                .map_err(|error| SeedFailure::Refused(error.to_string()))?;
+            let source_line: LineId = export
+                .line
+                .as_str()
+                .parse()
+                .map_err(|error| SeedFailure::Refused(format!("{error}")))?;
+            let history = export
+                .history
+                .into_portable()
+                .map_err(|error| SeedFailure::Refused(error.to_string()))?;
+            let operation =
+                SessionOperationId::new(operation).map_err(|error| transient(&error))?;
+            // The store admits the tree's recorded commitment; the facade then
+            // checks the delivered history against it.
+            let sessions = SessionBackend::open_seeded_wasm_sql_fixture(
                 self.runtime.clone(),
                 self.sql.clone(),
-                &recorded,
-            )?)?;
+                &seed.history_digest,
+            )
+            .and_then(AgentSessions::new)
+            .map_err(|error| transient(&error))?;
             let request = CreateSessionRequest::new(operation, SessionRuntimeBinding::new(builder))
                 .with_history(history);
-            let CreateSessionOutcome::Created { session, .. } = sessions
+            match sessions
                 .create_seeded_wasm_line(request, source_line, source)
-                .await?
-            else {
-                return Err(host_error("seeded create did not attach"));
-            };
-            Ok((sessions, session))
+                .await
+            {
+                Ok(CreateSessionOutcome::Created { session, .. }) => Ok((sessions, session)),
+                Ok(_) => Err(SeedFailure::Transient(host_error(
+                    "seeded create did not attach",
+                ))),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        AgentSessionsErrorKind::IdentityConflict
+                            | AgentSessionsErrorKind::InvalidInput
+                    ) =>
+                {
+                    Err(SeedFailure::Refused(error.to_string()))
+                }
+                Err(error) => Err(transient(&error)),
+            }
         })
     }
 
@@ -189,7 +224,11 @@ fn output_bound() -> Result<std::num::NonZeroU32, HostError> {
 /// Builds the line's agent over the account's route, custodied by the
 /// gateway through the installed private binding. Gateway v3 is required by
 /// the custody client; nothing falls back to direct Fetch.
-async fn configure(gateway_key: &str, binding: &LineBinding) -> Result<AgentBuilder, HostError> {
+async fn configure(
+    gateway_key: &str,
+    runtime: Arc<WorkerRuntime>,
+    binding: &LineBinding,
+) -> Result<AgentBuilder, HostError> {
     let account: AccountRef = binding
         .account
         .parse()
@@ -224,7 +263,7 @@ async fn configure(gateway_key: &str, binding: &LineBinding) -> Result<AgentBuil
         Arc::new(WorkspacePolicy::without_workspace()),
     )
     .request_policy(policy)
-    .runtime(Arc::new(WorkerRuntime::new()))
+    .runtime(runtime)
     .clock(utc))
 }
 
@@ -387,6 +426,10 @@ impl LineObject {
         gateway_key: String,
     ) -> Result<LineAdmission, JsError> {
         crate::install_panic_hook();
+        // Fail closed: a line without its gateway caller key cannot run.
+        if gateway_key.is_empty() {
+            return Err(JsError::new("GATEWAY_KEY is not configured"));
+        }
         let database = DoDatabase::new(sql.clone()).map_err(js_error)?;
         let now = js_sys::Date::now() as i64;
         let admitted = database.transaction(|tx| line::admit(tx, id, now));
@@ -509,23 +552,30 @@ impl LineObject {
     pub async fn export_history(&self, head: String) -> Result<String, JsError> {
         let actor = self.actor.clone();
         plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
-            let state = actor
-                .state()
-                .map_err(js_error)?
-                .ok_or_else(|| JsError::new("line is not created"))?;
-            let head: SessionLocator = head.parse().map_err(js_error)?;
-            let (_, history) = actor
-                .sessions()
-                .export_wasm_line(head)
-                .await
-                .map_err(js_error)?;
-            let export = LineExport::new(
-                state.line,
-                head,
-                LineHistory::from_portable(&history).map_err(js_error)?,
-            )
-            .map_err(js_error)?;
-            serde_json::to_string(&export).map_err(js_error)
+            let refused = |reason: String| {
+                serde_json::to_string(&ExportReply::Refused { reason }).map_err(js_error)
+            };
+            let Some(state) = actor.state().map_err(js_error)? else {
+                return refused("line is not created".to_owned());
+            };
+            let Ok(head) = head.parse::<SessionLocator>() else {
+                return refused("invalid head".to_owned());
+            };
+            let (line, history) = match actor.sessions().export_wasm_line(head).await {
+                Ok(exported) => exported,
+                Err(error) if definitive_export_refusal(error.kind()) => {
+                    return refused(error.to_string());
+                }
+                Err(error) => return Err(js_error(error)),
+            };
+            let history_digest = history.line_seed_digest(line, head).map_err(js_error)?;
+            let export = LineExport {
+                line: state.line,
+                head: head.to_string(),
+                history: LineHistory::from_portable(&history).map_err(js_error)?,
+                history_digest,
+            };
+            serde_json::to_string(&ExportReply::Export(Box::new(export))).map_err(js_error)
         })
         .await
     }
@@ -547,6 +597,28 @@ impl LineObject {
             .to_string(),
         })
     }
+}
+
+/// An export refusal that will not change by retrying the same head.
+const fn definitive_export_refusal(kind: AgentSessionsErrorKind) -> bool {
+    matches!(
+        kind,
+        AgentSessionsErrorKind::StaleLocator
+            | AgentSessionsErrorKind::NotFound
+            | AgentSessionsErrorKind::NotQuiescent
+            | AgentSessionsErrorKind::Pruned
+            | AgentSessionsErrorKind::NotLineHead
+            | AgentSessionsErrorKind::LineEnded
+            | AgentSessionsErrorKind::InvalidInput
+            | AgentSessionsErrorKind::Integrity
+    )
+}
+
+/// The seed commitment of the fixed cross-build fixture.
+#[wasm_bindgen]
+pub fn line_seed_fixture_digest() -> Result<String, JsError> {
+    let (history, line, source) = line::seed_fixture().map_err(js_error)?;
+    history.line_seed_digest(line, source).map_err(js_error)
 }
 
 /// The line identity a tree derives for a facade create identity: the

@@ -17,6 +17,7 @@ const config :Workerd.Config = (
                 (name = "LINE", durableObjectNamespace = "Line"),
                 (name = "ACCESS_ADMIN_CLIENT_ID", text = "test-owner"),
                 (name = "NATIVE_WIRE", text = embed "wire-native-v14.json"),
+                (name = "GATEWAY_KEY", text = "offline-smoke-placeholder"),
             ],
             modules = [
                 (name = "smoke.mjs", esModule = embed "smoke.mjs"),

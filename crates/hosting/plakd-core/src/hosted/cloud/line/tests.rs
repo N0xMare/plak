@@ -17,6 +17,7 @@ use crate::hosted::cloud::{Receipt, Settlement, Stream};
 use crate::hosted::product::CommandEffect;
 use crate::orchestration::protocol::{NodeStatus, Tier};
 use crate::orchestration::tree::{AgentCommand, AgentCommandKind, NodePlacement, NodeRecord};
+use plakous::sessions::feed::FeedRecord;
 
 const TREE: &str = "tree:t1";
 const OPERATION: &str = "tree:t1:root:create";
@@ -264,6 +265,12 @@ fn interrupt_names_an_exact_turn_and_close_settles_once() {
     );
     line.send("s1", expect("c1-a1", None), submit("cmd-1", "hi"));
     line.tx(|p| record_turn(p, "cmd-1", "turn-1"));
+    assert!(
+        line.db
+            .transaction(|tx| settle_turn(&line.object.bind(tx)?, "cmd-1", Some("turn-1")))
+            .is_err(),
+        "a turn never settles without a published fact"
+    );
     assert_eq!(
         line.send("i1", Expectations::default(), interrupt("turn-2")),
         applied(EffectOutcome::Rejected)
@@ -273,6 +280,8 @@ fn interrupt_names_an_exact_turn_and_close_settles_once() {
         applied(EffectOutcome::Accepted)
     );
     assert!(line.state().turn.unwrap().interrupt);
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert_eq!(line.state().turn.unwrap().fact, Some(TurnFact::Terminal));
     assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
     assert!(!line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
     // An interrupt for the settled turn changes nothing.
@@ -418,4 +427,278 @@ fn line_id_head() -> String {
     AgentSessions::genesis_locator_for(&operation)
         .unwrap()
         .to_string()
+}
+
+const TURN_ID: &str = "01a249e3-aa1b-7f5d-828a-6297597b7365";
+
+fn record(line: &Line, seq: u64, facts: Value) -> FeedRecord {
+    let genesis = line.state().genesis;
+    serde_json::from_value(serde_json::json!({
+        "header": {
+            "session_id": genesis.session_id().to_string(),
+            "seq": seq,
+            "branch_id": genesis.branch_id().to_string(),
+            "committed_at_ms": 1,
+            "change": {"lease_released": {"head": genesis.checkpoint_id().to_string(), "fence": 1}},
+        },
+        "facts": facts,
+    }))
+    .unwrap()
+}
+
+fn publish(line: &Line, seq: u64, facts: Value) {
+    let record = record(line, seq, facts);
+    line.tx(|p| publish_feed(p, &[record], &ReadCache::default(), 10));
+}
+
+fn terminal_fact(command: &str) -> Value {
+    serde_json::json!([{"turn_terminal": {
+        "turn_id": TURN_ID,
+        "command_id": command,
+        "outcome": {"failed": {"context": null, "kind": "model", "model_kind": "authentication"}},
+        "closed_exchange": false,
+        "steering_settled_unapplied": false,
+        "usage": {
+            "local_tool_attempts": 0,
+            "model": {"cache_write_tokens": 0, "cached_input_tokens": 0, "cost_micros": null,
+                "input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+            "model_operations": 1,
+            "model_operations_reporting_usage": 0,
+            "usage_reports_missing_cost": 1,
+        },
+    }}])
+}
+
+fn rejected_fact(command: &str) -> Value {
+    serde_json::json!([{"command_rejected": {
+        "command_id": command,
+        "kind": {"root": {"origin": "user_prompt"}},
+        "error": "backpressure",
+    }}])
+}
+
+fn open_with_turn(command: &str) -> Line {
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| record_created(p));
+    assert_eq!(
+        line.send("s", expect("c1-a1", None), submit(command, "hi")),
+        applied(EffectOutcome::Accepted)
+    );
+    line
+}
+
+#[test]
+fn unrecorded_start_refusals_never_settle() {
+    use super::actor::{StartRefusal, start_refusal};
+    use plakous::agent::ControlErrorKind;
+    for kind in [ControlErrorKind::Shutdown, ControlErrorKind::OutcomeUnknown] {
+        assert_eq!(start_refusal(kind), StartRefusal::Reopen, "{kind:?}");
+    }
+    for kind in [
+        ControlErrorKind::Backpressure,
+        ControlErrorKind::StoragePressure,
+        ControlErrorKind::LedgerFull,
+        ControlErrorKind::AdmissionRejected,
+        ControlErrorKind::QueueFull,
+        ControlErrorKind::Internal,
+    ] {
+        assert_eq!(start_refusal(kind), StartRefusal::Retry, "{kind:?}");
+    }
+    // Without a published fact the turn stays admitted and cannot settle.
+    let line = open_with_turn("cmd-1");
+    publish(&line, 2, serde_json::json!([]));
+    assert_eq!(line.state().turn.unwrap().fact, None);
+    assert!(
+        line.db
+            .transaction(|tx| settle_turn(&line.object.bind(tx)?, "cmd-1", None))
+            .is_err()
+    );
+    // A recorded CommandRejected for another command changes nothing.
+    publish(&line, 3, rejected_fact("cmd-other"));
+    assert_eq!(line.state().turn.unwrap().fact, None);
+    // The recorded rejection of this command settles it.
+    publish(&line, 4, rejected_fact("cmd-1"));
+    assert_eq!(line.state().turn.unwrap().fact, Some(TurnFact::Rejected));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", None)));
+    assert!(line.state().turn.is_none());
+}
+
+#[test]
+fn a_committed_terminal_settles_whatever_its_outcome() {
+    // A RecoveryRequired result still settles once its terminal is published.
+    let line = open_with_turn("cmd-1");
+    line.tx(|p| record_turn(p, "cmd-1", TURN_ID));
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert_eq!(line.state().turn.unwrap().fact, Some(TurnFact::Terminal));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some(TURN_ID))));
+    assert!(!line.tx(|p| settle_turn(p, "cmd-1", Some(TURN_ID))));
+    // Replaying the same published record does not reopen anything.
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert!(line.state().turn.is_none());
+}
+
+#[test]
+fn commands_are_validated_and_remembered_past_pruning() {
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| record_created(p));
+    assert_eq!(
+        line.send("empty", expect("c1-a1", None), submit("cmd-empty", "")),
+        applied(EffectOutcome::Rejected)
+    );
+    assert_eq!(
+        line.send("bad-id", expect("c1-a1", None), submit("", "hi")),
+        applied(EffectOutcome::Rejected)
+    );
+    for index in 0..70_u64 {
+        let command = format!("cmd-{index}");
+        assert_eq!(
+            line.send(&command, expect("c1-a1", None), submit(&command, "hi")),
+            applied(EffectOutcome::Accepted)
+        );
+        publish(&line, index + 2, rejected_fact(&command));
+        assert!(line.tx(|p| settle_turn(p, &command, None)));
+    }
+    // The first turn row was pruned; its command identity was not.
+    assert_eq!(
+        line.send("again", expect("c1-a1", None), submit("cmd-0", "hi")),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(
+        line.send("changed", expect("c1-a1", None), submit("cmd-0", "other")),
+        applied(EffectOutcome::Rejected)
+    );
+    assert!(line.state().turn.is_none());
+}
+
+#[test]
+fn only_the_owning_tree_and_the_exact_create_are_accepted() {
+    let mut line = Line::new();
+    line.create();
+    let mut foreign = line.envelope("foreign", Expectations::default(), submit("cmd-1", "hi"));
+    foreign.stream.src = "tree:other".to_owned();
+    // Another source is its own stream; its first sequence applies but is refused.
+    foreign.seq = 1;
+    line.seq -= 1;
+    assert_eq!(
+        line.deliver(&foreign).settlement,
+        applied(EffectOutcome::Rejected)
+    );
+    let LineControl::Create {
+        line: id,
+        operation_id,
+        node,
+        settings_revision,
+        seed,
+        ..
+    } = create(OPERATION)
+    else {
+        unreachable!()
+    };
+    let changed = serde_json::to_value(LineControl::Create {
+        line: id,
+        operation_id,
+        node,
+        home_id: "another-home".into(),
+        settings_revision,
+        seed,
+    })
+    .unwrap();
+    assert_eq!(
+        line.send("create-again", Expectations::default(), changed),
+        applied(EffectOutcome::Rejected)
+    );
+}
+
+#[test]
+fn closing_an_uncreated_line_closes_at_once() {
+    let mut line = Line::new();
+    line.create();
+    let close = serde_json::to_value(LineControl::Close).unwrap();
+    assert_eq!(
+        line.send("close", Expectations::default(), close),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().phase, Phase::Closed);
+    assert!(!line.state().unsettled());
+    assert_eq!(line.tx(|p| p.next_alarm()), None);
+}
+
+#[test]
+fn a_refused_seed_settles_and_reports_once() {
+    let mut line = Line::new();
+    let other = NodeLineId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+    let seed = HistorySeed {
+        source_line: other,
+        source_head: line_id_head(),
+        history_digest: "11".repeat(32),
+    };
+    let LineControl::Create {
+        line: id,
+        operation_id,
+        node,
+        home_id,
+        settings_revision,
+        ..
+    } = create(OPERATION)
+    else {
+        unreachable!()
+    };
+    let body = serde_json::to_value(LineControl::Create {
+        line: id,
+        operation_id,
+        node,
+        home_id,
+        settings_revision,
+        seed: Some(seed),
+    })
+    .unwrap();
+    line.send("fork", Expectations::default(), body);
+    assert!(line.tx(|p| refuse_seed(p, "history does not match", 10)));
+    assert!(!line.tx(|p| refuse_seed(p, "history does not match", 11)));
+    assert_eq!(line.state().phase, Phase::SeedRefused);
+    assert!(!line.state().unsettled());
+    let refused: Vec<_> = line
+        .tx(|p| p.pending(TREE, 100))
+        .into_iter()
+        .filter(|envelope| envelope.body["kind"] == "seed_refused")
+        .collect();
+    assert_eq!(refused.len(), 1);
+    let close = serde_json::to_value(LineControl::Close).unwrap();
+    line.send("close", Expectations::default(), close);
+    assert_eq!(line.state().phase, Phase::Closed);
+}
+
+/// The commitment of [`seed_fixture`]; the workerd harness checks the
+/// wasm32 build against the same value.
+const SEED_FIXTURE_DIGEST: &str =
+    "abebe73f95baab31f66d9f30a919fa8e96be268881a8aa71b29f50fc30539197";
+
+#[test]
+fn the_seed_commitment_is_stable_across_builds_and_transfer() {
+    let (history, line, source) = seed_fixture().unwrap();
+    let digest = history.line_seed_digest(line, source).unwrap();
+    assert_eq!(digest, SEED_FIXTURE_DIGEST);
+    // The transfer document carries the same history.
+    let transferred: LineHistory = serde_json::from_slice(
+        &serde_json::to_vec(&LineHistory::from_portable(&history).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let received = transferred.into_portable().unwrap();
+    assert_eq!(received.line_seed_digest(line, source).unwrap(), digest);
+    // Any other source head changes the commitment.
+    let (_, _, other) = seed_fixture().unwrap();
+    assert_eq!(other, source);
+    let moved = SessionLocator::new(
+        source.session_id(),
+        source.branch_id(),
+        line_id_genesis().checkpoint_id(),
+    );
+    assert_ne!(received.line_seed_digest(line, moved).unwrap(), digest);
+}
+
+fn line_id_genesis() -> SessionLocator {
+    let operation = SessionOperationId::new(OPERATION).unwrap();
+    AgentSessions::genesis_locator_for(&operation).unwrap()
 }

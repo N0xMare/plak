@@ -22,8 +22,9 @@ js-sys = "=0.3.106"
 plakd-core.workspace = true
 # Reserved for the hosted wire composition work.
 plakd-wire-types.workspace = true
-# The line session store is the repository SQL-port fixture until the
-# supported Durable Object backend lands.
+# The line session store is the repository-only `wasm-sql-test` SQL-port
+# fixture; replace it with a supported Durable Object backend before any
+# non-preview hosted session.
 plakous = { workspace = true, features = ["gateway-client", "openai", "openrouter", "store", "wasm-sql-test"] }
 serde.workspace = true
 serde_json.workspace = true

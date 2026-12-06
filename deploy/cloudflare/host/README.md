@@ -55,33 +55,45 @@ and checks retained attach, gap repair, and draft replay.
 
 `Line` admits through one storage admission (app `line`) that covers the line
 tables and the object protocol kernel, then takes its session store over;
-the store keeps its own lease admission. Its runner host instance is
-`<object key>:<generation>`. The object is named `line:<line id>`, where the
-line id is the genesis branch of the tree's create `operation_id`. It accepts
-`deliver(stream, batch, ack)` from its tree only: `LineControl` create,
-interrupt, close and wait results, and `CommandEffect` starts, each applied
-once with a stored receipt. Committed feed records go back as
+the store keeps its own lease admission. Admission fails closed without the
+`GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
+The object is named `line:<line id>`, where the line id is the genesis branch
+of the tree's create `operation_id`. It accepts `deliver(stream, batch, ack)`
+from its owning tree only: `LineControl` create, interrupt, close and wait
+results, and `CommandEffect` starts, each applied once with a stored receipt.
+A repeated create must equal the first in every field, and a command id is
+remembered for the line's life. Committed feed records go back as
 `TreeRequest::Facts` through the outbox, at most 32 records per message with
 the projector reads they need; text deltas go to the tree's `projectDeltas`
 as latest-wins batches. Model calls use OpenAI Platform Responses or
-OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding with
-the `GATEWAY_KEY` secret. A reset after dispatch settles the turn as an
-abandoned model request under spec 01 §5.5; it is never redispatched.
-Gateway v3 reattach is not implemented yet. The session store is the
-repository SQL-port fixture.
+OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding.
 
-A seeded create records the tree's `HistorySeed`. The line then fetches the
-source line's `exportHistory(head)` document and installs it only if the
-source line, exact head and SHA-256 of the history's canonical JSON match
-the seed.
+A turn settles only on a published feed fact naming its command: its
+`CommandRejected` or its single `TurnTerminal`. A start the runtime refused
+without recording it is retried on the drive timer, or after the session is
+released and reopened when the driver shut down; it is re-issued under the
+same command id. A reset after dispatch settles the turn as an abandoned
+model request under spec 01 §5.5; it is never redispatched. Gateway v3
+reattach is not implemented yet.
+
+A seeded create records the tree's `HistorySeed`. The line fetches the
+source line's `exportHistory(head)` document and lets the facade install it
+only if its seed commitment equals the recorded `history_digest` (spec 03
+§14.4). A mismatch or an unexportable head settles the line as
+`seed_refused` and reports `TreeRequest::SeedRefused`; a transient export
+failure backs off.
+
+The session store is the repository-only `wasm-sql-test` SQL-port fixture.
+Replace it with a supported Durable Object backend before any non-preview
+hosted session.
 
 The cloudflare gate runs `tests/line-harness.mjs` under workerd with a fake
 gateway: it resets the object before and after admission, before the start,
 while streaming, and before the line settles a committed terminal, then
 checks one dispatch per round and one terminal per admitted turn, the
 stored receipt for a duplicate submit, interrupt, close and seeded forks.
-Only a Worker with `LINE_TEST_HOOKS = "enabled"` accepts the harness
-controls; never set it in a deployment.
+The reset controls live only in the harness's `TestLine` subclass;
+`check-config.py` refuses a `LINE_TEST_HOOKS` variable.
 
 The relay from `deploy/cloudflare/runner-link` remains a separate Worker
 script. When available, configure its class and script in the cross-script
