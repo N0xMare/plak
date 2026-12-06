@@ -3,7 +3,7 @@ use plakd_core::hosted::cloud::home::{
     DirectoryProjection, Home, HomeTransaction, IngressIdentity, SettingsUpdate,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
-use plakd_core::hosted::cloud::{DueTimer, Error, Result};
+use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
 use plakd_wire_types::HostedSettings;
 use serde::Serialize;
 use serde_json::json;
@@ -125,10 +125,9 @@ impl HomeActivation {
         encode(&json!({"batch":batch,"ack":ack}))
     }
 
-    pub fn settle_delivery(&self, receipt: &str, now: i64) -> std::result::Result<(), JsError> {
+    pub fn settle_delivery(&self, receipt: &str, now: i64) -> std::result::Result<bool, JsError> {
         let receipt = serde_json::from_str(receipt)?;
-        self.run(|home| home.settle_delivery(&receipt, now))?;
-        Ok(())
+        Ok(self.run(|home| home.settle_delivery(&receipt, now))? == Acknowledgement::Settled)
     }
 
     pub fn retry_delivery(

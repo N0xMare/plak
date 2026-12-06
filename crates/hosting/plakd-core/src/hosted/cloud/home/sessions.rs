@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use super::super::sql::Bind::{Text, U64};
 use super::super::sql::Sql;
-use super::super::tree::{ControlReply, CreateTree, CreateTreeReceipt, TreeProfile, TreeRequest};
+use super::super::tree::{
+    ControlReply, CreateTree, CreateTreeReceipt, TopologyReply, TreeProfile, TreeRequest,
+};
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
-use crate::hosted::sessions::RunnerDisplay;
+use crate::{hosted::sessions::RunnerDisplay, orchestration::protocol::TopologyErrorCode};
 
 /// Placement selected for a new hosted session. W15 translates wire requests
 /// into this input after checking unsupported options.
@@ -68,8 +70,22 @@ pub enum SessionStop {
         /// Outcome of the interrupt request.
         outcome: ControlReply,
     },
+    /// Tree refused the exact-turn interrupt without sending a Line command.
+    Rejected {
+        /// Machine-readable Tree refusal.
+        code: TopologyErrorCode,
+        /// Tree's explanation of the refusal.
+        message: String,
+    },
     /// Home or the stream fence refused the request.
     Refused,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum InterruptReply {
+    Control(ControlReply),
+    Topology(TopologyReply),
 }
 
 fn request_uuid(request_id: &str) -> bool {
@@ -285,8 +301,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     }
                     TreeRequest::InterruptRoot { .. } => {
                         let result = match &receipt.settlement {
-                            Settlement::Applied(body) => SessionStop::Settled {
-                                outcome: serde_json::from_value(body.clone())?,
+                            Settlement::Applied(body) => match serde_json::from_value(body.clone())? {
+                                InterruptReply::Control(outcome) => SessionStop::Settled { outcome },
+                                InterruptReply::Topology(TopologyReply::Refused { code, message }) => {
+                                    SessionStop::Rejected { code, message }
+                                }
+                                InterruptReply::Topology(_) => {
+                                    return Err(Error::Protocol("unexpected interrupt receipt"));
+                                }
                             },
                             _ => SessionStop::Refused,
                         };

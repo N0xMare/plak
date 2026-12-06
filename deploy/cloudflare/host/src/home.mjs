@@ -253,18 +253,14 @@ export class Home extends DurableObject {
         const { batch, ack } = JSON.parse(this.#activation.pending_delivery(dst));
         if (!batch.length) return;
         const frame = batch[0];
-        let reply;
         try {
-            [reply] = await objectStub(this.env.TREE, dst).deliver(frame.stream, batch, ack);
+            const [reply] = await objectStub(this.env.TREE, dst).deliver(frame.stream, batch, ack);
+            if (reply?.kind === "receipt" && this.#activation.settle_delivery(JSON.stringify(reply.body), now())) return;
         } catch {
-            // A committed Tree receipt may have been lost; retry the same envelope.
+            // A Tree receipt may have been lost or failed local settlement.
         }
-        if (reply?.kind === "receipt") {
-            this.#activation.settle_delivery(JSON.stringify(reply.body), now());
-        } else {
-            const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
-            this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
-        }
+        const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
+        this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
     }
 
     async #arm(deadline) {
