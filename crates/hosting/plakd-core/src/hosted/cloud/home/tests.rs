@@ -7,8 +7,8 @@ use plakous_host_protocol::wire::RunnerLabel;
 use rusqlite::Connection;
 use serde_json::json;
 
-use super::super::Receipt;
 use super::super::sql::{Database, NativeDatabase, NativeTransaction};
+use super::super::{Envelope, Receipt};
 use super::*;
 
 const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
@@ -118,7 +118,7 @@ fn settings_cas_only_revokes_after_a_committed_update() {
     let stale = operation(&db, &home, |tx| tx.put_settings(0, &settings(&[])));
     assert!(matches!(stale, SettingsUpdate::Stale));
     stale.revoke(&sockets);
-    assert!(sockets.0.borrow().is_empty());
+    assert_eq!(sockets.0.borrow().as_slice(), &[] as &[String]);
     operation(&db, &home, |tx| tx.put_settings(1, &settings(&["keep"]))).revoke(&sockets);
     assert_eq!(*sockets.0.borrow(), ["remove"]);
     operation(&db, &home, |tx| {
@@ -224,7 +224,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             settlement: super::super::Settlement::Applied(json!({"kind":"created"})),
         };
         tx.settle_creation(&receipt, 10)?;
-        assert!(tx.protocol().pending(&dst, 1)?.is_empty());
+        assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
         Ok(())
     });
     let third = Home::open(&db, "still-discarded", 20).unwrap();
