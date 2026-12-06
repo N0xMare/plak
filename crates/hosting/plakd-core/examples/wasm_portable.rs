@@ -41,7 +41,7 @@ const _: fn(plakd_core::hosted::cloud::sql::DoDatabase) = |database| {
 };
 
 #[cfg(target_arch = "wasm32")]
-const _: fn(js_sys::Function) -> plakd_core::hosted::cloud::Result<()> = |host| {
+const _: fn(wasm_bindgen::JsValue) -> plakd_core::hosted::cloud::Result<()> = |host| {
     use plakd_core::hosted::cloud::{
         Expectations, Object, RevisionCodec,
         sql::{Database as _, DoDatabase},
@@ -49,7 +49,13 @@ const _: fn(js_sys::Function) -> plakd_core::hosted::cloud::Result<()> = |host| 
 
     let database = DoDatabase::new(host)?;
     database.transaction(|tx| {
-        let object = Object::admit(tx, "line".to_owned(), RevisionCodec::initial(1), 0)?;
+        let object = Object::admit(
+            tx,
+            "line".to_owned(),
+            RevisionCodec::initial(1),
+            0,
+            |_, _| Ok(()),
+        )?;
         let protocol = object.bind(tx)?;
         protocol.enqueue(
             "tree",

@@ -7,7 +7,8 @@ pub mod sql;
 mod timers;
 
 pub use protocol::{
-    Delivery, Envelope, Expectations, Object, ObjectTransaction, Receipt, Settlement, Stream,
+    Acknowledgement, Delivery, Envelope, Expectations, Object, ObjectTransaction, Receipt,
+    Settlement, Stream,
 };
 pub use revision::{RevisionCodec, WritePhase};
 pub use timers::{DueTimer, LocalTimerKind, Timer};
@@ -19,13 +20,11 @@ pub enum Error {
     Sql(sql::Error),
     /// The envelope or receipt could not be decoded.
     Json(serde_json::Error),
-    /// The installed storage revision cannot be opened by this build.
-    StorageRevision(i64),
     /// A wire revision is outside the codec's read window.
     WireRevision(u32),
     /// The generation no longer owns the object.
     StaleGeneration,
-    /// The message ID is pending or has already been fenced on this stream.
+    /// The message ID is pending or in the stream's recent settlement window.
     MessageIdInUse,
     /// A counter would exceed the SQLite integer range.
     CounterExhausted,
@@ -40,12 +39,11 @@ impl std::fmt::Display for Error {
         match self {
             Self::Sql(error) => write!(f, "object SQL: {error}"),
             Self::Json(error) => write!(f, "object frame: {error}"),
-            Self::StorageRevision(revision) => write!(f, "unsupported stored revision {revision}"),
             Self::WireRevision(revision) => {
                 write!(f, "unsupported object wire revision {revision}")
             }
             Self::StaleGeneration => f.write_str("stale object generation"),
-            Self::MessageIdInUse => f.write_str("object message ID is pending or fenced"),
+            Self::MessageIdInUse => f.write_str("object message ID is pending or recently settled"),
             Self::CounterExhausted => f.write_str("object counter exhausted"),
             Self::Protocol(reason) => f.write_str(reason),
             Self::Operation(error) => write!(f, "object operation: {error}"),

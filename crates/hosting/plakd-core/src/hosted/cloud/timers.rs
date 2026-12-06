@@ -1,6 +1,6 @@
 use super::sql::{
     self,
-    Bind::{I64, Null, Text},
+    Bind::{I64, Null, Text, U64},
     Sql, sql_i64,
 };
 use super::{Error, ObjectTransaction, Result};
@@ -68,30 +68,33 @@ pub enum DueTimer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Timer {
     /// Generation that owns the timer.
-    pub generation: i64,
+    pub generation: u64,
     /// Unix time in milliseconds.
     pub deadline: i64,
     /// The work due.
     pub effect: DueTimer,
 }
 
-pub(super) fn admit(tx: &impl Sql, generation: i64, now: i64) -> Result<()> {
-    tx.run(
-        "CREATE TABLE IF NOT EXISTS object_protocol_timer(
-            kind TEXT NOT NULL, key TEXT NOT NULL, generation INTEGER NOT NULL,
+pub(super) const SCHEMA: &[(&str, &str)] = &[
+    (
+        "object_protocol_timer",
+        "CREATE TABLE object_protocol_timer(
+            kind TEXT NOT NULL, key TEXT NOT NULL, generation BLOB NOT NULL,
             deadline INTEGER NOT NULL, seq INTEGER, PRIMARY KEY(kind,key)) WITHOUT ROWID",
-        &[],
-    )?;
-    tx.run(
-        "CREATE INDEX IF NOT EXISTS object_protocol_timer_due
+    ),
+    (
+        "object_protocol_timer_due",
+        "CREATE INDEX object_protocol_timer_due
          ON object_protocol_timer(generation,deadline,kind,key)",
-        &[],
-    )?;
+    ),
+];
+
+pub(super) fn rebuild(tx: &impl Sql, generation: u64, now: i64) -> Result<()> {
     tx.run("DELETE FROM object_protocol_timer", &[])?;
     tx.run(
         "INSERT INTO object_protocol_timer
          SELECT ?1,dst,?2,?3,ack+1 FROM object_protocol_outbound WHERE ack<last_seq",
-        &[Text(REDELIVERY), I64(generation), I64(now)],
+        &[Text(REDELIVERY), U64(generation), I64(now)],
     )?;
     Ok(())
 }
@@ -107,7 +110,7 @@ impl<S: Sql> ObjectTransaction<'_, S> {
                     sql_i64!("deadline"),
                     " FROM object_protocol_timer WHERE generation=?1 ORDER BY deadline LIMIT 1"
                 ),
-                &[I64(self.object.generation())],
+                &[U64(self.object.generation())],
                 |row| row.i64(0),
             )
             .map_err(Error::from)
@@ -120,7 +123,7 @@ impl<S: Sql> ObjectTransaction<'_, S> {
         self.tx.visit(
             concat!("SELECT kind,key,", sql_i64!("deadline"), ",", sql_i64!("seq"),
                 " FROM object_protocol_timer WHERE generation=?1 AND deadline<=?2 ORDER BY deadline,kind,key LIMIT ?3"),
-            &[I64(generation), I64(now), I64(i64::from(limit))],
+            &[U64(generation), I64(now), I64(i64::from(limit))],
             |row| {
                 let kind = row.text(0)?;
                 let key = row.text(1)?.to_owned();
@@ -161,7 +164,7 @@ impl<S: Sql> ObjectTransaction<'_, S> {
         }
         let deleted = self.tx.run(
             "DELETE FROM object_protocol_timer WHERE kind=?1 AND key=?2 AND generation=?3 AND deadline=?4",
-            &[Text(kind.name()), Text(key), I64(timer.generation), I64(timer.deadline)],
+            &[Text(kind.name()), Text(key), U64(timer.generation), I64(timer.deadline)],
         )?;
         Ok(deleted == 1)
     }
@@ -183,7 +186,7 @@ impl<S: Sql> ObjectTransaction<'_, S> {
             &[
                 Text(kind),
                 Text(key),
-                I64(self.object.generation()),
+                U64(self.object.generation()),
                 I64(deadline),
                 seq.map_or(Null, I64),
             ],
@@ -194,7 +197,7 @@ impl<S: Sql> ObjectTransaction<'_, S> {
     fn delete(&self, kind: &str, key: &str) -> Result<usize> {
         Ok(self.tx.run(
             "DELETE FROM object_protocol_timer WHERE kind=?1 AND key=?2 AND generation=?3",
-            &[Text(kind), Text(key), I64(self.object.generation())],
+            &[Text(kind), Text(key), U64(self.object.generation())],
         )?)
     }
 }

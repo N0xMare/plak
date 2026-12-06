@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::sql::{
+    self, Admission,
     Bind::{I64, Text},
-    Sql, sql_i64,
+    SchemaStep, Sql, sql_i64,
 };
 use super::{Error, Result, RevisionCodec};
 
@@ -53,7 +54,7 @@ pub struct Envelope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body", rename_all = "snake_case")]
 pub enum Settlement {
-    /// The operation committed with this reply body.
+    /// The operation settled with this reply body, which may be a domain refusal.
     Applied(Value),
     /// Receiver expectations failed; reconcile without retrying this message.
     Fenced,
@@ -93,89 +94,126 @@ pub enum Delivery {
     RetryLater,
 }
 
-const SCHEMA: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS object_protocol_admission(
-        singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL,
-        revision INTEGER NOT NULL, generation INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS object_protocol_outbound(
+/// The result of offering a receipt to the sender.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Acknowledgement {
+    /// The outbox head and reconciliation settled in this transaction.
+    Settled,
+    /// No outbox head was settled. A future receipt can be offered again
+    /// once its predecessors have settled.
+    Skipped,
+}
+
+const DELIVERY_WINDOW: u32 = 256;
+const SETTLED_IDS_PER_STREAM: i64 = 256;
+
+const SCHEMA: &[(&str, &str)] = &[
+    (
+        "object_protocol_outbound",
+        "CREATE TABLE object_protocol_outbound(
         dst TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, ack INTEGER NOT NULL,
         peer_revision INTEGER NOT NULL) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS object_protocol_outbox(
+    ),
+    (
+        "object_protocol_outbox",
+        "CREATE TABLE object_protocol_outbox(
         dst TEXT NOT NULL, seq INTEGER NOT NULL, msg_id TEXT NOT NULL, frame TEXT NOT NULL,
         PRIMARY KEY(dst,seq), UNIQUE(dst,msg_id)) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS object_protocol_fenced(
-        dst TEXT NOT NULL, msg_id TEXT NOT NULL, PRIMARY KEY(dst,msg_id)) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS object_protocol_inbox(
+    ),
+    (
+        "object_protocol_settled",
+        "CREATE TABLE object_protocol_settled(
+        dst TEXT NOT NULL, seq INTEGER NOT NULL, msg_id TEXT NOT NULL,
+        PRIMARY KEY(dst,seq), UNIQUE(dst,msg_id)) WITHOUT ROWID",
+    ),
+    (
+        "object_protocol_inbox",
+        "CREATE TABLE object_protocol_inbox(
         src TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, ack INTEGER NOT NULL) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS object_protocol_receipt(
+    ),
+    (
+        "object_protocol_receipt",
+        "CREATE TABLE object_protocol_receipt(
         src TEXT NOT NULL, seq INTEGER NOT NULL, frame TEXT NOT NULL,
         PRIMARY KEY(src,seq)) WITHOUT ROWID",
+    ),
 ];
+
+fn protocol_schema(tx: &impl Sql, step: SchemaStep) -> Result<()> {
+    let schema = SCHEMA.iter().chain(super::timers::SCHEMA);
+    match step {
+        SchemaStep::Create(_) => {
+            for (_, ddl) in schema {
+                tx.run(ddl, &[])?;
+            }
+        }
+        SchemaStep::Validate(_) => {
+            for (name, ddl) in schema {
+                let matches = tx.optional(
+                    "SELECT sql FROM sqlite_schema WHERE name=?1",
+                    &[Text(name)],
+                    |row| Ok(row.text(0)? == *ddl),
+                )?;
+                if matches != Some(true) {
+                    return Err(Error::Protocol("unexpected object protocol schema"));
+                }
+            }
+        }
+        SchemaStep::MigrateTo(_) => {}
+    }
+    Ok(())
+}
 
 /// A durable object instance admission. Keep this handle for one activation.
 #[derive(Debug)]
 pub struct Object {
     id: String,
-    generation: i64,
+    admission: Admission,
     codec: RevisionCodec,
 }
 
 impl Object {
-    /// Admit once per activation in a local SQL transaction. Rebuilds
-    /// redelivery timers from committed outbox heads; callers derive their
-    /// other timers from local state before committing admission.
+    /// Admit once per activation in the enclosing local transaction. It
+    /// migrates each crossed storage revision, advances the shared generation
+    /// and rebuilds redelivery timers from committed outbox heads. Derive
+    /// other timers from local state in that transaction, and publish this
+    /// handle only after it commits.
+    ///
+    /// `schema` runs the object-specific create, validate, and migration
+    /// steps alongside the kernel's schema in the same transaction.
     ///
     /// # Errors
     /// Returns an error for a mismatched object identity, unsupported stored
     /// revision, exhausted generation counter, or a failed SQL operation.
-    pub fn admit(tx: &impl Sql, id: String, codec: RevisionCodec, now: i64) -> Result<Self> {
-        for ddl in SCHEMA {
-            tx.run(ddl, &[])?;
-        }
-        let stored = tx.optional(
-            concat!(
-                "SELECT id,",
-                sql_i64!("revision"),
-                ",",
-                sql_i64!("generation"),
-                " FROM object_protocol_admission WHERE singleton=1"
-            ),
-            &[],
-            |row| Ok((row.text(0)?.to_owned(), row.i64(1)?, row.i64(2)?)),
+    pub fn admit<S: Sql>(
+        tx: &S,
+        id: String,
+        codec: RevisionCodec,
+        now: i64,
+        mut schema: impl FnMut(&S, SchemaStep) -> Result<()>,
+    ) -> Result<Self> {
+        let admission = sql::admit_in(
+            tx,
+            &id,
+            u64::from(codec.writes()),
+            u64::from(codec.newest()),
+            |tx, step| {
+                protocol_schema(tx, step)?;
+                schema(tx, step)
+            },
         )?;
-        let revision = i64::from(codec.writes());
-        let generation = if let Some((stored_id, stored_revision, prior)) = stored {
-            if id != stored_id {
-                return Err(Error::Protocol("incorrect object identity"));
-            }
-            if !(i64::from(codec.previous)..=revision).contains(&stored_revision) {
-                return Err(Error::StorageRevision(stored_revision));
-            }
-            let generation = next(prior)?;
-            tx.run(
-                "UPDATE object_protocol_admission SET revision=?1,generation=?2 WHERE singleton=1",
-                &[I64(revision), I64(generation)],
-            )?;
-            generation
-        } else {
-            tx.run(
-                "INSERT INTO object_protocol_admission VALUES(1,?1,?2,1)",
-                &[Text(&id), I64(revision)],
-            )?;
-            1
-        };
-        super::timers::admit(tx, generation, now)?;
+        super::timers::rebuild(tx, admission.generation(), now)?;
         Ok(Self {
             id,
-            generation,
+            admission,
             codec,
         })
     }
 
     /// This activation's durable generation.
     #[must_use]
-    pub const fn generation(&self) -> i64 {
-        self.generation
+    pub const fn generation(&self) -> u64 {
+        self.admission.generation()
     }
 
     /// Bind protocol operations and local state changes to the same transaction.
@@ -184,18 +222,12 @@ impl Object {
     /// # Errors
     /// Returns an error if this handle is stale or the admission row is unreadable.
     pub fn bind<'a, S: Sql>(&'a self, tx: &'a S) -> Result<ObjectTransaction<'a, S>> {
-        let current = tx.optional(
-            concat!(
-                "SELECT id,",
-                sql_i64!("generation"),
-                " FROM object_protocol_admission WHERE singleton=1"
-            ),
-            &[],
-            |row| Ok(row.text(0)? == self.id && row.i64(1)? == self.generation),
-        )?;
-        if current != Some(true) {
-            return Err(Error::StaleGeneration);
-        }
+        self.admission
+            .require_current(tx)
+            .map_err(|error| match error {
+                sql::Error::Fenced => Error::StaleGeneration,
+                other => Error::Sql(other),
+            })?;
         Ok(ObjectTransaction { object: self, tx })
     }
 }
@@ -218,14 +250,17 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         self.tx
     }
 
-    /// Queue a message with its cause. The encoder receives the lower of
-    /// the local write ceiling and the peer's last admitted revision.
+    /// Queue a message with its cause. The encoder receives the peer's last
+    /// admitted revision clamped to the local write range. When starting an
+    /// idle stream, its timer uses the caller's `first_retry_at` deadline.
+    /// The cause must deduplicate stable message IDs beyond the bounded
+    /// recent-settlement window.
     pub fn enqueue(
         &self,
         dst: &str,
         msg_id: &str,
         expect: Expectations,
-        now: i64,
+        first_retry_at: i64,
         encode: impl FnOnce(u32) -> Result<Value>,
     ) -> Result<Envelope> {
         let tx = self.tx;
@@ -233,7 +268,7 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         let exists = tx
             .optional(
                 "SELECT 'present' FROM object_protocol_outbox WHERE dst=?1 AND msg_id=?2
-             UNION ALL SELECT 'present' FROM object_protocol_fenced WHERE dst=?1 AND msg_id=?2 LIMIT 1",
+             UNION ALL SELECT 'present' FROM object_protocol_settled WHERE dst=?1 AND msg_id=?2 LIMIT 1",
                 &[Text(dst), Text(msg_id)],
                 |_| Ok(()),
             )?;
@@ -241,10 +276,7 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
             return Err(Error::MessageIdInUse);
         }
         let (last, ack, peer) = self.outbound(dst)?;
-        let proto = codec.writes().min(peer);
-        if !codec.reads(proto) {
-            return Err(Error::WireRevision(proto));
-        }
+        let proto = codec.writes().min(peer).max(codec.previous);
         let envelope = Envelope {
             proto,
             stream: Stream {
@@ -271,7 +303,7 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
             ],
         )?;
         if ack == last {
-            self.arm_redelivery(dst, envelope.seq, now)?;
+            self.arm_redelivery(dst, envelope.seq, first_retry_at)?;
         }
         Ok(envelope)
     }
@@ -300,19 +332,22 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         )
     }
 
-    /// The contiguous sender acknowledgement watermark to send with deliveries
-    /// and in a final prune call when the stream drains.
+    /// The contiguous sender acknowledgement watermark. Read it with
+    /// `pending` and send both only after the reading transaction commits.
+    /// Send the final committed watermark in a prune call when the stream drains.
     pub fn ack_watermark(&self, dst: &str) -> Result<i64> {
         Ok(self.outbound(dst)?.1)
     }
 
     /// Read a bounded batch of committed frames in sequence order, starting
-    /// at the first unacknowledged sequence. Never re-encode at a new revision.
+    /// at the first unacknowledged sequence. The delivery window caps the
+    /// eligible in-flight sequences so a missed final prune leaves at most
+    /// one window of receipts per stream. Never re-encode at a new revision.
     pub fn pending(&self, dst: &str, limit: u32) -> Result<Vec<Envelope>> {
         let mut frames = Vec::new();
         self.tx.visit(
             "SELECT frame FROM object_protocol_outbox WHERE dst=?1 ORDER BY seq LIMIT ?2",
-            &[Text(dst), I64(i64::from(limit))],
+            &[Text(dst), I64(i64::from(limit.min(DELIVERY_WINDOW)))],
             |row| {
                 frames.push(serde_json::from_str(row.text(0)?));
                 Ok(())
@@ -327,6 +362,9 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
     /// Apply one delivery. Expectations are read-only. On a match, the effect,
     /// receipt, and inbox advance commit together. The effect encodes its reply
     /// at the revision given to it, which can be lower than the local ceiling.
+    /// Domain refusals belong in the applied reply body; errors roll back the
+    /// operation and leave the sequence pending. The sender's watermark must
+    /// already be committed on the sender before it is advertised here.
     pub fn receive(
         &self,
         envelope: &Envelope,
@@ -341,11 +379,11 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         if envelope.proto > codec.newest() {
             return Ok(Delivery::RetryLater);
         }
-        if !codec.reads(envelope.proto) {
-            return Err(Error::WireRevision(envelope.proto));
-        }
         let src = &envelope.stream.src;
         let (last, watermark) = self.inbound(src)?;
+        if envelope.seq > last && !codec.reads(envelope.proto) {
+            return Err(Error::WireRevision(envelope.proto));
+        }
         let watermark = self.prune(src, last, watermark, ack)?;
         let reply_proto = codec.writes().min(envelope.proto);
         let receipt = |settlement| Receipt {
@@ -420,7 +458,9 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
     }
 
     /// Prune acknowledged receipts when no additional delivery will carry the
-    /// watermark. An old watermark is ignored; an uncommitted one is refused.
+    /// watermark. The sender must have committed the advertised watermark.
+    /// If this call is lost the bounded final delivery window remains until
+    /// the receiver sees a later watermark; elapsed time alone cannot prune it.
     pub fn prune_receipts(&self, src: &str, ack: i64) -> Result<()> {
         let (last, watermark) = self.inbound(src)?;
         self.prune(src, last, watermark, ack)?;
@@ -449,28 +489,21 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
     /// Acknowledge the next committed receipt, deleting that head and its
     /// timer. `settle` commits sender-side reconciliation (also for success
     /// replies) before the sender may advertise the resulting watermark.
-    /// Duplicate acknowledgements do not invoke `settle` again.
+    /// Duplicate and out-of-order receipts are skipped without invoking
+    /// `settle`. A successor head uses the supplied `next_retry_at` deadline.
     pub fn acknowledge(
         &self,
         receipt: &Receipt,
-        now: i64,
+        next_retry_at: i64,
         settle: impl FnOnce(&Self, &Envelope, &Receipt) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Acknowledgement> {
         if receipt.stream.src != self.object.id || receipt.seq <= 0 {
-            return Err(Error::Protocol("misrouted or invalid object receipt"));
+            return Ok(Acknowledgement::Skipped);
         }
         let dst = &receipt.stream.dst;
         let (last, ack, _) = self.outbound(dst)?;
-        if receipt.seq <= ack {
-            return Ok(());
-        }
-        if receipt.seq != next(ack)?
-            || receipt.seq > last
-            || receipt.settlement == Settlement::AlreadyApplied
-        {
-            return Err(Error::Protocol(
-                "receipt does not settle the next pending sequence",
-            ));
+        if receipt.seq <= ack || receipt.seq > last || receipt.seq != next(ack)? {
+            return Ok(Acknowledgement::Skipped);
         }
         let codec = self.object.codec;
         if !codec.reads(receipt.proto) {
@@ -493,12 +526,22 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
                 "receipt does not match the pending envelope",
             ));
         }
-        if receipt.settlement == Settlement::Fenced {
-            self.tx.run(
-                "INSERT INTO object_protocol_fenced VALUES(?1,?2)",
-                &[Text(dst), Text(&receipt.msg_id)],
-            )?;
+        // A legitimately pruned receipt can only be for a sequence the
+        // sender already acknowledged; it cannot settle a pending head.
+        if receipt.settlement == Settlement::AlreadyApplied {
+            return Ok(Acknowledgement::Skipped);
         }
+        self.tx.run(
+            "INSERT INTO object_protocol_settled VALUES(?1,?2,?3)",
+            &[Text(dst), I64(receipt.seq), Text(&receipt.msg_id)],
+        )?;
+        self.tx.run(
+            "DELETE FROM object_protocol_settled WHERE dst=?1 AND seq<=?2",
+            &[
+                Text(dst),
+                I64(receipt.seq.saturating_sub(SETTLED_IDS_PER_STREAM)),
+            ],
+        )?;
         self.tx.run(
             "UPDATE object_protocol_outbound SET ack=?2,peer_revision=?3 WHERE dst=?1",
             &[
@@ -513,9 +556,10 @@ impl<'a, S: Sql> ObjectTransaction<'a, S> {
         )?;
         self.delete_redelivery(dst)?;
         if receipt.seq < last {
-            self.arm_redelivery(dst, next(receipt.seq)?, now)?;
+            self.arm_redelivery(dst, next(receipt.seq)?, next_retry_at)?;
         }
-        settle(self, &envelope, receipt)
+        settle(self, &envelope, receipt)?;
+        Ok(Acknowledgement::Settled)
     }
 
     /// Move the stream's redelivery deadline after a transport failure. A

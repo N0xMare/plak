@@ -10,7 +10,7 @@ const READ: &str = "SELECT app,schema_revision,generation FROM cloud_admission W
 /// after that transaction commits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Admission {
-    app: &'static str,
+    app: String,
     schema_revision: u64,
     generation: u64,
 }
@@ -59,7 +59,7 @@ pub enum SchemaStep {
 /// See [`admit_in`] for the schema callback contract.
 pub fn admit<D: Database, E: From<Error>>(
     database: &D,
-    app: &'static str,
+    app: &str,
     write_revision: u64,
     max_readable_revision: u64,
     schema: impl FnMut(&D::Tx<'_>, SchemaStep) -> Result<(), E>,
@@ -79,7 +79,7 @@ pub fn admit<D: Database, E: From<Error>>(
 /// the callback runs. An admitted newer revision is not downgraded.
 pub fn admit_in<S: Sql, E: From<Error>>(
     tx: &S,
-    app: &'static str,
+    app: &str,
     write_revision: u64,
     max_readable_revision: u64,
     mut schema: impl FnMut(&S, SchemaStep) -> Result<(), E>,
@@ -140,7 +140,7 @@ pub fn admit_in<S: Sql, E: From<Error>>(
         }
     };
     Ok(Admission {
-        app,
+        app: app.to_owned(),
         schema_revision,
         generation,
     })

@@ -4128,9 +4128,14 @@ the native host on a different substrate; it is not a second runtime.
   the sender's acknowledgement watermark whose receipt was pruned returns
   `already_applied`. A failed expectation stores a `fenced` receipt; it is
   terminal for that message, which is never resent under a new sequence,
-  and the sender reconciles it against its own committed state. Receipts
-  carry the receiver's admitted revision and are kept until the sender's
-  watermark passes them. Live presentation deltas and directory rows are
+  and the sender reconciles it against its own committed state. Domain
+  refusals are applied replies, not fences. The sender skips receipts
+  ahead of its next unacknowledged sequence and can offer them again in
+  order. The cause deduplicates message IDs beyond the protocol's bounded
+  settlement window. Receipts carry the receiver's admitted revision and
+  are kept until the sender advertises a committed watermark that covers
+  them. A lost final prune leaves at most one bounded delivery window
+  of receipts per stream. Live presentation deltas and directory rows are
   latest-wins projections repaired by snapshot, not outbox traffic.
 - **Revisions.** The object protocol and each hosted store change
   revision in two phases. Code that introduces revision N+1 reads N and
@@ -4140,15 +4145,22 @@ the native host on a different substrate; it is not a second runtime.
   existing objects keep running the old code while new instances start
   with the new code, so old and new objects talk to each other. A receiver
   refuses a revision newer than it reads without writing, and the sender
-  retries later. Per stream, new messages use the lower of the local
-  write revision and the revision the receiver admitted in its last receipt,
-  defaulting to the previous revision until the first receipt. A receipt
+  retries later. Per stream, new messages clamp the revision the receiver
+  admitted in its last receipt to the local range from the previous
+  revision to the write revision, defaulting to the previous revision
+  until the first receipt. A receipt
   advertises the highest revision the receiver reads, independent of the
   revision used to encode the receipt. Already committed messages do not
-  change revision. Rolling code back across a written storage revision is an
-  unsupported incident that requires a fresh hosted home.
-- **Generations, deploys and timers.** Each object advances a durable
-  generation once at instance admission and rebuilds from its storage on
+  change revision; settle in-flight messages and receipts before retiring
+  their wire revision. Storage admission refuses revisions newer than the
+  build reads. An object that skipped deploys migrates its older schema
+  forward one revision at a time in the admission transaction; admission
+  never lowers a written revision. Rolling code back to a build that
+  cannot read the written revision requires a fresh hosted home.
+- **Generations, deploys and timers.** Each object records its schema
+  revision and advances its durable generation in one admission row.
+  The runner host instance is the object key and admitted generation in
+  the form `<key>:<generation>`. The object rebuilds from its storage on
   every wake; in-memory tasks, sockets and streams are never authority.
   Deploys use deferred code updates; an immediate update is an incident
   action. An object's single alarm serves the earliest row of its durable

@@ -25,7 +25,12 @@ impl Instance {
                 tx.run("CREATE TABLE effects (seq INTEGER NOT NULL UNIQUE)", &[])?;
                 tx.run("CREATE TABLE causes (id TEXT PRIMARY KEY)", &[])?;
                 tx.run("CREATE TABLE reconciled (id TEXT PRIMARY KEY)", &[])?;
-                Object::admit(tx, id.to_owned(), codec, 0)
+                tx.run(
+                    "CREATE TABLE settled (dst TEXT NOT NULL, seq INTEGER NOT NULL,
+                        UNIQUE(dst,seq))",
+                    &[],
+                )?;
+                Object::admit(tx, id.to_owned(), codec, 0, |_, _| Ok(()))
             })
             .unwrap();
         Self { db, object }
@@ -34,7 +39,7 @@ impl Instance {
     fn restart(&mut self, codec: RevisionCodec, now: i64) -> Object {
         let next = self
             .db
-            .transaction(|tx| Object::admit(tx, self.object.id.clone(), codec, now))
+            .transaction(|tx| Object::admit(tx, self.object.id.clone(), codec, now, |_, _| Ok(())))
             .unwrap();
         std::mem::replace(&mut self.object, next)
     }
@@ -44,25 +49,46 @@ impl Instance {
     }
 
     fn enqueue(&self, dst: &str, msg_id: &str) -> Envelope {
+        self.enqueue_with(dst, msg_id, Expectations::default())
+    }
+
+    fn enqueue_with(&self, dst: &str, msg_id: &str, expect: Expectations) -> Envelope {
         self.transaction(|protocol| {
             protocol
                 .sql()
                 .run("INSERT INTO causes VALUES(?1)", &[Text(msg_id)])?;
-            protocol.enqueue(dst, msg_id, Expectations::default(), 0, |proto| {
-                Ok(json!(proto))
-            })
+            protocol.enqueue(dst, msg_id, expect, 50, |proto| Ok(json!(proto)))
         })
         .unwrap()
     }
 
     fn receive(&self, frame: &Envelope, ack: i64) -> Delivery {
-        self.transaction(|protocol| protocol.receive(frame, ack, |_, _| Ok(true), record_effect))
-            .unwrap()
+        self.transaction(|protocol| {
+            protocol.receive(
+                frame,
+                ack,
+                |_, expect| Ok(expect.tree_revision != Some(8)),
+                record_effect,
+            )
+        })
+        .unwrap()
     }
 
-    fn acknowledge(&self, receipt: &Receipt) {
-        self.transaction(|protocol| protocol.acknowledge(receipt, 0, |_, _, _| Ok(())))
-            .unwrap();
+    fn acknowledge(&self, receipt: &Receipt) -> Acknowledgement {
+        self.transaction(|protocol| {
+            protocol.acknowledge(receipt, 50, |p, frame, receipt| {
+                p.sql().run(
+                    "INSERT INTO settled VALUES(?1,?2)",
+                    &[Text(&frame.stream.dst), I64(frame.seq)],
+                )?;
+                if receipt.settlement == Settlement::Fenced {
+                    p.sql()
+                        .run("INSERT INTO reconciled VALUES(?1)", &[Text(&frame.msg_id)])?;
+                }
+                Ok(())
+            })
+        })
+        .unwrap()
     }
 
     fn watermark(&self, dst: &str) -> i64 {
@@ -76,17 +102,21 @@ impl Instance {
     }
 
     fn effects(&self) -> Vec<i64> {
+        self.sequence_log(concat!(
+            "SELECT ",
+            sql_i64!("seq"),
+            " FROM effects ORDER BY rowid"
+        ))
+    }
+
+    fn sequence_log(&self, query: &str) -> Vec<i64> {
         self.db
             .transaction::<_, sql::Error>(|tx| {
                 let mut effects = Vec::new();
-                tx.visit(
-                    concat!("SELECT ", sql_i64!("seq"), " FROM effects ORDER BY rowid"),
-                    &[],
-                    |row| {
-                        effects.push(row.i64(0)?);
-                        Ok(())
-                    },
-                )?;
+                tx.visit(query, &[], |row| {
+                    effects.push(row.i64(0)?);
+                    Ok(())
+                })?;
                 Ok(effects)
             })
             .unwrap()
@@ -139,6 +169,12 @@ fn dropped_ack_after_apply_and_receiver_restart_replays_the_receipt() {
     let mut receiver = Instance::open("tree");
     let envelope = sender.enqueue("tree", "effect");
     let applied = receiver.receive(&envelope, 0);
+    sender
+        .transaction(|p| {
+            assert_eq!(p.next_alarm()?, Some(50));
+            Ok(())
+        })
+        .unwrap();
     receiver.restart(RevisionCodec::initial(1), 10);
     sender.restart(RevisionCodec::initial(1), 10);
     assert_eq!(sender.watermark("tree"), 0);
@@ -205,6 +241,22 @@ fn gap_reports_the_next_expected_sequence() {
     sender.acknowledge(&receipt(receiver.receive(&first, 0)));
     sender.acknowledge(&receipt(receiver.receive(&second, 1)));
     assert_eq!(receiver.effects(), [1, 2]);
+}
+
+#[test]
+fn a_receipt_ahead_of_the_head_is_skipped_then_settles_in_order() {
+    let sender = Instance::open("line");
+    let receiver = Instance::open("tree");
+    let first = sender.enqueue("tree", "first");
+    let second = sender.enqueue("tree", "second");
+    let first_reply = receipt(receiver.receive(&first, 0));
+    let second_reply = receipt(receiver.receive(&second, 0));
+    assert_eq!(sender.acknowledge(&second_reply), Acknowledgement::Skipped);
+    assert_eq!(sender.watermark("tree"), 0);
+    assert_eq!(sender.pending("tree"), [first, second]);
+    assert_eq!(sender.acknowledge(&first_reply), Acknowledgement::Settled);
+    assert_eq!(sender.acknowledge(&second_reply), Acknowledgement::Settled);
+    assert_eq!(sender.acknowledge(&second_reply), Acknowledgement::Skipped);
 }
 
 #[test]
@@ -358,6 +410,131 @@ fn mixed_receivers_negotiated_per_stream_do_not_stall() {
 }
 
 #[test]
+fn an_idle_stream_recovers_after_two_revision_cycles() {
+    let mut sender = Instance::open("line");
+    let mut receiver = Instance::open("tree");
+    let first = sender.enqueue("tree", "first");
+    sender.acknowledge(&receipt(receiver.receive(&first, 0)));
+    for previous in [1, 2] {
+        for phase in [WritePhase::Prepare, WritePhase::Flip] {
+            let codec = RevisionCodec::upgrade(previous, phase).unwrap();
+            sender.restart(codec, 0);
+            receiver.restart(codec, 0);
+        }
+    }
+    let idle = sender.enqueue("tree", "idle");
+    assert_eq!(idle.proto, 2);
+    assert_eq!(
+        sender.acknowledge(&receipt(receiver.receive(&idle, 1))),
+        Acknowledgement::Settled
+    );
+    let next = sender.enqueue("tree", "newest");
+    assert_eq!(next.proto, 3);
+    assert_eq!(
+        sender.acknowledge(&receipt(receiver.receive(&next, 2))),
+        Acknowledgement::Settled
+    );
+}
+
+#[test]
+fn admission_migrates_skipped_revisions_atomically_through_the_shared_row() {
+    let instance = Instance::open("line");
+    let flip = RevisionCodec::upgrade(3, WritePhase::Flip).unwrap();
+    let migrate = |tx: &NativeTransaction<'_>, step| -> Result<()> {
+        if let SchemaStep::MigrateTo(revision) = step {
+            tx.run(
+                "INSERT INTO settled VALUES('migration',?1)",
+                &[I64(i64::try_from(revision).unwrap())],
+            )?;
+        }
+        Ok(())
+    };
+    let refused = instance.db.transaction(|tx| {
+        Object::admit(tx, "line".to_owned(), flip, 0, |tx, step| {
+            migrate(tx, step)?;
+            if step == SchemaStep::MigrateTo(3) {
+                return Err(Error::Protocol("migration failed"));
+            }
+            Ok(())
+        })
+    });
+    assert!(refused.is_err());
+    let steps = concat!("SELECT ", sql_i64!("seq"), " FROM settled ORDER BY rowid");
+    assert_eq!(instance.sequence_log(steps), [] as [i64; 0]);
+    assert_eq!(
+        instance.watermark("tree"),
+        0,
+        "the old admission still owns the object"
+    );
+
+    let migrated = instance
+        .db
+        .transaction(|tx| Object::admit(tx, "line".to_owned(), flip, 0, migrate))
+        .unwrap();
+    assert_eq!(instance.sequence_log(steps), [2, 3, 4]);
+    assert_eq!(migrated.generation(), 2);
+    let prepare = RevisionCodec::upgrade(3, WritePhase::Prepare).unwrap();
+    let reopened = instance
+        .db
+        .transaction(|tx| {
+            Object::admit(tx, "line".to_owned(), prepare, 0, |_, step| {
+                assert_eq!(
+                    step,
+                    SchemaStep::Validate(4),
+                    "storage revision went backward"
+                );
+                Ok(())
+            })
+        })
+        .unwrap();
+    assert_eq!(reopened.admission.schema_revision(), 4);
+    assert_eq!(reopened.generation(), 3);
+    let shared = sql::admit::<_, Error>(&instance.db, "line", 4, 4, |_, step| {
+        assert_eq!(step, SchemaStep::Validate(4));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(shared.generation(), 4);
+    assert!(matches!(
+        instance.db.transaction(|tx| reopened.bind(tx).map(|_| ())),
+        Err(Error::StaleGeneration)
+    ));
+}
+
+#[test]
+fn recent_applied_and_fenced_ids_are_both_retained_in_a_bounded_window() {
+    let sender = Instance::open("line");
+    let receiver = Instance::open("tree");
+    for index in 0..=SETTLED_IDS_PER_STREAM {
+        let id = index.to_string();
+        let expect = Expectations {
+            tree_revision: (index % 2 == 0).then_some(8),
+            ..Expectations::default()
+        };
+        let frame = sender.enqueue_with("tree", &id, expect);
+        sender.acknowledge(&receipt(receiver.receive(&frame, index)));
+    }
+    let retained = sender
+        .db
+        .transaction::<_, sql::Error>(|tx| {
+            tx.optional(
+        "SELECT CAST(count(*) AS TEXT), CAST(MIN(seq) AS TEXT) FROM object_protocol_settled",
+        &[], |row| Ok((row.i64(0)?, row.i64(1)?)),
+    )
+        })
+        .unwrap();
+    assert_eq!(retained, Some((SETTLED_IDS_PER_STREAM, 2)));
+    for id in ["1", "2"] {
+        assert!(matches!(
+            sender.transaction(
+                |p| p.enqueue("tree", id, Expectations::default(), 0, |_| Ok(Value::Null))
+            ),
+            Err(Error::MessageIdInUse)
+        ));
+    }
+}
+
+#[test]
 fn a_newer_wire_revision_is_retry_later_without_pruning() {
     let sender = Instance::open("line");
     let receiver = Instance::open("tree");
@@ -394,9 +571,10 @@ fn successor_delivers_predecessor_frames_unchanged_and_rebuilds_alarms() {
             tx,
             "line".to_owned(),
             RevisionCodec::initial(1),
-            51
+            51,
+            |_, _| panic!("unsupported newer stores cannot run migrations")
         )),
-        Err(Error::StorageRevision(2))
+        Err(Error::Sql(sql::Error::Admission))
     ));
     sender
         .transaction(|p| {
@@ -460,33 +638,125 @@ fn projection_accepts_only_a_strictly_newer_revision() {
     assert_eq!(slot, Some((2, "latest")));
 }
 
+#[derive(Clone, Debug)]
+enum NetworkStep {
+    Enqueue(bool),
+    Deliver {
+        index: usize,
+        drop_delivery: bool,
+        keep_receipt: bool,
+    },
+    OfferReceipt(usize),
+    Restart(bool),
+    AdvanceRevision,
+}
+
+fn network_step() -> impl Strategy<Value = NetworkStep> {
+    prop_oneof![
+        3 => any::<bool>().prop_map(NetworkStep::Enqueue),
+        5 => (any::<usize>(), any::<bool>(), any::<bool>()).prop_map(|(index, drop_delivery, keep_receipt)|
+            NetworkStep::Deliver { index, drop_delivery, keep_receipt }
+        ),
+        4 => any::<usize>().prop_map(NetworkStep::OfferReceipt),
+        2 => any::<bool>().prop_map(NetworkStep::Restart),
+        1 => Just(NetworkStep::AdvanceRevision),
+    ]
+}
+
+fn assert_redelivery_head(sender: &Instance, count: i64) {
+    sender
+        .transaction(|p| {
+            let (last, ack, _) = p.outbound("tree")?;
+            assert_eq!(last, count);
+            let expected: Vec<_> = (ack < last)
+                .then(|| Timer {
+                    generation: sender.object.generation(),
+                    deadline: p.next_alarm().unwrap().unwrap(),
+                    effect: DueTimer::Redelivery {
+                        dst: "tree".to_owned(),
+                        seq: ack + 1,
+                    },
+                })
+                .into_iter()
+                .collect();
+            assert_eq!(p.due_timers(i64::MAX, 2)?, expected);
+            Ok(())
+        })
+        .unwrap();
+}
+
 proptest! {
     #[test]
     fn drop_duplicate_and_reorder_converge(
-        count in 1_u8..=8,
-        deliveries in proptest::collection::vec((any::<u8>(), any::<bool>(), any::<bool>()), 0..80),
+        steps in proptest::collection::vec(network_step(), 1..96),
     ) {
-        let sender = Instance::open("line");
-        let receiver = Instance::open("tree");
-        let envelopes: Vec<_> = (0..count).map(|index| sender.enqueue("tree", &index.to_string())).collect();
-        for (index, drop_delivery, drop_receipt) in deliveries {
-            if drop_delivery {
-                continue;
-            }
-            let envelope = &envelopes[usize::from(index % count)];
+        let mut sender = Instance::open("line");
+        let mut receiver = Instance::open("tree");
+        let mut envelopes = Vec::new();
+        let mut receipts = Vec::new();
+        let mut expected_effects = Vec::new();
+        let mut expected_reconciled = Vec::new();
+        let mut count = 0;
+        let mut codec = RevisionCodec::initial(1);
+        let mut preparing = false;
+        for step in steps {
             let ack = sender.watermark("tree");
-            if let Delivery::Receipt(receipt) = receiver.receive(envelope, ack)
-                && !drop_receipt && receipt.seq <= ack + 1
-            {
-                sender.acknowledge(&receipt);
+            match step {
+                NetworkStep::Enqueue(fenced) => {
+                    count += 1;
+                    if fenced {
+                        expected_reconciled.push(count);
+                    } else {
+                        expected_effects.push(count);
+                    }
+                    let expect = Expectations {
+                        tree_revision: fenced.then_some(8),
+                        ..Expectations::default()
+                    };
+                    envelopes.push(sender.enqueue_with("tree", &count.to_string(), expect));
+                }
+                NetworkStep::Deliver { index, drop_delivery: false, keep_receipt } if !envelopes.is_empty() => {
+                    let envelope = &envelopes[index % envelopes.len()];
+                    let delivery = receiver.receive(envelope, ack);
+                    if let Delivery::Receipt(receipt) = delivery && keep_receipt {
+                        receipts.push(receipt);
+                    }
+                }
+                NetworkStep::OfferReceipt(index) if !receipts.is_empty() => {
+                    sender.acknowledge(&receipts[index % receipts.len()]);
+                }
+                NetworkStep::Restart(true) => { sender.restart(codec, 100); }
+                NetworkStep::Restart(false) => { receiver.restart(codec, 100); }
+                // A flip keeps both readers. Only a move to the next
+                // read window requires the retiring revision to be drained.
+                NetworkStep::AdvanceRevision if preparing || ack == count => {
+                    let (previous, phase) = if preparing {
+                        (codec.previous, WritePhase::Flip)
+                    } else {
+                        (codec.newest(), WritePhase::Prepare)
+                    };
+                    codec = RevisionCodec::upgrade(previous, phase).unwrap();
+                    sender.restart(codec, 100);
+                    receiver.restart(codec, 100);
+                    preparing = !preparing;
+                }
+                _ => {}
             }
+            assert_redelivery_head(&sender, count);
         }
         for envelope in sender.pending("tree") {
             let settled = receipt(receiver.receive(&envelope, sender.watermark("tree")));
-            sender.acknowledge(&settled);
+            prop_assert_eq!(sender.acknowledge(&settled), Acknowledgement::Settled);
+            assert_redelivery_head(&sender, count);
         }
-        prop_assert_eq!(sender.watermark("tree"), i64::from(count));
+        prop_assert_eq!(sender.watermark("tree"), count);
         prop_assert!(sender.pending("tree").is_empty());
-        prop_assert_eq!(receiver.effects(), (1..=i64::from(count)).collect::<Vec<_>>());
+        prop_assert_eq!(receiver.effects(), expected_effects);
+        prop_assert_eq!(
+            sender.sequence_log("SELECT id FROM reconciled ORDER BY rowid"),
+            expected_reconciled
+        );
+        let settled = sender.sequence_log(concat!("SELECT ", sql_i64!("seq"), " FROM settled ORDER BY rowid"));
+        prop_assert_eq!(settled, (1..=count).collect::<Vec<_>>());
     }
 }
