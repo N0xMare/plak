@@ -6,7 +6,6 @@ use crate::hosted::binding::ResolvedProtocol;
 pub static XAI: RouteCapability = RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     review_deadline,
-    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval,
     account: "xai-api",
     aliases: &["xai-api"],
@@ -30,6 +29,11 @@ pub static XAI: RouteCapability = RouteCapability {
 #[cfg(not(target_arch = "wasm32"))]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     Some(plakous::xai::XAI_API_HOSTED_RETRIEVAL)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
+    Some(plakous::hosted_retrieval::XAI_API_HOSTED_RETRIEVAL)
 }
 #[allow(
     clippy::unnecessary_wraps,

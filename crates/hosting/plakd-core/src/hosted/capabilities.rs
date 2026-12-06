@@ -35,7 +35,6 @@ pub use xai::XAI;
 pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     review_deadline: || None,
-    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval: || None,
     account: "openai-compat",
     aliases: &["openai-compat"],
@@ -67,7 +66,6 @@ pub enum RouteKind {
 pub struct RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) review_deadline: fn() -> Option<u64>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_retrieval: fn() -> Option<plakous::model::HostedRetrievalTable>,
     /// Canonical default-account prefix; named accounts retain this route.
     pub account: &'static str,

@@ -7,9 +7,32 @@ fn hosted_plan_refuses_native_fetch_and_mcp_even_with_other_capabilities() -> Te
     for name in ["fetch_url", "web_fetch", "mcp:github"] {
         let selection = TemplateToolSelection::parse(["web_search", name])?;
         let refused = selection
-            .hosted_plan(&OptionalTool::ALL)
+            .hosted_plan(Vertical::Anthropic, &OptionalTool::ALL)
             .expect_err("native tool cannot bind on a hosted line");
         assert_eq!(refused.to_string(), name);
+    }
+    Ok(())
+}
+
+#[test]
+fn hosted_plan_intersects_gateway_tools_with_native_route_qualification() -> TestResult {
+    for route in ToolRoute::ALL {
+        for tool in [
+            OptionalTool::WebSearch,
+            OptionalTool::XSearch,
+            OptionalTool::ImageGen,
+        ] {
+            let selection = TemplateToolSelection::parse([tool.name()])?;
+            let native = bind_tool_plan(&selection, route, route.vertical().as_str());
+            assert_eq!(
+                selection
+                    .hosted_plan(route.vertical(), &OptionalTool::ALL)
+                    .is_ok(),
+                native.is_ok(),
+                "{route:?} {tool:?}",
+            );
+            assert!(selection.hosted_plan(route.vertical(), &[]).is_err());
+        }
     }
     Ok(())
 }

@@ -414,6 +414,14 @@ pub mod prompts {
 
 mod native_provider;
 
+/// Release-qualified retrieval facts for portable hosted line construction.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod hosted_retrieval {
+    pub use plakous_providers::hosted_retrieval::*;
+    pub use plakous_tools::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
+}
+
 /// Construction helpers that compute library-owned configuration facts.
 ///
 /// These reduce ordinary Custom-model construction to the facts a caller

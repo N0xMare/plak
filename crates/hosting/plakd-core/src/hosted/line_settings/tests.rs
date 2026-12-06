@@ -16,12 +16,12 @@ fn settings() -> HostedSettings {
         templates: [(
             "lead".to_owned(),
             HostedTemplate {
-                account: "openrouter".to_owned(),
+                account: "openai".to_owned(),
                 model: "example/model".to_owned(),
                 effort: Some("none".to_owned()),
                 processing_tier: None,
                 composition: CompositionSelection::FollowCatalog.into(),
-                protocol: plakous_host_protocol::ProtocolSelection::Messages,
+                protocol: plakous_host_protocol::ProtocolSelection::Auto,
                 description: String::new(),
                 max_tier: Tier::Mutate,
                 tools: vec!["image_gen".to_owned(), "web_search".to_owned()],
@@ -41,7 +41,7 @@ fn settings() -> HostedSettings {
             variant: HostedPromptVariant::Parity,
         },
         tools: HostedToolPolicy {
-            web_search_max_uses: 1,
+            web_search_max_uses: 5,
             web_search_allowed_domains: Vec::new(),
             web_search_blocked_domains: Vec::new(),
             x_search_allowed_handles: Vec::new(),
@@ -75,14 +75,14 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
         )
     };
     let line = bind(
-        "openrouter/work",
+        "openai/work",
         "build",
         CompositionSelection::Direct,
         &available,
     )
     .expect("hosted line");
-    assert_eq!(line.account.as_str(), "openrouter/work");
-    assert_eq!(line.protocol, ResolvedProtocol::Messages);
+    assert_eq!(line.account.as_str(), "openai/work");
+    assert_eq!(line.protocol, ResolvedProtocol::Responses);
     assert_eq!(line.effort, Some(ReasoningEffort::None));
     assert_eq!(
         line.optional_tools,
@@ -99,7 +99,7 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
     );
     assert!(
         bind(
-            "openrouter/work",
+            "openai/work",
             "local",
             CompositionSelection::Direct,
             &available
@@ -108,19 +108,67 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
     );
     assert!(
         bind(
-            "openrouter/work",
+            "openai/work",
             "build",
             CompositionSelection::NativePtc,
             &available
         )
         .is_err()
     );
-    let error = bind(
-        "openrouter/work",
-        "build",
-        CompositionSelection::Direct,
-        &[],
-    )
-    .expect_err("missing tool");
-    assert!(error.contains("image_gen"), "{error}");
+    let error =
+        bind("openai/work", "build", CompositionSelection::Direct, &[]).expect_err("missing tool");
+    assert_eq!(
+        error,
+        HostedSettingsError::Unsupported {
+            feature: "image_gen".into()
+        }
+    );
+}
+
+#[test]
+fn admission_refuses_invalid_hosted_settings() {
+    let valid = settings();
+    assert!(admit_hosted_settings(&valid).is_ok());
+    let cases: [(&str, fn(&mut HostedSettings)); 11] = [
+        ("allowed_domains", |s| {
+            s.tools
+                .web_search_allowed_domains
+                .push("allowed.example".into());
+            s.tools
+                .web_search_blocked_domains
+                .push("blocked.example".into());
+        }),
+        ("max_uses", |s| s.tools.web_search_max_uses = 0),
+        ("max_uses", |s| s.tools.web_search_max_uses = 21),
+        ("trigger_percent", |s| {
+            s.compaction_trigger_percent = Some(0)
+        }),
+        ("trigger_percent", |s| {
+            s.compaction_trigger_percent = Some(101)
+        }),
+        ("template", |s| {
+            s.templates
+                .get_mut("lead")
+                .unwrap()
+                .compaction_trigger_percent = Some(101)
+        }),
+        ("max_model_rounds", |s| s.max_model_rounds = 0),
+        ("max_model_rounds", |s| s.max_model_rounds = u16::MAX),
+        ("max_turns", |s| {
+            s.templates.get_mut("lead").unwrap().max_turns = Some(0)
+        }),
+        ("principal", |s| s.principals.push("operator name".into())),
+        ("principal", |s| {
+            s.principals = vec!["operator@example.com".into(); 2]
+        }),
+    ];
+    for (field, change) in cases {
+        let mut invalid = valid.clone();
+        change(&mut invalid);
+        let Err(HostedSettingsError::InvalidInput(message)) = admit_hosted_settings(&invalid)
+        else {
+            panic!("the admission check must refuse invalid {field}");
+        };
+        assert!(message.contains(field), "{message}");
+    }
 }

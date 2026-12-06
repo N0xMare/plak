@@ -53,7 +53,6 @@ pub const OPENROUTER_CHAT_REVIEW_DUE_AT: u64 = chat::OPENROUTER_CHAT_REVIEW_DUE_
 mod dialect;
 mod discovery;
 mod execution;
-mod hosted_support;
 mod key_usage;
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 pub use key_usage::key_usage_probe;
@@ -68,6 +67,7 @@ pub use crate::families::chat_completions::{
     ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits, ChatRetrievalOutcome,
     ChatRetrievalRequest, ChatRetrievalSource, ChatRetrievalUsage,
 };
+pub use crate::hosted_retrieval::OPENROUTER_HOSTED_RETRIEVAL;
 pub use chat::{
     CHAT_COMPLETIONS_FAMILY_ID, OPENROUTER_CHAT_COMPLETIONS_PATH, OPENROUTER_CHAT_PROTOCOL_ID,
     OpenRouterChatBuildError, OpenRouterChatEndpointCandidate, OpenRouterChatHttpConfig,
@@ -84,7 +84,6 @@ pub use execution::{
     OpenRouterResponsesHttpConfig, OpenRouterResponsesLanguageModel,
     OpenRouterResponsesLanguageModelConfigError,
 };
-pub use hosted_support::OPENROUTER_HOSTED_RETRIEVAL;
 pub use key_usage::{OpenRouterKeyUsage, OpenRouterKeyUsageError, decode_openrouter_key_usage};
 pub use messages::{
     MESSAGES_FAMILY_ID, OPENROUTER_MESSAGES_PATH, OPENROUTER_MESSAGES_PROTOCOL_ID,

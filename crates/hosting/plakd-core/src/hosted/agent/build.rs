@@ -50,13 +50,9 @@ pub(crate) use policy::{SessionToolFence, occupancy_read_only_allows, occupancy_
 #[cfg(test)]
 pub(crate) use policy::{session_tool_policy, stamped_workspace_policy};
 #[cfg(test)]
-pub(super) use profile::product_identity_profile;
-#[cfg(test)]
 pub(crate) use profile::selected_harness_profile;
 #[cfg(test)]
-pub(crate) use profile::{
-    enroll_product_instructions, product_prompt_variant, subagent_catalog_profile_id,
-};
+pub(crate) use profile::{enroll_product_instructions, product_prompt_variant};
 pub(super) use session::require_reconstructed_coding_projection;
 pub use session::{
     AttachedCodingSession, CodingSessionOpenFailure, SeededHistory, SeededLine, open_coding_session,

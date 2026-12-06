@@ -7,6 +7,7 @@
 use super::retention::exact_route_retention;
 use super::*;
 use crate::hosted::binding::CompositionSelection;
+use crate::hosted::line_profile::subagent_catalog_profile_id;
 use crate::hosted::platform::ApiWindow;
 use crate::hosted::platform::{platform_model, platform_models};
 use plakous::agent::ReasoningEffort;
@@ -809,7 +810,7 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         .as_deref(),
     );
     let profile = HarnessProfileSpecBuilder::new()
-        .id(crate::hosted::agent::subagent_catalog_profile_id(
+        .id(subagent_catalog_profile_id(
             "plak.openai.responses.direct.v1",
             false,
         )
@@ -1126,7 +1127,7 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         .as_deref(),
     );
     let profile = HarnessProfileSpecBuilder::new()
-        .id(crate::hosted::agent::subagent_catalog_profile_id(
+        .id(subagent_catalog_profile_id(
             "plak.xai-api.responses.direct.v1",
             true,
         )

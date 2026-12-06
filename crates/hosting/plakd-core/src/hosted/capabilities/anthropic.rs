@@ -6,7 +6,6 @@ use crate::hosted::binding::ResolvedProtocol;
 pub static ANTHROPIC: RouteCapability = RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     review_deadline,
-    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval,
     account: "anthropic",
     aliases: &["anthropic"],
@@ -30,6 +29,11 @@ pub static ANTHROPIC: RouteCapability = RouteCapability {
 #[cfg(not(target_arch = "wasm32"))]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     Some(plakous::anthropic::ANTHROPIC_API_HOSTED_RETRIEVAL)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
+    Some(plakous::hosted_retrieval::ANTHROPIC_API_HOSTED_RETRIEVAL)
 }
 #[allow(
     clippy::unnecessary_wraps,

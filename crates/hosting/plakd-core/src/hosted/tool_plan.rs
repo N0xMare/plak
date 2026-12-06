@@ -16,6 +16,7 @@ use plakous::tools::McpServerName;
 use plakous::tools::web::WebTool;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+mod route;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NodeToolSelection;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,6 +24,7 @@ pub(crate) use native::{
     DeferredImagePort, DeferredRetrievalPort, PlannedTool, ToolPlan, ToolRoute, bind_tool_plan,
     check_retrieval_options,
 };
+pub(crate) use route::unsupported_web_search_option;
 
 /// Maximum byte length of the MCP tool part of `mcp:<id>/<tool>`.
 pub const MAX_MCP_TOOL_NAME_BYTES: usize = 128;
@@ -305,15 +307,13 @@ impl TemplateToolSelection {
     /// Returns the first requested tool the hosted line cannot serve.
     pub fn hosted_plan(
         &self,
+        vertical: crate::hosted::account::Vertical,
         available: &[OptionalTool],
     ) -> Result<Vec<OptionalTool>, &SelectedTool> {
         for entry in self.entries() {
             match entry {
-                SelectedTool::Optional(
-                    tool @ (OptionalTool::WebSearch
-                    | OptionalTool::XSearch
-                    | OptionalTool::ImageGen),
-                ) if available.contains(tool) => {}
+                SelectedTool::Optional(tool)
+                    if available.contains(tool) && route::qualifies(vertical, *tool) => {}
                 _ => return Err(entry),
             }
         }

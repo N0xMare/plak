@@ -12,6 +12,7 @@
 use super::templates::{toml_key, toml_text};
 use super::toml_file::{Entry, located, table_header};
 use crate::hosted::frozen_tools::McpPlacement;
+use crate::hosted::line_settings::WEB_SEARCH_MAX_USES;
 use crate::hosted::tool_plan::{OptionalTool, SelectedTool, TemplateToolSelection};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +38,6 @@ pub const DEFAULT_MCP_CALL_SECONDS: u16 = 120;
 
 const FETCH_URL_MAX_BYTES: RangeInclusive<i64> = 1..=8_388_608;
 const FETCH_URL_TIMEOUT_SECONDS: RangeInclusive<i64> = 1..=120;
-const WEB_SEARCH_MAX_USES: RangeInclusive<i64> = 1..=20;
 const MAX_DOMAINS: usize = 10;
 const MAX_X_HANDLES: usize = 20;
 const MCP_STARTUP_SECONDS: RangeInclusive<i64> = 1..=120;

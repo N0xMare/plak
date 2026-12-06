@@ -46,7 +46,6 @@ pub const ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS: u64 =
     config::ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_SECONDS;
 mod dialect;
 mod error;
-mod hosted_support;
 mod http;
 mod model;
 #[cfg(feature = "anthropic-native-auth")]
@@ -62,7 +61,7 @@ mod stream;
 mod subscription_usage;
 mod upstream_pins;
 
-pub use hosted_support::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
+pub use crate::hosted_retrieval::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
 pub use oauth_identity::{ClaudeAccountUuid, ClaudeClientDeviceId, ClaudeOAuthRequestIdentity};
 pub use retrieval::AnthropicRetrieval;
 pub use upstream_pins::{

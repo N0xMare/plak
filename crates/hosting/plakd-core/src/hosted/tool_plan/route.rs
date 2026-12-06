@@ -1,0 +1,88 @@
+//! Release qualification shared by the native and hosted executors.
+
+#[cfg(target_arch = "wasm32")]
+use plakous::hosted_retrieval::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
+use plakous::model::{HostedRetrievalSupport, HostedRetrievalTable};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous::tools::web::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
+
+use super::OptionalTool;
+use crate::hosted::account::Vertical;
+
+/// Release-owned image generation qualification; support requires a live receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ImageGenRow {
+    Supported,
+    NotOffered,
+}
+
+pub(super) const fn retrieval_kinds(vertical: Vertical) -> &'static [RetrievalKind] {
+    use Vertical::{Anthropic, Claude, Codex, Grok, OpenAi, OpenAiCompat, OpenRouter, XaiApi};
+    match vertical {
+        Claude | Anthropic => &[RetrievalKind::WebSearch, RetrievalKind::PageFetch],
+        Codex | OpenRouter | OpenAi => &[RetrievalKind::WebSearch],
+        Grok | XaiApi => &[RetrievalKind::WebSearch, RetrievalKind::PostSearch],
+        OpenAiCompat => &[],
+    }
+}
+
+pub(super) const fn image_gen(vertical: Vertical) -> ImageGenRow {
+    match vertical {
+        Vertical::Codex | Vertical::Grok | Vertical::OpenAi | Vertical::XaiApi => {
+            ImageGenRow::Supported
+        }
+        Vertical::Claude | Vertical::Anthropic | Vertical::OpenRouter | Vertical::OpenAiCompat => {
+            ImageGenRow::NotOffered
+        }
+    }
+}
+
+pub(super) fn hosted_retrieval(vertical: Vertical) -> HostedRetrievalTable {
+    (vertical.capability().hosted_retrieval)().unwrap_or(HostedRetrievalTable::new(
+        HostedRetrievalSupport::NOT_OFFERED,
+        HostedRetrievalSupport::NOT_OFFERED,
+        HostedRetrievalSupport::NOT_OFFERED,
+    ))
+}
+
+pub(super) const fn has_image_port(vertical: Vertical) -> bool {
+    matches!(
+        vertical,
+        Vertical::Codex | Vertical::Grok | Vertical::OpenAi | Vertical::XaiApi
+    )
+}
+
+pub(super) fn qualifies(vertical: Vertical, tool: OptionalTool) -> bool {
+    let kind = match tool {
+        OptionalTool::ImageGen => {
+            return image_gen(vertical) == ImageGenRow::Supported && has_image_port(vertical);
+        }
+        OptionalTool::WebSearch => RetrievalKind::WebSearch,
+        OptionalTool::XSearch => RetrievalKind::PostSearch,
+        // The preview excludes fetch even on routes qualified for it natively.
+        OptionalTool::WebFetch | OptionalTool::FetchUrl => return false,
+    };
+    retrieval_kinds(vertical).contains(&kind)
+        && tool.hosted_retrieval().is_some_and(|tool| {
+            hosted_retrieval(vertical).support(tool) == HostedRetrievalSupport::Supported
+        })
+}
+
+pub(crate) fn unsupported_web_search_option(
+    vertical: Vertical,
+    blocked_domains: &[String],
+    max_uses: u8,
+) -> Option<(&'static str, &'static str)> {
+    match vertical {
+        Vertical::Codex | Vertical::OpenAi if !blocked_domains.is_empty() => Some((
+            "blocked_domains",
+            "use allowed_domains instead of blocked_domains in [tools.web_search]",
+        )),
+        Vertical::OpenAi | Vertical::Grok | Vertical::XaiApi
+            if max_uses != DEFAULT_WEB_SEARCH_MAX_USES =>
+        {
+            Some(("max_uses", "remove max_uses from [tools.web_search]"))
+        }
+        _ => None,
+    }
+}

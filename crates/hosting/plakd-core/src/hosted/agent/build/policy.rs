@@ -90,7 +90,8 @@ pub const NATIVE_RUN_MAX_OUTPUT_TOKENS: u32 = 4_096;
 /// `1..=1024` ceiling, which is also the configurable range.
 pub const NATIVE_RUN_MAX_MODEL_ROUNDS: usize = 512;
 /// Largest `turn.max_model_rounds` a product config may set: the runtime ceiling.
-pub const NATIVE_RUN_MAX_MODEL_ROUNDS_CEILING: usize = 1_024;
+pub const NATIVE_RUN_MAX_MODEL_ROUNDS_CEILING: usize =
+    crate::hosted::line_settings::MAX_MODEL_ROUNDS_CEILING;
 pub const NATIVE_RUN_MODEL_OPERATION_TIMEOUT: Duration = Duration::from_secs(300);
 pub const NATIVE_RUN_MODEL_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Conservative input-liability budget one admitted root turn may reserve

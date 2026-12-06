@@ -12,17 +12,6 @@ use plakous::subscriptions::NativeProvider;
 use plakous::tools::{CodexMinimalLocalCodeModeV1, CompiledSurface};
 use std::path::Path;
 
-#[cfg(test)]
-pub(in crate::hosted::agent) use crate::hosted::line_profile::product_identity_profile;
-
-#[cfg(test)]
-pub(crate) fn subagent_catalog_profile_id(
-    base: &str,
-    subagents: bool,
-) -> CliResult<plakous::agent::HarnessProfileId> {
-    Ok(crate::hosted::line_profile::subagent_catalog_profile_id(base, subagents)?)
-}
-
 /// `pub(crate)` so rendered prompt/wire goldens can compile the same harness
 /// spec offline. Production behaviour is unchanged.
 pub(crate) fn selected_harness_profile(

@@ -8,7 +8,6 @@ use plakous::subscriptions::NativeSubscriptions;
 pub static CLAUDE: RouteCapability = RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     review_deadline,
-    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval,
     account: "claude",
     aliases: &["claude"],
@@ -28,6 +27,11 @@ pub static CLAUDE: RouteCapability = RouteCapability {
 #[cfg(not(target_arch = "wasm32"))]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     NativeProvider::Claude.hosted_retrieval()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
+    Some(plakous::hosted_retrieval::CLAUDE_OAUTH_HOSTED_RETRIEVAL)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

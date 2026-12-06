@@ -1,6 +1,7 @@
 //! Unit tests for the product coding session (construction and children).
 
 use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::line_profile::product_identity_profile;
 
 use super::*;
 

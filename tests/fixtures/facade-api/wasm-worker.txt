@@ -193,6 +193,10 @@ pub use plakous::exchange_observation::ConnectionUse
 pub use plakous::exchange_observation::ExchangeObservation
 pub use plakous::exchange_observation::ExchangeObserver
 pub use plakous::exchange_observation::ExchangeTerminal
+pub mod plakous::hosted_retrieval
+pub use plakous::hosted_retrieval::<<plakous_providers::hosted_retrieval::*>>
+pub use plakous::hosted_retrieval::DEFAULT_WEB_SEARCH_MAX_USES
+pub use plakous::hosted_retrieval::RetrievalKind
 pub mod plakous::mcp
 pub struct plakous::mcp::McpToolRecord
 impl plakous::mcp::McpToolRecord
@@ -33533,6 +33537,14 @@ pub type plakous_providers::families::responses::ResponsesPhysicalRequestBinding
 pub type plakous_providers::families::responses::ResponsesPreflightFn<D, G> = for<'a> fn(&'a D, plakous_providers::families::responses::ResponsesPreflightRequest<'a>) -> plakous_providers::families::responses::ResponsesPreflightFuture<'a, G>
 pub type plakous_providers::families::responses::ResponsesPreflightFuture<'a, G> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_providers::families::responses::ResponsesPreparedPhysicalRequest<G>, plakous_providers::families::responses::ResponsesDispatchRejection>> + core::marker::Send + 'a)>>
 pub type plakous_providers::families::responses::ResponsesRevalidateFn<D, G> = for<'a> fn(&'a D, plakous_providers::families::responses::ResponsesRevalidationRequest<'a, G>) -> core::result::Result<(), plakous_providers::families::responses::ResponsesDispatchRejection>
+pub mod plakous_providers::hosted_retrieval
+pub const plakous_providers::hosted_retrieval::ANTHROPIC_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::CLAUDE_OAUTH_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::CODEX_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::OPENAI_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::OPENROUTER_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::SUPERGROK_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::XAI_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
 pub mod plakous_providers::openai
 pub enum plakous_providers::openai::AccessMode
 pub plakous_providers::openai::AccessMode::CodexSubscription

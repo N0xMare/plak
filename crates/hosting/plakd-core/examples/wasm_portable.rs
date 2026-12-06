@@ -2,7 +2,7 @@ use plakd_core::hosted::{
     activity,
     child_prompts::ChildAssignmentStart,
     effort,
-    line_settings::{resolve_line, resolve_profile},
+    line_settings::{HostedSettingsError, admit_hosted_settings, resolve_line, resolve_profile},
 };
 use plakd_wire_types::HostedSettings;
 use plakous::agent::HarnessProfileSpec;
@@ -16,13 +16,17 @@ fn check_line(
     settings: &HostedSettings,
     surface: &CompiledSurface,
     workspace: PromptWorkspace<'_>,
-) -> Result<Option<HarnessProfileSpec>, String> {
+) -> Result<Option<HarnessProfileSpec>, HostedSettingsError> {
     use plakd_core::hosted::binding::CompositionSelection;
+    admit_hosted_settings(settings)?;
     let profile = resolve_profile(settings, None)?;
     profile
         .root
         .map(|(_, template)| {
-            let account = template.account.parse().map_err(|_| "invalid account")?;
+            let account = template
+                .account
+                .parse()
+                .map_err(|_| HostedSettingsError::InvalidInput("invalid account".into()))?;
             resolve_line(
                 settings,
                 template,
@@ -44,7 +48,7 @@ const _: fn(
     &HostedSettings,
     &CompiledSurface,
     PromptWorkspace<'_>,
-) -> Result<Option<HarnessProfileSpec>, String> = check_line;
+) -> Result<Option<HarnessProfileSpec>, HostedSettingsError> = check_line;
 const _: fn(&ChildAssignmentStart<'static>) -> String = ChildAssignmentStart::render;
 
 #[cfg(target_arch = "wasm32")]

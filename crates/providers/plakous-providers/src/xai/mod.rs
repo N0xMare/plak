@@ -25,7 +25,6 @@ pub use native_auth::usage_probe;
 #[cfg(feature = "xai-native-auth")]
 mod context;
 mod dialect;
-mod hosted_support;
 mod images;
 mod model;
 #[cfg(feature = "xai-native-auth")]
@@ -49,6 +48,7 @@ pub use crate::families::responses::{
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
     ResponsesRetrievalUsage, lowest_responses_effort,
 };
+pub use crate::hosted_retrieval::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
 pub use api_models::{
     XaiApiModel, XaiApiModelError, XaiApiModelStatus, XaiListedModel, accept_xai_listed_models,
     list_xai_api_models, list_xai_api_models_over, xai_api_bundled_listing,
@@ -56,7 +56,6 @@ pub use api_models::{
 };
 pub(in crate::xai) use api_models::{xai_platform_capacity_admitted, xai_platform_effort_admitted};
 pub use dialect::{XaiAccessMode, XaiDialect, XaiRouteKind};
-pub use hosted_support::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
 pub use images::{XAI_IMAGE_EDITS_PATH, XAI_IMAGE_GENERATIONS_PATH, XAI_IMAGE_MODEL, XaiImages};
 pub use model::{
     GrokCodingProfile, XaiModel, XaiModelError, XaiResolvedModel, dialect_matches_route,

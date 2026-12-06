@@ -9,9 +9,9 @@ use plakous::model::{
 };
 use plakous::subscriptions::NativeProvider;
 use plakous::tools::web::{
-    DEFAULT_WEB_SEARCH_MAX_USES, FetchUrlLimits, ImageGenFuture, ImageGenPort, ImageGenRequest,
-    RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind, RetrievalOptions,
-    RetrievalPort, RetrievalRequest,
+    FetchUrlLimits, ImageGenFuture, ImageGenPort, ImageGenRequest, RetrievalError,
+    RetrievalErrorKind, RetrievalFuture, RetrievalKind, RetrievalOptions, RetrievalPort,
+    RetrievalRequest,
 };
 use plakous::tools::{CodingPresentation, McpServerName, OperationContext};
 
@@ -19,6 +19,8 @@ use plakous::tools::{CodingPresentation, McpServerName, OperationContext};
 use super::{MAX_MCP_TOOL_NAME_BYTES, ToolSelectionError};
 use super::{OptionalTool, SelectedTool, TemplateToolSelection};
 
+use super::route::{self, ImageGenRow};
+use crate::hosted::account::Vertical;
 use crate::hosted::binding::{ApiTarget, PlatformProvider};
 
 /// One tool a bound plan appends after the core menu.
@@ -167,15 +169,6 @@ impl RetrievalPort for DeferredRetrievalPort {
             }),
         }
     }
-}
-
-/// Whether a route serves `image_gen`. Rows are release-owned and move to
-/// [`ImageGenRow::Supported`] only with a live receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ImageGenRow {
-    Supported,
-    /// The route's provider has no images endpoint.
-    NotOffered,
 }
 
 /// The port `image_gen` calls and, when it was bound before the session's
@@ -403,18 +396,11 @@ pub(crate) fn check_retrieval_options(
     if !selection.entries().contains(&tool) {
         return Ok(());
     }
-    let unserved = match route {
-        ToolRoute::Codex | ToolRoute::OpenAi if !options.blocked_domains.is_empty() => Some((
-            "blocked_domains",
-            "use allowed_domains instead of blocked_domains in [tools.web_search]",
-        )),
-        ToolRoute::OpenAi | ToolRoute::Grok | ToolRoute::XaiApi
-            if options.web_search_max_uses != DEFAULT_WEB_SEARCH_MAX_USES =>
-        {
-            Some(("max_uses", "remove max_uses from [tools.web_search]"))
-        }
-        _ => None,
-    };
+    let unserved = route::unsupported_web_search_option(
+        route.vertical(),
+        &options.blocked_domains,
+        options.web_search_max_uses,
+    );
     match unserved {
         Some((option, remedy)) => Err(ToolPlanRefusal {
             tool,
@@ -481,56 +467,42 @@ impl ToolRoute {
 
     /// The retrievals this build's port for the route serves.
     pub(crate) const fn retrieval_kinds(self) -> &'static [RetrievalKind] {
-        match self {
-            Self::Claude | Self::Anthropic => &[RetrievalKind::WebSearch, RetrievalKind::PageFetch],
-            Self::Codex | Self::OpenRouter | Self::OpenAi => &[RetrievalKind::WebSearch],
-            Self::Grok | Self::XaiApi => &[RetrievalKind::WebSearch, RetrievalKind::PostSearch],
-            Self::OpenAiCompat => &[],
-        }
+        route::retrieval_kinds(self.vertical())
     }
 
     /// Whether the route serves `image_gen`.
     pub(crate) const fn image_gen(self) -> ImageGenRow {
-        match self {
-            Self::Codex | Self::Grok | Self::OpenAi | Self::XaiApi => ImageGenRow::Supported,
-            Self::Claude | Self::Anthropic | Self::OpenRouter | Self::OpenAiCompat => {
-                ImageGenRow::NotOffered
-            }
-        }
+        route::image_gen(self.vertical())
     }
 
     /// Whether the route can carry an image port: the API routes' executors
     /// and the subscription routes' resolved models. A route whose port is
     /// not built yet connects none, so its row must stay unqualified.
     pub(crate) const fn has_image_port(self) -> bool {
-        matches!(self, Self::Codex | Self::Grok | Self::OpenAi | Self::XaiApi)
+        route::has_image_port(self.vertical())
     }
 
     /// The tool vocabulary the route's coding presentation uses.
     pub(crate) const fn presentation(self) -> CodingPresentation {
-        self.capability().presentation
+        self.vertical().capability().presentation
     }
 
-    const fn capability(self) -> &'static crate::hosted::capabilities::RouteCapability {
+    const fn vertical(self) -> Vertical {
         match self {
-            Self::Codex => &crate::hosted::capabilities::CODEX,
-            Self::OpenAi => &crate::hosted::capabilities::OPENAI,
-            Self::Grok => &crate::hosted::capabilities::GROK,
-            Self::XaiApi => &crate::hosted::capabilities::XAI,
-            Self::Claude => &crate::hosted::capabilities::CLAUDE,
-            Self::Anthropic => &crate::hosted::capabilities::ANTHROPIC,
-            Self::OpenRouter => &crate::hosted::capabilities::OPENROUTER,
-            Self::OpenAiCompat => &crate::hosted::capabilities::OPENAI_COMPAT,
+            Self::Codex => Vertical::Codex,
+            Self::OpenAi => Vertical::OpenAi,
+            Self::Grok => Vertical::Grok,
+            Self::XaiApi => Vertical::XaiApi,
+            Self::Claude => Vertical::Claude,
+            Self::Anthropic => Vertical::Anthropic,
+            Self::OpenRouter => Vertical::OpenRouter,
+            Self::OpenAiCompat => Vertical::OpenAiCompat,
         }
     }
 
     /// The provider crate's release-owned table for this route.
     fn hosted_retrieval(self) -> HostedRetrievalTable {
-        (self.capability().hosted_retrieval)().unwrap_or(HostedRetrievalTable::new(
-            HostedRetrievalSupport::NOT_OFFERED,
-            HostedRetrievalSupport::NOT_OFFERED,
-            HostedRetrievalSupport::NOT_OFFERED,
-        ))
+        route::hosted_retrieval(self.vertical())
     }
 }
 

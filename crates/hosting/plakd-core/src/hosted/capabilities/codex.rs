@@ -8,7 +8,6 @@ use plakous::subscriptions::NativeSubscriptions;
 pub static CODEX: RouteCapability = RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     review_deadline,
-    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval,
     account: "codex",
     aliases: &["codex", "chatgpt"],
@@ -28,6 +27,11 @@ pub static CODEX: RouteCapability = RouteCapability {
 #[cfg(not(target_arch = "wasm32"))]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     NativeProvider::Codex.hosted_retrieval()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
+    Some(plakous::hosted_retrieval::CODEX_HOSTED_RETRIEVAL)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

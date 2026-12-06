@@ -13,6 +13,109 @@ use super::account::{AccountRef, Vertical};
 use super::binding::{CompositionSelection, ResolvedProtocol, TargetSelection, WireBinding};
 use super::tool_plan::{OptionalTool, TemplateToolSelection};
 
+/// A refusal to admit hosted settings or construct a line from them.
+#[derive(Debug, Eq, PartialEq)]
+pub enum HostedSettingsError {
+    /// The exact profile id was not exported.
+    UnknownProfile(String),
+    /// The referenced template was not exported.
+    UnknownTemplate(String),
+    /// The selected account is not on the template's route.
+    RouteMismatch,
+    /// The hosted preview or the exact route cannot serve this feature.
+    Unsupported {
+        /// Feature or tool refused.
+        feature: String,
+    },
+    /// A malformed value or an inconsistent settings field.
+    InvalidInput(String),
+}
+
+impl std::fmt::Display for HostedSettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownProfile(id) => write!(f, "unknown profile `{id}`"),
+            Self::UnknownTemplate(name) => write!(f, "unknown template `{name}`"),
+            Self::RouteMismatch => {
+                f.write_str("gateway account does not match the template's route")
+            }
+            Self::Unsupported { feature } => {
+                write!(f, "{feature} is unsupported on this hosted route")
+            }
+            Self::InvalidInput(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for HostedSettingsError {}
+
+impl From<String> for HostedSettingsError {
+    fn from(message: String) -> Self {
+        Self::InvalidInput(message)
+    }
+}
+
+/// The native and hosted home bounds for a web search call.
+pub const WEB_SEARCH_MAX_USES: std::ops::RangeInclusive<i64> = 1..=20;
+pub(crate) const MAX_MODEL_ROUNDS_CEILING: usize = 1_024;
+
+/// Validate a decoded settings document before publishing it to a home.
+///
+/// # Errors
+/// Refuses invalid tool policy, turn bounds, compaction thresholds or principals.
+pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSettingsError> {
+    use HostedSettingsError::InvalidInput;
+
+    let tools = &settings.tools;
+    if !tools.web_search_allowed_domains.is_empty() && !tools.web_search_blocked_domains.is_empty()
+    {
+        return Err(InvalidInput(
+            "web_search allowed_domains and blocked_domains cannot both be set".into(),
+        ));
+    }
+    if !WEB_SEARCH_MAX_USES.contains(&i64::from(tools.web_search_max_uses)) {
+        return Err(InvalidInput("web_search max_uses is out of range".into()));
+    }
+    if !(1..=MAX_MODEL_ROUNDS_CEILING).contains(&usize::from(settings.max_model_rounds)) {
+        return Err(InvalidInput("max_model_rounds is out of range".into()));
+    }
+    if settings
+        .compaction_trigger_percent
+        .is_some_and(|percent| !(1..=100).contains(&percent))
+    {
+        return Err(InvalidInput(
+            "compaction trigger_percent must be in 1..=100".into(),
+        ));
+    }
+    for (name, template) in &settings.templates {
+        if template.max_turns == Some(0) {
+            return Err(InvalidInput(format!(
+                "template `{name}` max_turns must be positive"
+            )));
+        }
+        if template
+            .compaction_trigger_percent
+            .is_some_and(|percent| !(1..=100).contains(&percent))
+        {
+            return Err(InvalidInput(format!(
+                "template `{name}` compaction trigger_percent must be in 1..=100"
+            )));
+        }
+    }
+    for (index, principal) in settings.principals.iter().enumerate() {
+        if principal.is_empty()
+            || principal.len() > 256
+            || !principal.bytes().all(|byte| byte.is_ascii_graphic())
+            || settings.principals[..index].contains(principal)
+        {
+            return Err(InvalidInput(format!(
+                "invalid or duplicate principal at index {index}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Resolved references for a profile's root and ordered spawn menu.
 #[derive(Debug)]
 pub struct ResolvedProfile<'a> {
@@ -32,19 +135,19 @@ pub struct ResolvedProfile<'a> {
 pub fn resolve_profile<'a>(
     settings: &'a HostedSettings,
     id: Option<&str>,
-) -> Result<ResolvedProfile<'a>, String> {
+) -> Result<ResolvedProfile<'a>, HostedSettingsError> {
     let profile = match id {
         None => &settings.default_profile,
         Some(id) => settings
             .profiles
             .get(id)
-            .ok_or_else(|| format!("unknown profile `{id}`"))?,
+            .ok_or_else(|| HostedSettingsError::UnknownProfile(id.to_owned()))?,
     };
     let template = |name: &str| {
         settings
             .templates
             .get(name)
-            .ok_or_else(|| format!("unknown template `{name}`"))
+            .ok_or_else(|| HostedSettingsError::UnknownTemplate(name.to_owned()))
     };
     let root = profile
         .root
@@ -57,7 +160,9 @@ pub fn resolve_profile<'a>(
     let working_set = WorkingSet::parse(&profile.working_set)?;
     for name in working_set.names() {
         if template(name.as_str())?.description.trim().is_empty() {
-            return Err(format!("working-set template `{name}` needs a description"));
+            return Err(HostedSettingsError::InvalidInput(format!(
+                "working-set template `{name}` needs a description"
+            )));
         }
     }
     Ok(ResolvedProfile {
@@ -99,8 +204,9 @@ impl LineSettings<'_> {
         subagents: bool,
         surface: &CompiledSurface,
         workspace: PromptWorkspace<'_>,
-    ) -> Result<HarnessProfileSpec, String> {
-        if let Some(provider) = self.account.vertical().capability().native_provider() {
+    ) -> Result<HarnessProfileSpec, HostedSettingsError> {
+        let profile = if let Some(provider) = self.account.vertical().capability().native_provider()
+        {
             super::line_profile::subscription_profile(
                 provider,
                 &self.model,
@@ -125,7 +231,8 @@ impl LineSettings<'_> {
                 self.prompt_variant,
                 &[],
             )
-        }
+        };
+        profile.map_err(HostedSettingsError::InvalidInput)
     }
 }
 
@@ -145,23 +252,30 @@ pub fn resolve_line<'a>(
     spawned_child: bool,
     catalog_composition: CompositionSelection,
     available_tools: &[OptionalTool],
-) -> Result<LineSettings<'a>, String> {
+) -> Result<LineSettings<'a>, HostedSettingsError> {
+    use HostedSettingsError::{InvalidInput, RouteMismatch, Unsupported};
     if runner.is_empty() || runner == "local" {
-        return Err("a hosted line requires a paired runner".to_owned());
+        return Err(InvalidInput(
+            "a hosted line requires a paired runner".into(),
+        ));
     }
     if spawned_child && template.requires_native_mint {
-        return Err("this template uses native-only mint configuration".to_owned());
+        return Err(Unsupported {
+            feature: "native mint configuration".into(),
+        });
     }
     let kind: AccountRef = template
         .account
         .parse()
-        .map_err(|_| "unknown template account kind")?;
+        .map_err(|_| InvalidInput("unknown template account kind".into()))?;
     let vertical = account.vertical();
     if kind.is_named() || kind.vertical() != vertical {
-        return Err("gateway account does not match the template's route".to_owned());
+        return Err(RouteMismatch);
     }
     if vertical == Vertical::OpenAiCompat {
-        return Err("openai-compat has no hosted gateway route".to_owned());
+        return Err(Unsupported {
+            feature: "openai-compat".into(),
+        });
     }
     let configured = if spawned_child {
         template.composition.into()
@@ -174,10 +288,9 @@ pub fn resolve_line<'a>(
         configured
     };
     if composition != CompositionSelection::Direct {
-        return Err(format!(
-            "{} composition is unsupported on hosted lines",
-            composition.as_str()
-        ));
+        return Err(Unsupported {
+            feature: format!("{} composition", composition.as_str()),
+        });
     }
     let (protocol, target) = line_target(template, &account)?;
     let model = ModelId::new(&template.model).map_err(|error| error.to_string())?;
@@ -192,8 +305,21 @@ pub fn resolve_line<'a>(
     let selection =
         TemplateToolSelection::parse(&template.tools).map_err(|error| error.to_string())?;
     let optional_tools = selection
-        .hosted_plan(available_tools)
-        .map_err(|tool| format!("{tool} is unsupported on this hosted route"))?;
+        .hosted_plan(vertical, available_tools)
+        .map_err(|tool| Unsupported {
+            feature: tool.to_string(),
+        })?;
+    if optional_tools.contains(&OptionalTool::WebSearch)
+        && let Some((option, _)) = super::tool_plan::unsupported_web_search_option(
+            vertical,
+            &settings.tools.web_search_blocked_domains,
+            settings.tools.web_search_max_uses,
+        )
+    {
+        return Err(Unsupported {
+            feature: format!("web_search {option}"),
+        });
+    }
     Ok(LineSettings {
         account,
         model,
@@ -212,8 +338,9 @@ pub fn resolve_line<'a>(
 fn line_target(
     template: &HostedTemplate,
     account: &AccountRef,
-) -> Result<(ResolvedProtocol, TargetSelection), String> {
+) -> Result<(ResolvedProtocol, TargetSelection), HostedSettingsError> {
     use super::binding::{OpenRouterRoutingSelection, ProtocolSelection};
+    use HostedSettingsError::InvalidInput;
     let capability = account.vertical().capability();
     let selection: ProtocolSelection = template.protocol.into();
     let tier = template.processing_tier.as_deref();
@@ -221,7 +348,9 @@ fn line_target(
         TargetSelection::Platform { provider }
     } else if account.vertical() == Vertical::OpenRouter {
         if tier.is_some() {
-            return Err("processing tier is not configurable on this route".to_owned());
+            return Err(InvalidInput(
+                "processing tier is not configurable on this route".into(),
+            ));
         }
         let wire = WireBinding::resolve(selection);
         return Ok((
@@ -232,18 +361,21 @@ fn line_target(
             },
         ));
     } else {
-        TargetSelection::for_native_service_tier(tier).ok_or("unsupported processing tier")?
+        TargetSelection::for_native_service_tier(tier)
+            .ok_or_else(|| InvalidInput("unsupported processing tier".into()))?
     };
     if selection != ProtocolSelection::Auto || (tier.is_some() && target.is_api()) {
-        return Err("template wire or tier is not configurable on this route".to_owned());
+        return Err(InvalidInput(
+            "template wire or tier is not configurable on this route".into(),
+        ));
     }
     target
         .validate_account(account)
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| HostedSettingsError::RouteMismatch)?;
     Ok((
         capability
             .protocol()
-            .ok_or("hosted route has no fixed wire")?,
+            .ok_or_else(|| InvalidInput("hosted route has no fixed wire".into()))?,
         target,
     ))
 }

@@ -6,7 +6,6 @@ use crate::hosted::binding::ResolvedProtocol;
 pub static OPENAI: RouteCapability = RouteCapability {
     #[cfg(not(target_arch = "wasm32"))]
     review_deadline,
-    #[cfg(not(target_arch = "wasm32"))]
     hosted_retrieval,
     account: "openai",
     aliases: &["openai"],
@@ -30,6 +29,11 @@ pub static OPENAI: RouteCapability = RouteCapability {
 #[cfg(not(target_arch = "wasm32"))]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     Some(plakous::openai::OPENAI_API_HOSTED_RETRIEVAL)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
+    Some(plakous::hosted_retrieval::OPENAI_API_HOSTED_RETRIEVAL)
 }
 #[allow(
     clippy::unnecessary_wraps,

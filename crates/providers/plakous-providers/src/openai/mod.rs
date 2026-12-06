@@ -39,7 +39,6 @@ pub use native_auth::catalog_probe;
 mod codex_search;
 mod config;
 mod error;
-mod hosted_support;
 #[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod manifest;
@@ -66,6 +65,7 @@ pub use crate::families::responses::{
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
     ResponsesRetrievalUsage, lowest_responses_effort,
 };
+pub use crate::hosted_retrieval::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
 #[cfg(not(target_arch = "wasm32"))]
 pub use api_models::list_openai_api_models;
 pub use api_models::{
@@ -94,7 +94,6 @@ pub use config::{
     static_openai_api_key_source,
 };
 pub use error::{ErrorPhase, MAX_PROVIDER_REQUEST_ID_BYTES, OpenAiError, RetryClass};
-pub use hosted_support::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
 #[cfg(feature = "openai-native-auth")]
 pub use images::CodexImages;
 #[cfg(not(target_arch = "wasm32"))]

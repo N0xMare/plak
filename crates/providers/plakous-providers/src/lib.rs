@@ -11,6 +11,19 @@ pub mod exchange;
 pub mod families;
 #[cfg(feature = "gateway-protocol")]
 pub mod gateway;
+/// Release-qualified retrieval tables without provider transports.
+#[cfg(feature = "hosted-retrieval")]
+pub mod hosted_retrieval;
+#[cfg(all(
+    not(feature = "hosted-retrieval"),
+    any(
+        feature = "anthropic",
+        feature = "openai",
+        feature = "openrouter",
+        feature = "xai"
+    )
+))]
+mod hosted_retrieval;
 #[cfg(all(
     test,
     any(
