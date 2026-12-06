@@ -1,7 +1,8 @@
 # Cloudflare hosted entry (preview)
 
 `just steps cloudflare` (or `just cloudflare-host`) builds the Wasm entry and
-tests Durable Object admission against pinned workerd with local SQLite.
+tests Durable Object admission and Home state against pinned workerd with
+local SQLite.
 Run `just dev-tools install` first; missing or wrong tool versions fail the
 gate. With the pinned tools on PATH, build only the bundle with
 `sh deploy/cloudflare/host/build.sh`. The Wrangler template points at
@@ -11,13 +12,12 @@ deferred code updates.
 The Cloudflare gate also runs offline ingress tests with Node and pinned
 workerd. To run only ingress, use `sh deploy/cloudflare/host/tests/ingress.sh`.
 
-The Worker authenticates all served assets and routes, but the Home RPCs for
-wire and admin return not implemented until their handlers are connected.
-The `cloud_admission` table is owned by `plakd-core`; each new instance advances
-its generation before answering RPC. This build writes and reads revision 1,
-whose catalog holds only that table; an object is created only when it has no
-other tables. A newer unreadable revision returns `retry_later` without a write.
-A later build that adds revision 2 reads it before any build writes it.
+The Worker authenticates all served assets and routes. Home implements
+settings and directory state; wire, runner proof acquisition, and import
+remain unsupported until their handlers are connected. The
+`cloud_admission` table is owned by `plakd-core`; each new instance advances
+its generation before answering RPC. An unreadable newer schema returns
+`retry_later` without a write.
 
 Configure a browser Access application and a separate Access application for
 `/admin/*` with a Service Auth policy allowing only the owner's service token.
@@ -38,7 +38,14 @@ Home fetch binding because workerd cannot serialize a WebSocket over RPC.
 Home must consume the ticket and recheck admission before opening the
 socket; the private request carries no identity header. For settings
 `PUT`, ingress requires one strong `If-Match: "<revision>"` tag and passes its
-decimal revision as a string to Home, where the write must be an atomic CAS.
+decimal revision as a string to Home. `GET /admin/settings` returns the resolved
+document and its ETag (`null` with ETag `"0"` before the first push). A successful
+PUT returns the new ETag; a stale one returns `412`. Settings documents cannot
+set runner pins.
+
+Home reserves one Tree per creation request ID and waits for its committed
+genesis receipt before reporting creation. The workerd test lets the Tree
+commit genesis, discards its first reply, then verifies replay after reset.
 
 The relay from `deploy/cloudflare/runner-link` remains a separate Worker
 script. When available, configure its class and script in the cross-script

@@ -28,9 +28,50 @@ function inspectable(Base) {
     };
 }
 
-export const Home = inspectable(WorkerHome);
+export class Home extends inspectable(WorkerHome) {
+    async fetch() {
+        const [client, server] = Object.values(new WebSocketPair());
+        check(await this.registerSocket(server, browser(), {}), "allowed socket registered");
+        return new Response(null, { status: 101, webSocket: client });
+    }
+
+    primeRunner() {
+        this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
+            "INSERT INTO home_runner_pin VALUES(?,?,?)", "remote", pin.machine, JSON.stringify(pin),
+        ));
+    }
+
+    readPin() {
+        return JSON.parse(this.ctx.storage.sql.exec("SELECT pin FROM home_runner_pin").one().pin);
+    }
+
+    remember(value) { return this.ctx.storage.put("test-creation", value); }
+    rememberCreation() { return this.ctx.storage.get("test-creation"); }
+}
+
 export class Tree extends inspectable(WorkerTree) {
     tick() { return this.alarm(); }
+
+    async deliver(stream, batch, ack) {
+        const replies = await super.deliver(stream, batch, ack);
+        if (batch[0]?.msg_id !== request.request_id) return replies;
+        // The real Tree and its inbox commit before the fixture loses the reply.
+        const [frame] = batch;
+        check(ack === 0 && batch.length === 1 && stream.dst.startsWith("tree:"), "creation stream");
+        check(frame.proto === 1 && frame.seq === 1 && frame.msg_id === request.request_id
+            && frame.body.kind === "create_tree" && frame.body.session_id === frame.msg_id
+            && stream.dst === "tree:" + frame.body.tree_id && frame.body.runner.runner_id === pin.machine
+            && frame.body.profile.epoch.root_template === "coder",
+        "creation seed and request identity");
+        const previous = await this.ctx.storage.get("create");
+        if (!previous) {
+            check(replies[0]?.body.settlement.body.kind === "created", "real Tree committed genesis");
+            await this.ctx.storage.put("create", frame);
+            return [{ kind: "retry_later" }];
+        }
+        check(JSON.stringify(previous) === JSON.stringify(frame), "creation replay unchanged");
+        return replies;
+    }
 }
 
 const InspectableLine = inspectable(WorkerLine);
@@ -108,10 +149,10 @@ async function admitted(env, generation, revision, stageRevision) {
         check(reply.revision === revision, name + " admitted revision");
         const response = await rpc(stub);
         check(name === "TREE" ? Array.isArray(response) && response.length === 0 :
-            response.kind === "unsupported", name + " RPC");
+            response.kind === (name === "HOME" ? "refused" : "unsupported"), name + " RPC");
         if (name === "HOME") {
             const admin = await stub.admin({ principal: "test", exp: 0 }, { kind: "getSettings" }, null);
-            check(admin.kind === "unsupported", "Home admin stub");
+            check(admin.kind === "refused", "expired non-owner refused");
         }
         check((await stub.admission()).generation === generation, name + " repeated admission lookup");
         const row = await stub.row();
@@ -121,17 +162,104 @@ async function admitted(env, generation, revision, stageRevision) {
     }
 }
 
+const identity = principal => ({ principal, exp: Math.floor(Date.now() / 1000) + 300 });
+const browser = () => identity("test-browser");
+const owner = () => identity("test-owner");
+const pin = { machine: "test-machine", runner_key: "runner-public", host_key: "host-public" };
+const request = {
+    request_id: "00000000-0000-4000-8000-000000000001",
+    runner: { name: "remote", runner_id: pin.machine }, workspace: "/work",
+};
+const settings = principals => ({
+    revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
+    templates: { coder: {
+        account: "openai-api", model: "example-model", composition: "direct", protocol: "auto",
+        description: "Root", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+        delegation: "explicit", requires_native_mint: false, show_model: false,
+    } },
+    prompts: { variant: "parity" }, principals, subagents: false, max_model_rounds: 1,
+    compaction_enabled: false,
+    tools: {
+        web_search_max_uses: 1, web_search_allowed_domains: [],
+        web_search_blocked_domains: [], x_search_allowed_handles: [],
+    },
+});
+
+async function homeInitial(env) {
+    const home = objectStub(env.HOME, "home");
+    const get = { kind: "getSettings" };
+    const put = (expectedRevision, document) => home.admin(owner(), {
+        kind: "putSettings", expectedRevision,
+    }, new Response(JSON.stringify(document)).body);
+    const empty = await home.admin(owner(), get, null);
+    check(empty.status === 200 && empty.headers.get("etag") === '"0"' && await empty.json() === null,
+        "unconfigured settings at initial revision");
+    const first = await put("0", settings([browser().principal]));
+    check(first.status === 204 && first.headers.get("etag") === '"1"', "initial settings CAS");
+    check((await home.admin(browser(), get, null)).kind === "refused", "allowlisted browser is not owner");
+    check((await home.admin({ principal: owner().principal, exp: 0 }, get, null)).kind === "refused",
+        "expired owner refused");
+    check((await home.openWire(browser())).kind === "unsupported", "allowlisted principal reaches W15 seam");
+    check((await home.admin(owner(), { kind: "pair", runner: "remote" }, null)).kind === "unsupported", "pair proof stub");
+    await home.primeRunner();
+    check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).kind === "unsupported", "unpair proof stub");
+    check((await home.admin(owner(), { kind: "import" }, null)).kind === "unsupported", "W21 import stub");
+    const mutate = settings([browser().principal]);
+    mutate.runner_pins = { remote: { ...pin, runner_key: "different-public" } };
+    check((await put("1", mutate)).status === 400, "settings cannot change the runner pin");
+    check((await home.readPin()).runner_key === pin.runner_key, "runner pin survived refusal");
+    check((await put("0", settings([]))).status === 412, "stale settings CAS");
+    const second = await put("1", settings([browser().principal, "revoked-next"]));
+    check(second.status === 204 && second.headers.get("etag") === '"2"', "next settings revision");
+
+    const projection = (revision, body) => home.projectDirectory({
+        proto: 1, stream: { src: "tree:directory-test", dst: "home" }, revision, body,
+    });
+    check((await projection(2, { title: "new" })).kind === "applied", "directory projection applied");
+    check((await projection(1, { title: "old" })).kind === "unchanged", "older directory projection ignored");
+    check((await home.directory(browser())).rows[0].body.title === "new", "latest directory row retained");
+    const wide = 0xffff_ffff_ffff_ffffn;
+    check((await projection(wide, { title: "wide counter" })).kind === "applied"
+        && (await home.directory(browser())).rows[0].revision === wide, "directory revision survives RPC exactly");
+
+    const upgrade = await home.fetch("https://home.invalid/test-socket", {
+        headers: { upgrade: "websocket" },
+    });
+    const socket = upgrade.webSocket;
+    const close = new Promise(resolve => socket.addEventListener("close", resolve));
+    socket.accept();
+    check((await put("2", settings(["revoked-next"]))).status === 204, "allowlist updated");
+    check((await close).code === 1008, "removed principal's socket closed");
+    check((await home.openWire(browser())).kind === "refused", "removed principal cannot reopen");
+    check((await put("3", settings([browser().principal]))).headers.get("etag") === '"4"', "settings revision monotonic");
+
+    const pending = await home.newSession(browser(), request);
+    check(pending.kind === "pending", "Home cannot report created without a receipt");
+    const admission = await home.admission();
+    await home.remember({ tree: pending.tree_id, homeId: admission.homeId });
+}
+
 export const initial = {
     async test(_ctrl, env) {
         check((await worker.fetch(new Request("https://host.invalid"), env)).status === 503,
             "unconfigured ingress must fail closed");
         await admitted(env, 1n, 1n);
+        await homeInitial(env);
     },
 };
 
 export const reopen = {
     async test(_ctrl, env) {
         await admitted(env, 2n, 1n, 2n);
+        const stub = objectStub(env.HOME, "home");
+        const previous = await stub.rememberCreation();
+        const admission = await stub.admission();
+        check(admission.generation === 2n && admission.homeId === previous.homeId, "one admission, stable Home ID");
+        const created = await stub.newSession(browser(), request);
+        check(created.kind === "created" && created.tree_id === previous.tree && created.session_id === request.request_id,
+            "request resumed the same tree after reset");
+        const replay = await stub.newSession(browser(), request);
+        check(replay.kind === "created" && replay.tree_id === created.tree_id, "settled request replayed");
     },
 };
 
@@ -147,6 +275,12 @@ export const newer = {
             const row = await stub.row();
             check(row.generation === 2n && row.revision === reply.revision, name + " changed newer row");
         }
+        const stub = objectStub(env.HOME, "home");
+        const previous = await stub.rememberCreation();
+        const admission = await stub.admission();
+        const replay = await stub.newSession(browser(), request);
+        check(admission.generation === 3n && replay.kind === "created" && replay.tree_id === previous.tree,
+            "settled request survived another reset");
     },
 };
 

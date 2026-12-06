@@ -1,0 +1,253 @@
+//! Durable state and admission for the hosted home.
+
+mod sessions;
+mod settings;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::sql::Bind::{Text, U64};
+use super::sql::{SchemaStep, Sql};
+use super::tree::TreeProjection;
+use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
+
+pub use sessions::{NewSession, SessionCreation};
+pub use settings::{
+    PairingChange, PairingProof, RunnerPin, SettingsSnapshot, SettingsUpdate, SocketRegistry,
+};
+
+const KEY: &str = "home";
+const CODEC: RevisionCodec = RevisionCodec::initial(1);
+const SCHEMA: &[(&str, &str)] = &[
+    (
+        "home_identity",
+        "CREATE TABLE home_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)",
+    ),
+    (
+        "home_settings",
+        "CREATE TABLE home_settings(revision BLOB PRIMARY KEY, document TEXT NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "home_runner_pin",
+        "CREATE TABLE home_runner_pin(name TEXT PRIMARY KEY, machine TEXT NOT NULL UNIQUE, pin TEXT NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "home_directory",
+        "CREATE TABLE home_directory(tree TEXT PRIMARY KEY, revision BLOB NOT NULL, row TEXT) WITHOUT ROWID",
+    ),
+    (
+        "home_new_session",
+        "CREATE TABLE home_new_session(request_id TEXT PRIMARY KEY, request TEXT NOT NULL,
+         tree_id TEXT NOT NULL UNIQUE, settings_revision BLOB NOT NULL, result TEXT) WITHOUT ROWID",
+    ),
+];
+
+/// A directory projection sent by a Tree object. A missing row is a tombstone,
+/// whose revision still fences delayed updates.
+pub type DirectoryProjection = TreeProjection<Option<Value>>;
+
+/// Result of a latest-wins publication.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionResult {
+    /// Installed a new row or tombstone.
+    Applied,
+    /// The stored row already has this revision or a newer one.
+    Unchanged,
+    /// The sender uses a newer protocol.
+    RetryLater,
+}
+
+/// Verified identity, passed as a private Worker RPC argument, never as headers.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngressIdentity {
+    /// Verified Access principal.
+    pub principal: String,
+    /// Verified expiration in Unix seconds.
+    pub exp: i64,
+}
+
+impl IngressIdentity {
+    /// The owner comes from the deployment binding, not the settings allowlist.
+    #[must_use]
+    pub fn is_owner(&self, owner: &str, now_ms: i64) -> bool {
+        !owner.is_empty() && self.principal == owner && self.valid_at(now_ms)
+    }
+
+    fn valid_at(&self, now_ms: i64) -> bool {
+        !self.principal.is_empty() && now_ms.div_euclid(1_000) < self.exp
+    }
+}
+
+/// One admission per Home activation. SQL is authoritative across resets.
+pub struct Home {
+    object: Object,
+    id: String,
+}
+
+impl Home {
+    /// Admit the object, create its stable identity once and recover its timers.
+    /// The caller supplies a fresh random UUID, ignored on reopen.
+    pub fn admit(tx: &impl Sql, candidate_id: &str, now: i64) -> Result<Self> {
+        let object = Object::admit(tx, KEY.to_owned(), CODEC, now, |tx, step| {
+            match step {
+                SchemaStep::Create(1) => {
+                    for (_, ddl) in SCHEMA {
+                        tx.run(ddl, &[])?;
+                    }
+                    tx.run(
+                        "INSERT INTO home_identity VALUES(1,?1)",
+                        &[Text(candidate_id)],
+                    )?;
+                }
+                SchemaStep::Validate(1) => validate_schema(tx)?,
+                _ => return Err(Error::Protocol("unsupported home schema")),
+            }
+            Ok(())
+        })?;
+        let id = tx
+            .optional(
+                "SELECT id FROM home_identity WHERE singleton=1",
+                &[],
+                |row| Ok(row.text(0)?.to_owned()),
+            )?
+            .ok_or(Error::Protocol("missing home identity"))?;
+        if id.is_empty() {
+            return Err(Error::Protocol("empty home identity"));
+        }
+        Ok(Self { object, id })
+    }
+
+    /// Stable runner-consent home identity.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Durable generation of this activation.
+    pub const fn generation(&self) -> u64 {
+        self.object.generation()
+    }
+
+    /// Bind reads and writes to the current admission and a local transaction.
+    pub fn bind<'a, S: Sql>(&'a self, tx: &'a S) -> Result<HomeTransaction<'a, S>> {
+        Ok(HomeTransaction {
+            home_id: self.id(),
+            object: self.object.bind(tx)?,
+        })
+    }
+}
+
+fn validate_schema(tx: &impl Sql) -> Result<()> {
+    for (name, ddl) in SCHEMA {
+        if tx.optional(
+            "SELECT sql FROM sqlite_schema WHERE name=?1",
+            &[Text(name)],
+            |row| Ok(row.text(0)? == *ddl),
+        )? != Some(true)
+        {
+            return Err(Error::Protocol("unexpected home schema"));
+        }
+    }
+    tx.visit(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name<>'cloud_admission'
+         AND substr(name,1,7)<>'sqlite_' AND substr(name,1,4)<>'_cf_'",
+        &[],
+        |row| {
+            let name = row.text(0)?;
+            if SCHEMA.iter().any(|(table, _)| *table == name)
+                || Object::tables().any(|table| table == name)
+            {
+                Ok(())
+            } else {
+                Err(super::sql::Error::Admission)
+            }
+        },
+    )?;
+    Ok(())
+}
+
+/// A Home operation within a single SQL transaction.
+pub struct HomeTransaction<'a, S: Sql> {
+    home_id: &'a str,
+    object: ObjectTransaction<'a, S>,
+}
+
+impl<S: Sql> HomeTransaction<'_, S> {
+    /// Protocol timers and delivery state for the platform alarm adapter.
+    pub fn protocol(&self) -> &ObjectTransaction<'_, S> {
+        &self.object
+    }
+
+    /// Install an updated row or tombstone, without requiring contiguous revisions.
+    pub fn project_directory(&self, projection: &DirectoryProjection) -> Result<ProjectionResult> {
+        let stream = &projection.stream;
+        if stream.dst != KEY
+            || !stream
+                .src
+                .strip_prefix("tree:")
+                .is_some_and(|id| !id.is_empty())
+        {
+            return Err(Error::Protocol("misrouted directory projection"));
+        }
+        if projection.proto > CODEC.newest() {
+            return Ok(ProjectionResult::RetryLater);
+        }
+        if !CODEC.reads(projection.proto) {
+            return Err(Error::WireRevision(projection.proto));
+        }
+        let row = projection
+            .body
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let changed = self.object.sql().run(
+            "INSERT INTO home_directory VALUES(?1,?2,?3)
+             ON CONFLICT(tree) DO UPDATE SET revision=excluded.revision,row=excluded.row
+             WHERE excluded.revision > home_directory.revision",
+            &[
+                Text(&stream.src),
+                U64(projection.revision),
+                row.as_deref().map_or(super::sql::Bind::Null, Text),
+            ],
+        )?;
+        Ok(if changed == 0 {
+            ProjectionResult::Unchanged
+        } else {
+            ProjectionResult::Applied
+        })
+    }
+
+    /// Current rows for W15 directory reads. Tombstones are not visible.
+    pub fn directory(&self) -> Result<Vec<DirectoryProjection>> {
+        let mut rows = Vec::new();
+        self.object.sql().visit(
+            "SELECT tree,revision,row FROM home_directory WHERE row IS NOT NULL ORDER BY tree",
+            &[],
+            |row| {
+                rows.push((
+                    row.text(0)?.to_owned(),
+                    row.u64(1)?,
+                    row.text(2)?.to_owned(),
+                ));
+                Ok(())
+            },
+        )?;
+        rows.into_iter()
+            .map(|(src, revision, row)| {
+                Ok(DirectoryProjection {
+                    proto: CODEC.writes(),
+                    stream: Stream {
+                        src,
+                        dst: KEY.to_owned(),
+                    },
+                    revision,
+                    body: Some(serde_json::from_str(&row)?),
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

@@ -1,6 +1,7 @@
 //! Hosted object protocol and durable timers. Network I/O and alarm
 //! publication run outside the local SQL transaction.
 
+pub mod home;
 mod protocol;
 mod revision;
 pub mod sql;

@@ -3,6 +3,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod database;
+mod home;
 mod tree;
 
 use js_sys::Function;
@@ -20,7 +21,6 @@ const READABLE_REVISION: u64 = 1;
 /// Classes that still use the placeholder admission store.
 #[wasm_bindgen]
 pub enum ObjectKind {
-    Home,
     Line,
 }
 
@@ -40,7 +40,6 @@ pub struct AdmissionReply {
 pub fn admit_object(host: Function, kind: ObjectKind) -> Result<AdmissionReply, JsError> {
     let database = DoDatabase::new(host)?;
     let app = match kind {
-        ObjectKind::Home => "home",
         ObjectKind::Line => "line",
     };
     match admit(

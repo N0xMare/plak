@@ -1,0 +1,208 @@
+use plakd_wire_types::HostedSettings;
+use serde::{Deserialize, Serialize};
+
+use super::super::sql::Bind::{Text, U64};
+use super::super::sql::Sql;
+use super::super::{Error, Result};
+use super::{HomeTransaction, IngressIdentity};
+use crate::hosted::line_settings::admit_hosted_settings;
+
+/// The mutable settings version is independent of the document codec revision.
+#[derive(Debug, Serialize)]
+pub struct SettingsSnapshot {
+    /// Current CAS revision (zero until the first push).
+    pub revision: u64,
+    /// Resolved W11 settings, if configured.
+    pub document: Option<HostedSettings>,
+}
+
+impl SettingsSnapshot {
+    pub(super) fn allows(&self, identity: &IngressIdentity, now_ms: i64) -> bool {
+        identity.valid_at(now_ms)
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|settings| settings.principals.contains(&identity.principal))
+    }
+}
+
+/// Socket closure happens synchronously after SQL commits, never in a transaction.
+pub trait SocketRegistry {
+    /// Close every socket admitted under this principal.
+    fn close_principal(&self, principal: &str);
+}
+
+/// Result of a settings compare-and-set.
+#[derive(Debug)]
+pub enum SettingsUpdate {
+    /// The expected revision did not match; nothing changed.
+    Stale,
+    /// Settings were published.
+    Updated {
+        /// Published CAS revision.
+        revision: u64,
+        /// Principals to revoke once SQL commits.
+        removed: Vec<String>,
+    },
+}
+
+impl SettingsUpdate {
+    /// Close only the principals removed by a committed update.
+    pub fn revoke(&self, sockets: &impl SocketRegistry) {
+        if let Self::Updated { removed, .. } = self {
+            for principal in removed {
+                sockets.close_principal(principal);
+            }
+        }
+    }
+}
+
+/// Public runner identity and endpoint keys attested by the §2.9 edge bind.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerPin {
+    /// The proven runner's stable identity.
+    pub machine: String,
+    /// Public runner endpoint key.
+    pub runner_key: String,
+    /// Public host endpoint key the runner consented to.
+    pub host_key: String,
+}
+
+/// Requested runner operation. Admin starts proof acquisition; it cannot make proof.
+#[derive(Clone, Copy, Debug)]
+pub enum PairingChange<'a> {
+    /// Save a proven pin under this configured runner alias.
+    Pair(&'a str),
+    /// Remove the pairing after terminal-job proof for this runner alias.
+    Unpair(&'a str),
+}
+
+/// Output of the trusted pairing hook, not an admin DTO. Unpair evidence
+/// must cover all retained jobs for the pin being removed.
+#[derive(Debug)]
+pub enum PairingProof {
+    /// A proven authenticated edge bind for the exact pin.
+    Bound(RunnerPin),
+    /// Evidence that no jobs remain live on the exact pin.
+    TerminalJobs(RunnerPin),
+}
+
+impl<S: Sql> HomeTransaction<'_, S> {
+    /// Read the settings snapshot; the unconfigured home starts at revision 0.
+    pub fn settings(&self) -> Result<SettingsSnapshot> {
+        let current = self.object.sql().optional(
+            "SELECT revision,document FROM home_settings ORDER BY revision DESC LIMIT 1",
+            &[],
+            |row| Ok((row.u64(0)?, row.text(1)?.to_owned())),
+        )?;
+        if let Some((revision, document)) = current {
+            return Ok(SettingsSnapshot {
+                revision,
+                document: Some(serde_json::from_str(&document)?),
+            });
+        }
+        Ok(SettingsSnapshot {
+            revision: 0,
+            document: None,
+        })
+    }
+
+    /// Read the immutable settings revision selected by an admitted Tree.
+    pub fn settings_at(&self, revision: u64) -> Result<Option<HostedSettings>> {
+        let document = self.object.sql().optional(
+            "SELECT document FROM home_settings WHERE revision=?1",
+            &[U64(revision)],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?;
+        document
+            .map(|document| serde_json::from_str(&document).map_err(Error::from))
+            .transpose()
+    }
+
+    /// Recheck admission against the latest allowlist, not a socket's old snapshot.
+    pub fn allows(&self, identity: &IngressIdentity, now_ms: i64) -> Result<bool> {
+        Ok(self.settings()?.allows(identity, now_ms))
+    }
+
+    /// A settings push contains exactly the W11 document and never carries runner
+    /// pins. Its strict decoder refuses any attempted inline pin mutation.
+    pub fn put_settings(&self, expected: u64, document: &HostedSettings) -> Result<SettingsUpdate> {
+        let current = self.settings()?;
+        if current.revision != expected {
+            return Ok(SettingsUpdate::Stale);
+        }
+        admit_hosted_settings(document).map_err(|error| Error::Operation(Box::new(error)))?;
+        let revision = expected.checked_add(1).ok_or(Error::CounterExhausted)?;
+        let removed = current
+            .document
+            .into_iter()
+            .flat_map(|settings| settings.principals)
+            .filter(|principal| !document.principals.contains(principal))
+            .collect();
+        let tx = self.object.sql();
+        tx.run(
+            "INSERT INTO home_settings VALUES(?1,?2)",
+            &[U64(revision), Text(&serde_json::to_string(document)?)],
+        )?;
+        // Leave a queued or created tree's exact revision available to its lines.
+        tx.run(
+            "DELETE FROM home_settings WHERE revision<>?1 AND NOT EXISTS
+             (SELECT 1 FROM home_new_session WHERE settings_revision=home_settings.revision)",
+            &[U64(revision)],
+        )?;
+        Ok(SettingsUpdate::Updated { revision, removed })
+    }
+
+    /// Read a runner's current proof-owned public pin.
+    pub fn runner_pin(&self, name: &str) -> Result<Option<RunnerPin>> {
+        let pin = self.object.sql().optional(
+            "SELECT pin FROM home_runner_pin WHERE name=?1",
+            &[Text(name)],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?;
+        pin.map(|document| serde_json::from_str(&document).map_err(Error::from))
+            .transpose()
+    }
+
+    /// Settle the operation only with the corresponding proof, and only if the
+    /// pin still matches the one observed when proof acquisition began.
+    pub fn apply_pairing_proof(
+        &self,
+        change: PairingChange<'_>,
+        expected: Option<&RunnerPin>,
+        proof: &PairingProof,
+    ) -> Result<bool> {
+        let name = match change {
+            PairingChange::Pair(name) | PairingChange::Unpair(name) => name,
+        };
+        if self.runner_pin(name)?.as_ref() != expected {
+            return Ok(false);
+        }
+        match (change, proof) {
+            (PairingChange::Pair(_), PairingProof::Bound(pin)) => {
+                // A different pin needs an explicit unpair (with its terminal evidence).
+                if let Some(current) = expected {
+                    return Ok(current == pin);
+                }
+                return Ok(self.object.sql().run(
+                    "INSERT INTO home_runner_pin VALUES(?1,?2,?3) ON CONFLICT(machine) DO NOTHING",
+                    &[
+                        Text(name),
+                        Text(&pin.machine),
+                        Text(&serde_json::to_string(pin)?),
+                    ],
+                )? == 1);
+            }
+            (PairingChange::Unpair(_), PairingProof::TerminalJobs(pin))
+                if expected == Some(pin) =>
+            {
+                self.object
+                    .sql()
+                    .run("DELETE FROM home_runner_pin WHERE name=?1", &[Text(name)])?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
