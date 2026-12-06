@@ -119,13 +119,8 @@ async fn session_with(fixture_contract: bool) -> TestResult<Session> {
     )?;
     admit_catalog(&manager, &auth).await?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let gate = subscription_gate(4)?;
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));

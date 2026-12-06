@@ -155,6 +155,16 @@ fn supergrok_dispatch_generation_binds_rotation_and_login_selection() {
 type TestError = Box<dyn Error + Send + Sync>;
 type TestResult<T = ()> = Result<T, TestError>;
 
+/// Resolves the pinned primary coding model on `route`, observed now.
+fn primary_resolved(route: XaiGrokSubscriptionRoute) -> TestResult<XaiResolvedModel> {
+    Ok(XaiResolvedModel::new(
+        route,
+        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
+        GrokCodingProfile::pinned_compatibility(),
+        now_timestamp()?,
+    )?)
+}
+
 fn test_cache_affinity() -> TestResult<ModelCacheAffinity> {
     Ok(ModelCacheAffinity::from_runtime_entropy(
         "00000000-0000-4000-8000-000000000501".parse::<plakous_model::SessionId>()?,
@@ -407,16 +417,11 @@ where
 }
 
 fn response(body: &serde_json::Value) -> MockResponse {
-    MockResponse {
-        status: "200 OK",
-        content_type: "application/json; charset=utf-8",
-        body: body.to_string(),
-        extra_headers: String::new(),
-        disconnect_after_request: false,
-        truncate_after: None,
-        before_head: None,
-        before_body: None,
-    }
+    raw_response(
+        "200 OK",
+        "application/json; charset=utf-8",
+        body.to_string(),
+    )
 }
 
 fn raw_response(
@@ -440,14 +445,8 @@ fn gated_response(body: &serde_json::Value) -> (MockResponse, oneshot::Sender<()
     let (release, before_head) = oneshot::channel();
     (
         MockResponse {
-            status: "200 OK",
-            content_type: "application/json",
-            body: body.to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
             before_head: Some(before_head),
-            before_body: None,
+            ..raw_response("200 OK", "application/json", body.to_string())
         },
         release,
     )
@@ -455,27 +454,15 @@ fn gated_response(body: &serde_json::Value) -> (MockResponse, oneshot::Sender<()
 
 fn disconnect_after_request() -> MockResponse {
     MockResponse {
-        status: "200 OK",
-        content_type: "application/json",
-        body: String::new(),
-        extra_headers: String::new(),
         disconnect_after_request: true,
-        truncate_after: None,
-        before_head: None,
-        before_body: None,
+        ..raw_response("200 OK", "application/json", String::new())
     }
 }
 
 fn redirect(location: &str) -> MockResponse {
     MockResponse {
-        status: "302 Found",
-        content_type: "text/plain",
-        body: String::new(),
         extra_headers: format!("Location: {location}\r\n"),
-        disconnect_after_request: false,
-        truncate_after: None,
-        before_head: None,
-        before_body: None,
+        ..raw_response("302 Found", "text/plain", String::new())
     }
 }
 
@@ -484,14 +471,9 @@ fn gated_sse(body: String) -> (MockResponse, oneshot::Sender<()>, oneshot::Sende
     let (release_body, before_body) = oneshot::channel();
     (
         MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body,
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
             before_head: Some(before_head),
             before_body: Some(before_body),
+            ..raw_response("200 OK", "text/event-stream", body)
         },
         release_head,
         release_body,
@@ -1308,16 +1290,11 @@ async fn browser_and_device_login_failures_report_only_the_narrow_stage() -> Tes
     let device = device_manager.begin_device_login().await?;
     device_peer
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/plain",
-            body: "provider-response-body".to_owned(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "200 OK",
+            "text/plain",
+            "provider-response-body".to_owned(),
+        ))
         .await?;
     assert!(matches!(
         device.complete().await,
@@ -1485,28 +1462,18 @@ async fn device_pending_and_slow_down_are_bounded_before_success() -> TestResult
     login.interval = Duration::from_millis(1);
     login.deadline = Instant::now() + Duration::from_secs(10);
     peer.responses
-        .send(MockResponse {
-            status: "400 Bad Request",
-            content_type: "application/json",
-            body: json!({"error":"authorization_pending"}).to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "400 Bad Request",
+            "application/json",
+            json!({"error":"authorization_pending"}).to_string(),
+        ))
         .await?;
     peer.responses
-        .send(MockResponse {
-            status: "400 Bad Request",
-            content_type: "application/json",
-            body: json!({"error":"slow_down"}).to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "400 Bad Request",
+            "application/json",
+            json!({"error":"slow_down"}).to_string(),
+        ))
         .await?;
     enqueue_login_validation(
         &peer,
@@ -2087,19 +2054,17 @@ async fn cancelling_claimed_refresh_after_request_observation_restores_ready() -
     let (release_head, before_head) = oneshot::channel();
     peer.responses
         .send(MockResponse {
-            status: "200 OK",
-            content_type: "application/json",
-            body: token_response(
-                "cancel-new-access",
-                "cancel-new-refresh",
-                &id_token("cancel-refresh-subject", None)?,
-            )
-            .to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
             before_head: Some(before_head),
-            before_body: None,
+            ..raw_response(
+                "200 OK",
+                "application/json",
+                token_response(
+                    "cancel-new-access",
+                    "cancel-new-refresh",
+                    &id_token("cancel-refresh-subject", None)?,
+                )
+                .to_string(),
+            )
         })
         .await?;
     let refresh_manager = Arc::clone(&manager);
@@ -2398,14 +2363,8 @@ async fn claimed_refresh_body_parse_and_account_failures_consume_quarantine_term
     body_peer
         .responses
         .send(MockResponse {
-            status: "200 OK",
-            content_type: "application/json",
-            body,
-            extra_headers: String::new(),
-            disconnect_after_request: false,
             truncate_after: Some(8),
-            before_head: None,
-            before_body: None,
+            ..raw_response("200 OK", "application/json", body)
         })
         .await?;
     assert!(matches!(
@@ -2661,16 +2620,11 @@ async fn refresh_http_400_stays_durably_quarantined() -> TestResult {
         system_unix_seconds()? + 1,
     )?;
     peer.responses
-        .send(MockResponse {
-            status: "400 Bad Request",
-            content_type: "application/json",
-            body: json!({"error":"invalid_grant"}).to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "400 Bad Request",
+            "application/json",
+            json!({"error":"invalid_grant"}).to_string(),
+        ))
         .await?;
     assert!(matches!(
         manager.refresh_if_needed().await,
@@ -2698,16 +2652,11 @@ async fn refresh_http_503_restores_ready() -> TestResult {
         system_unix_seconds()? + 1,
     )?;
     peer.responses
-        .send(MockResponse {
-            status: "503 Service Unavailable",
-            content_type: "application/json",
-            body: json!({"error":"temporarily_unavailable"}).to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "503 Service Unavailable",
+            "application/json",
+            json!({"error":"temporarily_unavailable"}).to_string(),
+        ))
         .await?;
     assert!(matches!(
         manager.refresh_if_needed().await,
@@ -2832,16 +2781,11 @@ async fn a_rejected_grant_still_ends_not_ready() -> TestResult {
         system_unix_seconds()? + 1,
     )?;
     peer.responses
-        .send(MockResponse {
-            status: "400 Bad Request",
-            content_type: "application/json",
-            body: json!({"error":"invalid_grant"}).to_string(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "400 Bad Request",
+            "application/json",
+            json!({"error":"invalid_grant"}).to_string(),
+        ))
         .await?;
     let error = manager
         .refresh_if_needed()
@@ -3894,12 +3838,7 @@ async fn catalog_rejects_alias_selection_and_admits_only_exact_conservative_tupl
     }
     assert!(inference.requests.lock().await.is_empty());
 
-    let exact = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
-    )?;
+    let exact = primary_resolved(route)?;
     let capabilities = exact.descriptor().capabilities();
     assert_eq!(capabilities.features().len(), 4);
     for capability in [
@@ -4063,12 +4002,7 @@ async fn authenticated_catalog_receipt_authorizes_only_reference_client_envelope
         admitted_row.diagnostics().reported_context_length().get(),
         500_000
     );
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
-    )?;
+    let resolved = primary_resolved(route)?;
     assert!(resolved.descriptor().context_contract().is_some());
     let descriptor = resolved.descriptor().clone();
     let model = Arc::new(
@@ -4117,12 +4051,7 @@ async fn same_account_relogin_wait_renews_captured_route_without_inference() -> 
         .identity()
         .ok_or("original relogin route omitted identity")?
         .credential_authority_binding();
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
-    )?;
+    let resolved = primary_resolved(route)?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     let request = model_request("00000000-0000-4000-8000-000000000452")?;
     let prepared = prepare_model_call(Arc::clone(&model), request, None).await?;
@@ -4215,16 +4144,11 @@ async fn same_account_relogin_wait_renews_captured_route_without_inference() -> 
     assert!(inference.requests.lock().await.is_empty());
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body: success_sse().replace("grok-4.5", XAI_GROK_PRIMARY_CODING_MODEL),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "200 OK",
+            "text/event-stream",
+            success_sse().replace("grok-4.5", XAI_GROK_PRIMARY_CODING_MODEL),
+        ))
         .await?;
     assert_eq!(prepared.record().identity(), prepared_identity);
     let response = complete_prepared_model_round(
@@ -4259,13 +4183,8 @@ async fn different_account_login_ends_native_credential_wait_without_catalog_or_
     )?;
     admit_catalog(&manager, &auth).await?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let before = required(manager.core.local_store().load()?, "ready credential")?;
@@ -4394,24 +4313,10 @@ async fn generation_rotation_before_dispatch_keeps_prepared_wire_and_uses_renewe
     let inference = mock_peer().await?;
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body: success_sse(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response("200 OK", "text/event-stream", success_sse()))
         .await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     let prepared = prepare_model_call(
@@ -4494,13 +4399,8 @@ async fn generation_rotation_between_tool_rounds_renews_before_later_dispatch() 
 
     let inference = mock_peer().await?;
     enqueue_tool_loop_responses(&inference).await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
 
@@ -4633,24 +4533,10 @@ async fn refresh_lead_mid_turn_renews_receipt_once_and_dispatches_the_new_grant(
     let inference = mock_peer().await?;
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body: success_sse(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response("200 OK", "text/event-stream", success_sse()))
         .await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     auth.responses
@@ -4730,13 +4616,8 @@ async fn renewal_fails_closed_on_changed_model_semantics_or_account_without_disp
     )?;
     admit_catalog(&manager, &auth).await?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     // The release context contract, so the catalog's context window is a
     // semantic fact of the admitted descriptor.
@@ -4874,13 +4755,8 @@ async fn renewal_answers_checks_read_before_a_slow_round_trip() -> TestResult {
     admit_catalog(&manager, &auth).await?;
     let admitted_at = backdate_admitted_catalog(&manager, 10)?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     let rotated = rotate_selected_generation(
@@ -5041,12 +4917,7 @@ async fn concurrent_renewals_over_one_slot(rotate_after_peer_read: bool) -> Test
     for manager in [&first_manager, &second_manager] {
         let route = manager
             .test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-        let resolved = XaiResolvedModel::new(
-            route,
-            XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-            GrokCodingProfile::pinned_compatibility(),
-            now_timestamp()?,
-        )?;
+        let resolved = primary_resolved(route)?;
         models.push(renewable_subscription_model(
             resolved,
             inference.client.clone(),
@@ -5135,26 +5006,12 @@ async fn renewal_racing_the_rejected_grant_refresh_adopts_its_generation() -> Te
     let inference = mock_peer().await?;
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body: success_sse(),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response("200 OK", "text/event-stream", success_sse()))
         .await?;
     let route =
         manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
     let forced = Arc::clone(required(route.credential_authority(), "route authority")?);
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
-    )?;
+    let resolved = primary_resolved(route)?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     let (token, release_token) = gated_response(&token_response(
         "rejected-access-two",
@@ -5218,13 +5075,8 @@ async fn cancelled_renewal_restores_the_claim_and_installs_nothing() -> TestResu
         "cancel-renew-refresh-two",
     )?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     let (token, release_token) = gated_response(&token_response(
@@ -5336,24 +5188,10 @@ async fn native_subscription_uses_direct_responses_and_retains_grant_to_head() -
     let body = success_sse();
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body,
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response("200 OK", "text/event-stream", body))
         .await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let request_gate = subscription_gate(1)?;
     let model =
@@ -5459,24 +5297,10 @@ async fn supergrok_not_started_refunds_inference_permit_and_input() -> TestResul
     let body = success_sse();
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body,
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response("200 OK", "text/event-stream", body))
         .await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let request_gate = subscription_gate(1)?;
     let model = subscription_model_with_gate(
@@ -5611,12 +5435,7 @@ async fn post_subscription_grant_gap_rejects_receipt_replacement_and_expiry_befo
         let inference = mock_peer().await?;
         let route = manager
             .test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-        let resolved = XaiResolvedModel::new(
-            route,
-            XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-            GrokCodingProfile::pinned_compatibility(),
-            now_timestamp()?,
-        )?;
+        let resolved = primary_resolved(route)?;
         let inner = subscription_gate(1)?;
         let gate: Arc<dyn SubscriptionRequestGate> = Arc::new(CatalogGapGate {
             inner: Arc::clone(&inner),
@@ -5682,13 +5501,8 @@ async fn assert_subscription_gate_fails_before_inference_network(
     )?;
     admit_catalog(&manager, &auth).await?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = match request_gate {
         Some(gate) => subscription_model_with_gate(resolved, inference.client.clone(), gate)?,
@@ -5766,13 +5580,8 @@ async fn failed_refresh_does_not_consume_inference_class() -> TestResult {
     let request_gate = classified_subscription_gate(1, 0, 1)?;
     manager = manager.with_subscription_request_gate(request_gate.clone())?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = Arc::new(XaiLanguageModel::new(
         resolved.with_test_context_contract(now_timestamp()?)?,
@@ -5839,13 +5648,8 @@ async fn failed_token_refresh_is_charged_before_inference_reservation() -> TestR
     });
     manager = manager.with_subscription_request_gate(Arc::clone(&request_gate))?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = Arc::new(XaiLanguageModel::new(
         resolved.with_test_context_contract(now_timestamp()?)?,
@@ -5918,13 +5722,8 @@ async fn native_ready_lease_is_held_through_head_and_released_before_stream_body
     let inference = mock_peer().await?;
     let (response, release_head, release_body) = gated_sse(success_sse());
     inference.responses.send(response).await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let prepared = prepare_model_call(
@@ -6142,25 +5941,11 @@ async fn native_second_turn_replays_exact_encrypted_reasoning() -> TestResult {
     ] {
         inference
             .responses
-            .send(MockResponse {
-                status: "200 OK",
-                content_type: "text/event-stream",
-                body,
-                extra_headers: String::new(),
-                disconnect_after_request: false,
-                truncate_after: None,
-                before_head: None,
-                before_body: None,
-            })
+            .send(raw_response("200 OK", "text/event-stream", body))
             .await?;
     }
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let user = ConversationItem::new(
@@ -6287,13 +6072,8 @@ async fn grok_stream_reset_does_not_poison_the_next_request_on_the_same_model() 
     inference.responses.send(sse_response(body.clone())).await?;
     inference.responses.send(sse_response(body)).await?;
 
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let first = "00000000-0000-4000-8000-000000000481";
@@ -6332,24 +6112,14 @@ async fn native_missing_encrypted_reasoning_fails_without_second_inference_write
     let inference = mock_peer().await?;
     inference
         .responses
-        .send(MockResponse {
-            status: "200 OK",
-            content_type: "text/event-stream",
-            body: reasoning_without_encrypted_sse(XAI_GROK_PRIMARY_CODING_MODEL),
-            extra_headers: String::new(),
-            disconnect_after_request: false,
-            truncate_after: None,
-            before_head: None,
-            before_body: None,
-        })
+        .send(raw_response(
+            "200 OK",
+            "text/event-stream",
+            reasoning_without_encrypted_sse(XAI_GROK_PRIMARY_CODING_MODEL),
+        ))
         .await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let request = model_request_with_options(
@@ -6400,13 +6170,8 @@ async fn native_subscription_never_follows_cross_origin_redirects() -> TestResul
             redirect_target.origin
         )))
         .await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let request = model_request("00000000-0000-4000-8000-000000000431")?;
@@ -6466,13 +6231,8 @@ async fn prepare_and_unpolled_start_have_no_credential_or_network_effect() -> Te
     )?;
     admit_catalog(&manager, &auth).await?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
     let output_maximum = NonZeroU32::new(64)
@@ -6569,13 +6329,8 @@ async fn prepared_call_dispatches_exact_wire_once_and_shared_host_accepts_xai_te
     for body in [success_sse(), success_sse(), success_sse()] {
         inference.responses.send(sse_response(body)).await?;
     }
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
 
@@ -6658,13 +6413,8 @@ async fn invalid_custom_reasoning_drop_and_foreign_attempt_have_zero_provider_ef
     )?;
     admit_catalog(&manager, &auth).await?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = permitted_subscription_model(resolved, inference.client.clone())?;
 
@@ -7557,16 +7307,7 @@ async fn enqueue_tool_loop_responses(inference: &MockPeer) -> TestResult {
     ] {
         inference
             .responses
-            .send(MockResponse {
-                status: "200 OK",
-                content_type: "text/event-stream",
-                body,
-                extra_headers: String::new(),
-                disconnect_after_request: false,
-                truncate_after: None,
-                before_head: None,
-                before_body: None,
-            })
+            .send(raw_response("200 OK", "text/event-stream", body))
             .await?;
     }
     Ok(())
@@ -7644,16 +7385,7 @@ fn captured_request_body_bytes(request: &[u8]) -> TestResult<&[u8]> {
 }
 
 fn sse_response(body: String) -> MockResponse {
-    MockResponse {
-        status: "200 OK",
-        content_type: "text/event-stream",
-        body,
-        extra_headers: String::new(),
-        disconnect_after_request: false,
-        truncate_after: None,
-        before_head: None,
-        before_body: None,
-    }
+    raw_response("200 OK", "text/event-stream", body)
 }
 
 fn assert_native_ok(response: &ModelResponse) {
@@ -7734,13 +7466,8 @@ async fn a_waiter_behind_a_failed_renewal_keeps_its_floor() -> TestResult {
     admit_catalog(&manager, &auth).await?;
     let admitted_at = backdate_admitted_catalog(&manager, 10)?;
     let inference = mock_peer().await?;
-    let route =
-        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?;
-    let resolved = XaiResolvedModel::new(
-        route,
-        XaiModel::new(ModelId::new(XAI_GROK_PRIMARY_CODING_MODEL)?, None),
-        GrokCodingProfile::pinned_compatibility(),
-        now_timestamp()?,
+    let resolved = primary_resolved(
+        manager.test_subscription_route(crate::xai::XaiOrigin::new(inference.origin.clone())?)?,
     )?;
     let model = renewable_subscription_model(resolved, inference.client.clone())?;
     let rotated = rotate_selected_generation(

@@ -127,21 +127,14 @@ fn workflow_metadata() -> Result<RequestMetadata, plakous_model::IdentityError> 
 
 #[test]
 fn openai_codex_session_workflow_emits_no_native_compaction_contract() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let request = crate::families::responses::test_support::model_request_builder(
         ConversationView::from_items(vec![user(21, "compact this")?])?,
         workflow_metadata()?,
     )
     .build()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )?;
     let input = lowered.body()["input"].as_array().ok_or("input")?;
     assert!(
@@ -155,7 +148,6 @@ fn openai_codex_session_workflow_emits_no_native_compaction_contract() -> TestRe
 
 #[test]
 fn openai_codex_native_compaction_trigger_emits_compaction_trigger_item() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let namespace = NamespaceId::new("plakous.compaction")?;
     let native = NativeOptions::new(
         [(
@@ -171,15 +163,9 @@ fn openai_codex_native_compaction_trigger_emits_compaction_trigger_item() -> Tes
     )
     .native(native)
     .build()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )?;
     let input = lowered.body()["input"].as_array().ok_or("input")?;
     assert_eq!(
@@ -197,7 +183,6 @@ fn openai_codex_native_compaction_trigger_emits_compaction_trigger_item() -> Tes
 
 #[test]
 fn openai_codex_unknown_native_options_are_rejected() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let namespace = NamespaceId::new("plakous.unknown")?;
     let native = NativeOptions::new(
         [(namespace, Value::String("x".into()))]
@@ -210,15 +195,9 @@ fn openai_codex_unknown_native_options_are_rejected() -> TestResult {
     )
     .native(native)
     .build()?;
-    let error = lower_responses_request(
+    let error = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )
     .expect_err("unknown native options");
     assert!(matches!(
@@ -233,18 +212,13 @@ fn codex_service_tier_is_exact_and_orthogonal_to_reasoning() -> TestResult {
     let (protocol, family, model) = target_values()?;
     let affinity = Digest::sha256(DigestDomain::CacheAffinity, 1, &[b"codex-service-tier"])?;
     let request = |tier| -> Result<ModelRequest, Box<dyn std::error::Error>> {
-        Ok(
-            crate::families::responses::test_support::model_request_builder(
-                ConversationView::from_items(vec![user(31, "hello")?])?,
-                metadata()?,
-            )
+        Ok(builder(vec![user(31, "hello")?])?
             .processing_tier(tier)
             .reasoning(ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
                 requirement: CapabilityRequirement::Required,
             })
-            .build()?,
-        )
+            .build()?)
     };
     for policy in [
         ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
@@ -284,25 +258,18 @@ fn codex_service_tier_is_exact_and_orthogonal_to_reasoning() -> TestResult {
 
 #[test]
 fn non_codex_responses_policy_rejects_named_service_tier() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     for id in ["priority", "ultrafast"] {
-        let request = crate::families::responses::test_support::model_request_builder(
-            ConversationView::from_items(vec![user(33, "unsupported")?])?,
-            metadata()?,
-        )
-        .processing_tier(ProcessingTierDisposition::ProviderNamed(
-            ProviderServiceTierId::new(id)?,
-        ))
-        .build()?;
+        let request = builder(vec![user(33, "unsupported")?])?
+            .processing_tier(ProcessingTierDisposition::ProviderNamed(
+                ProviderServiceTierId::new(id)?,
+            ))
+            .build()?;
         for policy in [
             ResponsesRequestPolicy::openai_platform_stateless(),
             ResponsesRequestPolicy::supergrok_stateless(),
         ] {
             assert!(matches!(
-                lower_responses_request(
-                    &request,
-                    ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None,)
-                ),
+                lower(&request, policy),
                 Err(ResponsesRequestError::Option(
                     ResponsesRequestOptionError::NativeOptions
                 ))
@@ -382,10 +349,7 @@ fn requested_calls_with_results_prepare_fresh_on_shared_responses_routes() -> Te
                 ResponsesRequestPolicy::supergrok_stateless(),
                 ResponsesRequestPolicy::openrouter_stateless(),
             ] {
-                let lowered = lower_responses_request(
-                    &request,
-                    ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
-                )?;
+                let lowered = lower(&request, policy)?;
                 assert_eq!(lowered.body()["input"][1]["type"], "function_call");
                 assert_eq!(lowered.body()["input"][1]["arguments"], expected);
                 assert_eq!(lowered.body()["input"][2]["output"], "found");
@@ -397,7 +361,6 @@ fn requested_calls_with_results_prepare_fresh_on_shared_responses_routes() -> Te
 
 #[test]
 fn unbound_compaction_requires_exact_replay() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let request = crate::families::responses::test_support::model_request_builder(
         ConversationView::from_items(vec![native_compaction_prior(
             "opaque-ciphertext",
@@ -407,15 +370,9 @@ fn unbound_compaction_requires_exact_replay() -> TestResult {
     )
     .build()?;
     assert!(matches!(
-        lower_responses_request(
+        lower(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-                None
-            )
+            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content")
         ),
         Err(ResponsesRequestError::Content(
             ResponsesRequestContentError::CompactionWithoutReplay
@@ -572,21 +529,15 @@ fn projector_history_fixture() -> Result<ProjectorHistoryFixture, Box<dyn std::e
         ToolCorrelation::new(Some("call-1".to_owned()), None, ToolCallerLineage::Direct)?,
         "{}",
     )?;
-    let producing = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(20, "first")?])?,
-        metadata()?,
-    )
-    .tools(vec![tool("lookup", false)?])
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let producing = builder(vec![user(20, "first")?])?
+        .tools(vec![tool("lookup", false)?])
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
     let items = projector_history_items(&blank_replay, compact, &call, &call_replay)?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(items)?,
-        metadata()?,
-    )
-    .tools(vec![tool("lookup", false)?])
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let request = builder(items)?
+        .tools(vec![tool("lookup", false)?])
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
     let now = Timestamp::new(1_700_000_000, 0)?;
     let artifact = output_artifact(
         &producing,
@@ -1110,15 +1061,12 @@ fn tool_with_concurrency(
 #[test]
 fn canonical_tools_carry_the_configured_mcp_owner() -> TestResult {
     let server = plakous_model::McpServerId::new("github")?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(10, "Use the appropriate tool.")?])?,
-        metadata()?,
-    )
-    .tools(vec![
-        tool("lookup", false)?,
-        tool("mcp__github__create_issue", false)?.with_mcp_owner(server.clone())?,
-    ])
-    .build()?;
+    let request = builder(vec![user(10, "Use the appropriate tool.")?])?
+        .tools(vec![
+            tool("lookup", false)?,
+            tool("mcp__github__create_issue", false)?.with_mcp_owner(server.clone())?,
+        ])
+        .build()?;
     assert_eq!(
         canonical_local_tools(&request),
         vec![
@@ -1135,30 +1083,20 @@ fn canonical_tools_carry_the_configured_mcp_owner() -> TestResult {
 
 #[test]
 fn provider_parallel_permission_is_independent_of_local_tool_scheduling() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(10, "Use the appropriate tool.")?])?,
-        metadata()?,
-    )
-    .tools(vec![
-        tool_with_concurrency("parallel_lookup", false, ToolConcurrency::Parallel)?,
-        tool_with_concurrency("serial_write", false, ToolConcurrency::Serial)?,
-    ])
-    .build()?;
+    let request = builder(vec![user(10, "Use the appropriate tool.")?])?
+        .tools(vec![
+            tool_with_concurrency("parallel_lookup", false, ToolConcurrency::Parallel)?,
+            tool_with_concurrency("serial_write", false, ToolConcurrency::Serial)?,
+        ])
+        .build()?;
 
     for (admitted, expected) in [(true, true), (false, false)] {
-        let lowered = lower_responses_request(
+        let lowered = lower(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::openai_platform(
-                    ResponsesStoragePolicy::ProviderStored,
-                    false,
-                    admitted,
-                ),
-                None,
+            ResponsesRequestPolicy::openai_platform(
+                ResponsesStoragePolicy::ProviderStored,
+                false,
+                admitted,
             ),
         )?;
         assert_eq!(
@@ -1171,21 +1109,17 @@ fn provider_parallel_permission_is_independent_of_local_tool_scheduling() -> Tes
 
 #[test]
 fn openrouter_tools_emit_documented_null_strict_and_serial_authority() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(11, "Use one tool.")?])?,
-        metadata()?,
-    )
-    .tools(vec![tool_with_concurrency(
-        "lookup",
-        false,
-        ToolConcurrency::Serial,
-    )?])
-    .limits(GenerationLimits::new(
-        Some(NonZeroU32::new(64).expect("nonzero")),
-        Vec::new(),
-    )?)
-    .build()?;
+    let request = builder(vec![user(11, "Use one tool.")?])?
+        .tools(vec![tool_with_concurrency(
+            "lookup",
+            false,
+            ToolConcurrency::Serial,
+        )?])
+        .limits(GenerationLimits::new(
+            Some(NonZeroU32::new(64).expect("nonzero")),
+            Vec::new(),
+        )?)
+        .build()?;
     let policy = ResponsesRequestPolicy::openrouter_stateless();
     validate_tools(
         request.tools(),
@@ -1193,10 +1127,7 @@ fn openrouter_tools_emit_documented_null_strict_and_serial_authority() -> TestRe
         ParallelToolDisposition::Disabled,
         policy,
     )?;
-    let lowered = lower_responses_request(
-        &request,
-        ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
-    )?;
+    let lowered = lower(&request, policy)?;
     assert_eq!(lowered.body()["tools"][0]["strict"], Value::Null);
     assert_eq!(lowered.body()["tool_choice"], "auto");
     assert!(lowered.body().get("parallel_tool_calls").is_none());
@@ -1209,7 +1140,6 @@ fn openrouter_tools_emit_documented_null_strict_and_serial_authority() -> TestRe
 /// bound.
 #[test]
 fn summary_request_ends_on_the_instruction_with_tools_kept() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let bound = plakous_model::semantic_compaction_output_bound(None, ReasoningPolicy::Disabled);
     let reply = ConversationItem::new(
         id::<EntryId>(12)?,
@@ -1217,29 +1147,17 @@ fn summary_request_ends_on_the_instruction_with_tools_kept() -> TestResult {
         vec![ContentBlock::Text(TextBlock::new("fixed", None)?)],
         Provenance::ModelOutput,
     )?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![
-            user(11, "fix the parser")?,
-            reply,
-            user(13, plakous_model::SEMANTIC_COMPACTION_INSTRUCTION)?,
-        ])?,
-        metadata()?,
-    )
+    let request = builder(vec![
+        user(11, "fix the parser")?,
+        reply,
+        user(13, plakous_model::SEMANTIC_COMPACTION_INSTRUCTION)?,
+    ])?
     .tools(vec![tool("lookup", false)?])
     .tool_choice(ToolChoice::None)
     .limits(GenerationLimits::new(Some(bound), Vec::new())?)
     .build()?;
-    let lowered = lower_responses_request(
-        &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openrouter_stateless(),
-            None,
-        ),
-    )?
-    .with_router_policy(&ResponsesRouterPolicy::gateway_managed(None, None)?)?;
+    let lowered = lower(&request, ResponsesRequestPolicy::openrouter_stateless())?
+        .with_router_policy(&ResponsesRouterPolicy::gateway_managed(None, None)?)?;
     let body = lowered.body();
     assert_eq!(body["tool_choice"], "none");
     assert_eq!(body["tools"].as_array().map(Vec::len), Some(1));
@@ -1258,6 +1176,38 @@ fn summary_request_ends_on_the_instruction_with_tools_kept() -> TestResult {
     Ok(())
 }
 
+fn builder(
+    items: Vec<ConversationItem>,
+) -> Result<plakous_model::ModelRequestBuilder, Box<dyn std::error::Error>> {
+    Ok(
+        crate::families::responses::test_support::model_request_builder(
+            ConversationView::from_items(items)?,
+            metadata()?,
+        ),
+    )
+}
+
+/// Lowers `request` for the default [`target_values`] without replay context.
+fn lower(
+    request: &ModelRequest,
+    policy: ResponsesRequestPolicy,
+) -> Result<LoweredResponsesRequest, ResponsesRequestError> {
+    lower_in(request, policy, None)
+}
+
+/// Lowers `request` for the default [`target_values`].
+fn lower_in(
+    request: &ModelRequest,
+    policy: ResponsesRequestPolicy,
+    replay: Option<ResponsesReplayContext<'_>>,
+) -> Result<LoweredResponsesRequest, ResponsesRequestError> {
+    let (protocol, family, model) = target_values().expect("target fixture");
+    lower_responses_request(
+        request,
+        ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, replay),
+    )
+}
+
 fn target_values() -> Result<(ProtocolId, ModelFamilyId, ModelId), Box<dyn std::error::Error>> {
     Ok((
         ProtocolId::new("openai.responses")?,
@@ -1268,17 +1218,14 @@ fn target_values() -> Result<(ProtocolId, ModelFamilyId, ModelId), Box<dyn std::
 
 #[test]
 fn mixed_v2_projection_lowers_explicit_function_and_custom_presentations() -> TestResult {
-    let base = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(90, "run it")?])?,
-        metadata()?,
-    )
-    .tools(vec![
-        tool("run_process", true)?,
-        tool("poll_process", true)?,
-    ])
-    .tool_choice(ToolChoice::Specific(ToolName::new("run_process")?))
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let base = builder(vec![user(90, "run it")?])?
+        .tools(vec![
+            tool("run_process", true)?,
+            tool("poll_process", true)?,
+        ])
+        .tool_choice(ToolChoice::Specific(ToolName::new("run_process")?))
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
 
     let codex_protocol = ProtocolId::new("openai.codex.responses")?;
     let codex_family = ModelFamilyId::new("responses-family")?;
@@ -1400,13 +1347,10 @@ fn mixed_v2_projection_lowers_explicit_function_and_custom_presentations() -> Te
 
 #[test]
 fn ordinary_tool_is_not_projected_by_provider_or_model_name() -> TestResult {
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(91, "run it")?])?,
-        metadata()?,
-    )
-    .tools(vec![tool("run_process", false)?])
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let request = builder(vec![user(91, "run it")?])?
+        .tools(vec![tool("run_process", false)?])
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
     let protocol = ProtocolId::new("openai.codex.responses")?;
     let family = ModelFamilyId::new("responses-family")?;
     let model = ModelId::new("gpt-codex-neighbor")?;
@@ -1675,24 +1619,11 @@ fn canonical_custom_tool_is_compilable_but_requires_request_projection() -> Test
         ResponsesRequestPolicy::supergrok_stateless(),
     )?;
 
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(92, "run it")?])?,
-        metadata()?,
-    )
-    .tools(vec![tool("canonical_process_start", true)?])
-    .build()?;
-    let (protocol, family, model) = target_values()?;
+    let request = builder(vec![user(92, "run it")?])?
+        .tools(vec![tool("canonical_process_start", true)?])
+        .build()?;
     assert!(matches!(
-        lower_responses_request(
-            &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::supergrok_stateless(),
-                None,
-            ),
-        ),
+        lower(&request, ResponsesRequestPolicy::supergrok_stateless()),
         Err(ResponsesRequestError::Option(
             ResponsesRequestOptionError::CustomTools
         ))
@@ -2125,7 +2056,6 @@ fn strict_lowering_rejects_active_reasoning_without_encrypted_content() -> TestR
         Some("completed"),
         None,
     )?;
-    let (protocol, family, model) = target_values()?;
     let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
         &active,
         &request,
@@ -2140,15 +2070,10 @@ fn strict_lowering_rejects_active_reasoning_without_encrypted_content() -> TestR
         Timestamp::new(1_700_000_000, 0)?,
     )?;
     assert!(matches!(
-        lower_responses_request(
+        lower_in(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::supergrok_stateless(),
-                Some(bridge.context()),
-            ),
+            ResponsesRequestPolicy::supergrok_stateless(),
+            Some(bridge.context())
         ),
         Err(ResponsesRequestError::Replay(
             ResponsesReplayError::StrictEncryptedReasoning
@@ -2165,7 +2090,6 @@ fn strict_lowering_accepts_codex_reasoning_without_status() -> TestResult {
         None,
         Some("fixture-encrypted"),
     )?;
-    let (protocol, family, model) = target_values()?;
     let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
         &active,
         &request,
@@ -2179,15 +2103,10 @@ fn strict_lowering_accepts_codex_reasoning_without_status() -> TestResult {
         None,
         Timestamp::new(1_700_000_000, 0)?,
     )?;
-    lower_responses_request(
+    lower_in(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            Some(bridge.context()),
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+        Some(bridge.context()),
     )?;
     Ok(())
 }
@@ -2218,12 +2137,9 @@ fn active_context_replays_bound_output_and_portably_lowers_compatible_unbound_ou
             Provenance::ModelOutput,
         )?,
     );
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(items)?,
-        metadata()?,
-    )
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let request = builder(items)?
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
     let authority = operation_authority(
         &request,
         "responses-test-route",
@@ -2238,15 +2154,10 @@ fn active_context_replays_bound_output_and_portably_lowers_compatible_unbound_ou
         None,
         Timestamp::new(1_700_000_000, 0)?,
     )?;
-    let lowered = lower_responses_request(
+    let lowered = lower_in(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            Some(bridge.context()),
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
+        Some(bridge.context()),
     )?;
     let wire = lowered.body().to_string();
     assert!(wire.contains("fixture-reasoning"));
@@ -2257,12 +2168,9 @@ fn active_context_replays_bound_output_and_portably_lowers_compatible_unbound_ou
 
 #[test]
 fn nested_digest_versions_are_part_of_authority_and_prefix_identity() -> TestResult {
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(9, "exact identity")?])?,
-        metadata()?,
-    )
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let request = builder(vec![user(9, "exact identity")?])?
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
     let binding = operation_binding(&request, "test.responses")?;
     let raw = [0x5a; 32];
     let request_v1 = Digest::from_sha256_bytes(DigestDomain::HistoryProjection, 1, raw)?;
@@ -2296,11 +2204,7 @@ fn nested_digest_versions_are_part_of_authority_and_prefix_identity() -> TestRes
 fn codex_instructions_are_an_identified_input_developer_message() -> TestResult {
     let (protocol, family, model) = target_values()?;
     let build = |tools: Vec<_>| -> Result<_, Box<dyn std::error::Error>> {
-        Ok(
-            crate::families::responses::test_support::model_request_builder(
-                ConversationView::from_items(vec![user(10, "Find the answer.")?])?,
-                metadata()?,
-            )
+        Ok(builder(vec![user(10, "Find the answer.")?])?
             .instructions(vec![InstructionBlock::new(
                 InstructionSource::Developer,
                 "Be precise.",
@@ -2310,8 +2214,7 @@ fn codex_instructions_are_an_identified_input_developer_message() -> TestResult 
                 effort: Some(ReasoningEffort::Medium),
                 requirement: CapabilityRequirement::Required,
             })
-            .build()?,
-        )
+            .build()?)
     };
     let affinity = Digest::sha256(DigestDomain::CacheAffinity, 1, &[b"codex-instructions"])?;
     let lower = |request: &_, policy| {
@@ -2380,20 +2283,17 @@ fn assert_codex_item_uuid(id: &str, prefix: &str) -> TestResult {
 #[test]
 fn codex_client_item_ids_are_never_bare_hex_and_are_stable() -> TestResult {
     let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(10, "Find the answer.")?])?,
-        metadata()?,
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Developer,
-        "Be precise.",
-    )?])
-    .tools(vec![tool("lookup", false)?])
-    .reasoning(ReasoningPolicy::Enabled {
-        effort: Some(ReasoningEffort::Medium),
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
+    let request = builder(vec![user(10, "Find the answer.")?])?
+        .instructions(vec![InstructionBlock::new(
+            InstructionSource::Developer,
+            "Be precise.",
+        )?])
+        .tools(vec![tool("lookup", false)?])
+        .reasoning(ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::Medium),
+            requirement: CapabilityRequirement::Required,
+        })
+        .build()?;
     let affinity = Digest::sha256(DigestDomain::CacheAffinity, 1, &[b"codex-item-ids"])?;
     for policy in [
         ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
@@ -2437,33 +2337,23 @@ fn codex_client_item_ids_are_never_bare_hex_and_are_stable() -> TestResult {
 
 #[test]
 fn platform_golden_preserves_ordered_request_shape() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(10, "Find the answer.")?])?,
-        metadata()?,
-    )
-    .instructions(vec![
-        InstructionBlock::new(InstructionSource::Developer, "Be precise.")?,
-        InstructionBlock::new(InstructionSource::Harness, "Use tools when useful.")?,
-    ])
-    .tools(vec![tool("lookup", false)?])
-    .limits(GenerationLimits::new(
-        Some(NonZeroU32::new(512).expect("nonzero")),
-        Vec::new(),
-    )?)
-    .build()?;
-    let lowered = lower_responses_request(
+    let request = builder(vec![user(10, "Find the answer.")?])?
+        .instructions(vec![
+            InstructionBlock::new(InstructionSource::Developer, "Be precise.")?,
+            InstructionBlock::new(InstructionSource::Harness, "Use tools when useful.")?,
+        ])
+        .tools(vec![tool("lookup", false)?])
+        .limits(GenerationLimits::new(
+            Some(NonZeroU32::new(512).expect("nonzero")),
+            Vec::new(),
+        )?)
+        .build()?;
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_platform(
-                ResponsesStoragePolicy::ProviderStored,
-                false,
-                true,
-            ),
-            None,
+        ResponsesRequestPolicy::openai_platform(
+            ResponsesStoragePolicy::ProviderStored,
+            false,
+            true,
         ),
     )?;
     assert_eq!(
@@ -2505,7 +2395,6 @@ fn platform_golden_preserves_ordered_request_shape() -> TestResult {
 
 #[test]
 fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let assistant = |phase| {
         ConversationItem::new(
             id::<EntryId>(15).expect("entry"),
@@ -2517,20 +2406,10 @@ fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -
         )
         .expect("assistant item")
     };
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![assistant(Some(TextPhase::Final))])?,
-        metadata()?,
-    )
-    .build()?;
-    let lowered = lower_responses_request(
+    let request = builder(vec![assistant(Some(TextPhase::Final))])?.build()?;
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )?;
     assert_eq!(lowered.body()["input"][0]["role"], "assistant");
     assert_eq!(
@@ -2542,20 +2421,10 @@ fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -
         "prior answer"
     );
 
-    let commentary = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![assistant(Some(TextPhase::Commentary))])?,
-        metadata()?,
-    )
-    .build()?;
-    let lowered = lower_responses_request(
+    let commentary = builder(vec![assistant(Some(TextPhase::Commentary))])?.build()?;
+    let lowered = lower(
         &commentary,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )?;
     assert_eq!(lowered.body()["input"][0]["role"], "assistant");
     assert_eq!(
@@ -2570,33 +2439,24 @@ fn assistant_history_uses_output_text_and_projects_commentary_without_replay() -
     let source_protocol = ProtocolId::new("openai.codex.responses")?;
     let source_family = ModelFamilyId::new("gpt")?;
     let source_model = ModelId::new("gpt-5.6-sol")?;
-    let commentary_with_native = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![ConversationItem::new(
-            id::<EntryId>(16)?,
-            Actor::Assistant,
-            vec![
-                ContentBlock::Text(TextBlock::new("working", Some(TextPhase::Commentary))?),
-                native_output(
-                    &source_protocol,
-                    &source_family,
-                    &source_model,
-                    "private-commentary-marker",
-                )?,
-            ],
-            Provenance::ModelOutput,
-        )?])?,
-        metadata()?,
-    )
+    let commentary_with_native = builder(vec![ConversationItem::new(
+        id::<EntryId>(16)?,
+        Actor::Assistant,
+        vec![
+            ContentBlock::Text(TextBlock::new("working", Some(TextPhase::Commentary))?),
+            native_output(
+                &source_protocol,
+                &source_family,
+                &source_model,
+                "private-commentary-marker",
+            )?,
+        ],
+        Provenance::ModelOutput,
+    )?])?
     .build()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &commentary_with_native,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )?;
     let wire = lowered.body().to_string();
     assert!(wire.contains("working"));
@@ -2614,12 +2474,9 @@ fn codex_history_projects_portably_to_supergrok_without_native_bytes() -> TestRe
     let target_model = ModelId::new("grok-4.5")?;
     let history =
         cross_provider_history(&source_protocol, &source_family, &source_model, 600, true)?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(history)?,
-        metadata()?,
-    )
-    .tools(vec![tool("lookup", false)?])
-    .build()?;
+    let request = builder(history)?
+        .tools(vec![tool("lookup", false)?])
+        .build()?;
     let canonical_before = serde_json::to_vec(request.input().history())?;
     let lowered = lower_responses_request(
         &request,
@@ -2653,20 +2510,15 @@ fn grok_history_projects_portably_to_codex_without_foreign_reasoning() -> TestRe
     let target_family = ModelFamilyId::new("gpt")?;
     let target_model = ModelId::new("gpt-5.6")?;
     let build = |include_reasoning| -> Result<ModelRequest, Box<dyn std::error::Error>> {
-        Ok(
-            crate::families::responses::test_support::model_request_builder(
-                ConversationView::from_items(cross_provider_history(
-                    &source_protocol,
-                    &source_family,
-                    &source_model,
-                    700,
-                    include_reasoning,
-                )?)?,
-                metadata()?,
-            )
-            .tools(vec![tool("lookup", false)?])
-            .build()?,
-        )
+        Ok(builder(cross_provider_history(
+            &source_protocol,
+            &source_family,
+            &source_model,
+            700,
+            include_reasoning,
+        )?)?
+        .tools(vec![tool("lookup", false)?])
+        .build()?)
     };
     let config = || {
         ResponsesRequestConfig::new(
@@ -2699,12 +2551,9 @@ fn target_compatible_native_output_without_artifact_uses_portable_semantics() ->
     let protocol = ProtocolId::new("openai.codex.responses")?;
     let family = ModelFamilyId::new("gpt")?;
     let model = ModelId::new("gpt-5.6")?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(cross_provider_history(
-            &protocol, &family, &model, 750, false,
-        )?)?,
-        metadata()?,
-    )
+    let request = builder(cross_provider_history(
+        &protocol, &family, &model, 750, false,
+    )?)?
     .tools(vec![tool("lookup", false)?])
     .build()?;
     let config = || {
@@ -2723,20 +2572,17 @@ fn target_compatible_native_output_without_artifact_uses_portable_semantics() ->
     assert!(wire.contains("portable result"));
     assert!(!wire.contains("private-"));
 
-    let opaque_only = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![ConversationItem::new(
-            id::<EntryId>(759)?,
-            Actor::Assistant,
-            vec![native_output(
-                &protocol,
-                &family,
-                &model,
-                "target-compatible-opaque-only",
-            )?],
-            Provenance::ModelOutput,
-        )?])?,
-        metadata()?,
-    )
+    let opaque_only = builder(vec![ConversationItem::new(
+        id::<EntryId>(759)?,
+        Actor::Assistant,
+        vec![native_output(
+            &protocol,
+            &family,
+            &model,
+            "target-compatible-opaque-only",
+        )?],
+        Provenance::ModelOutput,
+    )?])?
     .build()?;
     assert!(matches!(
         lower_responses_request(&opaque_only, config()),
@@ -2803,22 +2649,17 @@ impl OpaqueFallbackDirection {
             marker,
             fallback,
         )?);
-        Ok(
-            crate::families::responses::test_support::model_request_builder(
-                ConversationView::from_items(vec![ConversationItem::new(
-                    id::<EntryId>(entry)?,
-                    actor,
-                    blocks,
-                    if actor == Actor::User {
-                        Provenance::UserInput
-                    } else {
-                        Provenance::ModelOutput
-                    },
-                )?])?,
-                metadata()?,
-            )
-            .build()?,
-        )
+        Ok(builder(vec![ConversationItem::new(
+            id::<EntryId>(entry)?,
+            actor,
+            blocks,
+            if actor == Actor::User {
+                Provenance::UserInput
+            } else {
+                Provenance::ModelOutput
+            },
+        )?])?
+        .build()?)
     }
 }
 
@@ -3006,20 +2847,17 @@ fn opaque_only_cross_target_semantics_fail_closed_without_payload_disclosure() -
         entry,
     ) in cases
     {
-        let request = crate::families::responses::test_support::model_request_builder(
-            ConversationView::from_items(vec![ConversationItem::new(
-                id::<EntryId>(entry)?,
-                Actor::Assistant,
-                vec![native_output(
-                    &source_protocol,
-                    &source_family,
-                    &source_model,
-                    "secret-opaque-only-marker",
-                )?],
-                Provenance::ModelOutput,
-            )?])?,
-            metadata()?,
-        )
+        let request = builder(vec![ConversationItem::new(
+            id::<EntryId>(entry)?,
+            Actor::Assistant,
+            vec![native_output(
+                &source_protocol,
+                &source_family,
+                &source_model,
+                "secret-opaque-only-marker",
+            )?],
+            Provenance::ModelOutput,
+        )?])?
         .build()?;
         let error = lower_responses_request(
             &request,
@@ -3046,7 +2884,6 @@ fn opaque_only_cross_target_semantics_fail_closed_without_payload_disclosure() -
 
 #[test]
 fn codex_deltas_are_closed_policy_data() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let optional_schema = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type":"object", "properties":{
@@ -3078,15 +2915,9 @@ fn codex_deltas_are_closed_policy_data() -> TestResult {
     )?)
     .tool_choice(ToolChoice::Specific(ToolName::new("write_code")?))
     .build()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
     )?;
     assert_eq!(lowered.body()["store"], false);
     assert!(lowered.body().get("max_output_tokens").is_none());
@@ -3114,25 +2945,18 @@ fn codex_deltas_are_closed_policy_data() -> TestResult {
 
 #[test]
 fn grok_deltas_emit_exact_stateless_reasoning_wire() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(41, "Inspect the repository.")?])?,
-        metadata()?,
-    )
-    .limits(GenerationLimits::new(
-        Some(NonZeroU32::new(256).expect("nonzero")),
-        Vec::new(),
-    )?)
-    .reasoning(ReasoningPolicy::Enabled {
-        effort: Some(ReasoningEffort::Medium),
-        requirement: CapabilityRequirement::Required,
-    })
-    .build()?;
+    let request = builder(vec![user(41, "Inspect the repository.")?])?
+        .limits(GenerationLimits::new(
+            Some(NonZeroU32::new(256).expect("nonzero")),
+            Vec::new(),
+        )?)
+        .reasoning(ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::Medium),
+            requirement: CapabilityRequirement::Required,
+        })
+        .build()?;
     let policy = ResponsesRequestPolicy::supergrok_stateless();
-    let lowered = lower_responses_request(
-        &request,
-        ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
-    )?;
+    let lowered = lower(&request, policy)?;
     assert_eq!(
         lowered.body(),
         &json!({
@@ -3156,26 +2980,13 @@ fn grok_deltas_emit_exact_stateless_reasoning_wire() -> TestResult {
 
 #[test]
 fn supergrok_lowers_instructions_as_first_input_system_message() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(10, "hello")?])?,
-        metadata()?,
-    )
-    .instructions(vec![InstructionBlock::new(
-        InstructionSource::Profile,
-        "You are a precise coding agent.",
-    )?])
-    .build()?;
-    let lowered = lower_responses_request(
-        &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::supergrok_stateless(),
-            None,
-        ),
-    )?;
+    let request = builder(vec![user(10, "hello")?])?
+        .instructions(vec![InstructionBlock::new(
+            InstructionSource::Profile,
+            "You are a precise coding agent.",
+        )?])
+        .build()?;
+    let lowered = lower(&request, ResponsesRequestPolicy::supergrok_stateless())?;
     assert!(lowered.body().get("instructions").is_none());
     let input = lowered.body()["input"].as_array().ok_or("input")?;
     assert_eq!(input[0]["type"], "message");
@@ -3191,7 +3002,6 @@ fn supergrok_lowers_instructions_as_first_input_system_message() -> TestResult {
 #[test]
 fn supergrok_input_omits_output_only_status_on_reasoning_replay() -> TestResult {
     let (request, active) = active_replay_fixture(ResponsesStorageMode::Stateless, None)?;
-    let (protocol, family, model) = target_values()?;
     let bridge = ResponsesArtifactReplayBridge::from_active_artifact(
         &active,
         &request,
@@ -3205,15 +3015,10 @@ fn supergrok_input_omits_output_only_status_on_reasoning_replay() -> TestResult 
         None,
         Timestamp::new(1_700_000_000, 0)?,
     )?;
-    let lowered = lower_responses_request(
+    let lowered = lower_in(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::supergrok_stateless(),
-            Some(bridge.context()),
-        ),
+        ResponsesRequestPolicy::supergrok_stateless(),
+        Some(bridge.context()),
     )?;
     let reasoning = lowered.body()["input"]
         .as_array()
@@ -3235,7 +3040,6 @@ fn supergrok_input_omits_output_only_status_on_reasoning_replay() -> TestResult 
 /// a Codex thought block can arrive on.
 #[test]
 fn codex_reasoning_requests_auto_summaries_and_always_includes_encrypted_replay() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let request = crate::families::responses::test_support::model_request_builder(
         ConversationView::default(),
         metadata()?,
@@ -3245,15 +3049,9 @@ fn codex_reasoning_requests_auto_summaries_and_always_includes_encrypted_replay(
         requirement: CapabilityRequirement::Required,
     })
     .build()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
     )?;
     assert_eq!(
         lowered.body()["reasoning"],
@@ -3268,22 +3066,12 @@ fn codex_reasoning_requests_auto_summaries_and_always_includes_encrypted_replay(
 
 #[test]
 fn grok_emits_stateless_store_and_encrypted_include_like_the_pinned_reference() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let request = crate::families::responses::test_support::model_request_builder(
         ConversationView::default(),
         metadata()?,
     )
     .build()?;
-    let lowered = lower_responses_request(
-        &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::supergrok_stateless(),
-            None,
-        ),
-    )?;
+    let lowered = lower(&request, ResponsesRequestPolicy::supergrok_stateless())?;
     assert!(lowered.body().get("reasoning").is_none());
     assert_eq!(
         lowered.body()["include"],
@@ -3295,7 +3083,6 @@ fn grok_emits_stateless_store_and_encrypted_include_like_the_pinned_reference() 
 
 #[test]
 fn grok_reasoning_policy_admits_xhigh_for_model_specific_upstream_gating() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let policy = ResponsesRequestPolicy::supergrok_stateless();
     let xhigh = crate::families::responses::test_support::model_request_builder(
         ConversationView::default(),
@@ -3306,13 +3093,7 @@ fn grok_reasoning_policy_admits_xhigh_for_model_specific_upstream_gating() -> Te
         requirement: CapabilityRequirement::Required,
     })
     .build()?;
-    assert!(
-        lower_responses_request(
-            &xhigh,
-            ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None,),
-        )
-        .is_ok()
-    );
+    assert!(lower(&xhigh, policy).is_ok());
     Ok(())
 }
 
@@ -3359,7 +3140,6 @@ fn xai_platform_policy_lowers_none_through_xhigh_and_refuses_the_rest() -> TestR
 
 #[test]
 fn cache_intent_fails_closed_when_policy_has_no_exact_wire_semantics() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let request = crate::families::responses::test_support::model_request_builder(
         ConversationView::default(),
         metadata()?,
@@ -3369,16 +3149,7 @@ fn cache_intent_fails_closed_when_policy_has_no_exact_wire_semantics() -> TestRe
     })
     .build()?;
     assert!(matches!(
-        lower_responses_request(
-            &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::supergrok_stateless(),
-                None,
-            ),
-        ),
+        lower(&request, ResponsesRequestPolicy::supergrok_stateless()),
         Err(ResponsesRequestError::Option(
             ResponsesRequestOptionError::PromptCache
         ))
@@ -3394,10 +3165,7 @@ fn cache_intent_fails_closed_when_policy_has_no_exact_wire_semantics() -> TestRe
         ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
         ResponsesRequestPolicy::supergrok_stateless(),
     ] {
-        let lowered = lower_responses_request(
-            &disabled,
-            ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
-        )?;
+        let lowered = lower(&disabled, policy)?;
         assert!(lowered.body().get("prompt_cache_key").is_none());
     }
     Ok(())
@@ -3539,28 +3307,19 @@ fn forked_branch_affinity_does_not_reuse_source_wire_keys() -> TestResult {
 
 #[test]
 fn inline_image_bytes_lower_to_base64_data_urls_for_users_and_tool_results() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let image =
         plakous_model::ImageBlock::new("image/png", MediaSource::bytes(b"\x89PNG".to_vec())?)?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![ConversationItem::new(
-            id::<EntryId>(21)?,
-            Actor::User,
-            vec![
-                ContentBlock::Text(TextBlock::new("what is this", None)?),
-                ContentBlock::Image(image.clone()),
-            ],
-            Provenance::UserInput,
-        )?])?,
-        metadata()?,
-    )
+    let request = builder(vec![ConversationItem::new(
+        id::<EntryId>(21)?,
+        Actor::User,
+        vec![
+            ContentBlock::Text(TextBlock::new("what is this", None)?),
+            ContentBlock::Image(image.clone()),
+        ],
+        Provenance::UserInput,
+    )?])?
     .build()?;
-    let lower = |policy| {
-        lower_responses_request(
-            &request,
-            ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
-        )
-    };
+    let lower = |policy| lower(&request, policy);
     let lowered = lower(ResponsesRequestPolicy::openai_codex(
         true,
         false,
@@ -3613,19 +3372,10 @@ fn subscription_tool_image_policy_rejects_images_without_disabling_user_images()
             Provenance::ToolExecution,
         )?,
     ];
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(items)?,
-        metadata()?,
-    )
-    .tools(vec![tool("lookup", false)?])
-    .build()?;
-    let (protocol, family, model) = target_values()?;
-    let lower = |request: &ModelRequest, policy| {
-        lower_responses_request(
-            request,
-            ResponsesRequestConfig::new(&protocol, Some(&family), &model, policy, None),
-        )
-    };
+    let request = builder(items)?
+        .tools(vec![tool("lookup", false)?])
+        .build()?;
+    let lower = |request: &ModelRequest, policy| lower(request, policy);
     let accepted = ResponsesRequestPolicy::supergrok_stateless().with_tool_result_images(true);
     let refused = ResponsesRequestPolicy::supergrok_stateless().with_tool_result_images(false);
     assert!(lower(&request, accepted).is_ok());
@@ -3645,11 +3395,7 @@ fn subscription_tool_image_policy_rejects_images_without_disabling_user_images()
         vec![ContentBlock::Image(image)],
         Provenance::UserInput,
     )?;
-    let user_request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user_image])?,
-        metadata()?,
-    )
-    .build()?;
+    let user_request = builder(vec![user_image])?.build()?;
     assert!(lower(&user_request, refused).is_ok());
     Ok(())
 }
@@ -3763,20 +3509,13 @@ fn ordered_tool_group_fixture() -> Result<OrderedToolGroupFixture, Box<dyn std::
 
 #[test]
 fn ordered_function_and_custom_tool_groups_lower_exactly() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let OrderedToolGroupFixture {
         request,
         long_result,
     } = ordered_tool_group_fixture()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
     )?;
     let input = lowered.body()["input"].as_array().expect("input");
     assert_eq!(input[0]["type"], "function_call");
@@ -3794,7 +3533,6 @@ fn ordered_function_and_custom_tool_groups_lower_exactly() -> TestResult {
 
 #[test]
 fn invalid_custom_tool_arguments_are_refused() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let invalid_custom = ToolCallBlock::new(
         id::<CallId>(27)?,
         ToolName::new("write_code")?,
@@ -3807,41 +3545,32 @@ fn invalid_custom_tool_arguments_are_refused() -> TestResult {
         )?,
         r#"{"code":"print(1)"}"#,
     )?;
-    let invalid_request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![
-            ConversationItem::new(
-                id::<EntryId>(28)?,
-                Actor::Assistant,
-                vec![ContentBlock::ToolCall(invalid_custom.clone())],
-                Provenance::ModelOutput,
-            )?,
-            ConversationItem::new(
-                id::<EntryId>(29)?,
-                Actor::Tool,
-                vec![ContentBlock::ToolResult(ToolResultBlock::new(
-                    invalid_custom.call_id(),
-                    ToolExecutionOwner::Local,
-                    ToolResultKind::Success,
-                    vec![ToolResultPart::Text(TextBlock::new("written", None)?)],
-                    invalid_custom.correlation().clone(),
-                )?)],
-                Provenance::ToolExecution,
-            )?,
-        ])?,
-        metadata()?,
-    )
+    let invalid_request = builder(vec![
+        ConversationItem::new(
+            id::<EntryId>(28)?,
+            Actor::Assistant,
+            vec![ContentBlock::ToolCall(invalid_custom.clone())],
+            Provenance::ModelOutput,
+        )?,
+        ConversationItem::new(
+            id::<EntryId>(29)?,
+            Actor::Tool,
+            vec![ContentBlock::ToolResult(ToolResultBlock::new(
+                invalid_custom.call_id(),
+                ToolExecutionOwner::Local,
+                ToolResultKind::Success,
+                vec![ToolResultPart::Text(TextBlock::new("written", None)?)],
+                invalid_custom.correlation().clone(),
+            )?)],
+            Provenance::ToolExecution,
+        )?,
+    ])?
     .tools(vec![tool("write_code", true)?])
     .build()?;
     assert!(matches!(
-        lower_responses_request(
+        lower(
             &invalid_request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
-                None,
-            ),
+            ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content")
         ),
         Err(ResponsesRequestError::Content(
             ResponsesRequestContentError::InvalidCustomToolArguments
@@ -3939,17 +3668,10 @@ fn code_mode_replay_fixture() -> Result<CodeModeReplayFixture, Box<dyn std::erro
 
 #[test]
 fn code_mode_exec_cell_replays_as_a_function_call_on_a_direct_target() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let CodeModeReplayFixture { request, program } = code_mode_replay_fixture()?;
-    let lowered = lower_responses_request(
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
-            None,
-        ),
+        ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
     )?;
     let input = lowered.body()["input"].as_array().expect("input");
     assert_eq!(input[0]["type"], "function_call");
@@ -3984,7 +3706,6 @@ fn code_mode_exec_cell_replays_as_a_function_call_on_a_direct_target() -> TestRe
 
 #[test]
 fn invalid_tool_input_rebinds_only_with_its_correlated_failure() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let raw = "{";
     let call = ToolCallBlock::new(
         id::<CallId>(40)?,
@@ -4023,19 +3744,9 @@ fn invalid_tool_input_rebinds_only_with_its_correlated_failure() -> TestResult {
             )
             .tools(vec![tool("lookup", custom)?])
             .build()?;
-            let lowered = lower_responses_request(
+            let lowered = lower(
                 &request,
-                ResponsesRequestConfig::new(
-                    &protocol,
-                    Some(&family),
-                    &model,
-                    ResponsesRequestPolicy::openai_codex(
-                        false,
-                        true,
-                        "reasoning.encrypted_content",
-                    ),
-                    None,
-                ),
+                ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
             );
             if kind == ToolResultKind::Success {
                 assert!(matches!(
@@ -4189,11 +3900,7 @@ fn fresh_codex_body_matches_portable_reasoning_projection() -> TestResult {
         }
     }
     let lower = |items| -> Result<LoweredResponsesRequest, Box<dyn std::error::Error>> {
-        let request = crate::families::responses::test_support::model_request_builder(
-            ConversationView::from_items(items)?,
-            metadata()?,
-        )
-        .build()?;
+        let request = builder(items)?.build()?;
         Ok(lower_responses_request(
             &request,
             ResponsesRequestConfig::new(
@@ -4219,7 +3926,6 @@ fn fresh_codex_body_matches_portable_reasoning_projection() -> TestResult {
 
 #[test]
 fn result_before_call_fails_with_exact_protected_group_error() -> TestResult {
-    let (protocol, family, model) = target_values()?;
     let call = ToolCallBlock::new(
         id::<CallId>(30)?,
         ToolName::new("lookup")?,
@@ -4235,35 +3941,26 @@ fn result_before_call_fails_with_exact_protected_group_error() -> TestResult {
         vec![ToolResultPart::Text(TextBlock::new("found", None)?)],
         ToolCorrelation::default(),
     )?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![
-            ConversationItem::new(
-                id::<EntryId>(31)?,
-                Actor::Tool,
-                vec![ContentBlock::ToolResult(result)],
-                Provenance::ToolExecution,
-            )?,
-            ConversationItem::new(
-                id::<EntryId>(32)?,
-                Actor::Assistant,
-                vec![ContentBlock::ToolCall(call)],
-                Provenance::ModelOutput,
-            )?,
-        ])?,
-        metadata()?,
-    )
+    let request = builder(vec![
+        ConversationItem::new(
+            id::<EntryId>(31)?,
+            Actor::Tool,
+            vec![ContentBlock::ToolResult(result)],
+            Provenance::ToolExecution,
+        )?,
+        ConversationItem::new(
+            id::<EntryId>(32)?,
+            Actor::Assistant,
+            vec![ContentBlock::ToolCall(call)],
+            Provenance::ModelOutput,
+        )?,
+    ])?
     .tools(vec![tool("lookup", false)?])
     .build()?;
     assert!(matches!(
-        lower_responses_request(
+        lower(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content"),
-                None,
-            ),
+            ResponsesRequestPolicy::openai_codex(false, true, "reasoning.encrypted_content")
         ),
         Err(ResponsesRequestError::ProtectedTool(
             ResponsesProtectedToolError::ResultBeforeCall
@@ -4282,24 +3979,13 @@ fn result_before_call_fails_with_exact_protected_group_error() -> TestResult {
 
 #[test]
 fn provider_stored_without_active_artifact_replays_full_canonical_request() -> TestResult {
-    let (protocol, family, model) = target_values()?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(45, "first")?, user(46, "second")?])?,
-        metadata()?,
-    )
-    .build()?;
-    let lowered = lower_responses_request(
+    let request = builder(vec![user(45, "first")?, user(46, "second")?])?.build()?;
+    let lowered = lower(
         &request,
-        ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model,
-            ResponsesRequestPolicy::openai_platform(
-                ResponsesStoragePolicy::ProviderStored,
-                false,
-                false,
-            ),
-            None,
+        ResponsesRequestPolicy::openai_platform(
+            ResponsesStoragePolicy::ProviderStored,
+            false,
+            false,
         ),
     )?;
     assert_eq!(lowered.replay_mode(), &ResponsesReplayMode::Full);
@@ -4512,14 +4198,11 @@ fn programmatic_replay_fixture() -> Result<ProgrammaticReplayFixture, Box<dyn st
         base_tool.execution(),
         ToolCallerDisposition::ProviderProgrammaticOnly,
     );
-    let producing_request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![user(145, "look up one value")?])?,
-        metadata()?,
-    )
-    .tools(vec![programmatic_tool.clone()])
-    .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-    .resolved_harness_plan_identity(harness_plan_identity()?)
-    .build()?;
+    let producing_request = builder(vec![user(145, "look up one value")?])?
+        .tools(vec![programmatic_tool.clone()])
+        .hosted_tools(vec![HostedTool::ProgrammaticComposition])
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
     let first = first_programmatic_exchange(&protocol, &family, &model)?;
     let next_request = crate::families::responses::test_support::model_request_builder(
         ConversationView::from_shared(
@@ -5992,16 +5675,7 @@ fn project_codec_append_and_next_request_are_exact_in_both_storage_modes() -> Te
         } else {
             ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content")
         };
-        let lowered = lower_responses_request(
-            &next,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                request_policy,
-                Some(bridge.context()),
-            ),
-        )?;
+        let lowered = lower_in(&next, request_policy, Some(bridge.context()))?;
         let input = lowered.body()["input"].as_array().expect("input");
         if storage == ResponsesStorageMode::ProviderStored {
             assert_eq!(input.len(), 1);
@@ -6731,7 +6405,7 @@ fn artifact_append_rejects_foreign_account_and_accountless_output() -> TestResul
 #[test]
 fn foreign_account_or_accountless_covered_output_prepares_fresh() -> TestResult {
     let (base, _) = active_replay_fixture(ResponsesStorageMode::Stateless, None)?;
-    let (protocol, family, model) = target_values()?;
+    let (_, _, model) = target_values()?;
     let (old_account, new_account) = replay_account_fixtures()?;
     let kind = ResponsesReplayKind::new("openai.output_item", 2);
     let source = replay::exact_replay_for_kind(base.input().items().get(1), kind)?
@@ -6813,15 +6487,9 @@ fn foreign_account_or_accountless_covered_output_prepares_fresh() -> TestResult 
             "{error:?}"
         );
         assert!(error.artifact_is_not_for_this_request());
-        let fresh = lower_responses_request(
+        let fresh = lower(
             &request,
-            ResponsesRequestConfig::new(
-                &protocol,
-                Some(&family),
-                &model,
-                ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
-                None,
-            ),
+            ResponsesRequestPolicy::openai_codex(false, false, "reasoning.encrypted_content"),
         )?;
         assert!(
             !fresh.body()["input"]
@@ -6839,18 +6507,15 @@ fn hosted_programs_ignore_lineage_from_an_earlier_account() -> TestResult {
     let envelope = ReplayEnvelope::new(protocol, Some(family), ReplayScope::ExactAccountModel { model, account: old_account },
         ReplayKindId::new("openai.output_item")?, 2, DataClassification::Sensitive,
         RawValue::from_string(json!({"type":"program", "id":"old-program", "call_id":"old-call", "code":"test", "fingerprint":"old-fingerprint"}).to_string())?)?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(vec![ConversationItem::new(
-            id::<EntryId>(41_000)?,
-            Actor::Assistant,
-            vec![ContentBlock::Opaque(OpaqueBlock::new(
-                envelope,
-                OpaqueFallback::CompatibleReplay,
-            )?)],
-            Provenance::ModelOutput,
-        )?])?,
-        metadata()?,
-    )
+    let request = builder(vec![ConversationItem::new(
+        id::<EntryId>(41_000)?,
+        Actor::Assistant,
+        vec![ContentBlock::Opaque(OpaqueBlock::new(
+            envelope,
+            OpaqueFallback::CompatibleReplay,
+        )?)],
+        Provenance::ModelOutput,
+    )?])?
     .resolved_harness_plan_identity(harness_plan_identity()?)
     .build()?;
     let old_authority = operation_authority(
@@ -7024,12 +6689,9 @@ fn native_successor_fixture() -> Result<NativeSuccessorFixture, Box<dyn std::err
         "name": "exec", "input": "const page = await read(2); yield_(page);"
     }))?;
     let items = native_successor_items(reasoning, native_successor_calls()?, exec_replay)?;
-    let request = crate::families::responses::test_support::model_request_builder(
-        ConversationView::from_items(items)?,
-        metadata()?,
-    )
-    .tools(vec![tool("exec", true)?, tool("lookup", false)?])
-    .build()?;
+    let request = builder(items)?
+        .tools(vec![tool("exec", true)?, tool("lookup", false)?])
+        .build()?;
     Ok(NativeSuccessorFixture {
         protocol,
         family,
