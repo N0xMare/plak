@@ -107,7 +107,7 @@ pub(in crate::openrouter) fn runtime_authority(
         descriptor,
         identity.account_binding(),
         identity.credential_authority_binding(),
-        generation_number(grant),
+        grant.generation_number(),
         checked_at,
         Some(expires_at),
     )
@@ -658,12 +658,6 @@ pub(in crate::openrouter) fn post_send_status_outcome(
     } else {
         PhysicalRequestOutcome::AmbiguousPostSend
     }
-}
-
-pub(in crate::openrouter) fn generation_number(grant: &OpenRouterKeyGeneration) -> u64 {
-    let fingerprint = grant.fingerprint();
-    let bytes = fingerprint.as_bytes();
-    u64::from_be_bytes(bytes[..8].try_into().unwrap_or([0; 8])).max(1)
 }
 
 /// The route's truthful attribution headers, when it has attribution.

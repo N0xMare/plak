@@ -977,7 +977,7 @@ mod shared_host_model {
                     .as_str(),
             )
             .ok()?;
-            Some(crate::families::responses::bind_reachability_probe(
+            Some(crate::exchange::bind_reachability_probe(
                 self.client.clone(),
                 origin,
                 self.current_target()

@@ -123,8 +123,6 @@ pub use images::{
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesImageTransport,
     run_responses_image,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use model_host::bind_reachability_probe;
 pub use model_host::{
     PreparedResponsesModelExecution, ResponsesModelBuildError, ResponsesModelErrorHook, api_key,
     start_prepared_responses_model_call,

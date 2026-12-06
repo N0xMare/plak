@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::openrouter::{
     OPENROUTER_RESPONSES_PATH, OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterAuthError,
-    OpenRouterChatModelEvidence, OpenRouterChatRoute, OpenRouterKeyGeneration,
+    OpenRouterChatModelEvidence, OpenRouterChatRoute,
     dialect::OPENROUTER_RESPONSES_DIALECT_REVISION,
 };
 
@@ -185,7 +185,7 @@ impl OpenRouterResponsesTarget {
             &self.descriptor,
             self.route.identity().account_binding(),
             self.route.identity().credential_authority_binding(),
-            generation_number(&grant),
+            grant.generation_number(),
             checked_at,
             Some(self.evidence.expires_at()),
         )
@@ -236,12 +236,6 @@ fn responses_capabilities() -> Result<CapabilitySet, plakous_model::IdentityErro
         })
         .collect();
     Ok(CapabilitySet::new(features, BTreeMap::new()))
-}
-
-fn generation_number(grant: &OpenRouterKeyGeneration) -> u64 {
-    let fingerprint = grant.fingerprint();
-    let bytes = fingerprint.as_bytes();
-    u64::from_be_bytes(bytes[..8].try_into().unwrap_or([0; 8])).max(1)
 }
 
 /// Compiles one dynamic Custom Responses selection with GatewayManaged routing.

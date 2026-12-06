@@ -255,6 +255,13 @@ impl<A> ApiKeyGenerationGrant<A> {
         self.fingerprint
     }
 
+    /// The nonzero runtime credential generation named by the fingerprint.
+    #[must_use]
+    pub fn generation_number(&self) -> u64 {
+        let bytes = self.fingerprint.as_bytes();
+        u64::from_be_bytes(bytes[..8].try_into().unwrap_or([0; 8])).max(1)
+    }
+
     /// The unchanged owner-only model-list cache key for this generation.
     #[must_use]
     pub fn listing_fingerprint(&self) -> String {

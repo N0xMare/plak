@@ -1071,43 +1071,6 @@ fn covered_projection_after_output(
         .staged_canonical_item_prefix_identity(output)
 }
 
-/// Binds a credential-free probe to the executor's exact origin and route.
-#[must_use]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn bind_reachability_probe(
-    client: crate::transport::Client,
-    origin: crate::transport::Origin,
-    route: plakous_model::RouteId,
-) -> plakous_model::ReachabilityProbe {
-    plakous_model::ReachabilityProbe::new(route, move |cancellation, deadline| {
-        let client = client.clone();
-        let origin = origin.clone();
-        Box::pin(async move {
-            let http_cancellation = crate::transport::CancellationToken::new();
-            let probe = client.probe(
-                &origin,
-                crate::transport::ExchangeControl::with_cancellation(
-                    deadline,
-                    http_cancellation.clone(),
-                ),
-            );
-            tokio::pin!(probe);
-            let result = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => { http_cancellation.cancel(); probe.await }
-                result = &mut probe => result,
-            };
-            result.map_err(|failure| {
-                network_failure(failure).unwrap_or(plakous_model::ModelNetworkFailure {
-                    phase: plakous_model::ModelRetryPhase::Cleanup,
-                    sent: plakous_model::ModelNetworkTransmission::NotSent,
-                    timed_out: false,
-                })
-            })
-        })
-    })
-}
-
 fn model_error_from_attempt(
     error: ResponsesAttemptError,
     descriptor: &ResolvedModelDescriptor,

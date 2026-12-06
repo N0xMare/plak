@@ -481,7 +481,7 @@ impl LanguageModel for AnthropicLanguageModel {
             .dial_origin
             .clone()
             .or_else(|| Origin::parse(self.resolved.route().origin()).ok())?;
-        Some(crate::anthropic::http::bind_reachability_probe(
+        Some(crate::exchange::bind_reachability_probe(
             self.client.clone(),
             origin,
             self.resolved.descriptor().route().clone(),

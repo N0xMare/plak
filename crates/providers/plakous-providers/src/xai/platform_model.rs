@@ -295,7 +295,7 @@ impl XaiPlatformModel {
         let target = ResponsesAttemptTarget::from_admitted_target(
             &descriptor,
             execution_authority.account_binding(),
-            revisions()?,
+            ResponsesSemanticRevisions::FIRST,
         )
         .map_err(|_| XaiPlatformBuildError::Transport)?;
         let mut lifecycle = LifecycleDialectPolicy::xai();
@@ -488,7 +488,7 @@ impl LanguageModel for XaiPlatformModel {
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = self.execution.origin.clone();
-        Some(crate::families::responses::bind_reachability_probe(
+        Some(crate::exchange::bind_reachability_probe(
             self.execution.client.clone(),
             origin,
             self.descriptor.route().clone(),
@@ -555,7 +555,7 @@ impl LanguageModel for XaiPlatformModel {
             &self.descriptor,
             &plan,
             &context,
-            revisions().map_err(|_| rejection("xAI Platform revisions are invalid"))?,
+            ResponsesSemanticRevisions::FIRST,
         )
         .map_err(|_| rejection("xAI Platform request authority is invalid"))?;
         let prepared = prepare(Preparation {
@@ -711,9 +711,6 @@ fn revalidate(
         request.binding().credential_authority(),
         execution.grant.fingerprint(),
     )
-}
-fn revisions() -> Result<ResponsesSemanticRevisions, XaiPlatformBuildError> {
-    ResponsesSemanticRevisions::new(1, 1, 1).map_err(|_| XaiPlatformBuildError::Transport)
 }
 fn rejection(message: &str) -> ModelPreparationError {
     ModelPreparationError::rejected(ModelPreparationErrorKind::InvalidConfiguration, message)

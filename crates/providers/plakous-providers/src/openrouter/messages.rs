@@ -35,8 +35,8 @@ use thiserror::Error;
 
 use crate::openrouter::wire::{
     AttemptWire, WireProjection, body_reports_context_overflow, context_overflow_kind,
-    generation_number, inferred_failure_kind, insert_attribution, named_refusal_kind,
-    operation_error, rejection, usage_limit_kind,
+    inferred_failure_kind, insert_attribution, named_refusal_kind, operation_error, rejection,
+    usage_limit_kind,
 };
 use crate::openrouter::{
     OpenRouterChatModelEvidence, OpenRouterChatRoute, OpenRouterKeyGeneration,
@@ -307,7 +307,7 @@ impl OpenRouterMessagesLanguageModel {
         let clock = Arc::clone(&target.route.clock);
         let generation = target.route.current_credential_generation_grant()?;
         let runtime = target.runtime_authority(clock.now())?;
-        if generation_number(&generation) != runtime.credential_generation() {
+        if generation.generation_number() != runtime.credential_generation() {
             return Err(OpenRouterMessagesBuildError::Configuration);
         }
         let configuration = compile_configuration(&target, selected, &runtime)?;
@@ -327,7 +327,7 @@ impl OpenRouterMessagesLanguageModel {
         &self,
     ) -> Result<RuntimeModelAuthority, OpenRouterMessagesBuildError> {
         let authority = self.target.runtime_authority(self.clock.now())?;
-        if authority.credential_generation() != generation_number(&self.generation) {
+        if authority.credential_generation() != self.generation.generation_number() {
             return Err(OpenRouterMessagesBuildError::Configuration);
         }
         Ok(authority)
@@ -414,7 +414,7 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
-        Some(crate::families::responses::bind_reachability_probe(
+        Some(crate::exchange::bind_reachability_probe(
             self.client.clone(),
             origin,
             self.target.descriptor().route().clone(),
@@ -450,7 +450,7 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        if context.authority().credential_generation() != generation_number(&self.generation) {
+        if context.authority().credential_generation() != self.generation.generation_number() {
             return Err(rejection(
                 ModelPreparationErrorKind::InvalidConfiguration,
                 "OpenRouter Messages credential generation changed",
@@ -711,7 +711,7 @@ fn revalidate_messages_authority(
         .map_err(|_| {
             MessagesAttemptProtocolError::new("OpenRouter Messages dispatch authority unavailable")
         })?;
-    if current.credential_generation() != generation_number(&hooks.generation) {
+    if current.credential_generation() != hooks.generation.generation_number() {
         return Err(MessagesAttemptProtocolError::new(
             "OpenRouter Messages dispatch credential changed",
         ));

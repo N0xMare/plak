@@ -36,8 +36,8 @@ use thiserror::Error;
 
 use crate::openrouter::wire::{
     AttemptWire, WireProjection, body_reports_context_overflow, context_overflow_kind,
-    generation_number, inferred_failure_kind, insert_attribution, named_refusal_kind,
-    operation_error, rejection, usage_limit_kind,
+    inferred_failure_kind, insert_attribution, named_refusal_kind, operation_error, rejection,
+    usage_limit_kind,
 };
 use crate::openrouter::{
     OpenRouterChatRoute, OpenRouterKeyGeneration, OpenRouterRetentionPolicy,
@@ -787,7 +787,7 @@ impl OpenRouterChatLanguageModel {
         let clock = Arc::clone(&target.route.clock);
         let generation = target.route.current_credential_generation_grant()?;
         let runtime = target.runtime_authority(clock.now())?;
-        if generation_number(&generation) != runtime.credential_generation() {
+        if generation.generation_number() != runtime.credential_generation() {
             return Err(OpenRouterChatBuildError::Configuration);
         }
         let configuration = compile_chat_configuration(&target, selected, &runtime)?;
@@ -805,7 +805,7 @@ impl OpenRouterChatLanguageModel {
     /// admitted above. The sealed model and its dispatch fence stay on one grant.
     fn seal_admitted_authority(&self) -> Result<RuntimeModelAuthority, OpenRouterChatBuildError> {
         let authority = self.target.runtime_authority(self.clock.now())?;
-        if authority.credential_generation() != generation_number(&self.generation) {
+        if authority.credential_generation() != self.generation.generation_number() {
             return Err(OpenRouterChatBuildError::Configuration);
         }
         Ok(authority)
@@ -908,7 +908,7 @@ impl LanguageModel for OpenRouterChatLanguageModel {
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
-        Some(crate::families::responses::bind_reachability_probe(
+        Some(crate::exchange::bind_reachability_probe(
             self.client.clone(),
             origin,
             self.target.descriptor().route().clone(),
@@ -942,7 +942,7 @@ impl LanguageModel for OpenRouterChatLanguageModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        if context.authority().credential_generation() != generation_number(&self.generation) {
+        if context.authority().credential_generation() != self.generation.generation_number() {
             return Err(rejection(
                 ModelPreparationErrorKind::InvalidConfiguration,
                 "OpenRouter Chat credential generation changed",
@@ -1055,7 +1055,7 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for OpenRouterCh
             .map_err(|_| {
                 ChatAttemptProtocolError::new("OpenRouter Chat dispatch authority unavailable")
             })?;
-        if current.credential_generation() != generation_number(&self.generation) {
+        if current.credential_generation() != self.generation.generation_number() {
             return Err(ChatAttemptProtocolError::new(
                 "OpenRouter Chat dispatch credential changed",
             ));

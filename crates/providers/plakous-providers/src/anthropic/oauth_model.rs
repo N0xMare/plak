@@ -256,7 +256,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
         let origin = Origin::parse(self.resolved.route().origin()).ok()?;
         #[cfg(test)]
         let origin = self.test_dial_origin.clone().unwrap_or(origin);
-        Some(crate::anthropic::http::bind_reachability_probe(
+        Some(crate::exchange::bind_reachability_probe(
             self.client.clone(),
             origin,
             self.resolved.descriptor().route().clone(),

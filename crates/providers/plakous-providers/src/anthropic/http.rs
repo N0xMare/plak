@@ -1044,43 +1044,6 @@ fn http_phase_name(phase: HttpPhase) -> &'static str {
     }
 }
 
-/// Binds a credential-free probe to the executor's exact origin and route.
-#[must_use]
-#[cfg(not(target_arch = "wasm32"))]
-pub(in crate::anthropic) fn bind_reachability_probe(
-    client: Client,
-    origin: Origin,
-    route: plakous_model::RouteId,
-) -> plakous_model::ReachabilityProbe {
-    plakous_model::ReachabilityProbe::new(route, move |cancellation, deadline| {
-        let client = client.clone();
-        let origin = origin.clone();
-        Box::pin(async move {
-            let http_cancellation = crate::transport::CancellationToken::new();
-            let probe = client.probe(
-                &origin,
-                crate::transport::ExchangeControl::with_cancellation(
-                    deadline,
-                    http_cancellation.clone(),
-                ),
-            );
-            tokio::pin!(probe);
-            let result = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => { http_cancellation.cancel(); probe.await }
-                result = &mut probe => result,
-            };
-            result.map_err(|failure| {
-                network_failure(failure).unwrap_or(plakous_model::ModelNetworkFailure {
-                    phase: plakous_model::ModelRetryPhase::Cleanup,
-                    sent: plakous_model::ModelNetworkTransmission::NotSent,
-                    timed_out: false,
-                })
-            })
-        })
-    })
-}
-
 fn transport_failure_message(kind: HttpErrorKind, phase: HttpPhase) -> String {
     let sentence = match kind {
         HttpErrorKind::Cancelled => "Anthropic HTTP exchange was cancelled",

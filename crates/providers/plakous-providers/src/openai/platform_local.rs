@@ -305,7 +305,7 @@ impl OpenAiPlatformModel {
         let target = ResponsesAttemptTarget::from_admitted_target(
             &descriptor,
             account_binding,
-            semantic_revisions()?,
+            ResponsesSemanticRevisions::FIRST,
         )
         .map_err(|_| OpenAiPlatformBuildError::SharedBinding)?;
         let response_limits = ResponsesResponseLimits::default();
@@ -365,7 +365,7 @@ impl OpenAiPlatformModel {
             client: client.clone(),
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let probe = crate::families::responses::bind_reachability_probe(
+        let probe = crate::exchange::bind_reachability_probe(
             client.clone(),
             execution.dial_origin.clone(),
             descriptor.route().clone(),
@@ -621,7 +621,7 @@ impl LanguageModel for OpenAiPlatformModel {
             &self.descriptor,
             &plan,
             &context,
-            semantic_revisions().map_err(|_| rejection("Platform revisions are invalid"))?,
+            ResponsesSemanticRevisions::FIRST,
         )
         .map_err(|_| rejection("Platform request authority is invalid"))?;
         let prepared = prepare(Preparation {
@@ -783,10 +783,6 @@ fn revalidate_platform(
     )
 }
 
-fn semantic_revisions() -> Result<ResponsesSemanticRevisions, OpenAiPlatformBuildError> {
-    ResponsesSemanticRevisions::new(1, 1, 1).map_err(|_| OpenAiPlatformBuildError::SharedBinding)
-}
-
 fn fresh_runtime_authority(
     authority: &OpenAiPlatformConfigurationAuthority,
     descriptor: &ResolvedModelDescriptor,
@@ -801,7 +797,7 @@ fn fresh_runtime_authority(
         descriptor,
         authority.target().account_binding(),
         authority.target().credential_authority_binding(),
-        generation_number(&grant),
+        grant.generation_number(),
         checked_at,
         descriptor
             .context_contract()
@@ -848,11 +844,6 @@ fn compile_platform_configuration(
         .map_err(|_| OpenAiPlatformBuildError::Configuration)?;
     compile_openai_platform_configuration(selected, authority, stable)
         .map_err(OpenAiPlatformBuildError::Policy)
-}
-
-fn generation_number(grant: &OpenAiKeyGeneration) -> u64 {
-    let fingerprint = grant.fingerprint();
-    u64::from_be_bytes(fingerprint.as_bytes()[..8].try_into().unwrap_or([0; 8])).max(1)
 }
 
 fn rejection(message: &str) -> ModelPreparationError {

@@ -33,6 +33,7 @@ use plakous_model::{
 };
 use thiserror::Error;
 
+use crate::openrouter::wire::rejection;
 use crate::openrouter::{
     OpenRouterDialect, OpenRouterKeyGeneration, OpenRouterResponsesTarget,
     compile_openrouter_responses_configuration, dialect::OPENROUTER_RESPONSES_DIALECT_REVISION,
@@ -210,7 +211,7 @@ impl OpenRouterResponsesLanguageModel {
         let runtime = target
             .runtime_authority(checked_at)
             .map_err(|_| OpenRouterResponsesLanguageModelConfigError::Configuration)?;
-        if generation_number(&generation) != runtime.credential_generation() {
+        if generation.generation_number() != runtime.credential_generation() {
             return Err(OpenRouterResponsesLanguageModelConfigError::Configuration);
         }
         let configuration =
@@ -232,7 +233,7 @@ impl OpenRouterResponsesLanguageModel {
         let attempt_target = ResponsesAttemptTarget::from_admitted_target(
             &descriptor,
             route.identity().account_binding(),
-            openrouter_semantic_revisions()?,
+            ResponsesSemanticRevisions::FIRST,
         )
         .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?;
         let replay = dialect
@@ -272,7 +273,7 @@ impl OpenRouterResponsesLanguageModel {
         .and_then(|data| data.with_router_policy(router))
         .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?;
         #[cfg(not(target_arch = "wasm32"))]
-        let probe = crate::families::responses::bind_reachability_probe(
+        let probe = crate::exchange::bind_reachability_probe(
             client.clone(),
             Origin::parse(route.identity().origin().as_str())
                 .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?,
@@ -480,12 +481,7 @@ impl OpenRouterResponsesLanguageModel {
             &self.descriptor,
             plan,
             context,
-            openrouter_semantic_revisions().map_err(|_| {
-                rejection(
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    "OpenRouter semantic revisions are invalid",
-                )
-            })?,
+            ResponsesSemanticRevisions::FIRST,
         )
         .map_err(|error| {
             let kind = if matches!(
@@ -588,12 +584,6 @@ fn revalidate_openrouter(
     )
 }
 
-fn openrouter_semantic_revisions()
--> Result<ResponsesSemanticRevisions, OpenRouterResponsesLanguageModelConfigError> {
-    ResponsesSemanticRevisions::new(1, 1, 1)
-        .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)
-}
-
 pub(in crate::openrouter) fn request_matches_configuration(
     request: &plakous_model::ModelRequest,
     behavior: &ProviderBehaviorConfiguration,
@@ -648,12 +638,6 @@ fn request_output_bound_matches(
     )
 }
 
-fn generation_number(grant: &OpenRouterKeyGeneration) -> u64 {
-    let fingerprint = grant.fingerprint();
-    let bytes = fingerprint.as_bytes();
-    u64::from_be_bytes(bytes[..8].try_into().unwrap_or([0; 8])).max(1)
-}
-
 fn openrouter_cache_use(context: &ModelPreparationContext) -> PreparedCacheUse {
     match (
         context.active_family_artifact(),
@@ -673,10 +657,6 @@ fn openrouter_cache_use(context: &ModelPreparationContext) -> PreparedCacheUse {
         (None, Some(affinity)) => PreparedCacheUse::RuntimeAffinity { affinity },
         (None, None) => PreparedCacheUse::None,
     }
-}
-
-fn rejection(kind: ModelPreparationErrorKind, message: impl AsRef<str>) -> ModelPreparationError {
-    ModelPreparationError::rejected(kind, message)
 }
 
 #[cfg(test)]

@@ -76,6 +76,13 @@ pub struct ResponsesSemanticRevisions {
 }
 
 impl ResponsesSemanticRevisions {
+    /// The first revision of every component, certified by the API-key hosts.
+    pub const FIRST: Self = Self {
+        family_kernel: 1,
+        dialect: 1,
+        adapter: 1,
+    };
+
     /// Creates a certified semantic revision tuple.
     pub fn new(
         family_kernel: u32,
