@@ -139,8 +139,8 @@ platform-sensitive test lanes on a shared build. Linux install is builds,
 workspace rustdoc, full tooling/parallel and complete install; Mac
 install-checks runs all four unscoped lanes. Full selects every group
 and ignored retirement soaks; soak alone is selected long evidence.
-Batch includes cloudflare when the hosted package or its portable
-dependencies change. Batch does not include install. Install-family changes require
+Linux batch includes cloudflare when the hosted package or its portable
+dependencies change; Mac batch never does. Batch does not include install. Install-family changes require
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 

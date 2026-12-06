@@ -145,7 +145,8 @@ if [[ "$tier" == fast ]]; then
   fi
 fi
 
-if [[ "$tier" == batch || "$tier" == batch-mac ]]; then
+# The hosted wasm smoke needs wasm32 clang, so Mac batch never runs it.
+if [[ "$tier" == batch ]]; then
   hosted_batch="$(python3 tools/gate/changed_packages.py --batch-cloudflare)"
   if [[ "$hosted_batch" == yes ]]; then selection+=",cloudflare"; fi
 fi

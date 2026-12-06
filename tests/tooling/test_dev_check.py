@@ -1602,6 +1602,10 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('== group: cloudflare ==', result.stdout)
 
+        result, _, _ = self.run_gate('--batch-mac')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('== group: cloudflare ==', result.stdout)
+
         smoke = self.root / 'deploy/cloudflare/host/tests/smoke.sh'
         smoke.write_text('exit 2\n')
         result, _, _ = self.run_gate('--steps', 'cloudflare')
