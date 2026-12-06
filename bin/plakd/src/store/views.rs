@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{
     AnchoredIntent, ChildProjectionCommit, HostPauseCause, OperatorNotice, ProductIntents,
-    ProjectionCommit, RootContinuation, RootInterrupt, SessionViewState, SessionViews,
-    Submission, ViewWrites, WorkflowRequest,
+    ProjectionCommit, RootContinuation, RootInterrupt, SessionViewState, SessionViews, Submission,
+    ViewWrites, WorkflowRequest,
 };
 #[cfg(test)]
 use crate::hosted::sessions::projector::{Lane, RowKey};
