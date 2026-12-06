@@ -10,11 +10,13 @@
 //! read together at each refresh point and kept for the attempt's
 //! synchronous checks; the custodian checks the fence again at injection.
 
-use std::sync::PoisonError;
-
+pub(super) use crate::auth::custody::login::credential_status;
+use crate::auth::custody::login::{
+    CustodiedAccount, CustodiedError, CustodiedField, CustodiedView, take_field,
+};
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
-    IdentityDigest, RefreshRequest,
+    AccountFacts, CredentialFields, CustodyError, CustodyStatus, ExpectedFence, IdentityDigest,
+    RefreshRequest,
 };
 
 use super::custody::{
@@ -23,18 +25,11 @@ use super::custody::{
 };
 use super::{
     ACCESS_REFRESH_LEAD_SECONDS, AccountBinding, Arc, CatalogReceiptCore, CatalogRenewal,
-    CredentialFence, CredentialStatus, HeaderValue, ManagerCore, Mutex, PrivateCredentialStore,
-    RefreshForce, XaiNativeAuthError, XaiSubscriptionStatus, Zeroizing, access_needs_refresh,
-    auth_profile_id, route_credential_authority_id, sensitive_header_value, system_unix_seconds,
+    CredentialFence, CredentialStatus, HeaderValue, ManagerCore, PrivateCredentialStore,
+    RefreshForce, XaiNativeAuthError, XaiSubscriptionStatus, access_needs_refresh, auth_profile_id,
+    route_credential_authority_id, sensitive_header_value, system_unix_seconds,
     valid_login_selection_epoch,
 };
-
-/// One custodied credential header value.
-type Field = Arc<Zeroizing<Vec<u8>>>;
-
-/// How often reading the fields of fresh facts retries when the custodian
-/// reports the fence moved in between.
-const SETTLE_ATTEMPTS: usize = 3;
 
 /// The Ready state of a custodied login, as one prepared request uses it.
 pub(super) struct CustodiedReady {
@@ -43,8 +38,8 @@ pub(super) struct CustodiedReady {
     pub(super) authority_id: String,
     /// The access-token expiry, in Unix seconds.
     pub(super) expires_at: u64,
-    authorization: Field,
-    subject: Field,
+    authorization: CustodiedField,
+    subject: CustodiedField,
 }
 
 impl CustodiedReady {
@@ -59,69 +54,80 @@ impl CustodiedReady {
     }
 
     /// The `authorization` field itself, for a grant that outlives this view.
-    pub(super) fn authorization_field(&self) -> Field {
+    pub(super) fn authorization_field(&self) -> CustodiedField {
         Arc::clone(&self.authorization)
     }
 }
 
-fn header(field: &Field) -> Result<HeaderValue, XaiNativeAuthError> {
+impl CustodiedView<XaiNativeAuthError> for CustodiedReady {
+    /// Reading the fields of fresh facts retries when the custodian reports
+    /// the fence moved in between.
+    const SETTLE_ATTEMPTS: usize = 3;
+
+    fn admit(facts: &AccountFacts) -> Result<(), XaiNativeAuthError> {
+        identity_of(facts)?;
+        facts
+            .expected_fence()
+            .map(drop)
+            .ok_or(XaiNativeAuthError::NotReady)
+    }
+
+    fn ready(
+        facts: &AccountFacts,
+        fields: &mut CredentialFields,
+    ) -> Result<Self, XaiNativeAuthError> {
+        let (fence, selection_epoch, authority_id) = identity_of(facts)?;
+        let mut take = |name: &str| {
+            take_field(fields, name).ok_or(XaiNativeAuthError::InvalidStoredCredential)
+        };
+        let authorization = take("authorization")?;
+        let subject = take("x-userid")?;
+        let expires_at = facts
+            .access_expires_at_unix_ms
+            .ok_or(XaiNativeAuthError::NotReady)?
+            / 1000;
+        Ok(Self {
+            fence,
+            selection_epoch,
+            authority_id,
+            expires_at,
+            authorization,
+            subject,
+        })
+    }
+}
+
+fn header(field: &CustodiedField) -> Result<HeaderValue, XaiNativeAuthError> {
     sensitive_header_value(field.to_vec()).map_err(|_| XaiNativeAuthError::Request)
 }
 
-/// One attempt's view of the login: the latest facts and, when they are
-/// Ready, their route identity and fields.
-#[derive(Clone)]
-struct View {
-    facts: AccountFacts,
-    ready: Option<Arc<CustodiedReady>>,
-    /// The account of the latest Ready facts.
-    account: Option<AccountBinding>,
-}
+impl CustodiedError for XaiNativeAuthError {
+    fn transport() -> Self {
+        Self::Transport(None)
+    }
 
-/// One SuperGrok login a custodian holds.
-pub(super) struct CustodiedLogin {
-    custodian: Arc<dyn CredentialCustodian>,
-    slot: CustodySlot,
-    view: Mutex<View>,
-}
-
-/// A custodian refusal as the manager's error.
-fn custody_error(error: CustodyError) -> XaiNativeAuthError {
-    match error {
-        CustodyError::Unavailable | CustodyError::Busy { .. } => {
-            XaiNativeAuthError::Transport(None)
+    fn lifecycle(status: CustodyStatus) -> Self {
+        match status {
+            CustodyStatus::SignedOut => Self::NotLoggedIn,
+            CustodyStatus::WrittenByNewerBuild => Self::StoredCredentialWrittenByNewerBuild,
+            CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
+                Self::StoredCredentialFormatRetired
+            }
+            _ => Self::NotReady,
         }
-        CustodyError::AccountChanged => XaiNativeAuthError::AccountChanged,
-        CustodyError::UnknownAccount => XaiNativeAuthError::NotLoggedIn,
-        CustodyError::NotReady { facts } => lifecycle_error(facts.status),
-        _ => XaiNativeAuthError::NotReady,
+    }
+
+    fn refused(error: CustodyError) -> Self {
+        match error {
+            CustodyError::AccountChanged => Self::AccountChanged,
+            CustodyError::UnknownAccount => Self::NotLoggedIn,
+            _ => Self::NotReady,
+        }
     }
 }
 
-const fn lifecycle_error(status: CustodyStatus) -> XaiNativeAuthError {
-    match status {
-        CustodyStatus::SignedOut => XaiNativeAuthError::NotLoggedIn,
-        CustodyStatus::WrittenByNewerBuild => {
-            XaiNativeAuthError::StoredCredentialWrittenByNewerBuild
-        }
-        CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
-            XaiNativeAuthError::StoredCredentialFormatRetired
-        }
-        _ => XaiNativeAuthError::NotReady,
-    }
-}
-
-/// The store lifecycle of a custodied status, when it has one.
-pub(super) const fn credential_status(status: CustodyStatus) -> Option<CredentialStatus> {
-    match status {
-        CustodyStatus::Ready => Some(CredentialStatus::Ready),
-        CustodyStatus::RefreshRequired => Some(CredentialStatus::RefreshRequired),
-        CustodyStatus::Refreshing | CustodyStatus::Quarantined => {
-            Some(CredentialStatus::RefreshOutcomeUnknown)
-        }
-        CustodyStatus::Revoked => Some(CredentialStatus::Revoked),
-        _ => None,
-    }
+fn lifecycle_error(status: CustodyStatus) -> XaiNativeAuthError {
+    XaiNativeAuthError::lifecycle(status)
 }
 
 /// The custodian's fence for a credential of `account` under `authority`
@@ -177,126 +183,14 @@ fn identity_of(
     Ok((fence, selection_epoch, authority_id))
 }
 
+/// One SuperGrok login a custodian holds.
+pub(super) type CustodiedLogin = CustodiedAccount<XaiNativeAuthError, CustodiedReady>;
+
 impl CustodiedLogin {
-    /// Opens `slot` at `custodian` with one read.
-    pub(super) async fn open(
-        custodian: Arc<dyn CredentialCustodian>,
-        slot: CustodySlot,
-    ) -> Result<Self, XaiNativeAuthError> {
-        let facts = custodian.facts(&slot).await.map_err(custody_error)?;
-        let login = Self {
-            custodian,
-            slot,
-            view: Mutex::new(View {
-                facts: facts.clone(),
-                ready: None,
-                account: None,
-            }),
-        };
-        login.settle(facts).await?;
-        Ok(login)
-    }
-
-    fn view(&self) -> View {
-        self.view
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Keeps `facts` and, when they are Ready, their identity and the
-    /// custodian's fields for exactly their fence.
-    async fn settle(&self, mut facts: AccountFacts) -> Result<AccountFacts, XaiNativeAuthError> {
-        let mut attempts = 1;
-        let ready = loop {
-            if facts.status != CustodyStatus::Ready {
-                break None;
-            }
-            let (fence, selection_epoch, authority_id) = identity_of(&facts)?;
-            let expected = facts.expected_fence().ok_or(XaiNativeAuthError::NotReady)?;
-            let mut fields = match self.custodian.fields(&self.slot, &expected).await {
-                Ok(fields) => fields,
-                Err(CustodyError::FenceMoved { facts: moved }) if attempts < SETTLE_ATTEMPTS => {
-                    attempts += 1;
-                    facts = *moved;
-                    continue;
-                }
-                Err(error) => return Err(custody_error(error)),
-            };
-            let mut take = |name: &str| {
-                fields
-                    .take(name)
-                    .map(|field| Arc::new(Zeroizing::new(field.into_header_bytes())))
-                    .ok_or(XaiNativeAuthError::InvalidStoredCredential)
-            };
-            let authorization = take("authorization")?;
-            let subject = take("x-userid")?;
-            let expires_at = facts
-                .access_expires_at_unix_ms
-                .ok_or(XaiNativeAuthError::NotReady)?
-                / 1000;
-            break Some(Arc::new(CustodiedReady {
-                fence,
-                selection_epoch,
-                authority_id,
-                expires_at,
-                authorization,
-                subject,
-            }));
-        };
-        let mut view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(ready) = &ready {
-            view.account = Some(ready.fence.account_binding().clone());
-        }
-        view.facts = facts.clone();
-        view.ready = ready;
-        Ok(facts)
-    }
-
-    /// Current facts and fields, read fresh. While a claimed refresh is in
-    /// flight, the custodian's `IfDue` answers once it has settled.
-    pub(super) async fn read(&self) -> Result<AccountFacts, XaiNativeAuthError> {
-        let known = self.view().facts.account_binding;
-        let facts = self
-            .custodian
-            .facts(&self.slot)
-            .await
-            .map_err(custody_error)?;
-        if facts.status == CustodyStatus::Refreshing
-            && let (Some(account_binding), Some(generation)) =
-                (facts.account_binding.or(known), facts.generation)
-        {
-            return self
-                .refresh(RefreshRequest::IfDue {
-                    expected: ExpectedFence {
-                        account_binding,
-                        generation,
-                    },
-                })
-                .await;
-        }
-        self.settle(facts).await
-    }
-
-    /// One refresh by the custodian, then its facts and fields.
-    async fn refresh(&self, request: RefreshRequest) -> Result<AccountFacts, XaiNativeAuthError> {
-        let facts = self
-            .custodian
-            .refresh(&self.slot, request)
-            .await
-            .map_err(custody_error)?;
-        self.settle(facts).await
-    }
-
-    /// The kept facts.
-    pub(super) fn facts(&self) -> AccountFacts {
-        self.view().facts
-    }
-
     /// The kept Ready state.
     pub(super) fn ready(&self) -> Result<Arc<CustodiedReady>, XaiNativeAuthError> {
-        let view = self.view();
-        view.ready.ok_or_else(|| match view.facts.status {
+        let (facts, ready) = self.view();
+        ready.ok_or_else(|| match facts.status {
             CustodyStatus::Ready => XaiNativeAuthError::NotReady,
             status => lifecycle_error(status),
         })
@@ -304,15 +198,17 @@ impl CustodiedLogin {
 
     /// The credential-free status of the kept facts.
     pub(super) fn status(&self) -> Result<Option<XaiSubscriptionStatus>, XaiNativeAuthError> {
-        let view = self.view();
-        if view.facts.status == CustodyStatus::SignedOut {
+        let facts = self.facts();
+        if facts.status == CustodyStatus::SignedOut {
             return Ok(None);
         }
-        let status = credential_status(view.facts.status)
-            .ok_or_else(|| lifecycle_error(view.facts.status))?;
-        let (Some(generation), Some(account)) = (view.facts.generation, view.account) else {
-            return Err(XaiNativeAuthError::NotReady);
-        };
+        let status =
+            credential_status(facts.status).ok_or_else(|| lifecycle_error(facts.status))?;
+        let account = self
+            .last_ready()
+            .map(|ready| ready.fence.account_binding().clone())
+            .ok_or(XaiNativeAuthError::NotReady)?;
+        let generation = facts.generation.ok_or(XaiNativeAuthError::NotReady)?;
         Ok(Some(XaiSubscriptionStatus {
             generation,
             status,
@@ -335,12 +231,6 @@ impl CustodiedLogin {
             return Err(XaiNativeAuthError::SelectionChanged);
         }
         Ok(())
-    }
-}
-
-impl std::fmt::Debug for CustodiedLogin {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("CustodiedLogin(<custodied>)")
     }
 }
 

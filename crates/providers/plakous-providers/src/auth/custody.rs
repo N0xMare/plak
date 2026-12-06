@@ -26,6 +26,13 @@ pub mod gateway;
 #[doc(hidden)]
 pub mod local;
 mod local_key;
+/// The shared core of a subscription login a custodian holds.
+#[cfg(any(
+    feature = "anthropic-native-auth",
+    feature = "openai-native-auth",
+    feature = "xai-native-auth"
+))]
+pub(crate) mod login;
 mod pins;
 
 pub use local_key::{KeyHeaderForm, KeyInjection, LocalKey, LocalKeyCustodian, LocalKeyStore};

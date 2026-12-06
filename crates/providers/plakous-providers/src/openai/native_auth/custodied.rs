@@ -7,6 +7,10 @@
 //! manager's opaque account binding is the account digest's hex, which no
 //! wire or persisted value carries.
 
+use crate::auth::custody::login::{
+    CustodiedAccount, CustodiedError, access_expires_at, binding_digest, credential_status,
+    offline_lifecycle, opaque_binding,
+};
 use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
     IdentityDigest, RefreshRequest,
@@ -14,8 +18,8 @@ use crate::auth::custody::{
 
 use super::{
     AccountBinding, Arc, AuthProfileId, CodexCredentialStatus, CredentialFence, CredentialStatus,
-    Digest, DigestDomain, HeaderValue, Mutex, NativeCodexAuthError,
-    OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, sensitive_header_value,
+    Digest, HeaderValue, NativeCodexAuthError, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+    sensitive_header_value,
 };
 
 /// The Ready state of a custodied login, as one prepared request uses it.
@@ -28,48 +32,48 @@ pub(super) struct CustodiedReady {
 
 /// One Codex login a custodian holds.
 pub(super) struct CustodiedLogin {
-    custodian: Arc<dyn CredentialCustodian>,
-    slot: CustodySlot,
+    account_facts: CustodiedAccount<NativeCodexAuthError>,
     /// The route account fingerprint, fixed when the manager opened.
     pub(super) account: Digest,
     /// The credential authority, fixed when the manager opened.
     pub(super) authority: Digest,
     /// The opaque account binding of [`Self::account`].
     pub(super) binding: AccountBinding,
-    /// The latest facts, for the manager's synchronous checks; the
-    /// custodian checks the fence again at injection.
-    last: Mutex<AccountFacts>,
 }
 
-fn binding_digest(value: IdentityDigest, version: u32) -> Result<Digest, NativeCodexAuthError> {
-    Digest::from_sha256_bytes(DigestDomain::ModelBinding, version, *value.as_bytes())
-        .map_err(|_| NativeCodexAuthError::Validation)
+fn route_digest(value: IdentityDigest, version: u32) -> Result<Digest, NativeCodexAuthError> {
+    binding_digest(value, version).ok_or(NativeCodexAuthError::Validation)
 }
 
-fn opaque_binding(account: IdentityDigest) -> Result<AccountBinding, NativeCodexAuthError> {
-    AccountBinding::new(account.to_hex()).map_err(|_| NativeCodexAuthError::Validation)
+fn opaque(account: IdentityDigest) -> Result<AccountBinding, NativeCodexAuthError> {
+    opaque_binding(account).ok_or(NativeCodexAuthError::Validation)
 }
 
-/// A custodian refusal as the manager's error.
-pub(super) fn custody_error(error: CustodyError) -> NativeCodexAuthError {
-    match error {
-        CustodyError::AccountChanged => NativeCodexAuthError::AccountChanged,
-        CustodyError::Store => NativeCodexAuthError::Store,
-        CustodyError::Unavailable | CustodyError::Busy { .. } => {
-            NativeCodexAuthError::Transport(None)
+impl CustodiedError for NativeCodexAuthError {
+    fn transport() -> Self {
+        Self::Transport(None)
+    }
+
+    fn lifecycle(status: CustodyStatus) -> Self {
+        match status {
+            CustodyStatus::LoginRequired => Self::LoginRequired,
+            CustodyStatus::ProfileChanged => Self::ProfileChanged,
+            CustodyStatus::WrittenByNewerBuild => Self::WrittenByNewerBuild,
+            _ => Self::Unavailable,
         }
-        CustodyError::NotReady { facts } => lifecycle_error(facts.status),
-        _ => NativeCodexAuthError::Unavailable,
+    }
+
+    fn refused(error: CustodyError) -> Self {
+        match error {
+            CustodyError::AccountChanged => Self::AccountChanged,
+            CustodyError::Store => Self::Store,
+            _ => Self::Unavailable,
+        }
     }
 }
 
-const fn lifecycle_error(status: CustodyStatus) -> NativeCodexAuthError {
-    match status {
-        CustodyStatus::LoginRequired => NativeCodexAuthError::LoginRequired,
-        CustodyStatus::ProfileChanged => NativeCodexAuthError::ProfileChanged,
-        CustodyStatus::WrittenByNewerBuild => NativeCodexAuthError::WrittenByNewerBuild,
-        _ => NativeCodexAuthError::Unavailable,
-    }
+fn lifecycle_error(status: CustodyStatus) -> NativeCodexAuthError {
+    NativeCodexAuthError::lifecycle(status)
 }
 
 impl CustodiedLogin {
@@ -79,64 +83,40 @@ impl CustodiedLogin {
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
     ) -> Result<Self, NativeCodexAuthError> {
-        let facts = custodian.facts(&slot).await.map_err(custody_error)?;
+        let account_facts = CustodiedAccount::open(custodian, slot).await?;
+        let facts = account_facts.facts();
         let (Some(account), Some(authority)) = (facts.account_binding, facts.credential_authority)
         else {
             return Err(lifecycle_error(facts.status));
         };
         Ok(Self {
-            account: binding_digest(account, 1)?,
-            authority: binding_digest(authority, 1)?,
-            binding: opaque_binding(account)?,
-            custodian,
-            slot,
-            last: Mutex::new(facts),
+            account: route_digest(account, 1)?,
+            authority: route_digest(authority, 1)?,
+            binding: opaque(account)?,
+            account_facts,
         })
     }
 
     /// Current facts, read fresh.
     pub(super) async fn facts(&self) -> Result<AccountFacts, NativeCodexAuthError> {
-        let facts = self
-            .custodian
-            .facts(&self.slot)
-            .await
-            .map_err(custody_error)?;
-        self.remember(&facts);
-        Ok(facts)
-    }
-
-    fn remember(&self, facts: &AccountFacts) {
-        *self
-            .last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = facts.clone();
+        self.account_facts.observe().await
     }
 
     fn last(&self) -> AccountFacts {
-        self.last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.account_facts.facts()
     }
 
     /// The fence of `facts`, in the manager's vocabulary.
     fn fence_of(facts: &AccountFacts) -> Result<CredentialFence, NativeCodexAuthError> {
-        let status = match facts.status {
-            CustodyStatus::Ready => CredentialStatus::Ready,
-            CustodyStatus::RefreshRequired => CredentialStatus::RefreshRequired,
-            CustodyStatus::Refreshing | CustodyStatus::Quarantined => {
-                CredentialStatus::RefreshOutcomeUnknown
-            }
-            CustodyStatus::Revoked => CredentialStatus::Revoked,
-            other => return Err(lifecycle_error(other)),
-        };
+        let status =
+            credential_status(facts.status).ok_or_else(|| lifecycle_error(facts.status))?;
         let (Some(account), Some(generation)) = (facts.account_binding, facts.generation) else {
             return Err(NativeCodexAuthError::Unavailable);
         };
         Ok(CredentialFence::new(
             AuthProfileId::new(OPENAI_CODEX_COMPATIBILITY_PROFILE_ID)
                 .map_err(|_| NativeCodexAuthError::Validation)?,
-            opaque_binding(account)?,
+            opaque(account)?,
             generation,
             status,
         ))
@@ -154,19 +134,7 @@ impl CustodiedLogin {
 
     /// The lifecycle of the latest facts.
     pub(super) fn last_status(&self) -> CodexCredentialStatus {
-        use crate::auth::OfflineCredentialLifecycle as Lifecycle;
-        match self.last().status {
-            CustodyStatus::SignedOut => Lifecycle::SignedOut,
-            CustodyStatus::Ready => Lifecycle::Ready,
-            CustodyStatus::RefreshRequired => Lifecycle::RefreshRequired,
-            CustodyStatus::Refreshing => Lifecycle::Refreshing,
-            CustodyStatus::Quarantined => Lifecycle::Quarantined,
-            CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
-                Lifecycle::LoginRequired
-            }
-            CustodyStatus::WrittenByNewerBuild => Lifecycle::WrittenByNewerBuild,
-            CustodyStatus::Revoked => Lifecycle::Revoked,
-        }
+        offline_lifecycle(self.last().status)
     }
 
     /// The access-token expiry of the latest Ready facts, in Unix seconds.
@@ -175,10 +143,7 @@ impl CustodiedLogin {
         if facts.status != CustodyStatus::Ready {
             return Err(NativeCodexAuthError::Unavailable);
         }
-        facts
-            .access_expires_at_unix_ms
-            .map(|ms| ms / 1000)
-            .ok_or(NativeCodexAuthError::Unavailable)
+        access_expires_at(&facts).ok_or(NativeCodexAuthError::Unavailable)
     }
 
     fn ready_of(facts: &AccountFacts) -> Result<CustodiedReady, NativeCodexAuthError> {
@@ -189,16 +154,14 @@ impl CustodiedLogin {
         let expected = facts
             .expected_fence()
             .ok_or(NativeCodexAuthError::Unavailable)?;
-        let selection_epoch = binding_digest(
+        let selection_epoch = route_digest(
             facts
                 .selection_epoch_digest
                 .ok_or(NativeCodexAuthError::Unavailable)?,
             2,
         )?;
-        let access_expires_at = facts
-            .access_expires_at_unix_ms
-            .ok_or(NativeCodexAuthError::Unavailable)?
-            / 1000;
+        let access_expires_at =
+            access_expires_at(facts).ok_or(NativeCodexAuthError::Unavailable)?;
         Ok(CustodiedReady {
             fence,
             expected,
@@ -210,13 +173,7 @@ impl CustodiedLogin {
     /// The current Ready state, read fresh. While a claimed refresh is in
     /// flight, the custodian's `IfDue` answers once it has settled.
     pub(super) async fn ready(&self) -> Result<CustodiedReady, NativeCodexAuthError> {
-        let facts = self.facts().await?;
-        if facts.status == CustodyStatus::Refreshing
-            && let Some(expected) = facts.expected_fence()
-        {
-            return Self::ready_of(&self.refresh(RefreshRequest::IfDue { expected }).await?);
-        }
-        Self::ready_of(&facts)
+        Self::ready_of(&self.account_facts.read().await?)
     }
 
     /// The custodian's fence for `fence`, a fence of this login's facts.
@@ -234,11 +191,7 @@ impl CustodiedLogin {
         &self,
         expected: &ExpectedFence,
     ) -> Result<(HeaderValue, HeaderValue), NativeCodexAuthError> {
-        let mut fields = self
-            .custodian
-            .fields(&self.slot, expected)
-            .await
-            .map_err(custody_error)?;
+        let mut fields = self.account_facts.fields(expected).await?;
         let mut value = |name: &str| {
             let field = fields.take(name).ok_or(NativeCodexAuthError::Validation)?;
             sensitive_header_value(field.into_header_bytes())
@@ -252,13 +205,7 @@ impl CustodiedLogin {
         &self,
         request: RefreshRequest,
     ) -> Result<AccountFacts, NativeCodexAuthError> {
-        let facts = self
-            .custodian
-            .refresh(&self.slot, request)
-            .await
-            .map_err(custody_error)?;
-        self.remember(&facts);
-        Ok(facts)
+        self.account_facts.refresh(request).await
     }
 
     /// The custodian's facts as this login's Ready state after a refresh,

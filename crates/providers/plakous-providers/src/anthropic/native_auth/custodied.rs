@@ -8,16 +8,19 @@
 //! binding is the login selection digest's hex, which no wire or persisted
 //! value carries.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use crate::auth::custody::login::{
+    CustodiedAccount, CustodiedError, CustodiedField, CustodiedView, access_expires_at,
+    credential_status, opaque_binding, take_field,
+};
 use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
-    IdentityDigest, RefreshRequest,
+    AccountFacts, CredentialFields, CustodyError, CustodyStatus, RefreshRequest,
 };
 use zeroize::Zeroizing;
 
 use super::custody::{CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY};
-use super::{AccountBinding, ClaudeNativeAuthError, ClaudeSubscriptionStatus, CredentialStatus};
+use super::{AccountBinding, ClaudeNativeAuthError, ClaudeSubscriptionStatus};
 
 /// The credential a Claude OAuth request carries in `authorization`.
 pub(in crate::anthropic) enum ClaudeOAuthAccess {
@@ -38,129 +41,45 @@ impl ClaudeOAuthAccess {
     }
 }
 
-/// One attempt's view of a custodied login: its facts and, when Ready, the
-/// field for exactly that fence.
-#[derive(Clone)]
-struct View {
-    facts: AccountFacts,
-    field: Option<Arc<Zeroizing<Vec<u8>>>>,
+/// The `authorization` field of Ready facts, for exactly their fence.
+pub(super) struct ClaudeAuthorization(CustodiedField);
+
+impl CustodiedView<ClaudeNativeAuthError> for ClaudeAuthorization {
+    fn ready(
+        _: &AccountFacts,
+        fields: &mut CredentialFields,
+    ) -> Result<Self, ClaudeNativeAuthError> {
+        take_field(fields, "authorization")
+            .map(Self)
+            .ok_or(ClaudeNativeAuthError::InvalidStoredCredential)
+    }
+}
+
+impl CustodiedError for ClaudeNativeAuthError {
+    fn transport() -> Self {
+        Self::Transport(None)
+    }
+
+    fn lifecycle(status: CustodyStatus) -> Self {
+        match status {
+            CustodyStatus::SignedOut => Self::NotLoggedIn,
+            CustodyStatus::WrittenByNewerBuild => Self::StoredCredentialWrittenByNewerBuild,
+            CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
+                Self::InvalidStoredCredential
+            }
+            _ => Self::NotReady,
+        }
+    }
+
+    fn refused(_: CustodyError) -> Self {
+        Self::NotReady
+    }
 }
 
 /// One Claude login a custodian holds.
-pub(super) struct ClaudeCustodiedLogin {
-    custodian: Arc<dyn CredentialCustodian>,
-    slot: CustodySlot,
-    view: Mutex<View>,
-}
-
-/// A custodian refusal as the manager's error.
-pub(super) fn custody_error(error: CustodyError) -> ClaudeNativeAuthError {
-    match error {
-        CustodyError::Unavailable | CustodyError::Busy { .. } => {
-            ClaudeNativeAuthError::Transport(None)
-        }
-        CustodyError::NotReady { facts } => lifecycle_error(facts.status),
-        _ => ClaudeNativeAuthError::NotReady,
-    }
-}
-
-const fn lifecycle_error(status: CustodyStatus) -> ClaudeNativeAuthError {
-    match status {
-        CustodyStatus::SignedOut => ClaudeNativeAuthError::NotLoggedIn,
-        CustodyStatus::WrittenByNewerBuild => {
-            ClaudeNativeAuthError::StoredCredentialWrittenByNewerBuild
-        }
-        CustodyStatus::LoginRequired | CustodyStatus::ProfileChanged => {
-            ClaudeNativeAuthError::InvalidStoredCredential
-        }
-        _ => ClaudeNativeAuthError::NotReady,
-    }
-}
-
-/// The fence a dispatch asks `IfDue` with while `facts` show a claimed
-/// refresh in flight: their generation, under the account the facts name or
-/// the one the login last showed.
-fn refreshing_fence(facts: &AccountFacts, known: Option<IdentityDigest>) -> Option<ExpectedFence> {
-    (facts.status == CustodyStatus::Refreshing).then_some(ExpectedFence {
-        account_binding: facts.account_binding.or(known)?,
-        generation: facts.generation?,
-    })
-}
+pub(super) type ClaudeCustodiedLogin = CustodiedAccount<ClaudeNativeAuthError, ClaudeAuthorization>;
 
 impl ClaudeCustodiedLogin {
-    /// Opens `slot` at `custodian` with one read.
-    pub(super) async fn open(
-        custodian: Arc<dyn CredentialCustodian>,
-        slot: CustodySlot,
-    ) -> Result<Self, ClaudeNativeAuthError> {
-        let facts = custodian.facts(&slot).await.map_err(custody_error)?;
-        let login = Self {
-            custodian,
-            slot,
-            view: Mutex::new(View { facts, field: None }),
-        };
-        login.settle(login.view().facts).await?;
-        Ok(login)
-    }
-
-    fn view(&self) -> View {
-        self.view
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Keeps `facts` and, when Ready, the custodian's field for their fence.
-    async fn settle(&self, facts: AccountFacts) -> Result<AccountFacts, ClaudeNativeAuthError> {
-        let field = match facts.expected_fence() {
-            Some(expected) if facts.status == CustodyStatus::Ready => {
-                let mut fields = self
-                    .custodian
-                    .fields(&self.slot, &expected)
-                    .await
-                    .map_err(custody_error)?;
-                let field = fields
-                    .take("authorization")
-                    .ok_or(ClaudeNativeAuthError::InvalidStoredCredential)?;
-                Some(Arc::new(Zeroizing::new(field.into_header_bytes())))
-            }
-            _ => None,
-        };
-        *self.view.lock().unwrap_or_else(PoisonError::into_inner) = View {
-            facts: facts.clone(),
-            field,
-        };
-        Ok(facts)
-    }
-
-    /// Current facts and field, read fresh. While a claimed refresh is in
-    /// flight, the custodian's `IfDue` answers once it has settled.
-    pub(super) async fn read(&self) -> Result<AccountFacts, ClaudeNativeAuthError> {
-        let known = self.view().facts.account_binding;
-        let facts = self
-            .custodian
-            .facts(&self.slot)
-            .await
-            .map_err(custody_error)?;
-        if let Some(expected) = refreshing_fence(&facts, known) {
-            return self.refresh(RefreshRequest::IfDue { expected }).await;
-        }
-        self.settle(facts).await
-    }
-
-    /// One refresh by the custodian, then its facts and field.
-    pub(super) async fn refresh(
-        &self,
-        request: RefreshRequest,
-    ) -> Result<AccountFacts, ClaudeNativeAuthError> {
-        let facts = self
-            .custodian
-            .refresh(&self.slot, request)
-            .await
-            .map_err(custody_error)?;
-        self.settle(facts).await
-    }
-
     /// The custodian's `IfDue` refresh for the current generation.
     pub(super) async fn refresh_if_due(&self) -> Result<AccountFacts, ClaudeNativeAuthError> {
         let facts = self.read().await?;
@@ -176,7 +95,7 @@ impl ClaudeCustodiedLogin {
         &self,
         generation: Option<crate::auth::CredentialGeneration>,
     ) -> Result<AccountFacts, ClaudeNativeAuthError> {
-        let facts = self.view().facts;
+        let facts = self.facts();
         let Some(mut rejected) = facts.expected_fence() else {
             return self.read().await;
         };
@@ -192,50 +111,36 @@ impl ClaudeCustodiedLogin {
 
     /// The status of the kept facts.
     pub(super) fn status(&self) -> Option<ClaudeSubscriptionStatus> {
-        let facts = self.view().facts;
-        let status = match facts.status {
-            CustodyStatus::Ready => CredentialStatus::Ready,
-            CustodyStatus::RefreshRequired => CredentialStatus::RefreshRequired,
-            CustodyStatus::Refreshing | CustodyStatus::Quarantined => {
-                CredentialStatus::RefreshOutcomeUnknown
-            }
-            CustodyStatus::Revoked => CredentialStatus::Revoked,
-            _ => return None,
-        };
+        let facts = self.facts();
         Some(ClaudeSubscriptionStatus {
+            status: credential_status(facts.status)?,
             generation: facts.generation?,
-            status,
         })
     }
 
-    /// The kept facts, when they are Ready with a field.
-    fn ready(&self) -> Result<(View, AccountFacts), ClaudeNativeAuthError> {
-        let view = self.view();
-        if view.facts.status != CustodyStatus::Ready {
-            return Err(lifecycle_error(view.facts.status));
+    /// The kept facts, when they are Ready, and their field.
+    fn ready(&self) -> Result<(AccountFacts, Option<CustodiedField>), ClaudeNativeAuthError> {
+        let (facts, ready) = self.view();
+        if facts.status != CustodyStatus::Ready {
+            return Err(ClaudeNativeAuthError::lifecycle(facts.status));
         }
-        let facts = view.facts.clone();
-        Ok((view, facts))
+        Ok((facts, ready.map(|ready| Arc::clone(&ready.0))))
     }
 
     /// The kept access-token expiry in Unix seconds.
     pub(super) fn access_expires_at(&self) -> Result<u64, ClaudeNativeAuthError> {
-        let (_, facts) = self.ready()?;
-        facts
-            .access_expires_at_unix_ms
-            .map(|ms| ms / 1000)
-            .ok_or(ClaudeNativeAuthError::NotReady)
+        let (facts, _) = self.ready()?;
+        access_expires_at(&facts).ok_or(ClaudeNativeAuthError::NotReady)
     }
 
     /// Whether the kept facts are Ready.
     pub(super) fn is_ready(&self) -> bool {
-        self.view().facts.status == CustodyStatus::Ready
+        self.facts().status == CustodyStatus::Ready
     }
 
     /// The kept facts' account UUID, when the custodian reported one.
     pub(super) fn has_account_identity(&self) -> bool {
-        self.view()
-            .facts
+        self.facts()
             .wire_identity
             .contains_key(CLAUDE_ACCOUNT_UUID_IDENTITY)
     }
@@ -251,14 +156,13 @@ impl ClaudeCustodiedLogin {
         ),
         ClaudeNativeAuthError,
     > {
-        let (view, facts) = self.ready()?;
-        let field = view.field.ok_or(ClaudeNativeAuthError::NotReady)?;
+        let (facts, field) = self.ready()?;
+        let field = field.ok_or(ClaudeNativeAuthError::NotReady)?;
         let generation = facts.generation.ok_or(ClaudeNativeAuthError::NotReady)?;
         let grant = facts
             .selection_epoch_digest
             .ok_or(ClaudeNativeAuthError::NotReady)?;
-        let grant = AccountBinding::new(grant.to_hex())
-            .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
+        let grant = opaque_binding(grant).ok_or(ClaudeNativeAuthError::InvalidStoredCredential)?;
         let account = facts
             .wire_identity
             .get(CLAUDE_ACCOUNT_UUID_IDENTITY)
@@ -280,13 +184,7 @@ impl ClaudeCustodiedLogin {
     }
 
     /// The kept field, for a control-plane read.
-    pub(super) fn field(&self) -> Option<Arc<Zeroizing<Vec<u8>>>> {
-        self.ready().ok().and_then(|(view, _)| view.field)
-    }
-}
-
-impl std::fmt::Debug for ClaudeCustodiedLogin {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ClaudeCustodiedLogin(<custodied>)")
+    pub(super) fn field(&self) -> Option<CustodiedField> {
+        self.ready().ok().and_then(|(_, field)| field)
     }
 }
