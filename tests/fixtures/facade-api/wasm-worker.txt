@@ -12856,7 +12856,7 @@ pub fn plakous_agent::internal::ToolTaskOwner::shutdown(&self) -> plakous_agent:
 pub fn plakous_agent::internal::ToolTaskOwner::spawn(&self, plakous_agent::internal::ToolTaskFuture) -> core::result::Result<plakous_agent::internal::ToolTaskHandle, plakous_tools::error::ToolRuntimeError>
 pub fn plakous_agent::internal::ToolTaskOwner::status(&self) -> plakous_agent::internal::ToolTaskOwnerStatus
 pub trait plakous_agent::internal::ToolTimer: core::marker::Send + core::marker::Sync + 'static
-pub fn plakous_agent::internal::ToolTimer::sleep_until(&self, std::time::Instant) -> plakous_agent::internal::ToolTimerFuture
+pub fn plakous_agent::internal::ToolTimer::sleep_until(&self, plakous_model::runtime::local::Instant) -> plakous_agent::internal::ToolTimerFuture
 pub async fn plakous_agent::internal::abandon_and_release_many(&[plakous_agent::Agent], core::time::Duration) -> core::result::Result<(), plakous_agent::AgentError>
 pub fn plakous_agent::internal::checkpoint_closes_on_reopen(&plakous_agent::internal::RuntimeCheckpoint) -> bool
 pub fn plakous_agent::internal::checkpoint_recovery_verdict(&plakous_agent::internal::RuntimeCheckpoint) -> plakous_agent::internal::CheckpointRecoveryVerdict
@@ -30219,7 +30219,7 @@ impl core::marker::Unpin for plakous_providers::exchange::family::Response
 impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::Response
 impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::Response
 impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::Response
-pub struct plakous_providers::exchange::family::ResponseBody(_)
+pub struct plakous_providers::exchange::family::ResponseBody
 impl plakous_providers::exchange::family::ResponseBody
 pub async fn plakous_providers::exchange::family::ResponseBody::close(self) -> core::result::Result<(), plakous_providers::transport::Failure>
 pub async fn plakous_providers::exchange::family::ResponseBody::close_after_protocol_terminal(self) -> core::result::Result<(), plakous_providers::transport::Failure>
@@ -38008,6 +38008,7 @@ pub fn plakous_tools::ExecutionBackendDescriptor::operating_system(&self) -> &st
 pub const fn plakous_tools::ExecutionBackendDescriptor::path_format(&self) -> plakous_tools::HostPathFormat
 pub const fn plakous_tools::ExecutionBackendDescriptor::runner_id(&self) -> core::option::Option<&plakous_tools::RunnerId>
 pub const fn plakous_tools::ExecutionBackendDescriptor::semantic_revision(&self) -> plakous_tools::ExecutionBackendSemanticRevision
+pub fn plakous_tools::ExecutionBackendDescriptor::without_tools() -> Self
 impl core::clone::Clone for plakous_tools::ExecutionBackendDescriptor
 pub fn plakous_tools::ExecutionBackendDescriptor::clone(&self) -> Self
 impl core::cmp::Eq for plakous_tools::ExecutionBackendDescriptor

@@ -10927,7 +10927,7 @@ pub fn plakous_agent::internal::ToolTaskOwner::shutdown(&self) -> plakous_agent:
 pub fn plakous_agent::internal::ToolTaskOwner::spawn(&self, plakous_agent::internal::ToolTaskFuture) -> core::result::Result<plakous_agent::internal::ToolTaskHandle, plakous_tools::error::ToolRuntimeError>
 pub fn plakous_agent::internal::ToolTaskOwner::status(&self) -> plakous_agent::internal::ToolTaskOwnerStatus
 pub trait plakous_agent::internal::ToolTimer: core::marker::Send + core::marker::Sync + 'static
-pub fn plakous_agent::internal::ToolTimer::sleep_until(&self, std::time::Instant) -> plakous_agent::internal::ToolTimerFuture
+pub fn plakous_agent::internal::ToolTimer::sleep_until(&self, plakous_model::runtime::local::Instant) -> plakous_agent::internal::ToolTimerFuture
 pub async fn plakous_agent::internal::abandon_and_release_many(&[plakous_agent::Agent], core::time::Duration) -> core::result::Result<(), plakous_agent::AgentError>
 pub fn plakous_agent::internal::checkpoint_closes_on_reopen(&plakous_agent::internal::RuntimeCheckpoint) -> bool
 pub fn plakous_agent::internal::checkpoint_recovery_verdict(&plakous_agent::internal::RuntimeCheckpoint) -> plakous_agent::internal::CheckpointRecoveryVerdict
@@ -26375,6 +26375,8 @@ pub fn plakous_providers::anthropic::ToolOwnership::fmt(&self, &mut core::fmt::F
 impl core::marker::StructuralPartialEq for plakous_providers::anthropic::ToolOwnership
 impl serde_core::ser::Serialize for plakous_providers::anthropic::ToolOwnership
 pub fn plakous_providers::anthropic::ToolOwnership::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::anthropic::ToolOwnership
+pub fn plakous_providers::anthropic::ToolOwnership::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::anthropic::ToolOwnership
 impl core::marker::Send for plakous_providers::anthropic::ToolOwnership
 impl core::marker::Sync for plakous_providers::anthropic::ToolOwnership
@@ -29262,6 +29264,38 @@ impl core::marker::Unpin for plakous_providers::exchange::family::Reauthorizatio
 impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::Reauthorization
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::Reauthorization
 impl core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::Reauthorization
+pub enum plakous_providers::exchange::family::Response
+pub plakous_providers::exchange::family::Response::Direct(plakous_providers::transport::host_http::Response)
+pub plakous_providers::exchange::family::Response::Relayed
+pub plakous_providers::exchange::family::Response::Relayed::headers: plakous_providers::transport::Headers
+pub plakous_providers::exchange::family::Response::Relayed::response: alloc::boxed::Box<plakous_providers::transport::relay::RelayResponse>
+impl plakous_providers::exchange::family::Response
+pub const fn plakous_providers::exchange::family::Response::headers(&self) -> &plakous_providers::transport::Headers
+pub fn plakous_providers::exchange::family::Response::into_body(self) -> plakous_providers::exchange::family::ResponseBody
+pub const fn plakous_providers::exchange::family::Response::status(&self) -> http::status::StatusCode
+impl core::convert::From<plakous_providers::transport::relay::RelayResponse> for plakous_providers::exchange::family::Response
+pub fn plakous_providers::exchange::family::Response::from(plakous_providers::transport::relay::RelayResponse) -> Self
+impl core::marker::Freeze for plakous_providers::exchange::family::Response
+impl core::marker::Send for plakous_providers::exchange::family::Response
+impl core::marker::Sync for plakous_providers::exchange::family::Response
+impl core::marker::Unpin for plakous_providers::exchange::family::Response
+impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::Response
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::Response
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::Response
+pub enum plakous_providers::exchange::family::ResponseBody
+pub plakous_providers::exchange::family::ResponseBody::Direct(plakous_providers::transport::host_http::ResponseBody)
+pub plakous_providers::exchange::family::ResponseBody::Relayed(alloc::boxed::Box<plakous_providers::transport::relay::RelayResponse>)
+impl plakous_providers::exchange::family::ResponseBody
+pub async fn plakous_providers::exchange::family::ResponseBody::close(self) -> core::result::Result<(), plakous_providers::transport::Failure>
+pub async fn plakous_providers::exchange::family::ResponseBody::close_after_protocol_terminal(self) -> core::result::Result<(), plakous_providers::transport::Failure>
+pub async fn plakous_providers::exchange::family::ResponseBody::next_chunk(&mut self) -> core::option::Option<core::result::Result<bytes::bytes::Bytes, plakous_providers::transport::Failure>>
+impl core::marker::Freeze for plakous_providers::exchange::family::ResponseBody
+impl core::marker::Send for plakous_providers::exchange::family::ResponseBody
+impl core::marker::Sync for plakous_providers::exchange::family::ResponseBody
+impl core::marker::Unpin for plakous_providers::exchange::family::ResponseBody
+impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::ResponseBody
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::ResponseBody
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::ResponseBody
 pub enum plakous_providers::exchange::family::RetryDelivery
 pub plakous_providers::exchange::family::RetryDelivery::BeforeDelay
 pub plakous_providers::exchange::family::RetryDelivery::DuringDelay
@@ -29546,8 +29580,8 @@ impl core::marker::Send for plakous_providers::exchange::family::GenerationTrans
 impl core::marker::Sync for plakous_providers::exchange::family::GenerationTransport
 impl core::marker::Unpin for plakous_providers::exchange::family::GenerationTransport
 impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::GenerationTransport
-impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::GenerationTransport
-impl core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::GenerationTransport
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::GenerationTransport
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::GenerationTransport
 pub struct plakous_providers::exchange::family::PreparedFamilyHttpOperation<W: plakous_providers::exchange::family::FamilyWire>
 impl<W: plakous_providers::exchange::family::FamilyWire> plakous_providers::exchange::family::PreparedFamilyHttpOperation<W>
 pub const fn plakous_providers::exchange::family::PreparedFamilyHttpOperation<W>::binding(&self) -> &plakous_providers::exchange::family::FamilyOperationBinding
@@ -29565,30 +29599,6 @@ impl<W> core::marker::Unpin for plakous_providers::exchange::family::PreparedFam
 impl<W> core::marker::UnsafeUnpin for plakous_providers::exchange::family::PreparedFamilyHttpOperation<W> where <W as plakous_providers::exchange::family::FamilyWire>::StreamBinding: core::marker::UnsafeUnpin
 impl<W> core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::PreparedFamilyHttpOperation<W> where <W as plakous_providers::exchange::family::FamilyWire>::StreamBinding: core::panic::unwind_safe::RefUnwindSafe
 impl<W> core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::PreparedFamilyHttpOperation<W> where <W as plakous_providers::exchange::family::FamilyWire>::StreamBinding: core::panic::unwind_safe::UnwindSafe
-pub struct plakous_providers::exchange::family::Response
-impl plakous_providers::exchange::family::Response
-pub const fn plakous_providers::exchange::family::Response::headers(&self) -> &plakous_providers::transport::Headers
-pub fn plakous_providers::exchange::family::Response::into_body(self) -> plakous_providers::exchange::family::ResponseBody
-pub const fn plakous_providers::exchange::family::Response::status(&self) -> http::status::StatusCode
-impl core::marker::Freeze for plakous_providers::exchange::family::Response
-impl core::marker::Send for plakous_providers::exchange::family::Response
-impl core::marker::Sync for plakous_providers::exchange::family::Response
-impl core::marker::Unpin for plakous_providers::exchange::family::Response
-impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::Response
-impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::Response
-impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::Response
-pub struct plakous_providers::exchange::family::ResponseBody(_)
-impl plakous_providers::exchange::family::ResponseBody
-pub async fn plakous_providers::exchange::family::ResponseBody::close(self) -> core::result::Result<(), plakous_providers::transport::Failure>
-pub async fn plakous_providers::exchange::family::ResponseBody::close_after_protocol_terminal(self) -> core::result::Result<(), plakous_providers::transport::Failure>
-pub async fn plakous_providers::exchange::family::ResponseBody::next_chunk(&mut self) -> core::option::Option<core::result::Result<bytes::bytes::Bytes, plakous_providers::transport::Failure>>
-impl core::marker::Freeze for plakous_providers::exchange::family::ResponseBody
-impl core::marker::Send for plakous_providers::exchange::family::ResponseBody
-impl core::marker::Sync for plakous_providers::exchange::family::ResponseBody
-impl core::marker::Unpin for plakous_providers::exchange::family::ResponseBody
-impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::ResponseBody
-impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::ResponseBody
-impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::ResponseBody
 pub struct plakous_providers::exchange::family::RetryFailure
 impl plakous_providers::exchange::family::RetryFailure
 pub fn plakous_providers::exchange::family::RetryFailure::interrupted(plakous_model::event::retry::ModelTransportFault, alloc::string::String, bool, plakous_model::event::retry::ModelRetryLoss) -> Self
@@ -29613,6 +29623,7 @@ pub type plakous_providers::exchange::family::FamilyExchangeHooks::Terminal: cor
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::announce_retry(&mut self, plakous_model::event::retry::ModelRetry) -> impl core::future::future::Future<Output = bool> + core::marker::Send
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::cancelled(&mut self) -> Self::Result
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::deadline(&mut self, Self::Terminal) -> impl core::future::future::Future<Output = Self::Result> + core::marker::Send
+pub fn plakous_providers::exchange::family::FamilyExchangeHooks::dispatch_fence(&self) -> core::option::Option<&plakous_model::model::response_journal::ModelDispatchFence>
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::exchange(&mut self, plakous_providers::exchange::family::Generation) -> impl core::future::future::Future<Output = plakous_providers::exchange::family::GenerationEnd<Self::Terminal>> + core::marker::Send
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::finish(&mut self, Self::Terminal, bool) -> impl core::future::future::Future<Output = Self::Result> + core::marker::Send
 pub fn plakous_providers::exchange::family::FamilyExchangeHooks::ledger(&self) -> &plakous_providers::exchange::attempt::PhysicalRequestLedger
@@ -30710,6 +30721,10 @@ impl core::fmt::Debug for plakous_providers::families::messages::MessagesStreamE
 pub fn plakous_providers::families::messages::MessagesStreamExtensions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for plakous_providers::families::messages::MessagesStreamExtensions
 impl core::marker::StructuralPartialEq for plakous_providers::families::messages::MessagesStreamExtensions
+impl serde_core::ser::Serialize for plakous_providers::families::messages::MessagesStreamExtensions
+pub fn plakous_providers::families::messages::MessagesStreamExtensions::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::messages::MessagesStreamExtensions
+pub fn plakous_providers::families::messages::MessagesStreamExtensions::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::messages::MessagesStreamExtensions
 impl core::marker::Send for plakous_providers::families::messages::MessagesStreamExtensions
 impl core::marker::Sync for plakous_providers::families::messages::MessagesStreamExtensions
@@ -31055,6 +31070,10 @@ impl core::clone::Clone for plakous_providers::families::messages::MessagesReque
 pub fn plakous_providers::families::messages::MessagesRequestPolicyInput::clone(&self) -> Self
 impl core::fmt::Debug for plakous_providers::families::messages::MessagesRequestPolicyInput
 pub fn plakous_providers::families::messages::MessagesRequestPolicyInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for plakous_providers::families::messages::MessagesRequestPolicyInput
+pub fn plakous_providers::families::messages::MessagesRequestPolicyInput::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::messages::MessagesRequestPolicyInput
+pub fn plakous_providers::families::messages::MessagesRequestPolicyInput::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::messages::MessagesRequestPolicyInput
 impl core::marker::Send for plakous_providers::families::messages::MessagesRequestPolicyInput
 impl core::marker::Sync for plakous_providers::families::messages::MessagesRequestPolicyInput
@@ -31131,6 +31150,10 @@ pub fn plakous_providers::families::messages::MessagesStreamDialectHooks::eq(&se
 impl core::fmt::Debug for plakous_providers::families::messages::MessagesStreamDialectHooks
 pub fn plakous_providers::families::messages::MessagesStreamDialectHooks::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for plakous_providers::families::messages::MessagesStreamDialectHooks
+impl serde_core::ser::Serialize for plakous_providers::families::messages::MessagesStreamDialectHooks
+pub fn plakous_providers::families::messages::MessagesStreamDialectHooks::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::messages::MessagesStreamDialectHooks
+pub fn plakous_providers::families::messages::MessagesStreamDialectHooks::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::messages::MessagesStreamDialectHooks
 impl core::marker::Send for plakous_providers::families::messages::MessagesStreamDialectHooks
 impl core::marker::Sync for plakous_providers::families::messages::MessagesStreamDialectHooks
@@ -31426,6 +31449,8 @@ pub fn plakous_providers::anthropic::ToolOwnership::fmt(&self, &mut core::fmt::F
 impl core::marker::StructuralPartialEq for plakous_providers::anthropic::ToolOwnership
 impl serde_core::ser::Serialize for plakous_providers::anthropic::ToolOwnership
 pub fn plakous_providers::anthropic::ToolOwnership::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::anthropic::ToolOwnership
+pub fn plakous_providers::anthropic::ToolOwnership::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::anthropic::ToolOwnership
 impl core::marker::Send for plakous_providers::anthropic::ToolOwnership
 impl core::marker::Sync for plakous_providers::anthropic::ToolOwnership
@@ -31814,6 +31839,10 @@ impl core::fmt::Debug for plakous_providers::families::responses::ResponseModelB
 pub fn plakous_providers::families::responses::ResponseModelBinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for plakous_providers::families::responses::ResponseModelBinding
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponseModelBinding
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponseModelBinding
+pub fn plakous_providers::families::responses::ResponseModelBinding::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponseModelBinding
+pub fn plakous_providers::families::responses::ResponseModelBinding::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponseModelBinding
 impl core::marker::Send for plakous_providers::families::responses::ResponseModelBinding
 impl core::marker::Sync for plakous_providers::families::responses::ResponseModelBinding
@@ -32199,6 +32228,10 @@ impl core::fmt::Debug for plakous_providers::families::responses::ResponsesCanon
 pub fn plakous_providers::families::responses::ResponsesCanonicalToolKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for plakous_providers::families::responses::ResponsesCanonicalToolKind
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponsesCanonicalToolKind
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponsesCanonicalToolKind
+pub fn plakous_providers::families::responses::ResponsesCanonicalToolKind::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponsesCanonicalToolKind
+pub fn plakous_providers::families::responses::ResponsesCanonicalToolKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponsesCanonicalToolKind
 impl core::marker::Send for plakous_providers::families::responses::ResponsesCanonicalToolKind
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesCanonicalToolKind
@@ -32218,6 +32251,10 @@ pub fn plakous_providers::families::responses::ResponsesCanonicalToolOwner::eq(&
 impl core::fmt::Debug for plakous_providers::families::responses::ResponsesCanonicalToolOwner
 pub fn plakous_providers::families::responses::ResponsesCanonicalToolOwner::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponsesCanonicalToolOwner
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponsesCanonicalToolOwner
+pub fn plakous_providers::families::responses::ResponsesCanonicalToolOwner::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponsesCanonicalToolOwner
+pub fn plakous_providers::families::responses::ResponsesCanonicalToolOwner::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponsesCanonicalToolOwner
 impl core::marker::Send for plakous_providers::families::responses::ResponsesCanonicalToolOwner
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesCanonicalToolOwner
@@ -33425,6 +33462,10 @@ impl core::fmt::Debug for plakous_providers::families::responses::ProjectorLimit
 pub fn plakous_providers::families::responses::ProjectorLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for plakous_providers::families::responses::ProjectorLimits
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ProjectorLimits
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ProjectorLimits
+pub fn plakous_providers::families::responses::ProjectorLimits::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ProjectorLimits
+pub fn plakous_providers::families::responses::ProjectorLimits::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ProjectorLimits
 impl core::marker::Send for plakous_providers::families::responses::ProjectorLimits
 impl core::marker::Sync for plakous_providers::families::responses::ProjectorLimits
@@ -33668,8 +33709,8 @@ impl core::marker::Send for plakous_providers::families::responses::ResponsesAtt
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesAttempt
 impl core::marker::Unpin for plakous_providers::families::responses::ResponsesAttempt
 impl core::marker::UnsafeUnpin for plakous_providers::families::responses::ResponsesAttempt
-impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::families::responses::ResponsesAttempt
-impl core::panic::unwind_safe::UnwindSafe for plakous_providers::families::responses::ResponsesAttempt
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::families::responses::ResponsesAttempt
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::families::responses::ResponsesAttempt
 pub struct plakous_providers::families::responses::ResponsesAttemptDialectData
 impl plakous_providers::families::responses::ResponsesAttemptDialectData
 pub const fn plakous_providers::families::responses::ResponsesAttemptDialectData::auth_slots(&self) -> plakous_providers::families::responses::ResponsesAuthSlots
@@ -33825,6 +33866,10 @@ impl core::clone::Clone for plakous_providers::families::responses::ResponsesCan
 pub fn plakous_providers::families::responses::ResponsesCanonicalDialectData::clone(&self) -> Self
 impl core::fmt::Debug for plakous_providers::families::responses::ResponsesCanonicalDialectData
 pub fn plakous_providers::families::responses::ResponsesCanonicalDialectData::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponsesCanonicalDialectData
+pub fn plakous_providers::families::responses::ResponsesCanonicalDialectData::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponsesCanonicalDialectData
+pub fn plakous_providers::families::responses::ResponsesCanonicalDialectData::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponsesCanonicalDialectData
 impl core::marker::Send for plakous_providers::families::responses::ResponsesCanonicalDialectData
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesCanonicalDialectData
@@ -33866,6 +33911,10 @@ impl core::fmt::Debug for plakous_providers::families::responses::ResponsesCanon
 pub fn plakous_providers::families::responses::ResponsesCanonicalPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for plakous_providers::families::responses::ResponsesCanonicalPolicy
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponsesCanonicalPolicy
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponsesCanonicalPolicy
+pub fn plakous_providers::families::responses::ResponsesCanonicalPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponsesCanonicalPolicy
+pub fn plakous_providers::families::responses::ResponsesCanonicalPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponsesCanonicalPolicy
 impl core::marker::Send for plakous_providers::families::responses::ResponsesCanonicalPolicy
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesCanonicalPolicy
@@ -33911,6 +33960,10 @@ pub fn plakous_providers::families::responses::ResponsesCanonicalTool::eq(&self,
 impl core::fmt::Debug for plakous_providers::families::responses::ResponsesCanonicalTool
 pub fn plakous_providers::families::responses::ResponsesCanonicalTool::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponsesCanonicalTool
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponsesCanonicalTool
+pub fn plakous_providers::families::responses::ResponsesCanonicalTool::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponsesCanonicalTool
+pub fn plakous_providers::families::responses::ResponsesCanonicalTool::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponsesCanonicalTool
 impl core::marker::Send for plakous_providers::families::responses::ResponsesCanonicalTool
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesCanonicalTool
@@ -34049,6 +34102,10 @@ pub fn plakous_providers::families::responses::ResponsesHostedProgramContext::de
 impl core::fmt::Debug for plakous_providers::families::responses::ResponsesHostedProgramContext
 pub fn plakous_providers::families::responses::ResponsesHostedProgramContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponsesHostedProgramContext
+impl serde_core::ser::Serialize for plakous_providers::families::responses::ResponsesHostedProgramContext
+pub fn plakous_providers::families::responses::ResponsesHostedProgramContext::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::families::responses::ResponsesHostedProgramContext
+pub fn plakous_providers::families::responses::ResponsesHostedProgramContext::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for plakous_providers::families::responses::ResponsesHostedProgramContext
 impl core::marker::Send for plakous_providers::families::responses::ResponsesHostedProgramContext
 impl core::marker::Sync for plakous_providers::families::responses::ResponsesHostedProgramContext
@@ -37375,9 +37432,11 @@ impl plakous_providers::openai::OpenAiPlatformModel
 pub const fn plakous_providers::openai::OpenAiPlatformModel::configuration(&self) -> &plakous_model::configuration::compiled::CompiledProviderConfiguration
 pub async fn plakous_providers::openai::OpenAiPlatformModel::configured(alloc::sync::Arc<Self>) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openai::OpenAiPlatformResolveError>
 pub async fn plakous_providers::openai::OpenAiPlatformModel::with_gateway(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::transport::RouteTransport, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
+pub fn plakous_providers::openai::OpenAiPlatformModel::with_http_gateway(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::transport::RouteTransport, [u8; 32]) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
 pub fn plakous_providers::openai::OpenAiPlatformModel::with_http_transport(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, [u8; 32]) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
 impl plakous_model::model::LanguageModel for plakous_providers::openai::OpenAiPlatformModel
 pub fn plakous_providers::openai::OpenAiPlatformModel::prepare_call(alloc::sync::Arc<Self>, plakous_model::descriptor::ValidatedRequestPlan, plakous_model::model::preparation::ModelPreparationContext) -> core::result::Result<plakous_model::model::prepared_call::PreparedModelCall, plakous_model::model::preparation::ModelPreparationError>
+pub fn plakous_providers::openai::OpenAiPlatformModel::recover_round(alloc::sync::Arc<Self>, plakous_model::model::recovery::PreparedCallRecord, plakous_model::model::response_journal::ModelJournalLocator, plakous_model::model::cancellation::CancellationToken) -> plakous_model::model::response_journal::ModelJournalRecoveryOperation
 pub fn plakous_providers::openai::OpenAiPlatformModel::revalidate_runtime_authority(alloc::sync::Arc<Self>, plakous_model::identity::Timestamp) -> plakous_model::model::authority::RuntimeModelAuthorityOperation
 impl !core::marker::Freeze for plakous_providers::openai::OpenAiPlatformModel
 impl core::marker::Send for plakous_providers::openai::OpenAiPlatformModel
@@ -38909,6 +38968,8 @@ pub async fn plakous_providers::transport::relay::RelayResponse::close(self)
 pub const fn plakous_providers::transport::relay::RelayResponse::headers(&self) -> &http::header::map::HeaderMap
 pub async fn plakous_providers::transport::relay::RelayResponse::next_frame(&mut self) -> core::option::Option<core::result::Result<plakous_providers::transport::relay::RelayBodyFrame, plakous_providers::transport::Failure>>
 pub const fn plakous_providers::transport::relay::RelayResponse::status(&self) -> http::status::StatusCode
+impl core::convert::From<plakous_providers::transport::relay::RelayResponse> for plakous_providers::exchange::family::Response
+pub fn plakous_providers::exchange::family::Response::from(plakous_providers::transport::relay::RelayResponse) -> Self
 impl !core::marker::Freeze for plakous_providers::transport::relay::RelayResponse
 impl core::marker::Send for plakous_providers::transport::relay::RelayResponse
 impl core::marker::Sync for plakous_providers::transport::relay::RelayResponse
@@ -43135,6 +43196,7 @@ pub fn plakous_tools::ExecutionBackendDescriptor::operating_system(&self) -> &st
 pub const fn plakous_tools::ExecutionBackendDescriptor::path_format(&self) -> plakous_tools::HostPathFormat
 pub const fn plakous_tools::ExecutionBackendDescriptor::runner_id(&self) -> core::option::Option<&plakous_tools::RunnerId>
 pub const fn plakous_tools::ExecutionBackendDescriptor::semantic_revision(&self) -> plakous_tools::ExecutionBackendSemanticRevision
+pub fn plakous_tools::ExecutionBackendDescriptor::without_tools() -> Self
 impl core::clone::Clone for plakous_tools::ExecutionBackendDescriptor
 pub fn plakous_tools::ExecutionBackendDescriptor::clone(&self) -> Self
 impl core::cmp::Eq for plakous_tools::ExecutionBackendDescriptor
