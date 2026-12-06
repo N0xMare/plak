@@ -9,7 +9,7 @@ step() {
 }
 
 install_system_packages() {
-  local -a packages=(musl-tools)
+  local -a packages=(musl-tools clang lld)
   local -a missing=()
   local package
   for package in "${packages[@]}"; do
@@ -91,12 +91,20 @@ step "Install the command runner and jj"
 install_pinned just "$HOME/.local/bin/just"
 install_pinned jj "$HOME/.local/bin/jj"
 
-step "Install repository-pinned verification tools"
+step "Install repository-pinned verification and Cloudflare/Wasm tools"
 dev_tools="$repo_root/.dev-tools/bin"
 install_pinned cargo-nextest "$dev_tools/cargo-nextest"
 install_pinned cargo-deny "$dev_tools/cargo-deny"
 install_pinned ruff "$dev_tools/ruff"
 bash "$repo_root/tools/gate/dev-tools.sh" install-public-api
+python3 "$repo_root/tools/gate/install_cloudflare_tools.py" "$repo_root/.dev-tools"
+bindgen_version="$(awk '$1 == "wasm-bindgen-cli" { print $2; exit }' "$pins")"
+if [[ "$("$dev_tools/wasm-bindgen" --version 2>/dev/null || true)" != "wasm-bindgen $bindgen_version" ]]; then
+  CARGO_TARGET_DIR="$repo_root/.dev-tools/build" cargo install --locked --root "$repo_root/.dev-tools" --version "$bindgen_version" wasm-bindgen-cli
+fi
+if ! command -v wrangler >/dev/null 2>&1; then
+  npm install -g wrangler
+fi
 
 step "Prefetch locked Rust dependencies"
 cd "$repo_root"
