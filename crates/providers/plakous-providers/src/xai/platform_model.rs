@@ -79,6 +79,7 @@ impl XaiPlatformModel {
     /// # Errors
     /// Returns a safe error if custody, the model facts, or behavior cannot be bound.
     #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
     pub async fn with_gateway(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,

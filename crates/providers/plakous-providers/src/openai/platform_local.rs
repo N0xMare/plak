@@ -180,12 +180,15 @@ impl OpenAiPlatformModel {
     /// Returns an error for direct transport, unusable credential facts, or
     /// unadmitted route behavior.
     #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    #[doc(hidden)]
     pub async fn with_gateway(
-        authority: OpenAiPlatformConfigurationAuthority,
+        mut authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,
         transport: &crate::transport::RouteTransport,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, OpenAiPlatformBuildError> {
         Self::validate_wasm_configuration(&authority, &selected)?;
+        authority.set_clock(clock);
         let client = Client::relayed(
             transport,
             crate::transport::Limits::for_streaming_inference(),

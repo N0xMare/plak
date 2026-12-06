@@ -15,6 +15,8 @@ use crate::anthropic::{
 };
 use crate::exchange::family::Client;
 use crate::transport::{Limits, Origin};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_model::SystemClock;
 use plakous_model::{
     Capability, CapacityCertificate, CapacityRule, Clock, ConfiguredLanguageModel, ContextContract,
     ContextEvidenceSource, CountCertificateKind, CountObservation, CredentialSelectionId, Digest,
@@ -27,7 +29,7 @@ use plakous_model::{
     ProviderRouteSelection, ProviderSemanticEvidence, ReasoningEffortDisposition,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
-    Support, SystemClock, SystemIdGenerator, Timestamp, ValidatedRequestPlan,
+    Support, SystemIdGenerator, Timestamp, ValidatedRequestPlan,
 };
 use std::{fmt, num::NonZeroU64, sync::Arc};
 
@@ -55,6 +57,7 @@ impl AnthropicLanguageModel {
     /// # Errors
     /// Returns a safe error if custody, the model facts, or behavior cannot be bound.
     #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
     pub async fn configured_with_gateway(
         source: Arc<AnthropicKeySource>,
         account: &str,
@@ -63,6 +66,7 @@ impl AnthropicLanguageModel {
         behavior: ProviderBehaviorConfiguration,
         maximum_projected_input: NonZeroU64,
         transport: &crate::transport::RouteTransport,
+        clock: Arc<dyn Clock>,
     ) -> Result<ConfiguredLanguageModel, AnthropicError> {
         let client = Client::relayed(transport, Limits::for_streaming_inference())
             .ok_or_else(|| configuration_error("Anthropic Platform requires gateway custody"))?;
@@ -79,7 +83,7 @@ impl AnthropicLanguageModel {
             maximum_projected_input,
             client,
             None,
-            Arc::new(SystemClock),
+            clock,
         )
         .map(|(configured, _)| configured)
     }
@@ -487,9 +491,13 @@ impl LanguageModel for AnthropicLanguageModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        #[cfg(target_arch = "wasm32")]
+        let clock = Arc::clone(self.resolved.clock());
         self.validate_preparation(&plan, &context, context.prepared_at())?;
         self.resolved
-            .ensure_current_admission(SystemClock.now())
+            .ensure_current_admission(clock.now())
             .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
         self.resolved
             .route()
@@ -567,7 +575,6 @@ impl LanguageModel for AnthropicLanguageModel {
         let descriptor = self.resolved.descriptor().clone();
         let model = self.clone();
         let route = self.resolved.route().clone();
-        let clock = Arc::new(SystemClock);
         let ids = Arc::new(SystemIdGenerator);
         Ok(PreparedModelCall::new(
             record,
@@ -581,7 +588,7 @@ impl LanguageModel for AnthropicLanguageModel {
                     }
                     if call_context
                         .deadline()
-                        .is_some_and(|deadline| deadline <= SystemClock.now())
+                        .is_some_and(|deadline| deadline <= clock.now())
                     {
                         return Err(ModelError::new(
                             ModelErrorKind::Timeout,
@@ -589,7 +596,7 @@ impl LanguageModel for AnthropicLanguageModel {
                         ));
                     }
                     model
-                        .validate_preparation(&plan, &context, SystemClock.now())
+                        .validate_preparation(&plan, &context, clock.now())
                         .map_err(|_| {
                             ModelError::new(
                                 ModelErrorKind::InvalidRequest,
@@ -598,7 +605,7 @@ impl LanguageModel for AnthropicLanguageModel {
                         })?;
                     model
                         .resolved
-                        .ensure_current_admission(SystemClock.now())
+                        .ensure_current_admission(clock.now())
                         .map_err(|_| {
                             ModelError::new(
                                 ModelErrorKind::Unavailable,
@@ -615,6 +622,7 @@ impl LanguageModel for AnthropicLanguageModel {
                     route
                         .validate_current_key(model.source.as_ref())
                         .map_err(|_| unavailable(crate::auth::api_key::ApiKeyError::Unavailable))?;
+                    let retry_clock = Arc::clone(&clock);
                     let factory = match &model.dial_origin {
                         Some(origin) => AnthropicLocalHttpServiceFactory::with_runtime(
                             model.client.clone(),
@@ -645,8 +653,9 @@ impl LanguageModel for AnthropicLanguageModel {
                             let retry_model = Arc::clone(&retry_model);
                             let retry_plan = retry_plan.clone();
                             let retry_context = retry_context.clone();
+                            let retry_clock = Arc::clone(&retry_clock);
                             Box::pin(async move {
-                                let checked_at = SystemClock.now();
+                                let checked_at = retry_clock.now();
                                 retry_model
                                     .validate_preparation(&retry_plan, &retry_context, checked_at)
                                     .map_err(|_| {

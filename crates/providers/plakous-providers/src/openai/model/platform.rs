@@ -272,6 +272,11 @@ impl OpenAiPlatformConfigurationAuthority {
         &self.target
     }
 
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub(in crate::openai) fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.target.set_clock(clock);
+    }
+
     pub(in crate::openai) const fn is_local_fixture(&self) -> bool {
         self.target.route().is_local_platform_fixture()
     }

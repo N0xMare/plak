@@ -318,15 +318,15 @@ async fn durable_gateway_turn(
         Some(credential.as_str().to_owned()),
         CredentialAuthorityId::new("offline-worker-fixture")?,
     )?);
-    let transport = gateway.transport();
     let (authority, selected) = platform_configuration(
         credential,
         source,
         utc.clone(),
         LocalDurabilityDisposition::DurableRequired,
     )?;
-    let model = OpenAiPlatformModel::with_gateway(authority, selected, &transport).await?;
-    let configured = Arc::new(model).configured().await?;
+    let configured =
+        plakous::openai::configured_with_gateway(&gateway, utc.clone(), authority, selected)
+            .await?;
     let builder = request_builder(configured, runtime, utc)?;
     let CreateSessionOutcome::Created { session, .. } = builder
         .create_session(sessions, SessionOperationId::new("worker-gateway-create")?)

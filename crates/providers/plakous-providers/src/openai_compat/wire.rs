@@ -20,18 +20,19 @@ use crate::transport::{
 };
 use futures_util::{Stream, stream};
 use plakous_model::{
-    CompiledProviderConfiguration, CountObservation, Digest, DigestDomain, LanguageModel,
+    Clock, CompiledProviderConfiguration, CountObservation, Digest, DigestDomain, LanguageModel,
     ModelError, ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelHttpStatus,
     ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk,
     ModelRetryability, ModelStream, PreparedCacheUse, PreparedCallRecord, PreparedModelCall,
     PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
-    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityOperation, SystemClock,
+    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityOperation,
     SystemIdGenerator, Timestamp, ValidatedRequestPlan,
 };
 
 use super::{ACCOUNTING, ChatProfile, Endpoint, FAMILY, LOWERING, PROJECTION};
 
 pub(super) struct ChatModel {
+    pub(super) clock: Arc<dyn Clock>,
     pub(super) endpoint: Endpoint,
     pub(super) client: Client,
     pub(super) authorization: Option<HeaderValue>,
@@ -205,7 +206,7 @@ impl LanguageModel for ChatModel {
                     self.endpoint.origin.clone(),
                     operation,
                     Hooks(Arc::clone(&self)),
-                    Arc::new(SystemClock),
+                    Arc::clone(&self.clock),
                     Arc::new(SystemIdGenerator),
                     Duration::from_secs(300),
                     8192,

@@ -180,6 +180,7 @@ pub use plakous::anthropic::anthropic_api_models
 pub use plakous::anthropic::claude_enrollment
 pub use plakous::anthropic::claude_max_output_tokens
 pub use plakous::anthropic::list_anthropic_api_models
+pub async fn plakous::anthropic::configured_with_gateway(&plakous::gateway::GatewayCustody, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<plakous_providers::anthropic::route::AnthropicKeySource>, &str, &plakous_providers::anthropic::api_models::AnthropicApiModel, &[u8], plakous_model::configuration::ProviderBehaviorConfiguration, core::num::nonzero::NonZeroU64) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::anthropic::error::AnthropicError>
 pub mod plakous::api_key
 pub use plakous::api_key::ApiKey
 pub use plakous::api_key::ApiKeyAuthorityToken
@@ -751,13 +752,14 @@ pub use plakous::openai::openai_api_bundled_listing
 pub use plakous::openai::openai_api_key_fingerprint
 pub use plakous::openai::openai_api_models
 pub use plakous::openai::static_openai_api_key_source
+pub async fn plakous::openai::configured_with_gateway(&plakous::gateway::GatewayCustody, alloc::sync::Arc<dyn plakous_model::identity::Clock>, plakous_providers::openai::model::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openai::platform_local::OpenAiPlatformBuildError>
 pub mod plakous::openai_compat
 pub use plakous::openai_compat::ApiKey
 pub use plakous::openai_compat::BuildError
 pub use plakous::openai_compat::ChatClient
 pub use plakous::openai_compat::ChatProfile
 pub use plakous::openai_compat::Endpoint
-pub async fn plakous::openai_compat::connect_gateway(&plakous::gateway::GatewayCustody, plakous_providers::openai_compat::Endpoint, &str, &str) -> core::result::Result<plakous_providers::openai_compat::ChatClient, plakous_providers::openai_compat::BuildError>
+pub async fn plakous::openai_compat::connect_gateway(&plakous::gateway::GatewayCustody, alloc::sync::Arc<dyn plakous_model::identity::Clock>, plakous_providers::openai_compat::Endpoint, &str, &str) -> core::result::Result<plakous_providers::openai_compat::ChatClient, plakous_providers::openai_compat::BuildError>
 pub mod plakous::openrouter
 pub use plakous::openrouter::ApiKey
 pub use plakous::openrouter::OPENROUTER_CHAT_PROTOCOL_ID
@@ -817,7 +819,7 @@ pub fn plakous::openrouter::OpenRouterChatClient::configured_gateway_managed_beh
 pub fn plakous::openrouter::OpenRouterChatClient::configured_gateway_managed_with_profile(&self, plakous_providers::openrouter::chat::OpenRouterChatModelEvidence, plakous_model::context::evidence::ContextContract, plakous_providers::openrouter::chat::OpenRouterChatProfile, plakous_model::configuration::SelectedProviderConfiguration) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openrouter::chat::OpenRouterChatBuildError>
 pub fn plakous::openrouter::OpenRouterChatClient::configured_messages_gateway_managed_behavior(&self, plakous_providers::openrouter::chat::OpenRouterChatModelEvidence, plakous_model::context::evidence::ContextContract, plakous_model::configuration::ProviderBehaviorConfiguration) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openrouter::messages::OpenRouterMessagesBuildError>
 pub fn plakous::openrouter::OpenRouterChatClient::configured_responses_gateway_managed_behavior(&self, plakous_providers::openrouter::chat::OpenRouterChatModelEvidence, plakous_model::context::evidence::ContextContract, plakous_model::configuration::ProviderBehaviorConfiguration) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openrouter::model::OpenRouterResponsesBuildError>
-pub fn plakous::openrouter::OpenRouterChatClient::connect_with_retention_in(&plakous::custody::Custody, alloc::sync::Arc<plakous_providers::openrouter::route::OpenRouterKeySource>, plakous_providers::openrouter::route::OpenRouterRetentionPolicy) -> core::result::Result<Self, plakous::openrouter::OpenRouterChatConnectionError>
+pub fn plakous::openrouter::OpenRouterChatClient::connect_gateway(&plakous::gateway::GatewayCustody, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<plakous_providers::openrouter::route::OpenRouterKeySource>, plakous_providers::openrouter::route::OpenRouterRetentionPolicy) -> core::result::Result<Self, plakous::openrouter::OpenRouterChatConnectionError>
 pub fn plakous::openrouter::OpenRouterChatClient::custom_context_contract(&self, u64, u64) -> core::result::Result<plakous_model::context::evidence::ContextContract, plakous_providers::openrouter::chat::OpenRouterChatBuildError>
 pub fn plakous::openrouter::OpenRouterChatClient::custom_messages_context_contract(&self, u64, u64) -> core::result::Result<plakous_model::context::evidence::ContextContract, plakous_providers::openrouter::chat::OpenRouterChatBuildError>
 pub fn plakous::openrouter::OpenRouterChatClient::custom_responses_context_contract(&self, u64, u64) -> core::result::Result<plakous_model::context::evidence::ContextContract, plakous_providers::openrouter::chat::OpenRouterChatBuildError>
@@ -1073,6 +1075,7 @@ pub use plakous::xai::xai_api_key_generation
 pub use plakous::xai::xai_api_models
 pub use plakous::xai::xai_platform_selection
 pub use plakous::xai::xai_platform_selection_for
+pub async fn plakous::xai::configured_with_gateway(&plakous::gateway::GatewayCustody, alloc::sync::Arc<dyn plakous_model::identity::Clock>, plakous_providers::xai::platform::XaiPlatformApiKeyAuthority, alloc::sync::Arc<plakous_providers::xai::platform_binding::XaiPlatformKeySource>, core::num::nonzero::NonZeroU64, plakous_model::configuration::SelectedProviderConfiguration, &[u8]) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::xai::platform_binding::XaiPlatformBuildError>
 pub enum plakous::EvaluatorArtifactFault
 pub plakous::EvaluatorArtifactFault::BytesMismatch
 pub plakous::EvaluatorArtifactFault::Missing
@@ -20880,6 +20883,7 @@ pub fn plakous_model::FixedClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 impl core::marker::Copy for plakous_model::FixedClock
 impl plakous_model::Clock for plakous_model::FixedClock
 pub fn plakous_model::FixedClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::FixedClock::uses_scoped_wall_clock(&self) -> bool
 impl core::marker::Freeze for plakous_model::FixedClock
 impl core::marker::Send for plakous_model::FixedClock
 impl core::marker::Sync for plakous_model::FixedClock
@@ -24169,6 +24173,7 @@ pub fn plakous_model::SystemClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 impl core::marker::Copy for plakous_model::SystemClock
 impl plakous_model::Clock for plakous_model::SystemClock
 pub fn plakous_model::SystemClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::SystemClock::uses_scoped_wall_clock(&self) -> bool
 impl core::marker::Freeze for plakous_model::SystemClock
 impl core::marker::Send for plakous_model::SystemClock
 impl core::marker::Sync for plakous_model::SystemClock
@@ -24821,10 +24826,13 @@ pub const plakous_model::SUBSCRIPTION_BALANCE_PAY_AS_YOU_GO: &str
 pub const plakous_model::SUBSCRIPTION_BALANCE_PREPAID_CREDITS: &str
 pub trait plakous_model::Clock: core::marker::Send + core::marker::Sync + 'static
 pub fn plakous_model::Clock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::Clock::uses_scoped_wall_clock(&self) -> bool
 impl plakous_model::Clock for plakous_model::FixedClock
 pub fn plakous_model::FixedClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::FixedClock::uses_scoped_wall_clock(&self) -> bool
 impl plakous_model::Clock for plakous_model::SystemClock
 pub fn plakous_model::SystemClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::SystemClock::uses_scoped_wall_clock(&self) -> bool
 pub trait plakous_model::HttpTransport: plakous_model::MaybeSend + plakous_model::MaybeSync + 'static
 pub fn plakous_model::HttpTransport::send(&self, plakous_model::HttpRequest) -> plakous_model::HttpResponseFuture
 pub trait plakous_model::IdGenerator: core::marker::Send + core::marker::Sync + 'static
@@ -25323,7 +25331,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::anthropic::A
 impl core::panic::unwind_safe::UnwindSafe for plakous_providers::anthropic::AnthropicHttpDeadline
 pub struct plakous_providers::anthropic::AnthropicLanguageModel
 impl plakous_providers::anthropic::AnthropicLanguageModel
-pub async fn plakous_providers::anthropic::AnthropicLanguageModel::configured_with_gateway(alloc::sync::Arc<plakous_providers::anthropic::AnthropicKeySource>, &str, &plakous_providers::anthropic::AnthropicApiModel, &[u8], plakous_model::configuration::ProviderBehaviorConfiguration, core::num::nonzero::NonZeroU64, &plakous_providers::transport::RouteTransport) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::anthropic::AnthropicError>
+pub async fn plakous_providers::anthropic::AnthropicLanguageModel::configured_with_gateway(alloc::sync::Arc<plakous_providers::anthropic::AnthropicKeySource>, &str, &plakous_providers::anthropic::AnthropicApiModel, &[u8], plakous_model::configuration::ProviderBehaviorConfiguration, core::num::nonzero::NonZeroU64, &plakous_providers::transport::RouteTransport, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::anthropic::AnthropicError>
 pub const fn plakous_providers::anthropic::AnthropicLanguageModel::resolved(&self) -> &plakous_providers::anthropic::ResolvedAnthropicMessages
 impl core::fmt::Debug for plakous_providers::anthropic::AnthropicLanguageModel
 pub fn plakous_providers::anthropic::AnthropicLanguageModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -28946,7 +28954,6 @@ impl plakous_providers::exchange::family::Client
 pub const fn plakous_providers::exchange::family::Client::behavior_identity(&self) -> core::option::Option<plakous_providers::exchange::family::local_http::BehaviorIdentity>
 pub const fn plakous_providers::exchange::family::Client::limits(&self) -> &plakous_providers::transport::Limits
 pub fn plakous_providers::exchange::family::Client::new(alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, [u8; 32]) -> Self
-pub fn plakous_providers::exchange::family::Client::relayed(&plakous_providers::transport::RouteTransport, plakous_providers::transport::Limits) -> core::option::Option<Self>
 impl core::clone::Clone for plakous_providers::exchange::family::Client
 pub fn plakous_providers::exchange::family::Client::clone(&self) -> Self
 impl core::fmt::Debug for plakous_providers::exchange::family::Client
@@ -36983,7 +36990,7 @@ pub struct plakous_providers::openai::OpenAiPlatformModel
 impl plakous_providers::openai::OpenAiPlatformModel
 pub const fn plakous_providers::openai::OpenAiPlatformModel::configuration(&self) -> &plakous_model::configuration::compiled::CompiledProviderConfiguration
 pub async fn plakous_providers::openai::OpenAiPlatformModel::configured(alloc::sync::Arc<Self>) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openai::OpenAiPlatformResolveError>
-pub async fn plakous_providers::openai::OpenAiPlatformModel::with_gateway(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::transport::RouteTransport) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
+pub async fn plakous_providers::openai::OpenAiPlatformModel::with_gateway(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::transport::RouteTransport, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
 pub fn plakous_providers::openai::OpenAiPlatformModel::with_http_transport(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, [u8; 32]) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
 impl plakous_model::model::LanguageModel for plakous_providers::openai::OpenAiPlatformModel
 pub fn plakous_providers::openai::OpenAiPlatformModel::prepare_call(alloc::sync::Arc<Self>, plakous_model::descriptor::ValidatedRequestPlan, plakous_model::model::preparation::ModelPreparationContext) -> core::result::Result<plakous_model::model::prepared_call::PreparedModelCall, plakous_model::model::preparation::ModelPreparationError>
@@ -37273,7 +37280,7 @@ impl core::panic::unwind_safe::UnwindSafe for plakous_providers::auth::api_key::
 pub struct plakous_providers::openai_compat::ChatClient
 impl plakous_providers::openai_compat::ChatClient
 pub fn plakous_providers::openai_compat::ChatClient::configure(&self, &str, u64, core::num::nonzero::NonZeroU32, plakous_providers::openai_compat::ChatProfile, alloc::vec::Vec<plakous_model::configuration::ConfiguredTool>, plakous_model::configuration::LocalDurabilityDisposition) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openai_compat::BuildError>
-pub fn plakous_providers::openai_compat::ChatClient::connect_custodied(plakous_providers::openai_compat::Endpoint, &plakous_providers::transport::RouteTransport, plakous_providers::auth::custody::CredentialField, u64, alloc::string::String) -> core::result::Result<Self, plakous_providers::openai_compat::BuildError>
+pub fn plakous_providers::openai_compat::ChatClient::connect_custodied(plakous_providers::openai_compat::Endpoint, &plakous_providers::transport::RouteTransport, plakous_providers::auth::custody::CredentialField, u64, alloc::string::String, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> core::result::Result<Self, plakous_providers::openai_compat::BuildError>
 impl !core::marker::Freeze for plakous_providers::openai_compat::ChatClient
 impl core::marker::Send for plakous_providers::openai_compat::ChatClient
 impl core::marker::Sync for plakous_providers::openai_compat::ChatClient
@@ -38057,11 +38064,13 @@ impl plakous_providers::openrouter::OpenRouterChatRoute
 pub async fn plakous_providers::openrouter::OpenRouterChatRoute::discover_chat_model(&self, &plakous_providers::exchange::family::Client, &str, plakous_providers::openrouter::OpenRouterChatDiscoveryConfig) -> core::result::Result<plakous_providers::openrouter::OpenRouterChatModelEvidence, plakous_providers::openrouter::OpenRouterChatDiscoveryError>
 pub async fn plakous_providers::openrouter::OpenRouterChatRoute::list_models(&self, &plakous_providers::exchange::family::Client, plakous_providers::openrouter::OpenRouterChatDiscoveryConfig) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, plakous_providers::openrouter::OpenRouterChatDiscoveryError>
 impl plakous_providers::openrouter::OpenRouterChatRoute
+pub fn plakous_providers::openrouter::OpenRouterChatRoute::gateway_client(&plakous_providers::transport::RouteTransport) -> core::option::Option<plakous_providers::exchange::family::Client>
 pub const fn plakous_providers::openrouter::OpenRouterChatRoute::identity(&self) -> &plakous_providers::openrouter::OpenRouterChatRouteIdentity
 pub fn plakous_providers::openrouter::OpenRouterChatRoute::new(alloc::sync::Arc<plakous_providers::openrouter::OpenRouterKeySource>) -> core::result::Result<Self, plakous_providers::openrouter::OpenRouterRouteError>
 pub fn plakous_providers::openrouter::OpenRouterChatRoute::new_local_fixture(alloc::sync::Arc<plakous_providers::openrouter::OpenRouterKeySource>, plakous_providers::openrouter::OpenRouterOrigin) -> core::result::Result<Self, plakous_providers::openrouter::OpenRouterRouteError>
 pub fn plakous_providers::openrouter::OpenRouterChatRoute::new_local_fixture_with_retention(alloc::sync::Arc<plakous_providers::openrouter::OpenRouterKeySource>, plakous_providers::openrouter::OpenRouterOrigin, plakous_providers::openrouter::OpenRouterRetentionPolicy) -> core::result::Result<Self, plakous_providers::openrouter::OpenRouterRouteError>
 pub fn plakous_providers::openrouter::OpenRouterChatRoute::new_with_retention(alloc::sync::Arc<plakous_providers::openrouter::OpenRouterKeySource>, plakous_providers::openrouter::OpenRouterRetentionPolicy) -> core::result::Result<Self, plakous_providers::openrouter::OpenRouterRouteError>
+pub fn plakous_providers::openrouter::OpenRouterChatRoute::with_clock(self, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> Self
 pub fn plakous_providers::openrouter::OpenRouterChatRoute::with_plak_attribution(self) -> core::result::Result<Self, plakous_providers::openrouter::OpenRouterRouteError>
 impl plakous_providers::openrouter::OpenRouterChatRoute
 pub async fn plakous_providers::openrouter::OpenRouterChatRoute::key_usage(&self, &plakous_providers::exchange::family::Client) -> core::result::Result<plakous_providers::openrouter::OpenRouterKeyUsage, plakous_providers::openrouter::OpenRouterKeyUsageError>

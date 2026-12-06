@@ -28,12 +28,19 @@ impl Drop for Restore {
     }
 }
 
-/// Binds the runtime each time the returned future is polled.
+/// Binds the runtime and an independent UTC clock each time the returned future is polled.
+///
+/// # Panics
+/// Panics if the supplied clock reads from the runtime scope, as `SystemClock` does on wasm.
 pub async fn scope<F: Future>(
     runtime: Arc<dyn Runtime + Send + Sync>,
     clock: Arc<dyn Clock>,
     future: F,
 ) -> F::Output {
+    assert!(
+        !clock.uses_scoped_wall_clock(),
+        "runtime scope requires an independent host wall clock, not SystemClock"
+    );
     let binding = Binding { runtime, clock };
     let mut future = std::pin::pin!(future);
     poll_fn(|cx| {

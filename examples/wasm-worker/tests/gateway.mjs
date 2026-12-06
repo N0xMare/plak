@@ -3,6 +3,7 @@ import { frame, dataFrame, providerFixture } from "./provider-fixture.mjs";
 const encoder = new TextEncoder();
 const json = (value) => encoder.encode(JSON.stringify(value));
 const caller = "offline-gateway-fixture";
+let relayRequests = 0;
 
 function data(seq, offset, text) {
     return dataFrame(seq, offset, encoder.encode(text));
@@ -18,7 +19,11 @@ export default {
         if (request.method === "GET" && url.pathname === "/versions") {
             return Response.json({ versions: [2, 3], instance: "00000000-0000-0000-0000-000000000001" });
         }
+        if (request.method === "GET" && url.pathname === "/fixture-relay-count") {
+            return Response.json(relayRequests);
+        }
         if (url.pathname !== "/v3/relay") return providerFixture(request, url);
+        relayRequests++;
         if (request.method !== "POST" || url.pathname !== "/v3/relay") {
             return new Response(null, { status: 404 });
         }

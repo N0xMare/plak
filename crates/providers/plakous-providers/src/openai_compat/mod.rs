@@ -11,6 +11,8 @@ use crate::auth::api_key::{CredentialProviderTag, ExposeApiKey};
 use crate::auth::custody::CredentialField;
 use crate::exchange::family::Client;
 use crate::transport::{HeaderValue, Limits, Origin, sensitive_header_value};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_model::SystemClock;
 use plakous_model::{
     CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
     CapacityRule, Clock, ConfiguredLanguageModel, ConfiguredTool, ContextAdmissionRequirement,
@@ -22,8 +24,8 @@ use plakous_model::{
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderSemanticEvidence,
     ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
     ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
-    ResponseStateDisposition, RetentionDisposition, RouteId, Support, SystemClock, Timestamp,
-    ToolChoice, ToolPresentationMode,
+    ResponseStateDisposition, RetentionDisposition, RouteId, Support, Timestamp, ToolChoice,
+    ToolPresentationMode,
 };
 use thiserror::Error;
 
@@ -171,6 +173,7 @@ pub struct ChatClient {
     authorization: Option<HeaderValue>,
     generation: u64,
     credential_binding: Option<CredentialBinding>,
+    clock: Arc<dyn Clock>,
 }
 
 enum CredentialBinding {
@@ -212,6 +215,7 @@ impl ChatClient {
             authorization,
             generation,
             credential_binding,
+            Arc::new(SystemClock),
         )
     }
 
@@ -225,6 +229,7 @@ impl ChatClient {
         field: CredentialField,
         generation: u64,
         custody_binding: String,
+        #[cfg(target_arch = "wasm32")] clock: Arc<dyn Clock>,
     ) -> Result<Self, BuildError> {
         if transport.is_direct() || generation == 0 {
             return Err(BuildError::Credential);
@@ -237,6 +242,10 @@ impl ChatClient {
             Some(authorization),
             generation,
             Some(CredentialBinding::Gateway(custody_binding)),
+            #[cfg(target_arch = "wasm32")]
+            clock,
+            #[cfg(not(target_arch = "wasm32"))]
+            Arc::new(SystemClock),
         )
     }
 
@@ -246,6 +255,7 @@ impl ChatClient {
         authorization: Option<HeaderValue>,
         generation: u64,
         credential_binding: Option<CredentialBinding>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, BuildError> {
         #[cfg(target_arch = "wasm32")]
         let client = Client::relayed(transport, Limits::for_streaming_inference())
@@ -262,6 +272,7 @@ impl ChatClient {
             authorization,
             generation,
             credential_binding,
+            clock,
         })
     }
 
@@ -296,7 +307,7 @@ impl ChatClient {
             parts.push(binding.as_bytes());
         }
         let credential_authority = Digest::sha256(DigestDomain::ModelBinding, 1, &parts)?;
-        let now = SystemClock.now();
+        let now = self.clock.now();
         let provenance = FactProvenance::new(FactSource::UserOverride, Timestamp::new(1, 0)?, None);
         let mut capabilities = [Capability::Streaming, Capability::Tools]
             .into_iter()
@@ -414,6 +425,7 @@ impl ChatClient {
             authority: authority.clone(),
             configuration: configuration.clone(),
             profile,
+            clock: Arc::clone(&self.clock),
         });
         Ok(ConfiguredLanguageModel::custom(
             model,

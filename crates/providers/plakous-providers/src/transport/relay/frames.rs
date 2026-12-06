@@ -352,3 +352,139 @@ impl crate::transport::native::hooks::FrameSource for RelayFrames {
         })
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "offline fixture assertions")]
+
+    use std::sync::Arc;
+
+    use plakous_model::{HttpRequest, HttpResponse, HttpResponseFuture, HttpTransport};
+
+    use super::*;
+    use crate::gateway::protocol::frame::{Data, Head, Trailers};
+    use crate::gateway::protocol::header::WireHeader;
+    use crate::transport::{ExchangeControl, Limits, Method, Origin, Request, host_http};
+
+    struct Carrier(Vec<Vec<u8>>);
+
+    impl HttpTransport for Carrier {
+        fn send(&self, _request: HttpRequest) -> HttpResponseFuture {
+            let body = futures_util::stream::iter(self.0.clone().into_iter().map(Ok));
+            Box::pin(async move { Ok(HttpResponse::new(200, Vec::new(), Box::pin(body))) })
+        }
+    }
+
+    async fn carrier_frames(body: impl IntoIterator<Item = Frame>) -> RelayFrames {
+        let wire: Vec<u8> = std::iter::once(Frame::Head(Head {
+            status: 200,
+            headers: Vec::new(),
+        }))
+        .chain(body)
+        .flat_map(|frame| frame.encode().unwrap())
+        .collect();
+        // Carrier chunks cut across data, trailer and terminal frame boundaries.
+        let port: Arc<dyn HttpTransport + Send + Sync> =
+            Arc::new(Carrier(wire.chunks(11).map(<[u8]>::to_vec).collect()));
+        let limits = Limits::for_streaming_inference();
+        let request = Request::new(
+            Origin::parse("https://gateway.invalid").unwrap(),
+            Method::GET,
+            "/v3/relay",
+            HeaderMap::new(),
+            Bytes::new(),
+            &limits,
+        )
+        .unwrap();
+        let control =
+            ExchangeControl::new(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        let response = host_http::execute(&port, &limits, request, control)
+            .await
+            .unwrap();
+        let mut frames = RelayFrames::new(
+            HopBody::Http(response.into_body()),
+            FrameDecoder::new(128),
+            None,
+        );
+        assert!(matches!(frames.first().await.unwrap(), Frame::Head(_)));
+        frames
+    }
+
+    fn data(seq: u64, offset: u64, bytes: &[u8]) -> Frame {
+        Frame::Data(Data {
+            seq,
+            offset,
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    fn trailers() -> Frame {
+        Frame::Trailers(Trailers {
+            headers: vec![WireHeader::new("x-fixture", b"trailer".to_vec()).unwrap()],
+        })
+    }
+
+    #[tokio::test]
+    async fn bound_carrier_decodes_data_trailers_and_complete_end() {
+        let mut frames = carrier_frames([
+            data(0, 0, b"caf\xc3"),
+            data(1, 4, b"\xa9"),
+            trailers(),
+            Frame::End(RelayEnd::Complete {}),
+        ])
+        .await;
+        assert!(
+            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Data(bytes))) if bytes == &b"caf\xc3"[..])
+        );
+        assert!(
+            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Data(bytes))) if bytes == &b"\xa9"[..])
+        );
+        assert!(
+            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Trailers(headers)))
+            if headers["x-fixture"] == "trailer")
+        );
+        assert!(frames.next().await.is_none());
+        assert!(frames.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn bound_carrier_rejects_eof_without_end() {
+        let mut frames = carrier_frames([data(0, 0, b"partial"), trailers()]).await;
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(RelayBodyFrame::Data(_)))
+        ));
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(RelayBodyFrame::Trailers(_)))
+        ));
+        assert!(matches!(
+            frames.next().await,
+            Some(Err(ErrorKind::Protocol))
+        ));
+        assert!(frames.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn bound_carrier_rejects_data_interleaved_after_trailers() {
+        let mut frames = carrier_frames([
+            data(0, 0, b"a"),
+            trailers(),
+            data(1, 1, b"b"),
+            Frame::End(RelayEnd::Complete {}),
+        ])
+        .await;
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(RelayBodyFrame::Data(_)))
+        ));
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(RelayBodyFrame::Trailers(_)))
+        ));
+        assert!(matches!(
+            frames.next().await,
+            Some(Err(ErrorKind::Protocol))
+        ));
+    }
+}

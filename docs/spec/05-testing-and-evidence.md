@@ -124,9 +124,11 @@ paperwork or source-size quota. Canonical groups:
 | tests-install | complete install profile including exclusive indexed campaigns |
 | cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: object admission and reset, protocol and store revisions, outbox redelivery, socket hibernation, fake gateway and runner, size and startup budgets; required tools are pinned and a missing tool fails the group |
 
-The opt-in `just wasm-worker` smoke runs the same Node SQL harness and
-exercises fixture-backed Responses API-key memory and durable sessions and a
-streamed v3 gateway exchange through a fake binding under local workerd.
+The `just wasm-worker` smoke runs the same Node SQL harness and exercises
+fixture-backed Responses API-key memory and durable sessions under local workerd.
+It uses a fake v3 gateway binding for six streamed routes (Anthropic Messages,
+OpenAI-compatible Chat, OpenRouter Chat, Messages and Responses, and xAI Platform)
+and a full OpenAI Responses turn in a Durable Object session.
 Missing tools are reported separately for the two parts. Neither is
 live-provider or product-platform evidence.
 

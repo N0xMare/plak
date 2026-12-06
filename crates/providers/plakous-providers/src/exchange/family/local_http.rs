@@ -119,7 +119,10 @@ impl Client {
 
     /// Binds a credential gateway without permitting upstream host Fetch.
     #[cfg(feature = "gateway-client")]
-    pub fn relayed(transport: &crate::transport::RouteTransport, limits: Limits) -> Option<Self> {
+    pub(crate) fn relayed(
+        transport: &crate::transport::RouteTransport,
+        limits: Limits,
+    ) -> Option<Self> {
         Some(Self {
             carrier: Carrier::Relay(transport.gateway()?.clone()),
             limits,

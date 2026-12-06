@@ -15,8 +15,8 @@ function useGateway(binding) {
     }
 }
 
-function gatewayCounts(binding) {
-    return binding.fetch("http://gateway.invalid/fixture-counts", {
+function gatewayCounts(binding, path = "/fixture-counts") {
+    return binding.fetch("http://gateway.invalid" + path, {
         redirect: "manual", headers: { "plak-gateway-key": gatewayKey },
     });
 }
@@ -45,7 +45,11 @@ export default {
             if (path !== "/proof") {
                 useGateway(env.GATEWAY);
                 if (path === "/provider-proof") {
-                    await run_provider_proof(gatewayKey);
+                    const before = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
+                    await run_provider_proof(gatewayKey, true);
+                    const after = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
+                    if (before !== after) throw new Error("raw credential reached the gateway relay");
+                    await run_provider_proof(gatewayKey, false);
                     return gatewayCounts(env.GATEWAY);
                 }
                 const version = await gateway_version(gatewayKey);

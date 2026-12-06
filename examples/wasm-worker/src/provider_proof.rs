@@ -2,12 +2,12 @@ use std::future::poll_fn;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use plakous::anthropic::*;
-use plakous::api_key::CredentialProviderTag;
+use plakous::anthropic::{self, *};
+use plakous::api_key::{CredentialProviderTag, StaticApiKeySource};
 use plakous::model::*;
 use plakous::openai_compat::{self, ChatProfile, Endpoint};
 use plakous::openrouter::*;
-use plakous::xai::*;
+use plakous::xai::{self, *};
 use wasm_bindgen::prelude::*;
 
 use crate::gateway_proof::custody;
@@ -18,31 +18,49 @@ const ROUTER_MODEL: &str = "vendor/model-v1:free";
 const CHAT_URL: &str = "https://compat.invalid/configured/v1";
 
 #[wasm_bindgen]
-pub async fn run_provider_proof(caller_key: String) -> std::result::Result<(), JsValue> {
+pub async fn run_provider_proof(
+    caller_key: String,
+    raw_key: bool,
+) -> std::result::Result<(), JsValue> {
     plakous::runtime::scope(
         Arc::new(WorkerRuntime::new()),
         Arc::new(UtcClock),
-        proof(caller_key),
+        proof(caller_key, raw_key),
     )
     .await
     .map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
-async fn proof(caller_key: String) -> Result<()> {
+async fn proof(caller_key: String, raw_key: bool) -> Result<()> {
     let gateway = custody(caller_key)?;
     let transport = gateway.transport();
-    let anthropic = Arc::new(gateway.key_source(
-        "anthropic-api",
-        CredentialProviderTag::AnthropicPlatform,
-        ANTHROPIC_PLATFORM_ORIGIN,
-        None,
-        (),
-    )?);
-    let listed = list_anthropic_api_models(anthropic.as_ref(), &transport).await?;
-    require(
-        listed.len() == 2 && listed[0].id == CLAUDE_SONNET_5_MODEL_ID,
-        "Messages pagination changed",
-    )?;
+    let anthropic: Arc<AnthropicKeySource> = if raw_key {
+        Arc::new(StaticApiKeySource::for_key(
+            plakous::api_key::ApiKey::new("offline-raw-key")?,
+            CredentialProviderTag::AnthropicPlatform,
+            ANTHROPIC_PLATFORM_ORIGIN,
+            None,
+            (),
+        ))
+    } else {
+        Arc::new(gateway.key_source(
+            "anthropic-api",
+            CredentialProviderTag::AnthropicPlatform,
+            ANTHROPIC_PLATFORM_ORIGIN,
+            None,
+            (),
+        )?)
+    };
+    let listed = if raw_key {
+        anthropic_api_bundled_listing()?
+    } else {
+        let listed = list_anthropic_api_models(anthropic.as_ref(), &transport).await?;
+        require(
+            listed.len() == 2 && listed[0].id == CLAUDE_SONNET_5_MODEL_ID,
+            "Messages pagination changed",
+        )?;
+        listed
+    };
     let admitted = anthropic_api_models(&listed, UtcClock.now().seconds())?;
     let sonnet = admitted
         .iter()
@@ -56,29 +74,47 @@ async fn proof(caller_key: String) -> Result<()> {
     settings.replay = ReplayDisposition::StrictEncrypted;
     settings.storage = ProviderStorageDisposition::OmittedRouteContract;
     settings.tool_choice = ToolChoice::Auto;
-    let model = AnthropicLanguageModel::configured_with_gateway(
+    let model = anthropic::configured_with_gateway(
+        &gateway,
+        Arc::new(UtcClock),
         anthropic,
         "anthropic-api",
         sonnet,
         sonnet.facts_digest().as_bytes(),
         settings,
         input_bound()?,
-        &transport,
     )
     .await?;
+    if raw_key {
+        return match call(&model, "reject raw credential").await {
+            Err(error) if error.downcast_ref::<ModelError>().is_some() => Ok(()),
+            actual => Err(format!("raw credential was not refused: {actual:?}").into()),
+        };
+    }
     exercise("Anthropic", &model).await?;
     exercise_deadline("Anthropic", &model).await?;
 
     let endpoint = Endpoint::parse(CHAT_URL)?;
     require(
-        openai_compat::connect_gateway(&gateway, endpoint.clone(), "openai-compat", "foreign")
-            .await
-            .is_err(),
+        openai_compat::connect_gateway(
+            &gateway,
+            Arc::new(UtcClock),
+            endpoint.clone(),
+            "openai-compat",
+            "foreign",
+        )
+        .await
+        .is_err(),
         "Chat accepted foreign credential binding",
     )?;
-    let chat =
-        openai_compat::connect_gateway(&gateway, endpoint, "openai-compat", "fixture-chat-pin")
-            .await?;
+    let chat = openai_compat::connect_gateway(
+        &gateway,
+        Arc::new(UtcClock),
+        endpoint,
+        "openai-compat",
+        "fixture-chat-pin",
+    )
+    .await?;
     let model = chat.configure(
         "fixture-chat",
         4096,
@@ -90,6 +126,7 @@ async fn proof(caller_key: String) -> Result<()> {
     exercise("Chat Completions", &model).await?;
     let foreign = openai_compat::connect_gateway(
         &gateway,
+        Arc::new(UtcClock),
         Endpoint::parse("https://compat.invalid/foreign/v1")?,
         "openai-compat",
         "fixture-chat-pin",
@@ -108,8 +145,9 @@ async fn proof(caller_key: String) -> Result<()> {
         "Chat dispatched outside the exact configured URL",
     )?;
 
-    let router = OpenRouterChatClient::connect_with_retention_in(
-        &gateway.custody(),
+    let router = OpenRouterChatClient::connect_gateway(
+        &gateway,
+        Arc::new(UtcClock),
         Arc::new(gateway.key_source(
             "openrouter",
             CredentialProviderTag::OpenRouterPlatform,
@@ -195,19 +233,15 @@ async fn proof(caller_key: String) -> Result<()> {
     settings.replay = ReplayDisposition::StrictEncrypted;
     settings.tool_choice = ToolChoice::Auto;
     settings.local_durability = LocalDurabilityDisposition::DurableRequired;
-    let model = Arc::new(
-        XaiPlatformModel::with_gateway(
-            authority,
-            xai,
-            input_bound()?,
-            xai_platform_selection(settings)?,
-            Arc::new(UtcClock),
-            &transport,
-            grok.facts_digest().as_bytes(),
-        )
-        .await?,
+    let model = xai::configured_with_gateway(
+        &gateway,
+        Arc::new(UtcClock),
+        authority,
+        xai,
+        input_bound()?,
+        xai_platform_selection(settings)?,
+        grok.facts_digest().as_bytes(),
     )
-    .configured()
     .await?;
     exercise("xAI", &model).await?;
     exercise_deadline("xAI", &model).await

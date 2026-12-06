@@ -23074,6 +23074,7 @@ pub fn plakous_model::FixedClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 impl core::marker::Copy for plakous_model::FixedClock
 impl plakous_model::Clock for plakous_model::FixedClock
 pub fn plakous_model::FixedClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::FixedClock::uses_scoped_wall_clock(&self) -> bool
 impl core::marker::Freeze for plakous_model::FixedClock
 impl core::marker::Send for plakous_model::FixedClock
 impl core::marker::Sync for plakous_model::FixedClock
@@ -26363,6 +26364,7 @@ pub fn plakous_model::SystemClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 impl core::marker::Copy for plakous_model::SystemClock
 impl plakous_model::Clock for plakous_model::SystemClock
 pub fn plakous_model::SystemClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::SystemClock::uses_scoped_wall_clock(&self) -> bool
 impl core::marker::Freeze for plakous_model::SystemClock
 impl core::marker::Send for plakous_model::SystemClock
 impl core::marker::Sync for plakous_model::SystemClock
@@ -27015,10 +27017,13 @@ pub const plakous_model::SUBSCRIPTION_BALANCE_PAY_AS_YOU_GO: &str
 pub const plakous_model::SUBSCRIPTION_BALANCE_PREPAID_CREDITS: &str
 pub trait plakous_model::Clock: core::marker::Send + core::marker::Sync + 'static
 pub fn plakous_model::Clock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::Clock::uses_scoped_wall_clock(&self) -> bool
 impl plakous_model::Clock for plakous_model::FixedClock
 pub fn plakous_model::FixedClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::FixedClock::uses_scoped_wall_clock(&self) -> bool
 impl plakous_model::Clock for plakous_model::SystemClock
 pub fn plakous_model::SystemClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::SystemClock::uses_scoped_wall_clock(&self) -> bool
 pub trait plakous_model::HttpTransport: plakous_model::MaybeSend + plakous_model::MaybeSync + 'static
 pub fn plakous_model::HttpTransport::send(&self, plakous_model::HttpRequest) -> plakous_model::HttpResponseFuture
 pub trait plakous_model::IdGenerator: core::marker::Send + core::marker::Sync + 'static

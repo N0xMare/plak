@@ -728,11 +728,22 @@ impl OpenRouterChatRoute {
 
     /// Uses one clock for discovery, admission, and runtime revalidation.
     #[must_use]
-    #[cfg(any(test, feature = "openrouter-test-clock"))]
+    #[cfg(any(test, feature = "openrouter-test-clock", target_arch = "wasm32"))]
     #[doc(hidden)]
     pub fn with_clock(mut self, clock: Arc<dyn plakous_model::Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn gateway_client(
+        transport: &crate::transport::RouteTransport,
+    ) -> Option<crate::exchange::family::Client> {
+        crate::exchange::family::Client::relayed(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
     }
 
     /// Returns the immutable route identity.

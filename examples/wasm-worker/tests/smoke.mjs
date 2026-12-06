@@ -116,6 +116,8 @@ async function run(mode, checkDurable) {
             assert.deepEqual(JSON.parse(providerReport), {
                 completed: 6, refused: 6, cancelled: 6, deadline: 2, wrongUrl: 1, invalid: 0,
             });
+            const direct = await fetch(local("fixture", "/counts"), { signal: AbortSignal.timeout(1000) });
+            assert.equal((await direct.json()).requests, 0, "provider routes used direct outbound Fetch");
             console.log("workerd gateway-custodied routes passed: " + providerReport);
         }
         const response = await fetch(local("proof", "/proof"), { signal: AbortSignal.timeout(15000) });
