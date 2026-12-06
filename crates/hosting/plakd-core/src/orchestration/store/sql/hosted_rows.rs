@@ -32,7 +32,7 @@ fn owner(table: &str, key: Bind<'_>) -> Result<String> {
     }
 }
 
-fn binds<'a>(values: Bindings<'a>) -> Vec<Bind<'a>> {
+fn binds(values: Bindings<'_>) -> Vec<Bind<'_>> {
     values.iter().map(|value| value.bind()).collect()
 }
 

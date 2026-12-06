@@ -854,7 +854,7 @@ impl Harness {
                         old.load(TREE).unwrap_err().kind,
                         TreeStoreErrorKind::NotInCustody
                     );
-                    current.save(&tree, current.claim()).unwrap();
+                    let _ = current.save(&tree, current.claim()).unwrap();
                     self.hosted = Some(current);
                 }
             }
@@ -948,7 +948,7 @@ fn hosted_large_tree_cells_publish_and_roll_back_with_their_rows() {
     let mut harness = Harness::new();
     let store = harness.open_hosted();
     let initial = harness.model.tree(&harness.templates, TREE, 0);
-    store.save(&initial, store.claim()).unwrap();
+    let _ = store.save(&initial, store.claim()).unwrap();
 
     let model = &mut harness.model;
     let large = format!("{}z", "aé".repeat(1_398_101));
@@ -1000,7 +1000,7 @@ fn hosted_large_tree_cells_publish_and_roll_back_with_their_rows() {
 
     // The cache from revision 1 must be replaced even though the successful
     // publication also lands at revision 1.
-    store.save(&proposed, store.claim()).unwrap();
+    let _ = store.save(&proposed, store.claim()).unwrap();
     assert!(chunk_count() > 0);
     let reopened = harness.open_hosted();
     let exact = reopened.load(TREE).unwrap().unwrap();
@@ -1019,7 +1019,7 @@ fn hosted_large_tree_cells_publish_and_roll_back_with_their_rows() {
     shrunk.commands.clear();
     shrunk.header_snapshot = initial.header_snapshot().clone();
     let shrunk = shrunk.tree(&harness.templates, TREE, 1);
-    reopened.save(&shrunk, reopened.claim()).unwrap();
+    let _ = reopened.save(&shrunk, reopened.claim()).unwrap();
     assert_eq!(chunk_count(), 0);
 }
 
@@ -1034,7 +1034,7 @@ fn hosted_chunked_request_keys_remain_unique() {
     let first = AttemptId::from_persisted("a0".to_owned());
     let second = AttemptId::from_persisted("a1".to_owned());
     model.attempts.get_mut(&first).unwrap().request_key = Some(key.clone());
-    store
+    let _ = store
         .save(&model.tree(&harness.templates, TREE, 0), store.claim())
         .unwrap();
     model.attempts.get_mut(&second).unwrap().request_key = Some(key.clone());

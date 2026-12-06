@@ -415,20 +415,19 @@ fn hosted_ddl(ddl: &str) -> String {
 }
 
 fn identity(tx: &impl HostedSql) -> Result<(String, bool), TreeStoreError> {
-    Ok(tx
-        .optional(
-            "SELECT tree_id,deleted FROM coordinator_tree WHERE singleton=1",
-            &[],
-            |row| {
-                let deleted = match row.text(1)? {
-                    "no" => false,
-                    "yes" => true,
-                    _ => return Err(crate::hosted::cloud::sql::Error::Shape),
-                };
-                Ok((row.text(0)?.to_owned(), deleted))
-            },
-        )?
-        .ok_or_else(bad_schema)?)
+    tx.optional(
+        "SELECT tree_id,deleted FROM coordinator_tree WHERE singleton=1",
+        &[],
+        |row| {
+            let deleted = match row.text(1)? {
+                "no" => false,
+                "yes" => true,
+                _ => return Err(crate::hosted::cloud::sql::Error::Shape),
+            };
+            Ok((row.text(0)?.to_owned(), deleted))
+        },
+    )?
+    .ok_or_else(bad_schema)
 }
 
 fn revision(tx: &impl HostedSql, tree_id: &str) -> Result<Option<u64>, TreeStoreError> {
