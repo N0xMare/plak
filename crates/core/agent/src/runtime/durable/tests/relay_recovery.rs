@@ -353,7 +353,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         assert_eq!(
             lock_mutex(&store.feed_records)
                 .iter()
-                .flat_map(|record| record.facts())
+                .flat_map(crate::feed::FeedRecord::facts)
                 .filter(
                     |fact| matches!(fact, crate::feed::FeedFact::OperationAdvanced {
                     operation_id, state: crate::feed::FeedOperationState::Dispatched, ..
@@ -372,7 +372,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         assert_eq!(
             lock_mutex(&store.feed_records)
                 .iter()
-                .flat_map(|record| record.facts())
+                .flat_map(crate::feed::FeedRecord::facts)
                 .filter(|fact| matches!(fact, crate::feed::FeedFact::TurnTerminal { .. }))
                 .count(),
             1,
