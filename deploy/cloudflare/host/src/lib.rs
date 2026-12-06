@@ -17,11 +17,10 @@ const WRITE_REVISION: u64 = 1;
 /// for that revision; a newer store answers `retry_later` without a write.
 const READABLE_REVISION: u64 = 1;
 
-/// Stable admission identity for each class's store.
+/// Classes that still use the placeholder admission store.
 #[wasm_bindgen]
 pub enum ObjectKind {
     Home,
-    Tree,
     Line,
 }
 
@@ -42,7 +41,6 @@ pub fn admit_object(host: Function, kind: ObjectKind) -> Result<AdmissionReply, 
     let database = DoDatabase::new(host)?;
     let app = match kind {
         ObjectKind::Home => "home",
-        ObjectKind::Tree => "tree",
         ObjectKind::Line => "line",
     };
     match admit(

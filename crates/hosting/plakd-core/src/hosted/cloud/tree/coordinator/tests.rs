@@ -12,7 +12,8 @@ use serde_json::json;
 
 use crate::hosted::cloud::sql::{Bind, NativeDatabase, Sql};
 use crate::hosted::cloud::tree::{
-    CreateTree, CreatedLine, HistorySeed, LineFacts, TopologyCall, TopologyTool, TreeProfile,
+    CommandEffect, CreateTree, CreatedLine, HistorySeed, LineFacts, TopologyCall, TopologyTool,
+    TreeProfile,
 };
 use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{

@@ -145,6 +145,12 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         self.admission.generation()
     }
 
+    /// Storage revision, including the coordinator's object protocol tables.
+    #[must_use]
+    pub fn schema_revision(&self) -> u64 {
+        self.admission.schema_revision()
+    }
+
     /// Local tree authority used with the shared TreeStore interface.
     #[must_use]
     pub fn claim(&self) -> &CustodyClaim {

@@ -3,7 +3,7 @@ use plakd_core::hosted::cloud::tree::TreeCoordinator;
 use plakd_core::orchestration::tree::TreeStoreErrorKind;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
-use crate::{AdmissionReply, DoDatabase, WRITE_REVISION};
+use crate::{AdmissionReply, DoDatabase};
 
 #[wasm_bindgen]
 pub struct TreeBinding {
@@ -31,8 +31,8 @@ impl TreeBinding {
             },
         };
         Ok(Self {
+            revision: coordinator.schema_revision(),
             coordinator: Some(coordinator),
-            revision: WRITE_REVISION,
             readable: None,
         })
     }

@@ -4160,6 +4160,10 @@ the native host on a different substrate; it is not a second runtime.
   cannot read the written revision requires a fresh hosted home.
 - **Generations, deploys and timers.** Each object records its schema
   revision and advances its durable generation in one admission row.
+  Each class uses the owning store's admission identity and storage
+  revision, including for the protocol kernel's tables. The tree object
+  admits through its tree store. The protocol codec revision is separate
+  from these storage revisions.
   The runner host instance is the object key and admitted generation in
   the form `<key>:<generation>`. The object rebuilds from its storage on
   every wake; in-memory tasks, sockets and streams are never authority.

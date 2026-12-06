@@ -8,7 +8,10 @@ use crate::hosted::sessions::projector::{
 };
 use crate::orchestration::tree::TreeStoreError;
 
-use crate::hosted::cloud::{Envelope, Expectations, Object, ObjectTransaction, RevisionCodec};
+use crate::hosted::cloud::{
+    Acknowledgement, Envelope, Expectations, Object, ObjectTransaction, Receipt, RevisionCodec,
+    Settlement, Timer,
+};
 use crate::orchestration::store::{
     DoTreeStore,
     sql::{self, HostedRows, Result, Sql as _},
@@ -47,7 +50,16 @@ pub(crate) fn protocol_error(error: crate::hosted::cloud::Error) -> TreeStoreErr
         Error::StaleGeneration => {
             TreeStoreError::not_in_custody("stale tree coordinator generation")
         }
-        Error::MessageIdInUse => TreeStoreError::corrupt("command effect is already queued"),
+        Error::MessageIdInUse => TreeStoreError {
+            kind: crate::orchestration::tree::TreeStoreErrorKind::MessageIdInUse,
+            detail: "command effect identity is already pending or settled".to_owned(),
+        },
+        Error::Operation(error) => match error.downcast::<TreeStoreError>() {
+            Ok(error) => *error,
+            Err(error) => {
+                TreeStoreError::unavailable(format!("coordinator object operation: {error}"))
+            }
+        },
         error => TreeStoreError::unavailable(format!("coordinator object protocol: {error}")),
     }
 }
@@ -189,7 +201,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
     /// refuses the whole publication. The first recorded outcome is terminal
     /// for the effect, including `OutcomeUnknown`: a later accepted or
     /// rejected receipt for it is a contradiction.
-    pub fn acknowledge_effect(
+    fn acknowledge_effect(
         &self,
         effect: &CommandEffect,
         receipt_id: &str,
@@ -197,6 +209,40 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
     ) -> std::result::Result<bool, TreeStoreError> {
         effects::receipt(&self.sql, &self.tree.tree_id, effect, receipt_id, outcome)
             .map_err(tree_error)
+    }
+
+    /// Acknowledge the exact command outbox head and bind its product
+    /// receipt in this publication. A fenced command definitively did not
+    /// start; a skipped receipt changes neither journal.
+    pub fn acknowledge_receipt(
+        &self,
+        outbox: &Object,
+        receipt: &Receipt,
+        next_retry_at: i64,
+    ) -> std::result::Result<(Acknowledgement, Option<CommandEffect>), TreeStoreError> {
+        use crate::hosted::cloud::Error;
+
+        let mut acknowledged = None;
+        let result = outbox
+            .bind(self.sql.0)
+            .and_then(|protocol| {
+                protocol.acknowledge(receipt, next_retry_at, |_, envelope, receipt| {
+                    let effect: CommandEffect = serde_json::from_value(envelope.body.clone())?;
+                    let outcome = match &receipt.settlement {
+                        Settlement::Applied(body) => serde_json::from_value(body.clone())?,
+                        Settlement::Fenced => EffectOutcome::Rejected,
+                        Settlement::AlreadyApplied => {
+                            return Err(Error::Protocol("missing original line receipt"));
+                        }
+                    };
+                    self.acknowledge_effect(&effect, &receipt.msg_id, outcome)
+                        .map_err(|error| Error::Operation(Box::new(error)))?;
+                    acknowledged = Some(effect);
+                    Ok(())
+                })
+            })
+            .map_err(protocol_error)?;
+        Ok((result, acknowledged))
     }
 
     /// Loads the saved root session row, without opening a runtime line.
@@ -456,15 +502,62 @@ impl<D: crate::hosted::cloud::sql::Database + Send + Sync> DoTreeStore<D> {
         )
     }
 
-    /// Runs object protocol work, such as redelivery reads and receipt
-    /// acknowledgement, in a transaction fenced by this tree's generation.
-    /// Tree and product rows change only through tree publications.
-    pub fn with_outbox<T>(
+    fn with_outbox<T>(
         &self,
         object: &Object,
         run: impl FnOnce(&ObjectTransaction<'_, D::Tx<'_>>) -> crate::hosted::cloud::Result<T>,
     ) -> std::result::Result<T, TreeStoreError> {
         self.read_with(|tx| run(&object.bind(tx).map_err(protocol_error)?).map_err(protocol_error))
+    }
+
+    /// Read pending envelopes and the committed receipt-pruning watermark.
+    pub fn outbox_pending(
+        &self,
+        object: &Object,
+        dst: &str,
+        limit: u32,
+    ) -> std::result::Result<(i64, Vec<Envelope>), TreeStoreError> {
+        self.with_outbox(object, |protocol| {
+            Ok((protocol.ack_watermark(dst)?, protocol.pending(dst, limit)?))
+        })
+    }
+
+    /// Read current-generation timers without claiming or deleting them.
+    pub fn outbox_due(
+        &self,
+        object: &Object,
+        now: i64,
+        limit: u32,
+    ) -> std::result::Result<Vec<Timer>, TreeStoreError> {
+        self.with_outbox(object, |protocol| protocol.due_timers(now, limit))
+    }
+
+    /// Earliest durable timer, to be published as the platform alarm.
+    #[allow(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method item cannot bind the database transaction lifetime"
+    )]
+    pub fn outbox_next_alarm(
+        &self,
+        object: &Object,
+    ) -> std::result::Result<Option<i64>, TreeStoreError> {
+        self.with_outbox(object, |protocol| protocol.next_alarm())
+    }
+
+    /// Only reschedule a still-pending outbox head; do not settle it.
+    pub fn reschedule_redelivery(
+        &self,
+        object: &Object,
+        dst: &str,
+        seq: i64,
+        deadline: i64,
+    ) -> std::result::Result<bool, TreeStoreError> {
+        self.read_with(|tx| {
+            object
+                .bind(tx)
+                .and_then(|protocol| protocol.retry_at(dst, seq, deadline))
+                .map_err(protocol_error)
+        })
     }
 
     /// Loads a committed root row in the current coordinator generation.

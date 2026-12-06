@@ -49,6 +49,8 @@ pub enum TreeStoreErrorKind {
     },
     /// Rows came back that do not decode as a tree.
     Corrupt,
+    /// The command's message identity is already pending or settled.
+    MessageIdInUse,
     /// The store was opened by a newer build and could not be admitted.
     NewerRevision {
         /// Stored format revision.

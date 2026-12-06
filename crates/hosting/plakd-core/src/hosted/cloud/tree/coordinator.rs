@@ -8,9 +8,7 @@ use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStore, TreeStoreError,
 };
 
-use super::{
-    CommandEffect, EffectOutcome, LineControl, Submission, TreeDelivery, TreeFrame, TreeRequest,
-};
+use super::{LineControl, Submission, TreeDelivery, TreeFrame, TreeRequest};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
@@ -60,6 +58,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         self.store.generation()
     }
 
+    /// Admitted Tree storage revision, distinct from the wire codec revision.
+    pub fn schema_revision(&self) -> u64 {
+        self.store.schema_revision()
+    }
+
     /// Apply one stream batch in order. An error leaves earlier receipts
     /// committed and retryable under their original sequence.
     pub fn deliver(
@@ -88,7 +91,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         },
                         |_, frame, _| self.apply(tx, tree, frame, now).map_err(operation),
                     )
-                    .map_err(transition_error)
+                    .map_err(product::protocol_error)
             })?;
             let stop = !matches!(delivery, Delivery::Receipt(_));
             replies.push(delivery);
@@ -177,67 +180,55 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// one publication. A fenced command is never queued again.
     pub fn acknowledge(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
         self.store.update_with(|tx, tree| {
-            self.object
-                .bind(tx)
-                .map_err(product::protocol_error)?
-                .acknowledge(receipt, now, |_, frame, receipt| {
-                    self.reconcile(tx, tree, frame, receipt, now)
-                        .map_err(operation)
-                })
-                .map_err(transition_error)
+            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+            // Dispatch on the committed outbox head, not on untrusted receipt contents.
+            let head = protocol
+                .pending(&receipt.stream.dst, 1)
+                .map_err(product::protocol_error)?;
+            if head
+                .first()
+                .is_some_and(|frame| frame.seq == receipt.seq && frame.body.get("op").is_some())
+            {
+                return protocol
+                    .acknowledge(receipt, now, |_, frame, receipt| {
+                        self.reconcile_control(tx, tree, frame, receipt, now)
+                            .map_err(operation)
+                    })
+                    .map_err(product::protocol_error);
+            }
+            let (result, effect) = ProductTransaction::new(tx, tree).acknowledge_receipt(
+                &self.object,
+                receipt,
+                now,
+            )?;
+            if matches!(receipt.settlement, Settlement::Fenced)
+                && let Some(effect) = effect
+            {
+                tree.withdraw_command(&effect.command.command_id);
+                if effect.command.kind == AgentCommandKind::Start {
+                    tree.hosted_line_refused(&effect.command.recipient);
+                    self.settle_waits(tx, tree, now)?;
+                }
+            }
+            Ok(result)
         })
-    }
-
-    fn reconcile(
-        &self,
-        tx: &D::Tx<'_>,
-        tree: &mut ProductAgentTree,
-        frame: &Envelope,
-        receipt: &Receipt,
-        now: i64,
-    ) -> Result<()> {
-        if frame.body.get("op").is_some() {
-            return self.reconcile_control(tx, tree, frame, receipt, now);
-        }
-        let effect: CommandEffect = decode(&frame.body)?;
-        let outcome = match &receipt.settlement {
-            Settlement::Applied(body) => decode(body)?,
-            Settlement::Fenced => EffectOutcome::Rejected,
-            Settlement::AlreadyApplied => {
-                return Err(TreeStoreError::corrupt("missing original line receipt"));
-            }
-        };
-        ProductTransaction::new(tx, tree).acknowledge_effect(&effect, &receipt.msg_id, outcome)?;
-        if matches!(receipt.settlement, Settlement::Fenced) {
-            tree.withdraw_command(&effect.command.command_id);
-            if effect.command.kind == AgentCommandKind::Start {
-                tree.hosted_line_refused(&effect.command.recipient);
-                self.settle_waits(tx, tree, now)?;
-            }
-        }
-        Ok(())
     }
 
     /// Consume due local wait timers and read due outbox heads. The RPCs
     /// must run outside the local transaction; only their receipt acks settle.
     pub fn alarm(&self, now: i64) -> Result<Vec<TreeDelivery>> {
-        let timers = self.store.with_outbox(&self.object, |protocol| {
-            protocol.due_timers(now, BATCH_LIMIT as u32)
-        })?;
+        let timers = self
+            .store
+            .outbox_due(&self.object, now, BATCH_LIMIT as u32)?;
         let mut pending = Vec::new();
         for timer in timers {
             match &timer.effect {
                 DueTimer::Redelivery { dst, seq } => {
-                    if let Some(delivery) = self.store.with_outbox(&self.object, |protocol| {
-                        let ack = protocol.ack_watermark(dst)?;
-                        Ok(protocol
-                            .pending(dst, 1)?
-                            .into_iter()
-                            .next()
-                            .filter(|frame| frame.seq == *seq)
-                            .map(|envelope| TreeDelivery { envelope, ack }))
-                    })? {
-                        pending.push(delivery);
+                    let (ack, frames) = self.store.outbox_pending(&self.object, dst, 1)?;
+                    if let Some(envelope) =
+                        frames.into_iter().next().filter(|frame| frame.seq == *seq)
+                    {
+                        pending.push(TreeDelivery { envelope, ack });
                     }
                 }
                 DueTimer::Local {
@@ -256,19 +247,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// Postpone a still-pending delivery after a transport failure.
     pub fn retry_at(&self, dst: &str, seq: i64, deadline: i64) -> Result<bool> {
-        self.store.with_outbox(&self.object, |protocol| {
-            protocol.retry_at(dst, seq, deadline)
-        })
+        self.store
+            .reschedule_redelivery(&self.object, dst, seq, deadline)
     }
 
     /// Time to program the platform alarm after the transaction commits.
-    #[allow(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method item cannot bind the database transaction lifetime"
-    )]
     pub fn next_alarm(&self) -> Result<Option<i64>> {
-        self.store
-            .with_outbox(&self.object, |protocol| protocol.next_alarm())
+        self.store.outbox_next_alarm(&self.object)
     }
 
     /// Verify that an ephemeral observation came from a bound Line.
@@ -350,16 +335,6 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T> {
 
 fn operation(error: TreeStoreError) -> Error {
     Error::Operation(Box::new(error))
-}
-
-fn transition_error(error: Error) -> TreeStoreError {
-    match error {
-        Error::Operation(error) => match error.downcast::<TreeStoreError>() {
-            Ok(error) => *error,
-            Err(error) => product::protocol_error(Error::Operation(error)),
-        },
-        error => product::protocol_error(error),
-    }
 }
 
 fn refusal(code: TopologyErrorCode, message: String) -> Result<Value> {
