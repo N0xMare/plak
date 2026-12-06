@@ -84,6 +84,15 @@ Anthropic and xAI routes take a reviewed model and require a template effort
 that model publishes; they bound input at the model's working window (below
 its long-context price threshold) and output at its own limit.
 
+Claude, Codex and SuperGrok subscription lines use the login the gateway
+holds for the account: the gateway keeps the tokens, the refresh and the
+compatibility consent, and the line refuses an account whose gateway facts
+do not show current consent to the pinned notice. Claude takes an enrolled
+model; Codex and SuperGrok read their catalogs through the gateway. Every
+subscription catalog read, refresh and inference dispatch takes a permit
+from one request gate per Line object, so its
+allowances span the object's turns until workerd evicts it.
+
 The line builds its agent from Home's settings revision recorded at tree
 create (`Home.settingsAt`): the node's template supplies effort, the
 settings prompt is compiled into the harness plan, `max_model_rounds`

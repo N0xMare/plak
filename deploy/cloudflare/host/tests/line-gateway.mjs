@@ -1,6 +1,6 @@
 // Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
-// Anthropic Messages and xAI Responses over relay frames with a synthetic
-// upstream. Counters live in this service, so they survive Line object
+// Anthropic Messages, xAI Responses and the Claude, Codex and SuperGrok
+// subscription routes over relay frames with a synthetic upstream. Counters live in this service, so they survive Line object
 // resets. No real credential or network is used.
 const encoder = new TextEncoder();
 const json = value => encoder.encode(JSON.stringify(value));
@@ -9,14 +9,26 @@ const binding = "11".repeat(32);
 const caller = "offline-line-gateway";
 const model = "vendor/model-v1";
 const origin = "https://openrouter.ai/api/v1";
-const counts = { facts: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
+const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
     routes: [], models: [] };
 // Each account's exact inference endpoint.
 const inference = new Map([
     ["openrouter", origin + "/chat/completions"],
     ["anthropic", "https://api.anthropic.com/v1/messages"],
     ["xai-api", "https://api.x.ai/v1/responses"],
+    ["claude", "https://api.anthropic.com/v1/messages?beta=true"],
+    ["codex", "https://chatgpt.com/backend-api/codex/responses"],
+    ["grok", "https://cli-chat-proxy.grok.com/v1/responses"],
 ]);
+// Ready subscription logins a gateway holds: the wire facts the facade's
+// subscription custodian answers for the custody tests' seeded fixture logins
+// (`subscriptions::state::tests::child_catalog`), so each identity digest is
+// the route's own derivation of its wire identity. Consent is current.
+const subscriptions = {
+    claude: {"selection": "8222dca15283e3317025eda59a61ff4bba8c9481b4293024aa2d2613513121b2", "identity": {"account_binding": "abb01437be49f81ab9e62e6475d2cac86499142eae3d4ff5f490f10e9a4df32c", "credential_authority": "ebb0b8fe54cb45c61676eaeea82120cbd482ff81ae38fb9ea2cfe6af31e9bab9", "email": null, "plan": null}, "profile": {"consent": "current", "contract_revision": "anthropic.claude.oauth.notice.2026-08-20.r1", "id": "anthropic.claude.oauth.compat.2026-09-22.r2", "review_expires_at_unix_ms": null}, "wire_identity": {"claude_account_uuid": "12345678-1234-4234-8234-123456789abc", "claude_device_id": "65daf5602500a87377439eae8a3c3a225a3e340ec833199a03e74ca703c3b5fb"}},
+    codex: {"selection": "98bc175c9fe8b76e1cba0cf51f34b2faf534c3328c7416cc6bd420a918776511", "identity": {"account_binding": "bca3d3a6eee9b187568b4dd2c555d546580862757e8644ddad1d54de09007baf", "credential_authority": "404333c7c1ccd1bfbd7f3a8aa19ccdc2689394288a03e34d92d2aef0ea250708", "email": null, "plan": null}, "profile": {"consent": "current", "contract_revision": "openai.codex.compat.notice.2026-07-31.r1", "id": "openai.codex.compat.2026-07-31.r1", "review_expires_at_unix_ms": null}, "wire_identity": {}},
+    grok: {"selection": "f7a4d24d9671e19e4646322934094a5ca11b3533b4695e6229d018f2edc5d979", "identity": {"account_binding": "85dbcf5cacb2c589ee01691043b7d3d2bfdf8a61970c8039985672850cb9a1c0", "credential_authority": "1ef7ebd7a11a2cd5917c7077fb29322d9f6306c79b487c16a6509f6a951b883d", "email": null, "plan": null}, "profile": {"consent": "current", "contract_revision": "xai.grok.compat.notice.2026-07-31.r1", "id": "xai.grok.compat.2026-07-31.r1", "review_expires_at_unix_ms": null}, "wire_identity": {"grok_authority_id": "plak-native-xai-route:e94245e878a1b73325b8e97068101069f3bb7c017bbbb326016322774e8b5440", "grok_selection_epoch": "QChEsrZ2yY2oz3v5EKGF4-ZNYYYrBDG1Hv4ZCmXgBbo", "grok_subject": "fixture-grok-subject"}},
+};
 const reservations = new Map();
 const streams = new Set();
 let nextId = 0;
@@ -39,6 +51,10 @@ function dataFrame(seq, offset, bytes) {
 }
 
 const catalogs = new Map([
+    ["https://cli-chat-proxy.grok.com/v1/models", {
+        object: "list", data: [{ id: "grok-4.6", object: "model", created: 1, owned_by: "xai",
+            contextWindow: 256000 }],
+    }],
     [origin + "/models", {
         data: [{ id: model, canonical_slug: model, context_length: 8192,
             supported_parameters: ["tools", "tool_choice"] }], links: {}, total_count: 1,
@@ -50,7 +66,24 @@ const catalogs = new Map([
     }],
 ]);
 
+// One Direct Codex model with a low effort, as the Codex catalog lists it.
+const codexCatalog = { models: [{
+    slug: "gpt-5.6-luna", visibility: "list", priority: 1, supported_in_api: true, tool_mode: "direct",
+    supported_reasoning_levels: [{ effort: "low" }], shell_type: "shell_command", input_modalities: ["text"],
+    context_window: 272000, max_context_window: 1000000, effective_context_window_percent: 95,
+    auto_compact_token_limit: 240000,
+}] };
+
 function facts(account) {
+    const login = subscriptions[account];
+    if (login) {
+        return {
+            account, instance, observed_at_unix_ms: Date.now(),
+            credential: { status: "ready", generation: 1, access_expires_at_unix_ms: Date.now() + 3_600_000,
+                selection_epoch_digest: login.selection },
+            identity: login.identity, wire_identity: login.wire_identity, profile: login.profile, key: null,
+        };
+    }
     return {
         account, instance, observed_at_unix_ms: Date.now(),
         credential: { status: "ready", generation: 1, access_expires_at_unix_ms: null, selection_epoch_digest: null },
@@ -184,6 +217,13 @@ export default {
             if (accounts.length !== 1 || !inference.has(accounts[0])) return invalid("facts account");
             return Response.json({ facts: accounts.map(facts) });
         }
+        // A conditional refresh of a login that is not due answers its facts.
+        if (url.pathname === "/v3/refresh") {
+            const { account, mode } = await request.json();
+            counts.refreshes++;
+            if (!subscriptions[account] || !["if_due", "after_rejection"].includes(mode?.mode)) return invalid("refresh");
+            return Response.json({ facts: facts(account) });
+        }
         if (url.pathname === "/v3/reserve") {
             const { account, operation, attempt } = await request.json();
             const id = "00000000-0000-4000-8000-" + String(++nextId).padStart(12, "0");
@@ -203,11 +243,13 @@ export default {
         const decoder = new TextDecoder();
         const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
         const body = decoder.decode(bytes.slice(4 + size));
-        if (!inference.has(envelope.account) || envelope.expected.account_binding !== binding) {
+        const expected = subscriptions[envelope.account]?.identity.account_binding ?? binding;
+        if (!inference.has(envelope.account) || envelope.expected.account_binding !== expected) {
             return invalid("custody envelope");
         }
-        if (envelope.method === "GET" && envelope.account === "openrouter") {
-            const catalog = catalogs.get(envelope.url);
+        if (envelope.method === "GET") {
+            const catalog = envelope.url.startsWith("https://chatgpt.com/backend-api/codex/models?")
+                ? codexCatalog : catalogs.get(envelope.url);
             if (!catalog) return invalid("catalog " + envelope.url);
             return response(200, "application/json", [JSON.stringify(catalog)], false);
         }
@@ -223,13 +265,15 @@ export default {
             if (selected.stream !== true || typeof selected.model !== "string" || typeof text !== "string") {
                 return invalid(envelope.account + " lowering");
             }
-            if (envelope.account === "xai-api" && selected.store !== false) return invalid("xai storage");
+            if (["xai-api", "codex", "grok"].includes(envelope.account) && selected.store !== false) {
+                return invalid(envelope.account + " storage");
+            }
             counts.dispatches++;
             counts.prompts.push(text);
             counts.routes.push(envelope.account);
             counts.models.push(selected.model);
             reservations.delete(id);
-            return envelope.account === "anthropic"
+            return ["anthropic", "claude"].includes(envelope.account)
                 ? response(200, "text/event-stream", messagesEvents(selected.model, "echo " + text), false)
                 : response(200, "text/event-stream", responsesEvents(selected.model, "echo " + text), false);
         }

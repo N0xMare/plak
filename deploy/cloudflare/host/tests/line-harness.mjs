@@ -52,6 +52,9 @@ const SETTINGS = {
         root: template("openrouter", "vendor/model-v1"),
         anthropic: template("anthropic", "claude-sonnet-5", "low"),
         xai: template("xai-api", "grok-4.6", "low"),
+        claude: template("claude", "claude-sonnet-5", "low"),
+        codex: template("codex", "gpt-5.6-luna", "low"),
+        grok: template("grok", "grok-4.6", "low"),
     },
     prompts: { variant: "parity" }, principals: [], subagents: false, max_model_rounds: 8,
     compaction_enabled: false,
@@ -333,8 +336,9 @@ export const line = {
     },
 };
 
-// One Anthropic Messages turn and one xAI Responses turn over gateway v3
-// custody: each line configures its route from its template, dispatches
+// One turn on each hosted API-key and subscription route over gateway v3
+// custody: Anthropic and Claude Messages, xAI, Codex and SuperGrok
+// Responses. Each line configures its route from its template, dispatches
 // once, streams live text to Home and settles one completed terminal.
 export const providers = {
     async test(_ctrl, env) {
@@ -346,6 +350,9 @@ export const providers = {
         const routes = [
             ["anthropic", "anthropic", "claude-sonnet-5", "hello claude"],
             ["xai", "xai-api", "grok-4.6", "hello grok"],
+            ["claude", "claude", "claude-sonnet-5", "hello claude subscription"],
+            ["codex", "codex", "gpt-5.6-luna", "hello codex"],
+            ["grok", "grok", "grok-4.6", "hello supergrok"],
         ];
         for (const [template, account, model, prompt] of routes) {
             const operation = `tree:t1:${template}:create`;

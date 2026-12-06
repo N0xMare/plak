@@ -41,6 +41,10 @@ use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CreateSessionOutcome, CreateSessionRequest,
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
+use plakous::subscriptions::{
+    InMemorySubscriptionRequestGate, NativeProvider, SubscriptionRequestGate,
+    SubscriptionRequestLimits, gateway_route_selection,
+};
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 use plakous::xai::{
     XaiApiModel, XaiApiModelStatus, XaiPlatformApiKeyAuthority, XaiPlatformKeySource,
@@ -83,6 +87,9 @@ struct Host {
     /// The actor this host serves, for detached outbox flushes.
     actor: std::cell::OnceCell<std::rc::Weak<LineActor<Host>>>,
     runners: RunnerConfig,
+    /// This activation's subscription request gate: every catalog read,
+    /// refresh and inference dispatch of a subscription route, across turns.
+    subscription_gate: Arc<dyn SubscriptionRequestGate>,
 }
 
 /// A configuration no retry can change.
@@ -143,6 +150,7 @@ impl LineHost for Host {
             configure(
                 &self.gateway_key,
                 self.runtime.clone(),
+                self.subscription_gate.clone(),
                 binding,
                 &settings,
                 &self.topology,
@@ -297,9 +305,14 @@ impl LineHost for Host {
 /// the custody client; nothing falls back to direct Fetch. The settings
 /// template supplies effort, the prompt and the turn bounds; the route
 /// supplies the output bound; the tree supplies the granted tools.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the line's host inputs are distinct and each is used once"
+)]
 async fn configure(
     gateway_key: &str,
     runtime: Arc<WorkerRuntime>,
+    subscription_gate: Arc<dyn SubscriptionRequestGate>,
     binding: &LineBinding,
     settings: &HostedSettings,
     topology: &TopologyPort,
@@ -328,6 +341,17 @@ async fn configure(
                 .efforts()
                 .to_vec(),
         ),
+        Vertical::Claude if plakous::anthropic::claude_enrollment(&binding.model).is_none() => {
+            return Err(refused(
+                "model is not an enrolled Claude subscription model",
+            ));
+        }
+        Vertical::Grok if plakous::xai::grok_max_output_tokens(&binding.model).is_none() => {
+            return Err(refused("model is not an enrolled Grok subscription model"));
+        }
+        // The subscription catalog, read through the gateway, admits the
+        // model and its efforts when the route configures.
+        Vertical::Claude | Vertical::Codex | Vertical::Grok => None,
         _ => return Err(refused("this account's route is not hosted yet")),
     };
     let line = construct::resolve(settings, binding, account.clone()).map_err(refused)?;
@@ -341,7 +365,7 @@ async fn configure(
     let gateway = GatewayCustody::with_http_transport(
         Arc::new(GatewayBindingTransport),
         SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
-        |_| None,
+        credential_headers,
     )
     .map_err(transient)?;
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
@@ -377,12 +401,21 @@ async fn configure(
         model: &binding.model,
         effort: line.effort,
         tools: presented,
+        subscription_gate,
+        lineage: if binding.spawned_child {
+            SessionLineage::SpawnedChild
+        } else {
+            SessionLineage::Root
+        },
     };
     // Gateway custody, credential facts and discovery may recover.
     let configured = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
         Vertical::Anthropic => anthropic(route).await,
         Vertical::XaiApi => xai(route).await,
+        Vertical::Claude => claude(route).await,
+        Vertical::Codex => codex(route).await,
+        Vertical::Grok => grok(route).await,
         _ => openrouter(route).await,
     }
     .map_err(|error| transient(&error))?;
@@ -431,6 +464,8 @@ struct Route<'a> {
     model: &'a str,
     effort: Option<ReasoningEffort>,
     tools: Vec<ConfiguredTool>,
+    subscription_gate: Arc<dyn SubscriptionRequestGate>,
+    lineage: SessionLineage,
 }
 
 fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
@@ -450,6 +485,7 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         model,
         effort,
         tools,
+        ..
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
         .ok_or_else(|| host_error("model is not a reviewed OpenAI Platform model"))?;
@@ -573,6 +609,7 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
         model,
         effort,
         tools,
+        ..
     } = route;
     let model = AnthropicApiModel::bundled(model)?;
     let window = model
@@ -619,6 +656,7 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         model,
         effort,
         tools,
+        ..
     } = route;
     let model = xai_model(model).ok_or_else(|| host_error("model is not a reviewed xAI model"))?;
     let window = model.working_window();
@@ -664,6 +702,215 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     .await?)
 }
 
+/// The credential header names the gateway injects for each subscription
+/// account kind; API-key routes resolve no credential fields here.
+fn credential_headers(kind: &str) -> Option<&'static [&'static str]> {
+    use plakous::gateway::pins::{anthropic, openai, xai};
+    match kind {
+        "claude" => Some(anthropic::CLAUDE_CREDENTIAL_HEADERS),
+        "codex" => Some(openai::CODEX_CREDENTIAL_HEADERS),
+        "grok" => Some(xai::SUPERGROK_CREDENTIAL_HEADERS),
+        _ => None,
+    }
+}
+
+/// The per-activation subscription request allowances. The gate lives as
+/// long as the Line object, so its counts span every turn of the
+/// activation: sized for several root turns at the round ceiling, each round
+/// at most one full envelope of input, with the native turn's replay
+/// reserve. An exhausted gate refuses until the object is evicted.
+fn subscription_limits() -> Result<SubscriptionRequestLimits, JsError> {
+    const INFERENCE: u32 = 4_096;
+    const ROUND_INPUT_LIABILITY: u64 = 8_000_000;
+    SubscriptionRequestLimits::new(
+        64,
+        64,
+        INFERENCE,
+        u64::from(INFERENCE) * ROUND_INPUT_LIABILITY,
+        None,
+        64,
+    )
+    .map_err(js_error)
+}
+
+/// The provider behavior shared by the subscription routes: the template's
+/// effort, local tools only, no provider storage, the route's own
+/// integration contract as retention, and the dialect choices of `shape`.
+fn subscription_selection(
+    provider: NativeProvider,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+    tools: Vec<ConfiguredTool>,
+    SubscriptionShape {
+        summary,
+        include,
+        cache,
+        output_bound,
+        storage,
+    }: SubscriptionShape,
+) -> Result<SelectedProviderConfiguration, HostError> {
+    let route = gateway_route_selection(provider, model)?;
+    let retention = RetentionDisposition::RouteContract {
+        profile: route.integration_profile().clone(),
+        revision: route.integration_revision().clone(),
+    };
+    Ok(SelectedProviderConfiguration::new(
+        route,
+        ProviderBehaviorConfiguration {
+            processing_tier: ProcessingTierDisposition::Standard,
+            tool_mode: ToolPresentationMode::Direct,
+            reasoning_effort: effort_disposition(effort),
+            reasoning_summary: summary,
+            reasoning_include: include,
+            replay: ReplayDisposition::StrictEncrypted,
+            cache,
+            tools,
+            hosted_tools: Vec::new(),
+            tool_choice: ToolChoice::Auto,
+            parallel_tools: ParallelToolDisposition::Disabled,
+            output: OutputPolicy::default(),
+            output_bound,
+            storage,
+            retention,
+            response_state: ResponseStateDisposition::Stateless,
+            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+            local_durability: LocalDurabilityDisposition::DurableRequired,
+        },
+    )?)
+}
+
+/// The dialect choices that differ between subscription routes.
+struct SubscriptionShape {
+    summary: ReasoningSummaryDisposition,
+    include: ReasoningIncludeDisposition,
+    cache: CachePolicy,
+    output_bound: OutputBoundDisposition,
+    storage: ProviderStorageDisposition,
+}
+
+/// Claude subscription Messages for an enrolled model, with required prompt
+/// caching, bounded by the model's enrolled output limit.
+async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+        subscription_gate,
+        lineage,
+    } = route;
+    let output = NonZeroU32::new(plakous::anthropic::claude_max_output_tokens(model))
+        .ok_or_else(|| host_error("model has no output limit"))?;
+    let selected = subscription_selection(
+        NativeProvider::Claude,
+        model,
+        effort,
+        tools,
+        SubscriptionShape {
+            summary: ReasoningSummaryDisposition::Omit,
+            include: ReasoningIncludeDisposition::Omit,
+            cache: CachePolicy::Enabled {
+                requirement: CapabilityRequirement::Required,
+            },
+            output_bound: OutputBoundDisposition::Enforced(output),
+            storage: ProviderStorageDisposition::OmittedRouteContract,
+        },
+    )?;
+    Ok(plakous::subscriptions::claude_with_gateway(
+        gateway,
+        utc,
+        account.as_str(),
+        subscription_gate,
+        &selected,
+        lineage,
+    )
+    .await?)
+}
+
+/// Codex subscription Responses for a catalog-admitted model, stateless with
+/// encrypted reasoning replay; the route carries no output bound.
+async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+        subscription_gate,
+        ..
+    } = route;
+    let selected = subscription_selection(
+        NativeProvider::Codex,
+        model,
+        effort,
+        tools,
+        SubscriptionShape {
+            summary: if effort.is_some() {
+                ReasoningSummaryDisposition::Auto
+            } else {
+                ReasoningSummaryDisposition::Omit
+            },
+            include: ReasoningIncludeDisposition::EncryptedContent,
+            cache: CachePolicy::Disabled,
+            output_bound: OutputBoundDisposition::NoRequestBound,
+            storage: ProviderStorageDisposition::DisabledOnWire,
+        },
+    )?;
+    Ok(plakous::subscriptions::codex_with_gateway(
+        gateway,
+        utc,
+        account.as_str(),
+        subscription_gate,
+        &selected,
+    )
+    .await?)
+}
+
+/// `SuperGrok` subscription Responses for a catalog-admitted model, stateless
+/// with encrypted reasoning replay, bounded by its enrolled output limit.
+async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    /// The product's Responses output ceiling for subscription routes.
+    const RESPONSE_OUTPUT_CEILING: u32 = 32_768;
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        effort,
+        tools,
+        subscription_gate,
+        ..
+    } = route;
+    let output = plakous::xai::grok_max_output_tokens(model)
+        .map(|ceiling| ceiling.min(RESPONSE_OUTPUT_CEILING))
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| host_error("model has no enrolled output limit"))?;
+    let selected = subscription_selection(
+        NativeProvider::Xai,
+        model,
+        effort,
+        tools,
+        SubscriptionShape {
+            summary: ReasoningSummaryDisposition::Concise,
+            include: ReasoningIncludeDisposition::EncryptedContent,
+            cache: CachePolicy::Disabled,
+            output_bound: OutputBoundDisposition::Enforced(output),
+            storage: ProviderStorageDisposition::DisabledOnWire,
+        },
+    )?;
+    Ok(plakous::subscriptions::grok_with_gateway(
+        gateway,
+        utc,
+        account.as_str(),
+        subscription_gate,
+        &selected,
+    )
+    .await?)
+}
+
 /// OpenRouter Chat with strict retention for a discovered model, bounded by
 /// the route's reported output and input limits.
 async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
@@ -674,6 +921,7 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
         model,
         effort,
         tools,
+        ..
     } = route;
     let authority = OpenRouterCredentialBinding::platform(
         "plak.openrouter",
@@ -801,6 +1049,10 @@ impl LineObject {
             topology,
             actor: std::cell::OnceCell::new(),
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
+            subscription_gate: Arc::new(InMemorySubscriptionRequestGate::new(
+                subscription_limits()?,
+                runtime.clone(),
+            )),
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));

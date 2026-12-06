@@ -63,6 +63,14 @@ impl Runtime for WorkerRuntime {
     }
 }
 
+/// The subscription gate's elapsed time: the runtime's clamped monotonic
+/// clock, never `std::time::Instant`, which workerd does not provide.
+impl plakous::subscriptions::SubscriptionGateClock for WorkerRuntime {
+    fn now(&self) -> Duration {
+        Runtime::now(self)
+    }
+}
+
 struct Task {
     abort: AbortHandle,
     finished: Rc<Cell<bool>>,
