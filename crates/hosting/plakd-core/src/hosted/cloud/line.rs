@@ -290,6 +290,12 @@ const SCHEMA: &[(&str, &str)] = &[
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), count INTEGER NOT NULL)",
     ),
     (
+        "line_configure_retry",
+        "CREATE TABLE line_configure_retry(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), attempts INTEGER NOT NULL,
+        not_before INTEGER NOT NULL)",
+    ),
+    (
         "line_topology",
         "CREATE TABLE line_topology(
         call TEXT PRIMARY KEY, reply TEXT) WITHOUT ROWID",
@@ -975,6 +981,68 @@ pub fn back_off<S: Sql>(
     );
     defer_drive(protocol, at)?;
     Ok(Backoff::RetryAt(at))
+}
+
+/// Backs a transient configure failure off without counting it toward the
+/// refusal bound: an outage of the settings read, gateway or discovery never
+/// ends a line. The delay doubles up to `LINE_RETRY_MS.1`, and the drive
+/// timer and the earliest next attempt move together.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn defer_configure<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<i64> {
+    require_state(protocol)?;
+    let tx = protocol.sql();
+    let attempts = tx
+        .optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("attempts"),
+                " FROM line_configure_retry"
+            ),
+            &[],
+            |row| row.i64(0),
+        )?
+        .unwrap_or(0)
+        .saturating_add(1);
+    let (first, cap) = LINE_RETRY_MS;
+    let shift = u32::try_from(attempts - 1).unwrap_or(u32::MAX).min(16);
+    let at = now.saturating_add(first.saturating_mul(1_i64 << shift).min(cap));
+    tx.run(
+        "INSERT INTO line_configure_retry VALUES(1,?1,?2)
+         ON CONFLICT(singleton) DO UPDATE SET attempts=excluded.attempts,
+         not_before=excluded.not_before",
+        &[I64(attempts), I64(at)],
+    )?;
+    defer_drive(protocol, at)?;
+    Ok(at)
+}
+
+/// The earliest time the next configure may run after a transient failure.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn configure_not_before<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<i64>> {
+    Ok(protocol.sql().optional(
+        concat!(
+            "SELECT ",
+            sql_i64!("not_before"),
+            " FROM line_configure_retry"
+        ),
+        &[],
+        |row| row.i64(0),
+    )?)
+}
+
+/// Clears the transient configure backoff after a configure succeeds.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn clear_configure_retry<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
+    protocol
+        .sql()
+        .run("DELETE FROM line_configure_retry", &[])?;
+    Ok(())
 }
 
 /// Clears the consecutive-failure count after a start or reopen succeeds.

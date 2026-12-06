@@ -1,3 +1,8 @@
+#![expect(
+    clippy::redundant_closure,
+    reason = "a function path cannot name the transaction's higher-ranked lifetime"
+)]
+
 use std::cell::{Cell, RefCell};
 
 use futures_channel::oneshot;
@@ -17,6 +22,8 @@ struct FakeHost {
     gate: RefCell<Option<oneshot::Receiver<()>>>,
     delivered: RefCell<Vec<String>>,
     flush_wakes: Cell<u32>,
+    now: Cell<i64>,
+    configures: Cell<u32>,
 }
 
 impl LineHost for FakeHost {
@@ -27,14 +34,15 @@ impl LineHost for FakeHost {
     }
 
     fn now_ms(&self) -> i64 {
-        100
+        self.now.get()
     }
 
     fn configure<'a>(
         &'a self,
         _: &'a LineBinding,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>> {
-        Box::pin(async { Err(ConfigureFailure::Refused("not under test".to_owned())) })
+        self.configures.set(self.configures.get() + 1);
+        Box::pin(async { Err(ConfigureFailure::Transient("gateway unreachable".into())) })
     }
 
     fn seed<'a>(
@@ -101,6 +109,8 @@ fn actor(gate: oneshot::Receiver<()>) -> LineActor<FakeHost> {
         gate: RefCell::new(Some(gate)),
         delivered: RefCell::new(Vec::new()),
         flush_wakes: Cell::new(0),
+        now: Cell::new(100),
+        configures: Cell::new(0),
     };
     let sessions = SessionBackend::memory()
         .and_then(AgentSessions::new)
@@ -154,4 +164,36 @@ fn a_served_topology_call_asks_for_a_detached_flush() {
     assert!(actor.serve_topology().now_or_never().is_none());
     assert_eq!(actor.host().flush_wakes.get(), 1);
     assert!(actor.host().delivered.borrow().is_empty());
+}
+
+#[test]
+fn transient_configure_failures_back_off_and_never_refuse() {
+    let (_open, gate) = oneshot::channel();
+    let actor = actor(gate);
+    let mut previous = None;
+    for attempt in 1..=20 {
+        let not_before = actor
+            .transaction(|protocol| super::super::configure_not_before(protocol))
+            .unwrap();
+        // A wake before the durable retry time does not configure.
+        if let Some(not_before) = not_before {
+            actor.host().now.set(not_before - 1);
+            assert!(actor.drive().now_or_never().is_some());
+            assert_eq!(actor.host().configures.get(), attempt - 1);
+            actor.host().now.set(not_before);
+            let delay = not_before - previous.unwrap_or(0);
+            assert!(delay <= super::super::LINE_RETRY_MS.1, "{delay}");
+        }
+        previous = Some(actor.host().now.get());
+        assert!(actor.drive().now_or_never().is_some());
+        assert_eq!(actor.host().configures.get(), attempt);
+    }
+    let state = actor.state().unwrap().unwrap();
+    assert_eq!(state.phase, Phase::Open);
+    assert!(!state.created);
+    let last = actor
+        .transaction(|protocol| super::super::configure_not_before(protocol))
+        .unwrap()
+        .unwrap();
+    assert_eq!(last - previous.unwrap(), super::super::LINE_RETRY_MS.1);
 }

@@ -490,8 +490,20 @@ impl<H: LineHost> LineActor<H> {
             return Ok(Ensured::Ready(session.agent().clone()));
         }
         let create = SessionOperationId::new(state.operation.as_str()).map_err(failure)?;
+        // A wake before a transient configure failure's retry time waits;
+        // only the durable drive timer tries again.
+        let now = self.host.now_ms();
+        if self
+            .transaction(|protocol| super::configure_not_before(protocol))?
+            .is_some_and(|not_before| now < not_before)
+        {
+            return Ok(Ensured::Step(Step::Deferred));
+        }
         let builder = match self.host.configure(&state.binding).await {
-            Ok(builder) => builder,
+            Ok(builder) => {
+                self.transaction(|protocol| super::clear_configure_retry(protocol))?;
+                builder
+            }
             Err(ConfigureFailure::Refused(reason)) => {
                 self.host
                     .report(&format!("line configure refused: {reason}"));
@@ -501,9 +513,9 @@ impl<H: LineHost> LineActor<H> {
             }
             Err(ConfigureFailure::Transient(error)) => {
                 self.host.report(&format!("line configure: {error}"));
-                return self
-                    .back_off("the line could not be configured")
-                    .map(Ensured::Step);
+                let now = self.host.now_ms();
+                self.transaction(|protocol| super::defer_configure(protocol, now))?;
+                return Ok(Ensured::Step(Step::Deferred));
             }
         };
         let created = state.created
