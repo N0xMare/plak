@@ -6,7 +6,7 @@ mod native;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-pub use admission::{Admission, admit};
+pub use admission::{Admission, SchemaStep, admit, admit_in};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{NativeDatabase, NativeTransaction};
 #[cfg(target_arch = "wasm32")]
@@ -254,31 +254,24 @@ fn check_cell(bytes: usize) -> Result<(), Error> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{Bind, Database, Error, NativeDatabase, Sql, admit};
+    use super::{Bind, Database, Error, NativeDatabase, SchemaStep, Sql, admit, admit_in};
 
     #[test]
     fn a_compatible_writer_preserves_a_newer_schema_revision() {
         let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
-        let first = admit::<_, Error>(&db, "test", 1, 2, |_, prior| {
-            assert_eq!(prior, None);
-            Ok(())
-        })
-        .unwrap();
-        let upgraded = admit::<_, Error>(&db, "test", 2, 2, |_, prior| {
-            assert_eq!(prior, Some(1));
-            Ok(())
-        })
-        .unwrap();
+        let first = admit::<_, Error>(&db, "test", 1, 2, |_, _| Ok(())).unwrap();
+        let upgraded = admit::<_, Error>(&db, "test", 2, 2, |_, _| Ok(())).unwrap();
         assert_eq!(
             admit::<_, Error>(&db, "test", 1, 1, |_, _| panic!("unreadable catalog")),
             Err(Error::Admission)
         );
-        let compatible = admit::<_, Error>(&db, "test", 1, 2, |_, prior| {
-            assert_eq!(prior, Some(2));
+        let compatible = admit::<_, Error>(&db, "test", 1, 2, |_, step| {
+            assert_eq!(step, SchemaStep::Validate(2));
             Ok(())
         })
         .unwrap();
         assert_eq!(compatible.generation(), 3);
+        assert_eq!(compatible.schema_revision(), 2);
         assert_eq!(db.transaction(|tx| compatible.require_current(tx)), Ok(()));
         assert_eq!(
             db.transaction(|tx| first.require_current(tx)),
@@ -299,16 +292,79 @@ mod tests {
     }
 
     #[test]
+    fn scoped_admission_migrates_in_order_and_rolls_back_with_its_caller() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let first = admit::<_, Error>(&db, "test", 1, 1, |_, _| Ok(())).unwrap();
+        for refuse in [true, false] {
+            let mut visited = Vec::new();
+            let result = db.transaction(|tx| {
+                let next = admit_in(tx, "test", 3, 4, |tx, step| {
+                    visited.push(step);
+                    match step {
+                        SchemaStep::MigrateTo(2) => {
+                            tx.run("CREATE TABLE migrated(value TEXT)", &[])?;
+                        }
+                        SchemaStep::MigrateTo(3) => {
+                            tx.run("INSERT INTO migrated VALUES('three')", &[])?;
+                        }
+                        _ => {}
+                    }
+                    Ok::<(), Error>(())
+                })?;
+                next.require_current(tx)?;
+                tx.run("INSERT INTO migrated VALUES('caller')", &[])?;
+                if refuse {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(next)
+                }
+            });
+            assert_eq!(
+                visited,
+                [
+                    SchemaStep::Validate(1),
+                    SchemaStep::MigrateTo(2),
+                    SchemaStep::MigrateTo(3),
+                    SchemaStep::Validate(3),
+                ]
+            );
+            if refuse {
+                assert_eq!(result, Err(Error::Unavailable));
+                db.transaction(|tx| {
+                    first.require_current(tx)?;
+                    assert_eq!(
+                        tx.optional(
+                            "SELECT name FROM sqlite_schema WHERE name='migrated'",
+                            &[],
+                            |row| Ok(row.text(0)?.to_owned()),
+                        )?,
+                        None
+                    );
+                    Ok::<(), Error>(())
+                })
+                .unwrap();
+            } else {
+                let next = result.unwrap();
+                assert_eq!(next.generation(), 2);
+                assert_eq!(next.schema_revision(), 3);
+            }
+        }
+    }
+
+    #[test]
     fn admits_exact_integers_and_fences_old_transactions() {
         let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
-        let first = admit::<_, Error>(&db, "test", 1, 1, |tx, prior| {
-            assert_eq!(prior, None);
-            tx.run("CREATE TABLE entries(n INTEGER, u BLOB)", &[])?;
+        let first = admit::<_, Error>(&db, "test", 1, 1, |tx, step| {
+            if step == SchemaStep::Create(1) {
+                tx.run("CREATE TABLE entries(n INTEGER, u BLOB)", &[])?;
+            } else {
+                assert_eq!(step, SchemaStep::Validate(1));
+            }
             Ok(())
         })
         .unwrap();
-        let second = admit::<_, Error>(&db, "test", 1, 1, |_, prior| {
-            assert_eq!(prior, Some(1));
+        let second = admit::<_, Error>(&db, "test", 1, 1, |_, step| {
+            assert_eq!(step, SchemaStep::Validate(1));
             Ok(())
         })
         .unwrap();

@@ -6,7 +6,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS cloud_admission(
     generation BLOB NOT NULL CHECK(typeof(generation)='blob' AND length(generation)=8))";
 const READ: &str = "SELECT app,schema_revision,generation FROM cloud_admission WHERE singleton=1";
 
-/// A durable object generation, issued only after admission commits.
+/// An object generation. Use it outside the admission transaction only
+/// after that transaction commits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Admission {
     app: &'static str,
@@ -18,6 +19,11 @@ impl Admission {
     /// The exact durable instance generation, starting from one.
     pub const fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The schema revision admitted by this activation.
+    pub const fn schema_revision(&self) -> u64 {
+        self.schema_revision
     }
 
     /// Proves the generation in the same transaction as an object write.
@@ -37,19 +43,46 @@ impl Admission {
     }
 }
 
+/// One schema step, executed inside the same transaction as admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SchemaStep {
+    /// Install the write revision directly on an empty object.
+    Create(u64),
+    /// Validate the catalog at this revision without modifying it.
+    Validate(u64),
+    /// Migrate from the immediately preceding revision to this revision.
+    MigrateTo(u64),
+}
+
 /// Admits an object once at activation and advances its generation.
 ///
-/// The schema callback validates the catalog and may create or add schema
-/// in this transaction. It receives the prior revision, or None for a
-/// database with no admission row; it must refuse foreign shapes and
-/// unsupported older revisions, and only migrate a revision below the write
-/// revision. A foreign or unreadable admission row is refused before invoking it.
+/// See [`admit_in`] for the schema callback contract.
 pub fn admit<D: Database, E: From<Error>>(
     database: &D,
     app: &'static str,
     write_revision: u64,
     max_readable_revision: u64,
-    schema: impl FnOnce(&D::Tx<'_>, Option<u64>) -> Result<(), E>,
+    schema: impl FnMut(&D::Tx<'_>, SchemaStep) -> Result<(), E>,
+) -> Result<Admission, E> {
+    database.transaction(|tx| admit_in(tx, app, write_revision, max_readable_revision, schema))
+}
+
+/// Admits an object inside the caller's transaction without opening a
+/// nested transaction. Call once for the whole object, not per subsystem,
+/// and propagate errors to roll back the admission and all co-admitted state.
+///
+/// With no admission row, the callback must check that the object can be
+/// created and install the write revision. An existing catalog is validated
+/// at its stored revision, then migrated one revision at a time through the
+/// write revision. The final catalog is validated after creation or migration.
+/// A revision above the read ceiling or a foreign marker is refused before
+/// the callback runs. An admitted newer revision is not downgraded.
+pub fn admit_in<S: Sql, E: From<Error>>(
+    tx: &S,
+    app: &'static str,
+    write_revision: u64,
+    max_readable_revision: u64,
+    mut schema: impl FnMut(&S, SchemaStep) -> Result<(), E>,
 ) -> Result<Admission, E> {
     if app.is_empty()
         || app.len() > 128
@@ -58,55 +91,57 @@ pub fn admit<D: Database, E: From<Error>>(
     {
         return Err(Error::Admission.into());
     }
-    database.transaction(|tx| {
-        tx.run(SCHEMA, &[])?;
-        let prior = tx.optional(READ, &[], |row| {
-            Ok((row.text(0)?.to_owned(), row.u64(1)?, row.u64(2)?))
-        })?;
-        let (schema_revision, generation) = match prior {
-            None => {
-                schema(tx, None)?;
-                if tx.run(
-                    "INSERT INTO cloud_admission VALUES(1,?1,?2,?3)",
-                    &[Bind::Text(app), Bind::U64(write_revision), Bind::U64(1)],
-                )? != 1
-                {
-                    return Err(Error::Admission.into());
-                }
-                (write_revision, 1)
+    tx.run(SCHEMA, &[])?;
+    let prior = tx.optional(READ, &[], |row| {
+        Ok((row.text(0)?.to_owned(), row.u64(1)?, row.u64(2)?))
+    })?;
+    let (schema_revision, generation) = match prior {
+        None => {
+            schema(tx, SchemaStep::Create(write_revision))?;
+            schema(tx, SchemaStep::Validate(write_revision))?;
+            if tx.run(
+                "INSERT INTO cloud_admission VALUES(1,?1,?2,?3)",
+                &[Bind::Text(app), Bind::U64(write_revision), Bind::U64(1)],
+            )? != 1
+            {
+                return Err(Error::Admission.into());
             }
-            Some((stored_app, revision, prior)) => {
-                if stored_app != app
-                    || revision == 0
-                    || revision > max_readable_revision
-                    || prior == 0
-                {
-                    return Err(Error::Admission.into());
+            (write_revision, 1)
+        }
+        Some((stored_app, revision, prior)) => {
+            if stored_app != app || revision == 0 || revision > max_readable_revision || prior == 0
+            {
+                return Err(Error::Admission.into());
+            }
+            let next = prior.checked_add(1).ok_or(Error::Admission)?;
+            schema(tx, SchemaStep::Validate(revision))?;
+            if revision < write_revision {
+                for next_revision in revision + 1..=write_revision {
+                    schema(tx, SchemaStep::MigrateTo(next_revision))?;
                 }
-                let next = prior.checked_add(1).ok_or(Error::Admission)?;
-                schema(tx, Some(revision))?;
-                let schema_revision = revision.max(write_revision);
-                if tx.run(
-                    "UPDATE cloud_admission SET schema_revision=?1,generation=?2
+                schema(tx, SchemaStep::Validate(write_revision))?;
+            }
+            let schema_revision = revision.max(write_revision);
+            if tx.run(
+                "UPDATE cloud_admission SET schema_revision=?1,generation=?2
                     WHERE singleton=1 AND app=?3 AND schema_revision=?4 AND generation=?5",
-                    &[
-                        Bind::U64(schema_revision),
-                        Bind::U64(next),
-                        Bind::Text(app),
-                        Bind::U64(revision),
-                        Bind::U64(prior),
-                    ],
-                )? != 1
-                {
-                    return Err(Error::Fenced.into());
-                }
-                (schema_revision, next)
+                &[
+                    Bind::U64(schema_revision),
+                    Bind::U64(next),
+                    Bind::Text(app),
+                    Bind::U64(revision),
+                    Bind::U64(prior),
+                ],
+            )? != 1
+            {
+                return Err(Error::Fenced.into());
             }
-        };
-        Ok(Admission {
-            app,
-            schema_revision,
-            generation,
-        })
+            (schema_revision, next)
+        }
+    };
+    Ok(Admission {
+        app,
+        schema_revision,
+        generation,
     })
 }
