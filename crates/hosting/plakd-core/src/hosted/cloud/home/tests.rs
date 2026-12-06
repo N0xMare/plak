@@ -223,7 +223,7 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             msg_id: original.msg_id,
             settlement: super::super::Settlement::Applied(json!({"kind":"created"})),
         };
-        tx.settle_creation(&receipt, 10)?;
+        tx.settle_delivery(&receipt, 10)?;
         assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
         Ok(())
     });
@@ -242,6 +242,76 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             SessionCreation::Refused
         );
         assert!(tx.protocol().next_alarm()?.is_none());
+        Ok(())
+    });
+}
+
+#[test]
+fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
+    let db = database();
+    let home = Home::open(&db, "first-id", 0).unwrap();
+    let browser = identity("browser");
+    let mut request = StopSession {
+        request_id: REQUEST.into(),
+        tree_id: TREE.into(),
+        turn: "turn-1".into(),
+    };
+    let dst = format!("tree:{TREE}");
+    let frame = operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        assert_eq!(
+            tx.stop_session(&browser, &request, 0)?,
+            SessionStop::Refused
+        );
+        let created = serde_json::to_string(&SessionCreation::Created {
+            tree_id: TREE.into(),
+            session_id: REQUEST.into(),
+        })?;
+        tx.protocol().sql().run(
+            "INSERT INTO home_new_session VALUES(?1,'{}',?2,?3,?4)",
+            &[Text(REQUEST), Text(TREE), U64(1), Text(&created)],
+        )?;
+        assert_eq!(
+            tx.stop_session(&browser, &request, 0)?,
+            SessionStop::Pending
+        );
+        let frame = tx.protocol().pending(&dst, 1)?.remove(0);
+        assert_eq!(frame.body, json!({"kind":"interrupt_root","turn":"turn-1"}));
+        Ok(frame)
+    });
+    let reopened = Home::open(&db, "discarded-id", 10).unwrap();
+    operation(&db, &reopened, |tx| {
+        assert_eq!(
+            tx.stop_session(&browser, &request, 10)?,
+            SessionStop::Pending
+        );
+        assert_eq!(
+            tx.protocol().pending(&dst, 2)?,
+            std::slice::from_ref(&frame)
+        );
+        tx.settle_delivery(
+            &Receipt {
+                proto: frame.proto,
+                admitted_revision: 1,
+                stream: frame.stream,
+                seq: frame.seq,
+                msg_id: frame.msg_id,
+                settlement: super::super::Settlement::Applied(json!("outcome_unknown")),
+            },
+            10,
+        )?;
+        assert_eq!(
+            tx.stop_session(&browser, &request, 10)?,
+            SessionStop::Settled {
+                outcome: super::super::tree::ControlReply::OutcomeUnknown,
+            },
+        );
+        request.turn = "turn-2".into();
+        assert_eq!(
+            tx.stop_session(&browser, &request, 10)?,
+            SessionStop::Refused
+        );
+        assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
         Ok(())
     });
 }

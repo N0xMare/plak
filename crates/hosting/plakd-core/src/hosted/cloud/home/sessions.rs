@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::sql::Bind::{Text, U64};
 use super::super::sql::Sql;
-use super::super::tree::{CreateTree, CreateTreeReceipt, TreeProfile, TreeRequest};
+use super::super::tree::{ControlReply, CreateTree, CreateTreeReceipt, TreeProfile, TreeRequest};
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
 use crate::hosted::sessions::RunnerDisplay;
@@ -45,6 +45,37 @@ pub enum SessionCreation {
     Refused,
 }
 
+/// An exact-turn stop request, supplied by the hosted wire dispatcher.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopSession {
+    /// UUID identifying this action across retries.
+    pub request_id: String,
+    /// Owning Tree id, without the object-name prefix.
+    pub tree_id: String,
+    /// Exact turn observed by the caller.
+    pub turn: String,
+}
+
+/// Durable status of the request to interrupt the root, not the turn outcome.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionStop {
+    /// Waiting for the Tree's receipt.
+    Pending,
+    /// Receipt from the Tree.
+    Settled {
+        /// Outcome of the interrupt request.
+        outcome: ControlReply,
+    },
+    /// Home or the stream fence refused the request.
+    Refused,
+}
+
+fn request_uuid(request_id: &str) -> bool {
+    uuid::Uuid::parse_str(request_id).is_ok_and(|id| !id.is_nil() && id.to_string() == request_id)
+}
+
 impl<S: Sql> HomeTransaction<'_, S> {
     /// Reserve IDs and enqueue Tree creation atomically. Replays return the
     /// same pending or settled result; differing inputs cannot reuse an ID.
@@ -55,11 +86,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         candidate_tree_id: &str,
         now: i64,
     ) -> Result<SessionCreation> {
-        let uuid = uuid::Uuid::parse_str(&request.request_id)
-            .ok()
-            .filter(|id| id.to_string() == request.request_id && !id.is_nil());
         let settings = self.settings()?;
-        if uuid.is_none() || !settings.allows(identity, now) {
+        if !request_uuid(&request.request_id) || !settings.allows(identity, now) {
             return Ok(SessionCreation::Refused);
         }
         let tx = self.object.sql();
@@ -143,34 +171,116 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(SessionCreation::Pending { tree_id })
     }
 
-    /// Commit a creation receipt and remove its outbox row in the same transaction.
-    pub fn settle_creation(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
+    /// Enqueue an exact-turn interrupt for a Tree registered in this Home.
+    pub fn stop_session(
+        &self,
+        identity: &IngressIdentity,
+        request: &StopSession,
+        now: i64,
+    ) -> Result<SessionStop> {
+        if !request_uuid(&request.request_id)
+            || request.turn.trim().is_empty()
+            || request.turn.len() > 128
+            || !self.allows(identity, now)?
+        {
+            return Ok(SessionStop::Refused);
+        }
+        let tx = self.object.sql();
+        let msg_id = format!("stop:{}", request.request_id);
+        let input = serde_json::to_string(&(&identity.principal, request))?;
+        if let Some((previous, result)) = tx.optional(
+            "SELECT request,result FROM home_stop_session WHERE request_id=?1",
+            &[Text(&msg_id)],
+            |row| {
+                Ok((
+                    row.text(0)?.to_owned(),
+                    if row.is_null(1)? {
+                        None
+                    } else {
+                        Some(row.text(1)?.to_owned())
+                    },
+                ))
+            },
+        )? {
+            return match result {
+                _ if previous != input => Ok(SessionStop::Refused),
+                Some(result) => Ok(serde_json::from_str(&result)?),
+                None => Ok(SessionStop::Pending),
+            };
+        }
+        let known = tx.optional(
+            "SELECT result FROM home_new_session WHERE tree_id=?1 AND result IS NOT NULL",
+            &[Text(&request.tree_id)],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?;
+        let Some(known) = known else {
+            return Ok(SessionStop::Refused);
+        };
+        if !matches!(
+            serde_json::from_str(&known)?,
+            SessionCreation::Created { .. }
+        ) {
+            return Ok(SessionStop::Refused);
+        }
+        tx.run(
+            "INSERT INTO home_stop_session(request_id,request) VALUES(?1,?2)",
+            &[Text(&msg_id), Text(&input)],
+        )?;
+        self.object.enqueue(
+            &format!("tree:{}", request.tree_id),
+            &msg_id,
+            Expectations::default(),
+            now,
+            |_| {
+                Ok(serde_json::to_value(TreeRequest::InterruptRoot {
+                    turn: request.turn.clone(),
+                })?)
+            },
+        )?;
+        Ok(SessionStop::Pending)
+    }
+
+    /// Commit a typed Tree receipt and remove its outbox row atomically.
+    pub fn settle_delivery(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
         self.object
             .acknowledge(receipt, now, |operation, envelope, receipt| {
-                let TreeRequest::CreateTree(seed) = serde_json::from_value(envelope.body.clone())?
-                else {
-                    return Err(Error::Protocol("not a pending create-tree intent"));
-                };
-                let result = match &receipt.settlement {
-                    Settlement::Applied(body)
-                        if serde_json::from_value::<CreateTreeReceipt>(body.clone()).is_ok() =>
-                    {
-                        SessionCreation::Created {
-                            tree_id: seed.tree_id,
-                            session_id: seed.session_id,
-                        }
+                let (statement, result) = match serde_json::from_value(envelope.body.clone())? {
+                    TreeRequest::CreateTree(seed) => {
+                        let result = match &receipt.settlement {
+                            Settlement::Applied(body) => {
+                                serde_json::from_value::<CreateTreeReceipt>(body.clone())?;
+                                SessionCreation::Created {
+                                    tree_id: seed.tree_id,
+                                    session_id: seed.session_id,
+                                }
+                            }
+                            _ => SessionCreation::Refused,
+                        };
+                        (
+                            "UPDATE home_new_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
+                            serde_json::to_string(&result)?,
+                        )
                     }
-                    _ => SessionCreation::Refused,
+                    TreeRequest::InterruptRoot { .. } => {
+                        let result = match &receipt.settlement {
+                            Settlement::Applied(body) => SessionStop::Settled {
+                                outcome: serde_json::from_value(body.clone())?,
+                            },
+                            _ => SessionStop::Refused,
+                        };
+                        (
+                            "UPDATE home_stop_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
+                            serde_json::to_string(&result)?,
+                        )
+                    }
+                    _ => return Err(Error::Protocol("unexpected Home delivery")),
                 };
                 let changed = operation.sql().run(
-                    "UPDATE home_new_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
-                    &[
-                        Text(&serde_json::to_string(&result)?),
-                        Text(&envelope.msg_id),
-                    ],
+                    statement,
+                    &[Text(&result), Text(&envelope.msg_id)],
                 )?;
                 if changed != 1 {
-                    return Err(Error::Protocol("missing pending creation receipt"));
+                    return Err(Error::Protocol("missing pending Home delivery"));
                 }
                 Ok(())
             })

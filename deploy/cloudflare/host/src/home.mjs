@@ -219,27 +219,38 @@ export class Home extends DurableObject {
         return { kind: "directory", rows };
     }
 
-    async newSession(identity, request) {
+    newSession(identity, request) {
+        const candidate = crypto.randomUUID();
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            this.#activation.new_session(verified, input, candidate, now()));
+    }
+
+    /** W15 supplies the verified identity and the exact turn from the attachment. */
+    stopSession(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            this.#activation.stop_session(verified, input, now()));
+    }
+
+    async #sendTreeRequest(identity, request, begin) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
         const input = JSON.stringify(request);
         const verified = JSON.stringify(identity);
-        const candidate = crypto.randomUUID();
-        const reserve = () => JSON.parse(this.#activation.new_session(verified, input, candidate, now()));
+        const reserve = () => JSON.parse(begin(verified, input));
         const result = await this.ctx.blockConcurrencyWhile(async () => {
-            // Schedule before reserving the IDs. A reset between SQL commit
+            // Schedule before enqueuing. A reset between SQL commit
             // and RPC must still wake the sender; an extra alarm is harmless.
             await this.#arm(now() + BigInt(RETRY_MS));
             return reserve();
         });
-        if (result.kind === "pending") await this.#deliverCreation("tree:" + result.tree_id);
+        if (result.kind === "pending") await this.#deliverToTree("tree:" + (result.tree_id ?? request.tree_id));
         await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
         return result.kind === "pending" ? reserve() : result;
     }
 
-    async #deliverCreation(dst) {
-        const { batch, ack } = JSON.parse(this.#activation.pending_creation(dst));
+    async #deliverToTree(dst) {
+        const { batch, ack } = JSON.parse(this.#activation.pending_delivery(dst));
         if (!batch.length) return;
         const frame = batch[0];
         let reply;
@@ -249,10 +260,10 @@ export class Home extends DurableObject {
             // A committed Tree receipt may have been lost; retry the same envelope.
         }
         if (reply?.kind === "receipt") {
-            this.#activation.settle_creation(JSON.stringify(reply.body), now());
+            this.#activation.settle_delivery(JSON.stringify(reply.body), now());
         } else {
             const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
-            this.#activation.retry_creation(dst, BigInt(frame.seq), now() + BigInt(delay));
+            this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
         }
     }
 
@@ -273,10 +284,10 @@ export class Home extends DurableObject {
     async alarm() {
         const admitted = await this.#ready;
         if (admitted.kind !== "admitted") return;
-        const due = JSON.parse(this.#activation.due_creations(now()));
+        const due = JSON.parse(this.#activation.due_deliveries(now()));
         if (due.length) {
             await this.ctx.blockConcurrencyWhile(() => this.#arm(now() + BigInt(RETRY_MS)));
-            for (const dst of due) await this.#deliverCreation(dst);
+            for (const dst of due) await this.#deliverToTree(dst);
         }
         await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
     }

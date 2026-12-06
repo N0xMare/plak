@@ -106,7 +106,18 @@ impl HomeActivation {
         encode(&self.run(|home| home.new_session(&identity, &request, candidate_tree_id, now))?)
     }
 
-    pub fn pending_creation(&self, dst: &str) -> std::result::Result<String, JsError> {
+    pub fn stop_session(
+        &self,
+        identity: &str,
+        request: &str,
+        now: i64,
+    ) -> std::result::Result<String, JsError> {
+        let identity = serde_json::from_str(identity)?;
+        let request = serde_json::from_str(request)?;
+        encode(&self.run(|home| home.stop_session(&identity, &request, now))?)
+    }
+
+    pub fn pending_delivery(&self, dst: &str) -> std::result::Result<String, JsError> {
         let (batch, ack) = self.run(|home| {
             let protocol = home.protocol();
             Ok((protocol.pending(dst, 1)?, protocol.ack_watermark(dst)?))
@@ -114,13 +125,13 @@ impl HomeActivation {
         encode(&json!({"batch":batch,"ack":ack}))
     }
 
-    pub fn settle_creation(&self, receipt: &str, now: i64) -> std::result::Result<(), JsError> {
+    pub fn settle_delivery(&self, receipt: &str, now: i64) -> std::result::Result<(), JsError> {
         let receipt = serde_json::from_str(receipt)?;
-        self.run(|home| home.settle_creation(&receipt, now))?;
+        self.run(|home| home.settle_delivery(&receipt, now))?;
         Ok(())
     }
 
-    pub fn retry_creation(
+    pub fn retry_delivery(
         &self,
         dst: &str,
         seq: i64,
@@ -130,7 +141,7 @@ impl HomeActivation {
         Ok(())
     }
 
-    pub fn due_creations(&self, now: i64) -> std::result::Result<String, JsError> {
+    pub fn due_deliveries(&self, now: i64) -> std::result::Result<String, JsError> {
         let timers = self.run(|home| home.protocol().due_timers(now, 32))?;
         let due: Vec<_> = timers
             .into_iter()

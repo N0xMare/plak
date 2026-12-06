@@ -11,7 +11,7 @@ use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
-pub use sessions::{NewSession, SessionCreation};
+pub use sessions::{NewSession, SessionCreation, SessionStop, StopSession};
 pub use settings::{
     PairingChange, PairingProof, RunnerPin, SettingsSnapshot, SettingsUpdate, SocketRegistry,
 };
@@ -41,6 +41,11 @@ const SCHEMA: &[(&str, &str)] = &[
         "home_new_session",
         "CREATE TABLE home_new_session(request_id TEXT PRIMARY KEY, request TEXT NOT NULL,
          tree_id TEXT NOT NULL UNIQUE, settings_revision BLOB NOT NULL, result TEXT) WITHOUT ROWID",
+    ),
+    (
+        "home_stop_session",
+        "CREATE TABLE home_stop_session(request_id TEXT PRIMARY KEY, request TEXT NOT NULL,
+         result TEXT) WITHOUT ROWID",
     ),
 ];
 
