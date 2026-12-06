@@ -23,8 +23,6 @@ pub struct Successor {
     pub seed: Option<SessionViews>,
 }
 
-/// One projector run's result.
-
 /// The view rows one run changed, and the cursor CAS that commits them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ViewWrites {

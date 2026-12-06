@@ -11,10 +11,12 @@ use std::collections::BTreeMap;
 
 use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{
-    AnchoredIntent, ChildProjectionCommit, HostPauseCause, Lane, OperatorNotice, ProductIntents,
-    ProjectionCommit, RootContinuation, RootInterrupt, RowKey, SessionViewState, SessionViews,
+    AnchoredIntent, ChildProjectionCommit, HostPauseCause, OperatorNotice, ProductIntents,
+    ProjectionCommit, RootContinuation, RootInterrupt, SessionViewState, SessionViews,
     Submission, ViewWrites, WorkflowRequest,
 };
+#[cfg(test)]
+use crate::hosted::sessions::projector::{Lane, RowKey};
 use plakous::sessions::SessionLocator;
 use plakous::sessions::feed::FeedSeq;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
