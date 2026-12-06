@@ -828,21 +828,24 @@ async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> Tes
                 _ => GenerationEnd::Finished(status),
             }
         }
-        async fn announce_retry(&mut self, _: plakous_model::ModelRetry) -> bool {
-            true
+        fn announce_retry(
+            &mut self,
+            _: plakous_model::ModelRetry,
+        ) -> impl Future<Output = bool> + Send {
+            std::future::ready(true)
         }
-        async fn reauthorize(&mut self, renew: bool) -> Reauthorization {
+        fn reauthorize(&mut self, renew: bool) -> impl Future<Output = Reauthorization> + Send {
             self.reauthorized.push(renew);
-            Reauthorization::Send(None)
+            std::future::ready(Reauthorization::Send(None))
         }
-        async fn finish(&mut self, terminal: u16, _: bool) -> u16 {
-            terminal
+        fn finish(&mut self, terminal: u16, _: bool) -> impl Future<Output = u16> + Send {
+            std::future::ready(terminal)
         }
         fn cancelled(&mut self) -> u16 {
             0
         }
-        async fn deadline(&mut self, terminal: u16) -> u16 {
-            terminal
+        fn deadline(&mut self, terminal: u16) -> impl Future<Output = u16> + Send {
+            std::future::ready(terminal)
         }
     }
 
