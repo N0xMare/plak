@@ -59,7 +59,6 @@ mod local_composition;
 mod composition;
 #[cfg(all(test, feature = "composition"))]
 extern crate self as plakous;
-#[cfg(not(target_arch = "wasm32"))]
 mod prompt_impl;
 
 /// An environmental fault at a recorded evaluator artifact.
@@ -398,7 +397,6 @@ pub mod agent {
 /// [`agent::compile_explicit_profile`].
 ///
 /// The profiles carry the base instructions they name.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod profiles {
     pub use crate::prompt_impl::profiles::{claude, codex, grok, neutral_coding};
 }
@@ -408,11 +406,20 @@ pub mod profiles {
 /// Tool descriptions are not here: a tool's text travels with its pack
 /// in the harness layer. This module owns single-agent instruction assembly
 /// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
-#[cfg(not(target_arch = "wasm32"))]
 pub mod prompts {
-    pub use crate::prompt_impl::{
-        bases, content_filter, identity, instructions, pins, plan, ptc, skills, vocabulary,
-    };
+    pub use crate::prompt_impl::{bases, identity, plan, ptc, vocabulary};
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::prompt_impl::{content_filter, instructions, pins, skills};
+}
+
+mod native_provider;
+
+/// Release-qualified retrieval facts for portable hosted line construction.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod hosted_retrieval {
+    pub use plakous_providers::hosted_retrieval::*;
+    pub use plakous_tools::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
 }
 
 /// Construction helpers that compute library-owned configuration facts.
@@ -471,8 +478,10 @@ mod test_session_lease {
 }
 
 #[cfg(any(feature = "anthropic", feature = "claude"))]
+#[cfg(not(target_arch = "wasm32"))]
 mod anthropic_retrieval;
 #[cfg(feature = "openrouter")]
+#[cfg(not(target_arch = "wasm32"))]
 mod openrouter_retrieval;
 #[cfg(any(
     feature = "openai",
@@ -509,15 +518,23 @@ pub mod application;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;
+/// Subscription route identity, without native credential or model machinery.
+#[cfg(target_arch = "wasm32")]
+pub mod subscriptions {
+    pub use crate::native_provider::NativeProvider;
+}
 
 /// Curated Anthropic integration configuration.
 ///
 /// Includes the API-key `AnthropicLanguageModel` and its explicit credential
 /// inputs. Route qualification and admission remain separate from nameability.
 #[cfg(feature = "anthropic")]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod anthropic {
+    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::anthropic_retrieval::AnthropicRetrievalPort;
     pub use plakous_providers::anthropic::ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS;
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::anthropic::AnthropicRetrieval;
     pub use plakous_providers::anthropic::{
         ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL,
@@ -534,6 +551,34 @@ pub mod anthropic {
         anthropic_api_key_fingerprint, anthropic_api_models, claude_enrollment,
         claude_max_output_tokens, list_anthropic_api_models,
     };
+
+    /// Configures the exact Messages route over the host's v3 credential gateway.
+    ///
+    /// # Errors
+    /// Returns an error if the route facts, credential binding, or behavior are not admitted.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn configured_with_gateway(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        source: std::sync::Arc<AnthropicKeySource>,
+        account: &str,
+        model: &AnthropicApiModel,
+        admitted_facts: &[u8],
+        behavior: plakous_model::ProviderBehaviorConfiguration,
+        maximum_projected_input: std::num::NonZeroU64,
+    ) -> Result<plakous_model::ConfiguredLanguageModel, AnthropicError> {
+        AnthropicLanguageModel::configured_with_gateway(
+            source,
+            account,
+            model,
+            admitted_facts,
+            behavior,
+            maximum_projected_input,
+            &gateway.transport(),
+            clock,
+        )
+        .await
+    }
 }
 /// Provider-neutral auth foundations (secrets, private store, OAuth helpers).
 ///
@@ -803,6 +848,8 @@ pub mod openai {
         ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
     };
     pub use plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub use plakous_providers::openai::OPENAI_PLATFORM_ORIGIN;
     pub use plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION;
     #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::openai::list_openai_api_models;
@@ -833,13 +880,80 @@ pub mod openai {
 
     #[cfg(feature = "codex")]
     pub use plakous_providers::openai::{CodexImages, CodexRetrieval, OpenAiLanguageModel};
+
+    /// Configures the exact Platform Responses route over the host's v3 credential gateway.
+    ///
+    /// # Errors
+    /// Returns an error if the route authority, credential binding, or behavior are not admitted.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn configured_with_gateway(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        authority: OpenAiPlatformConfigurationAuthority,
+        selected: plakous_model::SelectedProviderConfiguration,
+    ) -> Result<plakous_model::ConfiguredLanguageModel, OpenAiPlatformBuildError> {
+        let model =
+            OpenAiPlatformModel::with_gateway(authority, selected, &gateway.transport(), clock)
+                .await?;
+        std::sync::Arc::new(model)
+            .configured()
+            .await
+            .map_err(|_| OpenAiPlatformBuildError::Configuration)
+    }
 }
 /// Direct Chat Completions for an operator-configured endpoint.
 #[cfg(feature = "openai-compat")]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod openai_compat {
     pub use plakous_providers::openai_compat::{
         ApiKey, BuildError, ChatClient, ChatProfile, Endpoint,
     };
+
+    /// Connects to the endpoint pinned for this account by the credential gateway.
+    ///
+    /// `expected_binding` is the non-secret binding reported for the configured
+    /// endpoint and credential selector. The relay independently checks the exact
+    /// request URL against that account's pin before injecting the key.
+    ///
+    /// # Errors
+    /// Returns a credential error if the account is unavailable or its binding moved.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn connect_gateway(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        endpoint: Endpoint,
+        account: &str,
+        expected_binding: &str,
+    ) -> Result<ChatClient, BuildError> {
+        use crate::gateway::custody::{
+            CredentialCustodian, CredentialField, CustodySlot, CustodyStatus,
+        };
+
+        let slot = CustodySlot::new(account).map_err(|_| BuildError::Credential)?;
+        let facts = gateway
+            .custodian()
+            .facts(&slot)
+            .await
+            .map_err(|_| BuildError::Credential)?;
+        if facts.status != CustodyStatus::Ready
+            || facts
+                .wire_identity
+                .get(crate::gateway::CONFIGURED_POST_BINDING)
+                .map(String::as_str)
+                != Some(expected_binding)
+        {
+            return Err(BuildError::Credential);
+        }
+        let fence = facts.expected_fence().ok_or(BuildError::Credential)?;
+        ChatClient::connect_custodied(
+            endpoint,
+            &gateway.transport(),
+            CredentialField::custodied(&slot, &fence),
+            fence.generation.get(),
+            fence.account_binding.to_hex(),
+            clock,
+        )
+    }
 
     #[cfg(test)]
     mod tests;
@@ -874,6 +988,7 @@ pub mod openai_compat {
 /// use plakous::openrouter::OPENROUTER_MODELS;
 /// ```
 #[cfg(feature = "openrouter")]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod openrouter {
     pub use plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT;
     use std::fmt;
@@ -885,10 +1000,14 @@ pub mod openrouter {
         IntegrationClass, MeasurementCertificate, ProtocolId, ProviderBehaviorConfiguration,
         RuntimeModelAuthority, SelectedProviderConfiguration, Timestamp,
     };
-    use plakous_providers::transport::{Client, Limits};
+    use plakous_providers::exchange::family::Client;
+    #[cfg(not(target_arch = "wasm32"))]
+    use plakous_providers::transport::Limits;
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::openrouter_retrieval::OpenRouterRetrievalPort;
     pub use plakous_providers::openrouter::OPENROUTER_HOSTED_RETRIEVAL;
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::openrouter::OpenRouterRetrieval;
     pub use plakous_providers::openrouter::{
         ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
@@ -919,6 +1038,7 @@ pub mod openrouter {
         ///
         /// Returns a safe connection error when the credential binding or reviewed
         /// transport configuration is invalid.
+        #[cfg(not(target_arch = "wasm32"))]
         pub fn connect(
             key_source: Arc<OpenRouterKeySource>,
         ) -> Result<Self, OpenRouterChatConnectionError> {
@@ -930,6 +1050,7 @@ pub mod openrouter {
         /// # Errors
         ///
         /// Returns a safe connection error when the route or transport is invalid.
+        #[cfg(not(target_arch = "wasm32"))]
         pub fn connect_with_retention(
             key_source: Arc<OpenRouterKeySource>,
             retention: OpenRouterRetentionPolicy,
@@ -941,13 +1062,14 @@ pub mod openrouter {
             )
         }
 
-        /// [`Self::connect_with_retention`] under `custody`: through a
-        /// credential gateway, every exchange relays and the key source's
+        /// Connects with explicit retention restrictions. Under gateway
+        /// custody, every exchange relays and the key source's
         /// fields are custodied.
         ///
         /// # Errors
         ///
         /// Returns a safe connection error when the route or transport is invalid.
+        #[cfg(not(target_arch = "wasm32"))]
         #[doc(hidden)]
         pub fn connect_with_retention_in(
             custody: &crate::custody::Custody,
@@ -957,6 +1079,30 @@ pub mod openrouter {
             Self::connect_inner(custody, key_source, Some(retention))
         }
 
+        /// Connects the production OpenRouter route for discovery and all three
+        /// model families through the host's v3 credential gateway.
+        ///
+        /// # Errors
+        /// Returns an error when the route or gateway transport is invalid.
+        #[cfg(target_arch = "wasm32")]
+        pub fn connect_gateway(
+            gateway: &crate::gateway::GatewayCustody,
+            clock: Arc<dyn plakous_model::Clock>,
+            key_source: Arc<OpenRouterKeySource>,
+            retention: OpenRouterRetentionPolicy,
+        ) -> Result<Self, OpenRouterChatConnectionError> {
+            let route = plakous_providers::openrouter::OpenRouterChatRoute::new_with_retention(
+                key_source, retention,
+            )?
+            .with_clock(clock);
+            let client = plakous_providers::openrouter::OpenRouterChatRoute::gateway_client(
+                &gateway.transport(),
+            )
+            .ok_or(OpenRouterChatConnectionError::HttpClientConfiguration)?;
+            Ok(Self { route, client })
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
         fn connect_inner(
             custody: &crate::custody::Custody,
             key_source: Arc<OpenRouterKeySource>,
@@ -981,6 +1127,7 @@ pub mod openrouter {
         }
 
         /// Attaches a passive, explicitly supplied exchange observer.
+        #[cfg(not(target_arch = "wasm32"))]
         #[must_use]
         pub fn with_exchange_observer(
             mut self,
@@ -1315,6 +1462,7 @@ pub mod openrouter {
         ///
         /// Returns a build error when the evidence is stale or foreign to this
         /// route, or the credential has no current generation.
+        #[cfg(not(target_arch = "wasm32"))]
         pub fn retrieval(
             &self,
             evidence: OpenRouterChatModelEvidence,
@@ -1326,6 +1474,7 @@ pub mod openrouter {
             )
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         fn inference_client(&self, route: &'static str) -> Client {
             let identity = self.route.identity();
             self.client.pooled().with_credential_scope(
@@ -1333,6 +1482,11 @@ pub mod openrouter {
                 identity.account_binding().bytes(),
                 identity.credential_authority_binding().bytes(),
             )
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        fn inference_client(&self, _route: &'static str) -> Client {
+            self.client.clone()
         }
 
         /// Returns the immutable integration class of every model built by this lane.
@@ -1563,8 +1717,11 @@ pub mod tools {
 }
 /// Exact-origin xAI API-key execution and the separate SuperGrok subscription integration.
 #[cfg(feature = "xai")]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod xai {
+    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_images::XaiImagePort;
+    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::XaiRetrievalPort;
     pub use plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS;
     pub use plakous_providers::xai::{
@@ -1580,7 +1737,9 @@ pub mod xai {
         xai_api_key_generation, xai_api_models, xai_platform_selection, xai_platform_selection_for,
     };
     pub use plakous_providers::xai::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::xai::{XAI_IMAGE_MODEL, XaiImages};
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::xai::{XaiRetrieval, lowest_responses_effort};
 
     #[cfg(feature = "grok")]
@@ -1588,4 +1747,31 @@ pub mod xai {
         StandardXaiHttpConfig, XaiLanguageModel, XaiLanguageModelConfigError,
         compile_supergrok_subscription_configuration, grok_max_output_tokens,
     };
+
+    /// Configures the exact xAI Platform route over the host's v3 credential gateway.
+    ///
+    /// # Errors
+    /// Returns an error if the route authority, credential binding, or behavior are not admitted.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn configured_with_gateway(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        authority: XaiPlatformApiKeyAuthority,
+        source: std::sync::Arc<XaiPlatformKeySource>,
+        maximum_input: std::num::NonZeroU64,
+        selected: plakous_model::SelectedProviderConfiguration,
+        admitted_facts: &[u8],
+    ) -> Result<plakous_model::ConfiguredLanguageModel, XaiPlatformBuildError> {
+        let model = XaiPlatformModel::with_gateway(
+            authority,
+            source,
+            maximum_input,
+            selected,
+            clock,
+            &gateway.transport(),
+            admitted_facts,
+        )
+        .await?;
+        std::sync::Arc::new(model).configured().await
+    }
 }

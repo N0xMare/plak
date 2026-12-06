@@ -251,6 +251,7 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                     "0.2.129",
                     "wasm-bindgen-cli",
                 ],
+                ["tools/gate/install_cloudflare_tools.py", prefix],
                 ["tools/dev/jj-tools.py", "install", prefix],
                 ["target", "add", "wasm32-unknown-unknown"],
             ],

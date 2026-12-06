@@ -9,7 +9,9 @@ mod intents;
 mod join;
 mod project;
 mod reads;
+mod view_writes;
 mod views;
+pub use view_writes::{Successor, ViewWrites};
 
 #[cfg(test)]
 #[path = "projector/read_fault_tests.rs"]
@@ -18,6 +20,7 @@ pub(crate) mod read_fault;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use intents::submission_identity_prefix;
 pub use intents::{
     AnchoredIntent, HostPauseCause, IMPORTED_NOTICE_PREFIX, OperatorNotice, ProductIntents,
     RootContinuation, RootContinuationCause, RootContinuationDecision, RootInterrupt,
@@ -25,18 +28,20 @@ pub use intents::{
     WorkflowRequest,
 };
 pub use join::{
-    ProductTreeJoin, new_session_completion, pending_command_ids, pending_workflow_operation_ids,
-    workflow_withdrawals,
+    ProductTreeJoin, pending_command_ids, pending_workflow_operation_ids, workflow_withdrawals,
 };
 pub use project::{
-    NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, ProjectedTurnUsage, Projection,
-    Successor, ViewWrites, project, rebuild_behind_retention,
+    NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, ProjectedTurnUsage, Projection, project,
+    rebuild_behind_retention,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use reads::load_reads_sqlite;
 pub use reads::{
     CallRead, CallTarget, JobEnd, ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart,
-    ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, load_reads_sqlite, plan_reads,
-    read_item, record_checkpoint,
+    ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, plan_reads, read_item,
+    record_checkpoint,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use reads::{TranscriptPart, TranscriptRead, transcript_cell_id, transcript_tail};
 pub use views::{
     Anchored, CallView, Counters, Delivery, DirectoryAttention, Lane, LastRootOutcome,
@@ -46,6 +51,17 @@ pub use views::{
 
 use plakous::sessions::AgentSessions;
 use plakous::sessions::feed::FeedRecord;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use join::new_session_completion;
+
+pub(crate) const ROOT_LOSS_RESUME_PREFIX: &str = "plak:resume-loss:root:";
+
+/// Whether a command is the synthetic continuation of an interrupted root turn.
+#[must_use]
+pub fn is_root_loss_command(command_id: &str) -> bool {
+    command_id.starts_with(ROOT_LOSS_RESUME_PREFIX)
+}
 
 pub(crate) fn compaction_call_id(workflow_id: &[u8]) -> String {
     format!(

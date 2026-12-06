@@ -321,10 +321,4 @@ impl ResponseBody {
             .await
             .map_err(|_| body_failure(ErrorKind::Internal))
     }
-
-    /// Stops after the family accepted a terminal event.
-    #[cfg(all(target_arch = "wasm32", feature = "exchange"))]
-    pub async fn close_after_protocol_terminal(self) -> Result<(), Failure> {
-        self.close().await
-    }
 }

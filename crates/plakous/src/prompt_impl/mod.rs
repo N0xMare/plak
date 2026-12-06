@@ -13,10 +13,10 @@
 //! - [`ptc`] — the harness-PTC base instructions and the OpenRouter Direct base.
 //! - [`plan`] — [`plan::PromptPlan`], the one assembly and base-selection site.
 //! - [`vocabulary`] — the three facts the text names, and nothing else.
-//! - [`instructions`] — bounded `AGENTS.md` discovery.
-//! - [`skills`] — bounded Agent Skills discovery and the per-family listing.
+//! - `instructions` — bounded `AGENTS.md` discovery (native).
+//! - `skills` — bounded Agent Skills discovery and the per-family listing (native).
 //!
-//! The pin tables live with their text; [`pins`] is the only thing that hashes.
+//! The pin tables live with their text; `pins` is the only thing that hashes.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -25,13 +25,17 @@
 )]
 
 pub mod bases;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod content_filter;
 pub mod identity;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod instructions;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pins;
 pub mod plan;
 pub mod profiles;
 pub mod ptc;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod skills;
 pub mod vocabulary;
 

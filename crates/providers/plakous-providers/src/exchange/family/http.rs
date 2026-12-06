@@ -684,7 +684,16 @@ async fn stream_response<W: FamilyWire, H: FamilyHttpHooks<W>>(
     .await;
     match finished {
         Ok(response) => StreamOutcome::<W>::Finished(Ok(response)),
-        Err(StreamBreak::<W>::Failed(error)) => StreamOutcome::<W>::Finished(Err(error)),
+        Err(StreamBreak::<W>::Failed(error)) => {
+            #[cfg(target_arch = "wasm32")]
+            if attempt.context().cancellation().is_cancelled() {
+                // Delivery can observe cancellation before the next body pull
+                // carries it to the gateway.
+                cancellation.cancel();
+                let _ = body.close().await;
+            }
+            StreamOutcome::<W>::Finished(Err(error))
+        }
         Err(StreamBreak::<W>::Closing(error)) => {
             let _ = body.close().await;
             StreamOutcome::<W>::Finished(

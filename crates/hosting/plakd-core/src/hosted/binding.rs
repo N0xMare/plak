@@ -117,6 +117,7 @@ impl RootTemplateFact {
     /// the session runs exactly that template's tuple, and none for a root
     /// bound by explicit `--account` / `--model` or with no `[root] agent`.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn root_tool_selection(
         configured: Option<&Self>,
         account: Option<&str>,
@@ -347,6 +348,7 @@ impl TargetSelection {
     /// # Errors
     ///
     /// Refuses an API target or an invalid provider tier id.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn native_processing_tier(
         &self,
     ) -> crate::hosted::CliResult<plakous::model::ProcessingTierDisposition> {
@@ -371,6 +373,7 @@ impl TargetSelection {
     /// # Errors
     ///
     /// Refuses a named tier absent from the row, without substituting a tier.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn admit_native_service_tier<'a>(
         &self,
         account: &str,
@@ -564,6 +567,7 @@ pub fn oauth_provider_for_account(account: &str) -> Option<NativeProvider> {
 /// # Errors
 /// The refusal names the account and the catalog the model is absent from,
 /// with the command that lists the catalog.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn admit_account_model(account: &str, model: &str) -> crate::hosted::CliResult<()> {
     let (catalog, listing) = if let Some(provider) = oauth_provider_for_account(account) {
         if provider.enrolls(model) {
@@ -703,6 +707,7 @@ impl CompositionSelection {
         matches!(self, Self::PyPtc | Self::PySdk)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn admit_role(self, spawned_child: bool) -> crate::hosted::CliResult<()> {
         if self == Self::PySdk && spawned_child {
             return Err(crate::hosted::CliFailure::new(
@@ -713,6 +718,7 @@ impl CompositionSelection {
     }
 
     /// The program runtime this selection runs under; `None` is Direct.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn runtime(self) -> Option<plakous::tools::CompositionRuntime> {
         use plakous::tools::CompositionRuntime;
         match self {
@@ -724,6 +730,7 @@ impl CompositionSelection {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn outer_marker_names(self) -> Option<&'static [&'static str]> {
         match self.runtime() {
             Some(runtime) => Some(runtime.marker_names()),
@@ -820,5 +827,5 @@ impl From<ProtocolSelection> for plakous_host_protocol::ProtocolSelection {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

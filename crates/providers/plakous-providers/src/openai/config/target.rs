@@ -278,6 +278,11 @@ impl OpenAiTarget {
         Arc::clone(&self.clock)
     }
 
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub(in crate::openai) fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.clock = clock;
+    }
+
     /// The admitting catalog's observation and expiry.
     #[cfg(feature = "openai-native-auth")]
     pub(in crate::openai) const fn native_codex_catalog_window(

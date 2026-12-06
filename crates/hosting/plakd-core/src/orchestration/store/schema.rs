@@ -1,8 +1,30 @@
 //! Exact SQLite shape shared by the product session and agent-tree ports.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::admission::Schema;
 
+pub(super) const COORDINATOR_PRODUCT_OBJECTS: &[&str] = &[
+    "conversation_ids",
+    "sessions",
+    "sessions_node",
+    "identity_bindings",
+    "submissions",
+    "submissions_session",
+    "workflow_requests",
+    "workflow_requests_session",
+    "operator_notices",
+    "host_intents",
+    "projector_cursors",
+    "session_views",
+    "session_call_views",
+    "session_open_turn_views",
+    "session_process_views",
+    "transcript_rows",
+    "transcript_rows_call",
+];
+
 /// The product component of the native state key.
+#[cfg(not(target_arch = "wasm32"))]
 pub const GENERATION: i64 = 40;
 
 /// Base objects in creation and fingerprint order.
@@ -214,6 +236,7 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
 ];
 
 /// Native product descriptor without test revisions.
+#[cfg(not(target_arch = "wasm32"))]
 pub const SCHEMA: Schema = Schema {
     noun: "product",
     stem: "product",
@@ -226,6 +249,7 @@ pub const SCHEMA: Schema = Schema {
 
 /// Admission for either port of the product database.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn schema() -> Schema {
     super::test_support::schema(SCHEMA)
 }

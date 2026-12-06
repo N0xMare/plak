@@ -1,6 +1,6 @@
-# Offline Worker session and gateway proofs
+# Offline Worker session, gateway and coordinator-store proofs
 
-This external facade consumer links and runs under local workerd. It is not a
+This repository fixture links Plakous and `plakd-core` under local workerd. It is not a
 supported Plakous product target, a Worker deployment recipe, or a production
 durable host. It grants no process, filesystem, local tool, hosted tool, or subscription
 authority. It never makes a paid call.
@@ -35,10 +35,23 @@ artifact actually loaded by workerd.
 
 The gateway portion uses a local service binding and synthetic caller key.
 It checks v3 negotiation, response-head validation, streamed data, frame
-limits, and stream completion at End. It does not test a deployed VPC tunnel.
+limits, and stream completion at End. It also exercises Anthropic Messages,
+configured Chat Completions, xAI Platform Responses, and all three OpenRouter
+families over that binding. The relay fixture checks exact request URLs,
+retention and output settings, and that every credential field is a gateway
+placeholder. It serves bounded catalog fixtures, splits UTF-8 across relay data
+frames, returns provider authentication failures, and checks explicit
+cancellation of each live transmission as well as Anthropic and xAI deadlines.
+It does not test a deployed VPC tunnel.
 The Node SQL-port proof also replaces a line owner after its first text
 delta, reattaches to the gateway at offset zero, and checks that the original
 turn completes without a second relay request.
+
+The durable gateway stage installs the service binding in the Durable Object
+isolate and uses `OpenAiPlatformModel::with_gateway` with a custodied key
+source. It completes a turn, reads back committed history and feed, and
+checks that the fake gateway saw one exact Responses exchange and direct
+outbound Fetch saw none.
 
 When workspace package versions change, refresh the example lockfile from the
 repository root without updating unrelated dependencies:
@@ -108,6 +121,32 @@ chunk, total and error bytes. Its 8 s total, 3 s head and 2 s idle Fetch
 timeouts are fixture values, not real inference defaults.
 `SessionBackend::memory_with_clocks` uses fixed example storage limits.
 Dropping a pending request or body aborts Fetch.
+
+The tree proof is separate from the session DO. It uses
+`plakd_core::hosted::cloud::sql`, whose admission generation is the sole
+hosted tree custody fence; there is no release or break-glass custody.
+Node and workerd use the same Rust `TreeStore` implementation to commit a mail update and successor
+epoch together, inject a storage-full refusal after the mail write, verify
+rollback of a chunked command, and reject stale revision and generation writes. The
+fixture reads back runner placement and counters above JavaScript's safe
+integer range; workerd also reads them after a process restart. Large tree
+values round-trip through chunks committed with the tree rows. The proof
+compiles the `plakd-cloudflare` `DoDatabase` callback adapter from
+`deploy/cloudflare/host/src/database.rs`; the tree codec also runs against
+the native conformance adapter.
+
+The next product-store slice must compose its intent, receipt, cursor and
+projection changes with tree CAS in one coordinator transaction and admit
+the added schema. The coordinator must bind the callback to exactly one DO,
+advance the generation once on activation, restore tree rows before
+admitting work, and resume outstanding commands from alarms using stable
+operation identities and committed Line feed cursors. Delayed completions
+must prove the current generation before publishing; no cross-DO SQL
+transaction is available. This proof does not port the native workspace/driver
+recovery loop, route Line commands, or import a native product file.
+Production admission needs either to enforce the DO
+row budget before accepting work or to normalize/chunk snapshots and other
+large rows that can legally exceed it.
 
 The example does not require a native Tokio runtime, socket or TLS client.
 The dependency graph still enables Tokio's `rt` and `time` features for

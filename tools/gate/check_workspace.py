@@ -192,6 +192,7 @@ SUPPORTED_COMPILE_FIXTURE_PATHS = frozenset(
 )
 
 PORTABLE_CRATES = (
+    "plakd-cloudflare",
     "plakd-core",
     "plakd-wire-types",
     "plakous-host-protocol",
@@ -201,10 +202,12 @@ PORTABLE_CRATES = (
     "plakous-agent",
 )
 PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner",)
-PORTABLE_FEATURE_LIBRARIES = {
-    "plakous-providers": "gateway-protocol",
-    "plakous": "gateway-client",
-}
+PORTABLE_FEATURE_LIBRARIES = (
+    ("plakous-providers", "gateway-protocol"),
+    ("plakous", "gateway-client"),
+    ("plakous-providers", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
+    ("plakous", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
+)
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(
     {
@@ -1515,6 +1518,7 @@ def validate_facade_prompt_imports(sources: dict[str, str]) -> list[str]:
 def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
     """Keep workspace, orchestration and hosted independent of their callers."""
     errors: list[str] = []
+    cloud_sql = ("hosted", "cloud", "sql")
     inventory, _ = _rust_module_inventory(sources, {"src/lib.rs"})
     for path, source in sorted(sources.items()):
         file_module = tuple(Path(path.removeprefix("src/")).with_suffix("").parts)
@@ -1527,10 +1531,19 @@ def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
         for module in sorted(inventory.get(path, {file_module})):
             owner = file_module[0]
             reached = {
-                next(iter(_resolve_rooted_path((*module, *inline[index]), parts)), "<crate root>")
+                _resolve_rooted_path((*module, *inline[index]), parts)
                 for index, parts in _rooted_paths(tokens)
             }
-            if forbidden := reached - PRODUCT_MODULE_EDGES[owner]:
+            if file_module[:3] == cloud_sql:
+                # The SQL port is infrastructure, not a caller of the tree or hosted runtime.
+                forbidden = {"::".join(target) for target in reached if target[:3] != cloud_sql}
+            else:
+                forbidden = {
+                    next(iter(target), "<crate root>")
+                    for target in reached
+                    if not (owner == "orchestration" and target[:3] == cloud_sql)
+                } - PRODUCT_MODULE_EDGES[owner]
+            if forbidden:
                 errors.append(
                     f"plakd-core:{path}: {owner} has forbidden module imports {sorted(forbidden)!r}"
                 )
@@ -1858,7 +1871,7 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
                 (package, resolution, portable_tree_args(package, all_features=all_features))
             )
 
-    for package, feature in PORTABLE_FEATURE_LIBRARIES.items():
+    for package, feature in PORTABLE_FEATURE_LIBRARIES:
         jobs.append(
             (
                 package,
@@ -2652,7 +2665,7 @@ def main() -> int:
     if sys.argv[1:] == ["--wasm-libraries"]:
         for name in (*PORTABLE_CRATES, *PORTABLE_DEFAULT_LIBRARIES):
             print(name)
-        for name, feature in PORTABLE_FEATURE_LIBRARIES.items():
+        for name, feature in PORTABLE_FEATURE_LIBRARIES:
             print(name, feature)
         return 0
     if sys.argv[1:] == ["--tighten-ceilings"]:

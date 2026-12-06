@@ -53,21 +53,23 @@ pub const OPENROUTER_CHAT_REVIEW_DUE_AT: u64 = chat::OPENROUTER_CHAT_REVIEW_DUE_
 mod dialect;
 mod discovery;
 mod execution;
-mod hosted_support;
 mod key_usage;
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 pub use key_usage::key_usage_probe;
 mod messages;
 mod model;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod route;
 mod upstream_pins;
 mod wire;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::chat_completions::{
     ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits, ChatRetrievalOutcome,
     ChatRetrievalRequest, ChatRetrievalSource, ChatRetrievalUsage,
 };
+mod hosted_support;
 pub use chat::{
     CHAT_COMPLETIONS_FAMILY_ID, OPENROUTER_CHAT_COMPLETIONS_PATH, OPENROUTER_CHAT_PROTOCOL_ID,
     OpenRouterChatBuildError, OpenRouterChatEndpointCandidate, OpenRouterChatHttpConfig,
@@ -95,6 +97,7 @@ pub use model::{
     OPENROUTER_RESPONSES_PROFILE, OpenRouterResponsesBuildError, OpenRouterResponsesRoutingPolicy,
     OpenRouterResponsesTarget, compile_openrouter_responses_configuration,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::OpenRouterRetrieval;
 pub use route::{
     ApiKey, OpenRouterApiKeySelection, OpenRouterAttribution, OpenRouterAuthError,

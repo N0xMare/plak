@@ -360,8 +360,10 @@ adoption, cleanup, or a global first-use barrier. Escaped work is residual.
 
 ### 2.10 The web endpoint
 
-Production serves an owned private Unix socket through Tailscale Serve,
-not Funnel or public TCP. Trust one forwarded login only on that socket,
+The native host serves an owned private Unix socket through Tailscale Serve,
+not Funnel or public TCP. The hosted host follows §2.12 instead of the
+Serve, forwarded-login and cookie rules below; its consent, capability
+and bounding rules are the same. Trust one forwarded login only on that socket,
 after Serve replacement, and require the exact home allowlist, forwarded
 HTTPS authority and localhost Host. Refuse absent/duplicate/local
 forwarded source. Tag the serving node: its own traffic then lacks
@@ -463,6 +465,40 @@ matching readers and drops retained output. Journals are memory-only
 private session data; do not write, log or export journal contents. Audit
 dispatch outcome, detach, reattach, cancel and expiry as bounded metadata
 only, not authority.
+
+### 2.12 The hosted host (preview)
+
+Cloudflare is in the trusted computing base of the hosted host (chapter 02
+§4.8): it runs the host code and can exercise the home's authority over
+its lines, runners and gateway caller key.
+
+**Browser ingress.** A Cloudflare Access application guards the hosted
+hostname. The Worker verifies the Access assertion on every request,
+including the WebSocket upgrade: signature against the team keys,
+audience, issuer and expiry. It requires the exact configured Origin on
+upgrades, discards client-supplied identity headers and passes the verified
+principal and expiry to the home object as call arguments. The home object
+admits only allowlisted principals and closes a socket when its verified
+expiry passes. The host sets no cookie of its own. Objects are reachable
+only through the Worker's bindings. The browser application serves only
+GET/HEAD and the upgrade; CSP, framing, CORS and consent rules are those
+of §2.10. The web static build is an operator-supplied artifact deployed
+with the Worker, never checked into the repository.
+
+**Admin ingress.** The admin route is home-owner authority, equivalent to
+editing the native home configuration, including the web allowlist and
+runner pins. It requires an Access service token issued only to the home
+owner, with its own audience, distinct from browser, runner and uplink
+credentials; browser sessions cannot reach it. It serves `GET` and `PUT`
+of the hosted settings document, where `PUT` is compare-and-set on the
+settings revision, and `POST` of an explicit runner pair or unpair.
+
+**Secrets.** The gateway caller key, hosted endpoint private keys and
+Access credentials are per-deployment Worker secrets, distinct per role.
+They never enter object storage, logs, wire frames, model input or the
+repository, and never cross the runner channel. No provider credential or
+refresh token reaches the hosted host (§3.1). Line objects reach the
+gateway only as the hosted caller of §2.11.
 
 ## 3. Credentials
 

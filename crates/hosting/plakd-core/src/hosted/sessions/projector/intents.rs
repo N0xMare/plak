@@ -68,11 +68,22 @@ pub struct Submission {
     pub submitted_at_ms: u64,
 }
 
+/// The prefix of a submission's identity claim, shared with the product SQL.
+macro_rules! submission_identity_prefix {
+    () => {
+        "plak:submission:"
+    };
+}
+pub(crate) use submission_identity_prefix;
+
 impl Submission {
     /// The permanent identity claim, independent of legacy delivery receipts.
     #[must_use]
     pub fn binding_identity(&self) -> String {
-        format!("plak:submission:{}", self.command_id)
+        format!(
+            concat!(submission_identity_prefix!(), "{}"),
+            self.command_id
+        )
     }
 
     /// Binds every immutable field, including the host's send time.
@@ -246,6 +257,7 @@ impl HostPauseCause {
     // diagnostic for a command, not a new pause or continuation record kind.
     const ROOT_PREPARATION_REFUSAL: &str = "root continuation could not be prepared: ";
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn root_preparation_refusal(command: &str) -> Self {
         Self::UnrecordedRefusal {
             reason: format!("{}{command}", Self::ROOT_PREPARATION_REFUSAL),
@@ -258,7 +270,7 @@ impl HostPauseCause {
         match self {
             Self::UnrecordedRefusal { reason } => reason
                 .strip_prefix(Self::ROOT_PREPARATION_REFUSAL)
-                .filter(|command| crate::hosted::runtime::is_root_loss_command(command)),
+                .filter(|command| super::is_root_loss_command(command)),
             Self::WakePreflightFailed { .. } => None,
         }
     }

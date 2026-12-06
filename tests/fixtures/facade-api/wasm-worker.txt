@@ -193,6 +193,10 @@ pub use plakous::exchange_observation::ConnectionUse
 pub use plakous::exchange_observation::ExchangeObservation
 pub use plakous::exchange_observation::ExchangeObserver
 pub use plakous::exchange_observation::ExchangeTerminal
+pub mod plakous::hosted_retrieval
+pub use plakous::hosted_retrieval::<<plakous_providers::hosted_retrieval::*>>
+pub use plakous::hosted_retrieval::DEFAULT_WEB_SEARCH_MAX_USES
+pub use plakous::hosted_retrieval::RetrievalKind
 pub mod plakous::mcp
 pub struct plakous::mcp::McpToolRecord
 impl plakous::mcp::McpToolRecord
@@ -629,6 +633,241 @@ pub use plakous::openai::openai_api_bundled_listing
 pub use plakous::openai::openai_api_key_fingerprint
 pub use plakous::openai::openai_api_models
 pub use plakous::openai::static_openai_api_key_source
+pub mod plakous::profiles
+pub use plakous::profiles::neutral_coding
+pub mod plakous::profiles::claude
+pub fn plakous::profiles::claude::recommended() -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub fn plakous::profiles::claude::recommended_for(plakous::prompts::bases::PromptVariant) -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub mod plakous::profiles::codex
+pub fn plakous::profiles::codex::code_mode(&[&str]) -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub fn plakous::profiles::codex::code_mode_for(plakous::prompts::bases::PromptVariant, &[&str]) -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub fn plakous::profiles::codex::recommended() -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub fn plakous::profiles::codex::recommended_for(plakous::prompts::bases::PromptVariant) -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub mod plakous::profiles::grok
+pub fn plakous::profiles::grok::recommended() -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub fn plakous::profiles::grok::recommended_for(plakous::prompts::bases::PromptVariant) -> core::result::Result<plakous_agent::profile::HarnessProfileSpec, plakous_agent::profile::errors::ProfileError>
+pub mod plakous::prompts
+pub mod plakous::prompts::bases
+pub mod plakous::prompts::bases::codex_vendor
+pub const plakous::prompts::bases::codex_vendor::CODEX_VENDOR_AUTONOMY_AND_PERSISTENCE: &str
+pub const plakous::prompts::bases::codex_vendor::CODEX_VENDOR_BASE: &str
+pub const plakous::prompts::bases::codex_vendor::CODEX_VENDOR_GENERAL_AND_EDITING_CONSTRAINTS: &str
+pub const plakous::prompts::bases::codex_vendor::CODEX_VENDOR_IDENTITY: &str
+pub const plakous::prompts::bases::codex_vendor::CODEX_VENDOR_TECHNICAL_COMMUNICATION: &str
+pub const plakous::prompts::bases::codex_vendor::CODEX_VENDOR_WORKING_WITH_THE_USER: &str
+pub mod plakous::prompts::bases::legacy
+pub const plakous::prompts::bases::legacy::LEGACY_CODE_MODE_IDENTITY_CLAUSE: &str
+pub const plakous::prompts::bases::legacy::LEGACY_IDENTITY_CLAUSE: &str
+pub const plakous::prompts::bases::legacy::PLAKOUS_CLAUDE_DIRECT_BASE_INSTRUCTIONS: &str
+pub const plakous::prompts::bases::legacy::PLAKOUS_CODEX_CODE_MODE_BASE_INSTRUCTIONS_TEMPLATE: &str
+pub const plakous::prompts::bases::legacy::PLAKOUS_CODEX_DIRECT_BASE_INSTRUCTIONS: &str
+pub const plakous::prompts::bases::legacy::PLAKOUS_GROK_DIRECT_BASE_INSTRUCTIONS: &str
+pub fn plakous::prompts::bases::legacy::claude_direct_tool_paragraph() -> &'static str
+pub fn plakous::prompts::bases::legacy::codex_code_mode_tool_paragraph() -> &'static str
+pub fn plakous::prompts::bases::legacy::codex_direct_tool_paragraph() -> &'static str
+pub fn plakous::prompts::bases::legacy::grok_direct_tool_paragraph() -> &'static str
+pub fn plakous::prompts::bases::legacy::render_codex_code_mode_base_instructions(&[&str]) -> alloc::string::String
+pub mod plakous::prompts::bases::plak_authored
+pub const plakous::prompts::bases::plak_authored::PLAK_AUTHORED_CONDUCT: &str
+pub enum plakous::prompts::bases::PromptVariant
+pub plakous::prompts::bases::PromptVariant::Legacy
+pub plakous::prompts::bases::PromptVariant::Parity
+impl plakous::prompts::bases::PromptVariant
+pub fn plakous::prompts::bases::PromptVariant::from_env() -> Self
+pub fn plakous::prompts::bases::PromptVariant::from_name(&str) -> core::option::Option<Self>
+pub const fn plakous::prompts::bases::PromptVariant::name(self) -> &'static str
+impl core::clone::Clone for plakous::prompts::bases::PromptVariant
+pub fn plakous::prompts::bases::PromptVariant::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::prompts::bases::PromptVariant
+impl core::cmp::Eq for plakous::prompts::bases::PromptVariant
+impl core::cmp::PartialEq for plakous::prompts::bases::PromptVariant
+pub fn plakous::prompts::bases::PromptVariant::eq(&self, &Self) -> bool
+impl core::default::Default for plakous::prompts::bases::PromptVariant
+pub fn plakous::prompts::bases::PromptVariant::default() -> Self
+impl core::fmt::Debug for plakous::prompts::bases::PromptVariant
+pub fn plakous::prompts::bases::PromptVariant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous::prompts::bases::PromptVariant
+impl core::marker::StructuralPartialEq for plakous::prompts::bases::PromptVariant
+impl core::marker::Freeze for plakous::prompts::bases::PromptVariant
+impl core::marker::Send for plakous::prompts::bases::PromptVariant
+impl core::marker::Sync for plakous::prompts::bases::PromptVariant
+impl core::marker::Unpin for plakous::prompts::bases::PromptVariant
+impl core::marker::UnsafeUnpin for plakous::prompts::bases::PromptVariant
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::bases::PromptVariant
+impl core::panic::unwind_safe::UnwindSafe for plakous::prompts::bases::PromptVariant
+pub const plakous::prompts::bases::PI_PREAMBLE: &str
+pub const plakous::prompts::bases::PLAK_PROMPT_VARIANT_ENV: &str
+pub const plakous::prompts::bases::PLAK_PROMPT_VARIANT_LEGACY: &str
+pub const plakous::prompts::bases::PLAK_PROMPT_VARIANT_PARITY: &str
+pub fn plakous::prompts::bases::claude_direct_base_instructions_for(plakous::prompts::bases::PromptVariant) -> &'static str
+pub fn plakous::prompts::bases::codex_code_mode_base_instructions_template_for(plakous::prompts::bases::PromptVariant) -> &'static str
+pub fn plakous::prompts::bases::codex_direct_base_instructions_for(plakous::prompts::bases::PromptVariant) -> &'static str
+pub fn plakous::prompts::bases::grok_direct_base_instructions_for(plakous::prompts::bases::PromptVariant) -> &'static str
+pub fn plakous::prompts::bases::pi_base_instructions(&[plakous_model::identity::ToolName]) -> alloc::string::String
+pub fn plakous::prompts::bases::render_codex_code_mode_base_instructions_for(plakous::prompts::bases::PromptVariant, &[&str]) -> alloc::string::String
+pub mod plakous::prompts::identity
+pub struct plakous::prompts::identity::ProductAgreementPack
+impl plakous::prompts::identity::ProductAgreementPack
+pub fn plakous::prompts::identity::ProductAgreementPack::new() -> Self
+pub fn plakous::prompts::identity::ProductAgreementPack::with_host_wake(bool) -> Self
+impl core::default::Default for plakous::prompts::identity::ProductAgreementPack
+pub fn plakous::prompts::identity::ProductAgreementPack::default() -> Self
+impl plakous_tools::pack::ToolPack for plakous::prompts::identity::ProductAgreementPack
+pub fn plakous::prompts::identity::ProductAgreementPack::contributions(&self) -> &[plakous_tools::pack::PromptContribution]
+pub fn plakous::prompts::identity::ProductAgreementPack::id(&self) -> &'static str
+pub fn plakous::prompts::identity::ProductAgreementPack::menu(&self, plakous_tools::coding_presentation::CodingPresentation) -> core::result::Result<alloc::vec::Vec<plakous_tools::pack::MenuEntry>, plakous_tools::error::ToolRuntimeError>
+pub fn plakous::prompts::identity::ProductAgreementPack::pins(&self) -> &'static [plakous_tools::prompt_digest::PromptPin]
+impl core::marker::Freeze for plakous::prompts::identity::ProductAgreementPack
+impl core::marker::Send for plakous::prompts::identity::ProductAgreementPack
+impl core::marker::Sync for plakous::prompts::identity::ProductAgreementPack
+impl core::marker::Unpin for plakous::prompts::identity::ProductAgreementPack
+impl core::marker::UnsafeUnpin for plakous::prompts::identity::ProductAgreementPack
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::identity::ProductAgreementPack
+impl core::panic::unwind_safe::UnwindSafe for plakous::prompts::identity::ProductAgreementPack
+pub struct plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> plakous::prompts::identity::PromptWorkspace<'a>
+pub const fn plakous::prompts::identity::PromptWorkspace<'a>::new(&'a std::path::Path, &'a std::path::Path, &'a str) -> Self
+impl core::fmt::Debug for plakous::prompts::identity::PromptWorkspace<'_>
+pub fn plakous::prompts::identity::PromptWorkspace<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::clone::Clone for plakous::prompts::identity::PromptWorkspace<'a>
+pub fn plakous::prompts::identity::PromptWorkspace<'a>::clone(&self) -> Self
+impl<'a> core::clone::TrivialClone for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::cmp::Eq for plakous::prompts::identity::PromptWorkspace<'a>
+pub fn plakous::prompts::identity::PromptWorkspace<'a>::assert_fields_are_eq(&self)
+impl<'a> core::cmp::PartialEq for plakous::prompts::identity::PromptWorkspace<'a>
+pub fn plakous::prompts::identity::PromptWorkspace<'a>::eq(&self, &Self) -> bool
+impl<'a> core::marker::Copy for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::marker::StructuralPartialEq for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::marker::Freeze for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::marker::Send for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::marker::Sync for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::marker::Unpin for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::marker::UnsafeUnpin for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::identity::PromptWorkspace<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for plakous::prompts::identity::PromptWorkspace<'a>
+pub const plakous::prompts::identity::ASSIGNMENT_CONTRIBUTION_ID: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_ASSIGNMENT_WAKE_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_CHILD_WAIT_GROK_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_CHILD_WAIT_PI_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_CHILD_WAKE_PACK_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_EFFORT_TEMPLATE: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_ENVIRONMENT_TEMPLATE: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_EXECUTION_POLICY: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_HUB_WAKE_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_HUB_WAKE_PACK_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_MODEL_IDENTITY_TEMPLATE: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_VCS_POLICY: &str
+pub const plakous::prompts::identity::PLAK_PRODUCT_WORKING_AGREEMENTS: &str
+pub const plakous::prompts::identity::TOPOLOGY_CONTRIBUTION_ID: &str
+pub const plakous::prompts::identity::TOPOLOGY_GROK_CONTRIBUTION_ID: &str
+pub const plakous::prompts::identity::TOPOLOGY_PI_CONTRIBUTION_ID: &str
+pub const plakous::prompts::identity::UNTRUSTED_TOOL_DATA_AGREEMENTS: &str
+pub const plakous::prompts::identity::UNTRUSTED_TOOL_DATA_CONTRIBUTION_ID: &str
+pub fn plakous::prompts::identity::product_effort_label(plakous_model::request::policy::ReasoningEffort) -> alloc::string::String
+pub fn plakous::prompts::identity::product_environment_sentence(plakous::prompts::identity::PromptWorkspace<'_>) -> alloc::string::String
+pub fn plakous::prompts::identity::product_identity_tail(plakous::prompts::identity::PromptWorkspace<'_>, &str, core::option::Option<&str>) -> alloc::string::String
+pub mod plakous::prompts::plan
+pub struct plakous::prompts::plan::PromptPlan
+impl plakous::prompts::plan::PromptPlan
+pub fn plakous::prompts::plan::PromptPlan::assemble(&self) -> alloc::string::String
+pub fn plakous::prompts::plan::PromptPlan::new(impl core::convert::Into<alloc::string::String>, plakous::prompts::identity::PromptWorkspace<'_>, &str, core::option::Option<&str>, alloc::vec::Vec<plakous_tools::pack::PromptContribution>) -> Self
+impl core::clone::Clone for plakous::prompts::plan::PromptPlan
+pub fn plakous::prompts::plan::PromptPlan::clone(&self) -> Self
+impl core::cmp::Eq for plakous::prompts::plan::PromptPlan
+pub fn plakous::prompts::plan::PromptPlan::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous::prompts::plan::PromptPlan
+pub fn plakous::prompts::plan::PromptPlan::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::prompts::plan::PromptPlan
+pub fn plakous::prompts::plan::PromptPlan::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous::prompts::plan::PromptPlan
+impl core::marker::Freeze for plakous::prompts::plan::PromptPlan
+impl core::marker::Send for plakous::prompts::plan::PromptPlan
+impl core::marker::Sync for plakous::prompts::plan::PromptPlan
+impl core::marker::Unpin for plakous::prompts::plan::PromptPlan
+impl core::marker::UnsafeUnpin for plakous::prompts::plan::PromptPlan
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::plan::PromptPlan
+impl core::panic::unwind_safe::UnwindSafe for plakous::prompts::plan::PromptPlan
+pub fn plakous::prompts::plan::target_instructions(&str, plakous::prompts::vocabulary::Composition, &plakous_tools::pack::CompiledSurface, plakous::prompts::identity::PromptWorkspace<'_>, &str, core::option::Option<&str>) -> alloc::string::String
+pub mod plakous::prompts::ptc
+pub enum plakous::prompts::ptc::PtcHarness
+pub plakous::prompts::ptc::PtcHarness::JavaScript
+pub plakous::prompts::ptc::PtcHarness::Python
+impl plakous::prompts::ptc::PtcHarness
+pub fn plakous::prompts::ptc::PtcHarness::instructions(self, &[plakous_model::identity::ToolName]) -> alloc::string::String
+pub const fn plakous::prompts::ptc::PtcHarness::template(self) -> &'static str
+impl core::clone::Clone for plakous::prompts::ptc::PtcHarness
+pub fn plakous::prompts::ptc::PtcHarness::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::prompts::ptc::PtcHarness
+impl core::cmp::Eq for plakous::prompts::ptc::PtcHarness
+impl core::cmp::PartialEq for plakous::prompts::ptc::PtcHarness
+pub fn plakous::prompts::ptc::PtcHarness::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::prompts::ptc::PtcHarness
+pub fn plakous::prompts::ptc::PtcHarness::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous::prompts::ptc::PtcHarness
+impl core::marker::StructuralPartialEq for plakous::prompts::ptc::PtcHarness
+impl core::marker::Freeze for plakous::prompts::ptc::PtcHarness
+impl core::marker::Send for plakous::prompts::ptc::PtcHarness
+impl core::marker::Sync for plakous::prompts::ptc::PtcHarness
+impl core::marker::Unpin for plakous::prompts::ptc::PtcHarness
+impl core::marker::UnsafeUnpin for plakous::prompts::ptc::PtcHarness
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::ptc::PtcHarness
+impl core::panic::unwind_safe::UnwindSafe for plakous::prompts::ptc::PtcHarness
+pub const plakous::prompts::ptc::PLAK_JS_PTC_HARNESS_TEMPLATE: &str
+pub const plakous::prompts::ptc::PLAK_PY_PTC_HARNESS_TEMPLATE: &str
+pub mod plakous::prompts::vocabulary
+pub enum plakous::prompts::vocabulary::AgentTier
+pub plakous::prompts::vocabulary::AgentTier::Execute
+pub plakous::prompts::vocabulary::AgentTier::Mutate
+pub plakous::prompts::vocabulary::AgentTier::ReadOnly
+impl plakous::prompts::vocabulary::AgentTier
+pub const fn plakous::prompts::vocabulary::AgentTier::as_str(self) -> &'static str
+impl core::clone::Clone for plakous::prompts::vocabulary::AgentTier
+pub fn plakous::prompts::vocabulary::AgentTier::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::prompts::vocabulary::AgentTier
+impl core::cmp::Eq for plakous::prompts::vocabulary::AgentTier
+impl core::cmp::PartialEq for plakous::prompts::vocabulary::AgentTier
+pub fn plakous::prompts::vocabulary::AgentTier::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::prompts::vocabulary::AgentTier
+pub fn plakous::prompts::vocabulary::AgentTier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous::prompts::vocabulary::AgentTier
+impl core::marker::StructuralPartialEq for plakous::prompts::vocabulary::AgentTier
+impl core::marker::Freeze for plakous::prompts::vocabulary::AgentTier
+impl core::marker::Send for plakous::prompts::vocabulary::AgentTier
+impl core::marker::Sync for plakous::prompts::vocabulary::AgentTier
+impl core::marker::Unpin for plakous::prompts::vocabulary::AgentTier
+impl core::marker::UnsafeUnpin for plakous::prompts::vocabulary::AgentTier
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::vocabulary::AgentTier
+impl core::panic::unwind_safe::UnwindSafe for plakous::prompts::vocabulary::AgentTier
+pub enum plakous::prompts::vocabulary::Composition
+pub plakous::prompts::vocabulary::Composition::Direct
+pub plakous::prompts::vocabulary::Composition::JavaScriptCell
+pub plakous::prompts::vocabulary::Composition::NativeCell
+pub plakous::prompts::vocabulary::Composition::PythonCell
+pub plakous::prompts::vocabulary::Composition::PythonSdk
+impl core::clone::Clone for plakous::prompts::vocabulary::Composition
+pub fn plakous::prompts::vocabulary::Composition::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::prompts::vocabulary::Composition
+impl core::cmp::Eq for plakous::prompts::vocabulary::Composition
+impl core::cmp::PartialEq for plakous::prompts::vocabulary::Composition
+pub fn plakous::prompts::vocabulary::Composition::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::prompts::vocabulary::Composition
+pub fn plakous::prompts::vocabulary::Composition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous::prompts::vocabulary::Composition
+impl core::marker::StructuralPartialEq for plakous::prompts::vocabulary::Composition
+impl core::marker::Freeze for plakous::prompts::vocabulary::Composition
+impl core::marker::Send for plakous::prompts::vocabulary::Composition
+impl core::marker::Sync for plakous::prompts::vocabulary::Composition
+impl core::marker::Unpin for plakous::prompts::vocabulary::Composition
+impl core::marker::UnsafeUnpin for plakous::prompts::vocabulary::Composition
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::prompts::vocabulary::Composition
+impl core::panic::unwind_safe::UnwindSafe for plakous::prompts::vocabulary::Composition
 pub mod plakous::runtime
 pub use plakous::runtime::HttpBody
 pub use plakous::runtime::HttpRequest
@@ -2823,6 +3062,32 @@ pub const plakous::sessions::SESSION_HISTORY_VISIBILITY_REVISION: u32
 pub async fn plakous::sessions::abandon_and_release(&[plakous_agent::runtime::Agent], core::time::Duration) -> core::result::Result<(), plakous::sessions::AgentSessionsError>
 pub fn plakous::sessions::carried_from_provenance(plakous::sessions::SessionLocator) -> alloc::string::String
 pub fn plakous::sessions::isolated_tool_scheduler(plakous_agent::runtime::AgentBuilder) -> core::result::Result<plakous_agent::runtime::AgentBuilder, plakous::sessions::AgentSessionsError>
+pub mod plakous::subscriptions
+#[non_exhaustive] pub enum plakous::subscriptions::NativeProvider
+pub plakous::subscriptions::NativeProvider::Claude
+pub plakous::subscriptions::NativeProvider::Codex
+pub plakous::subscriptions::NativeProvider::Xai
+impl plakous::subscriptions::NativeProvider
+pub const fn plakous::subscriptions::NativeProvider::as_str(self) -> &'static str
+impl core::clone::Clone for plakous::subscriptions::NativeProvider
+pub fn plakous::subscriptions::NativeProvider::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::subscriptions::NativeProvider
+impl core::cmp::Eq for plakous::subscriptions::NativeProvider
+impl core::cmp::PartialEq for plakous::subscriptions::NativeProvider
+pub fn plakous::subscriptions::NativeProvider::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::subscriptions::NativeProvider
+pub fn plakous::subscriptions::NativeProvider::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for plakous::subscriptions::NativeProvider
+pub fn plakous::subscriptions::NativeProvider::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for plakous::subscriptions::NativeProvider
+impl core::marker::StructuralPartialEq for plakous::subscriptions::NativeProvider
+impl core::marker::Freeze for plakous::subscriptions::NativeProvider
+impl core::marker::Send for plakous::subscriptions::NativeProvider
+impl core::marker::Sync for plakous::subscriptions::NativeProvider
+impl core::marker::Unpin for plakous::subscriptions::NativeProvider
+impl core::marker::UnsafeUnpin for plakous::subscriptions::NativeProvider
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::subscriptions::NativeProvider
+impl core::panic::unwind_safe::UnwindSafe for plakous::subscriptions::NativeProvider
 pub mod plakous::tools
 pub use plakous::tools::AlwaysAllowPolicy
 pub use plakous::tools::ArgumentLimits
@@ -22851,6 +23116,7 @@ pub fn plakous_model::FixedClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 impl core::marker::Copy for plakous_model::FixedClock
 impl plakous_model::Clock for plakous_model::FixedClock
 pub fn plakous_model::FixedClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::FixedClock::uses_scoped_wall_clock(&self) -> bool
 impl core::marker::Freeze for plakous_model::FixedClock
 impl core::marker::Send for plakous_model::FixedClock
 impl core::marker::Sync for plakous_model::FixedClock
@@ -26183,6 +26449,7 @@ pub fn plakous_model::SystemClock::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 impl core::marker::Copy for plakous_model::SystemClock
 impl plakous_model::Clock for plakous_model::SystemClock
 pub fn plakous_model::SystemClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::SystemClock::uses_scoped_wall_clock(&self) -> bool
 impl core::marker::Freeze for plakous_model::SystemClock
 impl core::marker::Send for plakous_model::SystemClock
 impl core::marker::Sync for plakous_model::SystemClock
@@ -26836,10 +27103,13 @@ pub const plakous_model::SUBSCRIPTION_BALANCE_PAY_AS_YOU_GO: &str
 pub const plakous_model::SUBSCRIPTION_BALANCE_PREPAID_CREDITS: &str
 pub trait plakous_model::Clock: core::marker::Send + core::marker::Sync + 'static
 pub fn plakous_model::Clock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::Clock::uses_scoped_wall_clock(&self) -> bool
 impl plakous_model::Clock for plakous_model::FixedClock
 pub fn plakous_model::FixedClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::FixedClock::uses_scoped_wall_clock(&self) -> bool
 impl plakous_model::Clock for plakous_model::SystemClock
 pub fn plakous_model::SystemClock::now(&self) -> plakous_model::Timestamp
+pub fn plakous_model::SystemClock::uses_scoped_wall_clock(&self) -> bool
 pub trait plakous_model::HttpTransport: plakous_model::MaybeSend + plakous_model::MaybeSync + 'static
 pub fn plakous_model::HttpTransport::send(&self, plakous_model::HttpRequest) -> plakous_model::HttpResponseFuture
 pub trait plakous_model::IdGenerator: core::marker::Send + core::marker::Sync + 'static
@@ -29949,7 +30219,7 @@ impl core::marker::Unpin for plakous_providers::exchange::family::Response
 impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::Response
 impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::Response
 impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::Response
-pub struct plakous_providers::exchange::family::ResponseBody
+pub struct plakous_providers::exchange::family::ResponseBody(_)
 impl plakous_providers::exchange::family::ResponseBody
 pub async fn plakous_providers::exchange::family::ResponseBody::close(self) -> core::result::Result<(), plakous_providers::transport::Failure>
 pub async fn plakous_providers::exchange::family::ResponseBody::close_after_protocol_terminal(self) -> core::result::Result<(), plakous_providers::transport::Failure>
@@ -33361,6 +33631,14 @@ pub type plakous_providers::families::responses::ResponsesPhysicalRequestBinding
 pub type plakous_providers::families::responses::ResponsesPreflightFn<D, G> = for<'a> fn(&'a D, plakous_providers::families::responses::ResponsesPreflightRequest<'a>) -> plakous_providers::families::responses::ResponsesPreflightFuture<'a, G>
 pub type plakous_providers::families::responses::ResponsesPreflightFuture<'a, G> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_providers::families::responses::ResponsesPreparedPhysicalRequest<G>, plakous_providers::families::responses::ResponsesDispatchRejection>> + core::marker::Send + 'a)>>
 pub type plakous_providers::families::responses::ResponsesRevalidateFn<D, G> = for<'a> fn(&'a D, plakous_providers::families::responses::ResponsesRevalidationRequest<'a, G>) -> core::result::Result<(), plakous_providers::families::responses::ResponsesDispatchRejection>
+pub mod plakous_providers::hosted_retrieval
+pub const plakous_providers::hosted_retrieval::ANTHROPIC_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::CLAUDE_OAUTH_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::CODEX_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::OPENAI_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::OPENROUTER_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::SUPERGROK_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::hosted_retrieval::XAI_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
 pub mod plakous_providers::openai
 pub enum plakous_providers::openai::AccessMode
 pub plakous_providers::openai::AccessMode::CodexSubscription

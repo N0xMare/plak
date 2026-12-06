@@ -268,6 +268,7 @@ impl ProductAgentTree {
     }
 
     /// The current epoch, for an in-place install on a quiescent tree.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn current_epoch_mut(&mut self) -> &mut OrchestrationSnapshot {
         let current = self.lineage.epochs.current;
         if current == 0 {
@@ -281,6 +282,7 @@ impl ProductAgentTree {
 
     /// Whether a non-root node was spawned under the current epoch, so
     /// replacing it in place would change that node's cards.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn current_epoch_referenced(&self) -> bool {
         self.node_epochs().contains(&self.lineage.epochs.current)
     }
@@ -427,6 +429,7 @@ impl ProductAgentTree {
     /// # Errors
     ///
     /// Refuses a `tree_id` that is not a portable agent id.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn fork_genesis(
         source: &Self,
         tree_id: &str,

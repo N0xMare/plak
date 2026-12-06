@@ -1,6 +1,7 @@
 //! One hosted coding session.
 //!
-//! The activity and effort vocabulary is available on wasm32.
+//! Line settings, profile and prompt construction, and tool planning are
+//! available on wasm32. Native execution and local custody stay target-gated.
 #![cfg_attr(
     not(target_arch = "wasm32"),
     doc = r"
@@ -40,10 +41,34 @@ product, outside the host loop's authority.
     )
 )]
 
+/// Exact account identities, without credentials.
+pub mod account;
 /// How the host classifies and renders one tool call's activity.
 pub mod activity;
+/// Portable session-binding vocabulary.
+pub mod binding;
+/// The route identity and capability registry.
+pub mod capabilities;
+/// Child assignment instructions and their byte-pinned renderers.
+pub mod child_prompts;
+/// Shared storage and coordination for hosted objects.
+pub mod cloud;
 /// The closed reasoning-effort vocabulary.
 pub mod effort;
+mod line_profile;
+pub mod line_settings;
+/// Portable product rows and a tree coordinator's product transactions.
+pub mod product;
+mod projection_rows;
+mod projection_text;
+mod projection_tool_rows;
+mod projection_tools;
+mod projection_wait;
+pub mod prompt_inputs;
+/// Product session records, intent and view codecs.
+pub mod sessions;
+pub(crate) mod storage_pressure;
+pub mod tool_plan;
 
 macro_rules! native_only {
     ($($item:item)*) => {
@@ -52,15 +77,8 @@ macro_rules! native_only {
 }
 
 native_only! {
-    /// Exact local account references and total vertical identity.
-    pub mod account;
     /// Image files attached to a prompt: reading, sniffing, bounds and chips.
     pub mod attachments;
-    /// The session-binding vocabulary: composition, wire, target, and the
-    /// `[root] agent` fact a session compares its bound tuple against.
-    pub mod binding;
-    /// The route identity and catalog capability registry.
-    pub mod capabilities;
     /// The provider-grounded context projection a turn reports against.
     pub(crate) mod context;
     mod exchange_observation;
@@ -70,8 +88,7 @@ native_only! {
     pub mod session_log;
     /// The port a hosted session persists its record through.
     pub mod session_store;
-    /// The product session record and the rules it is committed under.
-    pub mod sessions;
+
     /// The inert subscription-allowance projection.
     pub mod subscription_usage;
     mod visual_read;
@@ -108,16 +125,13 @@ native_only! {
         reason = "product observation fields and closed presentation vocabularies await contracts"
     )]
     pub mod product_observation;
-    pub mod prompt_inputs;
     pub mod request_slots;
     #[cfg(test)]
     #[path = "role_table_tests.rs"]
     pub(crate) mod role_table;
     pub mod runtime;
     pub mod skills;
-    pub(crate) mod storage_pressure;
     pub(crate) mod surface_protocol;
-    pub mod tool_plan;
     pub(crate) mod tools;
     #[cfg(any(test, feature = "test-support"))]
     pub mod topology_extensions;
@@ -158,6 +172,4 @@ native_only! {
 
     pub mod platform;
 
-    /// Child assignment instructions and their byte-pinned renderers.
-    pub mod child_prompts;
 }

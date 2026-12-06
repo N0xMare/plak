@@ -11,6 +11,8 @@ use std::fmt;
 mod accounts;
 pub use accounts::{AccountChoice, AccountChoiceRefusal};
 pub mod console;
+pub mod hosted_settings;
+pub use hosted_settings::HostedSettings;
 pub mod lifecycle;
 pub mod v14;
 

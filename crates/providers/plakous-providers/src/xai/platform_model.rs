@@ -1,6 +1,7 @@
 //! API-key Platform executor through the shared Responses attempt service.
 
 use crate::exchange::attempt::LedgerPolicy;
+use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
     Preparation, Wire, artifact_cache, configuration_matches, dispatch_available,
     fingerprint_matches, prepare, request_authority, request_matches_configuration, seal,
@@ -19,30 +20,39 @@ use crate::families::responses::{
     ResponsesRevalidationRequest, ResponsesStreamCapabilities, ResponsesStreamDialectData,
     ResponsesUsagePolicy, canonical_local_tools, compile_provider_configuration,
 };
-use crate::transport::{
-    Client, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::HeaderName;
+use crate::transport::Origin;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::{HeaderMap, HeaderValue, Method, Request, SensitiveBytes};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::xai::xai_platform_selection;
 use crate::xai::{
     XAI_PLATFORM_API_KEY_ORIGIN, XAI_PLATFORM_ENCRYPTED_REASONING_INCLUDE,
     XAI_PLATFORM_EXECUTION_REVISION, XAI_PLATFORM_RESPONSES_PATH, XaiPlatformApiKeyAuthority,
     XaiPlatformBuildError, XaiPlatformKeyGeneration, XaiPlatformKeySource,
     platform_binding::{self, ACCOUNTING, PROJECTION},
-    xai_platform_selection, xai_platform_selection_for,
+    xai_platform_selection_for,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_model::ProviderBehaviorConfiguration;
 use plakous_model::{
     Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ContextAdmissionRequirement,
     LanguageModel, LocalDurabilityDisposition, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, OutputBoundDisposition, PreparedModelCall,
-    ProviderBehaviorConfiguration, ProviderSemanticEvidence, ReasoningEffortDisposition,
-    ReplayKindId, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
-    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
-    Timestamp, ToolPresentationMode, ValidatedRequestPlan,
+    ModelPreparationErrorKind, OutputBoundDisposition, PreparedModelCall, ProviderSemanticEvidence,
+    ReasoningEffortDisposition, ReplayKindId, ResolvedModelDescriptor,
+    ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
+    RuntimeModelAuthorityOperation, SelectedProviderConfiguration, Timestamp, ToolPresentationMode,
+    ValidatedRequestPlan,
 };
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 const REPLAY_KIND: &str = "xai.platform.output_item";
+#[cfg(not(target_arch = "wasm32"))]
 const ACCEPT: HeaderName = HeaderName::from_static("accept");
+#[cfg(not(target_arch = "wasm32"))]
 const CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
+#[cfg(not(target_arch = "wasm32"))]
 const AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -65,6 +75,43 @@ pub struct XaiPlatformModel {
     service: Arc<ResponsesAttemptService<PlatformExecution, XaiPlatformKeyGeneration>>,
 }
 impl XaiPlatformModel {
+    /// Binds the exact Platform route through the host's credential gateway.
+    /// # Errors
+    /// Returns a safe error if custody, the model facts, or behavior cannot be bound.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub async fn with_gateway(
+        authority: XaiPlatformApiKeyAuthority,
+        source: Arc<XaiPlatformKeySource>,
+        maximum_input: NonZeroU64,
+        selected: SelectedProviderConfiguration,
+        clock: Arc<dyn Clock>,
+        transport: &crate::transport::RouteTransport,
+        admitted_facts: &[u8],
+    ) -> Result<Self, XaiPlatformBuildError> {
+        let client = Client::relayed_route(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
+        .ok_or(XaiPlatformBuildError::Transport)?;
+        let origin = Origin::parse(XAI_PLATFORM_API_KEY_ORIGIN)
+            .map_err(|_| XaiPlatformBuildError::Transport)?;
+        source
+            .prepare()
+            .await
+            .map_err(|_| XaiPlatformBuildError::Authentication)?;
+        Self::assemble(
+            authority,
+            source,
+            maximum_input,
+            selected,
+            clock,
+            client,
+            origin,
+            admitted_facts,
+        )
+    }
+
     /// Checks the selection before resolving a source-owned grant.
     pub fn preflight_configuration(
         selected: &SelectedProviderConfiguration,
@@ -72,6 +119,7 @@ impl XaiPlatformModel {
         validate_selection(selected)
     }
     /// Constructs the exact official Platform route. No secret is resolved here.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,
@@ -82,6 +130,7 @@ impl XaiPlatformModel {
         Self::with_exchange_observer(authority, source, maximum_input, selected, clock, None)
     }
     /// Constructs official execution with the existing exchange observer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_exchange_observer(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,
@@ -112,6 +161,7 @@ impl XaiPlatformModel {
     ///
     /// # Errors
     /// Returns [`XaiPlatformBuildError::Transport`] when it cannot be built.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn platform_client(
         observer: Option<Arc<dyn crate::transport::ExchangeObserver>>,
         transport: &crate::transport::RouteTransport,
@@ -127,6 +177,7 @@ impl XaiPlatformModel {
     /// Same as [`Self::with_exchange_observer`] over `client`
     /// ([`Self::platform_client`]), appending admitted catalog facts
     /// to the provider semantic evidence. Empty bytes leave that evidence unchanged.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_admitted_facts(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,
@@ -150,6 +201,7 @@ impl XaiPlatformModel {
         )
     }
     /// Builds the exact route selection and returns a configured executable model.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn from_behavior(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,
@@ -169,6 +221,7 @@ impl XaiPlatformModel {
     }
     /// Injects an explicit HTTPS loopback dial while retaining official credential authority.
     #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_local_transport(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,
@@ -230,6 +283,7 @@ impl XaiPlatformModel {
             maximum_input,
         )?;
         let runtime = runtime_authority(&descriptor, &grant, clock.now())?;
+        #[cfg(not(target_arch = "wasm32"))]
         let client = scoped_platform_client(&client, &runtime);
         let configuration =
             compile_configuration(&selected, &descriptor, &runtime, &grant, admitted_facts)?;
@@ -312,24 +366,29 @@ impl XaiPlatformModel {
     /// exact route, key grant, model and client, at `effort` (pass the
     /// lowest effort the model's ladder admits).
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn retrieval(self: &Arc<Self>, effort: Option<&'static str>) -> crate::xai::XaiRetrieval {
         crate::xai::XaiRetrieval::new(Arc::clone(self), effort)
     }
     /// The session's image generation executor on this exact route, key
     /// and client.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn images(self: &Arc<Self>) -> crate::xai::XaiImages {
         crate::xai::XaiImages::new(Arc::clone(self))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) fn client(&self) -> &Client {
         &self.execution.client
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) fn requested_model(&self) -> &str {
         &self.execution.model
     }
     /// Revalidates admission exactly as before a model round, then builds
     /// the authorized request carrying `body` with the grant's current key.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) async fn side_request(
         self: &Arc<Self>,
         body: &[u8],
@@ -339,6 +398,7 @@ impl XaiPlatformModel {
     }
 
     /// [`Self::side_request`] to another `path` of the same origin.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) async fn side_request_to(
         self: &Arc<Self>,
         path: &'static str,
@@ -425,6 +485,7 @@ impl LanguageModel for XaiPlatformModel {
             .await
         })
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = self.execution.origin.clone();
         Some(crate::families::responses::bind_reachability_probe(
@@ -596,6 +657,7 @@ fn runtime_authority(
     )
     .map_err(|_| XaiPlatformBuildError::Configuration)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn scoped_platform_client(client: &Client, authority: &RuntimeModelAuthority) -> Client {
     client.with_credential_scope(
         "xai.platform.responses",

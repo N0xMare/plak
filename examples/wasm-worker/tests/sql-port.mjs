@@ -7,6 +7,8 @@ import { sqlHost } from "../sql.mjs";
 import upstream from "./upstream.mjs";
 import { journalGateway } from "./gateway.mjs";
 import { checkChunks, fillOrdinaryBudget } from "../chunk-proof.mjs";
+import { testTree } from "../tree-proof.mjs";
+import { assertTree } from "./assert-tree.mjs";
 import { checkLine } from "./line-proof.mjs";
 
 // Transport-limit and wide-integer harness, not an emulation of the DO engine.
@@ -75,8 +77,19 @@ function inMemoryStorage(db) {
 }
 
 async function testSqlPort(bundle) {
-    const {default: init, DurableProof} = await import(pathToFileURL(join(bundle, "plakous_wasm_worker.js")));
+    const {default: init, DurableProof, TreeProof} = await import(pathToFileURL(join(bundle, "plakous_wasm_worker.js")));
     await init({module_or_path: await readFile(join(bundle, "plakous_wasm_worker_bg.wasm"))});
+    const treeDb = new DatabaseSync(":memory:");
+    try {
+        const storage = inMemoryStorage(treeDb);
+        const proof = testTree(storage, TreeProof, "create");
+        assertTree(proof);
+        assert.deepEqual(testTree(storage, TreeProof, "reopen"), {
+            ...proof.wide, activation: "9007199254740995", fence: "9007199254740995",
+        });
+    } finally {
+        treeDb.close();
+    }
     // Any dispatch here is a fixture failure, not permission to use Fetch.
     const originalFetch = globalThis.fetch;
     let requests = 0;
@@ -285,4 +298,4 @@ async function testSqlPort(bundle) {
 }
 
 await testSqlPort(process.argv[2]);
-console.log("Node SQL transport, recovery, checkpoint chunks, and settlement reserve passed");
+console.log("Node SQL transport, recovery, checkpoint chunks, settlement reserve, and tree store passed");

@@ -10,6 +10,12 @@ promise. Documentation and the specification live in the repository.
 ## Portable library build
 
 The target gates in [`src/lib.rs`](src/lib.rs) and
-[`src/hosted/mod.rs`](src/hosted/mod.rs) expose only `hosted::activity` and
-`hosted::effort` on `wasm32-unknown-unknown`. The `standalone` gate checks
-both exports on that target.
+[`src/hosted/mod.rs`](src/hosted/mod.rs) keep native execution, credentials
+and local workspace authority off `wasm32-unknown-unknown`. The
+`standalone` gate builds the portable line-construction witness: resolving
+a settings profile, binding a line to an exact account and runner, ordering
+its optional tools and rendering child instructions.
+
+The native `plakd::export_hosted_settings` library entry loads the home and
+its named profiles into a revisioned `plakd-wire-types` document. It
+exports account references, not credential sources or gateway addresses.

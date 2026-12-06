@@ -14,7 +14,6 @@ use plakous_host_protocol::views::transcript::{
     RowKey, TranscriptItem as KeyedItem, TranscriptScope,
 };
 use plakous_host_protocol::views::{PresentationSnapshot, TreeView};
-use std::fmt::Write as _;
 
 use crate::hosted::agent_tree::ProductAgentTree;
 use crate::hosted::sessions::SessionRecord;
@@ -547,119 +546,9 @@ fn emit_snapshot<P: plakous_host_protocol::ProtocolExtension>(
 /// Purposes a host-authored mail envelope may carry. `result` is
 /// host-authored and `followup` re-tasks a finished node; the other four are
 /// the unchanged model-authored purposes.
-const MAIL_PURPOSES: &[&str] = &[
-    "result",
-    "followup",
-    "coordinate",
-    "finding",
-    "question",
-    "reply",
-];
-
-/// Collapses one delivered mail envelope into a single transcript row.
-///
-/// A `result` push lands in the parent's session as an ordinary
-/// entry whose text is the whole envelope — sender, attempt, candidate, and the
-/// child's `output_json`. Printed line by line that is a raw mail dump that
-/// buries the transcript; the operator needs *who, which attempt, which
-/// candidate, and what it said*, which is one row. Every other purpose renders
-/// the same way with its own name, so a `followup` reads as mail and not as a
-/// user turn the root typed.
-///
-/// Returns `None` for anything that is not an envelope, which is every ordinary
-/// entry: a body the host did not author is never reshaped.
-pub(crate) fn mail_row(text: &str) -> Option<String> {
-    let envelope: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-    let object = envelope.as_object()?;
-    let purpose = object.get("purpose")?.as_str()?;
-    if !MAIL_PURPOSES.contains(&purpose) {
-        return None;
-    }
-    let from = object.get("from")?.as_str()?;
-    let mut row = format!("{purpose} · {}", short_agent(from));
-    if let Some(seq) = object
-        .get("attempt_id")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|attempt| attempt.rsplit_once("-a").map(|(_, seq)| seq.to_owned()))
-    {
-        let _ = write!(row, " · a{seq}");
-    }
-    if let Some(candidate) = object
-        .get("candidate")
-        .and_then(serde_json::Value::as_str)
-        .filter(|candidate| !candidate.is_empty())
-    {
-        let _ = write!(row, " · {}", short_agent(candidate));
-    }
-    let body = object
-        .get("output")
-        .or_else(|| object.get("output_json"))
-        .or_else(|| object.get("body"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
-    if let Some(body) = crate::hosted::runtime::bounded_notice_text(body, 2048) {
-        let _ = write!(row, " · {body}");
-    }
-    Some(row)
-}
-
-/// Splits a root command that carries a child-mail batch back into the
-/// operator's own text and one row per `<child_message>` block, each read like
-/// [`mail_row`]: purpose, sender and the bounded body (the client folds its presentation).
-///
-/// The batch is appended after the operator's text as the fixed frame
-/// sentence and escaped blocks (`result_mail::select`), so the boundary is the
-/// last frame whose remainder parses as whole blocks to the end: operator text
-/// may carry the frame and even an unterminated block before it, and an
-/// escaped body cannot contain a `<child_message` opener. A loss notice the
-/// host appended after the batch is not part of it and is left out (the
-/// transcript renders it as its own row). Returns `None` for text that
-/// carries no batch.
-pub(crate) fn split_child_mail(text: &str) -> Option<(String, Vec<String>)> {
-    let text =
-        crate::hosted::agent_tree::split_loss_notice(text).map_or(text, |(before, _)| before);
-    let frame = format!(
-        "\n\n{}",
-        crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME
-    );
-    text.rmatch_indices(&frame).find_map(|(start, _)| {
-        let rows = child_mail_rows(&text[start + frame.len()..])?;
-        Some((text[..start].to_owned(), rows))
-    })
-}
-
-fn child_mail_rows(mut rest: &str) -> Option<Vec<String>> {
-    let mut rows = Vec::new();
-    while !rest.is_empty() {
-        let block = rest.strip_prefix("\n\n<child_message message_id=\"")?;
-        let (_, block) = block.split_once("\" from=\"")?;
-        let (from, block) = block.split_once("\" purpose=\"")?;
-        let (purpose, block) = block.split_once("\">\n")?;
-        // Bodies are escaped, so the first closing tag ends this block.
-        let (body, after) = block.split_once("\n</child_message>")?;
-        let mut row = format!("{purpose} · {}", short_agent(&unescape_mail(from)));
-        if let Some(body) = crate::hosted::runtime::bounded_notice_text(&unescape_mail(body), 2048)
-        {
-            let _ = write!(row, " · {body}");
-        }
-        rows.push(row);
-        rest = after;
-    }
-    (!rows.is_empty()).then_some(rows)
-}
-
-fn unescape_mail(text: &str) -> String {
-    text.replace("&quot;", "\"")
-        .replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-}
-
-/// Trailing segment of a durable id, matching what the canvas prints.
-fn short_agent(id: &str) -> String {
-    let tail = id.rsplit('-').next().unwrap_or(id);
-    format!("#{}", if tail.is_empty() { id } else { tail })
-}
+use super::projection_text::short_agent;
+#[cfg(test)]
+pub(crate) use super::projection_text::{mail_row, split_child_mail};
 
 async fn interrupt_node<P: plakous_host_protocol::ProtocolExtension>(
     session: &SessionRecord,

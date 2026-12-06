@@ -39,9 +39,18 @@ no product handlers, configuration, persistence or runtime authority.
 
 The `plakd` binary package owns product policy and composition. Its
 repository-only `plakd-core` dependency owns hosted execution, workspaces,
-the agent tree and its store. The core consumes the facade and host protocol,
-selects image normalization directly (chapter 06 §3), and never depends on
-the binary package. Neither product library supplies a supported Rust API.
+the agent tree and its store. The core consumes the facade, host protocol and
+`plakd-wire-types` (the hosted settings document), selects image normalization
+directly (chapter 06 §3), and never depends on the binary package. Neither
+product library supplies a supported Rust API.
+
+The repository-only `plakd-cloudflare` package under
+`deploy/cloudflare/host` is the composition root of the preview hosted
+host (chapter 02 §4.8). It depends on `plakd-core`, `plakd-wire-types`
+and the facade, never on the `plakd` binary, and contains only platform
+bindings: object entry points and storage, socket, alarm, RPC and binding
+adapters. It adds no agent loop, tree logic, wire semantics or
+configuration parser.
 
 Product catalog construction and attachment eligibility are host services,
 independent of client presentation. CLI inspection and hosted session options
@@ -92,6 +101,7 @@ production code.
 | `x86_64-unknown-linux-musl` | Supported; process tools and evaluator workers run with host authority, without an OS sandbox (chapter 04) |
 | `aarch64-apple-darwin` | Supported; process tools and evaluator workers run with host authority, without an OS sandbox (chapter 04) |
 | `x86_64-apple-darwin` | Not supported for process tools or Code Mode; fails closed |
+| `wasm32-unknown-unknown` on Cloudflare Workers | Preview hosted host only (chapter 06 §2); not supported |
 
 SQLite is statically embedded (3.54.0) with the reviewed compile options.
 
@@ -118,8 +128,9 @@ classes and directory policy.
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
-| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence |
-| `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, the product and telemetry stores, and the composition root |
+| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence, product session rows, intents and projections |
+| `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, native product store files and admission, the telemetry store, and the composition root |
+| `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
 | `plakous-codex-code-mode-protocol` | `crates/plakous/vendor/codex-code-mode-protocol` | `vendor` | Pinned Codex prompt and schema renderer |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
 | `plakous-offline-crash-harness` | `tests/harnesses/offline-crash` | `test` | Offline crash and recovery driver |
@@ -187,6 +198,7 @@ offline using export and import (chapter 02 §2.5.1).
 | Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | plakd | writes **14**, imports **14** and **13**, refuses **12** and older |
+| Hosted home and tree stores, object protocol (preview) | plakd | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Checkpoint component revisions are
@@ -264,6 +276,14 @@ restore native control of that line: native adoption refuses until its retained
 jobs are finished and consumed or explicitly disowned through a compatible
 retention endpoint. Unrelated native lines remain usable. This exception grants
 no cross-build native-store reader and changes no runtime schema or state key.
+
+Hosted line objects store runtime sessions under the runtime rules above:
+the same schema, format epochs and current-and-previous epoch reads. The
+hosted home and tree stores and the object protocol (chapter 02 §4.8)
+carry no compatibility claim across hosted homes; a change that is not an
+additive revision starts a fresh hosted home and moves sessions by export
+and import. Their revisions change in two phases, reading the next
+revision before writing it.
 
 ## How to read the rest of these docs
 

@@ -32,6 +32,7 @@ impl std::fmt::Display for CapabilityUnavailable {
 impl std::error::Error for CapabilityUnavailable {}
 
 /// Sorted route and tool capability IDs reported to wire clients.
+#[cfg(not(target_arch = "wasm32"))]
 pub const PRODUCT_CAPABILITIES: &[&str] = &[
     "anthropic",
     "claude",

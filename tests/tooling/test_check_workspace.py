@@ -349,8 +349,10 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             ("src/workspace/ops.rs", "fn f() { super::super::home::resolve(); }", "home"),
             ("src/workspace/ops.rs", "use crate::orchestration::tree;", "orchestration"),
             ("src/orchestration/tree.rs", "use crate::hosted::agent;", "hosted"),
+            ("src/orchestration/tree.rs", "use crate::hosted::cloud::object;", "hosted"),
             ("src/orchestration/tree.rs", "use crate::store::sessions;", "store"),
             ("src/hosted/platform.rs", "use crate::{workspace, product_config};", "product_config"),
+            ("src/hosted/cloud/sql.rs", "use crate::orchestration::tree;", "orchestration"),
         ):
             with self.subTest(path=path, source=source):
                 errors = checker.validate_product_module_imports({path: source})
@@ -363,6 +365,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
                 {
                     "src/workspace/ops.rs": "use super::snapshot;",
                     "src/orchestration/tree.rs": "use crate::workspace::occupancy_vcs;",
+                    "src/orchestration/store/wasm.rs": "use crate::hosted::cloud::sql::{Bind, Row};",
                     "src/hosted/platform.rs": "use crate::{orchestration::epoch, hosted::agent};",
                 }
             ),

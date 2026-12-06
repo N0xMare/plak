@@ -1,15 +1,18 @@
 use super::{
     Arc, AttemptId, AttemptRecord, BTreeMap, BTreeSet, CandidateId, CandidateRecord,
     CellAgentBudget, DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH, DEFAULT_TREE_ATTEMPTS,
-    DEFAULT_TREE_NODES, Effects, HashSet, LiveGeneration, MAX_TREE_ATTEMPTS, MailRecord,
-    NodeRecord, NodeStatus, OperationRecord, OrchestrationSnapshot, PathBuf, ProductAgentTree,
-    SystemVcs, Tier, TopologyError, TopologyErrorCode, TopologyGrant, TreeAdmissionState, TreeVcs,
-    VcsOps, WorkspaceMode, WorkspaceRecord, WorkspaceStatus, WriterMode, valid_id,
+    DEFAULT_TREE_NODES, MAX_TREE_ATTEMPTS, MailRecord, NodeRecord, NodeStatus, OperationRecord,
+    OrchestrationSnapshot, PathBuf, ProductAgentTree, Tier, TopologyError, TopologyErrorCode,
+    TopologyGrant, TreeAdmissionState, WorkspaceMode, WorkspaceRecord, WorkspaceStatus, WriterMode,
+    valid_id,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Effects, HashSet, LiveGeneration, SystemVcs, TreeVcs, VcsOps};
 use super::{NodePlacement, TreeLineage};
 
 /// The VCS port of tree `tree_id`'s workspaces: the system `git`/`jj` port
 /// on the local runner, and the selected runner's port over its link.
+#[cfg(not(target_arch = "wasm32"))]
 fn session_vcs(_tree_id: &str) -> Arc<dyn VcsOps> {
     Arc::new(SystemVcs)
 }
@@ -38,6 +41,7 @@ impl ProductAgentTree {
     /// # Errors
     ///
     /// As [`Self::bootstrap_root_with`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn bootstrap_root(
         tree_id: impl Into<String>,
         root_agent_id: impl Into<String>,
@@ -65,6 +69,7 @@ impl ProductAgentTree {
     /// # Errors
     ///
     /// Refuses a tree or root id that is not a portable agent id.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn bootstrap_root_with(
         vcs: Arc<dyn VcsOps>,
         tree_id: impl Into<String>,
@@ -77,27 +82,70 @@ impl ProductAgentTree {
         let tree_id = tree_id.into();
         let root_agent_id = root_agent_id.into();
         let selected_tuple = selected_tuple.into();
-        if !valid_id(&tree_id) || !valid_id(&root_agent_id) {
-            return Err(TopologyError::new(
-                TopologyErrorCode::SchemaMismatch,
-                "tree or root id is not a portable agent id",
-            ));
-        }
-        let workspace_id = format!("ws-{root_agent_id}");
-        if !valid_id(&workspace_id) {
-            return Err(TopologyError::new(
-                TopologyErrorCode::SchemaMismatch,
-                "root workspace id is not portable",
-            ));
-        }
+        let workspace_id = root_workspace_id(&tree_id, &root_agent_id)?;
         let branch = vcs.label(&launch_checkout).await;
+        let placement = NodePlacement {
+            runner_id: vcs.stage_runner().map(str::to_owned),
+            workspace: None,
+        };
+        Ok(Self::bootstrap_admitted_root(
+            vcs,
+            tree_id,
+            root_agent_id,
+            root_role.into(),
+            launch_checkout,
+            workspace_id,
+            selected_tuple,
+            writer_mode,
+            branch,
+            placement,
+        ))
+    }
+
+    /// Builds genesis on the coordinator from admitted placement facts.
+    #[cfg(target_arch = "wasm32")]
+    pub fn bootstrap_root_at(
+        tree_id: String,
+        root_agent_id: String,
+        root_role: String,
+        launch_checkout: PathBuf,
+        selected_tuple: String,
+        writer_mode: WriterMode,
+        placement: NodePlacement,
+    ) -> Result<Self, TopologyError> {
+        let workspace_id = root_workspace_id(&tree_id, &root_agent_id)?;
+        Ok(Self::bootstrap_admitted_root(
+            tree_id,
+            root_agent_id,
+            root_role,
+            launch_checkout,
+            workspace_id,
+            selected_tuple,
+            writer_mode,
+            None,
+            placement,
+        ))
+    }
+
+    fn bootstrap_admitted_root(
+        #[cfg(not(target_arch = "wasm32"))] vcs: Arc<dyn VcsOps>,
+        tree_id: String,
+        root_agent_id: String,
+        root_role: String,
+        launch_checkout: PathBuf,
+        workspace_id: String,
+        selected_tuple: String,
+        writer_mode: WriterMode,
+        branch: Option<String>,
+        placement: NodePlacement,
+    ) -> Self {
         let root = NodeRecord {
             fold_order: Some(0),
             abandoned_turn: None,
             agent_id: root_agent_id.clone(),
             parent_agent_id: None,
             depth: 0,
-            description: root_role.into(),
+            description: root_role,
             prompt: String::new(),
             output_schema_json: String::new(),
             schema_digest: String::new(),
@@ -116,10 +164,7 @@ impl ProductAgentTree {
             line_id: None,
             epoch_no: 0,
             // The root runs where the tree's port runs its effects.
-            placement: NodePlacement {
-                runner_id: vcs.stage_runner().map(str::to_owned),
-                workspace: None,
-            },
+            placement,
             parent_composition: None,
         };
         let grant = TopologyGrant {
@@ -151,7 +196,8 @@ impl ProductAgentTree {
             generation: 0,
             adopter_agent_id: None,
         };
-        Ok(Self::bootstrap_root_records(
+        Self::bootstrap_root_records(
+            #[cfg(not(target_arch = "wasm32"))]
             vcs,
             tree_id,
             selected_tuple,
@@ -159,11 +205,11 @@ impl ProductAgentTree {
             root,
             grant,
             workspace,
-        ))
+        )
     }
 
     fn bootstrap_root_records(
-        vcs: Arc<dyn VcsOps>,
+        #[cfg(not(target_arch = "wasm32"))] vcs: Arc<dyn VcsOps>,
         tree_id: String,
         selected_tuple: String,
         writer_mode: WriterMode,
@@ -173,13 +219,14 @@ impl ProductAgentTree {
     ) -> Self {
         let root_agent_id = root.agent_id.clone();
         let launch_checkout = root.path.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let workspace_id = workspace.workspace_id.clone();
         let mut nodes = BTreeMap::new();
         nodes.insert(root_agent_id.clone(), root);
         let mut grants = BTreeMap::new();
         grants.insert(root_agent_id.clone(), grant);
         let mut workspaces = BTreeMap::new();
-        workspaces.insert(workspace_id.clone(), workspace);
+        workspaces.insert(workspace.workspace_id.clone(), workspace);
         let mut allowed = BTreeSet::new();
         allowed.insert(selected_tuple.clone());
         Self {
@@ -203,45 +250,77 @@ impl ProductAgentTree {
             messages: BTreeMap::new(),
             inbound: BTreeMap::new(),
             next_message_sequence: 1,
+            #[cfg(not(target_arch = "wasm32"))]
             parked_waits: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             delivery_claims: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             start_reservations: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             turn_waiters: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             recovery_owed: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             pending_close_folds: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             turn_owners: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             parked: BTreeMap::new(),
             operations: BTreeMap::new(),
             retired_children: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             pending_spawns: 0,
             root_pending_spawns: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             minting: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             live_generations: BTreeMap::from([(workspace_id.clone(), LiveGeneration::new(0))]),
+            #[cfg(not(target_arch = "wasm32"))]
             effects: Effects::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             base_pin_recovery: BTreeMap::new(),
             #[cfg(test)]
             fold_scratch_clones: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             pending_turn_usages: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             compaction_views: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             compaction_cursors: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             outstanding_seals: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             inflight_adopts: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             inflight_refreshes: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             detach_emitted: HashSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             delivered: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             admission_marks: BTreeSet::new(),
             commands: BTreeMap::new(),
             feed_cursors: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             prune_failed: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             removals_in_flight: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             fault_reasons: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             reclaim_backoff: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             reclaim_trim_epochs: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             adopt_conflicts: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             terminal_recovery: BTreeMap::new(),
             max_attempts: DEFAULT_TREE_ATTEMPTS,
+            #[cfg(not(target_arch = "wasm32"))]
             prompt_attempt_base: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             notify: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             vcs: TreeVcs(vcs),
             cell_budgets: BTreeMap::from([(
                 0,
@@ -255,12 +334,14 @@ impl ProductAgentTree {
     /// The tree's VCS port, shared: what a runtime runs the tree's effects
     /// on when it has not installed a port of its own.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn vcs_port(&self) -> Arc<dyn VcsOps> {
         Arc::clone(&self.vcs.0)
     }
 
     /// Installs the runtime's VCS port, so the mint inside `spawn_agent` and
     /// the effects the runtime runs unlocked drive one implementation.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_vcs(&mut self, vcs: Arc<dyn VcsOps>) {
         self.vcs = TreeVcs(vcs);
     }
@@ -286,6 +367,7 @@ impl ProductAgentTree {
         messages: BTreeMap<String, MailRecord>,
         operations: BTreeMap<String, OperationRecord>,
     ) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let vcs = TreeVcs(session_vcs(&tree_id));
         let mut allowed_tuples = BTreeSet::new();
         allowed_tuples.insert(selected_tuple.clone());
@@ -316,7 +398,8 @@ impl ProductAgentTree {
                 .or_default()
                 .push(mail.message_id.clone());
         }
-        let (pending_spawns, root_pending_spawns) = pending_spawn_counts(&nodes, &root_agent_id);
+        let pending = pending_spawn_counts(&nodes, &root_agent_id);
+        #[cfg(not(target_arch = "wasm32"))]
         let live_generations = workspaces
             .iter()
             .map(|(id, row)| (id.clone(), LiveGeneration::new(row.generation)))
@@ -344,49 +427,98 @@ impl ProductAgentTree {
             messages,
             inbound,
             next_message_sequence,
+            #[cfg(not(target_arch = "wasm32"))]
             parked_waits: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             delivery_claims: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             start_reservations: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             turn_waiters: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             recovery_owed: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             pending_close_folds: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             turn_owners: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             parked: BTreeMap::new(),
             operations,
             retired_children: BTreeMap::new(),
-            pending_spawns,
-            root_pending_spawns,
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_spawns: pending.0,
+            root_pending_spawns: pending.1,
+            #[cfg(not(target_arch = "wasm32"))]
             minting: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             live_generations,
+            #[cfg(not(target_arch = "wasm32"))]
             effects: Effects::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             base_pin_recovery: BTreeMap::new(),
             #[cfg(test)]
             fold_scratch_clones: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             pending_turn_usages: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             compaction_views: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             compaction_cursors: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             outstanding_seals: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             inflight_adopts: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             inflight_refreshes: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             detach_emitted: HashSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             delivered: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             admission_marks: BTreeSet::new(),
             commands: BTreeMap::new(),
             feed_cursors: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             prune_failed: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             removals_in_flight: BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             fault_reasons: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             reclaim_backoff: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             reclaim_trim_epochs: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             adopt_conflicts: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             terminal_recovery: BTreeMap::new(),
             max_attempts: MAX_TREE_ATTEMPTS,
+            #[cfg(not(target_arch = "wasm32"))]
             prompt_attempt_base: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             notify: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             vcs,
             cell_budgets,
         }
     }
+}
+
+fn root_workspace_id(tree_id: &str, root_agent_id: &str) -> Result<String, TopologyError> {
+    if !valid_id(tree_id) || !valid_id(root_agent_id) {
+        return Err(TopologyError::new(
+            TopologyErrorCode::SchemaMismatch,
+            "tree or root id is not a portable agent id",
+        ));
+    }
+    let workspace_id = format!("ws-{root_agent_id}");
+    if !valid_id(&workspace_id) {
+        return Err(TopologyError::new(
+            TopologyErrorCode::SchemaMismatch,
+            "root workspace id is not portable",
+        ));
+    }
+    Ok(workspace_id)
 }
 
 /// The pending spawns persisted rows hold, all and the root's own: a node

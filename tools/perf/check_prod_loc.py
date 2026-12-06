@@ -113,6 +113,7 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "provider glue",
         (
+            ("plakous-providers", "src/hosted_retrieval.rs"),
             ("plakous-providers", "src/lib.rs"),
             ("plakous-providers", "src/openai/"),
             ("plakous-providers", "src/openai_compat/"),

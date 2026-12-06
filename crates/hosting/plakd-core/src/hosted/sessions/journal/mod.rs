@@ -18,12 +18,12 @@ pub struct ResultMailBatch {
 impl ResultMailBatch {
     /// Exact command intent carried by the root submission.
     #[must_use]
-    pub fn command(&self, id: &str, text: &str) -> crate::hosted::agent_tree::AgentCommand {
-        crate::hosted::agent_tree::AgentCommand::intent(
+    pub fn command(&self, id: &str, text: &str) -> crate::orchestration::tree::AgentCommand {
+        crate::orchestration::tree::AgentCommand::intent(
             id.to_owned(),
             self.recipient.clone(),
             None,
-            crate::hosted::agent_tree::AgentCommandKind::RootBatch,
+            crate::orchestration::tree::AgentCommandKind::RootBatch,
             text.to_owned(),
             self.message_ids.clone(),
         )
@@ -150,7 +150,7 @@ impl SwitchSelection {
         }
         self.root.validate().map_err(|_| invalid())?;
         if let Some(bytes) = &self.pending_snapshot {
-            let snapshot: crate::hosted::orchestration::OrchestrationSnapshot =
+            let snapshot: crate::orchestration::epoch::OrchestrationSnapshot =
                 serde_json::from_str(bytes).map_err(|_| invalid())?;
             if !snapshot.digest_matches() || snapshot.digest != self.roster_digest {
                 return Err(invalid());
@@ -190,6 +190,7 @@ impl SessionWorkflowKind {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) const fn branches(&self) -> bool {
         matches!(self, Self::Fork | Self::Rebind(_) | Self::Switch(_))
     }

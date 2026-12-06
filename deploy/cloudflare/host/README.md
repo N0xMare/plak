@@ -1,4 +1,51 @@
-# Private gateway binding
+# Cloudflare hosted entry (preview)
+
+`just steps cloudflare` (or `just cloudflare-host`) builds the Wasm entry and
+tests Durable Object admission against pinned workerd with local SQLite.
+Run `just dev-tools install` first; missing or wrong tool versions fail the
+gate. With the pinned tools on PATH, build only the bundle with
+`sh deploy/cloudflare/host/build.sh`. The Wrangler template points at
+the default bundle under `target/worker` relative to this package. Use default
+deferred code updates.
+
+The Cloudflare gate also runs offline ingress tests with Node and pinned
+workerd. To run only ingress, use `sh deploy/cloudflare/host/tests/ingress.sh`.
+
+The Worker authenticates all served assets and routes, but the Home RPCs for
+wire and admin return not implemented until their handlers are connected.
+The `cloud_admission` table is owned by `plakd-core`; each new instance advances
+its generation before answering RPC. This build writes and reads revision 1,
+whose catalog holds only that table; an object is created only when it has no
+other tables. A newer unreadable revision returns `retry_later` without a write.
+A later build that adds revision 2 reads it before any build writes it.
+
+Configure a browser Access application and a separate Access application for
+`/admin/*` with a Service Auth policy allowing only the owner's service token.
+Set the two distinct audiences, team issuer, exact HTTPS browser origin and
+owner service-token Client ID as described in the Wrangler template. Keep
+the service-token Client Secret on the operator side. Mount the external web
+build with `run_worker_first = true` so assets never bypass the JWT check.
+Set `PLAK_CLOUDFLARE_CONFIG` to the deployment's Wrangler TOML when building,
+and check that same file with `python3 deploy/cloudflare/host/check-config.py
+<config>` before deploying. The check refuses an assets block without literal
+`run_worker_first = true`, including environment overrides. For a deployment
+without the web build, remove the entire assets block.
+
+The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
+For a successful `openWire`, Home must issue a short-lived, single-use UUID
+ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private
+Home fetch binding because workerd cannot serialize a WebSocket over RPC.
+Home must consume the ticket and recheck admission before opening the
+socket; the private request carries no identity header. For settings
+`PUT`, ingress requires one strong `If-Match: "<revision>"` tag and passes its
+decimal revision as a string to Home, where the write must be an atomic CAS.
+
+The relay from `deploy/cloudflare/runner-link` remains a separate Worker
+script. When available, configure its class and script in the cross-script
+`RUNNER_LINK` binding; W18 connects the runner RPC subchannel through that
+binding. The host and relay never share endpoint keys.
+
+## Private gateway binding
 
 This adapter requires v3 for custody. It does not enable production hosted-line
 custody. See the [gateway guide](../../../docs/user-guide/gateway.md#private-workers-vpc-binding)
@@ -28,7 +75,7 @@ No account, binding ID, key, service address, or routing table belongs in the
 Worker source. The logical URL `http://gateway.invalid` is not a DNS
 destination.
 
-## Offline proof
+### Offline proof
 
 `just gateway-vpc-offline` runs the production JavaScript adapter with a fake
 binding over real loopback TCP to an offline test-support build of the
@@ -38,7 +85,7 @@ tooling gate runs it when Node supports lossless JSON integers. The standalone
 gate compiles the wasm adapter; `just wasm-worker` runs version discovery and
 streamed relay through it with a fake service binding.
 
-## Owner-environment proof (opt-in)
+### Owner-environment proof (opt-in)
 
 Use a separate, disposable gateway and private VPC binding with only a
 synthetic upstream and a separately issued scoped key. Build

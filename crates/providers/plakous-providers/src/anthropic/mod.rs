@@ -46,26 +46,30 @@ pub const ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS: u64 =
     config::ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_SECONDS;
 mod dialect;
 mod error;
-mod hosted_support;
 mod http;
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 mod journal;
 mod model;
 #[cfg(feature = "anthropic-native-auth")]
+#[cfg(not(target_arch = "wasm32"))]
 mod native_auth;
 mod oauth;
 mod oauth_identity;
 #[cfg(feature = "anthropic-native-auth")]
+#[cfg(not(target_arch = "wasm32"))]
 mod oauth_model;
 mod request;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod route;
 mod stream;
 mod subscription_usage;
 mod upstream_pins;
 
+mod hosted_support;
 pub use hosted_support::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
 pub use oauth_identity::{ClaudeAccountUuid, ClaudeClientDeviceId, ClaudeOAuthRequestIdentity};
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::AnthropicRetrieval;
 pub use upstream_pins::{
     ANTHROPIC_API_CREDENTIAL_HEADERS, ANTHROPIC_API_UPSTREAM_PINS, CLAUDE_CREDENTIAL_HEADERS,
@@ -75,6 +79,7 @@ pub use upstream_pins::{
 pub use crate::families::messages::{
     MessagesProviderConfigurationError, compile_messages_oauth_configuration,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::messages::{
     MessagesRetrievalError, MessagesRetrievalErrorKind, MessagesRetrievalLimits,
     MessagesRetrievalOutcome, MessagesRetrievalQuery, MessagesRetrievalSource,
@@ -107,6 +112,7 @@ pub use http::{
 };
 pub use model::AnthropicLanguageModel;
 #[cfg(feature = "anthropic-native-auth")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use native_auth::{
     CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY, ClaudeCompatibilityAcceptance,
     ClaudeEnrolledModel, ClaudeNativeAuthError, ClaudeNativeAuthManager, ClaudeOAuthLogin,

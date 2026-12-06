@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::exchange::attempt::LedgerPolicy;
+use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
     Preparation, Wire, configuration_matches, dispatch_available, fingerprint_matches, prepare,
     request_authority, seal, stateless_stream_body,
@@ -20,7 +21,7 @@ use crate::families::responses::{
 use crate::families::responses::{
     ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
 };
-use crate::transport::{Client, HeaderName, Origin, sensitive_header_value};
+use crate::transport::{HeaderName, Origin, sensitive_header_value};
 use plakous_model::{
     CapabilityRequirement, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel,
     CredentialSelectionId, LanguageModel, ModelAdapterProfileId, ModelPreparationContext,
@@ -123,6 +124,7 @@ struct OpenRouterDispatchGuard {
 pub struct OpenRouterResponsesLanguageModel {
     #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
     client: Client,
+    #[cfg(not(target_arch = "wasm32"))]
     probe: plakous_model::ReachabilityProbe,
     target: OpenRouterResponsesTarget,
     config: OpenRouterResponsesHttpConfig,
@@ -192,6 +194,10 @@ impl OpenRouterResponsesLanguageModel {
         client: Client,
         config: OpenRouterResponsesHttpConfig,
     ) -> Result<Self, OpenRouterResponsesLanguageModelConfigError> {
+        #[cfg(target_arch = "wasm32")]
+        if !selected.behavior().hosted_tools.is_empty() {
+            return Err(OpenRouterResponsesLanguageModelConfigError::Configuration);
+        }
         if config.operation_timeout.is_zero() || config.event_channel_capacity == 0 {
             return Err(OpenRouterResponsesLanguageModelConfigError::InvalidPolicy);
         }
@@ -265,6 +271,7 @@ impl OpenRouterResponsesLanguageModel {
         )
         .and_then(|data| data.with_router_policy(router))
         .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let probe = crate::families::responses::bind_reachability_probe(
             client.clone(),
             Origin::parse(route.identity().origin().as_str())
@@ -281,6 +288,7 @@ impl OpenRouterResponsesLanguageModel {
         Ok(Self {
             #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
             client: journal_client,
+            #[cfg(not(target_arch = "wasm32"))]
             probe,
             target,
             config,
@@ -339,6 +347,7 @@ impl LanguageModel for OpenRouterResponsesLanguageModel {
             .await
         })
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         Some(self.probe.clone())
     }

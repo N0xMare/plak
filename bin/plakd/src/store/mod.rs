@@ -2,32 +2,32 @@
 //!
 //! This store never opens the Plakous runtime database. Stable product and
 //! command identities bind each submission to its exact immutable content.
-
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::home::paths::PlakPaths;
 use crate::hosted::error::StoreRefusal;
 use crate::hosted::session_store::RecordStoreError;
 use crate::hosted::sessions::TranscriptRow;
 use crate::orchestration::store::admission::{AdmissionError, BUSY_TIMEOUT};
-use plakous::sessions::SessionLocator;
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction, params};
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt as _;
-
-use crate::home::paths::PlakPaths;
 #[cfg(test)]
 use crate::orchestration::store::schema::SCHEMA;
 use crate::product_config::ProductCompositionSelection;
 #[cfg(test)]
 use crate::product_config::ProductTargetSelection;
+use plakd_core::hosted::product::{SessionRow, native as product_rows};
+use plakous::sessions::SessionLocator;
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction, params};
 #[cfg(test)]
 use schema::SCHEMA_OBJECTS;
+#[cfg(test)]
+use sessions::SessionWorkflowKind;
 use sessions::{
-    ProductCompactReason, QueueDrainState, QueueItem, SessionNode, SessionRecord,
-    SessionWorkflowKind, StoreBaseline, digest_parts,
+    QueueDrainState, QueueItem, SessionNode, SessionRecord, StoreBaseline, digest_parts,
 };
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
 #[cfg(test)]
 pub(crate) use views::runner_read_threads;
 
@@ -716,42 +716,56 @@ fn load_record(
 }
 
 fn load_record_row(connection: &Connection, id: &str) -> Result<SessionRecord, String> {
-    connection
-        .query_row(
-            "SELECT revision, create_operation_id, workspace_root, created_at, updated_at, account, model, effort, title, source_session_id, source_operation_id, locator, composition, target_selection, frozen_tools, carry_intent, node_tree_id, node_agent_id, root_profile, runner_display, title_override, archived, account_choices FROM sessions WHERE id = ?1",
-            [id],
-            |row| {
-                let locator: Option<String> = row.get(11)?;
-                Ok(SessionRecord {
-                    store_revision: from_i64(row.get(0)?)?,
-                    id: id.to_owned(),
-                    create_operation_id: row.get(1)?,
-                    workspace_root: PathBuf::from(row.get::<_, String>(2)?),
-                    created_at_unix: from_i64(row.get(3)?)?,
-                    updated_at_unix: from_i64(row.get(4)?)?,
-                    account: row.get(5)?, model: row.get(6)?, effort: row.get(7)?, title: row.get(8)?,
-                    composition: ProductCompositionSelection::parse_config(&row.get::<_, String>(12)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    target_selection: serde_json::from_str(&row.get::<_, String>(13)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    source_product_session_id: row.get(9)?, source_workflow_operation_id: row.get(10)?,
-                    plakous_locator: locator.map(|value| value.parse::<SessionLocator>().map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
-                    frozen_tools: row.get::<_, Option<String>>(14)?.map(|value| crate::hosted::frozen_tools::FrozenRootTools::decode(&value).map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
-                    transcript: sessions::ProductTranscript::default(), first_prompt: None, prompt_history: Vec::new(), pending_queue: Vec::new(), queue_commands: sessions::QueueCommands::default(), queue_projection_debt: false,
-                    queue_drain_state: QueueDrainState::LiveAutoDrain,
-                    root_turn_count: 0,
-                    child_wake_suppressed: false,
-                    tool_call_count: 0,
-                    compaction_count: 0,
-                    carry_intent: row.get::<_, Option<String>>(15)?.map(|value| crate::hosted::sessions::CarryIntent::decode(&value).map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
-                    node: decode_node(row, 16)?,
-                    root_profile: decode_root_profile(row, 18)?,
-                    runner: decode_runner_display(row, 19)?,
-                    title_override: row.get(20)?,
-                    archived: row.get(21)?,
-                    account_choices: decode_account_choices(row.get(22)?)?,
-                })
-            },
-        )
-        .map_err(|error| if matches!(error, rusqlite::Error::QueryReturnedNoRows) { "session not found".to_owned() } else { "product session row is invalid".to_owned() })
+    let invalid = |_| "product session row is invalid".to_owned();
+    let row = product_rows::load_session(connection, id)
+        .map_err(invalid)?
+        .ok_or_else(|| "session not found".to_owned())?;
+    Ok(SessionRecord {
+        store_revision: row.revision,
+        id: row.id,
+        create_operation_id: row.create_operation_id,
+        workspace_root: PathBuf::from(row.workspace_root),
+        created_at_unix: row.created_at,
+        updated_at_unix: row.updated_at,
+        account: row.account,
+        model: row.model,
+        effort: row.effort,
+        title: row.title,
+        composition: row.composition,
+        target_selection: row.target,
+        source_product_session_id: row.source_session_id,
+        source_workflow_operation_id: row.source_operation_id,
+        plakous_locator: row.locator,
+        frozen_tools: row
+            .frozen_tools
+            .as_deref()
+            .map(crate::hosted::frozen_tools::FrozenRootTools::decode)
+            .transpose()
+            .map_err(|_| "product session row is invalid".to_owned())?,
+        transcript: sessions::ProductTranscript::default(),
+        first_prompt: None,
+        prompt_history: Vec::new(),
+        pending_queue: Vec::new(),
+        queue_commands: sessions::QueueCommands::default(),
+        queue_projection_debt: false,
+        queue_drain_state: QueueDrainState::LiveAutoDrain,
+        root_turn_count: 0,
+        child_wake_suppressed: false,
+        tool_call_count: 0,
+        compaction_count: 0,
+        carry_intent: row
+            .carry_intent
+            .as_deref()
+            .map(crate::hosted::sessions::CarryIntent::decode)
+            .transpose()
+            .map_err(|_| "product session row is invalid".to_owned())?,
+        node: row.node,
+        root_profile: row.root_profile,
+        runner: row.runner,
+        title_override: row.title_override,
+        archived: row.archived,
+        account_choices: row.account_choices,
+    })
 }
 
 fn validate_loaded_bindings(
@@ -1109,18 +1123,46 @@ impl ProductStore {
     }
 }
 
+fn session_row(s: &SessionRecord, revision: u64) -> Result<SessionRow, String> {
+    Ok(SessionRow {
+        id: s.id.clone(),
+        revision,
+        create_operation_id: s.create_operation_id.clone(),
+        workspace_root: s.workspace_root.to_string_lossy().into_owned(),
+        workspace_identity: sessions::workspace_identity(&s.workspace_root)
+            .to_string_lossy()
+            .into_owned(),
+        created_at: s.created_at_unix,
+        updated_at: s.updated_at_unix,
+        account: s.account.clone(),
+        model: s.model.clone(),
+        effort: s.effort.clone(),
+        title: s.title.clone(),
+        source_session_id: s.source_product_session_id.clone(),
+        source_operation_id: s.source_workflow_operation_id.clone(),
+        locator: s.plakous_locator,
+        composition: s.composition,
+        target: s.target_selection.clone(),
+        frozen_tools: encoded_frozen_tools(s)?,
+        carry_intent: encoded_carry_intent(s)?,
+        node: s.node.clone(),
+        root_profile: s.root_profile.clone(),
+        runner: s.runner.clone(),
+        title_override: s.title_override.clone(),
+        archived: s.archived,
+        account_choices: s.account_choices.clone(),
+    })
+}
+
 fn insert_session(tx: &Transaction<'_>, s: &SessionRecord) -> Result<(), RecordStoreError> {
-    let workspace = s.workspace_root.to_string_lossy().into_owned();
-    let workspace_identity = sessions::workspace_identity(&s.workspace_root)
-        .to_string_lossy()
-        .into_owned();
-    let locator = s.plakous_locator.map(|value| value.to_string());
-    let changed = tx.execute(
-        "INSERT INTO sessions(id, revision, create_operation_id, workspace_root, workspace_identity, created_at, updated_at, account, model, effort, title, source_session_id, source_operation_id, locator, composition, target_selection, frozen_tools, carry_intent, node_tree_id, node_agent_id, root_profile, runner_display, title_override, archived, account_choices) VALUES (?1,1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
-        params![s.id, s.create_operation_id, workspace, workspace_identity, to_i64(s.created_at_unix)?, to_i64(s.updated_at_unix)?, s.account, s.model, s.effort, s.title, s.source_product_session_id, s.source_workflow_operation_id, locator, s.composition.as_str(), serde_json::to_string(&s.target_selection).map_err(|_|"target selection is not serializable")?, encoded_frozen_tools(s)?, encoded_carry_intent(s)?, s.node.tree_id, s.node.agent_id, encoded_root_profile(s)?, encoded_runner_display(s)?, s.title_override, s.archived, encoded_account_choices(s)?],
-    ).map_err(|error| write_error(error, "product session identity already exists or is invalid".to_owned()))?;
-    if changed != 1 {
-        return Err("product session insert was not exact".to_owned().into());
+    if product_rows::insert_session(tx, &session_row(s, 0)?).map_err(|error| {
+        write_error(
+            error,
+            "product session identity already exists or is invalid",
+        )
+    })? != 1
+    {
+        return Err("product session insert was not exact".into());
     }
     Ok(())
 }
@@ -1174,37 +1216,12 @@ fn update_session(
     expected: u64,
     next: u64,
 ) -> Result<usize, RecordStoreError> {
-    // A loaded record carries the view head, not a replacement genesis binding.
-    tx.execute(
-        "UPDATE sessions SET revision=?2, workspace_root=?4, workspace_identity=?5, updated_at=?7, account=?8, model=?9, effort=?10, title=?11, source_session_id=?12, source_operation_id=?13, locator=COALESCE(locator,?14), composition=?15, target_selection=?17, frozen_tools=COALESCE(frozen_tools,?18), carry_intent=?19, root_profile=COALESCE(root_profile,?22), account_choices=?24 WHERE id=?1 AND revision=?3 AND create_operation_id=?16 AND created_at=?6 AND node_tree_id=?20 AND node_agent_id=?21 AND (root_profile IS NULL OR root_profile IS ?22) AND runner_display IS ?23",
-        params![s.id, to_i64(next)?, to_i64(expected)?, s.workspace_root.to_string_lossy(), sessions::workspace_identity(&s.workspace_root).to_string_lossy(), to_i64(s.created_at_unix)?, to_i64(s.updated_at_unix)?, s.account, s.model, s.effort, s.title, s.source_product_session_id, s.source_workflow_operation_id, s.plakous_locator.map(|v| v.to_string()), s.composition.as_str(), s.create_operation_id, serde_json::to_string(&s.target_selection).map_err(|_|"target selection is not serializable")?, encoded_frozen_tools(s)?, encoded_carry_intent(s)?, s.node.tree_id, s.node.agent_id, encoded_root_profile(s)?, encoded_runner_display(s)?, encoded_account_choices(s)?],
-    ).map_err(|error| write_error(error, "could not update product session".to_owned()))
-}
-
-/// The root profile, written once at genesis (a reservation may gain it
-/// before its runtime create), and the runner display copy, written with the
-/// record; a save that moved either is refused like a moved node.
-fn encoded_root_profile(s: &SessionRecord) -> Result<Option<String>, String> {
-    s.root_profile
-        .as_ref()
-        .map(crate::hosted::sessions::RootProfile::encode)
-        .transpose()
-}
-
-fn encoded_account_choices(s: &SessionRecord) -> Result<String, String> {
-    serde_json::to_string(&s.account_choices)
-        .map_err(|_| "account choices are not serializable".to_owned())
+    product_rows::update_session(tx, &session_row(s, expected)?, next)
+        .map_err(|error| write_error(error, "could not update product session"))
 }
 
 fn decode_account_choices(text: String) -> Result<BTreeMap<String, String>, rusqlite::Error> {
     serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)
-}
-
-fn encoded_runner_display(s: &SessionRecord) -> Result<Option<String>, String> {
-    s.runner
-        .as_ref()
-        .map(crate::hosted::sessions::RunnerDisplay::encode)
-        .transpose()
 }
 
 /// The record's node, written once at creation (spec 02 §2.6).
@@ -1450,20 +1467,18 @@ fn bind_identity(
     terminal_disposition: Option<&str>,
     terminal_outcome: Option<&str>,
 ) -> Result<(), RecordStoreError> {
-    let changed = tx.execute(
-        "INSERT INTO identity_bindings(identity,kind,owner_session_id,binding_digest,terminal_disposition,terminal_outcome) VALUES(?1,?2,?3,?4,?5,?6)
-         ON CONFLICT(identity) DO UPDATE SET terminal_disposition=excluded.terminal_disposition,terminal_outcome=excluded.terminal_outcome
-         WHERE kind=excluded.kind AND owner_session_id=excluded.owner_session_id
-           AND binding_digest=excluded.binding_digest
-           AND (terminal_disposition IS NULL OR terminal_disposition=excluded.terminal_disposition)
-           AND (terminal_outcome IS NULL OR terminal_outcome IS excluded.terminal_outcome)
-           AND NOT(terminal_disposition IS NOT NULL AND excluded.terminal_disposition IS NULL)",
-        params![identity, kind, owner, binding, terminal_disposition,terminal_outcome],
-    ).map_err(|error| write_error(error, "stable product identity contradicts durable state".to_owned()))?;
-    if changed != 1 {
-        return Err("stable product identity contradicts durable state"
-            .to_owned()
-            .into());
+    if !product_rows::bind_identity(
+        tx,
+        kind,
+        identity,
+        owner,
+        binding,
+        terminal_disposition,
+        terminal_outcome,
+    )
+    .map_err(|error| write_error(error, "stable product identity contradicts durable state"))?
+    {
+        return Err("stable product identity contradicts durable state".into());
     }
     Ok(())
 }
@@ -1542,29 +1557,6 @@ fn query_collect<T>(
         .map_err(|_| "product row is invalid".to_owned())
 }
 
-fn decode_workflow_kind(
-    kind: &str,
-    reason: Option<String>,
-    selection: Option<String>,
-) -> rusqlite::Result<SessionWorkflowKind> {
-    match kind {
-        "compact" => Ok(SessionWorkflowKind::Compact(
-            ProductCompactReason::parse(reason.as_deref().unwrap_or(""))
-                .ok_or(rusqlite::Error::InvalidQuery)?,
-        )),
-        "new" => Ok(SessionWorkflowKind::New),
-        "fork" => Ok(SessionWorkflowKind::Fork),
-        "rebind" => Ok(SessionWorkflowKind::Rebind(Box::new(
-            serde_json::from_str(&selection.ok_or(rusqlite::Error::InvalidQuery)?)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?,
-        ))),
-        "switch" => Ok(SessionWorkflowKind::Switch(Box::new(
-            sessions::SwitchSelection::decode(&selection.ok_or(rusqlite::Error::InvalidQuery)?)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?,
-        ))),
-        _ => Err(rusqlite::Error::InvalidQuery),
-    }
-}
 fn to_i64(v: u64) -> Result<i64, String> {
     i64::try_from(v).map_err(|_| "product integer exceeds SQLite range".to_owned())
 }

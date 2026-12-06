@@ -3,19 +3,7 @@
 //! at a byte bound; both are the runtime's process notices to the model as
 //! well, so they are redacted here, for display only (spec 04 §5).
 
-/// A job's displayed command, redacted as the raw command it shows. The
-/// runtime displays a command with each newline and carriage return escaped
-/// (`\n`, `\r`) and cut at 1 KiB; escaped, a secret that starts a line
-/// (a heredoc's token) follows a letter and misses the redactor's word
-/// boundary. The escapes are undone for the redactor and made again after
-/// it, which gives back the displayed text wherever nothing was redacted; a
-/// private key the cut left without its END is redacted to the end.
-pub(crate) fn redacted_job_command(command: &str) -> String {
-    let raw = command.replace("\\r", "\r").replace("\\n", "\n");
-    plakous::tools::preview_redaction::text(&raw)
-        .replace('\r', "\\r")
-        .replace('\n', "\\n")
-}
+pub(crate) use crate::hosted::projection_text::redacted_job_command;
 
 /// A job's retained output tail, redacted for display. The runtime starts
 /// every tail at a line, so the redactor sees whole lines and no secret

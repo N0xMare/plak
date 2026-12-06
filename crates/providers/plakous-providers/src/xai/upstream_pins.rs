@@ -28,7 +28,9 @@ const fn api(method: &'static str, path: &'static str) -> UpstreamPin {
 pub const XAI_API_UPSTREAM_PINS: &[UpstreamPin] = &[
     api("POST", XAI_PLATFORM_RESPONSES_PATH).pooled(),
     api("GET", crate::xai::api_models::XAI_MODELS_PATH),
+    #[cfg(not(target_arch = "wasm32"))]
     api("POST", crate::xai::images::XAI_IMAGE_GENERATIONS_PATH),
+    #[cfg(not(target_arch = "wasm32"))]
     api("POST", crate::xai::images::XAI_IMAGE_EDITS_PATH),
 ];
 

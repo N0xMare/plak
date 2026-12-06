@@ -21,9 +21,10 @@
 //! non-reasoning or multi-agent variant, and `grok-build-0.1` (no effort
 //! parameter), need review. Image and video ids are not coding models.
 
-use std::time::Instant;
+use crate::exchange::family::Client;
+use crate::exchange::time::Instant;
 
-use crate::transport::{Client, HeaderMap, HeaderName, HeaderValue, Origin};
+use crate::transport::{HeaderMap, HeaderName, HeaderValue, Origin};
 use plakous_model::ReasoningEffort;
 use serde::Deserialize;
 use serde_json::Value;
@@ -352,14 +353,20 @@ fn optional_u64(value: Option<&Value>) -> Result<Option<u64>, XaiApiModelError> 
 /// Returns the credential, transport, status or parse failure.
 pub async fn list_xai_api_models(
     source: &XaiPlatformKeySource,
-    observer: Option<std::sync::Arc<dyn crate::transport::ExchangeObserver>>,
+    #[cfg(not(target_arch = "wasm32"))] observer: Option<
+        std::sync::Arc<dyn crate::transport::ExchangeObserver>,
+    >,
     transport: &crate::transport::RouteTransport,
 ) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
+    #[cfg(not(target_arch = "wasm32"))]
     let client = transport.client(
         Client::new_http1(crate::transport::Limits::default())
             .map_err(|_| transport_error())?
             .with_observer(observer),
     );
+    #[cfg(target_arch = "wasm32")]
+    let client = Client::relayed_route(transport, crate::transport::Limits::default())
+        .ok_or_else(|| list_error("requires gateway custody"))?;
     list_xai_api_models_over(source, &client).await
 }
 
@@ -653,6 +660,7 @@ fn list_error(reason: &str) -> XaiApiModelError {
     XaiApiModelError(format!("xAI model list {reason}"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn transport_error() -> XaiApiModelError {
     list_error("request failed")
 }

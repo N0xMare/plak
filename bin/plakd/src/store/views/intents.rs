@@ -4,19 +4,15 @@ use crate::hosted::runtime::ResumeAfterLoss;
 use crate::hosted::runtime::operator_attention::{AttentionReason, root_reason};
 use crate::hosted::session_store::WakeControls;
 use crate::hosted::sessions::projector::{
-    AnchoredIntent, Lane, OperatorNotice, ProductIntents, RootContinuation, RootInterrupt, RowKey,
-    SessionViews, WorkflowRequest,
+    Lane, OperatorNotice, ProductIntents, RowKey, SessionViews,
 };
-use plakous::sessions::SessionLocator;
 use rusqlite::{Connection, OptionalExtension as _};
 
-use super::super::decode_workflow_kind;
+use super::super::product_rows;
 use super::{
-    PAUSE_CAUSE, ProductStore, ROOT_CONTINUATION, ROOT_INTERRUPT, VerifiedSubmissions,
-    WAKE_SUPPRESSION, from_i64, intent_anchors, invalid, load_submissions_where, unavailable,
-    view_cursor_and_state,
+    ProductStore, VerifiedSubmissions, from_i64, intent_anchors, invalid, load_submissions_where,
+    unavailable, view_cursor_and_state,
 };
-
 impl ProductStore {
     /// Every intent of one session the projector reads.
     pub fn load_intents(&mut self, session_id: &str) -> Result<ProductIntents, String> {
@@ -233,32 +229,18 @@ pub(in crate::store) fn read_intents(
         .into_iter()
         .map(|(_, submission)| submission)
         .collect();
-    let mut statement = connection
-        .prepare("SELECT operation_id,source_locator,kind,compact_reason,selection FROM workflow_requests WHERE session_id=?1 ORDER BY rowid")
-        .map_err(unavailable)?;
-    let workflow_requests = statement
-        .query_map([session_id], |row| {
-            let locator: String = row.get(1)?;
-            Ok(WorkflowRequest {
-                operation_id: row.get(0)?,
-                source_locator: locator
-                    .parse::<SessionLocator>()
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
-                kind: decode_workflow_kind(&row.get::<_, String>(2)?, row.get(3)?, row.get(4)?)?,
+    let (workflow_requests, workflow_anchors): (Vec<_>, std::collections::BTreeMap<_, _>) =
+        product_rows::read_workflows(connection, session_id)
+            .map_err(invalid)?
+            .into_iter()
+            .map(|(request, anchor)| {
+                let id = request.operation_id.clone();
+                (request, (id, anchor))
             })
-        })
-        .map_err(unavailable)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
-    drop(statement);
+            .unzip();
     let mut intents = ProductIntents {
         submission_anchors: intent_anchors(connection, session_id, "submissions", "command_id")?,
-        workflow_anchors: intent_anchors(
-            connection,
-            session_id,
-            "workflow_requests",
-            "operation_id",
-        )?,
+        workflow_anchors,
         submissions,
         workflow_requests,
         notices: if with_notices {
@@ -278,21 +260,7 @@ pub(in crate::store) fn read_intents(
 }
 
 fn read_notices(connection: &Connection, session_id: &str) -> Result<Vec<OperatorNotice>, String> {
-    connection
-        .prepare("SELECT notice_id,anchor,ordinal,row FROM operator_notices WHERE session_id=?1 ORDER BY anchor,ordinal")
-        .map_err(unavailable)?
-        .query_map([session_id], |row| {
-            let text: String = row.get(3)?;
-            Ok(OperatorNotice {
-                notice_id: row.get(0)?,
-                anchor: from_i64(row.get(1)?)?,
-                ordinal: row.get(2)?,
-                row: serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            })
-        })
-        .map_err(unavailable)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)
+    product_rows::read_notices(connection, session_id).map_err(invalid)
 }
 
 pub(in crate::store) fn read_host_intents(
@@ -301,44 +269,5 @@ pub(in crate::store) fn read_host_intents(
     session_id: &str,
     intents: &mut ProductIntents,
 ) -> Result<(), String> {
-    let mut statement = connection.prepare(query).map_err(unavailable)?;
-    let rows = statement
-        .query_map([session_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                from_i64(row.get(1)?)?,
-                row.get::<_, u32>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .map_err(unavailable)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
-    for (kind, anchor, ordinal, value) in rows {
-        match kind.as_str() {
-            WAKE_SUPPRESSION => intents.wake_suppressions.push(AnchoredIntent {
-                anchor,
-                ordinal,
-                value: (),
-            }),
-            PAUSE_CAUSE => intents.pause_causes.push(AnchoredIntent {
-                anchor,
-                ordinal,
-                value: serde_json::from_str(&value)
-                    .map_err(|_| "pause cause intent is invalid".to_owned())?,
-            }),
-            ROOT_INTERRUPT => intents.root_interrupts.push(AnchoredIntent {
-                anchor,
-                ordinal,
-                value: RootInterrupt::decode(&value)?,
-            }),
-            ROOT_CONTINUATION => intents.root_continuations.push(AnchoredIntent {
-                anchor,
-                ordinal,
-                value: RootContinuation::decode(&value)?,
-            }),
-            _ => return Err("host intent is invalid".to_owned()),
-        }
-    }
-    Ok(())
+    product_rows::read_host_intents(connection, query, session_id, intents).map_err(invalid)
 }

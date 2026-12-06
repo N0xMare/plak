@@ -185,21 +185,21 @@ impl Applier<'_> {
             FeedWorkflowOutcome::Compacted { .. } => self.views.state.counters.compactions += 1,
             FeedWorkflowOutcome::NoEligibleRange => self.push(TranscriptRow::info(
                 NoticeScope::Compaction,
-                crate::hosted::runtime::COMPACT_NO_ELIGIBLE_RANGE_DETAIL,
+                crate::hosted::projection_text::COMPACT_NO_ELIGIBLE_RANGE_DETAIL,
             )),
             FeedWorkflowOutcome::Abandoned { summary_unsent } => {
                 self.push(TranscriptRow::warning(
                     NoticeScope::Recovery,
                     if summary_unsent {
-                        crate::hosted::runtime::COMPACT_ABANDONED_UNSENT_NOTE
+                        crate::hosted::projection_text::COMPACT_ABANDONED_UNSENT_NOTE
                     } else {
-                        crate::hosted::runtime::COMPACT_ABANDONED_BILLED_NOTE
+                        crate::hosted::projection_text::COMPACT_ABANDONED_BILLED_NOTE
                     },
                 ));
             }
             _ => self.push(TranscriptRow::warning(
                 NoticeScope::Compaction,
-                crate::hosted::runtime::COMPACT_FAILED_DETAIL,
+                crate::hosted::projection_text::COMPACT_FAILED_DETAIL,
             )),
         }
         let pass_pauses = operation_id

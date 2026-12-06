@@ -2941,6 +2941,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "plakd-cloudflare"
+version = "0.0.5"
+dependencies = [
+ "js-sys",
+ "plakd-core",
+ "plakd-wire-types",
+ "plakous",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "plakd-core"
 version = "0.0.5"
 dependencies = [
@@ -2952,6 +2963,7 @@ dependencies = [
  "image",
  "jj-lib",
  "nix",
+ "plakd-wire-types",
  "plakous",
  "plakous-host-protocol",
  "plakous-image",

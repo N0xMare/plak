@@ -1,11 +1,15 @@
 use plakous_host_protocol::selection::CompositionSelection;
 
 use super::lineage::{NodeLineId, NodePlacement};
+#[cfg(not(target_arch = "wasm32"))]
 use super::{
-    AdoptOutcome, AttemptId, AttemptStatus, BTreeMap, BTreeSet, CandidateId, Deserialize,
-    InterruptCause, LossContinuationState, MessagePriority, MessagePurpose, NodeStatus, PathBuf,
-    RefreshReport, Serialize, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget, TemplateName,
-    Tier, TopologyError, TopologyErrorCode, WaitingOn, WorkspaceMode, WorkspaceStatus,
+    AdoptOutcome, BTreeMap, InterruptCause, LossContinuationState, RefreshReport,
+    SpawnAgentRequest, TopologyError, WaitingOn,
+};
+use super::{
+    AttemptId, AttemptStatus, BTreeSet, CandidateId, Deserialize, MessagePriority, MessagePurpose,
+    NodeStatus, PathBuf, Serialize, SpawnIdentity, SubmitNudgeBudget, TemplateName, Tier,
+    TopologyErrorCode, WorkspaceMode, WorkspaceStatus,
 };
 
 /// What one accepted message did to the child's turn: the wire
@@ -272,7 +276,7 @@ pub struct CandidateRecord {
     /// Only this node may land the conflict or a resolver derived from it.
     pub conflict_target: Option<String>,
     /// Exact paths and kinds observed when the conflict was pinned.
-    pub conflict_paths: Vec<crate::workspace::occupancy_vcs::ConflictPath>,
+    pub conflict_paths: Vec<plakous_host_protocol::topology::ConflictPath>,
     /// Original work which this resolver's candidate accepts.
     pub resolves: Option<CandidateId>,
     /// Candidate which accepted this work or superseded this resolution.
@@ -330,7 +334,7 @@ pub struct WorkspaceRecord {
     /// Original adopter whose checkout may accept the resolution.
     pub conflict_target: Option<String>,
     /// Immutable marker-inspection paths captured at mint.
-    pub conflict_paths: Vec<crate::workspace::occupancy_vcs::ConflictPath>,
+    pub conflict_paths: Vec<plakous_host_protocol::topology::ConflictPath>,
     /// Candidate this copy was minted over, absent for a live-state fork.
     pub input_candidate_id: Option<CandidateId>,
     /// Durable id; `ws-<agent>` for a minted copy.
@@ -452,6 +456,7 @@ pub struct WorkspaceReceipt {
 
 /// What `send_agent_message` returns: the id to reply against, and what the
 /// message did to the recipient's turn.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SendMessageOutput {
     /// Explicit recovery consent never claims that uncertain workspace effects did not run.
@@ -503,6 +508,7 @@ pub struct InboxMail {
 
 /// What `list_agents` returns: the caller's subtree as projected rows, plus
 /// its own inbox.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ListAgentsOutput {
     /// The tree revision these rows were read at; it advances on every
@@ -548,6 +554,7 @@ pub enum WaitWakeReason {
 
 /// One settled (or still-running) agent as `wait_agent` reports it: the only
 /// channel through which a spawner reads a delegated result.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct WaitAgentRow {
     /// The agent this row is about.
@@ -618,6 +625,7 @@ pub struct DiscardWorkspaceOutput {
 /// The template's `on_mint` hook for one freshly minted copy.
 /// Carries no tree reference: the command runs with the tree mutex released,
 /// through [`crate::workspace::occupancy_vcs::VcsOps::run_mint_hook`].
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MintHook {
     /// The node whose copy was minted.
@@ -660,6 +668,7 @@ pub struct UnmintTicket {
 
 /// What [`super::ProductAgentTree::complete`] recorded: the adopt receipts in the
 /// order their tickets were queued, and the hooks that failed.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct Settled {
     /// One receipt per queued adopt, in ticket order, so a caller that

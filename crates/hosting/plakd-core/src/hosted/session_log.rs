@@ -895,19 +895,7 @@ fn unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn bounded_string(value: &str) -> String {
-    if value.len() > 2_000 {
-        let boundary = value
-            .char_indices()
-            .map(|(index, _)| index)
-            .take_while(|index| *index <= 2_000)
-            .last()
-            .unwrap_or(0);
-        format!("{}…[{} chars]", &value[..boundary], value.chars().count())
-    } else {
-        value.to_owned()
-    }
-}
+pub(crate) use super::projection_text::bounded_string;
 
 #[must_use]
 pub(crate) fn redact_json_preview(value: &Value) -> String {
@@ -919,10 +907,7 @@ pub(crate) fn redact_json_preview(value: &Value) -> String {
     bounded_string(&rendered)
 }
 
-#[must_use]
-pub(crate) fn redact_text_preview(value: &str) -> String {
-    bounded_string(&plakous::tools::preview_redaction::text(value))
-}
+pub(crate) use super::projection_text::redact_text_preview;
 
 fn bound_json_atoms(value: &mut Value) {
     match value {

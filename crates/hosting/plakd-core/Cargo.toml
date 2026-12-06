@@ -18,8 +18,15 @@ class = "repository-only"
 neutral = false
 
 [dependencies]
+plakd-wire-types.workspace = true
 plakous-host-protocol.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+plakous = { workspace = true, features = ["store"] }
+sha2.workspace = true
+uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 plakous = { workspace = true, features = [
@@ -34,7 +41,6 @@ rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio
 base64 = { workspace = true }
 url.workspace = true
 tracing = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 shell-words = "1.1"
 toml.workspace = true

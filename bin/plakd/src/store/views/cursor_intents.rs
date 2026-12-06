@@ -5,7 +5,7 @@ use crate::hosted::session_store::RecordStoreError;
 use crate::hosted::sessions::projector::{HostPauseCause, RootLossIntent};
 use rusqlite::{Transaction, TransactionBehavior};
 
-use super::super::{ProductStore, write_error};
+use super::super::{ProductStore, product_rows, write_error};
 use super::{PAUSE_CAUSE, ROOT_CONTINUATION, ROOT_INTERRUPT, WAKE_SUPPRESSION};
 
 impl ProductStore {
@@ -32,14 +32,21 @@ impl ProductStore {
             .map_err(|error| write_error(error, "could not start host intent write".to_owned()))?;
         let (anchor, ordinal) = cursor_slot(&tx, session_id)?;
         if suppress_wake {
-            tx.execute("INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,'null')", (session_id, WAKE_SUPPRESSION, anchor, ordinal))
-                .map_err(|error| write_error(error, "could not record wake suppression".to_owned()))?;
+            product_rows::insert_host_intent(
+                &tx,
+                session_id,
+                WAKE_SUPPRESSION,
+                anchor,
+                ordinal,
+                "null",
+            )
+            .map_err(|error| write_error(error, "could not record wake suppression"))?;
         }
         if let Some(pause) = &pause {
             let value = serde_json::to_string(pause)
                 .map_err(|error| write_error(error, "pause cause is not encodable".to_owned()))?;
-            tx.execute("INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)", (session_id, PAUSE_CAUSE, anchor, ordinal, value))
-                .map_err(|error| write_error(error, "could not record pause cause".to_owned()))?;
+            product_rows::insert_host_intent(&tx, session_id, PAUSE_CAUSE, anchor, ordinal, &value)
+                .map_err(|error| write_error(error, "could not record pause cause"))?;
         }
         tx.commit()
             .map_err(|error| write_error(error, "could not commit host intents".to_owned()))?;
@@ -75,11 +82,8 @@ impl ProductStore {
         {
             return Ok(false);
         }
-        tx.execute(
-            "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
-            (session_id, kind, anchor, ordinal, value),
-        )
-        .map_err(|error| write_error(error, format!("could not record the {kind} intent")))?;
+        product_rows::insert_host_intent(&tx, session_id, kind, anchor, ordinal, &value)
+            .map_err(|error| write_error(error, format!("could not record the {kind} intent")))?;
         tx.commit()
             .map_err(|error| write_error(error, "could not commit host intents".to_owned()))?;
         drop(connection);
@@ -90,33 +94,11 @@ impl ProductStore {
 
 /// The applied cursor of an existing session and the next host intent
 /// ordinal at it.
-fn cursor_slot(tx: &Transaction<'_>, session_id: &str) -> Result<(i64, u32), RecordStoreError> {
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
-            [session_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| write_error(error, "could not inspect host intent session".to_owned()))?;
-    if !exists {
-        return Err("session not found".to_owned().into());
-    }
-    let anchor: i64 = tx
-        .query_row(
-            "SELECT COALESCE((SELECT applied_seq FROM projector_cursors WHERE session_id=?1),0)",
-            [session_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| write_error(error, "could not inspect host intent cursor".to_owned()))?;
-    let last: Option<u32> = tx
-        .query_row(
-            "SELECT MAX(ordinal) FROM host_intents WHERE session_id=?1 AND anchor=?2",
-            (session_id, anchor),
-            |row| row.get(0),
-        )
-        .map_err(|error| write_error(error, "could not inspect host intent ordinal".to_owned()))?;
-    let ordinal = last
-        .map_or(Some(0), |ordinal| ordinal.checked_add(1))
-        .ok_or_else(|| "host intent ordinal is exhausted".to_owned())?;
-    Ok((anchor, ordinal))
+pub(super) fn cursor_slot(
+    tx: &Transaction<'_>,
+    session_id: &str,
+) -> Result<(i64, u32), RecordStoreError> {
+    product_rows::cursor_slot(tx, session_id)
+        .map_err(|error| write_error(error, "could not inspect host intent cursor"))?
+        .ok_or_else(|| "session not found".into())
 }

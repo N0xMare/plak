@@ -92,6 +92,7 @@ pub fn workflow_withdrawals(
 /// Joins a successor's creation fact to its source's immutable clear request.
 /// The store applies this consequence in the target projector transaction.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn new_session_completion(
     request: &super::WorkflowRequest,
     target: &crate::hosted::sessions::SessionRecord,

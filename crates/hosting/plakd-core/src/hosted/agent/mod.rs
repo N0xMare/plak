@@ -130,7 +130,7 @@ use build::{
 #[cfg(test)]
 pub(crate) use build::{
     direct_extension_tool, enroll_product_instructions, product_prompt_variant, projection_target,
-    session_tool_policy, stamped_workspace_policy, subagent_catalog_profile_id,
+    session_tool_policy, stamped_workspace_policy,
 };
 use children::{
     ProductChildSessionBinder, ProductLiveCanceller, ProductMailDeliverer,
@@ -162,7 +162,7 @@ use crate::hosted::agent_tree::turn_outcome::{
 use build::{
     NATIVE_RUN_ROUND_INPUT_LIABILITY_CEILING, PROCESS_SESSION_TOOLS,
     ensure_workspace_excludes_product_state, is_codex_code_mode_candidate,
-    is_exact_code_mode_attachment, node_session, product_identity_profile,
+    is_exact_code_mode_attachment, node_session,
     spawn_parent_root_account, stamp_root_account, topology_grant_caller_id,
 };
 #[cfg(test)]

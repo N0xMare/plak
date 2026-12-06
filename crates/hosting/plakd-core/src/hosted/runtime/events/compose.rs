@@ -2,11 +2,8 @@
 
 use super::tools::observe_tool_activity;
 use crate::hosted::runtime::{ComposeProjection, Sender};
-use crate::hosted::session_log::redact_text_preview;
-use crate::hosted::sessions;
 use crate::hosted::sessions::SessionRecord;
 use crate::hosted::surface_protocol::ContentEvent;
-use std::fmt::Write as _;
 
 impl ComposeProjection {
     /// The row state to re-emit with a new tally.
@@ -100,29 +97,7 @@ pub(super) fn compose_counts_label(compose: &ComposeProjection, gap_observed: bo
     compose_counts_subject(compose.child_count(), compose.failed_count(), gap_observed)
 }
 
-pub(crate) fn compose_counts_subject(count: usize, failed: usize, gap_observed: bool) -> String {
-    let mut label = format!("{count} tools");
-    if failed > 0 {
-        let _ = write!(label, " · {failed} failed");
-    }
-    if gap_observed {
-        label.push_str(" · counts partial after gap");
-    }
-    label
-}
-
-/// Whether a row's subject is the host's own (web, image and MCP rows), so
-/// the runtime's generic subject must not replace it.
-pub(crate) fn host_owns_subject(canonical: &str, exposed: &str) -> bool {
-    crate::hosted::runtime::tools::is_web_or_mcp_row(canonical)
-        || crate::hosted::runtime::tools::is_web_or_mcp_row(exposed)
-}
-
-pub(crate) fn projected_tool_subject(name: &str, arguments: Option<&str>) -> Option<String> {
-    let arguments = serde_json::from_str(arguments?).ok()?;
-    crate::hosted::runtime::tools::tool_subject_from_args(name, &arguments)
-        .map(|subject| sessions::bound_subject(&redact_text_preview(&subject)))
-}
+pub(crate) use crate::hosted::projection_text::compose_counts_subject;
 
 /// Terminal state text for a cancelled Compose row.
 ///

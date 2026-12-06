@@ -2089,6 +2089,47 @@ revision, not notice bodies. Live progress/faults may update independently.
 Tree projection runs at section 4.4's actor boundaries and in topology
 operations/rehearsal; not a coalescing background product projector.
 
+### 14.4 Hosted placement (preview)
+
+On the hosted host (chapter 02 §4.8) one tree object owns the tree store
+and the product rows of that tree in one storage; a save that changes
+both commits in one transaction. Custody is the tree object's durable
+generation: one object instance is the only holder, a new instance fences
+the previous one by advancing the generation, and there is no process
+lock, instance lock or break-glass release. Every write transaction
+verifies the current generation.
+
+Hosted SQLite stores large tree values in bounded chunks. The row and its
+chunks publish or roll back together in the same generation-fenced
+transaction. On reopen the codec verifies and reconstructs the exact
+value. An unrepresentable write is non-retryable; a storage-full refusal
+can be retried once capacity is available.
+
+Each node's line runs in its own line object, which owns that line's
+runtime store, turns and terminal results. The tree object never drives a
+model loop or writes runtime history; it projects committed line facts.
+Spawn, mail, wait, interrupt, close, submit and adoption keep sections 4
+to 9. A topology tool call of a line is an object-protocol request keyed
+by line, call and attempt and answered with the receipt of the tree
+transition; a retried call returns that receipt. Tree-to-line commands
+carry the line's expected head and attempt as receiver expectations. A
+command accepted earlier keeps its receipt; a later tree generation
+reconciles against receipts and never erases them.
+
+Fork and a rebind that starts a new line seed the new line object from
+portable history (chapter 01 §5.10). The tree object first records the
+seed (source line, source head and history digest) in a tree
+transaction, then creates the line object through its outbox. The line
+object accepts only a seed that matches that record, and a repeated
+create returns the existing line.
+
+Workspace effects (mint, seal, adopt, unmint, refresh, pin) are runner
+tree operations keyed by tree and recorded operation id and issued by the
+tree object's host instance (chapter 01 §8.4). Reopen and recovery follow
+sections 14.1 and 14.2 on every object wake, rebuilt from storage; an
+outstanding message, runner operation or line terminal is reconciled by
+its stable identity, never by repeating the effect.
+
 ## 15. The JSONL host protocol
 
 [Chapter 02 section 4.3](02-plak-product.md#43-the-jsonl-host) owns the

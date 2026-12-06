@@ -686,6 +686,12 @@ impl Prepared {
                 custody = Some(placeholder);
                 entries.push(RequestHeader::custodied(name.as_str()).map_err(|_| invalid())?);
             } else {
+                // The provider API-key upstream pins' *_CREDENTIAL_HEADERS tables
+                // name these two fields. Never serialize either as a raw value on wasm.
+                #[cfg(target_arch = "wasm32")]
+                if matches!(name.as_str(), "authorization" | "x-api-key") {
+                    return Err(invalid());
+                }
                 entries.push(RequestHeader::Value(
                     WireHeader::new(name.as_str(), value.as_bytes().to_vec())
                         .map_err(|_| invalid())?,

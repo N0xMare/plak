@@ -6,17 +6,7 @@ use super::{
     ProviderRouteSelection, RouteId,
 };
 
-/// A built-in Plak-owned subscription integration.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
-pub enum NativeProvider {
-    /// `ChatGPT` subscription access through the pinned Codex compatibility path.
-    Codex,
-    /// `SuperGrok` subscription access through the pinned xAI compatibility path.
-    Xai,
-    /// Claude Max OAuth access through the pinned Messages Claude OAuth path.
-    Claude,
-}
+pub use crate::native_provider::NativeProvider;
 
 impl NativeProvider {
     /// Release-owned hosted retrieval facts for this compiled native route.
@@ -35,16 +25,6 @@ impl NativeProvider {
     #[must_use]
     pub fn is_compiled(self) -> bool {
         super::vertical::vertical(self).is_some()
-    }
-
-    /// Returns the stable command-line identifier.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Xai => "xai",
-            Self::Claude => "claude",
-        }
     }
 
     /// Every enrolled coding model id for this integration.

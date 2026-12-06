@@ -1,8 +1,8 @@
 //! The per-table row codecs a save writes: each persisted map's table, key
 //! and column values.
 
-use rusqlite::types::Value;
-use rusqlite::{Transaction, params};
+use super::sql::Sql;
+use super::sql::{self, Value, params};
 
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{AttemptId, CandidateId, TemplateName, TopologyGrant};
@@ -18,7 +18,7 @@ use crate::orchestration::store::to_i64;
 /// One child table: its name and its columns in parameter order. The first
 /// two columns are its primary key, `tree_id` and the map key.
 pub(crate) struct Table {
-    name: &'static str,
+    pub(super) name: &'static str,
     pub(super) noun: &'static str,
     columns: &'static [&'static str],
 }
@@ -102,11 +102,11 @@ pub(crate) trait Row: Clone + PartialEq {
     /// that does not encode; the inner one is `SQLite`'s.
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         key: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String>;
+    ) -> Result<sql::Result<usize>, String>;
 
     /// Whether `self` and `other` encode to the same row. The default is
     /// `PartialEq`, which is right only while it compares every persisted
@@ -127,14 +127,14 @@ impl Row for RetiredChild {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         key: &String,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let body = serde_json::to_string(self)
             .map_err(|_| "agent retirement summary is not serializable".to_owned())?;
-        Ok(tx.execute(sql, params![tree_id, key, body]))
+        Ok(tx.write_cell_row(Self::TABLE.name, 2, sql, params![tree_id, key, body]))
     }
 }
 
@@ -174,13 +174,15 @@ impl Row for NodeRecord {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let node = self;
-        let result = tx.execute(
+        let result = tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -219,8 +221,8 @@ impl Row for NodeRecord {
             ],
         );
         if matches!(result, Ok(1)) {
-            use crate::orchestration::store::conversations::{NodeHeadError, write_node_head};
-            match write_node_head(
+            use crate::orchestration::store::conversations::{NodeHeadError, write_head};
+            match write_head(
                 tx,
                 tree_id,
                 &node.agent_id,
@@ -317,13 +319,15 @@ impl Row for TopologyGrant {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         agent_id: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let grant = self;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -380,13 +384,15 @@ impl Row for AttemptRecord {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let attempt = self;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -520,13 +526,15 @@ impl Row for CandidateRecord {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let candidate = self;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -590,13 +598,15 @@ impl Row for WorkspaceRecord {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let workspace = self;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -645,13 +655,15 @@ impl Row for MailRecord {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let mail = self;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -690,17 +702,19 @@ impl Row for OperationRecord {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let operation = self;
         let terminal_code = operation
             .terminal_code
             .map(agent_tree_enum_text)
             .transpose()?;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -740,13 +754,15 @@ impl Row for AgentCommand {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         _: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let command = self;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![
                 tree_id,
@@ -776,12 +792,17 @@ impl Row for u64 {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         session: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
-        Ok(tx.execute(sql, params![tree_id, session, to_i64(*self)?]))
+    ) -> Result<sql::Result<usize>, String> {
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
+            sql,
+            params![tree_id, session, to_i64(*self)?],
+        ))
     }
 }
 
@@ -796,14 +817,16 @@ impl Row for OrchestrationSnapshot {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         epoch_no: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let snapshot_json = serde_json::to_string(self)
             .map_err(|_| "agent tree epoch snapshot is not serializable".to_owned())?;
-        Ok(tx.execute(
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
             sql,
             params![tree_id, to_i64(*epoch_no)?, snapshot_json, self.digest],
         ))
@@ -821,13 +844,18 @@ impl Row for BTreeSet<String> {
 
     fn write(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         sql: &str,
         tree_id: &str,
         runner_id: &Self::Key,
-    ) -> Result<rusqlite::Result<usize>, String> {
+    ) -> Result<sql::Result<usize>, String> {
         let commits = serde_json::to_string(self)
             .map_err(|_| "runner ancestors are not serializable".to_owned())?;
-        Ok(tx.execute(sql, params![tree_id, runner_id, commits]))
+        Ok(tx.write_cell_row(
+            Self::TABLE.name,
+            2,
+            sql,
+            params![tree_id, runner_id, commits],
+        ))
     }
 }

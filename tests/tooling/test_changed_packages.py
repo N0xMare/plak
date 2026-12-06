@@ -142,6 +142,17 @@ class TouchedPackagesTests(unittest.TestCase):
             [],
         )
 
+    def test_hosted_gate_files_select_the_cloudflare_group_without_cargo(self):
+        with patch.object(CHANGED.subprocess, "check_output") as cargo:
+            for path in sorted(CHANGED.CLOUDFLARE_GATE_INPUTS) + [
+                "deploy/cloudflare/host/worker.mjs"
+            ]:
+                with self.subTest(path=path):
+                    self.assertTrue(CHANGED.batch_cloudflare(["docs/x.md", path]))
+            with patch.object(CHANGED, "package_dirs", return_value=DIRS):
+                self.assertFalse(CHANGED.batch_cloudflare(["docs/x.md", "tools/gate/other.py"]))
+        cargo.assert_not_called()
+
     def test_files_a_package_reads_outside_it_select_that_package(self):
         for path in (
             "docs/spec/07-config-reference.md",

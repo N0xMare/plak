@@ -20,7 +20,7 @@
 pub mod attempt;
 pub mod catalog;
 pub mod family;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod lookup;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod side_request;

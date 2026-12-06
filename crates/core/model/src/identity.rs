@@ -127,13 +127,22 @@ pub fn now_unix_millis() -> u64 {
 pub trait Clock: Send + Sync + 'static {
     /// Returns the source's current UTC timestamp.
     fn now(&self) -> Timestamp;
+
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    fn uses_scoped_wall_clock(&self) -> bool {
+        false
+    }
 }
 
-/// A clock backed by [`SystemTime`].
+/// The system wall clock, or the scoped host wall clock on WebAssembly.
+///
+/// On WebAssembly, reading this clock outside a host runtime scope panics.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[cfg(not(target_arch = "wasm32"))]
     fn now(&self) -> Timestamp {
         let duration = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -142,6 +151,17 @@ impl Clock for SystemClock {
             seconds: duration.as_secs(),
             nanoseconds: duration.subsec_nanos(),
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn now(&self) -> Timestamp {
+        crate::local_runtime::wall_now()
+            .unwrap_or_else(|| panic!("SystemClock requires a scoped host wall clock"))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn uses_scoped_wall_clock(&self) -> bool {
+        true
     }
 }
 

@@ -31,7 +31,7 @@ use crate::hosted::sessions::projector::{
 };
 
 /// Prefix of the root's continuation command identity after a loss.
-pub(crate) const ROOT_LOSS_RESUME_PREFIX: &str = "plak:resume-loss:root:";
+use crate::hosted::sessions::projector::ROOT_LOSS_RESUME_PREFIX;
 
 /// The host instruction a root continuation after a loss runs.
 pub(crate) const ROOT_LOSS_RESUME_TEXT: &str = "Your previous turn was interrupted because the host running it lost authority or stopped. Continue the current task from the last completed step: check what already happened before you act, and do not repeat completed actions. Some tool effects may be uncertain; verify them before repeating any action.";
@@ -93,10 +93,7 @@ pub(crate) struct LostRootTurn {
 }
 
 /// Whether `command_id` is a root continuation after a loss.
-#[must_use]
-pub fn is_root_loss_command(command_id: &str) -> bool {
-    command_id.starts_with(ROOT_LOSS_RESUME_PREFIX)
-}
+pub use crate::hosted::sessions::projector::is_root_loss_command;
 
 fn command_id(session_id: &str, identity: &str) -> String {
     let digest = crate::workspace::occupancy_vcs::digest_text(&format!("{session_id}\n{identity}"));

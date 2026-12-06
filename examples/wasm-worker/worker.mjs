@@ -1,10 +1,25 @@
-import { DurableProof, gateway_version, initSync, run_gateway_proof, run_proof } from "./plakous_wasm_worker.js";
+import { DurableProof, TreeProof, gateway_version, initSync, run_gateway_proof, run_proof, run_provider_proof } from "./plakous_wasm_worker.js";
 import wasm from "./plakous_wasm_worker_bg.wasm";
 import { sqlHost } from "./sql.mjs";
 import { checkChunks, fillOrdinaryBudget } from "./chunk-proof.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
+import { testTree } from "./tree-proof.mjs";
 
 let gatewayInstalled = false;
+const gatewayKey = "offline-gateway-fixture";
+
+function useGateway(binding) {
+    if (!gatewayInstalled) {
+        installGatewayBinding(binding);
+        gatewayInstalled = true;
+    }
+}
+
+function gatewayCounts(binding, path = "/fixture-counts") {
+    return binding.fetch("http://gateway.invalid" + path, {
+        redirect: "manual", headers: { "plak-gateway-key": gatewayKey },
+    });
+}
 
 export default {
     async fetch(request, env) {
@@ -19,20 +34,27 @@ export default {
                 stage === "create" || stage === "reopen" ? "session" : stage;
             return env.SESSIONS.get(env.SESSIONS.idFromName(name)).fetch(request);
         }
+        if (url.pathname === "/tree" && env.TREES) {
+            return env.TREES.get(env.TREES.idFromName("tree")).fetch(request);
+        }
         const path = url.pathname;
-        if (!["/proof", "/gateway-proof"].includes(path)) {
+        if (!["/proof", "/gateway-proof", "/provider-proof"].includes(path)) {
             return new Response(null, { status: 404 });
         }
         try {
             initSync({module: wasm});
-            if (path === "/gateway-proof") {
-                if (!gatewayInstalled) {
-                    installGatewayBinding(env.GATEWAY);
-                    gatewayInstalled = true;
+            if (path !== "/proof") {
+                useGateway(env.GATEWAY);
+                if (path === "/provider-proof") {
+                    const before = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
+                    await run_provider_proof(gatewayKey, true);
+                    const after = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
+                    if (before !== after) throw new Error("raw credential reached the gateway relay");
+                    await run_provider_proof(gatewayKey, false);
+                    return gatewayCounts(env.GATEWAY);
                 }
-                const key = "offline-gateway-fixture";
-                const version = await gateway_version(key);
-                await run_gateway_proof(key);
+                const version = await gateway_version(gatewayKey);
+                await run_gateway_proof(gatewayKey);
                 return Response.json({ version, relayed: true });
             }
             return new Response(await run_proof(), { headers: { "content-type": "application/json" } });
@@ -42,8 +64,25 @@ export default {
     },
 };
 
-export class DurableSessionProof {
+export class DurableTreeProof {
     constructor(state) {
+        this.storage = state.storage;
+    }
+
+    fetch(request) {
+        try {
+            initSync({module: wasm});
+            const stage = new URL(request.url).searchParams.get("stage");
+            return Response.json(testTree(this.storage, TreeProof, stage));
+        } catch (error) {
+            return new Response(String(error), {status: 500});
+        }
+    }
+}
+
+export class DurableSessionProof {
+    constructor(state, env) {
+        this.gateway = env.GATEWAY;
         this.storage = state.storage;
         this.state = state;
         this.injectedCheckpointFailures = 0;
@@ -78,6 +117,13 @@ export class DurableSessionProof {
                 throw error;
             });
             const proof = await this.ready;
+            if (stage === "gateway") {
+                useGateway(this.gateway);
+                const turn = JSON.parse(await proof.run_gateway(gatewayKey));
+                const report = await gatewayCounts(this.gateway);
+                if (!report.ok) throw new Error("missing gateway fixture counts");
+                return Response.json({ ...turn, relay: await report.json() });
+            }
             if (stage?.startsWith("line-")) {
                 const report = JSON.parse(await proof.run_line(stage.slice(5), await request.text()));
                 return Response.json(report);

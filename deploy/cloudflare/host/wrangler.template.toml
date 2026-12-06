@@ -1,0 +1,48 @@
+name = "plakd-cloudflare"
+main = "target/worker/worker.mjs"
+compatibility_date = "2026-11-29"
+workers_dev = false
+preview_urls = false
+
+# Set these deployment values before enabling the hostname.
+# [vars]
+# ACCESS_ISSUER = "https://<team>.cloudflareaccess.com"
+# ACCESS_BROWSER_AUD = ""
+# ACCESS_ADMIN_AUD = ""
+# WEB_ORIGIN = "https://<browser-host>"
+# Set ACCESS_ADMIN_CLIENT_ID as a Worker secret (the owner's service-token
+# Client ID, not the Client Secret; only the operator CLI needs the latter).
+
+# Point to an operator-supplied web build outside the checkout, or remove
+# the entire block for a deployment without assets.
+[assets]
+directory = "/absolute/path/to/web-build"
+binding = "ASSETS"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "HOME"
+class_name = "Home"
+
+[[durable_objects.bindings]]
+name = "TREE"
+class_name = "Tree"
+
+[[durable_objects.bindings]]
+name = "LINE"
+class_name = "Line"
+
+# Enable the cross-script binding when the separate runner-link Worker is configured.
+# [[durable_objects.bindings]]
+# name = "RUNNER_LINK"
+# class_name = "RunnerLink"
+# script_name = ""
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Home", "Tree", "Line"]
+
+# Enable this binding with the deployment's private VPC service.
+# [[vpc_services]]
+# binding = "GATEWAY"
+# service_id = ""

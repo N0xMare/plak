@@ -39,7 +39,6 @@ pub use native_auth::catalog_probe;
 mod codex_search;
 mod config;
 mod error;
-mod hosted_support;
 #[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod manifest;
@@ -66,6 +65,7 @@ pub use crate::families::responses::{
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
     ResponsesRetrievalUsage, lowest_responses_effort,
 };
+mod hosted_support;
 #[cfg(not(target_arch = "wasm32"))]
 pub use api_models::list_openai_api_models;
 pub use api_models::{

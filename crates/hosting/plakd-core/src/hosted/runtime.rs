@@ -4,17 +4,8 @@
 //! An active turn borrows that owner while holding its own control, projection,
 //! cancel settlement, and authoritative terminal result.
 
-/// Recovery notice for a completed root whose accepted steering never reached history.
-pub const RECOVERED_COMPLETED_STEERING_NOTICE: &str =
-    "plakd: recovered the completed turn; queued steering was not applied and is not retried";
-
-/// The lead of every definite admission refusal's line, live and projected.
-pub(crate) const PROMPT_NOT_ADMITTED: &str = "prompt was not admitted";
-
-/// The clause an abandonment's recovery line appends when it settled
-/// accepted steering unapplied.
-pub(crate) const STEERING_NOT_APPLIED_CLAUSE: &str =
-    "; queued steering was not applied and is not retried";
+pub use super::projection_text::RECOVERED_COMPLETED_STEERING_NOTICE;
+pub(crate) use super::projection_text::PROMPT_NOT_ADMITTED;
 
 use crate::hosted::CliResult;
 use crate::hosted::sessions::queue::{
@@ -125,11 +116,13 @@ mod clear;
 mod compact;
 mod compact_text;
 pub(crate) use compact_text::{
-    COMPACT_ABANDONED_BILLED_NOTE, COMPACT_ABANDONED_UNSENT_NOTE, COMPACT_FAILED_DETAIL,
+    COMPACT_FAILED_DETAIL,
     COMPACT_NO_ELIGIBLE_RANGE_DETAIL, CONTEXT_CAPACITY_COMPACTABLE_GUIDANCE,
     CONTEXT_CAPACITY_NATIVE_COMPACT_GUIDANCE, CONTEXT_CAPACITY_PROTECTED_GUIDANCE,
     CONTEXT_CAPACITY_SEGMENT_LIMIT_GUIDANCE, CONTEXT_CAPACITY_UNVERIFIED_GUIDANCE,
 };
+#[cfg(test)]
+pub(crate) use super::projection_text::{COMPACT_ABANDONED_BILLED_NOTE, COMPACT_ABANDONED_UNSENT_NOTE};
 use compact_text::{
     COMPACT_COMMITTED_DETAIL, COMPACT_COMMITTED_STILL_OVERFLOWS_DETAIL, COMPACT_NOT_NEEDED_DETAIL,
     COMPACT_PROVIDER_QUIET_NOTE, COMPACT_RECOVERY_REQUIRED_DETAIL, COMPACTING_ACTIVITY_LABEL,
@@ -218,15 +211,15 @@ mod topology_state;
 #[cfg(test)]
 pub(crate) use topology_state::mark_root_interrupted_for_run;
 mod transcript_rows;
-pub(crate) use transcript_rows::{Derived, item_rows, projected_tool_row, settle_tool_row};
+#[cfg(test)]
+pub(crate) use super::projection_tool_rows::projected_tool_row;
+pub(crate) use super::projection_tool_rows::settle_tool_row;
 mod tree;
-pub(crate) use tree::bounded_text as bounded_notice_text;
 mod turn;
 #[cfg(test)]
 pub(crate) use turn::agent_error_remedy;
 #[cfg(test)]
 pub(crate) use turn::send_assistant_delta;
-pub(crate) use turn::truncation_note;
 mod turn_drive;
 use turn_drive::{TurnHost, drive_one_turn};
 mod usage;
@@ -238,6 +231,7 @@ pub use binding_document::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use clear::clear_session_rebuild;
+#[cfg(test)]
 pub(crate) use host_loop::publication::RECOVERY_PENDING_NOTE;
 pub use info::effort_label;
 use models::native_compact_facet;

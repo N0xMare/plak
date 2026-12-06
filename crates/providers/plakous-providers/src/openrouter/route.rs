@@ -408,6 +408,7 @@ enum OpenRouterCredentialProof<'a> {
     Chat,
     Messages(&'a MessagesPhysicalRequestBinding),
     Catalog(&'a Digest),
+    #[cfg(not(target_arch = "wasm32"))]
     Retrieval(&'a Digest),
 }
 
@@ -439,6 +440,7 @@ impl<'a> OpenRouterCredentialRequest<'a> {
     fn catalog(operation: &'a Digest) -> Self {
         Self::new(OpenRouterCredentialProof::Catalog(operation))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn retrieval(operation: &'a Digest) -> Self {
         Self::new(OpenRouterCredentialProof::Retrieval(operation))
     }
@@ -451,6 +453,7 @@ impl<'a> OpenRouterCredentialRequest<'a> {
             OpenRouterCredentialProof::Chat => OpenRouterCredentialPurpose::Chat,
             OpenRouterCredentialProof::Messages(_) => OpenRouterCredentialPurpose::Messages,
             OpenRouterCredentialProof::Catalog(_) => OpenRouterCredentialPurpose::Catalog,
+            #[cfg(not(target_arch = "wasm32"))]
             OpenRouterCredentialProof::Retrieval(_) => OpenRouterCredentialPurpose::Retrieval,
         }
     }
@@ -466,8 +469,9 @@ impl<'a> OpenRouterCredentialRequest<'a> {
     #[must_use]
     pub const fn operation(&self) -> Option<Digest> {
         match self.proof {
-            OpenRouterCredentialProof::Catalog(operation)
-            | OpenRouterCredentialProof::Retrieval(operation) => Some(*operation),
+            OpenRouterCredentialProof::Catalog(operation) => Some(*operation),
+            #[cfg(not(target_arch = "wasm32"))]
+            OpenRouterCredentialProof::Retrieval(operation) => Some(*operation),
             _ => None,
         }
     }
@@ -724,11 +728,22 @@ impl OpenRouterChatRoute {
 
     /// Uses one clock for discovery, admission, and runtime revalidation.
     #[must_use]
-    #[cfg(any(test, feature = "openrouter-test-clock"))]
+    #[cfg(any(test, feature = "openrouter-test-clock", target_arch = "wasm32"))]
     #[doc(hidden)]
     pub fn with_clock(mut self, clock: Arc<dyn plakous_model::Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub fn gateway_client(
+        transport: &crate::transport::RouteTransport,
+    ) -> Option<crate::exchange::family::Client> {
+        crate::exchange::family::Client::relayed_route(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
     }
 
     /// Returns the immutable route identity.
@@ -785,6 +800,7 @@ impl OpenRouterChatRoute {
         resolve_credential(self.key_source.as_ref(), &request, expected)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openrouter) fn retrieval_credential(
         &self,
         operation: &Digest,

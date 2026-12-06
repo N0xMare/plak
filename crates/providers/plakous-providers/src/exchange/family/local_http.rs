@@ -1,4 +1,4 @@
-//! The host-bound direct transport for portable family attempts.
+//! Host-bound HTTP and credential relay transport for portable family attempts.
 
 use std::fmt;
 use std::sync::Arc;
@@ -6,12 +6,12 @@ use std::sync::Arc;
 use crate::transport::{ExchangeControl, Failure, Limits, Request, host_http};
 use plakous_model::HttpTransport;
 
-#[cfg(not(all(feature = "gateway-client", feature = "openai")))]
+#[cfg(not(feature = "gateway-client"))]
 pub use host_http::{Response, ResponseBody};
-#[cfg(all(feature = "gateway-client", feature = "openai"))]
+#[cfg(feature = "gateway-client")]
 pub use relayed::{Response, ResponseBody};
 
-#[cfg(all(feature = "gateway-client", feature = "openai"))]
+#[cfg(feature = "gateway-client")]
 mod relayed;
 
 /// A construction-bound HTTP port for a local host.
@@ -25,7 +25,7 @@ pub struct Client {
 #[derive(Clone)]
 enum Transport {
     Direct(Arc<dyn HttpTransport + Send + Sync>),
-    #[cfg(all(feature = "gateway-client", feature = "openai"))]
+    #[cfg(feature = "gateway-client")]
     Relay(Arc<crate::transport::relay::RelayClient>),
 }
 
@@ -68,6 +68,19 @@ impl Client {
         }
     }
 
+    /// Binds a route's credential gateway without permitting upstream host Fetch.
+    #[cfg(feature = "gateway-client")]
+    pub(crate) fn relayed_route(
+        transport: &crate::transport::RouteTransport,
+        limits: Limits,
+    ) -> Option<Self> {
+        Some(Self {
+            transport: Transport::Relay(transport.gateway()?.clone()),
+            limits,
+            identity: BehaviorIdentity(*b"plakous-wasm-gateway-v3-relay-v1"),
+        })
+    }
+
     #[cfg(all(feature = "gateway-client", feature = "openai"))]
     pub(crate) fn journals_relay(&self) -> bool {
         match &self.transport {
@@ -97,7 +110,7 @@ impl Client {
         Some(self.identity)
     }
 
-    pub(super) async fn execute(
+    pub(crate) async fn execute(
         &self,
         request: Request,
         control: ExchangeControl,
@@ -105,13 +118,13 @@ impl Client {
         match &self.transport {
             Transport::Direct(port) => {
                 let response = host_http::execute(port, &self.limits, request, control).await;
-                #[cfg(all(feature = "gateway-client", feature = "openai"))]
+                #[cfg(feature = "gateway-client")]
                 let response = response.map(Into::into);
                 response
             }
-            #[cfg(all(feature = "gateway-client", feature = "openai"))]
+            #[cfg(feature = "gateway-client")]
             Transport::Relay(gateway) => gateway
-                .execute(&self.limits, request, control)
+                .execute(&self.limits, request, control.with_exact_fence())
                 .await
                 .map(Into::into),
         }

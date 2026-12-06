@@ -24,19 +24,9 @@ pub use crate::hosted::binding::oauth_provider_for_account;
 /// “operator has not chosen”. Unknown text is not `none`.
 #[must_use]
 pub fn effort_from_config(value: Option<&str>) -> (ReasoningEffort, bool) {
-    let Some(value) = value else {
-        return (ReasoningEffort::Medium, false);
-    };
-    match crate::hosted::effort::parse(value) {
-        Some("none") => (ReasoningEffort::None, true),
-        Some("low") => (ReasoningEffort::Low, true),
-        Some("medium") => (ReasoningEffort::Medium, true),
-        Some("high") => (ReasoningEffort::High, true),
-        Some("xhigh") => (ReasoningEffort::XHigh, true),
-        Some("max") => (ReasoningEffort::Max, true),
-        Some("ultra") => (ReasoningEffort::Ultra, true),
-        _ => (ReasoningEffort::Medium, false),
-    }
+    value
+        .and_then(crate::hosted::effort::reasoning_effort)
+        .map_or((ReasoningEffort::Medium, false), |effort| (effort, true))
 }
 
 /// The effort a persisted session record stored, or `None` when the record

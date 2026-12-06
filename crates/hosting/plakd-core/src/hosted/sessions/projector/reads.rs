@@ -14,7 +14,9 @@ use plakous::sessions::feed::{
 use plakous::sessions::{AgentSessions, AgentSessionsError, SessionTranscriptItem};
 
 mod transcript;
-pub(crate) use transcript::{TranscriptPart, TranscriptRead, transcript_cell_id, transcript_tail};
+pub(crate) use transcript::TranscriptPart;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use transcript::{TranscriptRead, transcript_cell_id, transcript_tail};
 
 /// What a call read names.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -525,7 +527,7 @@ fn abandoned_read(
 
 fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
     if let Some(error) = result.error() {
-        return TerminalRead::Failed(crate::hosted::runtime::events::operator_facing_agent_error(
+        return TerminalRead::Failed(crate::hosted::projection_text::operator_facing_agent_error(
             "agent turn failed",
             error,
         ));
@@ -544,6 +546,7 @@ fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
 ///
 /// # Errors
 /// Returns the facade's typed inspection refusal.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_reads_sqlite(
     path: &std::path::Path,
     session: plakous::model::SessionId,

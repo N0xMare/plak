@@ -8,22 +8,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::sql::Sql;
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{AttemptId, CandidateId, TopologyGrant};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::orchestration::tree::CustodyClaim;
 use crate::orchestration::tree::{
-    AgentCommand, AttemptRecord, CandidateRecord, CustodyClaim, MailRecord, NodeRecord,
-    OperationRecord, ProductAgentTree, RetiredChild, TreeStoreError, WorkspaceRecord,
+    AgentCommand, AttemptRecord, CandidateRecord, MailRecord, NodeRecord, OperationRecord,
+    ProductAgentTree, RetiredChild, TreeStoreError, WorkspaceRecord,
 };
-use rusqlite::Transaction;
 
 use crate::orchestration::store::rows::{Row, delete_row, write_row};
 
 /// One persisted tree's maps at this revision and grant.
 pub(crate) struct TreeImage {
     /// Diagnostic only; validity always comes from the revision and grant.
+    #[cfg(not(target_arch = "wasm32"))]
     data_version: i64,
+    #[cfg(not(target_arch = "wasm32"))]
     revision: u64,
-    grant: CustodyClaim,
+    #[cfg(not(target_arch = "wasm32"))]
+    grant: Option<CustodyClaim>,
     nodes: BTreeMap<String, NodeRecord>,
     grants: BTreeMap<String, TopologyGrant>,
     attempts: BTreeMap<AttemptId, AttemptRecord>,
@@ -41,11 +46,24 @@ pub(crate) struct TreeImage {
 impl TreeImage {
     /// The persisted tree at this revision and grant, read or written inside
     /// the transaction. `data_version` is diagnostic only.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn of(tree: &ProductAgentTree, data_version: i64, grant: &CustodyClaim) -> Self {
         Self {
             data_version,
             revision: tree.revision,
-            grant: grant.clone(),
+            grant: Some(grant.clone()),
+            ..Self::hosted(tree)
+        }
+    }
+
+    pub(crate) fn hosted(tree: &ProductAgentTree) -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            data_version: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            revision: tree.revision,
+            #[cfg(not(target_arch = "wasm32"))]
+            grant: None,
             nodes: tree.nodes().clone(),
             grants: tree.grants().clone(),
             attempts: tree.attempts().clone(),
@@ -64,13 +82,14 @@ impl TreeImage {
     /// The revision is read under the write transaction even when the
     /// database-wide version did not move. A fresh grant may publish receipts
     /// at the same revision, so it also invalidates the old baseline.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn validate(
         &mut self,
         data_version: i64,
         revision: Option<u64>,
         grant: &CustodyClaim,
     ) -> bool {
-        if revision != Some(self.revision()) || grant != &self.grant {
+        if revision != Some(self.revision()) || Some(grant) != self.grant.as_ref() {
             return false;
         }
         if self.data_version != data_version {
@@ -79,10 +98,12 @@ impl TreeImage {
         true
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn revision(&self) -> u64 {
         self.revision
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn acknowledge(&mut self, revision: u64, data_version: i64) {
         self.revision = revision;
         self.data_version = data_version;
@@ -100,7 +121,7 @@ impl TreeImage {
     /// and never changes.
     pub(crate) fn write_changes<'t>(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         tree: &'t ProductAgentTree,
     ) -> Result<Delta<'t>, TreeStoreError> {
         let tree_id = tree.tree_id.as_str();
@@ -191,7 +212,7 @@ impl<'t, R: Row> Changes<'t, R> {
         }
     }
 
-    fn upsert(&self, tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+    fn upsert(&self, tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
         if self.changed.is_empty() {
             return Ok(());
         }
@@ -202,7 +223,7 @@ impl<'t, R: Row> Changes<'t, R> {
         Ok(())
     }
 
-    fn delete(&self, tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+    fn delete(&self, tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
         if self.removed.is_empty() {
             return Ok(());
         }
@@ -213,7 +234,7 @@ impl<'t, R: Row> Changes<'t, R> {
         Ok(())
     }
 
-    fn replace(&self, tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+    fn replace(&self, tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
         self.delete(tx, tree_id)?;
         self.upsert(tx, tree_id)
     }

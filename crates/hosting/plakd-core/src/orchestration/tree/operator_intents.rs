@@ -1,12 +1,17 @@
 //! Captured tool and operator decisions, folded into agent-local views.
 
 use super::{
-    AttemptFailure, AttemptId, AttemptStatus, NodeStatus, OperationRecord, ProductAgentTree,
-    TopologyError, TopologyErrorCode, canonical_json, digest_text,
+    AttemptFailure, AttemptId, NodeStatus, OperationRecord, ProductAgentTree, TopologyError,
+    TopologyErrorCode,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::{AttemptStatus, canonical_json, digest_text};
+
 pub(super) const INTERRUPT_KIND: &str = "interrupt";
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const RECOVERY_ABANDONED_KIND: &str = "recovery_abandoned";
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const CLOSE_KIND: &str = "close";
 pub(super) const SUBMITTED_KIND: &str = "submitted";
 
@@ -182,6 +187,7 @@ pub fn submitted_output(
     Ok(Some((intent.attempt_id.ok_or_else(invalid)?, output_json)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ProductAgentTree {
     pub(super) fn record_operator_intent(
         &mut self,

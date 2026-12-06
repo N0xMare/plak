@@ -1,0 +1,488 @@
+//! Synchronous SQLite transactions within one hosted object.
+
+mod admission;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+
+pub use admission::{Admission, SchemaStep, admit, admit_in};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{NativeDatabase, NativeTransaction};
+
+/// A typed, redacted SQL failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// The statement, binding count, or encoded row exceeds the DO budget.
+    Limit,
+    /// A statement or a returned row did not have the expected shape.
+    Shape,
+    /// SQLite could not commit because its storage is full.
+    StorageFull,
+    /// The engine did not acknowledge the operation.
+    Unavailable,
+    /// This store or schema revision cannot be opened.
+    Admission,
+    /// The stored schema is newer than this build can read.
+    NewerRevision {
+        /// Revision found in the admission row.
+        stored: u64,
+        /// Highest revision supported by this build.
+        readable: u64,
+    },
+    /// The instance no longer owns this database.
+    Fenced,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "hosted SQLite: {self:?}")
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A bound value. Full-range unsigned integers use ordered big-endian BLOBs;
+/// signed integers use SQLite INTEGER, never a JavaScript Number bind.
+#[derive(Clone, Copy, Debug)]
+pub enum Bind<'a> {
+    /// SQL NULL.
+    Null,
+    /// Signed SQLite integer.
+    I64(i64),
+    /// Ordered eight-byte unsigned integer.
+    U64(u64),
+    /// UTF-8 text.
+    Text(&'a str),
+    /// Binary data.
+    Blob(&'a [u8]),
+}
+
+impl Bind<'_> {
+    const fn bytes(self) -> usize {
+        match self {
+            Self::Null => 1,
+            Self::I64(_) | Self::U64(_) => 8,
+            Self::Text(text) => text.len(),
+            Self::Blob(bytes) => bytes.len(),
+        }
+    }
+}
+
+/// A decoded positional SQL value for use by database adapters.
+#[derive(Clone)]
+pub enum Cell {
+    /// SQL NULL.
+    Null,
+    #[cfg(not(target_arch = "wasm32"))]
+    /// A native SQLite INTEGER.
+    Integer(i64),
+    /// UTF-8 text.
+    Text(String),
+    /// Binary data.
+    Blob(Vec<u8>),
+}
+
+/// A positional row with owned values.
+#[derive(Clone)]
+pub struct Row(Vec<Cell>);
+
+impl Row {
+    /// Builds a row from values validated by the database adapter.
+    pub fn new(cells: Vec<Cell>) -> Self {
+        Self(cells)
+    }
+
+    /// Whether a column holds SQL NULL.
+    pub fn is_null(&self, index: usize) -> Result<bool, Error> {
+        self.0
+            .get(index)
+            .map(|cell| matches!(cell, Cell::Null))
+            .ok_or(Error::Shape)
+    }
+
+    /// Reads a TEXT column.
+    pub fn text(&self, index: usize) -> Result<&str, Error> {
+        match self.0.get(index) {
+            Some(Cell::Text(text)) => Ok(text),
+            _ => Err(Error::Shape),
+        }
+    }
+
+    /// Reads an INTEGER projected through [`sql_i64!`](crate::sql_i64).
+    pub fn i64(&self, index: usize) -> Result<i64, Error> {
+        match self.0.get(index) {
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(Cell::Integer(value)) => Ok(*value),
+            Some(Cell::Text(value)) => value.parse().map_err(|_| Error::Shape),
+            _ => Err(Error::Shape),
+        }
+    }
+
+    /// Reads an unsigned integer written with [`Bind::U64`].
+    pub fn u64(&self, index: usize) -> Result<u64, Error> {
+        self.blob(index)?
+            .try_into()
+            .map(u64::from_be_bytes)
+            .map_err(|_| Error::Shape)
+    }
+
+    /// Reads a BLOB column.
+    pub fn blob(&self, index: usize) -> Result<&[u8], Error> {
+        match self.0.get(index) {
+            Some(Cell::Blob(bytes)) => Ok(bytes),
+            _ => Err(Error::Shape),
+        }
+    }
+}
+
+/// Projects a trusted INTEGER SQL expression as exact signed decimal text.
+/// The storage-class check prevents coercing malformed data to zero.
+#[macro_export]
+macro_rules! sql_i64 {
+    ($column:literal) => {
+        concat!(
+            "CASE typeof(",
+            $column,
+            ") WHEN 'integer' THEN CAST(",
+            $column,
+            " AS TEXT) WHEN 'null' THEN NULL ELSE 0.5 END"
+        )
+    };
+}
+
+pub use sql_i64;
+
+/// Operations available inside a synchronous transaction. Statements are
+/// trusted single statements, with numbered bindings and no transaction SQL.
+/// Do not use embedded semicolons or question marks outside numbered binds.
+pub trait Sql {
+    /// Runs one statement, returning SQLite's immediate affected-row count.
+    fn run(&self, statement: &str, binds: &[Bind<'_>]) -> Result<usize, Error>;
+
+    /// Visits rows from one statement (including RETURNING) in order.
+    /// The visitor must not reenter SQL while the cursor is open.
+    fn visit(
+        &self,
+        statement: &str,
+        binds: &[Bind<'_>],
+        visit: impl FnMut(&Row) -> Result<(), Error>,
+    ) -> Result<(), Error>;
+
+    /// Reads zero or one row. More than one row is a shape error.
+    fn optional<T>(
+        &self,
+        statement: &str,
+        binds: &[Bind<'_>],
+        decode: impl FnOnce(&Row) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        let mut decode = Some(decode);
+        let mut found = None;
+        self.visit(statement, binds, |row| {
+            found = Some(decode.take().ok_or(Error::Shape)?(row)?);
+            Ok(())
+        })?;
+        Ok(found)
+    }
+}
+
+/// The authority for transactions on one local database.
+pub trait Database {
+    /// Adapter transaction; cannot outlive the calling closure.
+    type Tx<'a>: Sql
+    where
+        Self: 'a;
+
+    /// Runs a synchronous operation. Returning an error rolls back everything
+    /// it wrote; a successful value is returned only after acknowledgement.
+    fn transaction<T, E: From<Error>>(
+        &self,
+        operation: impl FnOnce(&Self::Tx<'_>) -> Result<T, E>,
+    ) -> Result<T, E>;
+}
+
+const CELL_LIMIT: usize = 2_000_000;
+const ROW_BUDGET: usize = CELL_LIMIT - 1024;
+
+/// Checks a port statement and prepares exact signed integer bindings.
+pub fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
+    let body = statement.trim().trim_end_matches(';');
+    if body.contains(';') || body.starts_with("--") || body.starts_with("/*") {
+        return Err(Error::Shape);
+    }
+    let first = statement
+        .trim_start()
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .next();
+    if first.is_some_and(|first| {
+        ["BEGIN", "END", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"]
+            .iter()
+            .any(|word| first.eq_ignore_ascii_case(word))
+    }) {
+        return Err(Error::Shape);
+    }
+    if statement.len() > 100_000
+        || binds.len() > 100
+        || binds
+            .iter()
+            .fold(0usize, |bytes, bind| bytes.saturating_add(bind.bytes()))
+            > ROW_BUDGET
+    {
+        return Err(Error::Limit);
+    }
+    if !statement.contains('?') {
+        return Ok(statement.to_owned());
+    }
+    // Bound statements use numbered parameters and no '?' in SQL literals.
+    let mut parts = statement.split('?');
+    let mut exact = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let length = part.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, suffix) = part.split_at(length);
+        let index = number
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or(Error::Shape)?;
+        if matches!(binds.get(index).ok_or(Error::Shape)?, Bind::I64(_)) {
+            exact.push_str("CAST(?");
+            exact.push_str(number);
+            exact.push_str(" AS INTEGER)");
+        } else {
+            exact.push('?');
+            exact.push_str(number);
+        }
+        exact.push_str(suffix);
+    }
+    if exact.len() > 100_000 {
+        return Err(Error::Limit);
+    }
+    Ok(exact)
+}
+
+/// Checks the byte length of a returned text or binary value.
+pub fn check_cell(bytes: usize) -> Result<(), Error> {
+    if bytes > CELL_LIMIT {
+        Err(Error::Limit)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{Bind, Database, Error, NativeDatabase, SchemaStep, Sql, admit, admit_in};
+
+    #[test]
+    fn a_compatible_writer_preserves_a_newer_schema_revision() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let first = admit::<_, Error>(&db, "test", 1, 2, |_, _| Ok(())).unwrap();
+        let upgraded = admit::<_, Error>(&db, "test", 2, 2, |_, _| Ok(())).unwrap();
+        assert_eq!(
+            admit::<_, Error>(&db, "test", 1, 1, |_, _| panic!("unreadable catalog")),
+            Err(Error::NewerRevision {
+                stored: 2,
+                readable: 1
+            })
+        );
+        let compatible = admit::<_, Error>(&db, "test", 1, 2, |_, step| {
+            assert_eq!(step, SchemaStep::Validate(2));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(compatible.generation(), 3);
+        assert_eq!(compatible.schema_revision(), 2);
+        assert_eq!(db.transaction(|tx| compatible.require_current(tx)), Ok(()));
+        assert_eq!(
+            db.transaction(|tx| first.require_current(tx)),
+            Err(Error::Fenced)
+        );
+        assert_eq!(
+            db.transaction(|tx| upgraded.require_current(tx)),
+            Err(Error::Fenced)
+        );
+        assert_eq!(
+            db.transaction(|tx| tx.optional(
+                "SELECT schema_revision FROM cloud_admission",
+                &[],
+                |row| row.u64(0)
+            )),
+            Ok(Some(2))
+        );
+    }
+
+    fn stored(db: &NativeDatabase) -> Option<(String, u64, u64)> {
+        db.transaction(|tx| {
+            tx.optional(
+                "SELECT app,schema_revision,generation FROM cloud_admission",
+                &[],
+                |row| Ok((row.text(0)?.to_owned(), row.u64(1)?, row.u64(2)?)),
+            )
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn admission_refuses_unwritable_and_newer_revisions_without_writing() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        for (written, readable) in [(0, 1), (2, 1)] {
+            assert_eq!(
+                admit::<_, Error>(&db, "test", written, readable, |_, _| panic!("no schema")),
+                Err(Error::Admission)
+            );
+        }
+        assert_eq!(
+            db.transaction(|tx| tx.optional(
+                "SELECT name FROM sqlite_schema WHERE name='cloud_admission'",
+                &[],
+                |_| Ok(())
+            )),
+            Ok(None)
+        );
+
+        let mut created = Vec::new();
+        admit::<_, Error>(&db, "test", 1, 1, |tx, step| {
+            created.push(step);
+            if step == SchemaStep::Create(1) {
+                tx.run("CREATE TABLE object(value TEXT)", &[])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(created, [SchemaStep::Create(1), SchemaStep::Validate(1)]);
+        admit::<_, Error>(&db, "test", 2, 3, |_, _| Ok(())).unwrap();
+        assert_eq!(stored(&db), Some(("test".to_owned(), 2, 2)));
+
+        assert_eq!(
+            admit::<_, Error>(&db, "test", 1, 1, |_, _| panic!("newer store")),
+            Err(Error::NewerRevision {
+                stored: 2,
+                readable: 1
+            })
+        );
+        assert_eq!(stored(&db), Some(("test".to_owned(), 2, 2)));
+        assert_eq!(
+            admit::<_, Error>(&db, "other", 2, 2, |_, _| panic!("foreign store")),
+            Err(Error::Admission)
+        );
+
+        let mut steps = Vec::new();
+        let kept = admit::<_, Error>(&db, "test", 1, 2, |_, step| {
+            steps.push(step);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(steps, [SchemaStep::Validate(2)]);
+        assert_eq!((kept.schema_revision(), kept.generation()), (2, 3));
+        assert_eq!(stored(&db), Some(("test".to_owned(), 2, 3)));
+    }
+
+    #[test]
+    fn scoped_admission_migrates_in_order_and_rolls_back_with_its_caller() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let first = admit::<_, Error>(&db, "test", 1, 1, |_, _| Ok(())).unwrap();
+        for refuse in [true, false] {
+            let mut visited = Vec::new();
+            let result = db.transaction(|tx| {
+                let next = admit_in(tx, "test", 3, 4, |tx, step| {
+                    visited.push(step);
+                    match step {
+                        SchemaStep::MigrateTo(2) => {
+                            tx.run("CREATE TABLE migrated(value TEXT)", &[])?;
+                        }
+                        SchemaStep::MigrateTo(3) => {
+                            tx.run("INSERT INTO migrated VALUES('three')", &[])?;
+                        }
+                        _ => {}
+                    }
+                    Ok::<(), Error>(())
+                })?;
+                next.require_current(tx)?;
+                tx.run("INSERT INTO migrated VALUES('caller')", &[])?;
+                if refuse {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(next)
+                }
+            });
+            assert_eq!(
+                visited,
+                [
+                    SchemaStep::Validate(1),
+                    SchemaStep::MigrateTo(2),
+                    SchemaStep::MigrateTo(3),
+                    SchemaStep::Validate(3),
+                ]
+            );
+            if refuse {
+                assert_eq!(result, Err(Error::Unavailable));
+                db.transaction(|tx| {
+                    first.require_current(tx)?;
+                    assert_eq!(
+                        tx.optional(
+                            "SELECT name FROM sqlite_schema WHERE name='migrated'",
+                            &[],
+                            |row| Ok(row.text(0)?.to_owned()),
+                        )?,
+                        None
+                    );
+                    Ok::<(), Error>(())
+                })
+                .unwrap();
+            } else {
+                let next = result.unwrap();
+                assert_eq!(next.generation(), 2);
+                assert_eq!(next.schema_revision(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn admits_exact_integers_and_fences_old_transactions() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let first = admit::<_, Error>(&db, "test", 1, 1, |tx, step| {
+            if step == SchemaStep::Create(1) {
+                tx.run("CREATE TABLE entries(n INTEGER, u BLOB)", &[])?;
+            } else {
+                assert_eq!(step, SchemaStep::Validate(1));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let second = admit::<_, Error>(&db, "test", 1, 1, |_, step| {
+            assert_eq!(step, SchemaStep::Validate(1));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(first.generation(), 1);
+        assert_eq!(second.generation(), 2);
+        assert_eq!(
+            db.transaction(|tx| first.require_current(tx)),
+            Err(Error::Fenced)
+        );
+        let signed = -9_007_199_254_740_993;
+        let refused = db.transaction(|tx| {
+            second.require_current(tx)?;
+            assert_eq!(
+                tx.run(
+                    "INSERT INTO entries VALUES(?1,?2)",
+                    &[Bind::I64(signed), Bind::U64(u64::MAX)]
+                )?,
+                1
+            );
+            assert_eq!(
+                tx.optional(
+                    concat!("SELECT ", sql_i64!("n"), ", u FROM entries"),
+                    &[],
+                    |row| Ok((row.i64(0)?, row.u64(1)?))
+                )?,
+                Some((signed, u64::MAX))
+            );
+            Err::<(), _>(Error::Admission)
+        });
+        assert_eq!(refused, Err(Error::Admission));
+        assert_eq!(
+            db.transaction(|tx| tx.optional("SELECT u FROM entries", &[], |row| row.u64(0)))
+                .unwrap(),
+            None
+        );
+    }
+}

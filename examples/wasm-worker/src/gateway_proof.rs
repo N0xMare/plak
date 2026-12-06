@@ -12,7 +12,7 @@ use crate::gateway::GatewayBindingTransport;
 use crate::runtime::{UtcClock, WorkerRuntime};
 use crate::{Result, require};
 
-pub(super) fn custody(caller_key: String) -> Result<GatewayCustody> {
+pub(crate) fn custody(caller_key: String) -> Result<GatewayCustody> {
     custody_with_attach_interrupt(caller_key, None)
 }
 

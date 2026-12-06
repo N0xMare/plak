@@ -5,23 +5,23 @@
 //! run read, so a concurrent applier's transaction changes nothing. This is
 //! the only module that writes the projector view tables; the tree store
 //! only deletes settled child views (spec 03 section 14).
-
 use crate::hosted::session_store::RecordStoreError;
 
 use std::collections::BTreeMap;
 
+use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{
-    AnchoredIntent, ChildProjectionCommit, HostPauseCause, Lane, OperatorNotice, ProductIntents,
-    ProjectionCommit, RootContinuation, RootInterrupt, RowKey, SessionViewState, SessionViews,
-    Submission, ViewWrites, WorkflowRequest,
+    AnchoredIntent, ChildProjectionCommit, HostPauseCause, OperatorNotice, ProductIntents,
+    ProjectionCommit, RootContinuation, RootInterrupt, SessionViewState, SessionViews, Submission,
+    ViewWrites, WorkflowRequest,
 };
-use crate::hosted::sessions::{TranscriptRow, encode_workflow_kind};
+#[cfg(test)]
+use crate::hosted::sessions::projector::{Lane, RowKey};
 use plakous::sessions::SessionLocator;
 use plakous::sessions::feed::FeedSeq;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use super::{ProductStore, from_i64, to_i64};
-
 pub(super) mod intents;
 pub(super) use intents::attention_facts_on;
 pub(super) use intents::intents_of;
@@ -252,7 +252,6 @@ impl ProductStore {
         session_id: &str,
         request: &WorkflowRequest,
     ) -> Result<(), RecordStoreError> {
-        let (reason, selection) = encode_workflow_kind(&request.kind);
         let writer = self.connection.clone();
         let mut connection = writer.lock()?;
         connection.durability(true)?;
@@ -260,17 +259,7 @@ impl ProductStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         super::lifecycle::admit_work(&tx, session_id)?;
-        let changed = tx.execute(
-                "INSERT INTO workflow_requests(session_id,operation_id,source_locator,kind,compact_reason,selection,anchor) VALUES(?1,?2,?3,?4,?5,?6,COALESCE((SELECT applied_seq FROM projector_cursors WHERE session_id=?1),0)) ON CONFLICT(operation_id) DO NOTHING",
-                params![
-                    session_id,
-                    request.operation_id,
-                    request.source_locator.to_string(),
-                    request.kind.as_str(),
-                    reason,
-                    selection,
-                ],
-            )
+        let changed = super::product_rows::insert_workflow(&tx, session_id, request)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         tx.commit()
             .map_err(|error| super::write_error(error, "product store write failed"))?;
@@ -321,11 +310,8 @@ impl ProductStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         super::lifecycle::admit_work(&tx, &session.id)?;
-        let (reason, selection) = encode_workflow_kind(&request.kind);
-        let inserted = tx.execute(
-            "INSERT INTO workflow_requests(session_id,operation_id,source_locator,kind,compact_reason,selection,anchor) VALUES(?1,?2,?3,?4,?5,?6,COALESCE((SELECT applied_seq FROM projector_cursors WHERE session_id=?1),0)) ON CONFLICT(operation_id) DO NOTHING",
-            params![session.id, request.operation_id, request.source_locator.to_string(), request.kind.as_str(), reason, selection],
-        ).map_err(|error| super::write_error(error, "product store write failed"))?;
+        let inserted = super::product_rows::insert_workflow(&tx, &session.id, request)
+            .map_err(|error| super::write_error(error, "product store write failed"))?;
         if inserted == 0
             && intents_of(&tx, &mut self.verified_submissions, &session.id)?
                 .workflow_request(&request.operation_id)
@@ -591,12 +577,17 @@ impl ProductStore {
         let writer = self.connection.clone();
         let mut connection = writer.lock()?;
         connection.durability(true)?;
-        connection
-            .execute(
-                "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
-                params![session_id, kind, to_i64(anchor)?, ordinal, value],
-            )
-            .map_err(|error| super::write_error(error, format!("could not record the {kind} intent")))?;
+        super::product_rows::insert_host_intent(
+            &connection,
+            session_id,
+            kind,
+            to_i64(anchor)?,
+            ordinal,
+            &value,
+        )
+        .map_err(|error| {
+            super::write_error(error, format!("could not record the {kind} intent"))
+        })?;
         drop(connection);
         self.session_changed(session_id);
         Ok(())
@@ -891,184 +882,8 @@ fn commit_views(
     writes: &ViewWrites,
     views: &SessionViewState,
 ) -> Result<Option<bool>, RecordStoreError> {
-    let runtime_session = views
-        .runtime_session_id
-        .map_or_default(|session| session.to_string());
-    let expected = to_i64(writes.expected_cursor.get())?;
-    let next = to_i64(writes.cursor.get())?;
-    let moved = if writes.expected_cursor == FeedSeq::ZERO {
-            tx.execute(
-                "INSERT INTO projector_cursors(session_id,runtime_session_id,applied_seq) VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET applied_seq=excluded.applied_seq,runtime_session_id=excluded.runtime_session_id WHERE applied_seq=0",
-                params![session_id, runtime_session, next],
-            )
-        } else {
-            tx.execute(
-                "UPDATE projector_cursors SET applied_seq=?3,runtime_session_id=?2 WHERE session_id=?1 AND applied_seq=?4",
-                params![session_id, runtime_session, next, expected],
-            )
-        }
-        .map_err(|error| super::write_error(error, "product store write failed"))?;
-    if moved != 1 {
-        return Ok(None);
-    }
-    let state = serde_json::to_string(&views).map_err(|error| {
-        super::write_error(error, "product session views are not encodable".to_owned())
-    })?;
-    let counters = views.counters;
-    let recorded: Option<String> = tx
-        .query_row(
-            "SELECT locator FROM sessions WHERE id=?1 UNION ALL SELECT locator FROM child_conversations WHERE id=?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| super::write_error(error, "product store write failed"))?;
-    let recorded = recorded
-        .map(|locator| locator.parse::<SessionLocator>())
-        .transpose()
-        .map_err(|error| {
-            super::write_error(error, "product session locator is invalid".to_owned())
-        })?;
-    let head = views.projected_locator(recorded);
-    let state_changed = tx.execute(
-            "INSERT INTO session_views(session_id,head_locator,root_turn_count,tool_call_count,compaction_count,state) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id) DO UPDATE SET head_locator=excluded.head_locator,root_turn_count=excluded.root_turn_count,tool_call_count=excluded.tool_call_count,compaction_count=excluded.compaction_count,state=excluded.state
-            WHERE ?7 OR session_views.head_locator IS NOT excluded.head_locator
-               OR session_views.root_turn_count != excluded.root_turn_count
-               OR session_views.tool_call_count != excluded.tool_call_count
-               OR session_views.compaction_count != excluded.compaction_count
-               OR session_views.state != excluded.state",
-            params![
-                session_id,
-                head.map(|head| head.to_string()),
-                to_i64(counters.root_turns)?,
-                to_i64(counters.tool_calls)?,
-                to_i64(counters.compactions)?,
-                state,
-                next != expected,
-            ],
-        )
-        .map_err(|error| super::write_error(error, "product store write failed"))?;
-    write_keyed(
-        tx,
-        session_id,
-        "session_call_views",
-        "call_id",
-        &writes.calls,
-    )?;
-    write_keyed(
-        tx,
-        session_id,
-        "session_open_turn_views",
-        "turn_id",
-        &writes.open_turns,
-    )?;
-    let processes = writes
-        .processes
-        .iter()
-        .map(|(key, value)| Ok((to_i64(*key)?, value.clone())))
-        .collect::<Result<Vec<_>, String>>()?;
-    write_keyed(
-        tx,
-        session_id,
-        "session_process_views",
-        "process_id",
-        &processes,
-    )?;
-    for key in &writes.deletes {
-        tx.execute(
-                "DELETE FROM transcript_rows WHERE session_id=?1 AND anchor=?2 AND lane=?3 AND ordinal=?4",
-                params![session_id, to_i64(key.anchor)?, key.lane.number(), key.ordinal],
-            )
-            .map_err(|error| super::write_error(error, "product store write failed"))?;
-    }
-    for (key, row) in &writes.upserts {
-        #[cfg(debug_assertions)]
-        if let Some(call_id) = row.call_id() {
-            let duplicated: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM transcript_rows WHERE session_id=?1 AND call_id=?2 AND NOT (anchor=?3 AND lane=?4 AND ordinal=?5))",
-                params![session_id, call_id, to_i64(key.anchor)?, key.lane.number(), key.ordinal],
-                |row| row.get(0),
-            ).map_err(|error| super::write_error(error, "product store write failed"))?;
-            debug_assert!(!duplicated, "duplicated transcript call id: {call_id}");
-        }
-        let text = serde_json::to_string(row).map_err(|error| {
-            super::write_error(error, "transcript row is not encodable".to_owned())
-        })?;
-        tx.execute(
-                "INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row,call_id) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,anchor,lane,ordinal) DO UPDATE SET row=excluded.row,call_id=excluded.call_id",
-                params![
-                    session_id,
-                    to_i64(key.anchor)?,
-                    key.lane.number(),
-                    key.ordinal,
-                    text,
-                    row.call_id(),
-                ],
-            )
-            .map_err(|error| super::write_error(error, "could not write a transcript row".to_owned()))?;
-    }
-    let transcript_changed = !writes.upserts.is_empty() || !writes.deletes.is_empty();
-    Ok(Some(
-        state_changed != 0 || next != expected || transcript_changed,
-    ))
-}
-
-fn write_keyed<K: rusqlite::ToSql, V: serde::Serialize>(
-    connection: &Connection,
-    session_id: &str,
-    table: &str,
-    key_column: &str,
-    changes: &[(K, Option<V>)],
-) -> Result<(), RecordStoreError> {
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let mut upsert = connection.prepare(&format!(
-        "INSERT INTO {table}(session_id,{key_column},value) VALUES(?1,?2,?3) ON CONFLICT(session_id,{key_column}) DO UPDATE SET value=excluded.value"
-    )).map_err(|error| super::write_error(error, "product store write failed"))?;
-    let mut delete = connection
-        .prepare(&format!(
-            "DELETE FROM {table} WHERE session_id=?1 AND {key_column}=?2"
-        ))
-        .map_err(|error| super::write_error(error, "product store write failed"))?;
-    for (key, value) in changes {
-        if let Some(value) = value {
-            let value = serde_json::to_string(value).map_err(|error| {
-                super::write_error(error, "product keyed view is not encodable".to_owned())
-            })?;
-            upsert
-                .execute(params![session_id, key, value])
-                .map_err(|error| super::write_error(error, "product store write failed"))?;
-        } else {
-            delete
-                .execute(params![session_id, key])
-                .map_err(|error| super::write_error(error, "product store write failed"))?;
-        }
-    }
-    Ok(())
-}
-
-fn keyed_of<K: rusqlite::types::FromSql + Ord, V: serde::de::DeserializeOwned>(
-    connection: &Connection,
-    session_id: &str,
-    table: &str,
-    key_column: &str,
-) -> Result<BTreeMap<K, V>, String> {
-    let mut statement = connection
-        .prepare(&format!(
-            "SELECT {key_column},value FROM {table} WHERE session_id=?1"
-        ))
-        .map_err(unavailable)?;
-    statement
-        .query_map([session_id], |row| {
-            let value: String = row.get(1)?;
-            Ok((
-                row.get(0)?,
-                serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            ))
-        })
-        .map_err(unavailable)?
-        .collect::<Result<BTreeMap<_, _>, _>>()
-        .map_err(invalid)
+    super::product_rows::commit_views(tx, session_id, writes, views)
+        .map_err(|error| super::write_error(error, "product store write failed"))
 }
 
 /// Writes one submission inside `tx`: an identical repetition is a no-op, any
@@ -1088,20 +903,8 @@ pub(super) fn insert_submission(
         None,
         None,
     )?;
-    tx.execute(
-        "INSERT INTO submissions(session_id,command_id,kind,queue_item_id,queue_revision,target_turn_id,canonical_command,submitted_at_ms,anchor) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,COALESCE((SELECT applied_seq FROM projector_cursors WHERE session_id=?1),0)) ON CONFLICT(command_id) DO NOTHING",
-        params![
-            session_id,
-            submission.command_id,
-            submission.kind.as_str(),
-            submission.queue_item_id,
-            to_i64(submission.queue_item_revision)?,
-            submission.target_turn_id,
-            submission.canonical_command,
-            to_i64(submission.submitted_at_ms)?,
-        ],
-    )
-    .map_err(|error| super::write_error(error, "product store write failed"))?;
+    super::product_rows::insert_submission(tx, session_id, submission)
+        .map_err(|error| super::write_error(error, "product store write failed"))?;
     let stored = load_submissions_where(tx, verified, "command_id=?1", &submission.command_id)?;
     if stored.first().map(|(owner, row)| (owner.as_str(), row)) != Some((session_id, submission)) {
         return Err(format!(
@@ -1119,24 +922,11 @@ pub(super) fn insert_pause_cause(
     session_id: &str,
     cause: &HostPauseCause,
 ) -> Result<(), RecordStoreError> {
-    let anchor: i64 = tx
-        .query_row(
-            "SELECT applied_seq FROM projector_cursors WHERE session_id=?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| super::write_error(error, "product store write failed"))?
-        .unwrap_or(0);
-    let ordinal: u32 = tx.query_row("SELECT COALESCE(MAX(ordinal)+1,0) FROM host_intents WHERE session_id=?1 AND kind=?2 AND anchor=?3", params![session_id, PAUSE_CAUSE, anchor], |row| row.get(0)).map_err(|error| super::write_error(error, "product store write failed"))?;
+    let (anchor, ordinal) = cursor_intents::cursor_slot(tx, session_id)?;
     let value = serde_json::to_string(cause)
         .map_err(|error| super::write_error(error, "pause cause is not encodable".to_owned()))?;
-    tx.execute(
-        "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
-        params![session_id, PAUSE_CAUSE, anchor, ordinal, value],
-    )
-    .map_err(|error| super::write_error(error, "product store write failed"))?;
-    Ok(())
+    super::product_rows::insert_host_intent(tx, session_id, PAUSE_CAUSE, anchor, ordinal, &value)
+        .map_err(|error| super::write_error(error, "product store write failed"))
 }
 
 /// The queue command join needs no transcript or per-call bookkeeping reads.
@@ -1255,71 +1045,14 @@ pub(super) fn view_cursor_and_state(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<(FeedSeq, SessionViewState)>, String> {
-    let row: Option<(i64, Option<String>)> = connection
-        .query_row(
-            "SELECT applied_seq,state FROM projector_cursors LEFT JOIN session_views USING (session_id) WHERE session_id=?1",
-            [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(unavailable)?;
-    let Some((cursor, state)) = row else {
-        return Ok(None);
-    };
-    let state = state.ok_or_else(|| "product session views are missing their state".to_owned())?;
-    let state =
-        serde_json::from_str(&state).map_err(|_| "product session views are invalid".to_owned())?;
-    Ok(Some((
-        FeedSeq::new(from_i64(cursor).map_err(invalid)?),
-        state,
-    )))
+    super::product_rows::view_cursor_and_state(connection, session_id)
 }
 
-/// The stored views of one session, or `None` before its first projector
-/// transaction (or after the views were deleted for a rebuild).
 pub(super) fn views_of(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<SessionViews>, String> {
-    let Some((cursor, mut state)) = view_cursor_and_state(connection, session_id)? else {
-        return Ok(None);
-    };
-    state.calls = keyed_of(connection, session_id, "session_call_views", "call_id")?;
-    state.open_turns = keyed_of(connection, session_id, "session_open_turn_views", "turn_id")?;
-    let processes: BTreeMap<i64, _> = keyed_of(
-        connection,
-        session_id,
-        "session_process_views",
-        "process_id",
-    )?;
-    state.processes = processes
-        .into_iter()
-        .map(|(key, value)| Ok((from_i64(key).map_err(invalid)?, value)))
-        .collect::<Result<_, String>>()?;
-    let mut statement = connection
-        .prepare("SELECT anchor,lane,ordinal,row FROM transcript_rows WHERE session_id=?1")
-        .map_err(unavailable)?;
-    let rows = statement
-        .query_map([session_id], |row| {
-            let text: String = row.get(3)?;
-            Ok((
-                RowKey::new(
-                    from_i64(row.get(0)?)?,
-                    Lane::from_number(row.get(1)?).ok_or(rusqlite::Error::InvalidQuery)?,
-                    row.get(2)?,
-                ),
-                serde_json::from_str::<TranscriptRow>(&text)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
-            ))
-        })
-        .map_err(unavailable)?
-        .collect::<Result<BTreeMap<_, _>, _>>()
-        .map_err(invalid)?;
-    Ok(Some(SessionViews {
-        cursor,
-        state,
-        rows,
-    }))
+    super::product_rows::views_of(connection, session_id)
 }
 
 /// Writes a committing record's operator notices as intents, anchored at
@@ -1470,16 +1203,12 @@ fn insert_notice(
     session_id: &str,
     notice: &OperatorNotice,
 ) -> Result<(), RecordStoreError> {
-    let row = serde_json::to_string(&notice.row).map_err(|error| {
-        super::write_error(error, "operator notice is not encodable".to_owned())
-    })?;
-    connection
-        .execute(
-            "INSERT INTO operator_notices(session_id,notice_id,anchor,ordinal,row) VALUES(?1,?2,?3,?4,?5)",
-            params![session_id, notice.notice_id, to_i64(notice.anchor)?, notice.ordinal, row],
+    super::product_rows::insert_notice(connection, session_id, notice).map_err(|error| {
+        super::write_error(
+            error,
+            format!("could not record operator notice {}", notice.notice_id),
         )
-        .map_err(|error| super::write_error(error, format!("could not record operator notice {}", notice.notice_id)))?;
-    Ok(())
+    })
 }
 
 #[cfg(test)]
