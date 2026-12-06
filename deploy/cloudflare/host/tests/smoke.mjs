@@ -282,6 +282,15 @@ export const reopen = {
         })).kind === "snapshot_required", "oversized live delta is not buffered");
         check((await stub.liveDeltas(browser(), tree, line, 2)).kind === "snapshot_required",
             "oversized latest batch cannot look like a complete stream");
+
+        const stop = { request_id: crypto.randomUUID(), tree_id: created.tree_id, turn: "not-the-current-turn" };
+        const stopped = await stub.stopSession(browser(), stop);
+        check(stopped.kind === "rejected" && stopped.code === "attempt_mismatch",
+            "real Tree refused an exact-turn stop against an idle root");
+        check(JSON.stringify(await stub.stopSession(browser(), stop)) === JSON.stringify(stopped),
+            "the same request replays its refusal");
+        check((await stub.stopSession(browser(), { ...stop, turn: "another-turn" })).kind === "refused",
+            "a retry cannot retarget the stop");
     },
 };
 
