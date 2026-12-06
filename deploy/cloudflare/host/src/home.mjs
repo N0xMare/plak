@@ -5,10 +5,14 @@ import { objectStub, socketHost, sqlHost } from "../adapters.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
+const LIVE_BATCH_BYTES = 64 * 1024;
+const LIVE_STREAM_LIMIT = 64;
+const ENCODER = new TextEncoder();
 const RETRY_MS = 2_000;
 const now = () => BigInt(Date.now());
 const etag = revision => ({ etag: '"' + revision + '"' });
 const response = (status, headers) => new Response(null, { status, headers });
+const liveKey = (tree, line) => JSON.stringify([tree, line]);
 
 async function readSettings(body) {
     if (!body) return null;
@@ -49,6 +53,7 @@ function beginPairing(_operation, _body) {
 export class Home extends DurableObject {
     #ready;
     #activation;
+    #liveDeltas = new Map();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -156,6 +161,44 @@ export class Home extends DurableObject {
             || value < 0 || value > 0xffff_ffff_ffff_ffffn) return { kind: "refused" };
         const encoded = JSON.stringify({ ...frame, revision: JSON.rawJSON(String(value)) });
         return { kind: JSON.parse(this.#activation.project_directory(encoded)) };
+    }
+
+    /** A live observation is not durable evidence. W15 repairs gaps with a Tree snapshot. */
+    async projectDeltas({ proto, stream, revision, body }) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (proto > 1) return { kind: "retry_later" };
+        const tree = stream?.src;
+        const { line, deltas } = body ?? {};
+        if (proto !== 1 || stream?.dst !== "home"
+            || typeof tree !== "string" || !tree.startsWith("tree:") || tree.length <= 5 || tree.length > 64
+            || typeof line !== "string" || !line.startsWith("line:") || line.length <= 5 || line.length > 64
+            || !Number.isSafeInteger(revision) || revision <= 0
+            || !Array.isArray(deltas) || deltas.length > 32) return { kind: "refused" };
+        const key = liveKey(tree, line);
+        const previous = this.#liveDeltas.get(key);
+        if (previous && revision <= previous.revision) return { kind: "unchanged" };
+        if (!previous && this.#liveDeltas.size >= LIVE_STREAM_LIMIT) return { kind: "snapshot_required" };
+        if (ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES) {
+            this.#liveDeltas.set(key, { revision, deltas: null });
+            return { kind: "snapshot_required" };
+        }
+        // Do not evict a retained stream's fence to make space for another.
+        this.#liveDeltas.set(key, { revision, deltas });
+        return { kind: "applied" };
+    }
+
+    /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */
+    async liveDeltas(identity, tree, line, after) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const latest = this.#liveDeltas.get(liveKey(tree, line));
+        if (!Number.isSafeInteger(after) || after < 0 || !latest || latest.revision > after + 1) {
+            return { kind: "snapshot_required" };
+        }
+        if (latest.revision <= after) return { kind: "unchanged" };
+        return latest.deltas === null ? { kind: "snapshot_required" } : { kind: "deltas", ...latest };
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */

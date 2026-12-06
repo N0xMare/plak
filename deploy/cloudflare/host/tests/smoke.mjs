@@ -260,6 +260,27 @@ export const reopen = {
             "request resumed the same tree after reset");
         const replay = await stub.newSession(browser(), request);
         check(replay.kind === "created" && replay.tree_id === created.tree_id, "settled request replayed");
+        const tree = "tree:" + created.tree_id;
+        const treeObject = objectStub(env.TREE, tree);
+        const { roster: [root] } = await treeObject.attach({ node: created.tree_id, conn: "test", cursor: null });
+        const line = "line:" + root.line_id;
+        check(await treeObject.projectDeltas({
+            proto: 1, stream: { src: line, dst: tree }, revision: 2, body: [{ text: "new delta" }],
+        }), "real Tree forwarded live deltas");
+        const older = await stub.projectDeltas({
+            proto: 1, stream: { src: tree, dst: "home" }, revision: 1, body: { line, deltas: ["old delta"] },
+        });
+        const latest = await stub.liveDeltas(browser(), tree, line, 1);
+        check(older.kind === "unchanged" && latest.kind === "deltas" && latest.deltas[0].text === "new delta",
+            "live projection is latest-wins");
+        check((await stub.liveDeltas(browser(), tree, line, 0)).kind === "snapshot_required",
+            "lagging live cursor requires snapshot");
+        check((await stub.projectDeltas({
+            proto: 1, stream: { src: tree, dst: "home" }, revision: 3,
+            body: { line, deltas: ["x".repeat(65_536)] },
+        })).kind === "snapshot_required", "oversized live delta is not buffered");
+        check((await stub.liveDeltas(browser(), tree, line, 2)).kind === "snapshot_required",
+            "oversized latest batch cannot look like a complete stream");
     },
 };
 
