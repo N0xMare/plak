@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::hosted::cloud::sql::{Admission, Bind, Database, Sql as HostedSql, admit};
+use crate::hosted::cloud::sql::{Admission, Bind, Database, SchemaStep, Sql as HostedSql, admit};
 use crate::orchestration::tree::{
     CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyRecord, HolderGone,
     HostInstance, PersistedTree, ProductAgentTree, Revision, TreeCustody, TreeStore,
@@ -71,8 +71,8 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
                 "invalid coordinator tree identity",
             ));
         }
-        let admission = admit::<_, TreeStoreError>(&database, APP, FORMAT, FORMAT, |tx, prior| {
-            admit_tree(tx, prior, &tree_id)
+        let admission = admit::<_, TreeStoreError>(&database, APP, FORMAT, FORMAT, |tx, step| {
+            admit_tree(tx, step, &tree_id)
         })?;
         let fence = admission.generation();
         // The TreeStore protocol also carries native custody claims. This
@@ -329,11 +329,7 @@ fn object_custody() -> TreeStoreError {
     TreeStoreError::unavailable("tree custody changes only on coordinator activation")
 }
 
-fn admit_tree(
-    tx: &impl HostedSql,
-    prior: Option<u64>,
-    tree_id: &str,
-) -> Result<(), TreeStoreError> {
+fn admit_tree(tx: &impl HostedSql, step: SchemaStep, tree_id: &str) -> Result<(), TreeStoreError> {
     let mut catalog = Vec::new();
     tx.visit(
         "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' AND name<>'cloud_admission' LIMIT 64",
@@ -355,8 +351,8 @@ fn admit_tree(
             .filter(|(name, _)| OBJECTS.contains(name)),
     )
     .map(|(name, ddl)| (name, hosted_ddl(ddl)));
-    match prior {
-        None if catalog.is_empty() => {
+    match step {
+        SchemaStep::Create(FORMAT) if catalog.is_empty() => {
             for (_, ddl) in objects {
                 tx.run(&ddl, &[])?;
             }
@@ -368,7 +364,7 @@ fn admit_tree(
                 return Err(bad_schema());
             }
         }
-        Some(FORMAT) => {
+        SchemaStep::Validate(FORMAT) => {
             let mut objects = objects;
             if catalog.len() != OBJECTS.len() + 2
                 || !objects.all(|(name, ddl)| {
