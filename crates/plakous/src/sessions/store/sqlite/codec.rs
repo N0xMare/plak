@@ -337,7 +337,6 @@ pub(super) fn fork_receipt_integrity(receipt: &ForkReceipt) -> Result<Vec<u8>, S
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn archive_receipt_integrity(
     receipt: ArchiveReceipt,
 ) -> Result<Vec<u8>, SessionStoreError> {
@@ -357,7 +356,6 @@ pub(super) fn archive_receipt_integrity(
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn delete_receipt_integrity(
     receipt: DeleteReceipt,
 ) -> Result<Vec<u8>, SessionStoreError> {

@@ -2,7 +2,6 @@
 
 use plakous_agent::internal::{
     LineId, LineJobTerminal, LineRecord, LineTerminalsReceipt, RecordLineJobTerminals,
-    StoreReclaimMode, StoreReclaimReport,
 };
 
 use super::*;
@@ -31,10 +30,14 @@ impl LeaseClock for ProofClock {
 pub(in crate::sessions) fn open_sql_test_backend(
     runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
     host: js_sys::Function,
-) -> Result<Arc<dyn SessionStore>> {
+    seed: Option<&str>,
+) -> Result<(Arc<dyn SessionStore>, Option<String>)> {
     let mut connection = Connection::new(host)?;
-    let domain = connection.write(admit_instance)?;
-    Ok(Arc::new(ProofStore {
+    let (domain, seed) = connection.write(|sql| {
+        let domain = admit_instance(sql)?;
+        Ok((domain, admit_seed(sql, seed)?))
+    })?;
+    let store = Arc::new(ProofStore {
         connection,
         clock: ProofClock { runtime, domain },
         // This fixture holds one line. Keep its logical hard bounds well
@@ -48,7 +51,58 @@ pub(in crate::sessions) fn open_sql_test_backend(
             fixture_bound(256 * 1024 * 1024),
             MemoryStoreLimits::default().max_page_size(),
         ),
-    }))
+    });
+    Ok((store, seed))
+}
+
+fn admit_seed(sql: &Connection, seed: Option<&str>) -> Result<Option<String>> {
+    // This is host authorization, not part of the checkpoint format. A reset
+    // reads it back even if the host no longer sends the creation envelope.
+    sql.batch(
+        "CREATE TABLE IF NOT EXISTS session_sql_seed(
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            commitment TEXT NOT NULL CHECK(length(commitment)=64)
+         ) STRICT;",
+    )
+    .map_err(map_sqlite)?;
+    let recorded = sql
+        .one(
+            "SELECT commitment FROM session_sql_seed WHERE id=1",
+            bind![],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(map_sqlite)?;
+    let Some(seed) = seed else {
+        return Ok(recorded);
+    };
+    if seed.len() != 64
+        || !seed
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(SessionStoreError::IdentityConflict);
+    }
+    if let Some(recorded) = recorded {
+        return if recorded == seed {
+            Ok(Some(recorded))
+        } else {
+            Err(SessionStoreError::IdentityConflict)
+        };
+    }
+    if sql
+        .one(
+            "SELECT EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM delete_tombstones)",
+            bind![],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(map_sqlite)?
+    {
+        return Err(SessionStoreError::IdentityConflict);
+    }
+    sql.run("INSERT INTO session_sql_seed VALUES(1,?1)", bind![seed])
+        .map_err(map_sqlite)?;
+    Ok(Some(seed.to_owned()))
 }
 
 const fn fixture_bound(value: usize) -> NonZeroUsize {
@@ -65,7 +119,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
     let fresh = !sql
         .one(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table'
-            AND name IN ('session_sql_proof','store_meta','runtime_writer','sessions',
+            AND name IN ('session_sql_proof','session_sql_seed','store_meta','runtime_writer','sessions',
                 'runtime_objects','runtime_object_chunks'))",
             bind![],
             |row| row.get::<_, bool>(0),
@@ -298,14 +352,24 @@ impl SessionStore for ProofStore {
 
     fn reclaim(&self, mode: StoreReclaimMode) -> StoreFuture<'_, StoreReclaimReport> {
         Box::pin(async move {
+            let mut objects = 0_u64;
             let mut bytes = 0_u64;
             loop {
-                let (freed, pending) = self.mutate(|sql, _| wasm_chunks::reclaim(sql))?;
-                bytes = bytes
-                    .checked_add(freed)
+                let (report, orphan_bytes, orphans_pending) = self.mutate(|sql, _| {
+                    let report = gc::step_in(sql, 16, 8 * 1024 * 1024)?;
+                    let (bytes, pending) = wasm_chunks::reclaim(sql)?;
+                    Ok((report, bytes, pending))
+                })?;
+                objects = objects
+                    .checked_add(report.objects())
                     .ok_or_else(SessionStoreError::corrupt)?;
+                bytes = bytes
+                    .checked_add(report.object_bytes())
+                    .and_then(|bytes| bytes.checked_add(orphan_bytes))
+                    .ok_or_else(SessionStoreError::corrupt)?;
+                let pending = report.pending() || orphans_pending;
                 if !pending || mode == StoreReclaimMode::Bounded {
-                    return Ok(StoreReclaimReport::from_store(0, bytes, pending));
+                    return Ok(StoreReclaimReport::from_store(objects, bytes, pending));
                 }
             }
         })
@@ -358,17 +422,25 @@ impl SessionStore for ProofStore {
     fn recover_fork(&self, _request: RecoverFork) -> StoreFuture<'_, ForkReceipt> {
         unsupported()
     }
-    fn archive(&self, _request: ArchiveSession) -> StoreFuture<'_, ArchiveReceipt> {
-        unsupported()
+    fn archive(&self, request: ArchiveSession) -> StoreFuture<'_, ArchiveReceipt> {
+        Box::pin(async move {
+            let receipt = self.mutate(|sql, now| ops::archive_in(sql, request, now))?;
+            self.trim_feed(request.session_id());
+            Ok(receipt)
+        })
     }
-    fn delete(&self, _request: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
-        unsupported()
+    fn delete(&self, request: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
+        Box::pin(async move { self.mutate(|sql, _| ops::delete_in(sql, request)) })
     }
-    fn recover_delete(&self, _request: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
-        unsupported()
+    fn recover_delete(&self, request: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
+        Box::pin(async move { ops::load_delete(&self.connection, request) })
     }
-    fn prune(&self, _request: PruneBranch) -> StoreFuture<'_, PruneReceipt> {
-        unsupported()
+    fn prune(&self, request: PruneBranch) -> StoreFuture<'_, PruneReceipt> {
+        Box::pin(async move {
+            let receipt = self.mutate(|sql, now| ops::prune_in(sql, &request, now))?;
+            self.trim_feed(request.expected().session().session_id());
+            Ok(receipt)
+        })
     }
     fn record_line_job_terminals(
         &self,

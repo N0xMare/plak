@@ -6,8 +6,10 @@
 )]
 
 use super::super::*;
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_agent::internal::BranchId;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn archive(
     b: &mut Backend,
     r: ArchiveSession,
@@ -20,19 +22,34 @@ pub(in super::super) fn archive(
     require_writer_epoch(&tx)?;
     require_bound_domain(&tx, b.domain)?;
     let now = sample_clock(b.clock.as_ref(), b.domain)?;
+    let receipt = archive_in(&tx, r, now)?;
+    tx.commit().map_err(map_sqlite)?;
+    b.holders.forget_session(r.session_id());
+    Ok(receipt)
+}
+
+pub(in super::super) fn archive_in(
+    tx: &Connection,
+    r: ArchiveSession,
+    now: LeaseInstant,
+) -> Result<ArchiveReceipt, SessionStoreError> {
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some((branch, checkpoint)) = r.retirement_head() {
-        retirement_head(&tx, r.session_id(), branch, checkpoint)?;
+        retirement_head(tx, r.session_id(), branch, checkpoint)?;
     }
-    if let Some(old) = load_archive(&tx, r.session_id())? {
+    #[cfg(target_arch = "wasm32")]
+    if r.retirement_head().is_some() {
+        return Err(SessionStoreError::BackendUnavailable);
+    }
+    if let Some(old) = load_archive(tx, r.session_id())? {
         let out = if old.request() == r {
             Ok(old)
         } else {
             Err(SessionStoreError::Archived)
         };
-        tx.commit().map_err(map_sqlite)?;
         return out;
     }
-    let session = session_head(&tx, r.session_id())?.ok_or(SessionStoreError::NotFound)?;
+    let session = session_head(tx, r.session_id())?.ok_or(SessionStoreError::NotFound)?;
     if session.is_archived() {
         return Err(SessionStoreError::Archived);
     }
@@ -40,7 +57,7 @@ pub(in super::super) fn archive(
         return Err(SessionStoreError::Conflict);
     }
     if r.retirement_head().is_none() {
-        refuse_live_branches(&tx, r.session_id(), now, r.abandons_jobs())?;
+        refuse_live_branches(tx, r.session_id(), now, r.abandons_jobs())?;
     }
     let revision = r.expected_revision().checked_next().ok_or_else(|| {
         SessionStoreError::capacity(
@@ -57,19 +74,19 @@ pub(in super::super) fn archive(
         session.durability(),
         true,
     );
-    tx.execute(
+    tx.run(
         "UPDATE sessions SET revision=?2,archived=1 WHERE session_id=?1",
-        params![id(r.session_id()), u64b(revision.get())],
+        bind![id(r.session_id()), u64b(revision.get())],
     )
     .map_err(map_sqlite)?;
-    tx.execute(
+    tx.run(
         "UPDATE branches SET active_owner=NULL,active_fence=NULL,active_time=NULL,active_ns=NULL,
         active_duration=NULL,previous_time=NULL,previous_ns=NULL WHERE session_id=?1",
-        [id(r.session_id())],
+        bind![id(r.session_id())],
     )
     .map_err(map_sqlite)?;
     feed::append(
-        &tx,
+        tx,
         SessionRef::new(r.session_id(), session.initial_branch()),
         FeedChange::Archived { revision },
         &[],
@@ -77,9 +94,9 @@ pub(in super::super) fn archive(
     let receipt = ArchiveReceipt::from_store(r, session, archived);
     let receipt_integrity = archive_receipt_integrity(receipt)?;
     exactly_one(
-        tx.execute(
+        tx.run(
             "INSERT INTO archive_receipts VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
+            bind![
                 id(session.session_id()),
                 id(session.initial_branch()),
                 u64b(session.created_at().seconds()),
@@ -92,12 +109,11 @@ pub(in super::super) fn archive(
         )
         .map_err(map_sqlite)?,
     )?;
-    bump(&tx)?;
-    tx.commit().map_err(map_sqlite)?;
-    b.holders.forget_session(r.session_id());
+    bump(tx)?;
     Ok(receipt)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn retirement_head(
     tx: &Connection,
     session: SessionId,
@@ -157,15 +173,15 @@ fn refuse_live_branches(
     now: LeaseInstant,
     abandon_jobs: bool,
 ) -> Result<(), SessionStoreError> {
-    let mut s = tx
-        .prepare("SELECT branch_id FROM branches WHERE session_id=?1")
+    let mut statement = tx
+        .select("SELECT branch_id FROM branches WHERE session_id=?1")
         .map_err(map_sqlite)?;
-    let ids = s
-        .query_map([id(session)], |z| z.get::<_, String>(0))
-        .map_err(map_sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_sqlite)?;
-    drop(s);
+    let mut rows = statement.scan(bind![id(session)]).map_err(map_sqlite)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().map_err(map_sqlite)? {
+        ids.push(row.get::<_, String>(0).map_err(map_sqlite)?);
+    }
+    drop(rows);
     for value in &ids {
         let row = branch_row(tx, SessionRef::new(session, parse(value)?))?
             .ok_or(SessionStoreError::corrupt())?;
@@ -197,10 +213,10 @@ fn load_archive(
     c: &Connection,
     sid: SessionId,
 ) -> Result<Option<ArchiveReceipt>, SessionStoreError> {
-    c.query_row(
+    c.one(
         "SELECT initial_branch,created_s,created_ns,durability,expected_revision,
         session_revision,receipt_integrity FROM archive_receipts WHERE session_id=?1",
-        [id(sid)],
+        bind![id(sid)],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -259,6 +275,7 @@ pub(in super::super) const SESSION_ROW_DELETES: [&str; 11] = [
     "DELETE FROM session_feed WHERE session_id=?1",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn delete(
     b: &mut Backend,
     r: DeleteSession,
@@ -270,12 +287,21 @@ pub(in super::super) fn delete(
         .map_err(map_sqlite)?;
     require_writer_epoch(&tx)?;
     require_bound_domain(&tx, b.domain)?;
-    if deletion_exists(&tx, r.session_id())? {
-        let receipt = load_delete(&tx, r)?;
-        tx.commit().map_err(map_sqlite)?;
-        return Ok(receipt);
+    let receipt = delete_in(&tx, r)?;
+    tx.commit().map_err(map_sqlite)?;
+    b.holders.forget_session(r.session_id());
+    b.gc_pending = true;
+    Ok(receipt)
+}
+
+pub(in super::super) fn delete_in(
+    tx: &Connection,
+    r: DeleteSession,
+) -> Result<DeleteReceipt, SessionStoreError> {
+    if deletion_exists(tx, r.session_id())? {
+        return load_delete(tx, r);
     }
-    let archived = session_head(&tx, r.session_id())?.ok_or(SessionStoreError::NotFound)?;
+    let archived = session_head(tx, r.session_id())?.ok_or(SessionStoreError::NotFound)?;
     if !archived.is_archived() {
         return Err(SessionStoreError::Invalid(
             StoreInvalidReason::SessionNotArchived,
@@ -284,12 +310,14 @@ pub(in super::super) fn delete(
     if archived.revision() != r.expected_revision() {
         return Err(SessionStoreError::Conflict);
     }
-    let branches = count_where(&tx, "branches", r.session_id())?;
-    let checkpoints = count_where(&tx, "checkpoints", r.session_id())?;
-    let foreign_dependency: Option<i64> = tx
-        .query_row(SESSION_FOREIGN_DEPENDENCY, [id(r.session_id())], |row| {
-            row.get(0)
-        })
+    let branches = count_where(tx, "branches", r.session_id())?;
+    let checkpoints = count_where(tx, "checkpoints", r.session_id())?;
+    let foreign_dependency = tx
+        .one(
+            SESSION_FOREIGN_DEPENDENCY,
+            bind![id(r.session_id())],
+            |_| Ok(()),
+        )
         .optional()
         .map_err(map_sqlite)?;
     if foreign_dependency.is_some() {
@@ -297,32 +325,32 @@ pub(in super::super) fn delete(
     }
 
     for statement in SESSION_ROW_DELETES {
-        tx.execute(statement, [id(r.session_id())])
+        tx.run(statement, bind![id(r.session_id())])
             .map_err(map_sqlite)?;
     }
-    capture_released_roots(&tx, "session_id=?1", &id(r.session_id()))?;
-    tx.execute(
+    capture_released_roots(tx, "session_id=?1", &id(r.session_id()))?;
+    tx.run(
         "DELETE FROM checkpoints WHERE session_id=?1",
-        [id(r.session_id())],
+        bind![id(r.session_id())],
     )
     .map_err(map_sqlite)?;
-    tx.execute(
+    tx.run(
         "DELETE FROM sessions WHERE session_id=?1",
-        [id(r.session_id())],
+        bind![id(r.session_id())],
     )
     .map_err(map_sqlite)?;
     // Imported fork points may name an absent source branch. Keep shared
     // provenance while referenced; remove it with its last imported owner.
-    tx.execute(
+    tx.run(
         "DELETE FROM pruned_checkpoints AS p WHERE NOT EXISTS(SELECT 1 FROM branches b WHERE b.session_id=p.session_id AND b.branch_id=p.branch_id) AND NOT EXISTS(SELECT 1 FROM checkpoints c WHERE c.fork_checkpoint=p.checkpoint_id) AND NOT EXISTS(SELECT 1 FROM branches b WHERE b.fork_checkpoint=p.checkpoint_id)",
-        [],
+        bind![],
     ).map_err(map_sqlite)?;
 
     let receipt = DeleteReceipt::from_store(r, archived, checkpoints);
     let integrity = delete_receipt_integrity(receipt)?;
-    tx.execute(
+    tx.run(
         "INSERT INTO delete_tombstones VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![
+        bind![
             id(r.session_id()),
             id(archived.initial_branch()),
             u64b(archived.created_at().seconds()),
@@ -334,10 +362,7 @@ pub(in super::super) fn delete(
         ],
     )
     .map_err(map_sqlite)?;
-    tx.execute("UPDATE store_meta SET sessions=sessions-1,branches=branches-?1,checkpoints=checkpoints-?2,semantic_mutations=semantic_mutations+1,tombstones=tombstones+1 WHERE id=1", params![i64n(branches)?,i64n(checkpoints)?]).map_err(map_sqlite)?;
-    tx.commit().map_err(map_sqlite)?;
-    b.holders.forget_session(r.session_id());
-    b.gc_pending = true;
+    tx.run("UPDATE store_meta SET sessions=sessions-1,branches=branches-?1,checkpoints=checkpoints-?2,semantic_mutations=semantic_mutations+1,tombstones=tombstones+1 WHERE id=1", bind![i64n(branches)?,i64n(checkpoints)?]).map_err(map_sqlite)?;
     Ok(receipt)
 }
 
@@ -345,7 +370,7 @@ pub(in super::super) fn load_delete(
     c: &Connection,
     r: DeleteSession,
 ) -> Result<DeleteReceipt, SessionStoreError> {
-    let row = c.query_row("SELECT initial_branch,created_s,created_ns,durability,archived_revision,reclaimed_checkpoints,receipt_integrity FROM delete_tombstones WHERE session_id=?1", [id(r.session_id())], |z| Ok((z.get::<_,String>(0)?,z.get::<_,Vec<u8>>(1)?,z.get::<_,i64>(2)?,z.get::<_,i64>(3)?,z.get::<_,Vec<u8>>(4)?,z.get::<_,i64>(5)?,z.get::<_,Vec<u8>>(6)?))).optional().map_err(map_sqlite)?.ok_or(SessionStoreError::NotFound)?;
+    let row = c.one("SELECT initial_branch,created_s,created_ns,durability,archived_revision,reclaimed_checkpoints,receipt_integrity FROM delete_tombstones WHERE session_id=?1", bind![id(r.session_id())], |z| Ok((z.get::<_,String>(0)?,z.get::<_,Vec<u8>>(1)?,z.get::<_,i64>(2)?,z.get::<_,i64>(3)?,z.get::<_,Vec<u8>>(4)?,z.get::<_,i64>(5)?,z.get::<_,Vec<u8>>(6)?))).optional().map_err(map_sqlite)?.ok_or(SessionStoreError::NotFound)?;
     let revision = SessionRevision::from_store(read_u64(&row.4)?);
     if revision == SessionRevision::INITIAL || revision != r.expected_revision() {
         return Err(SessionStoreError::Conflict);
@@ -369,9 +394,9 @@ pub(in super::super) fn load_delete(
 }
 
 fn count_where(c: &Connection, table: &str, sid: SessionId) -> Result<u64, SessionStoreError> {
-    c.query_row(
+    c.one(
         &format!("SELECT count(*) FROM {table} WHERE session_id=?1"),
-        [id(sid)],
+        bind![id(sid)],
         |r| r.get::<_, i64>(0),
     )
     .map_err(map_sqlite)

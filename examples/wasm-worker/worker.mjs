@@ -14,7 +14,8 @@ export default {
         }
         if (url.pathname === "/durable" && env.SESSIONS) {
             const stage = url.searchParams.get("stage");
-            const name = stage === "recover" ? "interrupt" :
+            const name = stage?.startsWith("line-") ? "line:" + url.searchParams.get("line") :
+                stage === "recover" ? "interrupt" :
                 stage === "create" || stage === "reopen" ? "session" : stage;
             return env.SESSIONS.get(env.SESSIONS.idFromName(name)).fetch(request);
         }
@@ -44,6 +45,7 @@ export default {
 export class DurableSessionProof {
     constructor(state) {
         this.storage = state.storage;
+        this.state = state;
         this.injectedCheckpointFailures = 0;
         const {host, metrics} = sqlHost(this.storage, (statement, bindings) => {
             if (this.stage === "rollback" && statement.startsWith("INSERT INTO checkpoints")) {
@@ -58,10 +60,7 @@ export class DurableSessionProof {
             }
         }, () => this.stage === "create");
         this.metrics = metrics;
-        this.ready = state.blockConcurrencyWhile(async () => {
-            initSync({module: wasm});
-            return new DurableProof(host);
-        });
+        this.host = host;
     }
 
     async fetch(request) {
@@ -71,7 +70,15 @@ export class DurableSessionProof {
         if (this.stage !== undefined) return new Response(null, {status: 409});
         this.stage = stage;
         try {
+            this.ready ??= this.state.blockConcurrencyWhile(async () => {
+                initSync({module: wasm});
+                return new DurableProof(this.host, query.get("seed") ?? undefined);
+            });
             const proof = await this.ready;
+            if (stage?.startsWith("line-")) {
+                const report = JSON.parse(await proof.run_line(stage.slice(5), await request.text()));
+                return Response.json(report);
+            }
             const run = async (stage, locator) => JSON.parse(await proof.run(stage, locator));
             if (stage === "chunks") {
                 return Response.json(await checkChunks(sql, run));

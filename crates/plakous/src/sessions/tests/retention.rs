@@ -124,6 +124,7 @@ async fn sqlite_retention_prunes_automatically_and_keeps_history_exact() -> Test
     assert!(peak <= CHECKPOINT_BOUND, "{peak} checkpoints accumulated");
     let locator = session.release().await?;
     let exported = AgentSessions::export_history_sqlite(&database, locator)?;
+    assert_eq!(sessions.export_history(locator).await?, exported);
 
     let PruneHistoryOutcome::Pruned(report) = sessions.prune_history(locator).await? else {
         return Err("a released quiescent head was not pruned".into());
@@ -160,6 +161,7 @@ async fn sqlite_retention_prunes_automatically_and_keeps_history_exact() -> Test
     // The pruned store passes full verification, and the session resumes.
     drop(SqliteSessionStore::open_verified(&database)?);
     let (store, sessions) = open_retention_store(&database)?;
+    assert_eq!(sessions.export_history(locator).await?, exported);
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("retention:reopen")?,

@@ -5,6 +5,7 @@ mod fetch;
 mod gateway;
 #[cfg(feature = "gateway-binding-proof")]
 mod gateway_proof;
+mod line;
 mod runtime;
 
 use std::cell::RefCell;
@@ -279,10 +280,19 @@ pub struct DurableProof {
 #[wasm_bindgen]
 impl DurableProof {
     #[wasm_bindgen(constructor)]
-    pub fn new(host: js_sys::Function) -> std::result::Result<DurableProof, JsValue> {
+    pub fn new(
+        host: js_sys::Function,
+        seed: Option<String>,
+    ) -> std::result::Result<DurableProof, JsValue> {
         std::panic::set_hook(Box::new(|error| report_panic(&error.to_string())));
         let runtime = Arc::new(WorkerRuntime::new());
-        let sessions = SessionBackend::open_wasm_sql_fixture(runtime.clone(), host.clone())
+        let backend = match seed {
+            Some(seed) => {
+                SessionBackend::open_seeded_wasm_sql_fixture(runtime.clone(), host.clone(), &seed)
+            }
+            None => SessionBackend::open_wasm_sql_fixture(runtime.clone(), host.clone()),
+        };
+        let sessions = backend
             .and_then(AgentSessions::new)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         Ok(Self {
@@ -291,6 +301,22 @@ impl DurableProof {
             sessions,
             interrupted: RefCell::new(None),
         })
+    }
+
+    pub async fn run_line(
+        &self,
+        stage: String,
+        input: String,
+    ) -> std::result::Result<String, JsValue> {
+        let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+        plakous::runtime::scope(
+            self.runtime.clone(),
+            utc.clone(),
+            line::run(&self.sessions, self.runtime.clone(), utc, &stage, &input),
+        )
+        .await
+        .map(|report| report.to_string())
+        .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     pub async fn run(
@@ -460,6 +486,13 @@ async fn durable(
         require(
             sessions.head_running_turn(cut).await? == Some(turn_id),
             "dispatch cut did not retain the original running turn",
+        )?;
+        require(
+            sessions
+                .export_history(cut)
+                .await
+                .is_err_and(|error| error.kind() == AgentSessionsErrorKind::InvalidInput),
+            "working head exported portable history",
         )?;
         if stage == "interrupt" {
             // Keep ownership alive until the harness stops workerd. Dropping

@@ -830,6 +830,7 @@ dependencies = [
  "futures-util",
  "js-sys",
  "plakous",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

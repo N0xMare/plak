@@ -75,6 +75,11 @@ the new generation takes over and applies spec 01 §5.5 without redispatch.
 The proof checks the head and retained feed for a single terminal and rejects
 a late commit from the retired generation.
 
+The line-store proof imports history and named state, prunes checkpoints without
+changing the exported history, and recovers archive and deletion receipts after
+reset. A separate line opens with a recorded seed, refuses mismatching history
+or source identity, and accepts the exact seed after reset.
+
 The chunk stages round-trip an oversized checkpoint object, reject missing,
 corrupt or extra chunks, and reclaim unowned chunks. The settlement stage
 fills ordinary admission capacity after dispatch, verifies that the turn

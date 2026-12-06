@@ -21,6 +21,8 @@ pub struct SessionBackend {
     store: Arc<dyn SessionStore>,
     durability: RuntimeDurability,
     drivers: Arc<DriverRegistry>,
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    pub(super) wasm_line_seed: Option<String>,
 }
 
 impl SessionBackend {
@@ -36,8 +38,36 @@ impl SessionBackend {
         runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
         host: js_sys::Function,
     ) -> Result<Self, AgentSessionsError> {
-        let store = super::store::open_sql_test_backend(runtime, host).map_err(store_error)?;
-        Ok(Self::from_store(store, RuntimeDurability::Required))
+        Self::open_wasm_line(runtime, host, None)
+    }
+
+    /// Opens a new line reserved for the commitment already recorded by the
+    /// owning tree, or reopens a line with that exact reservation. Only the
+    /// trusted host supplies this argument, never the history sender.
+    ///
+    /// # Errors
+    /// Refuses an invalid/conflicting reservation or a store that cannot open.
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    #[doc(hidden)]
+    pub fn open_seeded_wasm_sql_fixture(
+        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+        host: js_sys::Function,
+        recorded_seed: &str,
+    ) -> Result<Self, AgentSessionsError> {
+        Self::open_wasm_line(runtime, host, Some(recorded_seed))
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    fn open_wasm_line(
+        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+        host: js_sys::Function,
+        seed: Option<&str>,
+    ) -> Result<Self, AgentSessionsError> {
+        let (store, wasm_line_seed) =
+            super::store::open_sql_test_backend(runtime, host, seed).map_err(store_error)?;
+        let mut backend = Self::from_store(store, RuntimeDurability::Required);
+        backend.wasm_line_seed = wasm_line_seed;
+        Ok(backend)
     }
 
     pub(super) fn into_parts(
@@ -358,6 +388,8 @@ impl SessionBackend {
             store,
             durability,
             drivers: Arc::new(DriverRegistry::default()),
+            #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+            wasm_line_seed: None,
         }
     }
 }

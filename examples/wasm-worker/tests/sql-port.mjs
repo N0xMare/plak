@@ -7,6 +7,7 @@ import { sqlHost } from "../sql.mjs";
 import upstream from "./upstream.mjs";
 import { journalGateway } from "./gateway.mjs";
 import { checkChunks, fillOrdinaryBudget } from "../chunk-proof.mjs";
+import { checkLine } from "./line-proof.mjs";
 
 // Transport-limit and wide-integer harness, not an emulation of the DO engine.
 const maxValue = 2_000_000;
@@ -86,6 +87,7 @@ async function testSqlPort(bundle) {
     const cancelledJournal = new DatabaseSync(":memory:");
     const chunks = new DatabaseSync(":memory:");
     const saturated = new DatabaseSync(":memory:");
+    const lineStores = new Map(["source", "target"].map(name => [name, new DatabaseSync(":memory:")]));
     try {
         const storage = inMemoryStorage(db);
         // Host-owned tables must not prevent fresh session-schema admission.
@@ -237,6 +239,39 @@ async function testSqlPort(bundle) {
         assert.ok(settled.feed >= 3);
         assert.equal(pressured, true);
         assert.equal(requests, 2);
+
+        let lineDispatches = 0;
+        globalThis.fetch = request => {
+            lineDispatches++;
+            return upstream.fetch(request, {CASE: "durable-line"});
+        };
+        await checkLine(phase => phase(async (name, stage, input, seed) => {
+            const db = lineStores.get(name);
+            const proof = new DurableProof(sqlHost(inMemoryStorage(db), () => {}, () => false).host, seed);
+            try {
+                const report = JSON.parse(await proof.run_line(stage, JSON.stringify(input ?? null)));
+                if (stage === "prune" && report.removed > 0) {
+                    const count = table => db.prepare("SELECT count(*) AS count FROM " + table).get().count;
+                    assert.equal(count("pruned_checkpoints"), report.removed);
+                    assert.equal(count("branch_horizons"), 1);
+                    assert.ok(count("gc_candidates") > 0);
+                    assert.ok(db.prepare(`
+                        SELECT 1 FROM create_receipts r
+                        JOIN checkpoints c USING (checkpoint_id)
+                    `).get(), "prune must retain the create receipt's checkpoint");
+                }
+                if (stage === "reclaim" && db.prepare("SELECT count(*) AS count FROM sessions").get().count === 0) {
+                    for (const table of ["runtime_objects", "runtime_object_edges", "runtime_object_chunks",
+                        "gc_candidates", "checkpoints", "session_feed", "branch_horizons", "pruned_checkpoints"]) {
+                        assert.equal(db.prepare("SELECT count(*) AS count FROM " + table).get().count, 0, table);
+                    }
+                }
+                return report;
+            } finally {
+                proof.free();
+            }
+        }));
+        assert.equal(lineDispatches, 1);
     } finally {
         globalThis.fetch = originalFetch;
         db.close();
@@ -245,6 +280,7 @@ async function testSqlPort(bundle) {
         cancelledJournal.close();
         chunks.close();
         saturated.close();
+        for (const db of lineStores.values()) db.close();
     }
 }
 

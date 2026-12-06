@@ -21,12 +21,12 @@ pub(in super::super) const PRUNE_CANDIDATES: &str = "SELECT checkpoint_id FROM c
          AND (o.session_id<>?1 OR o.branch_id<>?2))
      ORDER BY checkpoint_id";
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn prune(
     b: &mut Backend,
     r: &PruneBranch,
 ) -> Result<PruneReceipt, SessionStoreError> {
     b.require_open()?;
-    let selector = r.expected().session();
     let tx = b
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -34,24 +34,48 @@ pub(in super::super) fn prune(
     require_writer_epoch(&tx)?;
     require_bound_domain(&tx, b.domain)?;
     let now = sample_clock(b.clock.as_ref(), b.domain)?;
-    live_session(&tx, selector.session_id())?;
-    let row = branch_row(&tx, selector)?.ok_or(SessionStoreError::NotFound)?;
+    let receipt = prune_in(&tx, r, now)?;
+    let changed = receipt.pruned_checkpoints() != 0;
+    #[cfg(test)]
+    if changed {
+        test_crash_cut(CrashCut::PruneBeforeCommit);
+    }
+    tx.commit().map_err(map_sqlite)?;
+    if changed {
+        #[cfg(test)]
+        test_crash_cut(CrashCut::PruneAfterCommit);
+        // Returning free pages is scheduled after the authoritative commit.
+        b.gc_pending = true;
+        b.vacuum_pending = true;
+        b.wal_pending = true;
+    }
+    Ok(receipt)
+}
+
+pub(in super::super) fn prune_in(
+    tx: &Connection,
+    r: &PruneBranch,
+    now: LeaseInstant,
+) -> Result<PruneReceipt, SessionStoreError> {
+    let selector = r.expected().session();
+    live_session(tx, selector.session_id())?;
+    let row = branch_row(tx, selector)?.ok_or(SessionStoreError::NotFound)?;
     require_lease(&row, r.lease(), now)?;
     if row.head != r.expected() {
         return Err(SessionStoreError::Conflict);
     }
     // A predecessor branch of a live line is read-only history: never pruned.
     let (line, generation) =
-        lines::branch_line(&tx, selector)?.ok_or_else(SessionStoreError::corrupt)?;
-    lines::require_line_head(&tx, selector, line, generation)?;
-    let head = checkpoint_row(&tx, row.head.checkpoint().checkpoint_id())?
+        lines::branch_line(tx, selector)?.ok_or_else(SessionStoreError::corrupt)?;
+    lines::require_line_head(tx, selector, line, generation)?;
+    let head = checkpoint_row(tx, row.head.checkpoint().checkpoint_id())?
         .ok_or(SessionStoreError::corrupt())?;
     if head.kind != RuntimeCheckpointKind::Quiescent && !r.admits_working_head() {
         return Err(SessionStoreError::Invalid(
             StoreInvalidReason::PruneHeadNotQuiescent,
         ));
     }
-    let previous = load_horizon(&tx, selector)?;
+    let previous = load_horizon(tx, selector)?;
     let unchanged = PruneReceipt::from_store(
         row.head,
         previous
@@ -65,55 +89,47 @@ pub(in super::super) fn prune(
     // still names is superseded. A request at or below the horizon already
     // recorded does not move it backward.
     let Some(horizon_revision) = r.horizon_revision() else {
-        tx.commit().map_err(map_sqlite)?;
         return Ok(unchanged);
     };
     if previous
         .as_ref()
         .is_some_and(|stored| horizon_revision <= stored.revision.get())
     {
-        tx.commit().map_err(map_sqlite)?;
         return Ok(unchanged);
     }
     let horizon_checkpoint = if horizon_revision.saturating_add(1) == row.head.revision().get() {
         let Some(parent) = head.parent else {
-            tx.commit().map_err(map_sqlite)?;
             return Ok(unchanged);
         };
         parent
     } else {
-        checkpoint_at_revision(&tx, selector, horizon_revision)?
+        checkpoint_at_revision(tx, selector, horizon_revision)?
     };
-    let mut statement = tx.prepare(PRUNE_CANDIDATES).map_err(map_sqlite)?;
-    let superseded = statement
-        .query_map(
-            params![
-                id(selector.session_id()),
-                id(selector.branch_id()),
-                u64b(horizon_revision)
-            ],
-            |z| z.get::<_, String>(0),
-        )
-        .map_err(map_sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_sqlite)?
-        .iter()
-        .map(|value| parse::<CheckpointId>(value))
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|checkpoint| !r.retain().contains(checkpoint))
-        .collect::<Vec<_>>();
-    drop(statement);
+    let mut statement = tx.select(PRUNE_CANDIDATES).map_err(map_sqlite)?;
+    let mut rows = statement
+        .scan(bind![
+            id(selector.session_id()),
+            id(selector.branch_id()),
+            u64b(horizon_revision)
+        ])
+        .map_err(map_sqlite)?;
+    let mut superseded = Vec::new();
+    while let Some(row) = rows.next().map_err(map_sqlite)? {
+        let checkpoint = parse(&row.get::<_, String>(0).map_err(map_sqlite)?)?;
+        if !r.retain().contains(&checkpoint) {
+            superseded.push(checkpoint);
+        }
+    }
+    drop(rows);
     let pruned = u64n(superseded.len());
     if pruned == 0 || pruned < r.minimum() {
-        tx.commit().map_err(map_sqlite)?;
         return Ok(unchanged);
     }
-    tx.execute(
+    tx.run(
         "DELETE FROM commit_receipts WHERE checkpoint_id IN
          (SELECT checkpoint_id FROM checkpoints WHERE session_id=?1 AND branch_id=?2
           AND revision<=?3)",
-        params![
+        bind![
             id(selector.session_id()),
             id(selector.branch_id()),
             u64b(horizon_revision)
@@ -121,9 +137,9 @@ pub(in super::super) fn prune(
     )
     .map_err(map_sqlite)?;
     for checkpoint in &superseded {
-        tx.execute(
+        tx.run(
             "INSERT INTO pruned_checkpoints VALUES(?1,?2,?3)",
-            params![
+            bind![
                 id(checkpoint),
                 id(selector.session_id()),
                 id(selector.branch_id())
@@ -145,13 +161,13 @@ pub(in super::super) fn prune(
         checkpoint: horizon_checkpoint,
         pruned_checkpoints: total(|h| h.pruned_checkpoints, pruned)?,
     };
-    write_horizon(&tx, &horizon)?;
+    write_horizon(tx, &horizon)?;
     for checkpoint in &superseded {
-        capture_released_roots(&tx, "checkpoint_id=?1", &id(checkpoint))?;
+        capture_released_roots(tx, "checkpoint_id=?1", &id(checkpoint))?;
         exactly_one(
-            tx.execute(
+            tx.run(
                 "DELETE FROM checkpoints WHERE checkpoint_id=?1",
-                [id(checkpoint)],
+                bind![id(checkpoint)],
             )
             .map_err(map_sqlite)?,
         )?;
@@ -160,7 +176,7 @@ pub(in super::super) fn prune(
     test_crash_cut(CrashCut::PruneAfterEnqueue);
 
     feed::append(
-        &tx,
+        tx,
         selector,
         FeedChange::Pruned {
             head: row.head.checkpoint().checkpoint_id(),
@@ -168,22 +184,13 @@ pub(in super::super) fn prune(
         },
         &[],
     )?;
-    tx.execute("UPDATE store_meta SET checkpoints=checkpoints-?1,semantic_mutations=semantic_mutations+1 WHERE id=1", [i64n(pruned)?]).map_err(map_sqlite)?;
-    #[cfg(test)]
-    test_crash_cut(CrashCut::PruneBeforeCommit);
-    tx.commit().map_err(map_sqlite)?;
-    #[cfg(test)]
-    test_crash_cut(CrashCut::PruneAfterCommit);
-    // Returning free pages is scheduled after the authoritative commit, not
-    // awaited on the prune acknowledgment path.
-    b.gc_pending = true;
-    b.vacuum_pending = true;
-    b.wal_pending = true;
+    tx.run("UPDATE store_meta SET checkpoints=checkpoints-?1,semantic_mutations=semantic_mutations+1 WHERE id=1", bind![i64n(pruned)?]).map_err(map_sqlite)?;
     Ok(PruneReceipt::from_store(row.head, horizon.revision, pruned))
 }
 
 /// Returns up to `pages` free pages to the file system. The pragma frees one
 /// page per result row, so every row must be stepped.
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn incremental_vacuum(
     c: &mut Connection,
     pages: u32,
@@ -203,13 +210,13 @@ pub(in super::super) fn incremental_vacuum(
 }
 
 fn checkpoint_at_revision(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     selector: SessionRef,
     revision: u64,
 ) -> Result<CheckpointId, SessionStoreError> {
-    tx.query_row(
+    tx.one(
         "SELECT checkpoint_id FROM checkpoints WHERE session_id=?1 AND branch_id=?2 AND revision=?3",
-        params![
+        bind![
             id(selector.session_id()),
             id(selector.branch_id()),
             u64b(revision)
@@ -223,14 +230,14 @@ fn checkpoint_at_revision(
     .ok_or_else(SessionStoreError::corrupt)
 }
 
-fn write_horizon(tx: &Transaction<'_>, h: &BranchHorizon) -> Result<(), SessionStoreError> {
-    tx.execute(
+fn write_horizon(tx: &Connection, h: &BranchHorizon) -> Result<(), SessionStoreError> {
+    tx.run(
         "INSERT INTO branch_horizons VALUES(?1,?2,?3,?4,?5,?6)
          ON CONFLICT(session_id,branch_id) DO UPDATE SET horizon_revision=excluded.horizon_revision,
          horizon_checkpoint=excluded.horizon_checkpoint,
          pruned_checkpoints=excluded.pruned_checkpoints,
          integrity=excluded.integrity",
-        params![
+        bind![
             id(h.selector.session_id()),
             id(h.selector.branch_id()),
             u64b(h.revision.get()),

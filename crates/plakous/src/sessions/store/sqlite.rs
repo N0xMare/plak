@@ -73,7 +73,6 @@ mod checkpoint_cache;
 mod codec;
 mod error;
 mod feed;
-#[cfg(not(target_arch = "wasm32"))]
 mod gc;
 #[cfg(test)]
 mod gc_tests;
@@ -133,7 +132,6 @@ use ops::{
     recover_commit, recover_create, recover_fork, release, release_many, renew, retirement_head,
     revive,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use plakous_agent::internal::{StoreReclaimMode, StoreReclaimReport};
 use reads::*;
 use rows::*;

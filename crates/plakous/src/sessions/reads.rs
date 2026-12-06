@@ -1,17 +1,14 @@
 use super::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CallId, ExactSource,
-    OutputBoundDisposition, RuntimeLifecycle, RuntimeWorkingRoot, SessionCallDetailOutcome,
-    SessionHistoryPageOutcome, SessionHistoryPageRequest, SessionLocator, SessionTranscriptSource,
-    TurnId, call_detail, checkpoint_instruction_sources, checkpoint_job_config,
-    checkpoint_registers_tool, committed_compaction_facts, history_page_preflight,
-    project_history_page, runtime_error, store_error,
+    OutputBoundDisposition, PortableSessionHistory, RuntimeLifecycle, RuntimeWorkingRoot,
+    SessionCallDetailOutcome, SessionHistoryPageOutcome, SessionHistoryPageRequest, SessionLocator,
+    SessionTranscriptSource, TurnId, call_detail, checkpoint_instruction_sources,
+    checkpoint_job_config, checkpoint_registers_tool, committed_compaction_facts,
+    history_page_preflight, project_history_page, require_export_job_terminals, runtime_error,
+    store_error,
 };
 #[cfg(feature = "sessions-sqlite")]
-use {
-    super::{PortableSessionHistory, require_export_job_terminals},
-    crate::sessions::store::SqliteSessionStore,
-    std::path::Path,
-};
+use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
 #[cfg(feature = "sessions-sqlite")]
 impl AgentSessions {
@@ -104,14 +101,7 @@ impl AgentSessions {
         locator: SessionLocator,
     ) -> Result<PortableSessionHistory, AgentSessionsError> {
         let exact = Self::read_export_source(path, locator)?;
-        let manifest = exact.checkpoint.manifest();
-        let mut history = PortableSessionHistory::new(
-            manifest.canonical().history().segments().to_vec(),
-            manifest.binding().account().subject().to_owned(),
-            manifest.binding().requested_model().clone(),
-        );
-        history.named_state = manifest.named_state().clone();
-        Ok(history)
+        Ok(portable_history(&exact))
     }
 
     /// Reads the revision of an exact live, quiescent head with terminal job
@@ -128,7 +118,7 @@ impl AgentSessions {
             SqliteSessionStore::inspect_live_head_metadata(path, locator.session_ref())
                 .map_err(store_error)?;
         check_head_locator(locator, head)?;
-        Self::require_quiescent(&inspection.lifecycle)?;
+        require_quiescent(&inspection.lifecycle)?;
         require_export_job_terminals(inspection.has_unsettled_jobs)?;
         Ok(session.revision().get())
     }
@@ -209,31 +199,61 @@ impl AgentSessions {
         let loaded =
             SqliteSessionStore::inspect_branch(path, locator.session_ref()).map_err(store_error)?;
         let exact = ExactSource::validate(locator, &loaded)?;
-        let manifest = exact.checkpoint.manifest();
-        Self::require_quiescent(manifest.lifecycle())?;
-        require_export_job_terminals(
-            manifest
-                .jobs()
-                .rows()
-                .iter()
-                .any(|row| row.terminal.is_none()),
-        )?;
+        require_exportable(&exact)?;
         Ok(exact)
-    }
-
-    fn require_quiescent(lifecycle: &RuntimeLifecycle) -> Result<(), AgentSessionsError> {
-        if matches!(lifecycle, RuntimeLifecycle::Quiescent) {
-            Ok(())
-        } else {
-            Err(AgentSessionsError::new(
-                AgentSessionsErrorKind::InvalidInput,
-                "session head is an unfinished turn; recover it before carrying its history",
-            ))
-        }
     }
 }
 
+fn require_quiescent(lifecycle: &RuntimeLifecycle) -> Result<(), AgentSessionsError> {
+    if matches!(lifecycle, RuntimeLifecycle::Quiescent) {
+        Ok(())
+    } else {
+        Err(AgentSessionsError::new(
+            AgentSessionsErrorKind::InvalidInput,
+            "session head is an unfinished turn; recover it before carrying its history",
+        ))
+    }
+}
+
+pub(super) fn require_exportable(exact: &ExactSource) -> Result<(), AgentSessionsError> {
+    let manifest = exact.checkpoint.manifest();
+    require_quiescent(manifest.lifecycle())?;
+    require_export_job_terminals(
+        manifest
+            .jobs()
+            .rows()
+            .iter()
+            .any(|row| row.terminal.is_none()),
+    )
+}
+
+pub(super) fn portable_history(exact: &ExactSource) -> PortableSessionHistory {
+    let manifest = exact.checkpoint.manifest();
+    let mut history = PortableSessionHistory::new(
+        manifest.canonical().history().segments().to_vec(),
+        manifest.binding().account().subject().to_owned(),
+        manifest.binding().requested_model().clone(),
+    );
+    history.named_state = manifest.named_state().clone();
+    history
+}
+
 impl AgentSessions {
+    /// Exports portable history and named state from one exact quiescent head.
+    /// Does not take a lease, perform recovery, or dispatch work.
+    ///
+    /// # Errors
+    /// Refuses a stale, missing, archived, or unfinished head, or unsettled
+    /// job outcomes.
+    pub async fn export_history(
+        &self,
+        locator: SessionLocator,
+    ) -> Result<PortableSessionHistory, AgentSessionsError> {
+        let exact = self.load_exact(locator, "export_history").await?;
+        require_exportable(&exact)?;
+        Ok(portable_history(&exact))
+    }
+
     /// Proves that the current head of this branch's line is quiescent and
     /// already published at `cursor`, without reconstructing history.
     ///

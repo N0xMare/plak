@@ -152,13 +152,12 @@ pub(super) fn deletion_exists(
 }
 
 /// Queues roots in the same transaction that removes their checkpoint authority.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn capture_released_roots(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     condition: &str,
     parameter: &str,
 ) -> Result<(), SessionStoreError> {
-    tx.execute(&format!("INSERT OR IGNORE INTO gc_candidates SELECT root_kind,root_codec,root_digest FROM checkpoints WHERE {condition}"), [parameter]).map_err(map_sqlite)?;
+    tx.run(&format!("INSERT OR IGNORE INTO gc_candidates SELECT root_kind,root_codec,root_digest FROM checkpoints WHERE {condition}"), bind![parameter]).map_err(map_sqlite)?;
     Ok(())
 }
 

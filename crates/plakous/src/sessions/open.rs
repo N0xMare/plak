@@ -51,6 +51,17 @@ impl AgentSessions {
         &self,
         request: CreateSessionRequest,
     ) -> Result<CreateSessionOutcome, AgentSessionsError> {
+        #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+        if self.wasm_line_seed.is_some() {
+            return Err(super::wasm_line::seed_conflict());
+        }
+        self.create_inner(request).await
+    }
+
+    pub(super) async fn create_inner(
+        &self,
+        request: CreateSessionRequest,
+    ) -> Result<CreateSessionOutcome, AgentSessionsError> {
         let CreateSessionRequest {
             operation_id,
             mut runtime,

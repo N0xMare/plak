@@ -7735,9 +7735,11 @@ manifest defines the combined `full` closure. Hidden Unix child seal/reap is
 feature-independent; worker shutdown requires composition. Neither is supported
 API.
 
-The hidden repository-only `wasm-sql-test` fixture requires durability,
-refuses fork, archive, delete, prune and shutdown, and fences predecessors
-by durable generation (§5.2).
+The hidden repository-only `wasm-sql-test` fixture requires durability and
+fences predecessors by durable generation (§5.2). It does not perform
+same-store fork or rebind, or shut down the store. A hosted fork or new-line
+rebind seeds a separate fixture store from portable history (§5.10); the
+destination accepts only the seed recorded by its owning tree.
 
 Only product rehearsal can use the hidden SQLite inspector; there is no facade
 maintainer feature. It loads one exact snapshot, the same graph, job budgets,

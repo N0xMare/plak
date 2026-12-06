@@ -38,6 +38,7 @@ export default {
         }
         const index = env.CASE === "retry" ? Math.max(1, physical - 1) :
             env.CASE === "durable-reopen" ? physical + 1 :
+            env.CASE === "durable-line" ? 2 :
             env.CASE === "durable-settle" ? 1 : physical;
         const refuse = () => {
             rejected++;
@@ -52,8 +53,14 @@ export default {
             body.previous_response_id || body.tools?.length || body.max_output_tokens !== 128) {
             return refuse();
         }
-        const messages = body.input.filter(item => item.role === "user" || item.role === "assistant")
+        let messages = body.input.filter(item => item.role === "user" || item.role === "assistant")
             .map(item => [item.role, item.content.map(part => part.text).join("")]);
+        if (env.CASE === "durable-line") {
+            const namedState = messages.filter(([role, text]) =>
+                role === "user" && text.includes("<session_state>") && text.includes("imported: 12"));
+            if (namedState.length !== 1) return refuse();
+            messages = messages.filter(message => message !== namedState[0]);
+        }
         const first = [["user", "first question"]];
         const second = [...first, ["assistant", "first café"], ["user", "follow-up question"]];
         const third = [...second, ["assistant", "second answer"], ["user", "cancel this stream"]];

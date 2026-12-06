@@ -4,6 +4,7 @@ import { copyFile, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
+import { checkLine } from "./line-proof.mjs";
 
 const [workerd, bundle] = process.argv.slice(2);
 const example = new URL("../", import.meta.url);
@@ -77,14 +78,19 @@ async function run(mode, checkDurable) {
         startup.abort();
         const local = (service, pathname) => "http://127.0.0.1:" + ports.get(service) + pathname;
         if (checkDurable) {
-            return await checkDurable(async (stage, locator) => {
+            return await checkDurable(async (stage, locator, line) => {
                 const query = new URLSearchParams({stage});
                 if (locator) query.set("locator", locator);
-                const response = await fetch(local("proof", "/durable?" + query), {signal: AbortSignal.timeout(15000)});
+                if (line) query.set("line", line.name);
+                if (line?.seed) query.set("seed", line.seed);
+                const response = await fetch(local("proof", "/durable?" + query), {
+                    signal: AbortSignal.timeout(15000),
+                    ...(line ? {method: "POST", body: JSON.stringify(line.input ?? null)} : {}),
+                });
                 const report = await response.text();
                 assert.equal(response.status, 200, report);
                 const value = JSON.parse(report);
-                const {locator: _, ...evidence} = value;
+                const {locator: _, history: _history, ...evidence} = value;
                 console.log("workerd durable " + stage + " passed: " + JSON.stringify(evidence));
                 return value;
             }, async () => (await fetch(local("fixture", "/counts"))).json());
@@ -204,3 +210,5 @@ await run("durable-settle", async (request, counts) => {
     assert.ok(settled.feed >= 3);
     assert.equal((await counts()).requests, 1);
 });
+await checkLine(phase => run("durable-line", (request, counts) =>
+    phase((name, stage, input, seed) => request("line-" + stage, undefined, {name, input, seed}), counts)));

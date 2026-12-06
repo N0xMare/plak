@@ -101,7 +101,6 @@ pub mod holder;
 #[doc(hidden)]
 pub mod rehearsal;
 
-#[cfg(feature = "sessions-sqlite")]
 fn require_export_job_terminals(may_be_running: bool) -> Result<(), AgentSessionsError> {
     if may_be_running {
         return Err(AgentSessionsError::new(
@@ -425,6 +424,8 @@ pub struct AgentSessions {
     feed: Arc<feed::FeedNotifier>,
     interrupt: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     subordinate: bool,
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    wasm_line_seed: Option<String>,
 }
 
 mod branch;
@@ -436,6 +437,8 @@ mod open;
 pub use open::OpenVerification;
 mod reads;
 mod recovery;
+#[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+mod wasm_line;
 
 impl AgentSessions {
     /// Composes the high-level workflows over one opaque semantic backend.
@@ -444,6 +447,8 @@ impl AgentSessions {
     ///
     /// Returns a typed failure if the private runtime cannot be composed.
     pub fn new(backend: SessionBackend) -> Result<Self, AgentSessionsError> {
+        #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+        let wasm_line_seed = backend.wasm_line_seed.clone();
         let (backend, durability, drivers) = backend.into_parts();
         let feed = Arc::new(feed::FeedNotifier::default());
         let store =
@@ -459,6 +464,8 @@ impl AgentSessions {
             feed,
             interrupt: None,
             subordinate: false,
+            #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+            wasm_line_seed,
         })
     }
 
@@ -483,6 +490,8 @@ impl AgentSessions {
             feed: Arc::clone(&self.feed),
             interrupt,
             subordinate,
+            #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+            wasm_line_seed: self.wasm_line_seed.clone(),
         }
     }
 
