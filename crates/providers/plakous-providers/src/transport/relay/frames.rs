@@ -434,10 +434,10 @@ mod tests {
         ])
         .await;
         assert!(
-            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Data(bytes))) if bytes == &b"caf\xc3"[..])
+            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Data(bytes))) if bytes == b"caf\xc3"[..])
         );
         assert!(
-            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Data(bytes))) if bytes == &b"\xa9"[..])
+            matches!(frames.next().await, Some(Ok(RelayBodyFrame::Data(bytes))) if bytes == b"\xa9"[..])
         );
         assert!(
             matches!(frames.next().await, Some(Ok(RelayBodyFrame::Trailers(headers)))

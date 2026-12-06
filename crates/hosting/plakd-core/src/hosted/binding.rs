@@ -9,7 +9,6 @@
 //! [`plakous_host_protocol::ProtocolSelection`]; the product types here add
 //! the CLI/config parse rules and the resolution the wire binding records.
 
-#[cfg(not(target_arch = "wasm32"))]
 use plakous::subscriptions::NativeProvider;
 use serde::{Deserialize, Serialize};
 
@@ -78,7 +77,6 @@ pub enum ResolvedProtocol {
 /// one and the hosted session compares its bound tuple against it. It lives
 /// here so `runtime/**` can hold it without reading the product's TOML schema.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg(not(target_arch = "wasm32"))]
 pub struct RootTemplateFact {
     /// Template name as `[root] agent` spells it.
     pub name: String,
@@ -97,7 +95,6 @@ pub struct RootTemplateFact {
 /// the template names a provider kind and the session holds a full account
 /// of that kind (spec 02 §4.4.1), so the kinds are compared.
 #[must_use]
-#[cfg(not(target_arch = "wasm32"))]
 pub fn account_runs_template(template: &str, account: &str) -> bool {
     match (
         template.parse::<crate::hosted::account::AccountRef>(),
@@ -108,7 +105,6 @@ pub fn account_runs_template(template: &str, account: &str) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl RootTemplateFact {
     /// Whether a session bound to (`account`, `model`) runs this template.
     #[must_use]
@@ -207,7 +203,6 @@ pub enum PlatformProvider {
     OpenAiCompat,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PlatformProvider {
     /// Whether the account binds an operator-supplied literal rather than a reviewed catalog row.
     #[must_use]
@@ -248,7 +243,6 @@ impl PlatformProvider {
 
 /// Resolved API route used by a hosted root or child.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg(not(target_arch = "wasm32"))]
 pub enum ApiTarget {
     /// Gateway selection with an already resolved wire and exact account.
     OpenRouter {
@@ -266,7 +260,6 @@ pub enum ApiTarget {
     },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ApiTarget {
     /// Canonical account reference, preserving any named-account suffix.
     #[must_use]
@@ -412,7 +405,6 @@ impl TargetSelection {
     ///
     /// # Errors
     /// Returns an account-target mismatch when the selected route disagrees.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn api_target(
         &self,
         account: &crate::hosted::account::AccountRef,
@@ -436,7 +428,6 @@ impl TargetSelection {
     ///
     /// # Errors
     /// Returns an account-target mismatch; no alternate account is tried.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn validate_account(
         &self,
         account: &crate::hosted::account::AccountRef,
@@ -486,7 +477,6 @@ impl TargetSelection {
 /// string test plus an [`oauth_provider_for_account`] lookup, and the three
 /// spellings could disagree. [`TargetSelection::route`] is the one decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg(not(target_arch = "wasm32"))]
 pub enum AttachRoute<'a> {
     /// An API key with a distinct billing and credential authority from OAuth.
     Platform {
@@ -509,7 +499,6 @@ pub enum AttachRoute<'a> {
 
 /// Why an account and a target do not name a route.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg(not(target_arch = "wasm32"))]
 pub enum RouteRefusal {
     /// An `OpenRouter` target on some other account, or the reverse.
     AccountMismatch,
@@ -517,7 +506,6 @@ pub enum RouteRefusal {
     NotOauth,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl RouteRefusal {
     /// The message the attach paths have always printed for this refusal.
     #[must_use]
@@ -545,7 +533,6 @@ impl RouteRefusal {
 /// for persisted and foreign identifiers. A value that is already a
 /// [`NativeProvider`] does not go through that table.
 #[must_use]
-#[cfg(not(target_arch = "wasm32"))]
 pub const fn account_target(
     provider: NativeProvider,
 ) -> plakous_host_protocol::notice_remedy::AccountTarget {
@@ -564,7 +551,6 @@ pub const fn account_target(
 /// `xai-oauth` are the same subscription as `grok`, and `openrouter` (or an
 /// API-key account) has none.
 #[must_use]
-#[cfg(not(target_arch = "wasm32"))]
 pub fn oauth_provider_for_account(account: &str) -> Option<NativeProvider> {
     match crate::hosted::capabilities::for_account(account) {
         Some(route) => route.native_provider(),
@@ -620,7 +606,6 @@ pub fn admit_account_model(account: &str, model: &str) -> crate::hosted::CliResu
 /// native programmatic tool calling. Only Codex Code Mode is enrolled, and only
 /// on `CodeModeOnly` rows.
 #[must_use]
-#[cfg(not(target_arch = "wasm32"))]
 pub const fn native_ptc_refusal(provider: NativeProvider) -> &'static str {
     match crate::hosted::capabilities::for_native(provider) {
         Some(route) => route.native_ptc_refusal,
@@ -630,7 +615,6 @@ pub const fn native_ptc_refusal(provider: NativeProvider) -> &'static str {
 
 /// Refusal for an explicit `native-ptc` on `OpenRouter`, which enrolls no
 /// native programmatic tool calling.
-#[cfg(not(target_arch = "wasm32"))]
 pub const OPENROUTER_NATIVE_PTC_REFUSAL: &str =
     crate::hosted::capabilities::OPENROUTER.native_ptc_refusal;
 
@@ -641,7 +625,6 @@ impl TargetSelection {
     /// [`RouteRefusal::AccountMismatch`] when the target and the account
     /// disagree about the gateway; [`RouteRefusal::NotOauth`] when a native
     /// target names an account with no OAuth subscription.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn route<'a>(&'a self, account: &str) -> Result<AttachRoute<'a>, RouteRefusal> {
         let selected: crate::hosted::account::AccountRef = account.parse().map_err(|_| {
             if self.is_api() {
