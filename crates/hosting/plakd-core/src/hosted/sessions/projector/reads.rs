@@ -3,6 +3,7 @@
 //! alone, `load_reads` performs them through `feed_items`, `feed_call` and
 //! `feed_terminal`, and the pure projector looks them up.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use plakous::model::{Actor, BranchId, CallId, CheckpointId, EntryId, ReasoningVisibility, TurnId};
@@ -19,7 +20,7 @@ pub(crate) use transcript::TranscriptPart;
 pub(crate) use transcript::{TranscriptRead, transcript_cell_id, transcript_tail};
 
 /// What a call read names.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum CallTarget {
     /// An operation, as an `OperationAdvanced` or `CommandAccepted` names it.
     Operation(u64),
@@ -28,7 +29,7 @@ pub enum CallTarget {
 }
 
 /// One bounded read at a record's checkpoint.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum ReadRequest {
     /// `feed_items` for a `HistoryAppended` range.
     Items {
@@ -78,7 +79,7 @@ pub enum ReadRequest {
 }
 
 /// Who wrote an item.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ReadActor {
     /// The operator.
     User,
@@ -89,7 +90,7 @@ pub enum ReadActor {
 }
 
 /// One presentation part of an item.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ReadPart {
     /// Prose.
     Text(String),
@@ -128,7 +129,7 @@ pub enum ReadPart {
 }
 
 /// One history item.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReadItem {
     /// Its author.
     pub actor: ReadActor,
@@ -139,7 +140,7 @@ pub struct ReadItem {
 }
 
 /// A committed tool result, whole.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ResultRead {
     /// It succeeded.
     pub succeeded: bool,
@@ -148,7 +149,7 @@ pub struct ResultRead {
 }
 
 /// A process's committed terminal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct JobEnd {
     /// It was stopped.
     pub stopped: bool,
@@ -157,7 +158,7 @@ pub struct JobEnd {
 }
 
 /// One call read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CallRead {
     /// A history call and its committed result.
     Tool {
@@ -193,7 +194,7 @@ pub enum CallRead {
 }
 
 /// One root terminal read.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TerminalRead {
     /// The terminal's operator-facing failure text.
     Failed(String),
@@ -206,7 +207,7 @@ pub enum TerminalRead {
 }
 
 /// One read's value.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ReadValue {
     /// Items, or `None` when not retained.
     Items(Option<Vec<ReadItem>>),

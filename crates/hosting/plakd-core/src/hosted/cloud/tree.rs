@@ -1,0 +1,227 @@
+//! Version-one Tree object payloads. They travel in W3 envelopes unless
+//! explicitly described as latest-wins projections.
+
+use plakous::sessions::feed::FeedRecord;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::hosted::binding::CompositionSelection;
+pub use crate::hosted::product::{CommandEffect, EffectOutcome};
+use crate::hosted::sessions::RunnerDisplay;
+use crate::hosted::sessions::projector::{ReadRequest, ReadValue, Submission};
+use crate::orchestration::epoch::OrchestrationSnapshot;
+use crate::orchestration::protocol::{
+    AttemptId, AttemptScopedRequest, SendAgentMessageRequest, SpawnAgentRequest,
+    SubmitResultRequest, WaitAgentRequest,
+};
+use crate::orchestration::tree::{NodeLineId, NodeRecord};
+
+use super::{Envelope, Stream};
+
+/// Immutable portable-history identity. The Line compares its loaded history
+/// with all three fields before committing genesis.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistorySeed {
+    /// Line that exported the history.
+    pub source_line: NodeLineId,
+    /// Exact checkpoint locator at export.
+    pub source_head: String,
+    /// SHA-256 of the canonical portable-history bytes.
+    pub history_digest: String,
+}
+
+/// Line effects other than the product's untagged [`CommandEffect`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LineControl {
+    /// Create a new line or return the exact existing genesis receipt.
+    Create {
+        /// New line identity.
+        line: NodeLineId,
+        /// Owning tree node.
+        node: Box<NodeRecord>,
+        /// Home's stable id, used for runner consent.
+        home_id: String,
+        /// Exactly the settings revision chosen when the tree was created.
+        settings_revision: u64,
+        /// Exact expected portable history, or none for clean genesis.
+        seed: Option<HistorySeed>,
+    },
+    /// Interrupt one exact turn.
+    Interrupt {
+        /// Turn id, never a request to cancel whichever turn is now active.
+        turn: String,
+    },
+    /// Close the line, not the Durable Object or its receipts.
+    Close,
+    /// Complete a parked topology wait by its original call identity.
+    WaitResult {
+        /// Original call identity.
+        call: String,
+        /// Outcome committed by the tree.
+        result: Value,
+    },
+}
+
+/// A Line's response to a create, evidencing the installed seed and head.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatedLine {
+    /// The installed line identity.
+    pub line: NodeLineId,
+    /// The checkpoint locator of the new line.
+    pub head: String,
+    /// The exact seed admitted by the line.
+    pub seed: Option<HistorySeed>,
+}
+
+/// Stable operation identity inside a topology request. Transport sequence
+/// deduplication is not sufficient: a Line may retry the same tool call.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TopologyCall {
+    /// Authored by the source line.
+    pub call: String,
+    /// Caller attempt, absent for the root.
+    pub attempt: Option<AttemptId>,
+    /// Exact tool invocation.
+    pub tool: TopologyTool,
+}
+
+/// The tree-owned topology requests sent by lines.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "args", rename_all = "snake_case")]
+pub enum TopologyTool {
+    /// Spawn from the caller's frozen epoch.
+    SpawnAgent(SpawnAgentRequest),
+    /// Inspect the caller's visible roster.
+    ListAgents,
+    /// Accept peer mail.
+    SendAgentMessage(SendAgentMessageRequest),
+    /// Wait on managed children.
+    WaitAgent(WaitAgentRequest),
+    /// Stop a current turn.
+    InterruptAgent(AttemptScopedRequest),
+    /// Close a subtree.
+    CloseAgent(AttemptScopedRequest),
+    /// Store a child result for terminal finalization.
+    SubmitResult(SubmitResultRequest),
+    /// Land a workspace candidate.
+    AdoptCandidate(crate::orchestration::protocol::AdoptCandidateRequest),
+    /// Discard a workspace.
+    DiscardWorkspace(crate::orchestration::protocol::WorkspaceIdRequest),
+}
+
+/// A committed line feed page and the exact bounded reads it depends on.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LineFacts {
+    /// Feed page in canonical sequence order.
+    pub records: Vec<FeedRecord>,
+    /// Exact reads at the feed checkpoints, not read from the Line's live head.
+    pub reads: Vec<(ReadRequest, ReadValue)>,
+}
+
+/// The tree's accepted cross-object messages. The stream source is checked
+/// independently of the body before it can exercise the named authority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TreeRequest {
+    /// Home's immutable create intent.
+    CreateTree(Box<CreateTree>),
+    /// Topology operation authored by a line.
+    Topology(TopologyCall),
+    /// Committed line facts.
+    Facts(LineFacts),
+    /// Root product submission authored by Home.
+    Submit(Submission),
+    /// Append an explicit profile epoch from Home.
+    Epoch {
+        /// Frozen profile and roster.
+        epoch: Box<OrchestrationSnapshot>,
+    },
+}
+
+/// An attachment baseline or a latest-wins frame. A skipped revision is
+/// repaired by replacing the baseline, never by reconstructing a lost delta.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TreeFrame {
+    /// Tree-wide committed sequence.
+    pub sequence: u64,
+    /// The requested node.
+    pub node: String,
+    /// Durable tree roster in preorder.
+    pub roster: Vec<crate::orchestration::tree::NodeRecord>,
+    /// Exact committed transcript rows in key order.
+    pub transcript: Vec<crate::hosted::sessions::TranscriptRow>,
+    /// Current tree state.
+    pub state: crate::orchestration::tree::TreeAdmissionState,
+}
+
+/// One pending delivery, with the already committed sender watermark.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TreeDelivery {
+    /// The envelope to deliver unchanged.
+    pub envelope: Envelope,
+    /// Receipts at or below this sequence can be pruned.
+    pub ack: i64,
+}
+
+/// Home's root create. The profile includes the exact frozen roster; a
+/// mutable profile name alone cannot reproduce an admitted tree on reset.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTree {
+    /// Stable host identity used by runner consent.
+    pub home_id: String,
+    /// Exact destination tree id.
+    pub tree_id: String,
+    /// Product session allocated by Home.
+    pub session_id: String,
+    /// Home's selected settings snapshot revision.
+    pub settings_revision: u64,
+    /// Resolved profile and working set.
+    pub profile: TreeProfile,
+    /// Runner placement and workspace, resolved before publication.
+    pub runner: RunnerDisplay,
+    /// Exact source history, absent for an empty new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<HistorySeed>,
+}
+
+/// Frozen profile passed in Home's create intent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeProfile {
+    /// Name selected by the operator or the default profile.
+    pub name: Option<String>,
+    /// Exact orchestration epoch, including the resolved roster.
+    pub epoch: OrchestrationSnapshot,
+    /// Product composition selection.
+    pub composition: CompositionSelection,
+}
+
+/// Applied receipt for Home's create intent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreateTreeReceipt {
+    /// Tree genesis, root metadata, and the line create intent are committed.
+    Created,
+}
+
+/// Latest-wins observational stream; never evidence of a committed effect.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeProjection<T> {
+    /// Object protocol revision.
+    pub proto: u32,
+    /// Source and destination identities.
+    pub stream: Stream,
+    /// Monotone revision in this projection stream.
+    pub revision: u64,
+    /// Directory row or live delta batch.
+    pub body: T,
+}
+
+/// One latest-wins batch of live line deltas sent to the Tree, separate from
+/// the committed fact stream. The tree can drop it on mismatch or reset.
+pub type LineDeltas = TreeProjection<Vec<Value>>;

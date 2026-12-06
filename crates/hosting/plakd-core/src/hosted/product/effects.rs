@@ -19,6 +19,8 @@ pub struct CommandEffect {
     pub line_id: NodeLineId,
     /// The exact line checkpoint known when the command was staged.
     pub expected_locator: Option<String>,
+    /// The recipient attempt, as a receiver expectation. Roots have none.
+    pub expected_attempt: Option<crate::orchestration::protocol::AttemptId>,
     /// The immutable tree command, before its feed records any disposition.
     pub command: AgentCommand,
     /// The root submission, if this is a product root batch.

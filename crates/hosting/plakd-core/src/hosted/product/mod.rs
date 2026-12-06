@@ -90,6 +90,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
     ) -> std::result::Result<Envelope, TreeStoreError> {
         let expect = Expectations {
             line_head: effect.expected_locator.clone(),
+            attempt: effect.expected_attempt.clone(),
             ..Expectations::default()
         };
         outbox
@@ -177,6 +178,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         Ok(CommandEffect {
             line_id: line.clone(),
             expected_locator,
+            expected_attempt: command.attempt_id.clone(),
             command: command.clone(),
             root,
         })

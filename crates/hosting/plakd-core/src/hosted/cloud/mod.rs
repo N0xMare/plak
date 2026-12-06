@@ -5,6 +5,7 @@ mod protocol;
 mod revision;
 pub mod sql;
 mod timers;
+pub mod tree;
 
 pub use protocol::{
     Acknowledgement, Delivery, Envelope, Expectations, Object, ObjectTransaction, Receipt,
