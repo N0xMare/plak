@@ -70,9 +70,6 @@ pub struct ResponsesDialectProfile {
     bom: BomPolicy,
 }
 
-/// `OpenAI` Platform sequence field (strict required path).
-pub const OPENAI_PLATFORM_SEQUENCE_FIELDS: &[&str] = &["sequence_number"];
-
 /// xAI Platform / Grok subscription sequence field candidates.
 pub const XAI_SEQUENCE_FIELDS: &[&str] = &["sequence_number", "sequence"];
 

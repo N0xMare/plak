@@ -249,23 +249,6 @@ pub(super) fn projected_caller_disposition(
     Ok(first)
 }
 
-pub(super) fn lowered_local_tool_names(
-    tools: &[ConfiguredTool],
-    projection: Option<&CompiledToolProjectionV2>,
-) -> BTreeSet<ToolName> {
-    if let Some(projection) = projection {
-        return projection
-            .definitions()
-            .iter()
-            .map(|entry| entry.exposed_name().clone())
-            .collect();
-    }
-    tools
-        .iter()
-        .map(|tool| tool.definition().name().clone())
-        .collect()
-}
-
 pub(super) fn lower_tool_choice(
     choice: &ToolChoice,
     tools: &[ConfiguredTool],

@@ -8,10 +8,10 @@
 //!
 //! | Shared here | Stays in dialect plugins |
 //! | --- | --- |
-//! | Reasoning effort labels + `reasoning` object | Token-budget rejection, include lists |
+//! | Reasoning effort labels | Token-budget rejection, include lists |
 //! | Function-only `tool_choice` wire | OpenAI custom tools; SuperGrok omit when empty |
 //! | Function tool definition shape | OpenAI `strict`; OpenRouter `provider{}` |
-//! | Instructions join, stream/store flags | `previous_response_id`, max_output_tokens rules |
+//! | Instructions join | `previous_response_id`, max_output_tokens rules |
 //! | Message / function_call / output Value shapes | Actor→role maps, replay envelopes |
 
 mod body;
@@ -20,12 +20,10 @@ mod reasoning;
 mod tool_choice;
 mod tools;
 
-pub use body::{insert_stream_store, join_instruction_texts};
+pub use body::join_instruction_texts;
 pub use items::{
     function_call_item, function_call_output_item, input_text_part, message_item, output_text_part,
 };
-pub use reasoning::{
-    REASONING_SUMMARY_AUTO, ReasoningConfigWire, ReasoningEffortWire, reasoning_object,
-};
+pub use reasoning::ReasoningEffortWire;
 pub use tool_choice::FunctionToolChoiceWire;
 pub use tools::FunctionToolWire;

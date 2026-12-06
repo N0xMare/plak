@@ -24,26 +24,20 @@ pub use crate::exchange::attempt::{
     ExchangeBreak, FailureRisk, PhysicalRequestOutcome, ProviderAcceptance, ReplaySafety,
     RetryClass, TerminalFacts,
 };
-pub use artifact::{
-    MESSAGES_ARTIFACT_CODEC_REVISION, MESSAGES_ARTIFACT_SCHEMA_REVISION, MessagesArtifactError,
-    MessagesFamilyArtifact,
-};
+pub use artifact::{MessagesArtifactError, MessagesFamilyArtifact};
 pub use attempt::{
-    MAX_MESSAGES_ADMITTED_CLEANUP_POLLS, MessagesAttempt, MessagesAttemptBinding,
-    MessagesAttemptError, MessagesAttemptEventReceiver, MessagesAttemptEventSink,
+    MessagesAttempt, MessagesAttemptBinding, MessagesAttemptError, MessagesAttemptEventReceiver,
     MessagesAttemptProtocolError, MessagesAttemptResponse, MessagesOperationBinding,
     MessagesPhysicalRequestBinding, MessagesProviderRefusal, MessagesWire, call_messages_operation,
 };
 pub use configuration::{
-    MESSAGES_FAMILY_POLICY_COMPILER_REVISION, MESSAGES_FAMILY_POLICY_SCHEMA_REVISION,
-    MESSAGES_REQUEST_POLICY_REVISION, MessagesProviderConfigurationError,
-    compile_messages_api_configuration, compile_messages_configuration,
-    compile_messages_oauth_configuration, validate_messages_api_behavior,
+    MessagesProviderConfigurationError, compile_messages_api_configuration,
+    compile_messages_configuration, compile_messages_oauth_configuration,
+    validate_messages_api_behavior,
 };
 pub use http::{
-    MessagesCredentialRejectedFn, MessagesHttpAttemptService, MessagesHttpErrorHead,
-    MessagesHttpHooks, MessagesHttpResponseHead, MessagesHttpSafety, MessagesRedispatchFn,
-    PreparedMessagesHttpOperation,
+    MessagesHttpAttemptService, MessagesHttpErrorHead, MessagesHttpHooks, MessagesHttpResponseHead,
+    MessagesHttpSafety, PreparedMessagesHttpOperation,
 };
 pub use request::{
     LoweredMessagesRequest, MESSAGES_REPLAY_SCHEMA_REVISION, MessagesRequestError,
@@ -66,7 +60,7 @@ pub use stream::{
     MessagesStopDetails, MessagesStopDetailsKind, MessagesStopOutcome, MessagesStopReason,
     MessagesStreamDialectHooks, MessagesStreamError, MessagesStreamErrorKind,
     MessagesStreamErrorPhase, MessagesStreamExtensions, MessagesStreamProjector,
-    MessagesTerminalProjection, PreparedMessagesStreamBinding, SseDecoder, SseLimits, SseMessage,
+    MessagesTerminalProjection, PreparedMessagesStreamBinding,
 };
 pub use stream_support::{
     MessagesEventKind, MessagesProviderUsage, MessagesStreamLimits, MessagesUsageUpdate,

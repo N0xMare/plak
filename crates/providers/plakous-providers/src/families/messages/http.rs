@@ -11,8 +11,3 @@ pub use crate::exchange::family::{
     FamilyHttpErrorHead as MessagesHttpErrorHead,
     FamilyHttpResponseHead as MessagesHttpResponseHead, FamilyHttpSafety as MessagesHttpSafety,
 };
-/// MessagesCredentialRejectedFn over the shared family host.
-pub type MessagesCredentialRejectedFn<H> =
-    crate::exchange::family::FamilyCredentialRejectedFn<MessagesWire, H>;
-/// MessagesRedispatchFn over the shared family host.
-pub type MessagesRedispatchFn<H> = crate::exchange::family::FamilyRedispatchFn<MessagesWire, H>;

@@ -167,31 +167,6 @@ pub(super) fn emit_authoritative_block(
     }
 }
 
-/// Builds the authoritative canonical terminal from complete shared data only.
-///
-/// No live observation projector is accepted by this function.  Dropped,
-/// saturated, delayed, or absent family observations therefore cannot affect
-/// the returned IDs, output, usage, finish, or terminal success.
-///
-/// # Errors
-///
-/// Fails closed for failed/non-terminal responses, model/tool disagreement,
-/// incomplete tool calls, replay count/order mismatch, or canonical bounds.
-pub fn project_canonical_terminal(
-    terminal: &ResponsesTerminalProjection,
-    data: &ResponsesCanonicalDialectData,
-    plan_digest: Digest,
-    ids: &CanonicalIdSources,
-) -> Result<ResponsesCanonicalTerminal, ResponsesCanonicalProjectError> {
-    project_canonical_terminal_with_hosted_programs(
-        terminal,
-        data,
-        plan_digest,
-        ids,
-        ResponsesHostedProgramContext::default(),
-    )
-}
-
 /// Builds the authoritative terminal using exact validated prior hosted-program state.
 ///
 /// # Errors

@@ -292,12 +292,6 @@ impl ResponsesArtifactBinding {
         })
     }
 
-    /// Returns the closed family identity.
-    #[must_use]
-    pub const fn family(&self) -> ResponsesArtifactFamily {
-        ResponsesArtifactFamily::Responses
-    }
-
     /// Returns the exact protocol dialect identity.
     #[must_use]
     pub const fn dialect(&self) -> &ProtocolId {
@@ -379,22 +373,10 @@ impl ResponsesArtifactBinding {
         self.tool_plan
     }
 
-    /// Returns the complete producing request identity, including attempt metadata.
-    #[must_use]
-    pub const fn request(&self) -> Digest {
-        self.request
-    }
-
     /// Returns the exact model-visible producing request identity.
     #[must_use]
     pub const fn model_input(&self) -> Digest {
         self.model_input
-    }
-
-    /// Returns the exact admitted request-plan identity.
-    #[must_use]
-    pub const fn validated_plan(&self) -> Digest {
-        self.validated_plan
     }
 
     /// Returns the producing run identity.
@@ -940,30 +922,6 @@ impl ResponsesCacheFact {
             covered_projection,
         })
     }
-
-    /// Returns the exact cache key.
-    #[must_use]
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-
-    /// Returns the stable-prefix identity covered by this cache key.
-    #[must_use]
-    pub const fn stable_prefix(&self) -> Digest {
-        self.stable_prefix
-    }
-
-    /// Returns the canonical prefix item count covered by this cache key.
-    #[must_use]
-    pub const fn covered_projection_items(&self) -> u32 {
-        self.covered_projection_items
-    }
-
-    /// Returns the canonical prefix identity covered by this cache key.
-    #[must_use]
-    pub const fn covered_projection(&self) -> Digest {
-        self.covered_projection
-    }
 }
 
 impl fmt::Debug for ResponsesCacheFact {
@@ -1132,12 +1090,6 @@ impl ResponsesArtifact {
     #[must_use]
     pub const fn continuation(&self) -> Option<&ResponsesContinuation> {
         self.continuation.as_ref()
-    }
-
-    /// Returns the inert exact provider cache fact when present.
-    #[must_use]
-    pub const fn cache(&self) -> Option<&ResponsesCacheFact> {
-        self.cache.as_ref()
     }
 
     /// Returns the exact response-retention mode.

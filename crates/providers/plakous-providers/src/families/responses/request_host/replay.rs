@@ -152,18 +152,6 @@ impl ResponsesPrefixBinding {
             binding,
         })
     }
-
-    /// Returns the canonical item count covered by the binding.
-    #[must_use]
-    pub const fn prefix_items(self) -> usize {
-        self.prefix_items
-    }
-
-    /// Returns the exact prefix binding.
-    #[must_use]
-    pub const fn binding(self) -> Digest {
-        self.binding
-    }
 }
 
 /// Exact coordinates for one raw official output-item replay envelope.
@@ -552,12 +540,6 @@ impl ResponsesArtifactReplayBridge {
             expires_at: artifact.expires_at(),
             now,
         })
-    }
-
-    /// Returns the exact current-operation authority.
-    #[must_use]
-    pub const fn authority(&self) -> &ResponsesRequestAuthority {
-        &self.authority
     }
 
     /// Returns the exact live hosted-program state certified by this artifact.

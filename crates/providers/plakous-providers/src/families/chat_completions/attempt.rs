@@ -12,7 +12,6 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChatWire;
 
-pub use crate::exchange::attempt::MAX_ADMITTED_CLEANUP_POLLS as MAX_CHAT_ADMITTED_CLEANUP_POLLS;
 pub use crate::exchange::family::{
     FamilyAttemptBinding as ChatAttemptBinding, FamilyOperationBinding as ChatOperationBinding,
     FamilyPhysicalRequestBinding as ChatPhysicalRequestBinding,
@@ -26,8 +25,6 @@ pub type ChatAttemptError = crate::exchange::family::FamilyAttemptError<ChatWire
 pub type ChatAttemptProtocolError = crate::exchange::family::FamilyAttemptProtocolError<ChatWire>;
 /// ChatAttemptEventReceiver over the shared family host.
 pub type ChatAttemptEventReceiver = crate::exchange::family::FamilyAttemptEventReceiver<ChatWire>;
-/// ChatAttemptEventSink over the shared family host.
-pub type ChatAttemptEventSink = crate::exchange::family::FamilyAttemptEventSink<ChatWire>;
 /// ChatAttemptResponse over the shared family host.
 pub type ChatAttemptResponse = crate::exchange::family::FamilyAttemptResponse<ChatWire>;
 

@@ -355,12 +355,6 @@ impl ResponsesLifecycle {
         }
     }
 
-    /// Returns the policy fixed for this lifecycle instance.
-    #[must_use]
-    pub const fn policy(&self) -> LifecycleDialectPolicy {
-        self.policy
-    }
-
     /// Returns the created response id when present.
     #[must_use]
     pub fn created_id(&self) -> Option<&str> {
@@ -375,12 +369,6 @@ impl ResponsesLifecycle {
         self.created
             .as_ref()
             .and_then(|created| created.model.as_deref())
-    }
-
-    /// Returns the number of output items accepted so far.
-    #[must_use]
-    pub fn item_count(&self) -> usize {
-        self.items.len()
     }
 
     /// Returns the `type` of a content part previously added, for dialect

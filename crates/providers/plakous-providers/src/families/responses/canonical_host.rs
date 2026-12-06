@@ -31,10 +31,7 @@ use crate::families::responses::{
 };
 
 mod terminal;
-pub use terminal::{
-    ResponsesCanonicalTerminal, project_canonical_terminal,
-    project_canonical_terminal_with_hosted_programs,
-};
+pub use terminal::{ResponsesCanonicalTerminal, project_canonical_terminal_with_hosted_programs};
 use terminal::{
     local_or_advertised_tool, message_phase, output_identity, require_lite_advertised_tool,
     tool_caller_lineage, validate_opaque_kind,
@@ -138,24 +135,6 @@ impl ResponsesCanonicalTool {
             ResponsesCanonicalToolKind::Custom,
             ResponsesCanonicalToolOwner::Local,
         )
-    }
-
-    /// Model-facing tool name.
-    #[must_use]
-    pub const fn name(&self) -> &ToolName {
-        &self.name
-    }
-
-    /// Expected Responses wire call kind.
-    #[must_use]
-    pub const fn kind(&self) -> ResponsesCanonicalToolKind {
-        self.kind
-    }
-
-    /// Bound runtime execution owner.
-    #[must_use]
-    pub const fn owner(&self) -> &ResponsesCanonicalToolOwner {
-        &self.owner
     }
 
     /// The canonical executable name, when it differs from [`Self::name`].
@@ -507,12 +486,6 @@ impl ResponsesCanonicalDialectData {
         &self.expected_model
     }
 
-    /// Returns how provider-reported response model identity is bound.
-    #[must_use]
-    pub const fn model_binding(&self) -> crate::families::responses::ResponseModelBinding {
-        self.model_binding
-    }
-
     /// Pinned optional canonical surfaces.
     #[must_use]
     pub const fn policy(&self) -> ResponsesCanonicalPolicy {
@@ -523,12 +496,6 @@ impl ResponsesCanonicalDialectData {
     #[must_use]
     pub const fn limits(&self) -> ProjectorLimits {
         self.limits
-    }
-
-    /// Admitted tool facts by canonical name.
-    #[must_use]
-    pub const fn tools(&self) -> &BTreeMap<ToolName, ResponsesCanonicalTool> {
-        &self.tools
     }
 }
 
@@ -718,7 +685,7 @@ fn required_hosted_string<'a>(
 
 /// Best-effort incremental Responses observation projector.
 ///
-/// This value is deliberately not accepted by [`project_canonical_terminal`].
+/// This value is deliberately not accepted by [`project_canonical_terminal_with_hosted_programs`].
 /// Any missing prerequisite enters a sticky gap; later observations are
 /// ignored and terminal authority remains unaffected.
 pub struct ResponsesCanonicalObservationProjector {

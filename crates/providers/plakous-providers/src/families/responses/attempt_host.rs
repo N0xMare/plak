@@ -163,12 +163,6 @@ pub struct ResponsesOperationBinding {
 }
 
 impl ResponsesOperationBinding {
-    /// Returns the admitted request authority identity.
-    #[must_use]
-    pub const fn request_authority(&self) -> Digest {
-        self.request_authority
-    }
-
     /// Returns the exact dialect execution-data identity.
     #[must_use]
     pub const fn execution(&self) -> Digest {
@@ -271,12 +265,6 @@ impl ResponsesPhysicalDispatchBinding {
     #[must_use]
     pub const fn credential_authority(&self) -> &ResponsesCredentialAuthority {
         &self.credential_authority
-    }
-
-    /// Returns the exact authorization slots reserved for this generation.
-    #[must_use]
-    pub const fn auth_slots(&self) -> ResponsesAuthSlots {
-        self.auth_slots
     }
 }
 
@@ -723,24 +711,6 @@ impl ResponsesAttempt {
         &self.binding
     }
 
-    /// Returns the exact current-operation request authority.
-    #[must_use]
-    pub const fn authority(&self) -> &ResponsesRequestAuthority {
-        &self.authority
-    }
-
-    /// Returns the cooperative logical-operation cancellation token.
-    #[must_use]
-    pub const fn cancellation(&self) -> &CancellationToken {
-        &self.cancellation
-    }
-
-    /// Returns this generation's dispatch deadline, never a retry-wait bound.
-    #[must_use]
-    pub const fn deadline(&self) -> Instant {
-        self.deadline
-    }
-
     fn facts(&self) -> TerminalFacts {
         self.core.terminal_facts()
     }
@@ -800,7 +770,6 @@ impl fmt::Debug for ResponsesAttempt {
 /// Borrowed, exact preflight inputs for the next physical generation.
 pub struct ResponsesPreflightRequest<'a> {
     authority: &'a ResponsesRequestAuthority,
-    operation: &'a ResponsesOperationBinding,
     physical: ResponsesPhysicalRequestBinding,
     body: &'a Bytes,
     cancellation: &'a CancellationToken,
@@ -812,12 +781,6 @@ impl ResponsesPreflightRequest<'_> {
     #[must_use]
     pub const fn authority(&self) -> &ResponsesRequestAuthority {
         self.authority
-    }
-
-    /// Returns the exact operation binding.
-    #[must_use]
-    pub const fn operation(&self) -> &ResponsesOperationBinding {
-        self.operation
     }
 
     /// Returns the predicted next physical generation.
@@ -902,7 +865,6 @@ impl<G> fmt::Debug for ResponsesPreparedPhysicalRequest<G> {
 pub struct ResponsesRevalidationRequest<'a, G> {
     authority: &'a ResponsesRequestAuthority,
     binding: &'a ResponsesPhysicalDispatchBinding,
-    request: &'a Request,
     cancellation: &'a CancellationToken,
     deadline: Instant,
     response_head_guard: &'a mut G,
@@ -919,12 +881,6 @@ impl<G> ResponsesRevalidationRequest<'_, G> {
     #[must_use]
     pub const fn binding(&self) -> &ResponsesPhysicalDispatchBinding {
         self.binding
-    }
-
-    /// Returns the immutable credentialized request for dialect validation.
-    #[must_use]
-    pub const fn request(&self) -> &Request {
-        self.request
     }
 
     /// Returns the cooperative cancellation token.
@@ -1062,18 +1018,6 @@ impl<D, G> ResponsesAuthorizationAdapter<D, G> {
     ) -> Self {
         self.credential_rejected = Some(credential_rejected);
         self
-    }
-
-    /// Returns the semantic revision of credential/route preflight.
-    #[must_use]
-    pub const fn preflight_revision(&self) -> u32 {
-        self.preflight_revision
-    }
-
-    /// Returns the semantic revision of final dispatch authorization.
-    #[must_use]
-    pub const fn final_authorization_revision(&self) -> u32 {
-        self.final_authorization_revision
     }
 }
 
@@ -1230,18 +1174,6 @@ impl ResponsesAttemptDialectData {
     #[must_use]
     pub const fn execution(&self) -> Digest {
         self.execution
-    }
-
-    /// Returns the required physical-observation policy.
-    #[must_use]
-    pub const fn ledger_policy(&self) -> LedgerPolicy {
-        self.ledger_policy
-    }
-
-    /// Returns authorization slots required for each physical generation.
-    #[must_use]
-    pub const fn auth_slots(&self) -> ResponsesAuthSlots {
-        self.auth_slots
     }
 }
 

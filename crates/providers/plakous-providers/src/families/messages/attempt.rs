@@ -14,7 +14,6 @@ use crate::families::messages::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MessagesWire;
 
-pub use crate::exchange::attempt::MAX_ADMITTED_CLEANUP_POLLS as MAX_MESSAGES_ADMITTED_CLEANUP_POLLS;
 pub use crate::exchange::family::{
     FamilyAttemptBinding as MessagesAttemptBinding,
     FamilyOperationBinding as MessagesOperationBinding,
@@ -31,8 +30,6 @@ pub type MessagesAttemptProtocolError =
 /// MessagesAttemptEventReceiver over the shared family host.
 pub type MessagesAttemptEventReceiver =
     crate::exchange::family::FamilyAttemptEventReceiver<MessagesWire>;
-/// MessagesAttemptEventSink over the shared family host.
-pub type MessagesAttemptEventSink = crate::exchange::family::FamilyAttemptEventSink<MessagesWire>;
 /// MessagesAttemptResponse over the shared family host.
 pub type MessagesAttemptResponse = crate::exchange::family::FamilyAttemptResponse<MessagesWire>;
 

@@ -4,7 +4,7 @@ use std::fmt;
 
 use plakous_model::ReplayEnvelope;
 
-use super::{ResponsesArtifact, ResponsesCacheFact, ResponsesContinuation};
+use super::{ResponsesArtifact, ResponsesContinuation};
 
 /// Why an exact native replay item is retained.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,12 +155,6 @@ impl ResponsesArtifactReuse<'_> {
             .iter()
             .copied()
             .find(|item| item.purpose == purpose && item.canonical_position == canonical_position)
-    }
-
-    /// Returns the exact cache fact after its canonical coverage was checked.
-    #[must_use]
-    pub const fn cache(&self) -> Option<&ResponsesCacheFact> {
-        self.artifact.cache.as_ref()
     }
 }
 

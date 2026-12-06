@@ -11,6 +11,21 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
+
+fn project_canonical_terminal(
+    terminal: &ResponsesTerminalProjection,
+    data: &ResponsesCanonicalDialectData,
+    plan_digest: Digest,
+    ids: &CanonicalIdSources,
+) -> Result<ResponsesCanonicalTerminal, ResponsesCanonicalProjectError> {
+    project_canonical_terminal_with_hosted_programs(
+        terminal,
+        data,
+        plan_digest,
+        ids,
+        ResponsesHostedProgramContext::default(),
+    )
+}
 use crate::families::responses::{
     ResponsesFamilySseDecoder, ResponsesReplayProjection, ResponsesResponse,
     ResponsesResponseLimits, ResponsesStreamDialectData, ResponsesUsagePolicy,

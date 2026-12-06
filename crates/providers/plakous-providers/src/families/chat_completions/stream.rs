@@ -281,10 +281,6 @@ impl PreparedChatStreamBinding {
     pub const fn plan(&self) -> Digest {
         self.plan
     }
-    /// Returns the protocol identity used for replay binding.
-    pub const fn protocol(&self) -> &ProtocolId {
-        &self.protocol
-    }
 
     /// Admits one reviewed dialect extension profile.
     #[must_use]

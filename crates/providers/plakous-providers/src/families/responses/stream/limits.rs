@@ -132,24 +132,6 @@ impl ResponsesDecodeLimits {
         })
     }
 
-    /// Returns the maximum bytes in one SSE event frame.
-    #[must_use]
-    pub const fn max_frame_bytes(self) -> usize {
-        self.max_frame_bytes
-    }
-
-    /// Returns the maximum total bytes in one complete response or SSE operation.
-    #[must_use]
-    pub const fn max_total_bytes(self) -> usize {
-        self.max_total_bytes
-    }
-
-    /// Returns the maximum decoded SSE events in one operation.
-    #[must_use]
-    pub const fn max_events(self) -> usize {
-        self.max_events
-    }
-
     /// Returns the maximum output items / valid `output_index` range.
     #[must_use]
     pub const fn max_output_items(self) -> usize {

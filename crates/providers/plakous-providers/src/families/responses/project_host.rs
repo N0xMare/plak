@@ -458,12 +458,6 @@ impl ResponsesPairedArtifactCandidate {
         &self.canonical_output
     }
 
-    /// Returns the exact native artifact construction input.
-    #[must_use]
-    pub const fn artifact(&self) -> &ResponsesArtifactCandidateInput {
-        &self.artifact
-    }
-
     /// Seals exact production facts only after the runtime supplies committed coverage.
     ///
     /// # Errors
@@ -622,30 +616,6 @@ pub struct ResponsesPairedTerminalProjection {
 }
 
 impl ResponsesPairedTerminalProjection {
-    /// Returns the exact ordered terminal aggregate.
-    #[must_use]
-    pub const fn response(&self) -> &ResponsesResponse {
-        &self.response
-    }
-
-    /// Returns canonical successful finish classification.
-    #[must_use]
-    pub const fn finish(&self) -> Option<&FinishDetails> {
-        self.finish.as_ref()
-    }
-
-    /// Returns canonical usage/cache observation.
-    #[must_use]
-    pub const fn usage(&self) -> Option<Usage> {
-        self.usage
-    }
-
-    /// Returns the atomic canonical/native promotion candidate.
-    #[must_use]
-    pub const fn paired_artifact(&self) -> Option<&ResponsesPairedArtifactCandidate> {
-        self.paired_artifact.as_ref()
-    }
-
     /// Consumes the closed terminal aggregate and paired promotion candidate.
     #[must_use]
     pub fn into_parts(

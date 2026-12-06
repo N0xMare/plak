@@ -17,12 +17,10 @@ mod request;
 mod retrieval;
 mod stream;
 
-pub use crate::exchange::attempt::ReplaySafety;
 pub use attempt::{
     CHAT_FAMILY_LEDGER_POLICY, ChatAttempt, ChatAttemptBinding, ChatAttemptError,
-    ChatAttemptEventReceiver, ChatAttemptEventSink, ChatAttemptProtocolError, ChatAttemptResponse,
-    ChatOperationBinding, ChatPhysicalRequestBinding, ChatWire, MAX_CHAT_ADMITTED_CLEANUP_POLLS,
-    call_chat_operation,
+    ChatAttemptEventReceiver, ChatAttemptProtocolError, ChatAttemptResponse, ChatOperationBinding,
+    ChatPhysicalRequestBinding, ChatWire, call_chat_operation,
 };
 pub use http::{
     ChatHttpAttemptService, ChatHttpErrorHead, ChatHttpHooks, ChatHttpResponseHead, ChatHttpSafety,
@@ -36,11 +34,9 @@ pub use request::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::{
-    CHAT_RETRIEVAL_MAX_TOKENS, CHAT_WEB_PLUGIN_ID, CHAT_WEB_PLUGIN_MAX_RESULTS,
     ChatRetrievalAuthorization, ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits,
     ChatRetrievalOutcome, ChatRetrievalReasoning, ChatRetrievalRequest, ChatRetrievalRouting,
-    ChatRetrievalSource, ChatRetrievalTransport, ChatRetrievalUsage, classify_chat_retrieval_body,
-    run_chat_retrieval,
+    ChatRetrievalSource, ChatRetrievalTransport, ChatRetrievalUsage, run_chat_retrieval,
 };
 pub use stream::{
     ChatFinishReason, ChatStreamError, ChatStreamErrorKind, ChatStreamExtensions, ChatStreamLimits,

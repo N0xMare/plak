@@ -22,9 +22,6 @@ pub enum ResponsesRequestContentError {
     /// The actor is outside the portable Responses role table.
     #[error("unknown actor")]
     UnknownActor,
-    /// Assistant phase text requires exact provider output replay.
-    #[error("assistant phase without exact output-item replay")]
-    AssistantPhaseWithoutReplay,
     /// The admitted route/model does not support image input.
     #[error("image input excluded by admitted route/model facts")]
     ImageInputUnsupported,
@@ -46,9 +43,6 @@ pub enum ResponsesRequestContentError {
     /// Only text tool-result parts are currently representable.
     #[error("non-text tool result")]
     NonTextToolResult,
-    /// Reasoning without exact output replay cannot be reconstructed.
-    #[error("reasoning without an exact output-item replay envelope")]
-    ReasoningWithoutReplay,
     /// Document/audio input is not representable.
     #[error("document or audio")]
     DocumentOrAudio,

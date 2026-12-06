@@ -61,10 +61,7 @@ pub use tools::{
     canonical_local_tools, is_string_custom_tool_definition,
     is_unprojected_string_custom_tool_definition,
 };
-use tools::{
-    lower_hosted_tool, lower_projected_tool_choice, lower_tool_definitions,
-    lowered_local_tool_names,
-};
+use tools::{lower_hosted_tool, lower_projected_tool_choice, lower_tool_definitions};
 
 use crate::families::responses::ResponsesCanonicalTool;
 use crate::families::responses::project_host::validate_output_semantic_pair;
@@ -203,8 +200,6 @@ pub enum StoreFieldPolicy {
 pub enum PromptCachePolicy {
     /// No exact lowering exists; enabled cache intent fails closed.
     Unsupported,
-    /// The route provides implicit caching with no request field.
-    Implicit,
     /// Emit Responses `prompt_cache_key` from branch cache-affinity identity.
     AffinityKey,
     /// Emit OpenRouter `session_id` from branch cache-affinity identity.
@@ -707,7 +702,6 @@ impl ResponsesRequestPolicy {
         };
         let prompt_cache = match self.prompt_cache {
             PromptCachePolicy::Unsupported => b"unsupported".as_slice(),
-            PromptCachePolicy::Implicit => b"implicit".as_slice(),
             PromptCachePolicy::AffinityKey => b"affinity-key".as_slice(),
             PromptCachePolicy::GatewaySession => b"gateway-session".as_slice(),
         };
@@ -1030,7 +1024,6 @@ impl fmt::Debug for ResponsesReplayMode {
 /// Credential-free result of shared Responses request lowering.
 pub struct LoweredResponsesRequest {
     body: Value,
-    local_tools: BTreeSet<ToolName>,
     custom_tools: BTreeSet<ToolName>,
     replay_mode: ResponsesReplayMode,
 }
@@ -1076,12 +1069,6 @@ impl LoweredResponsesRequest {
         Ok(self)
     }
 
-    /// Returns exact locally executed tools advertised by this request.
-    #[must_use]
-    pub const fn local_tools(&self) -> &BTreeSet<ToolName> {
-        &self.local_tools
-    }
-
     /// Returns the subset using the free-form custom-tool grammar.
     #[must_use]
     pub const fn custom_tools(&self) -> &BTreeSet<ToolName> {
@@ -1100,7 +1087,6 @@ impl fmt::Debug for LoweredResponsesRequest {
         formatter
             .debug_struct("LoweredResponsesRequest")
             .field("body", &"<redacted>")
-            .field("local_tools", &"<redacted>")
             .field("custom_tools", &"<redacted>")
             .field("replay_mode", &self.replay_mode)
             .finish()
@@ -1368,7 +1354,6 @@ pub fn lower_responses_request(
     }
     Ok(LoweredResponsesRequest {
         body: Value::Object(body),
-        local_tools: lowered_local_tool_names(request.tools(), request.tool_projection()),
         custom_tools,
         replay_mode,
     })

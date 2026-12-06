@@ -16,9 +16,6 @@ pub enum ResponsesFamilyStreamError {
     /// Invalid UTF-8 in SSE framing.
     #[error("invalid UTF-8 in Responses stream")]
     InvalidUtf8,
-    /// Malformed SSE framing.
-    #[error("malformed Responses SSE framing")]
-    MalformedSse,
     /// Malformed JSON payload.
     #[error("malformed Responses JSON event")]
     InvalidJson,

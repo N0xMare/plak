@@ -326,15 +326,6 @@ impl fmt::Debug for ResponsesUsage {
 }
 
 impl ResponsesUsage {
-    /// Parses usage with required totals and optional detail subsets.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ResponsesHostDecodeError` when accounting is inconsistent or fields have the wrong type.
-    pub fn parse(value: &Value) -> Result<Self, ResponsesHostDecodeError> {
-        Self::parse_with_policy(value, ResponsesUsagePolicy::RequireTotal)
-    }
-
     /// Parses usage under an exact dialect total-token policy.
     ///
     /// # Errors
@@ -414,12 +405,6 @@ impl ResponsesUsage {
     #[must_use]
     pub const fn reasoning_tokens(&self) -> Option<u64> {
         self.reasoning_tokens
-    }
-
-    /// Returns the native usage object.
-    #[must_use]
-    pub const fn native(&self) -> &Value {
-        &self.native
     }
 }
 

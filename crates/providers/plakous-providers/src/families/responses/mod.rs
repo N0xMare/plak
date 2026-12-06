@@ -36,10 +36,10 @@ pub use artifact::{
     ResponsesCacheFact, ResponsesContinuation, ResponsesReplayContract, ResponsesReplayItem,
     ResponsesReplayPurpose, ResponsesSemanticRevisions, ResponsesStorageMode,
 };
+pub use dialect::ResponsesDialectProfile;
 pub(in crate::families::responses) use dialect::{
     BomPolicy, FinishPolicy, SequencePolicy, SequenceValidationError, TerminalPolicy,
 };
-pub use dialect::{OPENAI_PLATFORM_SEQUENCE_FIELDS, ResponsesDialectProfile};
 pub(in crate::families::responses) use json_fields::{
     ResponsesFieldError, optional_object, optional_provider_label, required_object,
     required_provider_label, required_string, required_u32, required_u64, validate_provider_label,
@@ -52,9 +52,9 @@ pub(in crate::families::responses) use project::{
     ToolArgsFinishPolicy,
 };
 pub use request::{
-    FunctionToolChoiceWire, FunctionToolWire, REASONING_SUMMARY_AUTO, ReasoningConfigWire,
-    ReasoningEffortWire, function_call_item, function_call_output_item, input_text_part,
-    insert_stream_store, join_instruction_texts, message_item, output_text_part, reasoning_object,
+    FunctionToolChoiceWire, FunctionToolWire, ReasoningEffortWire, function_call_item,
+    function_call_output_item, input_text_part, join_instruction_texts, message_item,
+    output_text_part,
 };
 pub use stream::{
     LifecycleDialectPolicy, ResponseModelBinding, ResponsesDecodeLimitError, ResponsesDecodeLimits,
@@ -115,15 +115,13 @@ pub use canonical_host::{
     ResponsesCanonicalDialectData, ResponsesCanonicalObservationProjector,
     ResponsesCanonicalPolicy, ResponsesCanonicalProjectError, ResponsesCanonicalTerminal,
     ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner,
-    ResponsesHostedProgramContext, project_canonical_terminal,
-    project_canonical_terminal_with_hosted_programs,
+    ResponsesHostedProgramContext, project_canonical_terminal_with_hosted_programs,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use images::{
-    RESPONSES_IMAGE_EXCHANGE_TIMEOUT, RESPONSES_IMAGE_MAX_IMAGE_BYTES,
-    RESPONSES_IMAGE_MAX_RESPONSE_BYTES, ResponsesImageAuthorization, ResponsesImageEndpoint,
+    RESPONSES_IMAGE_EXCHANGE_TIMEOUT, ResponsesImageAuthorization, ResponsesImageEndpoint,
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesImageTransport,
-    decode_responses_image, run_responses_image,
+    run_responses_image,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use model_host::bind_reachability_probe;
@@ -168,14 +166,13 @@ pub(in crate::families::responses) use response_host::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::{
-    RESPONSES_RETRIEVAL_MAX_OUTPUT_TOKENS, RESPONSES_WEB_SEARCH_SOURCES_INCLUDE,
-    RESPONSES_WEB_SEARCH_TOOL_TYPE, RESPONSES_X_SEARCH_TOOL_TYPE, ResponsesCredentialRefresh,
+    RESPONSES_RETRIEVAL_MAX_OUTPUT_TOKENS, ResponsesCredentialRefresh,
     ResponsesRetrievalAuthorization, ResponsesRetrievalDispatch, ResponsesRetrievalError,
     ResponsesRetrievalErrorKind, ResponsesRetrievalFlavor, ResponsesRetrievalGuard,
     ResponsesRetrievalLimits, ResponsesRetrievalOutcome, ResponsesRetrievalQuery,
     ResponsesRetrievalRequest, ResponsesRetrievalSource, ResponsesRetrievalTransport,
-    ResponsesRetrievalUsage, classify_responses_retrieval_body, lowest_responses_effort,
-    run_responses_json_side_request, run_responses_retrieval,
+    ResponsesRetrievalUsage, lowest_responses_effort, run_responses_json_side_request,
+    run_responses_retrieval,
 };
 pub use stream_host::{
     ResponsesEventPolicy, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,

@@ -131,7 +131,6 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
     let revalidation = ResponsesRevalidationRequest {
         authority: &attempt.authority,
         binding: &dispatch_binding,
-        request: &request,
         cancellation: &attempt.cancellation,
         deadline: attempt.deadline,
         response_head_guard: &mut response_head_guard,
@@ -226,7 +225,6 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
     let expected = PhysicalRequestBinding::new(attempt.binding.clone(), generation);
     let request = ResponsesPreflightRequest {
         authority: &attempt.authority,
-        operation: attempt.binding.operation(),
         physical: expected.clone(),
         body: &attempt.body,
         cancellation: &attempt.cancellation,

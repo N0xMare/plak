@@ -203,15 +203,8 @@ fn validate_selected_behavior(
     if behavior.replay != expected_replay {
         return Err(mismatch("replay"));
     }
-    match (behavior.cache, policy.prompt_cache) {
-        (
-            CachePolicy::Disabled,
-            PromptCachePolicy::Unsupported
-            | PromptCachePolicy::AffinityKey
-            | PromptCachePolicy::GatewaySession,
-        )
-        | (CachePolicy::Enabled { .. }, PromptCachePolicy::Implicit) => {}
-        _ => return Err(mismatch("cache")),
+    if !matches!(behavior.cache, CachePolicy::Disabled) {
+        return Err(mismatch("cache"));
     }
     validate_tools(
         &behavior.tools,
@@ -362,7 +355,6 @@ fn canonical_policy_bytes(
         },
         prompt_cache: match policy.prompt_cache {
             PromptCachePolicy::Unsupported => "unsupported",
-            PromptCachePolicy::Implicit => "implicit",
             PromptCachePolicy::AffinityKey => "affinity-key",
             PromptCachePolicy::GatewaySession => "gateway-session",
         },

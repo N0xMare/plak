@@ -242,10 +242,6 @@ impl ChatRequestPolicy {
     pub const fn protocol(&self) -> &ProtocolId {
         &self.protocol
     }
-    /// Returns the requested model.
-    pub const fn requested_model(&self) -> &ModelId {
-        &self.requested_model
-    }
 
     /// Returns the descriptor-independent replay target.
     pub fn replay_target(&self) -> ChatReplayTargetV1 {
@@ -273,11 +269,6 @@ impl ChatRequestPolicy {
         &self,
     ) -> crate::families::chat_completions::stream::ReasoningAliasPolicy {
         self.reasoning_alias
-    }
-
-    /// Returns the exact disabled-reasoning wire encoding.
-    pub const fn disabled_reasoning_wire(&self) -> ChatDisabledReasoningWire {
-        self.disabled_reasoning_wire
     }
 }
 
@@ -449,16 +440,6 @@ impl ChatReasoningDetailReplayV1 {
             exact_json,
             source_ordinal,
         })
-    }
-
-    /// Returns the exact replay target.
-    pub const fn target(&self) -> &ChatReplayTargetV1 {
-        &self.target
-    }
-
-    /// Returns the canonical reasoning policy identity.
-    pub const fn reasoning_policy(&self) -> ReasoningPolicy {
-        self.reasoning_policy
     }
 
     /// Returns the exact response-field alias policy.

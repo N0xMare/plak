@@ -12,9 +12,6 @@ pub enum FamilyProjectionError {
     /// Provider lifecycle or canonical ordering was invalid.
     #[error("invalid Responses-family canonical projection: {0}")]
     InvalidState(&'static str),
-    /// A non-success terminal provider state cannot become a canonical success.
-    #[error("response ended without canonical success ({0})")]
-    TerminalFailure(&'static str),
     /// A configured projector resource bound was exceeded.
     #[error("canonical projection exceeded {0}")]
     ResourceLimit(&'static str),

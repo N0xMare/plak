@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::transport::SseError;
-pub use crate::transport::{SseDecoder, SseLimits, SseMessage};
+use crate::transport::{SseDecoder, SseLimits, SseMessage};
 use plakous_model::{
     CallId, Clock, ContentBlock, Digest, EntryId, IdGenerator, ModelEvent, ModelId,
     ModelProviderRequestId, ModelResponse, NamespaceId, ProviderEvent, ReasoningVisibility,
