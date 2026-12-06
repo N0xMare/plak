@@ -456,6 +456,7 @@ dependencies = [
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
  "plakous-model",
+ "plakous-providers",
  "plakous-tools",
  "portable-pty",
  "rusqlite",
@@ -533,6 +534,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "plakous-providers"
+version = "0.0.5"
+dependencies = [
+ "plakous-model",
 ]
 
 [[package]]

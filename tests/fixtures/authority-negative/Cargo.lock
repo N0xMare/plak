@@ -1046,6 +1046,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "nix",
+ "plakd-wire-types",
  "plakous",
  "plakous-host-protocol",
  "plakous-image",
@@ -1064,6 +1065,17 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "plakd-wire-types"
+version = "0.0.5"
+dependencies = [
+ "plakous-host-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
  "zeroize",
 ]
 
