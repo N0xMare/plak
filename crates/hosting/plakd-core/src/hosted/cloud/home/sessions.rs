@@ -117,6 +117,16 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 Ok(SessionCreation::Pending { tree_id })
             };
         }
+        if tx
+            .optional(
+                "SELECT 1 FROM home_stop_session WHERE request_id=?1",
+                &[Text(&request.request_id)],
+                |_| Ok(()),
+            )?
+            .is_some()
+        {
+            return Ok(SessionCreation::Refused);
+        }
 
         let runner = RunnerDisplay {
             name: request.runner.name.clone(),
@@ -186,11 +196,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
             return Ok(SessionStop::Refused);
         }
         let tx = self.object.sql();
-        let msg_id = format!("stop:{}", request.request_id);
+        let msg_id = &request.request_id;
         let input = serde_json::to_string(&(&identity.principal, request))?;
         if let Some((previous, result)) = tx.optional(
             "SELECT request,result FROM home_stop_session WHERE request_id=?1",
-            &[Text(&msg_id)],
+            &[Text(msg_id)],
             |row| {
                 Ok((
                     row.text(0)?.to_owned(),
@@ -202,11 +212,23 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 ))
             },
         )? {
+            if previous != input {
+                return Ok(SessionStop::Refused);
+            }
             return match result {
-                _ if previous != input => Ok(SessionStop::Refused),
                 Some(result) => Ok(serde_json::from_str(&result)?),
                 None => Ok(SessionStop::Pending),
             };
+        }
+        if tx
+            .optional(
+                "SELECT 1 FROM home_new_session WHERE request_id=?1",
+                &[Text(msg_id)],
+                |_| Ok(()),
+            )?
+            .is_some()
+        {
+            return Ok(SessionStop::Refused);
         }
         let known = tx.optional(
             "SELECT result FROM home_new_session WHERE tree_id=?1 AND result IS NOT NULL",
@@ -224,11 +246,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         tx.run(
             "INSERT INTO home_stop_session(request_id,request) VALUES(?1,?2)",
-            &[Text(&msg_id), Text(&input)],
+            &[Text(msg_id), Text(&input)],
         )?;
         self.object.enqueue(
             &format!("tree:{}", request.tree_id),
-            &msg_id,
+            msg_id,
             Expectations::default(),
             now,
             |_| {

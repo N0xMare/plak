@@ -14,6 +14,7 @@ use super::*;
 const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
 const TREE: &str = "00000000-0000-4000-8000-000000000002";
 const OTHER_TREE: &str = "00000000-0000-4000-8000-000000000003";
+const STOP: &str = "00000000-0000-4000-8000-000000000004";
 
 fn database() -> NativeDatabase {
     NativeDatabase::new(Connection::open_in_memory().unwrap())
@@ -252,7 +253,7 @@ fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
     let home = Home::open(&db, "first-id", 0).unwrap();
     let browser = identity("browser");
     let mut request = StopSession {
-        request_id: REQUEST.into(),
+        request_id: STOP.into(),
         tree_id: TREE.into(),
         turn: "turn-1".into(),
     };
@@ -276,6 +277,7 @@ fn root_stop_retains_exact_turn_and_typed_receipt_across_reset() {
             SessionStop::Pending
         );
         let frame = tx.protocol().pending(&dst, 1)?.remove(0);
+        assert_eq!(frame.msg_id, STOP);
         assert_eq!(frame.body, json!({"kind":"interrupt_root","turn":"turn-1"}));
         Ok(frame)
     });
