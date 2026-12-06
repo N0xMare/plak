@@ -562,7 +562,21 @@ fn start_daemon(
     log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     command.stderr(log);
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    command.spawn().map(drop)
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let mut child = tokio::process::Command::from(command).spawn()?;
+        handle.spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(())
+    } else {
+        let mut child = command.spawn()?;
+        let _ = std::thread::Builder::new()
+            .name("runner-reap".to_owned())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+        Ok(())
+    }
 }
 
 fn start_managed_edge_daemon(
@@ -573,7 +587,12 @@ fn start_managed_edge_daemon(
     tokio::spawn(async move {
         match tokio::time::timeout(START_WAIT, child.wait()).await {
             Ok(Ok(status)) if status.success() => {}
-            _ => eprintln!("runner edge: user service manager did not confirm daemon startup"),
+            Ok(_) => eprintln!("runner edge: user service manager did not confirm daemon startup"),
+            Err(_) => {
+                eprintln!("runner edge: user service manager did not confirm daemon startup");
+                // Continue waiting in the background so a slow systemd-run child is still reaped.
+                let _ = child.wait().await;
+            }
         }
     });
     Ok(())
