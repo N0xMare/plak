@@ -23,7 +23,6 @@ pin_version() {
 nextest_version="$(pin_version cargo-nextest)"
 deny_version="$(pin_version cargo-deny)"
 ruff_version="$(pin_version ruff)"
-public_api_version="$(pin_version cargo-public-api)"
 bindgen_version="$(pin_version wasm-bindgen-cli)"
 worker_version="$(pin_version workerd)"
 wasm_opt_version="$(pin_version wasm-opt)"
@@ -123,13 +122,6 @@ case "${1:-check}" in
     cd "$root"
     exec cargo deny check --config "$root/.config/deny.toml" advisories bans licenses sources
     ;;
-  install-public-api)
-    [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh install-public-api'
-    require_python
-    cd "$root"
-    [[ -n "$public_api_version" ]] || fail 'tools/gate/dev-tools.pins does not pin cargo-public-api'
-    install_crate cargo-public-api "$public_api_version"
-    ;;
   install)
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
     cd "$root"
@@ -139,8 +131,6 @@ case "${1:-check}" in
     install_crate cargo-nextest "$nextest_version"
     install_crate cargo-deny "$deny_version"
     install_crate ruff "$ruff_version"
-    [[ -n "$public_api_version" ]] || fail 'tools/gate/dev-tools.pins does not pin cargo-public-api'
-    install_crate cargo-public-api "$public_api_version"
     python3 tools/gate/check_public_compile.py --fetch
     [[ -n "$bindgen_version" ]] || fail 'tools/gate/dev-tools.pins does not pin wasm-bindgen-cli'
     install_crate wasm-bindgen-cli "$bindgen_version" wasm-bindgen
@@ -151,8 +141,8 @@ case "${1:-check}" in
     printf 'Installed verification tools in %s/bin and the rustc target wasm32-unknown-unknown; the gates and just dev-tools deny use this prefix.\n' "$prefix"
     ;;
   -h|--help)
-    printf 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny (or check-cloudflare, check-wasm-clang)\n'
+    printf 'usage: dev-tools.sh check|check-nextest|install|deny (or check-cloudflare, check-wasm-clang)\n'
     printf 'Install pins: cargo-nextest %s, cargo-deny %s, ruff %s, wasm-bindgen-cli %s. Installation is explicit and repository-local.\n' "$nextest_version" "$deny_version" "$ruff_version" "$bindgen_version"
     ;;
-  *) fail 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny' ;;
+  *) fail 'usage: dev-tools.sh check|check-nextest|install|deny' ;;
 esac

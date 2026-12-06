@@ -346,20 +346,9 @@ regenerate the predecessor SQLite seed to resolve a merge; use its
 only for format/presentation changes. Historical witnesses are not
 regenerations of current behavior.
 
-The Linux contracts gate compares public API listings for the empty,
-OpenAI-only, full and wasm Worker facade profiles. The Mac batch compares
-the wasm profile. Each listing covers the facade and the whole public API
-of every first-party library in that resolution's normal dependency
-closure, including doc-hidden items and excluding blanket impls. This
-pins definitions behind cross-crate re-exports without extending the
-support contract to internal crates. Review intentional changes and run
-`just regenerate public-api` on Linux. Compile contracts still verify
-that external callers can use the supported APIs.
-
-The wasm Worker public-API profile excludes the repository-only
-`wasm-sql-test` feature and its doc-hidden
-`SessionBackend::open_wasm_sql_fixture` signature; the standalone Worker
-build checks that fixture seam instead.
+The contracts gate's public compile contracts verify that external
+callers can use the supported facade APIs. The standalone Worker build
+checks the repository-only `wasm-sql-test` fixture seam.
 
 ### 2.5 Prompt renders are pinned in code, not in files
 

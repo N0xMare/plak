@@ -96,7 +96,6 @@ dev_tools="$repo_root/.dev-tools/bin"
 install_pinned cargo-nextest "$dev_tools/cargo-nextest"
 install_pinned cargo-deny "$dev_tools/cargo-deny"
 install_pinned ruff "$dev_tools/ruff"
-bash "$repo_root/tools/gate/dev-tools.sh" install-public-api
 python3 "$repo_root/tools/gate/install_cloudflare_tools.py" "$repo_root/.dev-tools"
 bindgen_version="$(awk '$1 == "wasm-bindgen-cli" { print $2; exit }' "$pins")"
 if [[ "$("$dev_tools/wasm-bindgen" --version 2>/dev/null || true)" != "wasm-bindgen $bindgen_version" ]]; then

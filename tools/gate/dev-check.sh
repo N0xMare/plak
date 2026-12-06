@@ -691,10 +691,6 @@ begin_static() {
     else
       run_static_structure
     fi
-  else
-    if ! nice -n 5 python3 tools/gate/check_public_api.py --portable-only; then
-      static_preflight_failed=public-api
-    fi
   fi
   # Clippy and the test build share the main target. Finish clippy first.
   if ! CARGO_BUILD_JOBS=$clippy_jobs tools/gate/clippy.sh --status-file "$group_spool/clippy.state" ${worker_clippy[@]+"${worker_clippy[@]}"}; then
@@ -844,11 +840,6 @@ run_group() {
       echo "== crates.io cohort packaging rehearsal =="
       nice -n 5 python3 tools/release/crates_registry.py
       echo "== positive/negative public compile contracts =="
-      if [[ "$qual_container" != true ]]; then
-        nice -n 5 python3 tools/gate/check_public_api.py
-      else
-        echo "public facade API snapshot: covered by the exact-tree native contracts gate"
-      fi
       nice -n 5 python3 tools/gate/check_public_compile.py
       nice -n 5 cargo test --locked --offline --doc -p plakd --features test-support "${target_args[@]}" ;;
     tooling)

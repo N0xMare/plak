@@ -232,15 +232,6 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                 ["install", "--locked", "--root", prefix, "--version", "0.9.100", "cargo-nextest"],
                 ["install", "--locked", "--root", prefix, "--version", "0.19.0", "cargo-deny"],
                 ["install", "--locked", "--root", prefix, "--version", "0.17.3", "ruff"],
-                [
-                    "install",
-                    "--locked",
-                    "--root",
-                    prefix,
-                    "--version",
-                    "0.53.0",
-                    "cargo-public-api",
-                ],
                 ["tools/gate/check_public_compile.py", "--fetch"],
                 [
                     "install",
@@ -256,8 +247,8 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                 ["target", "add", "wasm32-unknown-unknown"],
             ],
         )
-        self.assertTrue(all(call["env_names"] == ["CARGO_TARGET_DIR"] for call in calls[:4]))
-        self.assertEqual(calls[5]["env_names"], ["CARGO_TARGET_DIR"])
+        self.assertTrue(all(call["env_names"] == ["CARGO_TARGET_DIR"] for call in calls[:3]))
+        self.assertEqual(calls[4]["env_names"], ["CARGO_TARGET_DIR"])
         self.assertEqual(calls[-1]["env_names"], [])
         self.assertNotIn("--force", result.stdout + result.stderr + json.dumps(calls))
         self.assertTrue((self.root / ".dev-tools/build").is_dir())
@@ -275,15 +266,6 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
             [
                 ["install", "--locked", "--root", prefix, "--version", "0.19.0", "cargo-deny"],
                 ["install", "--locked", "--root", prefix, "--version", "0.17.3", "ruff"],
-                [
-                    "install",
-                    "--locked",
-                    "--root",
-                    prefix,
-                    "--version",
-                    "0.53.0",
-                    "cargo-public-api",
-                ],
                 [
                     "install",
                     "--locked",

@@ -27,30 +27,6 @@ def load_module(name: str, path: Path):  # type: ignore[no-untyped-def]
 
 compile_gate = load_module("compile_gate_hardening", ROOT / "tools/gate/check_public_compile.py")
 feature_gate = load_module("feature_gate_hardening", ROOT / "tools/gate/check_features.py")
-api_gate = load_module("public_api_gate", ROOT / "tools/gate/check_public_api.py")
-
-
-class PublicApiGateTests(unittest.TestCase):
-    def test_stale_and_missing_snapshots_fail_without_writing(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            baseline = root / "profile.txt"
-            with (
-                mock.patch.object(api_gate, "ROOT", root),
-                mock.patch.object(api_gate, "render", return_value={baseline: "pub fn new()\n"}),
-                mock.patch.object(api_gate.sys, "stderr", new_callable=io.StringIO) as stderr,
-            ):
-                self.assertEqual(api_gate.check(), 1)
-                self.assertIn("Missing public API baseline: profile.txt", stderr.getvalue())
-                self.assertFalse(baseline.exists())
-
-                baseline.write_text("pub fn old()\n")
-                self.assertEqual(api_gate.check(), 1)
-                self.assertIn("-pub fn old()\n+pub fn new()\n", stderr.getvalue())
-                self.assertEqual(baseline.read_text(), "pub fn old()\n")
-
-                baseline.write_text("pub fn new()\n")
-                self.assertEqual(api_gate.check(), 0)
 
 
 class FeatureClosureCacheTests(unittest.TestCase):

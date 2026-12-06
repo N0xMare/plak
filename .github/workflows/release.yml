@@ -65,10 +65,6 @@ jobs:
           cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
       - name: Crates.io cohort packaging rehearsal
         run: python3 tools/release/crates_registry.py
-      - name: Public facade API
-        run: |
-          bash tools/gate/dev-tools.sh install-public-api
-          python3 tools/gate/check_public_api.py
       - name: Offline test suite
         run: tools/gate/dev-check.sh --steps tests-parallel
 

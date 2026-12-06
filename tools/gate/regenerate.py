@@ -9,12 +9,10 @@ import os
 import re
 import sqlite3
 import subprocess
-import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-import check_public_api
 import nextest_layout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -327,7 +325,6 @@ def main() -> None:
         "gateway-protocol": gateway_protocol,
         "nextest": nextest,
         "prompts": prompts,
-        "public-api": check_public_api.regenerate,
         "reference": reference,
         "runner-protocol": runner_protocol,
         "runtime-epoch": runtime_epoch,
@@ -341,9 +338,6 @@ def main() -> None:
     if unknown:
         parser.error(f"unknown parts: {', '.join(sorted(unknown))}")
     for name, generate in generators.items():
-        if not parts and name == "public-api" and sys.platform == "darwin":
-            print("skipping public-api (regenerate on Linux)", flush=True)
-            continue
         if not parts or name in parts:
             print(f"regenerating {name}", flush=True)
             try:

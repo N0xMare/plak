@@ -7514,10 +7514,9 @@ executor seam, not a supported component contract. Only the core driver can
 attach its turn-scoped preempt watch through the crate-private `with_preempt`.
 
 `plakous::tools` exposes registration owner classes (Section 8.2).
-The facade-consumer tests and feature-profile public-API gate pin the
-surface (chapter 05, Derived pins and fixtures). Transitive public definitions,
-including doc-hidden items, are inventoried for change detection; that does
-not make them supported.
+The facade-consumer tests and public compile contracts pin the surface
+(chapter 05, Derived pins and fixtures). Transitive public definitions,
+including doc-hidden items, are not thereby supported.
 
 `plakous::runtime` exposes the runtime ports and native implementations
 of Section 2.5. The OpenAI Platform configuration is nameable on native

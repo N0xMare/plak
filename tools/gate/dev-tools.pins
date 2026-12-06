@@ -7,7 +7,6 @@
 # hosted tool archives; .agents/setup installs Linux archives (for jj, the newest).
 # tools/dev/jj-tools.py installs every jj line for its platform; the musl image
 # recipe reads the cargo-nextest, cargo-deny and ruff versions.
-cargo-public-api 0.53.0
 wasm-bindgen-cli 0.2.129
 workerd 2026-11-29 x86_64-unknown-linux-gnu e474a23d1e3405a6845b82e75ed340b4cc1298946fe2c137d778f3798b1f6b41 https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261129.1.tgz
 workerd 2026-11-29 aarch64-apple-darwin b2f922fed767c7ee5571d3be354296c84123594aeac0ac9c469fb70a668e0b95 https://registry.npmjs.org/@cloudflare/workerd-darwin-arm64/-/workerd-darwin-arm64-1.20261129.1.tgz

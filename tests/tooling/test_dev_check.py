@@ -99,13 +99,11 @@ class DevCheckWorkerTests(unittest.TestCase):
                     'check_workspace.py',
                     'check_features.py',
                     'crates_registry.py',
-                    'check_public_api.py',
                     'check_public_compile.py',
                 ):
                     expected = (
                         'contracts' in groups
-                        if checker
-                        in ('crates_registry.py', 'check_public_api.py', 'check_public_compile.py')
+                        if checker in ('crates_registry.py', 'check_public_compile.py')
                         else tier != ('--install',)
                     )
                     self.assertEqual(
@@ -698,7 +696,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 'mac_sensitive.py',
                 'check_features.py',
                 'crates_registry.py',
-                'check_public_api.py',
                 'check_public_compile.py',
                 'run_tooling_tests.py',
             ],
@@ -1500,7 +1497,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertIn('PLAK_NEXTEST_PARTITION requires --steps', result.stderr)
                 self.assertEqual(calls, [])
 
-    def test_mac_batch_runs_platform_clippy_portable_api_and_filtered_lanes(self):
+    def test_mac_batch_runs_platform_clippy_and_filtered_lanes(self):
         self.env['PLAK_BATCH_BASE'] = 'test-base'
         self.env['GATE_BATCH_FILTER'] = 'rdeps(=plakd)'
         result, calls, scripts = self.run_gate('--batch-mac')
@@ -1518,7 +1515,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         )
         self.assertEqual(
             [script for script in scripts if Path(script[0]).name.startswith('check_')],
-            [['tools/gate/check_public_api.py', '--portable-only']],
+            [],
         )
 
     def test_named_batches_without_a_base_keep_all_packages(self):
