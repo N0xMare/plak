@@ -246,7 +246,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     drain(&tree, dir, 110);
     let start = tree.alarm(110).unwrap().remove(0);
     let command: CommandEffect = decode(&start.envelope.body).unwrap();
-    assert!(command.command.message_ids.is_empty());
+    assert_eq!(command.command.message_ids, [] as [String; 0]);
     assert_eq!(start.envelope.expect.attempt, command.command.attempt_id);
     let accepted = fake_line(dir, &start, true, false);
     let tree = reopen(dir, 120);
@@ -309,7 +309,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     );
     tree.store
         .update_with(|_, tree| {
-            assert!(tree.hosted_mail_ids(ID).is_empty());
+            assert_eq!(tree.hosted_mail_ids(ID), [] as [String; 0]);
             assert_eq!(
                 tree.mail("m1").unwrap().durable,
                 crate::orchestration::tree::MailDurableState::Acknowledged
@@ -415,7 +415,7 @@ fn stale_generation_recovers_exact_receipt_and_fence_never_resends() {
     successor.acknowledge(&receipt, 21).unwrap();
     let tree = reopen(dir.path(), 30);
     send(&tree, "home", 4, submission("fence"), 31);
-    assert!(tree.alarm(31).unwrap().is_empty());
+    assert_eq!(tree.alarm(31).unwrap(), []);
     let rows = tree.store.load(ID).unwrap().unwrap();
     assert!(rows.rows().command("fence").unwrap().withdrawn);
 }
@@ -451,7 +451,7 @@ fn seed_mismatch_cannot_publish_a_line_head() {
     tree.acknowledge(&receipt, 20).unwrap();
     let tree = reopen(dir.path(), 30);
     assert!(!tree.has_line(&delivery.envelope.stream.dst).unwrap());
-    assert!(tree.alarm(30).unwrap().is_empty());
+    assert_eq!(tree.alarm(30).unwrap(), []);
     assert!(
         tree.store
             .load(ID)
@@ -503,7 +503,7 @@ fn interrupt_and_close_before_genesis_never_start_the_child() {
         tree.attach("c1", None).unwrap().unwrap().roster[1].status,
         crate::orchestration::protocol::NodeStatus::Closed
     );
-    assert!(tree.alarm(50).unwrap().is_empty());
+    assert_eq!(tree.alarm(50).unwrap(), []);
 }
 
 #[test]
@@ -515,14 +515,29 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
     let line = line_for_node(ID, ID).unwrap();
     let locator = head(&line_create_id(ID, ID));
     let entry: EntryId = "00000000-0000-4000-8000-000000000123".parse().unwrap();
-    let history = FeedRecord::from_store(
+    let record = |seq, change, facts| {
+        FeedRecord::from_store(
         serde_json::from_value::<FeedHeader>(json!({
-            "seq": 1, "session_id": locator.session_id(), "branch_id": locator.branch_id(), "committed_at_ms": 1,
-            "change": {"advanced": {"parent": locator.checkpoint_id(), "checkpoint": locator.checkpoint_id(), "revision": 1, "head": "quiescent"}},
-        })).unwrap(),
+            "seq": seq, "session_id": locator.session_id(), "branch_id": locator.branch_id(), "committed_at_ms": 1,
+            "change": change,
+        })).unwrap(), facts,
+    )
+    };
+    let created = record(
+        1,
+        json!({"created": {"genesis": locator.checkpoint_id(), "revision": 1}}),
+        vec![],
+    );
+    let history = record(
+        2,
+        json!({"advanced": {"parent": locator.checkpoint_id(), "checkpoint": locator.checkpoint_id(), "revision": 2, "head": "quiescent"}}),
         vec![FeedFact::HistoryAppended {
-            turn_id: None, segment: HistorySegmentKind::Conversation,
-            first_ordinal: 0, count: 1, first_entry: entry, last_entry: entry,
+            turn_id: None,
+            segment: HistorySegmentKind::Conversation,
+            first_ordinal: 0,
+            count: 1,
+            first_entry: entry,
+            last_entry: entry,
             tool_results: vec![],
         }],
     );
@@ -539,17 +554,21 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
         )
         .settlement
     };
+    assert_eq!(
+        send_facts(&tree, 1, vec![created]),
+        Settlement::Applied(json!(1))
+    );
     assert!(matches!(
-        send_facts(&tree, 1, vec![history.clone(); MAX_LINE_FACT_RECORDS + 1]),
+        send_facts(&tree, 2, vec![history.clone(); MAX_LINE_FACT_RECORDS + 1]),
         Settlement::Applied(body) if body["code"] == "bound_exceeded"
     ));
     let tree = reopen(dir.path(), 30);
     assert!(matches!(
-        send_facts(&tree, 2, vec![history]),
+        send_facts(&tree, 3, vec![history]),
         Settlement::Applied(body) if body["code"] == "operation_recovery_required"
             && body["message"].as_str().is_some_and(|message| message.starts_with("projector read not loaded"))
     ));
-    assert_eq!(send_facts(&tree, 3, vec![]), Settlement::Applied(json!(0)));
+    assert_eq!(send_facts(&tree, 4, vec![]), Settlement::Applied(json!(1)));
     assert_eq!(
         tree.attach(ID, None).unwrap().unwrap().roster[0].status,
         crate::orchestration::protocol::NodeStatus::RecoveryRequired
