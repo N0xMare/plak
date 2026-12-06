@@ -14,11 +14,13 @@ preview_urls = false
 # Client ID, not the Client Secret; only the operator CLI needs the latter).
 
 # Point to an operator-supplied web build outside the checkout, or remove
-# the entire block for a deployment without assets.
+# the entire block for a deployment without assets. The Worker still runs
+# first; an unmatched path such as /s/<session> serves the app's index.html.
 [assets]
 directory = "/absolute/path/to/web-build"
 binding = "ASSETS"
 run_worker_first = true
+not_found_handling = "single-page-application"
 
 [[durable_objects.bindings]]
 name = "HOME"

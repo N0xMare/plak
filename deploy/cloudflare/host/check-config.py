@@ -13,6 +13,9 @@ def check_assets(config: dict) -> None:
     assets = config["assets"]
     if not isinstance(assets, dict) or assets.get("run_worker_first") is not True:
         raise ValueError("every assets block requires run_worker_first = true")
+    # The web client routes /s/<session> itself; a reload must get index.html.
+    if assets.get("not_found_handling") != "single-page-application":
+        raise ValueError('every assets block requires not_found_handling = "single-page-application"')
 
 
 PREVIEW_ONLY = ("HOME_TEST_HOOKS", "ACCESS_BROWSER_SERVICE_CLIENT_ID")

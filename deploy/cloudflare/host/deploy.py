@@ -109,6 +109,7 @@ def block(found: dict[str, str], table: str) -> list[str]:
             f"directory = {quote(str(directory))}",
             'binding = "ASSETS"',
             "run_worker_first = true",
+            'not_found_handling = "single-page-application"',
         ]
     for binding, name in (("HOME", "Home"), ("TREE", "Tree"), ("LINE", "Line")):
         lines += ["", f"[[{dot}durable_objects.bindings]]", f'name = "{binding}"', f'class_name = "{name}"']

@@ -61,12 +61,14 @@ export async function fixtures() {
 export async function testIngress() {
     const { browser, admin, human, service, exp, send, jwt, wrongKeys, origin } = await fixtures();
     let requests = 0;
+    const assetPaths = [];
     const calls = [];
     const bindings = {
         ASSETS: {
             fetch(request) {
                 ++requests;
                 const path = new URL(request.url).pathname;
+                assetPaths.push(path);
                 if (path === "/off-origin") return Response.redirect("https://other.example.test/");
                 if (path === "/on-origin") return new Response(null, { status: 308, headers: { location: "/index.html" } });
                 if (path === "/service-worker.js") {
@@ -74,6 +76,8 @@ export async function testIngress() {
                     return new Response("fallback", { headers: { "content-type": "text/html" } });
                 }
                 check([...request.headers.keys()].join() === "if-none-match", "only enrolled asset headers");
+                // The binding's single-page-application fallback for a client route.
+                if (path.startsWith("/s/")) return new Response("<!doctype html>app", { headers: { "content-type": "text/html" } });
                 return new Response(request.method === "GET" ? "fixture" : null, {
                     headers: {
                         "set-cookie": "fixture=1", "access-control-allow-origin": "*",
@@ -161,6 +165,14 @@ export async function testIngress() {
     check(!offOrigin.headers.has("location"), "redirect target is not exposed");
     const onOrigin = await expect(route("/on-origin", browser, get), 308, "same-origin redirect");
     check(onOrigin.headers.get("location") === origin + "/index.html", "safe redirect retains location");
+    // A reload of a client route reaches the assets fallback only after Access.
+    const session = "/s/" + crypto.randomUUID();
+    const served = requests;
+    await expect(route(session, null, get), 403, "client route without JWT");
+    check(requests === served, "a refused client route never reached assets");
+    const app = await expect(route(session, browser, get), 200, "client route reload");
+    check(assetPaths.at(-1) === session && await app.text() === "<!doctype html>app"
+        && app.headers.get("content-security-policy") !== null, "client route gets the secured app shell");
     for (const path of ["/sw.js", "/service-worker.js"]) {
         const killed = await expect(route(path, browser, { headers: { ...get.headers, "service-worker": "script" } }),
             200, "worker kill switch: " + path);
