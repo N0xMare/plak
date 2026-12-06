@@ -45,12 +45,7 @@ impl HomeActivation {
         ))
     }
 
-    pub fn is_owner(
-        &self,
-        identity: &str,
-        owner: &str,
-        now: i64,
-    ) -> std::result::Result<bool, JsError> {
+    pub fn is_owner(identity: &str, owner: &str, now: i64) -> std::result::Result<bool, JsError> {
         let identity: IngressIdentity = serde_json::from_str(identity)?;
         Ok(identity.is_owner(owner, now))
     }

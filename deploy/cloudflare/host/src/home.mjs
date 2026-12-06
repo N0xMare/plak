@@ -120,7 +120,7 @@ export class Home extends DurableObject {
         if (admission.kind !== "admitted") return admission;
         const owner = this.env.ACCESS_ADMIN_CLIENT_ID ?? "";
         const verified = JSON.stringify(identity);
-        if (!this.#activation.is_owner(verified, owner, now())) return { kind: "refused" };
+        if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
         switch (operation.kind) {
             case "getSettings": {
                 const snapshot = JSON.parse(this.#activation.settings());
@@ -130,7 +130,7 @@ export class Home extends DurableObject {
                 if (typeof operation.expectedRevision !== "string"
                     || !/^(0|[1-9][0-9]{0,19})$/.test(operation.expectedRevision)) return response(428);
                 const document = await readSettings(body);
-                if (!this.#activation.is_owner(verified, owner, now())) return { kind: "refused" };
+                if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
                 if (document === null) return response(400);
                 const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document));
                 if (result.kind === "stale") return response(412);
