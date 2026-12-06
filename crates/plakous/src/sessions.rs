@@ -91,6 +91,12 @@ pub const RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::RUNTIME_FORMAT_EP
 
 mod attached;
 
+#[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+#[doc(hidden)]
+pub use journal_fixture::with_journal_fixture;
+#[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+mod journal_fixture;
+
 /// Who holds a session's runtime branch, read from the SQLite store's holder
 /// records.
 #[cfg(feature = "sessions-sqlite")]

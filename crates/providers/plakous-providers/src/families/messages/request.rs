@@ -234,6 +234,10 @@ impl MessagesRouterPolicy {
 
 /// Exact target and replay authority used to construct a Messages policy.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct MessagesRequestPolicyInput {
     /// Wire protocol identity.
     pub protocol: ProtocolId,
@@ -259,6 +263,44 @@ pub struct MessagesRequestPolicyInput {
     pub api_version: String,
     /// Exact beta header.
     pub beta_header: String,
+}
+
+#[cfg(all(
+    feature = "gateway-client",
+    feature = "anthropic",
+    not(target_arch = "wasm32")
+))]
+impl MessagesRequestPolicy {
+    pub(in crate::families::messages) fn journal_policy(
+        &self,
+    ) -> (
+        MessagesRequestPolicyInput,
+        Option<(Vec<String>, String, plakous_model::NamespaceId)>,
+    ) {
+        (
+            MessagesRequestPolicyInput {
+                protocol: self.protocol.clone(),
+                requested_model: self.requested_model.clone(),
+                expected_reported_model: self.expected_reported_model.clone(),
+                descriptor_binding: self.descriptor_binding,
+                semantic_descriptor_binding: self.semantic_descriptor_binding,
+                account_binding: self.account_binding,
+                selected_provider_configuration: self.selected_provider_configuration,
+                effective_provider_configuration: self.effective_provider_configuration,
+                maximum_output_tokens: self.maximum_output_tokens,
+                minimum_thinking_budget: self.minimum_thinking_budget,
+                api_version: self.api_version.clone(),
+                beta_header: self.beta_header.clone(),
+            },
+            self.programmatic_tool_caller.as_ref().map(|policy| {
+                (
+                    policy.request_callers.clone(),
+                    policy.response_caller.clone(),
+                    policy.namespace.clone(),
+                )
+            }),
+        )
+    }
 }
 
 impl MessagesRequestPolicy {
@@ -494,6 +536,7 @@ impl MessagesRequestPolicy {
 
 /// Explicit owner mapping for model-facing client tools.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "gateway-client", derive(serde::Deserialize))]
 pub struct ToolOwnership {
     owners: BTreeMap<ToolName, ToolExecutionOwner>,
     callers: BTreeMap<ToolName, ToolCallerDisposition>,

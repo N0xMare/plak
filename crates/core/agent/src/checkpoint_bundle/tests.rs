@@ -2383,10 +2383,10 @@ fn foreign_or_noncanonical_operation_record_bytes_fail_closed() -> TestResult {
         ),
         (
             "unknown state tag",
-            mutate(&|bytes| bytes[FIRST_TAG] = 11),
+            mutate(&|bytes| bytes[FIRST_TAG] = 12),
             CheckpointBundleError::Manifest(RuntimeManifestError::UnknownTag {
                 field: "operation state",
-                tag: 11,
+                tag: 12,
             }),
         ),
         (

@@ -721,6 +721,98 @@ async fn losing_end_after_the_gateway_queued_it_does_not_lose_the_exchange() {
 }
 
 #[tokio::test]
+async fn cold_attach_replays_zero_after_delivery_or_consumes_an_unclaimed_reservation() {
+    use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
+    use crate::transport::relay::RelayBodyFrame;
+    use plakous_model::ModelDispatchFence;
+
+    for cut in 0..3 {
+        let sent = cut != 0;
+        let release = Arc::new(Notify::new());
+        let fixture = upstream(if cut == 1 {
+            Script::FinishAfter(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 6\r\n\r\nout"
+                    .to_vec(),
+                release.clone(),
+                b"put".to_vec(),
+            )
+        } else {
+            Script::Reply(ok_reply("text/plain", b"output"))
+        })
+        .await;
+        let endpoint = gateway(Service::new(), &fixture, Peer::InProcess);
+        let (locator_tx, mut locator_rx) = tokio::sync::mpsc::channel(1);
+        let (ack, admitted) = tokio::sync::oneshot::channel();
+        let admitted = Arc::new(tokio::sync::Mutex::new(Some(admitted)));
+        let fence = ModelDispatchFence::new(move |locator| {
+            let locator_tx = locator_tx.clone();
+            let admitted = admitted.clone();
+            Box::pin(async move {
+                locator_tx.send(locator.unwrap()).await.unwrap();
+                admitted.lock().await.take().unwrap().await.is_ok()
+            })
+        });
+        let client = relayed(endpoint.clone());
+        let exchange = client.execute(
+            logical_request(),
+            control()
+                .with_resumable_relay()
+                .with_dispatch_fence(Some(fence)),
+        );
+        let mut exchange = Box::pin(exchange);
+        let captured = tokio::select! {
+            result = &mut exchange => panic!("relay completed before durable admission: {}", result.is_ok()),
+            locator = locator_rx.recv() => locator.unwrap(),
+        };
+        let locator: RelayTransmission = serde_json::from_str(&captured.reference).unwrap();
+        assert_eq!(locator.deadline_unix_ms, captured.deadline_unix_ms);
+        assert_eq!(fixture.accepted.load(Ordering::SeqCst), 0);
+        if sent {
+            ack.send(()).unwrap();
+            let response = exchange.await.unwrap();
+            if cut == 1 {
+                let mut body = response.into_body();
+                assert_eq!(body.next_chunk().await.unwrap().unwrap(), b"out"[..]);
+                drop(body);
+            } else {
+                assert_eq!(body_chunks(response).await.unwrap().concat(), b"output");
+            }
+        } else {
+            drop(exchange);
+            drop(ack);
+        }
+        let reopened = RelayClient::new(endpoint, None).unwrap();
+        let limits = Limits::default();
+        let response = reopened
+            .attach_transmission(&locator, &limits, control())
+            .await;
+        if sent {
+            let mut response = response.unwrap();
+            release.notify_one();
+            let mut replay = Vec::new();
+            while let Some(frame) = response.next_frame().await {
+                let RelayBodyFrame::Data(bytes) = frame.unwrap() else {
+                    panic!("unexpected trailers")
+                };
+                replay.extend_from_slice(&bytes);
+            }
+            assert_eq!(replay, b"output");
+        } else {
+            assert!(
+                matches!(response, Err(error) if error.cause() == Some("gateway_attach_refused"))
+            );
+            assert!(matches!(
+                reopened
+                    .cancel_transmission(&locator, &limits, control())
+                    .await,
+                Some(Cancelled::NotStarted)
+            ));
+        }
+        assert_eq!(fixture.accepted.load(Ordering::SeqCst), usize::from(sent));
+    }
+}
+
+#[tokio::test]
 async fn one_caller_can_keep_sixteen_resumable_rounds_in_flight() {
     let prefix = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\nx";
     let fixture = upstream(Script::HangAfter(prefix.to_vec())).await;

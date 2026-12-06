@@ -1136,7 +1136,9 @@ on cancel, shutdown or lease loss and apply the unknown row on interruption.
 Suppress already committed observations; reconstruct only response
 evidence, not a request, a new attempt or a tool effect. Commit exact usage,
 outcome and decision under the normal ledger fence and apply the matching
-closure below. No recovery reattachment executes tools, dispatches a
+closure below. Recovery may send an authorized cancel for an unclaimed
+locator; only a typed consumed-unclaimed result proves non-dispatch.
+No recovery reattachment executes tools, dispatches a
 provider request or starts a continuation or retry.
 
 Each round provider records its complete response or definite typed failure,
@@ -1228,6 +1230,7 @@ settled child, even if cleanup finalized the cell first.
 | Dispatched | No P, open admission compaction/summary. | Cancel, CompactionNotApplied; no prompt dispatch. |
 | Dispatched | No P, only controls or committed admission fold. | Cancel, NothingStarted; name committed fold. |
 | Dispatched | Uncertain P; exact reattachment supplies complete response or definite typed evidence. | Record P with that evidence, then use its Terminal/FailTurn, ToolBatch, Continue, retry or fold closure. |
+| Dispatched | Uncertain P; authorized cancel returned typed consumed-unclaimed evidence. | Record P as ProvenNotDispatched; cancel, NothingStarted. |
 | Dispatched | Uncertain P; no usable locator, expired journal, interrupted reattachment or insufficient evidence. | Cancel, ModelRequest; close P as unknown. |
 | Dispatched | Completed Continue with a resumable locator, without a committed continuation or later effect. | Cancel, NothingStarted; keep P's evidence, do not apply the continuation. |
 | Dispatched | Completed RetryOutputLimit/RetryContentFilter with a resumable locator, without a later dispatch. | Cancel, NothingStarted; keep P's evidence, retry unsent. |

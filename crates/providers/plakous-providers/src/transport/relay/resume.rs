@@ -1,14 +1,14 @@
 use super::RelayCallError;
 use super::{
-    Bytes, Carrier, Duration, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
-    HeaderValue, HopResponse, Instant, Method, Origin, RelayClient, RelayEnvelope, Request,
-    StatusCode, call, call_failure, deadline_unix_ms, framed_response, read_all, refusal_cause,
-    refusal_code, unsent,
+    Answer, Bytes, Carrier, Duration, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
+    HeaderValue, HopResponse, Instant, Limits, Method, Origin, RelayClient, RelayEnvelope,
+    RelayResponse, Request, StatusCode, answer, call, call_failure, deadline_unix_ms,
+    framed_response, hop_limits, lost, read_all, refusal_cause, refusal_code, unsent,
 };
 use crate::gateway::protocol::Endpoint;
 use crate::gateway::protocol::PROTOCOL_VERSION;
 use crate::gateway::protocol::resume::{
-    Attach, CURSOR_HEADER, Cancelled, Reserve, TRANSMISSION_HEADER, Transmission,
+    Attach, CURSOR_HEADER, Cancelled, RelayTransmission, Reserve, TRANSMISSION_HEADER, Transmission,
 };
 
 const LIVE_BOUND: Duration = Duration::from_secs(20 * 60);
@@ -23,15 +23,99 @@ pub(super) struct Live {
     control: ExchangeControl,
     deadline: Instant,
     remaining: u8,
+    cold: bool,
 }
 
 impl RelayClient {
+    /// Attaches exactly once from zero with a fresh frame decoder. This
+    /// operation cannot reserve or send another upstream request.
+    ///
+    /// # Errors
+    /// Returns ambiguous evidence for a missing or unusable journal, or the
+    /// exact measured failure carried by a validated upstream End.
+    pub async fn attach_transmission(
+        &self,
+        locator: &RelayTransmission,
+        limits: &Limits,
+        control: ExchangeControl,
+    ) -> Result<RelayResponse, Failure> {
+        let mut live = self.reopen(locator, limits, &control)?;
+        let response = live.attach_inner(0, false).await.map_err(|refused| {
+            if refused {
+                return lost(ErrorKind::InvalidResponse).with_cause("gateway_attach_refused");
+            }
+            lost(ErrorKind::InvalidResponse).with_cause("gateway_attach_unavailable")
+        })?;
+        let control = live.control.clone();
+        match answer(Ok(response), limits, &control, false, Some(live)).await? {
+            Answer::Relayed(response) => Ok(response),
+            Answer::Refused(_) => Err(lost(ErrorKind::InvalidResponse)),
+        }
+    }
+
+    /// Attempts to cancel the exact recorded transmission using current
+    /// caller authority. Only `Some(Cancelled::NotStarted)` proves non-dispatch.
+    pub async fn cancel_transmission(
+        &self,
+        locator: &RelayTransmission,
+        limits: &Limits,
+        control: ExchangeControl,
+    ) -> Option<Cancelled> {
+        let live = self.reopen(locator, limits, &control).ok()?;
+        let control = ExchangeControl::with_cancellation(
+            live.control.deadline().min(Instant::now() + CANCEL_BOUND),
+            live.control.cancellation().clone(),
+        );
+        live.cancel_with(control).await
+    }
+
+    fn reopen(
+        &self,
+        locator: &RelayTransmission,
+        limits: &Limits,
+        control: &ExchangeControl,
+    ) -> Result<Live, Failure> {
+        let expired = || lost(ErrorKind::DeadlineExceeded);
+        let now = deadline_unix_ms(Instant::now()).ok_or_else(expired)?;
+        let remaining = locator
+            .deadline_unix_ms
+            .checked_sub(now)
+            .ok_or_else(expired)?;
+        if remaining == 0 {
+            return Err(expired());
+        }
+        let remaining = Duration::from_millis(remaining);
+        if locator.protocol != PROTOCOL_VERSION || remaining > LIVE_BOUND {
+            return Err(lost(ErrorKind::Protocol));
+        }
+        let deadline = (Instant::now() + remaining).min(control.deadline());
+        let control = ExchangeControl::with_cancellation(deadline, control.cancellation().clone());
+        let hop = self
+            .hop
+            .with_limits(hop_limits(limits))
+            .map_err(|_| lost(ErrorKind::Internal))?;
+        let mut headers = self.headers(Some("application/json"));
+        headers.insert(
+            HeaderName::from_static("prefer"),
+            HeaderValue::from_static("wait=0"),
+        );
+        Ok(Live {
+            id: locator.transmission.clone(),
+            hop,
+            headers,
+            control,
+            deadline,
+            remaining: ATTACHMENTS,
+            cold: true,
+        })
+    }
+
     pub(super) async fn reserve(
         &self,
         hop: &Carrier,
         envelope: &RelayEnvelope,
         control: &ExchangeControl,
-    ) -> Result<Live, Failure> {
+    ) -> Result<(Live, RelayTransmission), Failure> {
         let deadline = (Instant::now() + LIVE_BOUND).min(
             control
                 .relay_deadline()
@@ -71,14 +155,27 @@ impl RelayClient {
             })?;
         let id: Transmission = call::decode(&reply)
             .map_err(|_| unsent(ErrorKind::InvalidResponse, "gateway_reservation"))?;
-        Ok(Live {
-            id,
-            hop: hop.clone(),
-            headers: self.headers(Some("application/json")),
-            control: control.clone(),
-            deadline,
-            remaining: ATTACHMENTS,
-        })
+        let locator = RelayTransmission {
+            protocol: PROTOCOL_VERSION,
+            transmission: id.clone(),
+            account: envelope.account.clone(),
+            expected: envelope.expected.clone(),
+            operation: envelope.operation.clone(),
+            attempt: envelope.attempt,
+            deadline_unix_ms: request.deadline_unix_ms,
+        };
+        Ok((
+            Live {
+                id,
+                hop: hop.clone(),
+                headers: self.headers(Some("application/json")),
+                control: control.clone(),
+                deadline,
+                remaining: ATTACHMENTS,
+                cold: false,
+            },
+            locator,
+        ))
     }
 }
 
@@ -109,6 +206,10 @@ impl Live {
     }
 
     pub(super) async fn attach(&mut self, cursor: u64, after_head: bool) -> Option<HopResponse> {
+        self.attach_inner(cursor, after_head).await.ok()
+    }
+
+    async fn attach_inner(&mut self, cursor: u64, after_head: bool) -> Result<HopResponse, bool> {
         let deadline = if after_head {
             self.deadline
                 .min(Instant::now() + self.hop.limits().response_body_timeout)
@@ -127,21 +228,23 @@ impl Live {
                 let sleep = plakous_model::local_runtime::sleep(delay);
                 tokio::select! {
                     biased;
-                    () = self.control.cancellation().cancelled() => return None,
+                    () = self.control.cancellation().cancelled() => return Err(false),
                     () = sleep => {}
                 }
                 if Instant::now() >= deadline {
-                    return None;
+                    return Err(false);
                 }
             }
             self.remaining -= 1;
-            let request = self.request(
-                Endpoint::Attach,
-                &Attach {
-                    transmission: self.id.clone(),
-                    cursor,
-                },
-            )?;
+            let request = self
+                .request(
+                    Endpoint::Attach,
+                    &Attach {
+                        transmission: self.id.clone(),
+                        cursor,
+                    },
+                )
+                .ok_or(false)?;
             let control = ExchangeControl::streaming(deadline, self.control.cancellation().clone())
                 .with_body_deadline(Some(self.deadline));
             let Ok(response) = self.hop.execute(request, control).await else {
@@ -154,22 +257,28 @@ impl Live {
                     .and_then(|value| value.to_str().ok())
                     == Some(cursor.to_string().as_str())
             {
-                return Some(response);
+                return Ok(response);
             }
-            return None;
+            let refused = refusal_code(&response.headers).as_deref() == Some("scope_denied");
+            response.body.close().await;
+            return Err(refused);
         }
-        None
+        Err(false)
     }
 
     pub(super) async fn cancel(self) -> Option<Cancelled> {
-        let request = self.request(Endpoint::Cancel, &self.id)?;
+        if self.cold {
+            return None;
+        }
         // The owner's cancellation token is already cancelled. The
         // independent control request has its own short deadline.
-        let response = self
-            .hop
-            .execute(request, ExchangeControl::new(Instant::now() + CANCEL_BOUND))
+        self.cancel_with(ExchangeControl::new(Instant::now() + CANCEL_BOUND))
             .await
-            .ok()?;
+    }
+
+    async fn cancel_with(self, control: ExchangeControl) -> Option<Cancelled> {
+        let request = self.request(Endpoint::Cancel, &self.id)?;
+        let response = self.hop.execute(request, control).await.ok()?;
         if response.status != StatusCode::OK
             || refusal_code(&response.headers).is_some()
             || response

@@ -878,9 +878,9 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
         named_state: &named_state,
         family_artifact: None,
     })?;
-    assert_eq!(
-        named_identity.to_string(),
-        "3eb272ea52cf1464bafa369fe0f4b95fa7b978374a32c6386185ec3e56259ad6"
+    publication_goldens::assert_publication_pin(
+        "cfb28d77c343169bc42484b630242a4caf31007f8fecc8f770b9b8758139d7a4",
+        &named_identity.to_string(),
     );
     let actual = cases
         .iter()
@@ -903,13 +903,9 @@ fn checkpoint_commit_identity_golden_matrix_is_debug_independent() -> TestResult
             .iter()
             .all(|identity| identity.version() == CHECKPOINT_COMMIT_IDENTITY_REVISION)
     );
-    assert_eq!(
-        actual.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        cases
-            .iter()
-            .map(|(_, expected)| (*expected).to_owned())
-            .collect::<Vec<_>>()
-    );
+    for ((_, expected), identity) in cases.iter().zip(actual) {
+        publication_goldens::assert_publication_pin(expected, &identity.to_string());
+    }
 
     struct AlternateDebug<'a>(&'a RuntimeLifecycle, &'static str);
     impl fmt::Debug for AlternateDebug<'_> {

@@ -1,0 +1,146 @@
+use plakous_model::{
+    CancellationToken, Digest, ModelDispatchFence, ModelErrorKind, ModelErrorPhase,
+    ModelJournalLocator, ModelJournalRecovery, ModelRetryability, PreparedCallRecord,
+    ResolvedModelDescriptor,
+};
+
+use super::{
+    CanonicalIdSources, ResponsesAttemptTerminal, ResponsesCanonicalDialectData,
+    ResponsesHostedProgramContext, grok_length_text_terminal, incomplete_terminal_failure,
+    model_error, project_canonical_terminal_with_hosted_programs, provider_terminal_error,
+};
+use crate::families::responses::{ResponsesAttemptDialectData, attempt_host::decode_journal};
+use crate::transport::Client;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::families::responses) struct Decoder {
+    pub(super) descriptor: Digest,
+    pub(super) canonical: ResponsesCanonicalDialectData,
+    pub(super) hosted_programs: ResponsesHostedProgramContext,
+    pub(super) content_filter_retry: Option<bool>,
+}
+
+pub(in crate::families::responses) fn bind_decoder(
+    fence: &ModelDispatchFence,
+    decoder: &Decoder,
+    execution: Digest,
+    physical: Digest,
+) -> ModelDispatchFence {
+    fence.with_decoder(serde_json::to_string(&(execution, physical, decoder)).unwrap_or_default())
+}
+
+pub(crate) async fn recover_responses_round(
+    client: &Client,
+    data: &ResponsesAttemptDialectData,
+    descriptor: &ResolvedModelDescriptor,
+    prepared: PreparedCallRecord,
+    locator: ModelJournalLocator,
+    cancellation: CancellationToken,
+) -> ModelJournalRecovery {
+    let Ok((execution, physical, decoder)) =
+        serde_json::from_str::<(Digest, Digest, Decoder)>(&locator.decoder)
+    else {
+        return ModelJournalRecovery::Unknown;
+    };
+    let projection = prepared.projection();
+    if execution != data.execution()
+        || descriptor.semantic_binding_digest().ok() != Some(decoder.descriptor)
+        || descriptor.route() != projection.route()
+        || descriptor.protocol() != projection.dialect()
+    {
+        return ModelJournalRecovery::Unknown;
+    }
+    let recover = async {
+        let response = match client.recover_relay(&locator).await {
+            Ok(response) => response,
+            Err(result) => return result,
+        };
+        let Some(terminal) = decode_journal(
+            response,
+            data,
+            physical,
+            decoder.canonical.expected_model().as_str(),
+            descriptor,
+        )
+        .await
+        else {
+            return ModelJournalRecovery::Unknown;
+        };
+        let terminal = match terminal {
+            Ok(terminal) => terminal,
+            Err(error) => return ModelJournalRecovery::Failure(Box::new(error), None),
+        };
+        let terminal = match terminal {
+            ResponsesAttemptTerminal::Completed(terminal) => terminal,
+            ResponsesAttemptTerminal::Incomplete(terminal)
+                if decoder.canonical.policy().allows_grok_length_text()
+                    && grok_length_text_terminal(&terminal) =>
+            {
+                terminal
+            }
+            ResponsesAttemptTerminal::Incomplete(terminal) => {
+                let (mut kind, message) = incomplete_terminal_failure(&terminal);
+                if decoder.content_filter_retry.is_some()
+                    && terminal
+                        .response()
+                        .incomplete_details()
+                        .and_then(|details| details.reason())
+                        == Some("content_filter")
+                {
+                    kind = if decoder.content_filter_retry == Some(true) {
+                        ModelErrorKind::ContentFilteredIncomplete
+                    } else {
+                        ModelErrorKind::Policy
+                    };
+                }
+                return ModelJournalRecovery::Failure(
+                    Box::new(model_error(
+                        descriptor,
+                        kind,
+                        ModelErrorPhase::Terminal,
+                        ModelRetryability::Permanent,
+                        message,
+                    )),
+                    terminal.usage(),
+                );
+            }
+            ResponsesAttemptTerminal::Failed(terminal) => {
+                return ModelJournalRecovery::Failure(
+                    Box::new(provider_terminal_error(
+                        descriptor,
+                        terminal.response().error(),
+                        crate::exchange::attempt::TerminalFacts::preacceptance_test(),
+                    )),
+                    terminal.usage(),
+                );
+            }
+            ResponsesAttemptTerminal::ProviderError(error) => {
+                return ModelJournalRecovery::Failure(
+                    Box::new(provider_terminal_error(
+                        descriptor,
+                        Some(&error),
+                        crate::exchange::attempt::TerminalFacts::preacceptance_test(),
+                    )),
+                    None,
+                );
+            }
+        };
+        let usage = terminal.usage();
+        let Ok(canonical) = project_canonical_terminal_with_hosted_programs(
+            &terminal,
+            &decoder.canonical,
+            projection.plan(),
+            &CanonicalIdSources::system(),
+            decoder.hosted_programs,
+        ) else {
+            return ModelJournalRecovery::Unknown;
+        };
+        ModelJournalRecovery::Response(Box::new(canonical.response().clone()), usage)
+    };
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => ModelJournalRecovery::Unknown,
+        result = recover => result,
+    }
+}

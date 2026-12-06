@@ -435,8 +435,11 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> HttpGeneration<W, H> {
             }
         };
         let request_log = RetryFailure::request_log(&request);
-        let transport = GenerationTransport::new(&generation, self.hard_deadline)
-            .for_round(attempt.context().ordinary_round(), None);
+        let transport = GenerationTransport::new(&generation, self.hard_deadline).for_round(
+            attempt.context().ordinary_round(),
+            None,
+            attempt.context().dispatch_fence(),
+        );
         let cancellation = transport.cancellation().clone();
         let exchanged = transport
             .send(client, request, attempt.context().cancellation())

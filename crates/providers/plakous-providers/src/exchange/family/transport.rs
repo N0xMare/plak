@@ -44,16 +44,18 @@ impl GenerationTransport {
         mut self,
         ordinary_round: bool,
         relay_deadline: Option<ModelInstant>,
+        fence: Option<&plakous_model::ModelDispatchFence>,
     ) -> Self {
         #[cfg(feature = "gateway-client")]
         if ordinary_round {
             self.control = self
                 .control
                 .with_resumable_relay()
-                .with_relay_deadline(relay_deadline);
+                .with_relay_deadline(relay_deadline)
+                .with_dispatch_fence(fence.cloned());
         }
         #[cfg(not(feature = "gateway-client"))]
-        let _ = (&mut self, ordinary_round, relay_deadline);
+        let _ = (&mut self, ordinary_round, relay_deadline, fence);
         self
     }
 

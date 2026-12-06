@@ -101,6 +101,57 @@ impl crate::transport::native::hooks::Dialer for Dial {
 }
 
 impl Client {
+    #[cfg(any(
+        feature = "openai",
+        feature = "xai",
+        feature = "anthropic",
+        feature = "openrouter"
+    ))]
+    pub(crate) fn journals_relay(&self) -> bool {
+        self.gateway_relay()
+            .is_some_and(RelayClient::journal_protocol)
+    }
+
+    #[cfg(any(
+        feature = "openai",
+        feature = "xai",
+        feature = "anthropic",
+        feature = "openrouter"
+    ))]
+    pub(crate) async fn recover_relay(
+        &self,
+        locator: &plakous_model::ModelJournalLocator,
+    ) -> Result<super::RelayResponse, plakous_model::ModelJournalRecovery> {
+        use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
+        use plakous_model::ModelJournalRecovery;
+
+        let relay = self.gateway_relay().ok_or(ModelJournalRecovery::Unknown)?;
+        let transmission: RelayTransmission =
+            serde_json::from_str(&locator.reference).map_err(|_| ModelJournalRecovery::Unknown)?;
+        if transmission.deadline_unix_ms != locator.deadline_unix_ms {
+            return Err(ModelJournalRecovery::Unknown);
+        }
+        let control = ExchangeControl::new(
+            std::time::Instant::now() + std::time::Duration::from_secs(20 * 60),
+        );
+        match relay
+            .attach_transmission(&transmission, self.limits(), control.clone())
+            .await
+        {
+            Ok(response) => Ok(response),
+            Err(error) if error.cause() == Some("gateway_attach_refused") => {
+                match relay
+                    .cancel_transmission(&transmission, self.limits(), control)
+                    .await
+                {
+                    Some(Cancelled::NotStarted) => Err(ModelJournalRecovery::Unclaimed),
+                    _ => Err(ModelJournalRecovery::Unknown),
+                }
+            }
+            Err(_) => Err(ModelJournalRecovery::Unknown),
+        }
+    }
+
     /// Returns this client relaying every exchange through a credential
     /// gateway (spec 01 §13.1), keeping its limits, policy, identity and
     /// observer. Custodied credential fields ([`super::custodied_placeholder`]) go
@@ -121,6 +172,16 @@ impl crate::transport::RouteTransport {
 }
 
 impl crate::transport::native::hooks::Relay for RelayClient {
+    #[cfg(any(
+        feature = "openai",
+        feature = "xai",
+        feature = "anthropic",
+        feature = "openrouter"
+    ))]
+    fn gateway(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn execute<'a>(
         &'a self,
         limits: &'a Limits,

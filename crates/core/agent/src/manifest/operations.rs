@@ -229,7 +229,23 @@ impl DurableOperationTransition {
         Self {
             checkpoint_id,
             state,
+            relay_transmission: None,
         }
+    }
+
+    pub(crate) const fn relay_dispatch(
+        checkpoint_id: CheckpointId,
+        relay_transmission: ReconstructiveComponent,
+    ) -> Self {
+        Self {
+            checkpoint_id,
+            state: DurableOperationState::Dispatched,
+            relay_transmission: Some(relay_transmission),
+        }
+    }
+
+    pub(crate) const fn relay_transmission(&self) -> Option<&ReconstructiveComponent> {
+        self.relay_transmission.as_ref()
     }
 
     /// Returns the committed state.

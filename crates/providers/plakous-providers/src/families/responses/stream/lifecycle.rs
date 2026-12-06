@@ -222,6 +222,10 @@ impl LifecycleDialectPolicy {
 
 /// Binding policy for provider-reported response model identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub enum ResponseModelBinding {
     /// Every reported response model must equal the exact requested wire model.
     ExactRequest,

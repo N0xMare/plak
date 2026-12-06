@@ -244,6 +244,10 @@ fn provider_row(action: RecoveryAction, state: &DurableOperationState) -> Option
         (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_)) => {
             Some(TurnRow::Settled)
         }
+        (
+            RecoveryAction::FinalizationRequired,
+            DurableOperationState::ProvenNotDispatched(evidence),
+        ) if evidence.bytes() == super::relay::UNCLAIMED => Some(TurnRow::Settled),
         _ => None,
     }
 }
@@ -316,6 +320,12 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
         return abandoned_turn_segment_with_note(
             turn_id,
             match unsent {
+                replay::UnsentDecision::Unclaimed => {
+                    "this turn was abandoned before its outstanding model request was sent. The gateway closed the unclaimed transmission; it was not retried."
+                }
+                replay::UnsentDecision::Continue => {
+                    "this turn was abandoned after its model round completed. The continuation was not applied or sent."
+                }
                 replay::UnsentDecision::Retry => {
                     "this turn was abandoned after its model request failed and a retry was decided. The decided retry was not sent and is not retried; the history before this point is unchanged."
                 }
@@ -636,6 +646,18 @@ fn dispatched_root_cancellation(facts: &ClosureFacts<'_>) -> &'static str {
         }
         AbandonedTurnClaim::CompactionNotApplied => {
             "the turn was abandoned after the process was lost during compaction"
+        }
+        AbandonedTurnClaim::NothingStarted
+            if unsent_decision(source, fold.turn_id, fold.root_operation)
+                == Some(replay::UnsentDecision::Unclaimed) =>
+        {
+            "the turn was abandoned before its outstanding model request was sent"
+        }
+        AbandonedTurnClaim::NothingStarted
+            if unsent_decision(source, fold.turn_id, fold.root_operation)
+                == Some(replay::UnsentDecision::Continue) =>
+        {
+            "the turn was abandoned before its continuation was applied or sent"
         }
         AbandonedTurnClaim::NothingStarted
             if unsent_decision(source, fold.turn_id, fold.root_operation)

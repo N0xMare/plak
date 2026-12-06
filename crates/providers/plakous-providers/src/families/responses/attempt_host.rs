@@ -87,6 +87,12 @@ pub use error::{ResponsesAttemptBuildError, ResponsesAttemptError, ResponsesHttp
 
 mod authority;
 mod dispatch;
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(feature = "openai", feature = "xai", feature = "openrouter")
+))]
+pub(super) use dispatch::decode_journal;
 mod family;
 mod identity;
 
@@ -587,6 +593,9 @@ fn monotonic_now() -> Instant {
 /// One credential-free logical Responses attempt.
 pub struct ResponsesAttempt {
     ordinary_round: bool,
+    dispatch_fence: Option<plakous_model::ModelDispatchFence>,
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    pub(super) journal_decoder: Option<Arc<super::model_host::journal::Decoder>>,
     authority: ResponsesRequestAuthority,
     body: Bytes,
     binding: ResponsesAttemptBinding,
@@ -605,6 +614,11 @@ pub struct ResponsesAttempt {
 impl ResponsesAttempt {
     pub(super) const fn with_ordinary_round(mut self, ordinary_round: bool) -> Self {
         self.ordinary_round = ordinary_round;
+        self
+    }
+
+    pub(super) fn with_dispatch_fence(mut self, context: &plakous_model::ModelCallContext) -> Self {
+        self.dispatch_fence = context.dispatch_fence().cloned();
         self
     }
 
@@ -638,6 +652,13 @@ impl ResponsesAttempt {
         Self {
             authority,
             ordinary_round: false,
+            dispatch_fence: None,
+            #[cfg(all(
+                feature = "gateway-client",
+                not(target_arch = "wasm32"),
+                any(feature = "openai", feature = "xai", feature = "openrouter")
+            ))]
+            journal_decoder: None,
             body,
             binding: AttemptBinding::new(operation, attempt_id),
             cancellation,

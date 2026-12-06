@@ -85,6 +85,8 @@ pub struct ExchangeControl {
     resumable: bool,
     #[cfg(feature = "gateway-client")]
     relay_deadline: Option<Instant>,
+    #[cfg(feature = "gateway-client")]
+    dispatch_fence: Option<plakous_model::ModelDispatchFence>,
 }
 
 impl ExchangeControl {
@@ -108,6 +110,8 @@ impl ExchangeControl {
             resumable: false,
             #[cfg(feature = "gateway-client")]
             relay_deadline: None,
+            #[cfg(feature = "gateway-client")]
+            dispatch_fence: None,
         }
     }
 
@@ -127,6 +131,8 @@ impl ExchangeControl {
             resumable: false,
             #[cfg(feature = "gateway-client")]
             relay_deadline: None,
+            #[cfg(feature = "gateway-client")]
+            dispatch_fence: None,
         }
     }
 
@@ -161,6 +167,22 @@ impl ExchangeControl {
     #[cfg(feature = "gateway-client")]
     pub(in crate::transport) const fn resumable(&self) -> bool {
         self.resumable
+    }
+
+    /// Installs the runtime's durable pre-send acknowledgement.
+    #[cfg(feature = "gateway-client")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_dispatch_fence(mut self, fence: Option<plakous_model::ModelDispatchFence>) -> Self {
+        self.dispatch_fence = fence;
+        self
+    }
+
+    #[cfg(feature = "gateway-client")]
+    pub(in crate::transport) const fn dispatch_fence(
+        &self,
+    ) -> Option<&plakous_model::ModelDispatchFence> {
+        self.dispatch_fence.as_ref()
     }
 
     #[cfg(all(feature = "gateway-client", feature = "exchange"))]

@@ -942,6 +942,7 @@ enum EvidenceState {
     LocatorBound = 7,
     Claimed = 8,
     ContinuationRequired = 10,
+    RelayDispatch = 11,
 }
 
 impl EvidenceState {
@@ -973,12 +974,17 @@ impl EvidenceState {
             7 => Self::LocatorBound,
             8 => Self::Claimed,
             10 => Self::ContinuationRequired,
+            11 => Self::RelayDispatch,
             _ => return None,
         })
     }
 
-    fn state(self, component: ReconstructiveComponent) -> DurableOperationState {
-        match self {
+    fn transition(
+        self,
+        checkpoint_id: CheckpointId,
+        component: ReconstructiveComponent,
+    ) -> DurableOperationTransition {
+        let state = match self {
             Self::Completed => DurableOperationState::Completed(component),
             Self::ProvenNotDispatched => DurableOperationState::ProvenNotDispatched(component),
             Self::OutcomeUnknown => DurableOperationState::OutcomeUnknown(component),
@@ -986,7 +992,11 @@ impl EvidenceState {
             Self::LocatorBound => DurableOperationState::LocatorBound(component),
             Self::Claimed => DurableOperationState::Claimed(component),
             Self::ContinuationRequired => DurableOperationState::ContinuationRequired(component),
-        }
+            Self::RelayDispatch => {
+                return DurableOperationTransition::relay_dispatch(checkpoint_id, component);
+            }
+        };
+        DurableOperationTransition::new(checkpoint_id, state)
     }
 }
 
@@ -1002,7 +1012,13 @@ impl OperationRecordWire {
         for transition in &record.transitions {
             let state = match &transition.state {
                 DurableOperationState::Prepared => OperationStateWire::Prepared,
-                DurableOperationState::Dispatched => OperationStateWire::Dispatched,
+                DurableOperationState::Dispatched => match transition.relay_transmission() {
+                    Some(locator) => OperationStateWire::Evidence {
+                        state: EvidenceState::RelayDispatch,
+                        component: reference(locator)?,
+                    },
+                    None => OperationStateWire::Dispatched,
+                },
                 DurableOperationState::DecisionRequired(pending) => {
                     OperationStateWire::DecisionRequired {
                         request: reference(pending.request())?,
@@ -1079,7 +1095,7 @@ impl OperationRecordWire {
         Ok(writer.bytes)
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, RuntimeManifestError> {
+    pub(crate) fn decode(bytes: &[u8], epoch: u32) -> Result<Self, RuntimeManifestError> {
         let mut reader = Reader::new(bytes);
         let operation_id = reader.u64()?;
         let kind = reader.operation_kind()?;
@@ -1105,12 +1121,12 @@ impl OperationRecordWire {
                     }
                 }
                 tag => OperationStateWire::Evidence {
-                    state: EvidenceState::from_tag(tag).ok_or(
-                        RuntimeManifestError::UnknownTag {
+                    state: EvidenceState::from_tag(tag)
+                        .filter(|state| *state != EvidenceState::RelayDispatch || epoch >= 40)
+                        .ok_or(RuntimeManifestError::UnknownTag {
                             field: "operation state",
                             tag,
-                        },
-                    )?,
+                        })?,
                     component: reader.digest(Some(DigestDomain::Blob))?,
                 },
             };
@@ -1156,7 +1172,8 @@ impl OperationRecordWire {
                     )?)
                 }
                 OperationStateWire::Evidence { state, component } => {
-                    state.state(operation(component)?)
+                    transitions.push(state.transition(checkpoint_id, operation(component)?));
+                    continue;
                 }
             };
             transitions.push(DurableOperationTransition::new(checkpoint_id, state));

@@ -17,7 +17,7 @@ const PROVIDER_OUTCOME_TAG: &str = "provider-outcome-v2";
 /// a recovery closure of this build writes onto an operation record (spec 01
 /// §5.5). A round provider record's evidence carrying any other tag is
 /// corrupt.
-pub(in crate::runtime) const CLOSURE_TAGS: [&str; 20] = [
+pub(in crate::runtime) const CLOSURE_TAGS: [&str; 21] = [
     // Live operation and tool dispositions.
     "completed",
     "failed",
@@ -36,6 +36,7 @@ pub(in crate::runtime) const CLOSURE_TAGS: [&str; 20] = [
     // Recovery closures: abandonment evidence, Code Cell abandonment and the
     // not-started terminal `finalize_not_started` records.
     "plakous-agent/abandoned-provider-attempt-v1",
+    "plakous-agent/relay-consumed-unclaimed-v1",
     "plakous-agent/abandoned-compaction-v1",
     "plakous-agent/abandoned-tool-effect-v1",
     "plakous-agent/abandoned-process-session-v1",

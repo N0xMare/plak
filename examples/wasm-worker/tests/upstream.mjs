@@ -38,7 +38,7 @@ export default {
         }
         const index = env.CASE === "retry" ? Math.max(1, physical - 1) :
             env.CASE === "durable-reopen" ? physical + 1 :
-            env.CASE === "durable-settle" ? 1 : physical;
+            ["durable-settle", "durable-reset"].includes(env.CASE) ? 1 : physical;
         const refuse = () => {
             rejected++;
             return new Response("offline fixture refused request shape", {status: 422});

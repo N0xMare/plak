@@ -1,31 +1,8 @@
 use super::*;
 
-const FRAME: u32 = 38;
+const FRAME: u32 = 39;
 
 type ClosurePins = [[&'static str; 3]; 4];
-
-const EXACT_38: ClosurePins = [
-    [
-        "426a0280068dd4e2b95b0ef0794377810e5a514c2daa5912d98cb706e23ac7f1",
-        "80277d907953f219c902da2e0111da2a2ece3307fd837b461d6d5ff7dce4e0f4",
-        "426d27b672f2d1908f4c1944d771c55a4bc1ed8a6dc3515f94ee16a8c9ed8529",
-    ],
-    [
-        "9e0f22f794b7cf9622af2a0e8e713ceedb38d76d506ea97cd3bb4d610ea5f813",
-        "0959c6228a1f1857c2f309349a0a49ff2126d187ec695324f4e5010dcec15e4e",
-        "c1a33068544f9b8f6ce5632af0852f20bad089120e0878a9ba54cddc26cde2a6",
-    ],
-    [
-        "161bfa37428da143591df2d2b3f5eca2dcdd1e5c650f8e77c7f2211a456009f6",
-        "16a5b78c35ed52021c5637d15f3085c69b3566cd12c36aace32e8d449d900bfa",
-        "aa63861230c123aea1b4ed0141901bc7fb6f2f7430983feb917809d2bba8e1b6",
-    ],
-    [
-        "83bbe57899ba359f3a393abc3dc2895245abc77e93208171c0a3e3c4276842f5",
-        "6d16817992b6cd37844fad4c8c439ed13d4fac2b45dc50ed0b5678bd9d97c434",
-        "ce4df89b5ce0b8084282154d87f4bad8addb447a80235cb31a564ced2e0f82cd",
-    ],
-];
 
 const EXACT_39: ClosurePins = [
     [
@@ -50,6 +27,31 @@ const EXACT_39: ClosurePins = [
     ],
 ];
 
+// BEGIN GENERATED RUNTIME EPOCH PINS
+const EXACT_40: ClosurePins = [
+    [
+        "39e41b98b83e8862b9794029ecf258d05b4f3991ae45d80d5368fd23042fc96a",
+        "3158d9070a478e2954f43a8d1620041e09c530309d694ba03a6e11b3861493c0",
+        "e5df7d21ffde37d66ae070665b82a2cbdbdfc4152917b818edcd544c585b82e0",
+    ],
+    [
+        "8b96320d5b3d561529ca9bd91a3dc45beae7bd1852825be5bf042d15b04ccc32",
+        "d944bb95d2b415102cefd21fe9a74d2a8e888ea7b4996c4827c62f056ff92bdc",
+        "00c41dad7b7677f1284c47c775187b869c47531b1c16d9078eec54558e144c5a",
+    ],
+    [
+        "e612362c1ee6b188b2e27aea67e949c9688d6cfc789d0a8d2de205cd0b5292ec",
+        "11e279de8ec7effa0f86a2c43df080a1bba7c2bb0ce06f6a5193ac2b6c97be1d",
+        "8416fddaeb281b63e83b235d913906c2b48e6860bdcc47e00ed72af2c25f51b4",
+    ],
+    [
+        "33fc66038f175802d55b7792be89aadbe92e090fda6fd560eb5fec3570c8da12",
+        "bb21d6d6e21055ab0e6c6c97ef915b0fc15e08bcf2eeb9260c364891f847e5b6",
+        "62b354932a0f26ce55208328b6603a010133ad8eb8216d460f74bfbb4428f9fe",
+    ],
+];
+// END GENERATED RUNTIME EPOCH PINS
+
 struct Pins {
     epoch: u32,
     exact: ClosurePins,
@@ -59,14 +61,14 @@ struct Pins {
 
 const PINS: [Pins; 2] = [
     Pins {
-        epoch: 38,
-        exact: EXACT_38,
-        fixed: EXACT_38,
-    },
-    Pins {
         epoch: 39,
         exact: EXACT_39,
-        fixed: EXACT_38,
+        fixed: EXACT_39,
+    },
+    Pins {
+        epoch: 40,
+        exact: EXACT_40,
+        fixed: EXACT_39,
     },
 ];
 
@@ -138,6 +140,22 @@ fn checkpoint_pins_bind_exact_bytes_at_each_readable_epoch() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn print_runtime_epoch_pins() -> TestResult {
+    if std::env::var_os("PLAK_PRINT_RUNTIME_EPOCH_PINS").is_some() {
+        println!(
+            "\nRUNTIME_EPOCH_PINS:{}",
+            serde_json::to_string(
+                &fixtures()?
+                    .iter()
+                    .map(|fixture| framed_graph(fixture, RUNTIME_FORMAT_EPOCH))
+                    .collect::<TestResult<Vec<_>>>()?
+            )?
+        );
+    }
+    Ok(())
+}
+
 #[derive(Debug, Eq, PartialEq)]
 struct Payload {
     graph: Vec<[String; 3]>,
@@ -172,13 +190,9 @@ fn changed_epoch_requires_a_real_payload_change_under_fixed_framing() -> TestRes
             .map(str::to_owned)
             .to_vec(),
     };
-    if (previous.epoch, current.epoch) == (38, 39) {
-        // The provider tests derive and compare the changed Codex and SuperGrok
-        // authority inputs. This cut did not change the graph or feed grammar.
-        assert_eq!(previous_payload, current_payload);
-    } else {
-        assert!(allows_epoch_change(&previous_payload, &current_payload));
-    }
+    // Old records keep their exact grammar. The new dispatch tag has its own
+    // epoch boundary test below.
+    assert_eq!(previous_payload, current_payload);
 
     let fixture = named_state_fixture(3)?;
     let bumped_epoch = current.epoch + 1;
@@ -198,5 +212,42 @@ fn changed_epoch_requires_a_real_payload_change_under_fixed_framing() -> TestRes
         feed: crate::feed::fixed_feed_fingerprints()?,
     };
     assert!(!allows_epoch_change(&current_payload, &synthetic));
+    Ok(())
+}
+
+#[test]
+fn relay_dispatch_is_only_decodable_at_epoch_40() -> TestResult {
+    use crate::manifest::OperationRecordWire;
+    let request = component(RuntimeComponentKind::Operation, 1, b"prepared call")?;
+    let locator = component(RuntimeComponentKind::Operation, 1, b"journal locator")?;
+    let record = DurableOperationRecord::new(
+        1,
+        DurableOperationKind::Provider {
+            root: RuntimeOperationRoot::Turn(id(501)?),
+            attempt_id: id(502)?,
+        },
+        request.clone(),
+        vec![
+            DurableOperationTransition::new(id(503)?, DurableOperationState::Prepared),
+            DurableOperationTransition::relay_dispatch(id(504)?, locator.clone()),
+        ],
+    )?;
+    let wire = OperationRecordWire::new(&record, |component| {
+        component_object_digest_at(component, RUNTIME_FORMAT_EPOCH)
+    })?
+    .encode()?;
+    assert!(OperationRecordWire::decode(&wire, PREVIOUS_RUNTIME_FORMAT_EPOCH).is_err());
+    let decoded = OperationRecordWire::decode(&wire, RUNTIME_FORMAT_EPOCH)?.resolve(
+        |digest| -> Result<_, RuntimeManifestError> {
+            Ok(
+                if digest == component_object_digest_at(&request, RUNTIME_FORMAT_EPOCH)? {
+                    request.clone()
+                } else {
+                    locator.clone()
+                },
+            )
+        },
+    )?;
+    assert_eq!(decoded, record);
     Ok(())
 }

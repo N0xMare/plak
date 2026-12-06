@@ -409,6 +409,25 @@ impl fmt::Debug for AnthropicLanguageModel {
 }
 
 impl LanguageModel for AnthropicLanguageModel {
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(super::journal::recover(
+                &self.client,
+                self.resolved.descriptor(),
+                prepared,
+                locator,
+                cancellation,
+            ))
+            .await
+        })
+    }
+
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = self
             .dial_origin
@@ -525,124 +544,128 @@ impl LanguageModel for AnthropicLanguageModel {
         let route = self.resolved.route().clone();
         let clock = Arc::new(SystemClock);
         let ids = Arc::new(SystemIdGenerator);
-        Ok(PreparedModelCall::new(
-            record,
-            move |call_context: ModelCallContext| {
-                Box::pin(async move {
-                    if call_context.cancellation().is_cancelled() {
-                        return Err(ModelError::new(
-                            ModelErrorKind::Cancelled,
-                            "Anthropic API call cancelled before dispatch",
-                        ));
-                    }
-                    if call_context
-                        .deadline()
-                        .is_some_and(|deadline| deadline <= SystemClock.now())
-                    {
-                        return Err(ModelError::new(
-                            ModelErrorKind::Timeout,
-                            "Anthropic API deadline elapsed before dispatch",
-                        ));
-                    }
-                    model
-                        .validate_preparation(&plan, &context, SystemClock.now())
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidRequest,
-                                "Anthropic API prepared configuration is no longer valid",
-                            )
-                        })?;
-                    model
-                        .resolved
-                        .ensure_current_admission(SystemClock.now())
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::Unavailable,
-                                "Anthropic admission expired",
-                            )
-                        })?;
-                    let unavailable = |_| {
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let decoder = super::journal::decoder(&self.client, &prepared)
+            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let deferred = decoder.is_some();
+        let prepared = PreparedModelCall::new(record, move |call_context: ModelCallContext| {
+            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+            let call_context = super::journal::bind_fence(call_context, decoder);
+            Box::pin(async move {
+                if call_context.cancellation().is_cancelled() {
+                    return Err(ModelError::new(
+                        ModelErrorKind::Cancelled,
+                        "Anthropic API call cancelled before dispatch",
+                    ));
+                }
+                if call_context
+                    .deadline()
+                    .is_some_and(|deadline| deadline <= SystemClock.now())
+                {
+                    return Err(ModelError::new(
+                        ModelErrorKind::Timeout,
+                        "Anthropic API deadline elapsed before dispatch",
+                    ));
+                }
+                model
+                    .validate_preparation(&plan, &context, SystemClock.now())
+                    .map_err(|_| {
                         ModelError::new(
-                            ModelErrorKind::Authentication,
-                            "Anthropic API credential changed or unavailable",
+                            ModelErrorKind::InvalidRequest,
+                            "Anthropic API prepared configuration is no longer valid",
                         )
-                    };
-                    model.source.prepare().await.map_err(unavailable)?;
-                    route
-                        .validate_current_key(model.source.as_ref())
-                        .map_err(|_| unavailable(crate::auth::api_key::ApiKeyError::Unavailable))?;
-                    let factory = match &model.dial_origin {
-                        Some(origin) => AnthropicLocalHttpServiceFactory::with_runtime(
-                            model.client.clone(),
-                            origin.clone(),
-                            route,
-                            prepared,
-                            clock,
-                            ids,
-                            deadline,
-                        ),
-                        None => AnthropicLocalHttpServiceFactory::for_route(
-                            model.client.clone(),
-                            route,
-                            prepared,
-                            clock,
-                            ids,
-                            deadline,
-                        ),
-                    }
-                    .map_err(|error| {
-                        ModelError::new(ModelErrorKind::InvalidRequest, error.to_string())
                     })?;
-                    let factory = {
-                        let retry_model = Arc::clone(&model);
-                        let retry_plan = plan.clone();
-                        let retry_context = context.clone();
-                        factory.with_retry(Arc::new(move |route| {
-                            let retry_model = Arc::clone(&retry_model);
-                            let retry_plan = retry_plan.clone();
-                            let retry_context = retry_context.clone();
-                            Box::pin(async move {
-                                let checked_at = SystemClock.now();
-                                retry_model
-                                    .validate_preparation(&retry_plan, &retry_context, checked_at)
-                                    .map_err(|_| {
-                                        AnthropicError::new(
-                                            AnthropicErrorKind::InvalidConfiguration,
-                                            AnthropicErrorPhase::Connect,
-                                            "Anthropic retry admission changed",
-                                        )
-                                    })?;
-                                retry_model
-                                    .resolved
-                                    .ensure_current_admission(checked_at)
-                                    .map_err(|_| {
-                                        AnthropicError::new(
-                                            AnthropicErrorKind::InvalidConfiguration,
-                                            AnthropicErrorPhase::Connect,
-                                            "Anthropic retry admission expired",
-                                        )
-                                    })?;
-                                let changed = |_| {
+                model
+                    .resolved
+                    .ensure_current_admission(SystemClock.now())
+                    .map_err(|_| {
+                        ModelError::new(ModelErrorKind::Unavailable, "Anthropic admission expired")
+                    })?;
+                let unavailable = |_| {
+                    ModelError::new(
+                        ModelErrorKind::Authentication,
+                        "Anthropic API credential changed or unavailable",
+                    )
+                };
+                model.source.prepare().await.map_err(unavailable)?;
+                route
+                    .validate_current_key(model.source.as_ref())
+                    .map_err(|_| unavailable(crate::auth::api_key::ApiKeyError::Unavailable))?;
+                let factory = match &model.dial_origin {
+                    Some(origin) => AnthropicLocalHttpServiceFactory::with_runtime(
+                        model.client.clone(),
+                        origin.clone(),
+                        route,
+                        prepared,
+                        clock,
+                        ids,
+                        deadline,
+                    ),
+                    None => AnthropicLocalHttpServiceFactory::for_route(
+                        model.client.clone(),
+                        route,
+                        prepared,
+                        clock,
+                        ids,
+                        deadline,
+                    ),
+                }
+                .map_err(|error| {
+                    ModelError::new(ModelErrorKind::InvalidRequest, error.to_string())
+                })?;
+                let factory = {
+                    let retry_model = Arc::clone(&model);
+                    let retry_plan = plan.clone();
+                    let retry_context = context.clone();
+                    factory.with_retry(Arc::new(move |route| {
+                        let retry_model = Arc::clone(&retry_model);
+                        let retry_plan = retry_plan.clone();
+                        let retry_context = retry_context.clone();
+                        Box::pin(async move {
+                            let checked_at = SystemClock.now();
+                            retry_model
+                                .validate_preparation(&retry_plan, &retry_context, checked_at)
+                                .map_err(|_| {
                                     AnthropicError::new(
-                                        AnthropicErrorKind::Authentication,
+                                        AnthropicErrorKind::InvalidConfiguration,
                                         AnthropicErrorPhase::Connect,
-                                        "Anthropic retry credential changed",
+                                        "Anthropic retry admission changed",
                                     )
-                                };
-                                retry_model.source.prepare().await.map_err(changed)?;
-                                route
-                                    .validate_current_key(retry_model.source.as_ref())
-                                    .map_err(|_| {
-                                        changed(crate::auth::api_key::ApiKeyError::Unavailable)
-                                    })?;
-                                Ok(crate::anthropic::AnthropicRetryGrant::for_api_key(route))
-                            })
-                        }))
-                    };
-                    start_anthropic_messages_model_call(factory, descriptor, call_context).await
-                })
-            },
-        ))
+                                })?;
+                            retry_model
+                                .resolved
+                                .ensure_current_admission(checked_at)
+                                .map_err(|_| {
+                                    AnthropicError::new(
+                                        AnthropicErrorKind::InvalidConfiguration,
+                                        AnthropicErrorPhase::Connect,
+                                        "Anthropic retry admission expired",
+                                    )
+                                })?;
+                            let changed = |_| {
+                                AnthropicError::new(
+                                    AnthropicErrorKind::Authentication,
+                                    AnthropicErrorPhase::Connect,
+                                    "Anthropic retry credential changed",
+                                )
+                            };
+                            retry_model.source.prepare().await.map_err(changed)?;
+                            route
+                                .validate_current_key(retry_model.source.as_ref())
+                                .map_err(|_| {
+                                    changed(crate::auth::api_key::ApiKeyError::Unavailable)
+                                })?;
+                            Ok(crate::anthropic::AnthropicRetryGrant::for_api_key(route))
+                        })
+                    }))
+                };
+                start_anthropic_messages_model_call(factory, descriptor, call_context).await
+            })
+        });
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let prepared = prepared.with_deferred_dispatch(deferred);
+        Ok(prepared)
     }
 }
 

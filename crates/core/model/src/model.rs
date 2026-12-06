@@ -28,6 +28,13 @@ mod family_artifact;
 mod preparation;
 mod prepared_call;
 mod recovery;
+mod response_journal;
+
+#[doc(hidden)]
+pub use response_journal::{
+    MAX_JOURNAL_DECODER_BYTES, ModelDispatchFence, ModelJournalLocator, ModelJournalRecovery,
+    ModelJournalRecoveryOperation,
+};
 
 pub use authority::{
     MAX_RUNTIME_ADMISSION_WITNESS_BYTES, RuntimeAdmissionWitness, RuntimeModelAuthority,
@@ -66,6 +73,7 @@ pub struct ModelCallContext {
     deadline: Option<Timestamp>,
     dispatch_timeout: Option<std::time::Duration>,
     ordinary_round: bool,
+    dispatch_fence: Option<ModelDispatchFence>,
 }
 
 impl ModelCallContext {
@@ -82,6 +90,7 @@ impl ModelCallContext {
             deadline,
             dispatch_timeout: None,
             ordinary_round: false,
+            dispatch_fence: None,
         }
     }
 
@@ -122,6 +131,21 @@ impl ModelCallContext {
     #[must_use]
     pub const fn ordinary_round(&self) -> bool {
         self.ordinary_round
+    }
+
+    /// Installs the runtime's one-shot durable dispatch fence.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_dispatch_fence(mut self, fence: ModelDispatchFence) -> Self {
+        self.dispatch_fence = Some(fence);
+        self
+    }
+
+    /// Supplies the dispatch fence to the transport that owns the reservation.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn dispatch_fence(&self) -> Option<&ModelDispatchFence> {
+        self.dispatch_fence.as_ref()
     }
 
     /// Returns an optional hard deadline for the entire logical call.
@@ -337,6 +361,18 @@ pub trait LanguageModel: Send + Sync + 'static {
         request: ModelCallRecoveryRequest,
     ) -> ModelCallRecoveryOperation {
         Box::pin(async move { ModelCallRecoveryResult::unsupported(&request) })
+    }
+
+    /// Reattaches to the exact recorded journal. There is no start capability
+    /// and no incremental event stream on this path.
+    #[doc(hidden)]
+    fn recover_round(
+        self: Arc<Self>,
+        _prepared: PreparedCallRecord,
+        _locator: ModelJournalLocator,
+        _cancellation: CancellationToken,
+    ) -> ModelJournalRecoveryOperation {
+        Box::pin(async { ModelJournalRecovery::Unknown })
     }
 
     /// Lowers one neutral validated plan exactly once and returns its one-shot call.

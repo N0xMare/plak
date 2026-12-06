@@ -6,8 +6,9 @@
 )]
 
 use super::*;
+use plakous_agent::internal::PREVIOUS_RUNTIME_FORMAT_EPOCH;
 #[cfg(not(target_arch = "wasm32"))]
-use plakous_agent::internal::{PREVIOUS_RUNTIME_FORMAT_EPOCH, reads_checkpoint_epoch};
+use plakous_agent::internal::reads_checkpoint_epoch;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const APPLICATION_ID: i64 = 0x504c_4b35;
@@ -339,14 +340,13 @@ fn writer_epoch(c: &Connection) -> Result<u32, SessionStoreError> {
     .map_err(map_sqlite)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn activate_writer_epoch(c: &Transaction<'_>) -> Result<(), SessionStoreError> {
+pub(super) fn activate_writer_epoch(c: &Connection) -> Result<(), SessionStoreError> {
     match writer_epoch(c)? {
         WRITER_EPOCH => Ok(()),
         PREVIOUS_RUNTIME_FORMAT_EPOCH => exactly_one(
-            c.execute(
+            c.run(
                 "UPDATE runtime_writer SET epoch=?1 WHERE id=1",
-                [WRITER_EPOCH],
+                bind![WRITER_EPOCH],
             )
             .map_err(map_sqlite)?,
         ),
@@ -371,13 +371,22 @@ pub(super) fn admit_readable_records(
     if revision != AdmissionRevision::Legacy {
         require_readable_writer(c)?;
     }
+    require_readable_objects(c, revision == AdmissionRevision::Indexed)?;
+    feed::require_readable_versions(c, revision == AdmissionRevision::Indexed)
+}
+
+pub(super) fn require_readable_objects(
+    c: &Connection,
+    indexed: bool,
+) -> Result<(), SessionStoreError> {
     // Seek the three disjoint ranges outside the two readable epochs. NOT IN
     // cannot skip the supported entries in an ordinary covering index.
-    let object_query = match revision {
-        AdmissionRevision::Indexed => "SELECT codec FROM runtime_objects INDEXED BY admission_object_codec WHERE codec < ?1
+    let object_query = if indexed {
+        "SELECT codec FROM runtime_objects INDEXED BY admission_object_codec WHERE codec < ?1
             UNION ALL SELECT codec FROM runtime_objects INDEXED BY admission_object_codec WHERE codec > ?1 AND codec < ?2
-            UNION ALL SELECT codec FROM runtime_objects INDEXED BY admission_object_codec WHERE codec > ?2 LIMIT 1",
-        _ => "SELECT codec FROM runtime_objects NOT INDEXED WHERE codec NOT IN (?1,?2) LIMIT 1",
+            UNION ALL SELECT codec FROM runtime_objects INDEXED BY admission_object_codec WHERE codec > ?2 LIMIT 1"
+    } else {
+        "SELECT codec FROM runtime_objects NOT INDEXED WHERE codec NOT IN (?1,?2) LIMIT 1"
     };
     let unsupported = c
         .one(
@@ -390,7 +399,7 @@ pub(super) fn admit_readable_records(
     if let Some(epoch) = unsupported {
         return Err(SessionStoreError::UnsupportedRuntimeEpoch(epoch));
     }
-    feed::require_readable_versions(c, revision == AdmissionRevision::Indexed)
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

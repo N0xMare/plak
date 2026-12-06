@@ -197,6 +197,7 @@ pub struct AgentBuilder {
     compaction_trigger_percent: Option<CompactionTriggerPolicy>,
     /// What a durable reopen does with a turn waiting at an effect decision.
     decision_barrier: durable::turn_recovery::DecisionBarrier,
+    recovery_interrupt: CancellationToken,
     model_reresolver: Option<(Arc<dyn ModelReresolver>, plakous_model::Timestamp)>,
     request_slots: Option<RequestSlots>,
     /// The runner the run's environment executes on, when it is not the
@@ -271,6 +272,7 @@ struct PreparedAgent {
     post_compaction_note: Option<PostCompactionNote>,
     compaction_trigger_percent: Option<CompactionTriggerPolicy>,
     decision_barrier: durable::turn_recovery::DecisionBarrier,
+    recovery_interrupt: CancellationToken,
     model_rebind: Option<reresolution::ModelRebind>,
     request_slots: Option<RequestSlots>,
 }

@@ -461,6 +461,7 @@ pub struct PendingEffectDecisionState {
 pub struct DurableOperationTransition {
     checkpoint_id: CheckpointId,
     state: DurableOperationState,
+    relay_transmission: Option<ReconstructiveComponent>,
 }
 
 /// Reconstruction-complete provider/tool/commit operation record.

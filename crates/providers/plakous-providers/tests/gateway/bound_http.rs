@@ -27,7 +27,9 @@ use super::FixtureGateway;
 use super::service::{ACCOUNT, GENERATION, LOGICAL};
 use super::tests::{api_request, control, facts, placeholder};
 use plakous_providers::gateway::protocol::resume::Cancelled;
-use plakous_providers::gateway::protocol::resume::{Attach, CURSOR_HEADER, Transmission};
+use plakous_providers::gateway::protocol::resume::{
+    Attach, CURSOR_HEADER, RelayTransmission, Transmission,
+};
 use plakous_providers::transport::CancellationToken;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -230,6 +232,74 @@ async fn live_reattach_discards_partial_frames_and_never_resends_the_relay() -> 
         let attach: Attach = call::decode(requests[3].body_bytes())?;
         assert_eq!(attach.cursor, head.len() as u64);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_bound_client_attaches_only_to_the_recorded_transmission() -> TestResult {
+    use plakous_providers::transport::relay::RelayBodyFrame;
+    let port = Arc::new(Script::default());
+    let facts = facts()?;
+    let locator = RelayTransmission {
+        protocol: PROTOCOL_VERSION,
+        transmission: Transmission {
+            instance: facts.instance.clone(),
+            id: facts.instance.clone(),
+        },
+        account: GatewayAccount::new(ACCOUNT)?,
+        expected: facts.expected_fence().ok_or("fence")?,
+        operation: facts.instance,
+        attempt: 0,
+        deadline_unix_ms: u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis(),
+        )? + 10_000,
+    };
+    let wire = [
+        Frame::Head(Head {
+            status: 200,
+            headers: vec![],
+        })
+        .encode()?,
+        Frame::Data(Data {
+            seq: 0,
+            offset: 0,
+            bytes: b"old response".to_vec(),
+        })
+        .encode()?,
+        Frame::End(RelayEnd::Complete {}).encode()?,
+    ]
+    .concat();
+    port.push(Ok(reply(
+        200,
+        vec![
+            (
+                "content-type",
+                RELAY_FRAMES_CONTENT_TYPE.as_bytes().to_vec(),
+            ),
+            (CURSOR_HEADER, b"0".to_vec()),
+        ],
+        wire.chunks(3).map(<[u8]>::to_vec).collect(),
+    )));
+    let client = RelayClient::with_http_transport(port.clone(), caller_key())?;
+    let mut response = client
+        .attach_transmission(&locator, &Limits::default(), control())
+        .await?;
+    let Some(Ok(RelayBodyFrame::Data(data))) = response.next_frame().await else {
+        return Err("reattachment omitted the original body".into());
+    };
+    assert_eq!(data, b"old response"[..]);
+    assert!(response.next_frame().await.is_none());
+    let requests = port.requests.lock().unwrap();
+    let [request] = requests.as_slice() else {
+        return Err("expected one attach only".into());
+    };
+    assert!(key_matches(request));
+    assert!(request.url().ends_with("/v3/attach"));
+    let attach: Attach = call::decode(request.body_bytes())?;
+    assert_eq!(attach.cursor, 0);
+    assert!(attach.transmission == locator.transmission);
     Ok(())
 }
 

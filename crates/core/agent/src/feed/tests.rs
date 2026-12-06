@@ -395,7 +395,7 @@ const V1_PINS: [&str; 7] = [
 
 pub(crate) fn feed_pins(epoch: u32) -> TestResult<[&'static str; 7]> {
     match epoch {
-        38 | 39 => Ok(V1_PINS),
+        39 | 40 => Ok(V1_PINS),
         _ => Err(format!("no feed pin for checkpoint encoding epoch {epoch}").into()),
     }
 }

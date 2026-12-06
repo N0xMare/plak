@@ -13,10 +13,10 @@ use plakous_model::{Digest, DigestDomain, LineId};
 use std::os::unix::{fs::PermissionsExt as _, process::ExitStatusExt as _};
 
 const LEGACY: &[u8] =
-    include_bytes!("../../../../../tests/store/fixtures/epoch-38/runtime.sqlite3");
-const SESSION: &str = "14a66aa6-de1f-82ff-a328-043f50c93274";
-const BRANCH: &str = "7ea84d74-97c5-8931-a807-61312f7f1034";
-const CHECKPOINT: &str = "57ba0708-c3d9-8559-b58d-0d95bf918491";
+    include_bytes!("../../../../../tests/store/fixtures/epoch-39/runtime.sqlite3");
+const SESSION: &str = "d74cb53b-f7ec-8ab3-95a8-9fd070db8520";
+const BRANCH: &str = "7508f68b-c8cf-8f5a-9d5a-6a71ee305928";
+const CHECKPOINT: &str = "08c5b6d1-ddf2-8c5a-a6ea-689d5984fcb8";
 const CRASH_TEST: &str = "sessions::store::sqlite::tests::epochs::epoch_crash_worker";
 const MODE: &str = "PLAKOUS_TEST_EPOCH_CRASH_MODE";
 

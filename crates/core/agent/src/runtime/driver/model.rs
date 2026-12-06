@@ -27,6 +27,7 @@ use plakous_model::{
     RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
     ValidatedRequestPlan, ValidationMode,
 };
+use plakous_model::{ModelDispatchFence, ModelJournalLocator};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -549,6 +550,21 @@ impl Driver {
             )
             .await?;
         }
+        let (fence, mut dispatch_intent) = if prepared.deferred_dispatch() {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let sender = std::sync::Mutex::new(Some(sender));
+            let fence = ModelDispatchFence::new(move |locator| {
+                let sender = sender.lock().ok().and_then(|mut sender| sender.take());
+                Box::pin(async move {
+                    let Some(sender) = sender else { return false };
+                    let (ack, admitted) = tokio::sync::oneshot::channel();
+                    sender.send(DispatchIntent { locator, ack }).is_ok() && admitted.await.is_ok()
+                })
+            });
+            (Some(fence), Some(receiver))
+        } else {
+            (None, None)
+        };
         let start = loop {
             self.wait_for_placement(command.cancellation.clone())
                 .await?;
@@ -628,15 +644,19 @@ impl Driver {
                 .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
             self.authority.check_heartbeat()?;
             command.shared.begin_model_streaming()?;
-            self.transition_operation(
-                command.turn_id,
-                prepared_operation,
-                DurableOperationState::Dispatched,
-            )
-            .await?;
-            let context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
+            let mut context = ModelCallContext::new(attempt_id, command.cancellation.clone(), None)
                 .with_ordinary_round()
                 .with_dispatch_timeout(self.config.model_operation_timeout);
+            if let Some(fence) = fence {
+                context = context.with_dispatch_fence(fence);
+            } else {
+                self.transition_operation(
+                    command.turn_id,
+                    prepared_operation,
+                    DurableOperationState::Dispatched,
+                )
+                .await?;
+            }
             let _lease_guard = self.start_authority().admit().await?;
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
                 return Err(cancelled_error());
@@ -646,10 +666,12 @@ impl Driver {
             }
             let mut start = prepared.start_with_control(context);
             let mut task_context = std::task::Context::from_waker(std::task::Waker::noop());
-            let _ = command.shared.events.publish(
-                EventContext::attempt(command.turn_id, attempt_id),
-                AgentEventKind::ModelDispatchStarted,
-            );
+            if dispatch_intent.is_none() {
+                let _ = command.shared.events.publish(
+                    EventContext::attempt(command.turn_id, attempt_id),
+                    AgentEventKind::ModelDispatchStarted,
+                );
+            }
             break match start.as_mut().poll(&mut task_context) {
                 std::task::Poll::Pending => ModelStartAdmission::Pending(start),
                 std::task::Poll::Ready(result) => ModelStartAdmission::Ready(result),
@@ -695,6 +717,9 @@ impl Driver {
                         command.cancellation.cancel();
                         return Err(self.project_cancelled_model_error(join_cancelled_control_start(start, self.config.model_cleanup_timeout).await));
                     }
+                    intent = next_dispatch_intent(&mut dispatch_intent) => {
+                        self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
+                    }
                     control = self.control_receiver.recv() => {
                         let Some(control) = control else {
                             command.cancellation.cancel();
@@ -734,6 +759,10 @@ impl Driver {
                 () = self.shutdown.cancelled() => {
                     command.cancellation.cancel();
                     return Err(self.project_cancelled_model_error(join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await));
+                }
+                intent = next_dispatch_intent(&mut dispatch_intent) => {
+                    self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
+                    continue;
                 }
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {
@@ -908,6 +937,53 @@ impl Driver {
                 ModelErrorPhase::Terminal,
             )
         })
+    }
+
+    async fn admit_relay_dispatch(
+        &mut self,
+        command: &PromptCommand,
+        attempt_id: AttemptId,
+        operation: OperationId,
+        intent: Option<DispatchIntent>,
+    ) -> Result<(), AgentError> {
+        let Some(DispatchIntent { locator, ack }) = intent else {
+            return Ok(());
+        };
+        self.authority.check_heartbeat()?;
+        if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() || ack.is_closed() {
+            return Err(cancelled_error());
+        }
+        let locator = locator
+            .map(|locator| {
+                crate::runtime::operation_record::relay_locator_component(
+                    &locator,
+                    self.turn_budgets,
+                    self.turn_budgets.over_round_cap(command.max_model_rounds),
+                )
+            })
+            .transpose()?;
+        let admission = super::operations::transition_admission(
+            &self.operation_state(operation)?,
+            &DurableOperationState::Dispatched,
+        );
+        self.transition_operation_with_relay(
+            admission,
+            command.turn_id,
+            operation,
+            DurableOperationState::Dispatched,
+            locator,
+        )
+        .await?;
+        self.authority.check_heartbeat()?;
+        if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let _ = command.shared.events.publish(
+            EventContext::attempt(command.turn_id, attempt_id),
+            AgentEventKind::ModelDispatchStarted,
+        );
+        let _ = ack.send(());
+        Ok(())
     }
 
     /// Validates and prepares a round request under the current artifact and
@@ -1086,6 +1162,22 @@ impl Driver {
     ) -> AgentError {
         self.project_model_error(ModelError::new(kind, message), phase)
     }
+}
+
+struct DispatchIntent {
+    locator: Option<ModelJournalLocator>,
+    ack: tokio::sync::oneshot::Sender<()>,
+}
+
+async fn next_dispatch_intent(
+    receiver: &mut Option<tokio::sync::oneshot::Receiver<DispatchIntent>>,
+) -> Option<DispatchIntent> {
+    let Some(receiving) = receiver.as_mut() else {
+        return std::future::pending().await;
+    };
+    let intent = receiving.await.ok();
+    *receiver = None;
+    intent
 }
 
 /// The live prefix with tool selection withdrawn and nothing else changed.

@@ -23,10 +23,10 @@ pub(crate) use object::{component_object_digest_at, object_address_at};
 
 /// Encoding epoch of newly published checkpoint object graphs.
 /// This is independent of the product's offline runtime format cut.
-pub const RUNTIME_FORMAT_EPOCH: u32 = 39;
+pub const RUNTIME_FORMAT_EPOCH: u32 = 40;
 
 /// The single preceding checkpoint epoch this decoder retains.
-pub const PREVIOUS_RUNTIME_FORMAT_EPOCH: u32 = 38;
+pub const PREVIOUS_RUNTIME_FORMAT_EPOCH: u32 = 39;
 
 /// Whether a retained checkpoint object payload has an implemented decoder.
 #[must_use]

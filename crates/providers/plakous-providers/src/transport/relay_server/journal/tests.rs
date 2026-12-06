@@ -31,11 +31,11 @@ async fn unclaimed_cancel_proves_no_send_and_expiry_removes_the_proof() {
     assert!(!journal.authorized("caller", Some([2; 32])));
     assert!(!journal.authorized("other", Some([1; 32])));
     assert!(journal.attach(0).is_err());
-    assert!(matches!(journal.cancel(), Ok(Cancelled::NotStarted)));
-    assert!(matches!(journal.cancel(), Ok(Cancelled::NotStarted)));
+    assert!(matches!(journal.cancel(true), Ok(Cancelled::NotStarted)));
+    assert!(matches!(journal.cancel(true), Ok(Cancelled::NotStarted)));
     assert!(journal.claim().is_err());
     tokio::time::advance(RESERVATION_LIFETIME).await;
-    assert!(journal.cancel().is_err());
+    assert!(journal.cancel(true).is_err());
     tokio::task::yield_now().await;
     assert!(lock(&records).is_empty());
 }
@@ -56,7 +56,7 @@ async fn one_producer_survives_detach_and_readers_are_superseded_at_boundaries()
     assert!(slow.next().await.is_none());
     assert_eq!(current.next().await.unwrap(), b"data"[..]);
     producer.append(Bytes::from_static(b"end"), true).unwrap();
-    assert!(matches!(journal.cancel(), Ok(Cancelled::Claimed)));
+    assert!(matches!(journal.cancel(true), Ok(Cancelled::Claimed)));
     assert_eq!(current.next().await.unwrap(), b"end"[..]);
     assert!(current.next().await.is_none());
     assert!(journal.attach(11).unwrap().next().await.is_none());
@@ -91,7 +91,7 @@ async fn cut_purges_frames_and_reservations_charge_bounded_capacity() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn live_byte_charges_limit_append_and_are_reclaimed_after_end() {
+async fn live_byte_charges_survive_delivery_until_retention_expires() {
     let records = Records::default();
     let journals: Vec<_> = (0..128)
         .map(|_| allocate(&records, "caller").unwrap())
@@ -116,11 +116,14 @@ async fn live_byte_charges_limit_append_and_are_reclaimed_after_end() {
             .await
             .is_none()
     );
+    assert!(third.append(data.clone(), false).is_err());
+    tokio::time::advance(RETENTION).await;
+    journals[0].expire().await;
     third.append(data, false).unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn output_queued_to_a_lost_connection_can_be_reattached_before_end() {
+async fn fresh_reader_can_replay_from_zero_after_end_was_delivered() {
     let records = Records::default();
     let journal = allocate(&records, "caller").unwrap();
     let (producer, mut reader) = journal.claim().unwrap();
@@ -134,7 +137,12 @@ async fn output_queued_to_a_lost_connection_can_be_reattached_before_end() {
     let mut resumed = journal.attach(4).unwrap();
     assert_eq!(resumed.next().await.unwrap(), b"end"[..]);
     assert!(resumed.next().await.is_none());
-    tokio::time::advance(DELIVERY_GRACE).await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let mut fresh = journal.attach(0).unwrap();
+    assert_eq!(fresh.next().await.unwrap(), b"head"[..]);
+    assert_eq!(fresh.next().await.unwrap(), b"end"[..]);
+    assert!(fresh.next().await.is_none());
+    tokio::time::advance(RETENTION).await;
     tokio::task::yield_now().await;
     assert!(journal.attach(4).is_err());
     assert_eq!(journal.output.bytes.load(Ordering::Acquire), 0);
@@ -164,7 +172,9 @@ async fn active_cancel_cannot_deliver_new_data_or_record_complete() {
     let records = Records::default();
     let journal = allocate(&records, "caller").unwrap();
     let (producer, mut reader) = journal.claim().unwrap();
-    assert!(matches!(journal.cancel(), Ok(Cancelled::Claimed)));
+    assert!(matches!(journal.cancel(true), Ok(Cancelled::Claimed)));
+    assert!(!journal.cancel.is_cancelled());
+    assert!(matches!(journal.cancel(false), Ok(Cancelled::Claimed)));
     assert!(producer.append(Bytes::from_static(b"late"), false).is_err());
     producer
         .append(Bytes::from_static(b"complete"), true)

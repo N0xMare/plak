@@ -439,7 +439,7 @@ pub(super) fn canonical_child_specs(
             children.push((node.value, RuntimeObjectKind::CommandRecord));
             children
         }
-        RuntimeObjectKind::OperationRecord => canonical_operation_wire(canonical_bytes)?
+        RuntimeObjectKind::OperationRecord => canonical_operation_wire(canonical_bytes, epoch)?
             .component_digests()
             .into_iter()
             .map(|digest| {
@@ -532,8 +532,9 @@ pub(super) fn component_object_address(
 
 pub(super) fn canonical_operation_wire(
     bytes: &[u8],
+    epoch: u32,
 ) -> Result<OperationRecordWire, CheckpointBundleError> {
-    let wire = OperationRecordWire::decode(bytes)?;
+    let wire = OperationRecordWire::decode(bytes, epoch)?;
     if wire.encode()? != bytes {
         return Err(CheckpointBundleError::NonCanonical);
     }

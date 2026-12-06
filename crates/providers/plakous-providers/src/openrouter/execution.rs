@@ -121,6 +121,8 @@ struct OpenRouterDispatchGuard {
 /// OpenRouter model backed exclusively by shared Responses request, attempt,
 /// stream, terminal projection, and artifact hosts.
 pub struct OpenRouterResponsesLanguageModel {
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    client: Client,
     probe: plakous_model::ReachabilityProbe,
     target: OpenRouterResponsesTarget,
     config: OpenRouterResponsesHttpConfig,
@@ -269,12 +271,16 @@ impl OpenRouterResponsesLanguageModel {
                 .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?,
             descriptor.route().clone(),
         );
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let journal_client = client.clone();
         let service = Arc::new(
             ResponsesAttemptService::new(client, execution, attempt_data.clone(), authorization)
                 .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?,
         );
         let clock = Arc::clone(&target.route().clock);
         Ok(Self {
+            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+            client: journal_client,
             probe,
             target,
             config,
@@ -311,6 +317,25 @@ impl fmt::Debug for OpenRouterResponsesLanguageModel {
 }
 
 impl LanguageModel for OpenRouterResponsesLanguageModel {
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: plakous_model::PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(crate::families::responses::recover_responses_round(
+                &self.client,
+                &self.attempt_data,
+                &self.descriptor,
+                prepared,
+                locator,
+                cancellation,
+            ))
+            .await
+        })
+    }
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         Some(self.probe.clone())
     }
@@ -363,7 +388,7 @@ impl LanguageModel for OpenRouterResponsesLanguageModel {
             )
         })?;
         let authority = self.request_authority(&plan, &context)?;
-        prepare(Preparation {
+        let prepared = prepare(Preparation {
             label: "OpenRouter",
             descriptor: &self.descriptor,
             plan,
@@ -384,7 +409,10 @@ impl LanguageModel for OpenRouterResponsesLanguageModel {
             clock: Arc::clone(&self.clock),
             service: Arc::clone(&self.service),
             operation_timeout: self.config.operation_timeout,
-        })
+        })?;
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let prepared = prepared.with_deferred_dispatch(self.client.journals_relay());
+        Ok(prepared)
     }
 }
 

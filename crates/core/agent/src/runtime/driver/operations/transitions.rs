@@ -28,6 +28,18 @@ impl Driver {
         operation_id: OperationId,
         state: DurableOperationState,
     ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+        self.transition_operation_with_relay(admission, turn_id, operation_id, state, None)
+            .await
+    }
+
+    pub(in crate::runtime::driver) async fn transition_operation_with_relay(
+        &mut self,
+        admission: StoreAdmission,
+        turn_id: TurnId,
+        operation_id: OperationId,
+        state: DurableOperationState,
+        locator: Option<crate::ReconstructiveComponent>,
+    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
         let runner_terminal = self.runner_terminal_call(operation_id, &state);
         let (history, ledger, context, family) = {
@@ -57,7 +69,12 @@ impl Driver {
                 ledger
                     .transition_operation(
                         operation_id.0,
-                        DurableOperationTransition::new(checkpoint_id, state),
+                        match locator {
+                            Some(locator) => {
+                                DurableOperationTransition::relay_dispatch(checkpoint_id, locator)
+                            }
+                            None => DurableOperationTransition::new(checkpoint_id, state),
+                        },
                     )
                     .map_err(runtime_manifest_error)?,
                 manifest.canonical().context().retained_for_exact_resume(),

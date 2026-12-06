@@ -21,7 +21,7 @@ use crate::runtime::cleanup::{combine_cleanup_results, contain_cleanup_panic};
 use crate::runtime::continuation::checkpoint_bundle_error;
 use crate::runtime::durable::DurableCodeCellAbandonmentDisposition;
 use crate::runtime::durable::turn_recovery::{
-    DecisionBarrier, RootClosure, abandoned_turn_claim, abandonment_cause,
+    DecisionBarrier, RootClosure, abandoned_turn_claim, abandonment_cause, recover_relay_round,
     recover_root_turn_publication, recovery_required_fold, verdict_closure_at,
     verdict_workflow_closure,
 };
@@ -1240,6 +1240,7 @@ impl PreparedCheckpoint {
         telemetry: &DurabilityCommitTelemetry,
         workflow: WorkflowClosureRuntime<'_>,
         barrier: DecisionBarrier,
+        interrupt: &CancellationToken,
     ) -> Result<Option<RootTurnRecovery>, AgentError> {
         let authority = &mut self.state;
         if let Some(closure) = verdict_workflow_closure(&authority.checkpoint) {
@@ -1274,7 +1275,7 @@ impl PreparedCheckpoint {
             Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => None,
             Err(error) => return Err(error),
         };
-        let Some(closure) = closure else {
+        let Some(mut closure) = closure else {
             return Ok(None);
         };
         let command_id = closure.command_id().clone();
@@ -1290,7 +1291,33 @@ impl PreparedCheckpoint {
                 "root turn recovery scope is not recoverable by this build",
             )
         })?;
-        let checkpoint_id = deterministic_checkpoint_id(branch.lease.owner(), 1)?;
+        let mut checkpoint_id = deterministic_checkpoint_id(branch.lease.owner(), 1)?;
+        if let Some((checkpoint, bundle, head)) = Box::pin(recover_relay_round(
+            WorkflowClosureBranch {
+                store: Arc::clone(&branch.store),
+                store_timeout: branch.store_timeouts.operation,
+                lease: &mut branch.lease,
+                head: branch.head,
+                checkpoint: Arc::clone(&authority.checkpoint),
+                bundle: authority.bundle.clone(),
+            },
+            &closure,
+            workflow.model,
+            workflow.clock,
+            barrier,
+            interrupt,
+        ))
+        .await?
+        {
+            closure = verdict_closure_at(&checkpoint, barrier)?
+                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+            authority.checkpoint = checkpoint;
+            authority.bundle = bundle;
+            branch.head = head;
+        }
+        if checkpoint_id == authority.checkpoint.id() {
+            checkpoint_id = deterministic_checkpoint_id(branch.lease.owner(), 2)?;
+        }
         let (checkpoint, bundle, head) = recover_root_turn_publication(
             &branch.store,
             &mut branch.lease,

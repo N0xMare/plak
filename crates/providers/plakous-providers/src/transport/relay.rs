@@ -37,9 +37,6 @@ mod frames;
 mod resume;
 
 use frames::RelayFrames;
-#[cfg(not(target_arch = "wasm32"))]
-use frames::RelayResponse;
-#[cfg(target_arch = "wasm32")]
 pub use frames::{RelayBodyFrame, RelayResponse};
 
 /// How many times one relay request is prepared again after the gateway
@@ -55,7 +52,6 @@ pub use native::{GatewayEndpoint, InMemoryGateway};
 
 use super::control::Instant;
 use super::host_http;
-#[cfg(target_arch = "wasm32")]
 use super::response_fields::{content_length, validate_response_headers};
 use plakous_model::HttpTransport;
 
@@ -253,6 +249,19 @@ mod test_support {
 }
 
 impl RelayClient {
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            feature = "openai",
+            feature = "xai",
+            feature = "anthropic",
+            feature = "openrouter"
+        )
+    ))]
+    pub(crate) fn journal_protocol(&self) -> bool {
+        self.version.get().copied() == Some(crate::gateway::protocol::PROTOCOL_VERSION)
+    }
+
     pub(crate) const fn is_bound_http(&self) -> bool {
         matches!(self.hop, Carrier::Http { .. })
     }
@@ -495,13 +504,13 @@ impl RelayClient {
                 .map_err(|_| unsent(ErrorKind::Internal, "relay_envelope"))?;
             let mut headers =
                 self.headers(Some(crate::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE));
-            let resume =
+            let (resume, locator) =
                 if version == crate::gateway::protocol::PROTOCOL_VERSION && control.resumable() {
-                    let resume = self.reserve(&hop, &envelope, &control).await?;
+                    let (resume, locator) = self.reserve(&hop, &envelope, &control).await?;
                     resume.mark(&mut headers)?;
-                    Some(resume)
+                    (Some(resume), Some(locator))
                 } else {
-                    None
+                    (None, None)
                 };
             let hop_request = Request::new(
                 Origin::gateway(),
@@ -517,6 +526,23 @@ impl RelayClient {
                     "relay_request",
                 )
             })?;
+            if let Some(fence) = control.dispatch_fence() {
+                let locator = locator
+                    .map(|locator| {
+                        serde_json::to_string(&locator).map(|reference| {
+                            plakous_model::ModelJournalLocator {
+                                deadline_unix_ms: locator.deadline_unix_ms,
+                                reference,
+                                decoder: String::new(),
+                            }
+                        })
+                    })
+                    .transpose()
+                    .map_err(|_| unsent(ErrorKind::Internal, "gateway_reservation"))?;
+                if !fence.acknowledge(locator).await || control.cancellation().is_cancelled() {
+                    return Err(lost(ErrorKind::Cancelled).with_cause("gateway_dispatch_fence"));
+                }
+            }
             let exchange_attempt = RelayAttempt {
                 hop: &hop,
                 request: hop_request,
@@ -532,6 +558,7 @@ impl RelayClient {
                 Answer::Relayed(response) => return Ok(response),
                 Answer::Refused(GatewayRefusal::FenceMoved { facts })
                     if !control.exact_fence()
+                        && control.dispatch_fence().is_none()
                         && attempt < MAX_FENCE_REPREPARATIONS
                         && facts.account == prepared.account =>
                 {
@@ -723,25 +750,20 @@ async fn answer(
                 StatusCode::from_u16(head.status).map_err(|_| lost(ErrorKind::InvalidResponse))?;
             let headers =
                 header_map(&head.headers).ok_or_else(|| lost(ErrorKind::InvalidResponse))?;
-            #[cfg(target_arch = "wasm32")]
-            {
-                validate_response_headers(&headers, limits).map_err(lost)?;
-                if status == StatusCode::SWITCHING_PROTOCOLS {
-                    return Err(lost(ErrorKind::InvalidResponse));
-                }
-                if content_length(&headers).is_some_and(|length| {
-                    length > u64::try_from(limits.max_response_body_bytes).unwrap_or(u64::MAX)
-                }) {
-                    return Err(lost(ErrorKind::LimitExceeded(LimitKind::ResponseBodyBytes)));
-                }
+            validate_response_headers(&headers, limits).map_err(lost)?;
+            if status == StatusCode::SWITCHING_PROTOCOLS {
+                return Err(lost(ErrorKind::InvalidResponse));
+            }
+            if content_length(&headers).is_some_and(|length| {
+                length > u64::try_from(limits.max_response_body_bytes).unwrap_or(u64::MAX)
+            }) {
+                return Err(lost(ErrorKind::LimitExceeded(LimitKind::ResponseBodyBytes)));
             }
             Ok(Answer::Relayed(RelayResponse {
                 status,
                 headers,
                 frames,
-                #[cfg(target_arch = "wasm32")]
                 control: control.clone(),
-                #[cfg(target_arch = "wasm32")]
                 limits: limits.clone(),
             }))
         }

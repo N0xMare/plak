@@ -403,6 +403,25 @@ impl XaiPlatformModel {
 }
 
 impl LanguageModel for XaiPlatformModel {
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: plakous_model::PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(crate::families::responses::recover_responses_round(
+                &self.execution.client,
+                &self.attempt_data,
+                &self.descriptor,
+                prepared,
+                locator,
+                cancellation,
+            ))
+            .await
+        })
+    }
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = self.execution.origin.clone();
         Some(crate::families::responses::bind_reachability_probe(
@@ -475,7 +494,7 @@ impl LanguageModel for XaiPlatformModel {
             revisions().map_err(|_| rejection("xAI Platform revisions are invalid"))?,
         )
         .map_err(|_| rejection("xAI Platform request authority is invalid"))?;
-        prepare(Preparation {
+        let prepared = prepare(Preparation {
             label: "xAI Platform",
             descriptor: &self.descriptor,
             plan,
@@ -493,7 +512,10 @@ impl LanguageModel for XaiPlatformModel {
             clock: Arc::clone(&self.execution.clock),
             service: Arc::clone(&self.service),
             operation_timeout: TIMEOUT,
-        })
+        })?;
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let prepared = prepared.with_deferred_dispatch(self.execution.client.journals_relay());
+        Ok(prepared)
     }
 }
 fn request_policy() -> ResponsesRequestPolicy {

@@ -75,6 +75,7 @@ impl<S: GatewayService> ServerInner<S> {
         peer: &Peer,
         key: Option<&HeaderValue>,
         body: &[u8],
+        try_only: bool,
     ) -> Result<Reply, GatewayRefusal> {
         let authenticate = || {
             self.service
@@ -123,10 +124,15 @@ impl<S: GatewayService> ServerInner<S> {
             Endpoint::Attach => {
                 let attach: Attach = call::decode(body).map_err(|_| journal::refused())?;
                 let journal = self.journal(&attach.transmission, &principal, key)?;
-                tokio::select! {
-                    biased;
-                    () = self.draining.cancelled() => return Err(journal::refused()),
-                    ready = journal.wait_claim(attach.cursor) => ready?,
+                if self.draining.is_cancelled() {
+                    return Err(journal::refused());
+                }
+                if !try_only {
+                    tokio::select! {
+                        biased;
+                        () = self.draining.cancelled() => return Err(journal::refused()),
+                        ready = journal.wait_claim(attach.cursor) => ready?,
+                    }
                 }
                 let current = authenticate()?;
                 let reader = self
@@ -136,7 +142,7 @@ impl<S: GatewayService> ServerInner<S> {
             }
             Endpoint::Cancel => {
                 let id: Transmission = call::decode(body).map_err(|_| journal::refused())?;
-                json_reply(&self.journal(&id, &principal, key)?.cancel()?)
+                json_reply(&self.journal(&id, &principal, key)?.cancel(try_only)?)
             }
             _ => Err(GatewayRefusal::EnvelopeInvalid {}),
         }

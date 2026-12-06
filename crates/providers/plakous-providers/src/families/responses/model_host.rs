@@ -33,6 +33,13 @@ use plakous_model::{
 };
 use tokio::sync::mpsc;
 
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(feature = "openai", feature = "xai", feature = "openrouter")
+))]
+pub(crate) mod journal;
+
 use crate::families::responses::{
     PreparedResponsesAttempt, ResponsesAttempt, ResponsesAttemptError, ResponsesAttemptFuture,
     ResponsesAttemptResponse, ResponsesAttemptService, ResponsesAttemptTerminal,
@@ -69,67 +76,78 @@ impl ResponsesAttemptError {
         else {
             return None;
         };
-        let retryability = retryability_from_facts(self.facts(), self.retry_class());
-        let kind = match class {
-            _ if status.as_u16() == 426
-                && provider.as_ref().is_some_and(|error| {
-                    error.class() == crate::families::responses::ResponsesProviderErrorClass::ClientVersion
-                }) =>
-            {
-                ModelErrorKind::InvalidConfiguration
-            }
-            ResponsesHttpStatusClass::Authentication => ModelErrorKind::Authentication,
-            ResponsesHttpStatusClass::Authorization
-                if provider.as_ref().is_some_and(|provider| {
-                    provider.class() == crate::families::responses::ResponsesProviderErrorClass::ContentRefusal
-                }) =>
-            {
-                ModelErrorKind::Policy
-            }
-            ResponsesHttpStatusClass::Authorization => ModelErrorKind::Authorization,
-            ResponsesHttpStatusClass::RateLimited => ModelErrorKind::RateLimited,
-            ResponsesHttpStatusClass::Quota => ModelErrorKind::QuotaExceeded,
-            ResponsesHttpStatusClass::ContextLimit => ModelErrorKind::ContextLimit,
-            ResponsesHttpStatusClass::Rejected
-                if provider.as_ref().is_some_and(|provider| {
-                    plakous_model::provider_rejection_is_context_overflow(
-                        provider.code(),
-                        provider.message().unwrap_or_default(),
-                    )
-                }) =>
-            {
-                ModelErrorKind::ContextLimit
-            }
-            ResponsesHttpStatusClass::Rejected => ModelErrorKind::InvalidRequest,
-            ResponsesHttpStatusClass::Server | ResponsesHttpStatusClass::WrappedOverload => {
-                ModelErrorKind::Unavailable
-            }
-            ResponsesHttpStatusClass::Unknown => ModelErrorKind::Protocol,
-        };
-        // A definite client-side refusal is permanent for this request even
-        // when the acceptance ledger classified it as pre-acceptance.
-        let retryability = if matches!(
-            kind,
-            ModelErrorKind::Authentication
-                | ModelErrorKind::Authorization
-                | ModelErrorKind::ContextLimit
-                | ModelErrorKind::InvalidConfiguration
-                | ModelErrorKind::InvalidRequest
-                | ModelErrorKind::Policy
-        ) && retryability == ModelRetryability::Exhausted
-        {
-            ModelRetryability::Permanent
-        } else {
-            retryability
-        };
-        Some(contextual_http_error(
+        Some(http_status_error(
             descriptor,
-            kind,
-            retryability,
-            status.as_u16(),
+            *status,
+            *class,
             provider.clone(),
+            retryability_from_facts(self.facts(), self.retry_class()),
         ))
     }
+}
+
+pub(super) fn http_status_error(
+    descriptor: &ResolvedModelDescriptor,
+    status: crate::transport::StatusCode,
+    class: ResponsesHttpStatusClass,
+    provider: Option<crate::families::responses::ResponsesProviderError>,
+    retryability: ModelRetryability,
+) -> ModelError {
+    let kind = match class {
+        _ if status.as_u16() == 426
+            && provider.as_ref().is_some_and(|error| {
+                error.class()
+                    == crate::families::responses::ResponsesProviderErrorClass::ClientVersion
+            }) =>
+        {
+            ModelErrorKind::InvalidConfiguration
+        }
+        ResponsesHttpStatusClass::Authentication => ModelErrorKind::Authentication,
+        ResponsesHttpStatusClass::Authorization
+            if provider.as_ref().is_some_and(|provider| {
+                provider.class()
+                    == crate::families::responses::ResponsesProviderErrorClass::ContentRefusal
+            }) =>
+        {
+            ModelErrorKind::Policy
+        }
+        ResponsesHttpStatusClass::Authorization => ModelErrorKind::Authorization,
+        ResponsesHttpStatusClass::RateLimited => ModelErrorKind::RateLimited,
+        ResponsesHttpStatusClass::Quota => ModelErrorKind::QuotaExceeded,
+        ResponsesHttpStatusClass::ContextLimit => ModelErrorKind::ContextLimit,
+        ResponsesHttpStatusClass::Rejected
+            if provider.as_ref().is_some_and(|provider| {
+                plakous_model::provider_rejection_is_context_overflow(
+                    provider.code(),
+                    provider.message().unwrap_or_default(),
+                )
+            }) =>
+        {
+            ModelErrorKind::ContextLimit
+        }
+        ResponsesHttpStatusClass::Rejected => ModelErrorKind::InvalidRequest,
+        ResponsesHttpStatusClass::Server | ResponsesHttpStatusClass::WrappedOverload => {
+            ModelErrorKind::Unavailable
+        }
+        ResponsesHttpStatusClass::Unknown => ModelErrorKind::Protocol,
+    };
+    // A definite client-side refusal is permanent for this request even
+    // when the acceptance ledger classified it as pre-acceptance.
+    let retryability = if matches!(
+        kind,
+        ModelErrorKind::Authentication
+            | ModelErrorKind::Authorization
+            | ModelErrorKind::ContextLimit
+            | ModelErrorKind::InvalidConfiguration
+            | ModelErrorKind::InvalidRequest
+            | ModelErrorKind::Policy
+    ) && retryability == ModelRetryability::Exhausted
+    {
+        ModelRetryability::Permanent
+    } else {
+        retryability
+    };
+    contextual_http_error(descriptor, kind, retryability, status.as_u16(), provider)
 }
 
 /// Invalid shared model-lifecycle construction.
@@ -298,6 +316,7 @@ where
             deadline,
         )
         .with_ordinary_round(context.ordinary_round())
+        .with_dispatch_fence(&context)
         .with_dispatch_deadlines(
             context.dispatch_timeout().map_or_else(
                 || deadline.saturating_duration_since(Instant::now()),
@@ -315,6 +334,21 @@ where
             }),
         )
         .with_observations(sender);
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let attempt = {
+            let mut attempt = attempt;
+            if context.dispatch_fence().is_some()
+                && let Ok(descriptor) = descriptor.semantic_binding_digest()
+            {
+                attempt.journal_decoder = Some(Arc::new(journal::Decoder {
+                    descriptor,
+                    canonical: canonical.clone(),
+                    hosted_programs: hosted_programs.clone(),
+                    content_filter_retry,
+                }));
+            }
+            attempt
+        };
         let mut operation = service.execute(attempt);
         let first =
             poll_fn(|poll_context| Poll::Ready(operation.as_mut().poll(poll_context))).await;

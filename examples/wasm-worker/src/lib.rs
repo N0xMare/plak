@@ -113,6 +113,15 @@ async fn configured_builder(
     utc: Arc<dyn Clock>,
     local_durability: LocalDurabilityDisposition,
 ) -> Result<AgentBuilder> {
+    configured_builder_with_journal(runtime, utc, local_durability, false).await
+}
+
+async fn configured_builder_with_journal(
+    runtime: Arc<WorkerRuntime>,
+    utc: Arc<dyn Clock>,
+    local_durability: LocalDurabilityDisposition,
+    journal: bool,
+) -> Result<AgentBuilder> {
     let credential = CredentialReference::application("offline-worker-fixture")?;
     let source = Arc::new(static_openai_api_key_source(
         ApiKey::new("offline-fixture-only")?,
@@ -163,6 +172,11 @@ async fn configured_builder(
     )?)
     .configured()
     .await?;
+    let configured = if journal {
+        plakous::sessions::with_journal_fixture(configured)?
+    } else {
+        configured
+    };
     let effective = configured.configuration().effective().behavior();
     let request_policy = AgentRequestPolicy::new(
         GenerationLimits::new(effective.output_bound.bound(), Vec::new())?,
@@ -297,10 +311,12 @@ async fn durable(
             serde_json::json!({"objects": reclaimed.objects(), "bytes": reclaimed.object_bytes()}),
         );
     }
-    let builder = configured_builder(
+    let journal = stage == "journal-takeover";
+    let builder = configured_builder_with_journal(
         runtime.clone(),
         utc.clone(),
         LocalDurabilityDisposition::DurableRequired,
+        journal,
     )
     .await?;
     if stage == "recover" {
@@ -382,7 +398,7 @@ async fn durable(
     let CreateSessionOutcome::Created { session, .. } = created? else {
         return Err("durable genesis did not attach a driver".into());
     };
-    if matches!(stage, "interrupt" | "takeover") {
+    if matches!(stage, "interrupt" | "takeover" | "journal-takeover") {
         let turn = session.agent().prompt("first question").await?;
         wait_for_dispatch(&turn).await?;
         let turn_id = turn.id();
@@ -413,6 +429,46 @@ async fn durable(
             replacement.head_running_turn(cut).await? == Some(turn_id),
             "stale driver changed the head",
         )?;
+        if journal {
+            let OpenSessionOutcome::Opened { session, .. } = replacement
+                .open(OpenSessionRequest::new(
+                    SessionOperationId::new("worker-reattach")?,
+                    cut,
+                    SessionRuntimeBinding::new(
+                        configured_builder_with_journal(
+                            runtime,
+                            utc,
+                            LocalDurabilityDisposition::DurableRequired,
+                            true,
+                        )
+                        .await?,
+                    ),
+                ))
+                .await?
+            else {
+                return Err("journal recovery did not open the reset line".into());
+            };
+            let head = session.locator();
+            require(
+                session.agent().abandoned_turn().is_none(),
+                "journal was abandoned",
+            )?;
+            let readback = first_history(&replacement, head).await?;
+            let FeedTerminalOutcome::Terminal(terminal) = replacement
+                .feed_terminal(FeedTerminalRequest {
+                    session: head.session_id(),
+                    branch: head.branch_id(),
+                    checkpoint: head.checkpoint_id(),
+                    turn_id,
+                })
+                .await?
+            else {
+                return Err("journal recovery omitted the original terminal".into());
+            };
+            completed(terminal.result())?;
+            session.release().await?;
+            return Ok(serde_json::json!({"terminal": "completed", "readback": readback}));
+        }
         let mut recovered = recover_interrupted(
             &replacement,
             configured_builder(runtime, utc, LocalDurabilityDisposition::DurableRequired).await?,

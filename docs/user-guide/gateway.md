@@ -188,8 +188,15 @@ On v3, an ordinary model round can resume delivery after a broken connection
 while both processes stay alive and its in-memory output is still available.
 Reattachment reads the same exchange; it never resends the upstream request.
 Dropping the response detaches it; explicit cancellation is a separate call.
-Paid compaction and account operations are not resumable. A restart does not
-recover a live relay; with no proof of completion, the outcome stays unknown.
+For a round with a durable v3 transmission locator, a restarted line can
+read the original response from the gateway from the beginning. The
+original deadline and the gateway's in-memory retention still apply. This
+does not repeat prior observations, start tools, or send a continuation.
+Paid compaction and account operations are not resumable. A gateway restart
+loses its in-memory journal; without exact evidence the round stays unknown.
+Cold attachment requires a compatible saved decoder. Currently it is
+available on native Responses and direct Anthropic Messages routes; other
+dialects still close an interrupted round as unknown.
 
 ## Client configuration
 

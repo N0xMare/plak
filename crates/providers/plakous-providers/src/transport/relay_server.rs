@@ -599,6 +599,10 @@ impl<S: GatewayService> ServerInner<S> {
             return self.relay(request, principal, version, peer).await;
         }
         let key = key.cloned();
+        let try_only = request
+            .headers()
+            .get("prefer")
+            .is_some_and(|value| value.as_bytes() == b"wait=0");
         let Ok(body) = tokio::time::timeout(
             self.request_body_timeout,
             read_whole(request.into_body(), call::MAX_CALL_BYTES),
@@ -610,7 +614,7 @@ impl<S: GatewayService> ServerInner<S> {
         let body = body?;
         if endpoint.resumable() {
             return self
-                .delivery_control(endpoint, &peer, key.as_ref(), &body)
+                .delivery_control(endpoint, &peer, key.as_ref(), &body, try_only)
                 .await;
         }
         let reply = self

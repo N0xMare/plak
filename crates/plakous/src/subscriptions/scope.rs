@@ -99,6 +99,15 @@ impl LanguageModel for TurnScopedNativeModel {
         Arc::clone(&self.inner).recover_call(request)
     }
 
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: plakous_model::PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Arc::clone(&self.inner).recover_round(prepared, locator, cancellation)
+    }
+
     fn prepare_call(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,

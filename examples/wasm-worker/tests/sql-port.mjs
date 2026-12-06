@@ -81,6 +81,7 @@ async function testSqlPort(bundle) {
     globalThis.fetch = () => { requests++; throw new Error("unexpected dispatch"); };
     const db = new DatabaseSync(":memory:");
     const interrupted = new DatabaseSync(":memory:");
+    const journal = new DatabaseSync(":memory:");
     const chunks = new DatabaseSync(":memory:");
     const saturated = new DatabaseSync(":memory:");
     try {
@@ -179,6 +180,14 @@ async function testSqlPort(bundle) {
         assert.equal(BigInt("0x" + fence()), BigInt("0x" + oldFence) + 1n);
         assert.equal(retirementDelta, 1);
 
+        const reset = new DurableProof(sqlHost(inMemoryStorage(journal), () => {}, () => false).host);
+        const recoveredJournal = JSON.parse(await reset.run("journal-takeover"));
+        assert.deepEqual(recoveredJournal, {
+            terminal: "completed", readback: ["first question", "first café"],
+        });
+        assert.equal(journal.prepare("SELECT epoch FROM runtime_writer").get().epoch, 40);
+        assert.equal(requests, 2);
+
         const chunkStorage = inMemoryStorage(chunks);
         let orphanInjected = false;
         const chunked = new DurableProof(sqlHost(chunkStorage, (sql, bindings) => {
@@ -196,7 +205,7 @@ async function testSqlPort(bundle) {
             async (stage, locator) => JSON.parse(await chunked.run(stage, locator)));
         assert.ok(report.objectBytes > 8 * 1024 * 1024);
         assert.equal(orphanInjected, true);
-        assert.equal(requests, 1);
+        assert.equal(requests, 2);
 
         const full = inMemoryStorage(saturated);
         let threshold, pressured;
@@ -214,11 +223,12 @@ async function testSqlPort(bundle) {
         const settled = JSON.parse(await settlement.run("settlement"));
         assert.ok(settled.feed >= 3);
         assert.equal(pressured, true);
-        assert.equal(requests, 2);
+        assert.equal(requests, 3);
     } finally {
         globalThis.fetch = originalFetch;
         db.close();
         interrupted.close();
+        journal.close();
         chunks.close();
         saturated.close();
     }

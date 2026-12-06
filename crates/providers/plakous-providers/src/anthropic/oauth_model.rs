@@ -35,6 +35,9 @@ use crate::anthropic::{
 };
 use plakous_model::SystemClock;
 
+#[cfg(feature = "gateway-client")]
+use super::journal;
+
 const WIRE_DOMAIN: &[u8] = b"plakous-anthropic/claude-oauth-messages-wire-v1";
 const LOWERING_REVISION: &str = "anthropic.claude.oauth.lowering.2026-10-09.v12";
 const PROJECTION_REVISION: &str = "messages.projection.v3";
@@ -217,6 +220,24 @@ impl ClaudeOAuthLanguageModel {
 }
 
 impl LanguageModel for ClaudeOAuthLanguageModel {
+    #[cfg(feature = "gateway-client")]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(journal::recover(
+                &self.client,
+                self.resolved.descriptor(),
+                prepared,
+                locator,
+                cancellation,
+            ))
+            .await
+        })
+    }
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.resolved.route().origin()).ok()?;
         #[cfg(test)]
@@ -428,11 +449,19 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
         );
         let retry_model = Arc::clone(&self);
         let login_renewed = Arc::clone(&self.login_renewed);
+        #[cfg(feature = "gateway-client")]
+        let decoder = journal::decoder(&client, &prepared)
+            .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
+        #[cfg(feature = "gateway-client")]
+        let deferred = decoder.is_some();
+        #[cfg(not(feature = "gateway-client"))]
+        let deferred = false;
         #[cfg(test)]
         let test_dial_origin = self.test_dial_origin.clone();
-        Ok(PreparedModelCall::new(
-            record,
-            move |call_context: ModelCallContext| {
+        Ok(
+            PreparedModelCall::new(record, move |call_context: ModelCallContext| {
+                #[cfg(feature = "gateway-client")]
+                let call_context = journal::bind_fence(call_context, decoder);
                 Box::pin(async move {
                     let permit = refresh_then_reserve_inference(&credentials, input_bound)
                         .await
@@ -550,8 +579,9 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
                     Ok(Box::pin(futures_util::stream::iter(notice).chain(stream))
                         as plakous_model::ModelStream)
                 })
-            },
-        ))
+            })
+            .with_deferred_dispatch(deferred),
+        )
     }
 }
 

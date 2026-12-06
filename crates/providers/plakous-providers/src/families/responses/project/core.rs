@@ -71,6 +71,10 @@ impl fmt::Debug for CanonicalIdSources {
 
 /// Hard bounds for one stateful Responses-family-to-canonical projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct ProjectorLimits {
     /// Maximum provider events accepted.
     pub max_events: usize,

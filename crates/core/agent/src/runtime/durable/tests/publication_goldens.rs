@@ -234,9 +234,9 @@ async fn recovery_publish_original_code_golden() -> TestResult {
         .await
         .map_err(|error| format!("{label} publish: {error}"))?;
     assert_eq!(store.commit_calls.load(Ordering::Acquire), 1);
-    assert_eq!(
-        fingerprint(&store)?,
-        "b49cb6ee50968e9ec1682c2599de44d7cb4c6fb21a8453e633702bf83331743a"
+    assert_publication_pin(
+        "bfaa16dff8c328c9f4410237562cb4e3abfa47fe766c1a6be11929b1e6b135d7",
+        &fingerprint(&store)?,
     );
     Ok(())
 }
@@ -263,9 +263,17 @@ async fn root_abandonment_original_code_golden() -> TestResult {
     )
     .await?;
     assert_eq!(store.commit_calls.load(Ordering::Acquire), 1);
-    assert_eq!(
-        fingerprint(&store)?,
-        "d0de2b9b18444b98a572256295259805bfa281f93ff92caaadf471bfb12fc3f7"
+    assert_publication_pin(
+        "b37b5feda3f4fcb79f6b12f6aa08c3014c35cc56a2bbe529adf0077e465c6c19",
+        &fingerprint(&store)?,
     );
     Ok(())
+}
+
+pub(super) fn assert_publication_pin(expected: &str, actual: &str) {
+    if std::env::var_os("PLAK_PRINT_RUNTIME_EPOCH_PINS").is_some() {
+        println!("\nRUNTIME_EPOCH_GOLDEN:{expected}:{actual}");
+    } else {
+        assert_eq!(actual, expected);
+    }
 }

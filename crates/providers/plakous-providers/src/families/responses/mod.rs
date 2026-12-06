@@ -70,6 +70,12 @@ mod canonical_host;
 #[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod model_host;
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(feature = "openai", feature = "xai", feature = "openrouter")
+))]
+pub(crate) use model_host::journal::recover_responses_round;
 mod project_host;
 mod request_host;
 mod response_host;

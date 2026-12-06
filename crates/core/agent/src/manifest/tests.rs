@@ -193,14 +193,16 @@ fn assert_operation_round_trips(record: &DurableOperationRecord) -> TestResult {
         components.insert(*digest.bytes(), component.clone());
         Ok::<_, RuntimeManifestError>(digest)
     })?;
-    let decoded = OperationRecordWire::decode(&encode_bundle_operation_record(record)?)?.resolve(
-        |digest| {
-            components
-                .get(digest.bytes())
-                .cloned()
-                .ok_or(RuntimeManifestError::Malformed)
-        },
-    )?;
+    let decoded = OperationRecordWire::decode(
+        &encode_bundle_operation_record(record)?,
+        RUNTIME_FORMAT_EPOCH,
+    )?
+    .resolve(|digest| {
+        components
+            .get(digest.bytes())
+            .cloned()
+            .ok_or(RuntimeManifestError::Malformed)
+    })?;
     assert_eq!(&decoded, record);
     Ok(())
 }
@@ -2975,7 +2977,7 @@ fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
 
 #[test]
 fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestResult {
-    assert_eq!(RUNTIME_FORMAT_EPOCH, 39);
+    assert_eq!(RUNTIME_FORMAT_EPOCH, 40);
     assert_eq!(RUNTIME_LIFECYCLE_CODEC_REVISION, 3);
     let signature = RecoveryHandlerSignature::new;
     let command = RecoveryObligation::new(
@@ -3585,7 +3587,7 @@ fn job_row(number: u32) -> TestResult<JobRow> {
 
 #[test]
 fn quiescent_job_ledger_and_terminal_evidence_round_trip() -> TestResult {
-    assert_eq!(RUNTIME_FORMAT_EPOCH, 39);
+    assert_eq!(RUNTIME_FORMAT_EPOCH, 40);
     let mut manifest = manifest(ProducerProvenance::new("plakous", "jobs", "offline")?, None)?;
     let mut row = job_row(3)?;
     row.terminal = Some(JobTerminal {

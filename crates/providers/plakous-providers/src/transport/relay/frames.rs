@@ -4,13 +4,11 @@ use crate::gateway::protocol::frame::{Frame, FrameDecoder, FrameError, MAX_DATA_
 use bytes::Bytes;
 
 use super::resume::Live;
-#[cfg(target_arch = "wasm32")]
 use super::timeout_at;
 use super::{HopBody, header_map, kind_from_wire};
 use crate::transport::{
     ErrorKind, Failure, HeaderMap, LimitKind, Phase, StatusCode, TransmissionFact,
 };
-#[cfg(target_arch = "wasm32")]
 use crate::transport::{ExchangeControl, Limits, control::Instant};
 
 /// The provider response head and its decoded relay stream.
@@ -18,13 +16,10 @@ pub struct RelayResponse {
     pub(super) status: StatusCode,
     pub(super) headers: HeaderMap,
     pub(super) frames: RelayFrames,
-    #[cfg(target_arch = "wasm32")]
     pub(super) control: ExchangeControl,
-    #[cfg(target_arch = "wasm32")]
     pub(super) limits: Limits,
 }
 
-#[cfg(target_arch = "wasm32")]
 impl RelayResponse {
     /// The upstream status.
     #[must_use]
@@ -63,7 +58,7 @@ impl RelayResponse {
                     return Err(ErrorKind::LimitExceeded(LimitKind::ResponseChunkBytes));
                 }
                 RelayBodyFrame::Trailers(headers) => {
-                    super::validate_response_headers(headers, &self.limits)?
+                    super::validate_response_headers(headers, &self.limits)?;
                 }
                 RelayBodyFrame::Data(_) => {}
             }
@@ -127,12 +122,10 @@ impl RelayFrames {
         self.cut = true;
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(super) const fn is_closed(&self) -> bool {
         self.hop.is_none()
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(super) async fn close(&mut self) {
         if let Some(hop) = self.hop.take() {
             hop.close().await;

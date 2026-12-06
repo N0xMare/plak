@@ -931,6 +931,25 @@ mod shared_host_model {
     }
 
     impl LanguageModel for XaiLanguageModel {
+        #[cfg(feature = "gateway-client")]
+        fn recover_round(
+            self: Arc<Self>,
+            prepared: PreparedCallRecord,
+            locator: plakous_model::ModelJournalLocator,
+            cancellation: plakous_model::CancellationToken,
+        ) -> plakous_model::ModelJournalRecoveryOperation {
+            Box::pin(async move {
+                Box::pin(crate::families::responses::recover_responses_round(
+                    &self.client,
+                    &self.attempt_data,
+                    &self.descriptor,
+                    prepared,
+                    locator,
+                    cancellation,
+                ))
+                .await
+            })
+        }
         fn reference_compaction_trigger(&self) -> Option<u64> {
             self.current_target().ok().and_then(|target| {
                 let descriptor = target.resolved.descriptor();
@@ -1331,6 +1350,10 @@ mod shared_host_model {
             })?;
             let clock = Arc::clone(&self.clock);
             let timeout = self.config.operation_timeout();
+            #[cfg(feature = "gateway-client")]
+            let deferred = self.client.journals_relay();
+            #[cfg(not(feature = "gateway-client"))]
+            let deferred = false;
             Ok(PreparedModelCall::new(record, move |call_context| {
                 Box::pin(async move {
                     let service = Arc::clone(
@@ -1344,7 +1367,8 @@ mod shared_host_model {
                     start_prepared_responses_model_call(execution, service, call_context, deadline)
                         .await
                 })
-            }))
+            })
+            .with_deferred_dispatch(deferred))
         }
     }
 

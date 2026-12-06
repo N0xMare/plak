@@ -29,6 +29,47 @@ pub(super) use headroom::{
     has_operation_headroom,
 };
 mod retirement;
+
+pub(in crate::runtime) fn relay_locator_component(
+    locator: &plakous_model::ModelJournalLocator,
+    budgets: TurnBudgets,
+    over_budget: bool,
+) -> Result<ReconstructiveComponent, AgentError> {
+    if locator.deadline_unix_ms == 0
+        || locator.reference.is_empty()
+        || locator.reference.len() > plakous_model::MAX_PROVIDER_CALL_RECOVERY_LOCATOR_BYTES
+        || locator.decoder.len() > plakous_model::MAX_JOURNAL_DECODER_BYTES
+    {
+        return Err(AgentError::new(
+            AgentErrorKind::Internal,
+            "invalid response journal locator",
+        ));
+    }
+    let bytes = serde_json::to_vec(&(locator, budgets, over_budget)).map_err(|_| {
+        AgentError::new(AgentErrorKind::Internal, "invalid response journal locator")
+    })?;
+    runtime_component(RuntimeComponentKind::Operation, bytes)
+}
+
+pub(in crate::runtime) fn recorded_relay_locator(
+    record: &DurableOperationRecord,
+) -> Result<Option<(plakous_model::ModelJournalLocator, TurnBudgets, bool)>, AgentError> {
+    let Some(component) = record
+        .transitions()
+        .iter()
+        .find_map(crate::DurableOperationTransition::relay_transmission)
+    else {
+        return Ok(None);
+    };
+    let corrupt = || AgentError::from_store(crate::SessionStoreError::corrupt());
+    let (locator, budgets, over_budget) =
+        serde_json::from_slice(component.bytes()).map_err(|_| corrupt())?;
+    if relay_locator_component(&locator, budgets, over_budget).map_err(|_| corrupt())? != *component
+    {
+        return Err(corrupt());
+    }
+    Ok(Some((locator, budgets, over_budget)))
+}
 #[cfg(test)]
 pub(in crate::runtime) use provider_outcome::test_support;
 pub(in crate::runtime) use provider_outcome::{

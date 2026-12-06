@@ -266,7 +266,10 @@ pub(super) fn materialize_operation_tree<'a>(
             return Err(CheckpointBundleError::InvalidTopology);
         }
         let record = index.object(node.record, RuntimeObjectKind::OperationRecord)?;
-        if canonical_operation_wire(&record.canonical_bytes)?.operation_id() != node.key {
+        if canonical_operation_wire(&record.canonical_bytes, record.address.codec_revision())?
+            .operation_id()
+            != node.key
+        {
             return Err(CheckpointBundleError::InvalidTopology);
         }
         summaries.insert(

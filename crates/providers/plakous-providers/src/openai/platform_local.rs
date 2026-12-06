@@ -433,6 +433,25 @@ impl OpenAiPlatformModel {
 }
 
 impl LanguageModel for OpenAiPlatformModel {
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: plakous_model::PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(crate::families::responses::recover_responses_round(
+                &self.client,
+                &self.attempt_data,
+                &self.descriptor,
+                prepared,
+                locator,
+                cancellation,
+            ))
+            .await
+        })
+    }
     #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         Some(self.probe.clone())
@@ -528,7 +547,7 @@ impl LanguageModel for OpenAiPlatformModel {
             semantic_revisions().map_err(|_| rejection("Platform revisions are invalid"))?,
         )
         .map_err(|_| rejection("Platform request authority is invalid"))?;
-        prepare(Preparation {
+        let prepared = prepare(Preparation {
             label: "Platform",
             descriptor: &self.descriptor,
             plan,
@@ -549,7 +568,10 @@ impl LanguageModel for OpenAiPlatformModel {
             clock: Arc::clone(&self.clock),
             service: Arc::clone(&self.service),
             operation_timeout: self.config.operation_timeout(),
-        })
+        })?;
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        let prepared = prepared.with_deferred_dispatch(self.client.journals_relay());
+        Ok(prepared)
     }
 }
 

@@ -20,12 +20,14 @@ mod fold_rows;
 mod in_turn_compaction;
 mod live_cancel;
 mod publication;
+mod relay;
 mod replay;
 mod terminal;
 mod terminal_siblings;
 mod verdict;
 
 pub(in crate::runtime) use publication::recover_root_turn_publication;
+pub(in crate::runtime) use relay::recover_relay_round;
 
 use terminal::{local_terminal_from_ledger, terminal_evidence_fold, terminal_turn_usage};
 

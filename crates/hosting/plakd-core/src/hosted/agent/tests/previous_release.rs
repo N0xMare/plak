@@ -2,6 +2,23 @@
 use plakous::sessions::SessionBackend;
 
 #[cfg(target_os = "linux")]
+#[test]
+fn epoch_38_api_checkpoint_is_outside_the_reader_window() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("runtime.sqlite3");
+    let original = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/hosted/fixtures/runtime-epoch-38/runtime.sqlite3"
+    ));
+    std::fs::write(&database, original)?;
+    std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600))?;
+    assert!(SessionBackend::sqlite(&database).is_err());
+    assert_eq!(std::fs::read(&database)?, original);
+    Ok(())
+}
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn std::error::Error>> {
     use crate::orchestration::protocol::WriterMode;

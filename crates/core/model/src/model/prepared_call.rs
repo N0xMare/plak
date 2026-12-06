@@ -28,6 +28,7 @@ type StartPreparedModelCall =
 pub struct PreparedModelCall {
     record: PreparedCallRecord,
     start: Option<StartPreparedModelCall>,
+    deferred_dispatch: bool,
 }
 
 impl PreparedModelCall {
@@ -51,6 +52,7 @@ impl PreparedModelCall {
         Self {
             record,
             start: Some(Box::new(start)),
+            deferred_dispatch: false,
         }
     }
 
@@ -60,19 +62,39 @@ impl PreparedModelCall {
         &self.record
     }
 
+    /// Marks a call whose transport requests the durable fence before send.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_deferred_dispatch(mut self, deferred_dispatch: bool) -> Self {
+        self.deferred_dispatch = deferred_dispatch;
+        self
+    }
+
+    /// Whether the transport owns the pre-send acknowledgement handshake.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn deferred_dispatch(&self) -> bool {
+        self.deferred_dispatch
+    }
+
     /// Wraps the opaque start future without exposing or rebuilding the call.
     #[must_use]
     pub fn map_start<F>(self, map: F) -> Self
     where
         F: FnOnce(StartModelCall) -> StartModelCall + Send + 'static,
     {
-        let Self { record, mut start } = self;
+        let Self {
+            record,
+            mut start,
+            deferred_dispatch,
+        } = self;
         match start.take() {
             Some(start) => Self::new(record, move |context| {
                 map(events_start_from_semantic(start(context)))
             }),
             None => Self::new(record, move |_| missing_prepared_start()),
         }
+        .with_deferred_dispatch(deferred_dispatch)
     }
 
     /// Wraps the locator-aware start future without projecting control items.
@@ -81,11 +103,16 @@ impl PreparedModelCall {
     where
         F: FnOnce(StartModelCallWithControl) -> StartModelCallWithControl + Send + 'static,
     {
-        let Self { record, mut start } = self;
+        let Self {
+            record,
+            mut start,
+            deferred_dispatch,
+        } = self;
         match start.take() {
             Some(start) => Self::new_with_control(record, move |context| map(start(context))),
             None => Self::new_with_control(record, move |_| missing_prepared_control_start()),
         }
+        .with_deferred_dispatch(deferred_dispatch)
     }
 
     /// Runs prepared-call construction, start, and stream polls inside one
@@ -101,7 +128,11 @@ impl PreparedModelCall {
         F: Fn() -> G + Send + Sync + 'static,
         G: 'static,
     {
-        let Self { record, mut start } = self;
+        let Self {
+            record,
+            mut start,
+            deferred_dispatch,
+        } = self;
         match start.take() {
             Some(start) => {
                 let enter = Arc::new(enter);
@@ -127,6 +158,7 @@ impl PreparedModelCall {
             }
             None => Self::new_with_control(record, move |_| missing_prepared_control_start()),
         }
+        .with_deferred_dispatch(deferred_dispatch)
     }
 
     /// Consumes the sole start capability under attempt-only controls.
@@ -230,6 +262,7 @@ impl fmt::Debug for PreparedModelCall {
             .debug_struct("PreparedModelCall")
             .field("record", &self.record)
             .field("start", &"<one-shot opaque capability>")
+            .field("deferred_dispatch", &self.deferred_dispatch)
             .finish()
     }
 }

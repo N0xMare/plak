@@ -48,6 +48,8 @@ mod dialect;
 mod error;
 mod hosted_support;
 mod http;
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+mod journal;
 mod model;
 #[cfg(feature = "anthropic-native-auth")]
 mod native_auth;

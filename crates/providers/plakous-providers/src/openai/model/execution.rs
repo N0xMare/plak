@@ -18,6 +18,25 @@ use super::{ContextEvidenceClass, NonZeroU32, TEST_OUTPUT_HARD_CAP};
 
 #[cfg(feature = "openai-native-auth")]
 impl LanguageModel for OpenAiLanguageModel {
+    #[cfg(feature = "gateway-client")]
+    fn recover_round(
+        self: Arc<Self>,
+        prepared: PreparedCallRecord,
+        locator: plakous_model::ModelJournalLocator,
+        cancellation: plakous_model::CancellationToken,
+    ) -> plakous_model::ModelJournalRecoveryOperation {
+        Box::pin(async move {
+            Box::pin(crate::families::responses::recover_responses_round(
+                &self.client,
+                &self.attempt_data,
+                &self.descriptor,
+                prepared,
+                locator,
+                cancellation,
+            ))
+            .await
+        })
+    }
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = crate::transport::Origin::parse(
             self.current_target().ok()?.target.route().origin().as_str(),
@@ -414,6 +433,10 @@ impl LanguageModel for OpenAiLanguageModel {
         })?;
         let prepared_execution = prepared_execution.with_content_filter_retry(content_filter_retry);
         let config = self.config;
+        #[cfg(feature = "gateway-client")]
+        let deferred = self.client.journals_relay();
+        #[cfg(not(feature = "gateway-client"))]
+        let deferred = false;
         Ok(PreparedModelCall::new(record, move |call_context| {
             Box::pin(async move {
                 let service = Arc::clone(
@@ -433,6 +456,7 @@ impl LanguageModel for OpenAiLanguageModel {
                 )
                 .await
             })
-        }))
+        })
+        .with_deferred_dispatch(deferred))
     }
 }

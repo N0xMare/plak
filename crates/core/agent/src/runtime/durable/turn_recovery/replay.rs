@@ -211,6 +211,10 @@ pub(super) fn retained_round(record: &DurableOperationRecord) -> Result<bool, Ag
 /// A decision whose consequence was a later dispatch that never happened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum UnsentDecision {
+    /// Recovery consumed the unclaimed transmission.
+    Unclaimed,
+    /// A recovered continuation was never applied or sent.
+    Continue,
     /// `RetryOutputLimit` or `RetryContentFilter`: the decided retry was not
     /// sent.
     Retry,
@@ -237,17 +241,29 @@ pub(in crate::runtime) fn unsent_decision(
     }) {
         return Ok(None);
     }
-    let Some((provider, outcome)) = newest_decision(ledger, turn_id)? else {
+    let Some(provider) = newest_round(ledger, turn_id) else {
         return Ok(None);
     };
+    let relay = crate::runtime::operation_record::recorded_relay_locator(provider)?.is_some();
     let finalized = matches!(provider.state(), DurableOperationState::Finalized(_));
-    let unsent = match outcome.decision {
-        RoundDecision::RetryOutputLimit | RoundDecision::RetryContentFilter if finalized => {
+    let completed = matches!(provider.state(), DurableOperationState::Completed(_));
+    let decision = provider_outcome(provider)?.map(|outcome| outcome.decision);
+    let unsent = match decision {
+        None if relay
+            && matches!(provider.state(), DurableOperationState::ProvenNotDispatched(evidence)
+            if evidence.bytes() == super::relay::UNCLAIMED) =>
+        {
+            UnsentDecision::Unclaimed
+        }
+        Some(RoundDecision::Continue) if relay && completed => UnsentDecision::Continue,
+        Some(RoundDecision::RetryOutputLimit | RoundDecision::RetryContentFilter)
+            if finalized || (relay && completed) =>
+        {
             UnsentDecision::Retry
         }
         // The fold decision leaves P Completed until the fold or the turn's
         // terminal commit finalizes it.
-        RoundDecision::OverflowFold => UnsentDecision::Fold,
+        Some(RoundDecision::OverflowFold) => UnsentDecision::Fold,
         _ => return Ok(None),
     };
     let closed = records.iter().all(|record| {

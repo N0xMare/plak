@@ -171,7 +171,7 @@ impl RuntimeCheckpointCodec {
                         Ordering::Greater => current = node.right,
                         Ordering::Equal => {
                             let object = read(node.record, RuntimeObjectKind::OperationRecord)?;
-                            let wire = OperationRecordWire::decode(object.canonical_bytes())
+                            let wire = OperationRecordWire::decode(object.canonical_bytes(), epoch)
                                 .map_err(|e| error(e.into()))?;
                             if wire.operation_id() != obligation.operation_id() {
                                 return Err(error(CheckpointBundleError::InvalidTopology));
@@ -626,10 +626,12 @@ fn materialize_operation(
     index: &ObjectIndex<'_>,
     object: &RuntimeObject,
 ) -> Result<DurableOperationRecord, CheckpointBundleError> {
-    canonical_operation_wire(&object.canonical_bytes)?.resolve(|digest| {
-        materialize_component(
-            index,
-            component_object_address(digest, object.address.codec_revision())?,
-        )
-    })
+    canonical_operation_wire(&object.canonical_bytes, object.address.codec_revision())?.resolve(
+        |digest| {
+            materialize_component(
+                index,
+                component_object_address(digest, object.address.codec_revision())?,
+            )
+        },
+    )
 }

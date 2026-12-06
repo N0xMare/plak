@@ -145,10 +145,7 @@ async fn predecessor_sealed_sessions_reopen_exactly() -> Result<(), Box<dyn std:
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixtures.join("manifest.json"))?)?;
     assert_eq!(manifest["source_commit"], PREDECESSOR_COMMIT);
-    assert_eq!(
-        manifest["runtime_epoch"],
-        plakous::sessions::RUNTIME_FORMAT_EPOCH
-    );
+    assert_eq!(manifest["runtime_epoch"], 39);
     assert_eq!(
         manifest["runtime_schema"],
         plakous::sessions::RUNTIME_STORE_SCHEMA_VERSION

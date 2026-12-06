@@ -319,6 +319,18 @@ pub(super) fn validate_operation_transitions(
                 if dispatched {
                     return Err(RuntimeManifestError::InvalidLedger);
                 }
+                if let Some(locator) = transition.relay_transmission() {
+                    if !matches!(
+                        kind,
+                        DurableOperationKind::Provider {
+                            root: ModelOperationRoot::Turn(_),
+                            ..
+                        }
+                    ) {
+                        return Err(RuntimeManifestError::InvalidLedger);
+                    }
+                    expect_component(locator, RuntimeComponentKind::Operation)?;
+                }
                 dispatched = true;
             }
             DurableOperationState::Prepared => {}

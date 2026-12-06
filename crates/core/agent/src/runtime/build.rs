@@ -316,6 +316,7 @@ impl AgentBuilder {
             post_compaction_note: None,
             compaction_trigger_percent: None,
             decision_barrier: DecisionBarrier::Restore,
+            recovery_interrupt: plakous_model::CancellationToken::new(),
             model_reresolver: None,
             request_slots: None,
             runner_backend: None,
@@ -584,6 +585,15 @@ impl AgentBuilder {
         cause: crate::runtime::AbandonmentCause,
     ) -> Self {
         self.decision_barrier = DecisionBarrier::Close(cause);
+        self
+    }
+
+    /// Interrupts response-journal reattachment if the opening host stops or
+    /// asks to cancel the interrupted turn before a new driver exists.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_recovery_interrupt(mut self, interrupt: plakous_model::CancellationToken) -> Self {
+        self.recovery_interrupt = interrupt;
         self
     }
 
@@ -1030,6 +1040,7 @@ impl PreparedAgent {
             post_compaction_note: builder.post_compaction_note,
             compaction_trigger_percent: builder.compaction_trigger_percent,
             decision_barrier: builder.decision_barrier,
+            recovery_interrupt: builder.recovery_interrupt,
             request_slots: builder.request_slots,
             model_rebind: builder
                 .model_reresolver
@@ -1062,6 +1073,7 @@ impl PreparedAgent {
             &telemetry,
             workflow,
             self.decision_barrier,
+            &self.recovery_interrupt,
         ))
         .await?;
         if let Some(recovery) = recovery {

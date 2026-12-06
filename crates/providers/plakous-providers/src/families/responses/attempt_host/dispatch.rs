@@ -5,6 +5,12 @@ use crate::exchange::family::{
     pull_body, read_complete_error_body,
 };
 use crate::exchange::{family::Response, time};
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(feature = "openai", feature = "xai", feature = "openrouter")
+))]
+use plakous_model::ResolvedModelDescriptor;
 
 use super::{
     Client, Digest, DigestDomain, FailurePoint, FamilyCoreError, HeaderName, HttpCancellationToken,
@@ -91,8 +97,26 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
         mut response_head_guard,
         ..
     } = prepared;
-    let transport = GenerationTransport::new(&generation, None)
-        .for_round(attempt.ordinary_round, attempt.hard_deadline);
+    let fence = attempt.dispatch_fence.clone();
+    #[cfg(all(
+        feature = "gateway-client",
+        not(target_arch = "wasm32"),
+        any(feature = "openai", feature = "xai", feature = "openrouter")
+    ))]
+    let fence = match (fence, &attempt.journal_decoder) {
+        (Some(fence), Some(decoder)) => Some(super::super::model_host::journal::bind_decoder(
+            &fence,
+            decoder,
+            data.execution,
+            dispatch_binding.request(),
+        )),
+        (fence, _) => fence,
+    };
+    let transport = GenerationTransport::new(&generation, None).for_round(
+        attempt.ordinary_round,
+        attempt.hard_deadline,
+        fence.as_ref(),
+    );
     let http_cancellation = transport.cancellation().clone();
     let revalidation = ResponsesRevalidationRequest {
         authority: &attempt.authority,
@@ -614,6 +638,110 @@ where
 pub(super) struct StreamCollector {
     decoder: ResponsesFamilySseDecoder,
     terminal: Option<RawTerminal>,
+}
+
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(feature = "openai", feature = "xai", feature = "openrouter")
+))]
+pub(in crate::families::responses) async fn decode_journal(
+    mut response: crate::transport::relay::RelayResponse,
+    data: &ResponsesAttemptDialectData,
+    physical: Digest,
+    model: &str,
+    descriptor: &ResolvedModelDescriptor,
+) -> Option<Result<ResponsesAttemptTerminal, plakous_model::ModelError>> {
+    let status = response.status();
+    if status != StatusCode::OK {
+        const MAX_ERROR_BYTES: usize = 256 * 1024;
+        let mut body = Vec::new();
+        while let Some(frame) = response.next_frame().await {
+            if let crate::transport::relay::RelayBodyFrame::Data(bytes) = frame.ok()? {
+                let remaining = MAX_ERROR_BYTES.saturating_sub(body.len());
+                body.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+            }
+        }
+        let provider = (body.len() < MAX_ERROR_BYTES)
+            .then(|| {
+                let value = serde_json::from_slice(&body).ok()?;
+                parse_provider_error_with_policy(
+                    provider_error_object(&value),
+                    data.error_limits,
+                    data.provider_error_policy,
+                )
+                .ok()
+            })
+            .flatten();
+        let class = if provider
+            .as_ref()
+            .is_some_and(|error| error.class() == ResponsesProviderErrorClass::Quota)
+        {
+            ResponsesHttpStatusClass::Quota
+        } else if data.wrapped_overload
+            && status == StatusCode::UNAUTHORIZED
+            && provider.as_ref().is_some_and(wraps_upstream_overload)
+        {
+            ResponsesHttpStatusClass::WrappedOverload
+        } else {
+            classify_status(status)
+        };
+        return Some(Err(super::super::model_host::http_status_error(
+            descriptor,
+            status,
+            class,
+            provider,
+            plakous_model::ModelRetryability::Permanent,
+        )));
+    }
+    let headers = response.headers();
+    let sse = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map_or(data.allow_missing_sse_content_type, |value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+        });
+    if !sse {
+        return None;
+    }
+    let request_id = data
+        .provider_request_id_header
+        .as_ref()
+        .and_then(|name| headers.get(name))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|id| ModelProviderRequestId::new(id).ok());
+    let cutoff = data.stream.typed_terminal_cutoff();
+    let mut collector = StreamCollector::new(data.stream.clone(), data.stream_limits);
+    while let Some(frame) = response.next_frame().await {
+        if let crate::transport::relay::RelayBodyFrame::Data(bytes) = frame.ok()?
+            && !(cutoff && collector.terminal.is_some())
+        {
+            collector.push(&bytes).ok()?;
+        }
+    }
+    let (_, terminal) = collector.finish().ok()?;
+    let binding = data.stream.model_binding();
+    if binding == crate::families::responses::ResponseModelBinding::ExactRequest
+        && terminal
+            .response_model()
+            .is_some_and(|actual| actual != model)
+    {
+        return None;
+    }
+    let terminal_bytes = serde_json::to_vec(terminal.native()).ok()?;
+    let digest = Digest::sha256(
+        DigestDomain::ProviderOperation,
+        TERMINAL_RESPONSE_DIGEST_REVISION,
+        &[b"responses-terminal-native-json-v2", &terminal_bytes],
+    )
+    .ok()?;
+    let request = ResponsesProviderRequestBinding::new(physical, digest, request_id).ok()?;
+    project_terminal(terminal, &data.replay, data.storage, request, binding)
+        .ok()
+        .map(Ok)
 }
 
 impl StreamCollector {

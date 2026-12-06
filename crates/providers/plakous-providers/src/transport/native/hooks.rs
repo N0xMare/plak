@@ -22,6 +22,19 @@ pub(in crate::transport) type HookFuture<'a, T> = Pin<Box<dyn Future<Output = T>
 
 /// Takes a client's whole exchange instead of its own connections.
 pub(in crate::transport) trait Relay: Send + Sync {
+    #[cfg(all(
+        feature = "gateway-client",
+        any(
+            feature = "openai",
+            feature = "xai",
+            feature = "anthropic",
+            feature = "openrouter"
+        )
+    ))]
+    fn gateway(&self) -> Option<&crate::transport::relay::RelayClient> {
+        None
+    }
+
     /// Performs the exchange under the client's `limits`, applying the
     /// client's gateway-hop `faults` to each relay request it sends.
     fn execute<'a>(

@@ -26,7 +26,6 @@ const MAX_FRAMES: usize = 64 * 1024;
 const RESERVATION_LIFETIME: Duration = Duration::from_secs(30);
 pub(super) const PRODUCER_LIFETIME: Duration = Duration::from_secs(20 * 60);
 const RETENTION: Duration = Duration::from_secs(5 * 60);
-const DELIVERY_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub(super) struct Records(Arc<Table>);
@@ -138,7 +137,6 @@ struct State {
     frames: Vec<(u64, Bytes)>,
     end: u64,
     terminal: Option<Charge>,
-    release_at: Option<Clock>,
 }
 
 #[derive(Default)]
@@ -148,7 +146,6 @@ enum StatePhase {
     Active,
     Cancelled,
     Ended(Clock),
-    Delivered(Clock),
     Purged,
 }
 
@@ -238,8 +235,7 @@ impl Journal {
                 match state.phase {
                     StatePhase::Active => None,
                     StatePhase::Reserved | StatePhase::Cancelled => Some(self.expires),
-                    StatePhase::Ended(at) => Some(state.release_at.unwrap_or(at)),
-                    StatePhase::Delivered(at) => Some(at),
+                    StatePhase::Ended(at) => Some(at),
                     StatePhase::Purged => break,
                 }
             };
@@ -256,7 +252,7 @@ impl Journal {
                     // A claim or an End may win against the reservation timer.
                     let expired = match state.phase {
                         StatePhase::Reserved | StatePhase::Cancelled => Clock::now() >= self.expires,
-                        StatePhase::Ended(at) | StatePhase::Delivered(at) => Clock::now() >= at,
+                        StatePhase::Ended(at) => Clock::now() >= at,
                         StatePhase::Active => false,
                         StatePhase::Purged => true,
                     };
@@ -264,11 +260,6 @@ impl Journal {
                         timed_out = !matches!(state.phase, StatePhase::Purged);
                         Self::purge(&mut state);
                         break;
-                    }
-                    if let StatePhase::Ended(at) = state.phase
-                        && state.release_at.is_some_and(|release| Clock::now() >= release)
-                    {
-                        Self::release_frames(&mut state, at);
                     }
                 }
                 () = changed => {}
@@ -283,12 +274,6 @@ impl Journal {
         state.phase = StatePhase::Purged;
         state.frames = Vec::new();
         state.terminal = None;
-    }
-
-    fn release_frames(state: &mut State, expires: Clock) {
-        state.frames = Vec::new();
-        state.release_at = None;
-        state.phase = StatePhase::Delivered(expires);
     }
 
     pub(super) fn authorized(&self, caller: &str, key: Key) -> bool {
@@ -322,9 +307,7 @@ impl Journal {
         }
         match state.phase {
             StatePhase::Reserved if Clock::now() < self.expires => Ok(()),
-            StatePhase::Active | StatePhase::Ended(_) | StatePhase::Delivered(_) => {
-                Err(GatewayRefusal::AlreadyClaimed {})
-            }
+            StatePhase::Active | StatePhase::Ended(_) => Err(GatewayRefusal::AlreadyClaimed {}),
             _ => Err(refused()),
         }
     }
@@ -345,7 +328,7 @@ impl Journal {
         Ok((Producer(self.clone()), self.reader(&mut state, 0)))
     }
 
-    pub(super) fn cancel(&self) -> Result<Cancelled, GatewayRefusal> {
+    pub(super) fn cancel(&self, unclaimed_only: bool) -> Result<Cancelled, GatewayRefusal> {
         let mut state = lock(&self.state);
         if self.cut.is_cancelled() {
             return Err(refused());
@@ -357,13 +340,12 @@ impl Journal {
                 self.changed.notify_waiters();
                 Ok(Cancelled::NotStarted)
             }
-            StatePhase::Active => {
+            StatePhase::Active if !unclaimed_only => {
                 self.cancel.cancel();
                 Ok(Cancelled::Claimed)
             }
-            StatePhase::Ended(at) | StatePhase::Delivered(at) if Clock::now() < at => {
-                Ok(Cancelled::Claimed)
-            }
+            StatePhase::Active => Ok(Cancelled::Claimed),
+            StatePhase::Ended(at) if Clock::now() < at => Ok(Cancelled::Claimed),
             _ => Err(refused()),
         };
         drop(state);
@@ -377,16 +359,13 @@ impl Journal {
         let mut state = lock(&self.state);
         let available = match state.phase {
             StatePhase::Active => true,
-            StatePhase::Ended(at) | StatePhase::Delivered(at) => Clock::now() < at,
+            StatePhase::Ended(at) => Clock::now() < at,
             _ => false,
         };
         if !available || self.cut.is_cancelled() || Clock::now() >= self.deadline {
             return Err(refused());
         }
         let index = if cursor == state.end {
-            if let StatePhase::Ended(at) = state.phase {
-                Self::release_frames(&mut state, at);
-            }
             state.frames.len()
         } else {
             state
@@ -394,7 +373,6 @@ impl Journal {
                 .binary_search_by_key(&cursor, |(offset, _)| *offset)
                 .map_err(|_| refused())?
         };
-        state.release_at = None;
         let reader = self.reader(&mut state, index);
         drop(state);
         (self.audit)(DeliveryEvent::Reattach);
@@ -451,12 +429,12 @@ impl Reader {
         loop {
             let changed = self.journal.changed.notified();
             {
-                let mut state = lock(&self.journal.state);
+                let state = lock(&self.journal.state);
                 if state.generation != self.generation
                     || self.journal.cut.is_cancelled()
                     || match state.phase {
                         StatePhase::Purged => true,
-                        StatePhase::Ended(at) | StatePhase::Delivered(at) => Clock::now() >= at,
+                        StatePhase::Ended(at) => Clock::now() >= at,
                         _ => false,
                     }
                 {
@@ -467,13 +445,8 @@ impl Reader {
                     self.index += 1;
                     return Some(bytes);
                 }
-                if let StatePhase::Ended(at) = state.phase
-                    && state.release_at.is_none()
-                {
-                    // Pulling End into the HTTP writer is not delivery proof.
-                    state.release_at = Some((Clock::now() + DELIVERY_GRACE).min(at));
-                    self.journal.changed.notify_waiters();
-                }
+                // Even a fully delivered End is not proof the runtime committed
+                // the response. Keep offset zero available until expiry.
                 if !matches!(state.phase, StatePhase::Active) {
                     return None;
                 }

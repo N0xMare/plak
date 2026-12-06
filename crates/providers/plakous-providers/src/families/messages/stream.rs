@@ -168,6 +168,10 @@ fn invalid_response(message: impl Into<String>) -> MessagesStreamError {
 
 /// Exact dialect values supplied by an integration to neutral projection.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct MessagesStreamDialectHooks {
     programmatic_tool: Option<ProgrammaticToolHooks>,
     extensions: MessagesStreamExtensions,
@@ -175,6 +179,10 @@ pub struct MessagesStreamDialectHooks {
 
 /// Closed additive stream grammar selected by a Messages dialect.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub enum MessagesStreamExtensions {
     /// Base Messages semantics without dialect-specific extensions.
     #[default]
@@ -185,6 +193,10 @@ pub enum MessagesStreamExtensions {
     OpenRouterV1,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 struct ProgrammaticToolHooks {
     caller: String,
     namespace: NamespaceId,
@@ -245,6 +257,60 @@ pub struct PreparedMessagesStreamBinding {
     expected_container: Option<String>,
 }
 impl PreparedMessagesStreamBinding {
+    #[cfg(all(
+        feature = "gateway-client",
+        feature = "anthropic",
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn journal_config(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&(
+            self.request_policy.journal_policy(),
+            &self.tool_ownership,
+            &self.dialect,
+            &self.active_artifact_lineage,
+            &self.expected_container,
+        ))
+    }
+
+    #[cfg(all(
+        feature = "gateway-client",
+        feature = "anthropic",
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn from_journal_config(
+        data: &str,
+        projection: &plakous_model::PreparedModelProjection,
+        descriptor: &plakous_model::ResolvedModelDescriptor,
+    ) -> Option<Self> {
+        type ToolCaller = (Vec<String>, String, NamespaceId);
+        type JournalConfig = (
+            (
+                super::request::MessagesRequestPolicyInput,
+                Option<ToolCaller>,
+            ),
+            ToolOwnership,
+            MessagesStreamDialectHooks,
+            super::artifact::MessagesArtifactLineage,
+            Option<String>,
+        );
+        let ((input, caller), tools, dialect, lineage, container) =
+            serde_json::from_str::<JournalConfig>(data).ok()?;
+        if input.protocol != *descriptor.protocol()
+            || input.descriptor_binding != projection.descriptor_binding()
+            || input.semantic_descriptor_binding != descriptor.semantic_binding_digest().ok()?
+        {
+            return None;
+        }
+        let mut policy = MessagesRequestPolicy::new(input);
+        if let Some((request, response, namespace)) = caller {
+            policy = policy.with_programmatic_tool_calling(request, response, namespace);
+        }
+        Some(
+            Self::new(policy, projection.plan(), tools, dialect)
+                .with_active_artifact_lineage(container, Some(lineage)),
+        )
+    }
+
     /// Creates an exact neutral stream binding.
     pub fn new(
         request_policy: MessagesRequestPolicy,

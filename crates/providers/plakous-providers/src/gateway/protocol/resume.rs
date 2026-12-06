@@ -1,6 +1,6 @@
 //! V3 single-use reservations and live delivery controls.
 
-use super::{GatewayAccount, HexDigest, UuidText};
+use super::{GatewayAccount, HexDigest, UuidText, envelope::ExpectedFence};
 
 /// Optional v3 relay header, carrying `instance.id`. Never log its value.
 pub const TRANSMISSION_HEADER: &str = "plak-gateway-transmission";
@@ -34,6 +34,27 @@ pub struct Transmission {
     pub instance: UuidText,
     /// Server-issued, single-use id.
     pub id: UuidText,
+}
+
+/// Durable non-secret locator for one v3 relay exchange. The transmission is
+/// only a reference; the gateway still requires the original caller authority.
+#[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayTransmission {
+    /// Protocol of the recorded exchange.
+    pub protocol: u16,
+    /// Exact gateway instance and reservation.
+    pub transmission: Transmission,
+    /// Custodied account.
+    pub account: GatewayAccount,
+    /// Admitted account binding and credential generation.
+    pub expected: ExpectedFence,
+    /// Relay operation identity.
+    pub operation: UuidText,
+    /// Physical attempt within the relay operation.
+    pub attempt: u32,
+    /// Original absolute deadline, in Unix milliseconds.
+    pub deadline_unix_ms: u64,
 }
 
 /// Attaches to a live transmission.

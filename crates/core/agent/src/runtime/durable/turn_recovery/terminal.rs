@@ -445,7 +445,12 @@ pub(super) fn terminal_turn_usage(
                 ..
             } => {
                 let outcome = provider_outcome(record)?;
-                if !dispatched(record) && outcome.is_none() {
+                if (!dispatched(record) && outcome.is_none())
+                    || matches!(record.state(),
+                        DurableOperationState::ProvenNotDispatched(evidence)
+                        | DurableOperationState::Finalized(evidence)
+                            if evidence.bytes() == super::relay::UNCLAIMED)
+                {
                     continue;
                 }
                 let reported = outcome.and_then(|outcome| outcome.usage);

@@ -44,6 +44,10 @@ const SYNTHETIC_BLOCK_BASE: u32 = u32::MAX;
 
 /// Canonical interpretation of one advertised Responses tool definition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 #[non_exhaustive]
 pub enum ResponsesCanonicalToolKind {
     /// JSON function arguments.
@@ -54,6 +58,10 @@ pub enum ResponsesCanonicalToolKind {
 
 /// Closed runtime owner data for a canonical Responses tool call.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 #[non_exhaustive]
 pub enum ResponsesCanonicalToolOwner {
     /// Execute through the local Plakous tool runtime.
@@ -75,6 +83,10 @@ impl ResponsesCanonicalToolOwner {
 
 /// One admitted provider-neutral tool fact used by canonical projection.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct ResponsesCanonicalTool {
     name: ToolName,
     kind: ResponsesCanonicalToolKind,
@@ -159,6 +171,10 @@ impl ResponsesCanonicalTool {
 
 /// Closed optional canonical surfaces for one admitted Responses dialect.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct ResponsesCanonicalPolicy {
     enabled: u8,
 }
@@ -246,6 +262,10 @@ impl ResponsesCanonicalPolicy {
 
 /// Immutable provider-neutral facts for Responses-to-canonical projection.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct ResponsesCanonicalDialectData {
     expected_model: ModelId,
     model_binding: crate::families::responses::ResponseModelBinding,
@@ -552,6 +572,10 @@ enum ObservationItemKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 struct HostedProgramFact {
     item_id: String,
     fingerprint: String,
@@ -564,6 +588,10 @@ struct HostedProgramFact {
 /// name only the program call ID; this prevents a loose caller string from
 /// becoming continuation authority.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "gateway-client",
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct ResponsesHostedProgramContext {
     live: BTreeMap<String, HostedProgramFact>,
     seen: BTreeSet<String>,

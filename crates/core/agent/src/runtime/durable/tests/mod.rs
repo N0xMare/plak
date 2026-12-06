@@ -73,6 +73,7 @@ mod placement_hold;
 mod process_notices;
 #[path = "../provider_outcome_tests.rs"]
 mod provider_outcome_tests;
+mod relay_recovery;
 #[path = "../reresolution_tests.rs"]
 mod reresolution_tests;
 mod residency;
