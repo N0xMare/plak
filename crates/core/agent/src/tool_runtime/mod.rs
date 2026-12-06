@@ -3,7 +3,9 @@
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use scheduler::Instant;
 
 use futures_util::FutureExt;
 use futures_util::future::{Either, select};
@@ -134,51 +136,25 @@ fn default_tool_tasks() -> Arc<dyn ToolTaskOwner> {
 
 #[cfg(target_arch = "wasm32")]
 fn default_tool_timer() -> Arc<dyn ToolTimer> {
-    Arc::new(NoToolServices)
+    Arc::new(ScopedToolTimer)
 }
 
 #[cfg(target_arch = "wasm32")]
 fn default_tool_tasks() -> Arc<dyn ToolTaskOwner> {
-    Arc::new(NoToolServices)
+    Arc::new(task::ExecutorToolTaskOwner::default())
 }
 
 #[cfg(target_arch = "wasm32")]
-struct NoToolServices;
+struct ScopedToolTimer;
 
+// Wasm tool deadlines sleep on the scoped host runtime.
 #[cfg(target_arch = "wasm32")]
-impl ToolTimer for NoToolServices {
-    fn sleep_until(&self, _: Instant) -> ToolTimerFuture {
-        // No admitted tool operation can wait on this timer.
-        Box::pin(std::future::pending())
+impl ToolTimer for ScopedToolTimer {
+    fn sleep_until(&self, deadline: Instant) -> ToolTimerFuture {
+        Box::pin(plakous_model::local_runtime::sleep_until(deadline))
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl ToolTaskOwner for NoToolServices {
-    fn spawn(&self, _: ToolTaskFuture) -> Result<ToolTaskHandle, ToolRuntimeError> {
-        Err(ToolDispatchError::new(
-            ToolRuntimeErrorKind::Execution,
-            "host has no tool task authority",
-        )
-        .into_portable())
-    }
-
-    fn status(&self) -> ToolTaskOwnerStatus {
-        ToolTaskOwnerStatus::default().with_closed(true)
-    }
-
-    fn request_abort_all(&self) -> usize {
-        0
-    }
-
-    fn drain(&self) -> ToolTaskDrain {
-        Box::pin(std::future::ready(self.status()))
-    }
-
-    fn shutdown(&self) -> ToolTaskDrain {
-        self.drain()
-    }
-}
 
 /// Drop guard for one entry in the bounded live-attempt table.
 ///

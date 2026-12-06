@@ -693,9 +693,10 @@ impl AgentBuilder {
 
     /// The executor this builder's agent runs on.
     pub(crate) fn executor(&self) -> Result<crate::executor::Executor, AgentError> {
+        // Wasm hosts run host-executed local tools without a workspace
+        // backend; composition, jobs, runners and hosted tools stay native.
         #[cfg(target_arch = "wasm32")]
-        if !self.tools.is_empty()
-            || self.local_composition.is_some()
+        if self.local_composition.is_some()
             || self.job_host.is_some()
             || self.runner_backend.is_some()
             || self.local_daemon.is_some()
@@ -708,7 +709,7 @@ impl AgentBuilder {
         {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
-                "this host supports text sessions without tools only",
+                "this host supports local tools without a workspace backend only",
             ));
         }
         match &self.runtime {

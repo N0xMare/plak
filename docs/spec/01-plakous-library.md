@@ -166,7 +166,9 @@ The example-only direct wasm Responses lane accepts host HTTP. The bridge
 pulls one chunk at a time, drops the exchange on abandonment, does not infer
 unsent from failed Fetch, and refuses a generation requiring a new connection
 if the host cannot force it. It issues no probe or side request and admits no
-tools.
+tools. A wasm agent otherwise admits host-executed local tools; it has no
+workspace backend, so local composition, jobs, runners, daemons and
+provider-hosted tools stay native-only.
 
 An agent uses its supplied runtime or the Tokio handle current at build
 (required for that default), also from outside Tokio for job stop. Drivers,
