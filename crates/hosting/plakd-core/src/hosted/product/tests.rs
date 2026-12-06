@@ -4,6 +4,7 @@ use std::path::Path;
 use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed::FeedSeq};
 use plakous_host_protocol::topology::WriterMode;
 
+use crate::hosted::binding::{CompositionSelection, TargetSelection};
 use crate::hosted::cloud::sql::{self, Bind, NativeDatabase, Sql};
 use crate::hosted::sessions::SessionNode;
 use crate::hosted::sessions::projector::{Lane, RowKey, SubmissionKind};
@@ -96,8 +97,8 @@ async fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, Stri
         source_session_id: None,
         source_operation_id: None,
         locator: Some(root_locator),
-        composition: Default::default(),
-        target: Default::default(),
+        composition: CompositionSelection::default(),
+        target: TargetSelection::default(),
         frozen_tools: None,
         carry_intent: None,
         node: SessionNode::genesis(ROOT),
