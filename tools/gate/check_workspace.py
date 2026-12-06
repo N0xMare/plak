@@ -205,8 +205,8 @@ PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner",)
 PORTABLE_FEATURE_LIBRARIES = (
     ("plakous-providers", "gateway-protocol"),
     ("plakous", "gateway-client"),
-    ("plakous-providers", "gateway-client,anthropic,openai-compat,openrouter,xai"),
-    ("plakous", "gateway-client,anthropic,openai-compat,openrouter,xai"),
+    ("plakous-providers", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
+    ("plakous", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
 )
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(

@@ -6,6 +6,20 @@ import { installGatewayBinding } from "./gateway.mjs";
 import { testTree } from "./tree-proof.mjs";
 
 let gatewayInstalled = false;
+const gatewayKey = "offline-gateway-fixture";
+
+function useGateway(binding) {
+    if (!gatewayInstalled) {
+        installGatewayBinding(binding);
+        gatewayInstalled = true;
+    }
+}
+
+function gatewayCounts(binding) {
+    return binding.fetch("http://gateway.invalid/fixture-counts", {
+        redirect: "manual", headers: { "plak-gateway-key": gatewayKey },
+    });
+}
 
 export default {
     async fetch(request, env) {
@@ -29,19 +43,13 @@ export default {
         try {
             initSync({module: wasm});
             if (path !== "/proof") {
-                if (!gatewayInstalled) {
-                    installGatewayBinding(env.GATEWAY);
-                    gatewayInstalled = true;
-                }
-                const key = "offline-gateway-fixture";
+                useGateway(env.GATEWAY);
                 if (path === "/provider-proof") {
-                    await run_provider_proof(key);
-                    return env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
-                        redirect: "manual", headers: { "plak-gateway-key": key },
-                    });
+                    await run_provider_proof(gatewayKey);
+                    return gatewayCounts(env.GATEWAY);
                 }
-                const version = await gateway_version(key);
-                await run_gateway_proof(key);
+                const version = await gateway_version(gatewayKey);
+                await run_gateway_proof(gatewayKey);
                 return Response.json({ version, relayed: true });
             }
             return new Response(await run_proof(), { headers: { "content-type": "application/json" } });
@@ -68,7 +76,8 @@ export class DurableTreeProof {
 }
 
 export class DurableSessionProof {
-    constructor(state) {
+    constructor(state, env) {
+        this.gateway = env.GATEWAY;
         this.storage = state.storage;
         this.injectedCheckpointFailures = 0;
         const {host, metrics} = sqlHost(this.storage, (statement, bindings) => {
@@ -98,6 +107,13 @@ export class DurableSessionProof {
         this.stage = stage;
         try {
             const proof = await this.ready;
+            if (stage === "gateway") {
+                useGateway(this.gateway);
+                const turn = JSON.parse(await proof.run_gateway(gatewayKey));
+                const report = await gatewayCounts(this.gateway);
+                if (!report.ok) throw new Error("missing gateway fixture counts");
+                return Response.json({ ...turn, relay: await report.json() });
+            }
             const run = async (stage, locator) => JSON.parse(await proof.run(stage, locator));
             if (stage === "chunks") {
                 return Response.json(await checkChunks(sql, run));

@@ -820,6 +820,8 @@ pub mod openai {
         ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
     };
     pub use plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub use plakous_providers::openai::OPENAI_PLATFORM_ORIGIN;
     pub use plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION;
     #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::openai::list_openai_api_models;
@@ -1016,7 +1018,7 @@ pub mod openrouter {
         /// # Errors
         ///
         /// Returns a safe connection error when the route or transport is invalid.
-        #[doc(hidden)]
+        #[cfg_attr(not(target_arch = "wasm32"), doc(hidden))]
         pub fn connect_with_retention_in(
             custody: &crate::custody::Custody,
             key_source: Arc<OpenRouterKeySource>,

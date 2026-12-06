@@ -44,6 +44,12 @@ frames, returns provider authentication failures, and checks explicit
 cancellation of each live transmission as well as Anthropic and xAI deadlines.
 It does not test a deployed VPC tunnel.
 
+The durable gateway stage installs the service binding in the Durable Object
+isolate and uses `OpenAiPlatformModel::with_gateway` with a custodied key
+source. It completes a turn, reads back committed history and feed, and
+checks that the fake gateway saw one exact Responses exchange and direct
+outbound Fetch saw none.
+
 When workspace package versions change, refresh the example lockfile from the
 repository root without updating unrelated dependencies:
 

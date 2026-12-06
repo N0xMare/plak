@@ -703,6 +703,54 @@ pub use plakous::model::now_unix_millis
 pub use plakous::model::now_unix_secs
 pub use plakous::model::sha256_bytes
 pub use plakous::model::sha256_hex
+pub mod plakous::openai
+pub use plakous::openai::ApiKey
+pub use plakous::openai::CODEX_HOSTED_RETRIEVAL
+pub use plakous::openai::CodexSubscriptionRouteConfig
+pub use plakous::openai::CredentialAuthorityId
+pub use plakous::openai::CredentialReference
+pub use plakous::openai::EndpointOrigin
+pub use plakous::openai::OPENAI_API_HOSTED_RETRIEVAL
+pub use plakous::openai::OPENAI_CHATGPT_ORIGIN
+pub use plakous::openai::OPENAI_CODEX_RESPONSES_PATH
+pub use plakous::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS
+pub use plakous::openai::OPENAI_PLATFORM_ORIGIN
+pub use plakous::openai::OPENAI_RESPONSES_ADAPTER_REVISION
+pub use plakous::openai::OpenAiAccessMode
+pub use plakous::openai::OpenAiApiKeyRequest
+pub use plakous::openai::OpenAiApiModel
+pub use plakous::openai::OpenAiApiModelStatus
+pub use plakous::openai::OpenAiAuthError
+pub use plakous::openai::OpenAiConfigError
+pub use plakous::openai::OpenAiError
+pub use plakous::openai::OpenAiErrorPhase
+pub use plakous::openai::OpenAiKeyGeneration
+pub use plakous::openai::OpenAiKeySource
+pub use plakous::openai::OpenAiListedModel
+pub use plakous::openai::OpenAiPlatformBuildError
+pub use plakous::openai::OpenAiPlatformConfigurationAuthority
+pub use plakous::openai::OpenAiPlatformModel
+pub use plakous::openai::OpenAiPlatformModelBuilder
+pub use plakous::openai::OpenAiPlatformModelFacts
+pub use plakous::openai::OpenAiPlatformRouteConfig
+pub use plakous::openai::OpenAiProjectId
+pub use plakous::openai::OpenAiRetryClass
+pub use plakous::openai::OpenAiRoute
+pub use plakous::openai::OpenAiTarget
+pub use plakous::openai::PlatformProjectPolicy
+pub use plakous::openai::PlatformStoragePolicy
+pub use plakous::openai::ResponsesProviderConfigurationError
+pub use plakous::openai::ResponsesStreamLimitError
+pub use plakous::openai::ResponsesStreamLimits
+pub use plakous::openai::Routability
+pub use plakous::openai::StandardOpenAiHttpBuildError
+pub use plakous::openai::StandardOpenAiHttpConfig
+pub use plakous::openai::StaticOpenAiKeySource
+pub use plakous::openai::accept_openai_listed_models
+pub use plakous::openai::openai_api_bundled_listing
+pub use plakous::openai::openai_api_key_fingerprint
+pub use plakous::openai::openai_api_models
+pub use plakous::openai::static_openai_api_key_source
 pub mod plakous::openai_compat
 pub use plakous::openai_compat::ApiKey
 pub use plakous::openai_compat::BuildError
@@ -26061,6 +26109,8 @@ impl core::cmp::PartialEq for plakous_providers::auth::api_key::ApiKeyError
 pub fn plakous_providers::auth::api_key::ApiKeyError::eq(&self, &Self) -> bool
 impl core::convert::From<plakous_providers::auth::api_key::ApiKeyError> for plakous_providers::anthropic::AnthropicError
 pub fn plakous_providers::anthropic::AnthropicError::from(plakous_providers::auth::api_key::ApiKeyError) -> Self
+impl core::convert::From<plakous_providers::auth::api_key::ApiKeyError> for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::from(plakous_providers::auth::api_key::ApiKeyError) -> Self
 impl core::convert::From<plakous_providers::auth::api_key::ApiKeyError> for plakous_providers::openrouter::OpenRouterAuthError
 pub fn plakous_providers::openrouter::OpenRouterAuthError::from(plakous_providers::auth::api_key::ApiKeyError) -> Self
 impl core::convert::From<plakous_providers::auth::api_key::ApiKeyError> for plakous_providers::xai::XaiPlatformBuildError
@@ -26251,6 +26301,10 @@ impl plakous_providers::auth::api_key::ApiKeyRequest for plakous_providers::anth
 pub fn plakous_providers::anthropic::AnthropicApiKeyRequest::credential_reference(&self) -> core::option::Option<&str>
 pub fn plakous_providers::anthropic::AnthropicApiKeyRequest::origin(&self) -> &str
 pub fn plakous_providers::anthropic::AnthropicApiKeyRequest::provider(&self) -> plakous_providers::auth::api_key::CredentialProviderTag
+impl plakous_providers::auth::api_key::ApiKeyRequest for plakous_providers::openai::OpenAiApiKeyRequest<'_>
+pub fn plakous_providers::openai::OpenAiApiKeyRequest<'_>::credential_reference(&self) -> core::option::Option<&str>
+pub fn plakous_providers::openai::OpenAiApiKeyRequest<'_>::origin(&self) -> &str
+pub fn plakous_providers::openai::OpenAiApiKeyRequest<'_>::provider(&self) -> plakous_providers::auth::api_key::CredentialProviderTag
 impl plakous_providers::auth::api_key::ApiKeyRequest for plakous_providers::openrouter::OpenRouterApiKeySelection
 pub fn plakous_providers::openrouter::OpenRouterApiKeySelection::credential_reference(&self) -> core::option::Option<&str>
 pub fn plakous_providers::openrouter::OpenRouterApiKeySelection::origin(&self) -> &str
@@ -32218,32 +32272,34 @@ impl core::panic::unwind_safe::UnwindSafe for plakous_providers::families::respo
 pub plakous_providers::families::responses::ResponsesProviderConfigurationError::Identity
 pub plakous_providers::families::responses::ResponsesProviderConfigurationError::PolicyMismatch(&'static str)
 pub plakous_providers::families::responses::ResponsesProviderConfigurationError::ProviderConfiguration(plakous_model::configuration::ProviderConfigurationError)
-impl core::clone::Clone for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::clone(&self) -> Self
-impl core::clone::TrivialClone for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::cmp::Eq for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::assert_fields_are_eq(&self)
-impl core::cmp::PartialEq for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::eq(&self, &Self) -> bool
-impl core::convert::From<plakous_model::configuration::ProviderConfigurationError> for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::from(plakous_model::configuration::ProviderConfigurationError) -> Self
-impl core::convert::From<plakous_providers::families::responses::ResponsesProviderConfigurationError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
-pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_providers::families::responses::ResponsesProviderConfigurationError) -> Self
-impl core::error::Error for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for plakous_providers::families::responses::ResponsesProviderConfigurationError
-pub fn plakous_providers::families::responses::ResponsesProviderConfigurationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::marker::StructuralPartialEq for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::marker::Freeze for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::marker::Send for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::marker::Sync for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::marker::Unpin for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::marker::UnsafeUnpin for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::families::responses::ResponsesProviderConfigurationError
-impl core::panic::unwind_safe::UnwindSafe for plakous_providers::families::responses::ResponsesProviderConfigurationError
+impl core::clone::Clone for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::cmp::Eq for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::eq(&self, &Self) -> bool
+impl core::convert::From<plakous_model::configuration::ProviderConfigurationError> for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::from(plakous_model::configuration::ProviderConfigurationError) -> Self
+impl core::convert::From<plakous_providers::openai::ResponsesProviderConfigurationError> for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::from(plakous_providers::openai::ResponsesProviderConfigurationError) -> Self
+impl core::convert::From<plakous_providers::openai::ResponsesProviderConfigurationError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
+pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_providers::openai::ResponsesProviderConfigurationError) -> Self
+impl core::error::Error for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Freeze for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Send for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Sync for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Unpin for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ResponsesProviderConfigurationError
 #[non_exhaustive] pub enum plakous_providers::families::responses::ResponsesProviderErrorClass
 pub plakous_providers::families::responses::ResponsesProviderErrorClass::Authentication
 pub plakous_providers::families::responses::ResponsesProviderErrorClass::ClientVersion
@@ -34333,9 +34389,9 @@ pub const plakous_providers::families::responses::RESPONSES_FAMILY_POLICY_COMPIL
 pub const plakous_providers::families::responses::RESPONSES_FAMILY_POLICY_SCHEMA_REVISION: u32
 pub const plakous_providers::families::responses::RESPONSES_REQUEST_POLICY_EXECUTION_REVISION: u32
 pub fn plakous_providers::families::responses::canonical_local_tools(&plakous_model::request::ModelRequest) -> alloc::vec::Vec<plakous_providers::families::responses::ResponsesCanonicalTool>
-pub fn plakous_providers::families::responses::compile_provider_configuration(&plakous_model::configuration::SelectedProviderConfiguration, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::configuration::ResolvedProviderAuthorityBinding, plakous_providers::families::responses::ResponsesRequestPolicy) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::families::responses::ResponsesProviderConfigurationError>
-pub fn plakous_providers::families::responses::compile_provider_configuration_with_implementation(&plakous_model::configuration::SelectedProviderConfiguration, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::configuration::ModelImplementationIdentity, plakous_model::configuration::ResolvedProviderAuthorityBinding, plakous_providers::families::responses::ResponsesRequestPolicy) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::families::responses::ResponsesProviderConfigurationError>
-pub fn plakous_providers::families::responses::compile_provider_configuration_with_implementation_and_router_policy(&plakous_model::configuration::SelectedProviderConfiguration, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::configuration::ModelImplementationIdentity, plakous_model::configuration::ResolvedProviderAuthorityBinding, plakous_providers::families::responses::ResponsesRequestPolicy, core::option::Option<&plakous_providers::families::responses::ResponsesRouterPolicy>) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::families::responses::ResponsesProviderConfigurationError>
+pub fn plakous_providers::families::responses::compile_provider_configuration(&plakous_model::configuration::SelectedProviderConfiguration, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::configuration::ResolvedProviderAuthorityBinding, plakous_providers::families::responses::ResponsesRequestPolicy) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
+pub fn plakous_providers::families::responses::compile_provider_configuration_with_implementation(&plakous_model::configuration::SelectedProviderConfiguration, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::configuration::ModelImplementationIdentity, plakous_model::configuration::ResolvedProviderAuthorityBinding, plakous_providers::families::responses::ResponsesRequestPolicy) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
+pub fn plakous_providers::families::responses::compile_provider_configuration_with_implementation_and_router_policy(&plakous_model::configuration::SelectedProviderConfiguration, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::configuration::ModelImplementationIdentity, plakous_model::configuration::ResolvedProviderAuthorityBinding, plakous_providers::families::responses::ResponsesRequestPolicy, core::option::Option<&plakous_providers::families::responses::ResponsesRouterPolicy>) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
 pub fn plakous_providers::families::responses::function_call_item(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> serde_json::value::Value
 pub fn plakous_providers::families::responses::function_call_output_item(impl core::convert::Into<alloc::string::String>, serde_json::value::Value) -> serde_json::value::Value
 pub fn plakous_providers::families::responses::input_text_part(impl core::convert::Into<alloc::string::String>) -> serde_json::value::Value
@@ -34356,7 +34412,7 @@ pub fn plakous_providers::families::responses::project_canonical_terminal_with_h
 pub fn plakous_providers::families::responses::reasoning_object(core::option::Option<plakous_providers::families::responses::ReasoningEffortWire>, &str) -> serde_json::value::Value
 pub fn plakous_providers::families::responses::seal_responses_family_artifact(plakous_providers::families::responses::ResponsesSealedArtifactCandidate, &plakous_model::descriptor::ValidatedRequestPlan, plakous_model::history::view::CanonicalItemPrefixIdentity, plakous_providers::families::responses::ResponsesArtifactBinding, plakous_model::identity::Timestamp) -> core::result::Result<plakous_model::event::SealedFamilyArtifactCandidate, plakous_providers::families::responses::ResponsesProjectError>
 pub fn plakous_providers::families::responses::start_prepared_responses_model_call<D, G>(plakous_providers::families::responses::PreparedResponsesModelExecution, alloc::sync::Arc<plakous_providers::families::responses::ResponsesAttemptService<D, G>>, plakous_model::model::ModelCallContext, plakous_model::runtime::local::Instant) -> plakous_model::model::StartModelCall where D: core::marker::Send + core::marker::Sync + 'static, G: core::marker::Send + 'static
-pub fn plakous_providers::families::responses::validate_supported_family_policy(&plakous_model::identity::ModelFamilyId, &plakous_model::configuration::FamilyPolicyEnvelope) -> core::result::Result<(), plakous_providers::families::responses::ResponsesProviderConfigurationError>
+pub fn plakous_providers::families::responses::validate_supported_family_policy(&plakous_model::identity::ModelFamilyId, &plakous_model::configuration::FamilyPolicyEnvelope) -> core::result::Result<(), plakous_providers::openai::ResponsesProviderConfigurationError>
 pub type plakous_providers::families::responses::ResponsesAttemptBinding = plakous_providers::exchange::attempt::AttemptBinding<plakous_providers::families::responses::ResponsesOperationBinding, plakous_model::identity::AttemptId>
 pub type plakous_providers::families::responses::ResponsesAttemptFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_providers::families::responses::ResponsesAttemptResponse, plakous_providers::families::responses::ResponsesAttemptError>> + core::marker::Send)>>
 pub type plakous_providers::families::responses::ResponsesFamilyStreamEvent = plakous_providers::families::responses::ResponsesStreamEventKind<plakous_providers::families::responses::ResponsesResponse, plakous_providers::families::responses::ResponsesProviderError>
@@ -36224,6 +36280,943 @@ pub const plakous_providers::gateway::protocol::RELAY_REQUEST_CONTENT_TYPE: &str
 pub const plakous_providers::gateway::protocol::SUPPORTED_VERSIONS: &[u16]
 pub const plakous_providers::gateway::protocol::VERSIONS_PATH: &str
 pub fn plakous_providers::gateway::protocol::negotiate(&[u16], &[u16]) -> core::option::Option<u16>
+pub mod plakous_providers::openai
+pub enum plakous_providers::openai::AccessMode
+pub plakous_providers::openai::AccessMode::CodexSubscription
+pub plakous_providers::openai::AccessMode::LocalFixture
+pub plakous_providers::openai::AccessMode::PlatformApi
+impl core::clone::Clone for plakous_providers::openai::AccessMode
+pub fn plakous_providers::openai::AccessMode::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::AccessMode
+impl core::cmp::Eq for plakous_providers::openai::AccessMode
+impl core::cmp::PartialEq for plakous_providers::openai::AccessMode
+pub fn plakous_providers::openai::AccessMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::AccessMode
+pub fn plakous_providers::openai::AccessMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::AccessMode
+impl core::marker::StructuralPartialEq for plakous_providers::openai::AccessMode
+impl core::marker::Freeze for plakous_providers::openai::AccessMode
+impl core::marker::Send for plakous_providers::openai::AccessMode
+impl core::marker::Sync for plakous_providers::openai::AccessMode
+impl core::marker::Unpin for plakous_providers::openai::AccessMode
+impl core::marker::UnsafeUnpin for plakous_providers::openai::AccessMode
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::AccessMode
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::AccessMode
+#[non_exhaustive] pub enum plakous_providers::openai::AuthError
+pub plakous_providers::openai::AuthError::AuthorizationAlreadyResolved
+pub plakous_providers::openai::AuthError::BindingMismatch
+pub plakous_providers::openai::AuthError::InferenceClassLimit
+pub plakous_providers::openai::AuthError::InferenceClassLimit::allowance: u32
+pub plakous_providers::openai::AuthError::InferenceClassLimit::reserved: u32
+pub plakous_providers::openai::AuthError::InferenceInputLimit
+pub plakous_providers::openai::AuthError::NoActivePhysicalRequest
+pub plakous_providers::openai::AuthError::SourceFailure
+pub plakous_providers::openai::AuthError::Unavailable
+impl core::clone::Clone for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::eq(&self, &Self) -> bool
+impl core::convert::From<plakous_providers::auth::api_key::ApiKeyError> for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::from(plakous_providers::auth::api_key::ApiKeyError) -> Self
+impl core::error::Error for plakous_providers::openai::AuthError
+impl core::fmt::Debug for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::AuthError
+pub fn plakous_providers::openai::AuthError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::AuthError
+impl core::marker::Freeze for plakous_providers::openai::AuthError
+impl core::marker::Send for plakous_providers::openai::AuthError
+impl core::marker::Sync for plakous_providers::openai::AuthError
+impl core::marker::Unpin for plakous_providers::openai::AuthError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::AuthError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::AuthError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::AuthError
+#[non_exhaustive] pub enum plakous_providers::openai::ConfigError
+pub plakous_providers::openai::ConfigError::BindingDigest
+pub plakous_providers::openai::ConfigError::EmptyField(&'static str)
+pub plakous_providers::openai::ConfigError::ExcludedConformanceClaim
+pub plakous_providers::openai::ConfigError::FixtureClaimRequiresOfflineTarget
+pub plakous_providers::openai::ConfigError::ForeignPlan
+pub plakous_providers::openai::ConfigError::InvalidCredentialAuthority
+pub plakous_providers::openai::ConfigError::InvalidCredentialReference
+pub plakous_providers::openai::ConfigError::InvalidOrigin
+pub plakous_providers::openai::ConfigError::InvalidProjectId
+pub plakous_providers::openai::ConfigError::InvalidToolChoice
+pub plakous_providers::openai::ConfigError::LocalFixtureContext
+pub plakous_providers::openai::ConfigError::MaximumOutputTokensExceeded
+pub plakous_providers::openai::ConfigError::NativeTargetRequiresCatalogWitness
+pub plakous_providers::openai::ConfigError::NonFixtureOfflineClaim
+pub plakous_providers::openai::ConfigError::NonLocalFixtureOrigin
+pub plakous_providers::openai::ConfigError::NonOfficialCodexSubscriptionOrigin
+pub plakous_providers::openai::ConfigError::NonOfficialPlatformOrigin
+pub plakous_providers::openai::ConfigError::NonRoutableTarget
+pub plakous_providers::openai::ConfigError::PlatformManifestBinding
+pub plakous_providers::openai::ConfigError::PlatformTargetRequiresManifestWitness
+pub plakous_providers::openai::ConfigError::ProtocolMismatch
+pub plakous_providers::openai::ConfigError::RoutableCapabilityEvidenceExpired
+pub plakous_providers::openai::ConfigError::RoutableCapabilityRequiresRouteEvidence
+pub plakous_providers::openai::ConfigError::RouteMismatch
+pub plakous_providers::openai::ConfigError::StreamingConformanceRequired
+pub plakous_providers::openai::ConfigError::SubscriptionCredentialUnavailable
+pub plakous_providers::openai::ConfigError::SubscriptionOAuthRequired
+pub plakous_providers::openai::ConfigError::UnknownConformanceClaim
+pub plakous_providers::openai::ConfigError::UnknownPlatformManifestTuple
+pub plakous_providers::openai::ConfigError::UnsupportedReasoningBudget
+pub plakous_providers::openai::ConfigError::UnsupportedReasoningEffort
+pub plakous_providers::openai::ConfigError::UnsupportedToolForm
+impl core::clone::Clone for plakous_providers::openai::ConfigError
+pub fn plakous_providers::openai::ConfigError::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::ConfigError
+pub fn plakous_providers::openai::ConfigError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::ConfigError
+pub fn plakous_providers::openai::ConfigError::eq(&self, &Self) -> bool
+impl core::convert::From<plakous_providers::openai::ConfigError> for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::from(plakous_providers::openai::ConfigError) -> Self
+impl core::error::Error for plakous_providers::openai::ConfigError
+impl core::fmt::Debug for plakous_providers::openai::ConfigError
+pub fn plakous_providers::openai::ConfigError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::ConfigError
+pub fn plakous_providers::openai::ConfigError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ConfigError
+impl core::marker::Freeze for plakous_providers::openai::ConfigError
+impl core::marker::Send for plakous_providers::openai::ConfigError
+impl core::marker::Sync for plakous_providers::openai::ConfigError
+impl core::marker::Unpin for plakous_providers::openai::ConfigError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ConfigError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ConfigError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ConfigError
+pub enum plakous_providers::openai::ConformanceStatus
+pub plakous_providers::openai::ConformanceStatus::Excluded
+pub plakous_providers::openai::ConformanceStatus::Supported
+pub plakous_providers::openai::ConformanceStatus::Unknown
+impl core::clone::Clone for plakous_providers::openai::ConformanceStatus
+pub fn plakous_providers::openai::ConformanceStatus::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::ConformanceStatus
+impl core::cmp::Eq for plakous_providers::openai::ConformanceStatus
+impl core::cmp::PartialEq for plakous_providers::openai::ConformanceStatus
+pub fn plakous_providers::openai::ConformanceStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::ConformanceStatus
+pub fn plakous_providers::openai::ConformanceStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::ConformanceStatus
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ConformanceStatus
+impl core::marker::Freeze for plakous_providers::openai::ConformanceStatus
+impl core::marker::Send for plakous_providers::openai::ConformanceStatus
+impl core::marker::Sync for plakous_providers::openai::ConformanceStatus
+impl core::marker::Unpin for plakous_providers::openai::ConformanceStatus
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ConformanceStatus
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ConformanceStatus
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ConformanceStatus
+#[non_exhaustive] pub enum plakous_providers::openai::ErrorPhase
+pub plakous_providers::openai::ErrorPhase::Authentication
+pub plakous_providers::openai::ErrorPhase::Connect
+pub plakous_providers::openai::ErrorPhase::FirstEvent
+pub plakous_providers::openai::ErrorPhase::Request
+pub plakous_providers::openai::ErrorPhase::Stream
+pub plakous_providers::openai::ErrorPhase::Terminal
+impl core::clone::Clone for plakous_providers::openai::ErrorPhase
+pub fn plakous_providers::openai::ErrorPhase::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::ErrorPhase
+impl core::cmp::Eq for plakous_providers::openai::ErrorPhase
+impl core::cmp::PartialEq for plakous_providers::openai::ErrorPhase
+pub fn plakous_providers::openai::ErrorPhase::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::ErrorPhase
+pub fn plakous_providers::openai::ErrorPhase::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::ErrorPhase
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ErrorPhase
+impl core::marker::Freeze for plakous_providers::openai::ErrorPhase
+impl core::marker::Send for plakous_providers::openai::ErrorPhase
+impl core::marker::Sync for plakous_providers::openai::ErrorPhase
+impl core::marker::Unpin for plakous_providers::openai::ErrorPhase
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ErrorPhase
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ErrorPhase
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ErrorPhase
+#[non_exhaustive] pub enum plakous_providers::openai::OpenAiApiModelStatus
+pub plakous_providers::openai::OpenAiApiModelStatus::NeedsReview(alloc::string::String)
+pub plakous_providers::openai::OpenAiApiModelStatus::NotCodingModel(alloc::string::String)
+pub plakous_providers::openai::OpenAiApiModelStatus::Usable
+impl core::clone::Clone for plakous_providers::openai::OpenAiApiModelStatus
+pub fn plakous_providers::openai::OpenAiApiModelStatus::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::OpenAiApiModelStatus
+pub fn plakous_providers::openai::OpenAiApiModelStatus::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiApiModelStatus
+pub fn plakous_providers::openai::OpenAiApiModelStatus::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::OpenAiApiModelStatus
+pub fn plakous_providers::openai::OpenAiApiModelStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiApiModelStatus
+impl core::marker::Freeze for plakous_providers::openai::OpenAiApiModelStatus
+impl core::marker::Send for plakous_providers::openai::OpenAiApiModelStatus
+impl core::marker::Sync for plakous_providers::openai::OpenAiApiModelStatus
+impl core::marker::Unpin for plakous_providers::openai::OpenAiApiModelStatus
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiApiModelStatus
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiApiModelStatus
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiApiModelStatus
+#[non_exhaustive] pub enum plakous_providers::openai::OpenAiPlatformBuildError
+pub plakous_providers::openai::OpenAiPlatformBuildError::Configuration
+pub plakous_providers::openai::OpenAiPlatformBuildError::NonLocalAuthority
+pub plakous_providers::openai::OpenAiPlatformBuildError::NonProductionAuthority
+pub plakous_providers::openai::OpenAiPlatformBuildError::Policy(plakous_providers::openai::ResponsesProviderConfigurationError)
+pub plakous_providers::openai::OpenAiPlatformBuildError::SharedBinding
+impl core::clone::Clone for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::cmp::Eq for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::eq(&self, &Self) -> bool
+impl core::convert::From<plakous_providers::openai::OpenAiPlatformBuildError> for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::from(plakous_providers::openai::OpenAiPlatformBuildError) -> Self
+impl core::convert::From<plakous_providers::openai::ResponsesProviderConfigurationError> for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::from(plakous_providers::openai::ResponsesProviderConfigurationError) -> Self
+impl core::error::Error for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::marker::Freeze for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformBuildError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformBuildError
+pub enum plakous_providers::openai::OpenAiPlatformModelFacts
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt56Luna
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt56Sol
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt56Terra
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt62Astra
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt62Sol
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt6Luna
+pub plakous_providers::openai::OpenAiPlatformModelFacts::Gpt6Sol
+impl plakous_providers::openai::OpenAiPlatformModelFacts
+pub const plakous_providers::openai::OpenAiPlatformModelFacts::ALL: [Self; 7]
+pub const fn plakous_providers::openai::OpenAiPlatformModelFacts::context_window(self) -> u64
+pub fn plakous_providers::openai::OpenAiPlatformModelFacts::from_model_id(&str) -> core::option::Option<Self>
+pub const fn plakous_providers::openai::OpenAiPlatformModelFacts::max_output_tokens(self) -> u32
+pub const fn plakous_providers::openai::OpenAiPlatformModelFacts::model_id(self) -> &'static str
+pub const fn plakous_providers::openai::OpenAiPlatformModelFacts::profile_id(self) -> &'static str
+impl core::clone::Clone for plakous_providers::openai::OpenAiPlatformModelFacts
+pub fn plakous_providers::openai::OpenAiPlatformModelFacts::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::cmp::Eq for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiPlatformModelFacts
+pub fn plakous_providers::openai::OpenAiPlatformModelFacts::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::OpenAiPlatformModelFacts
+pub fn plakous_providers::openai::OpenAiPlatformModelFacts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::marker::Freeze for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformModelFacts
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformModelFacts
+#[non_exhaustive] pub enum plakous_providers::openai::OpenAiPlatformResolveError
+pub plakous_providers::openai::OpenAiPlatformResolveError::Binding(plakous_model::configuration::ProviderConfigurationError)
+pub plakous_providers::openai::OpenAiPlatformResolveError::Configuration(plakous_providers::openai::ConfigError)
+pub plakous_providers::openai::OpenAiPlatformResolveError::Execution(plakous_providers::openai::OpenAiPlatformBuildError)
+pub plakous_providers::openai::OpenAiPlatformResolveError::Runtime(plakous_model::model::authority::RuntimeModelAuthorityError)
+impl core::convert::From<plakous_model::configuration::ProviderConfigurationError> for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::from(plakous_model::configuration::ProviderConfigurationError) -> Self
+impl core::convert::From<plakous_model::model::authority::RuntimeModelAuthorityError> for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::from(plakous_model::model::authority::RuntimeModelAuthorityError) -> Self
+impl core::convert::From<plakous_providers::openai::ConfigError> for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::from(plakous_providers::openai::ConfigError) -> Self
+impl core::convert::From<plakous_providers::openai::OpenAiPlatformBuildError> for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::from(plakous_providers::openai::OpenAiPlatformBuildError) -> Self
+impl core::error::Error for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::OpenAiPlatformResolveError
+pub fn plakous_providers::openai::OpenAiPlatformResolveError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for plakous_providers::openai::OpenAiPlatformResolveError
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformResolveError
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformResolveError
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformResolveError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformResolveError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformResolveError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformResolveError
+pub enum plakous_providers::openai::PlatformProjectPolicy
+pub plakous_providers::openai::PlatformProjectPolicy::DefaultProject
+pub plakous_providers::openai::PlatformProjectPolicy::Project(plakous_providers::openai::OpenAiProjectId)
+impl core::clone::Clone for plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::PlatformProjectPolicy::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::PlatformProjectPolicy::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::PlatformProjectPolicy::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::PlatformProjectPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::PlatformProjectPolicy
+impl serde_core::ser::Serialize for plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::PlatformProjectPolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::PlatformProjectPolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::PlatformProjectPolicy
+impl core::marker::Send for plakous_providers::openai::PlatformProjectPolicy
+impl core::marker::Sync for plakous_providers::openai::PlatformProjectPolicy
+impl core::marker::Unpin for plakous_providers::openai::PlatformProjectPolicy
+impl core::marker::UnsafeUnpin for plakous_providers::openai::PlatformProjectPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::PlatformProjectPolicy
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::PlatformProjectPolicy
+pub enum plakous_providers::openai::PlatformStoragePolicy
+pub plakous_providers::openai::PlatformStoragePolicy::Stateless
+pub plakous_providers::openai::PlatformStoragePolicy::StoreResponses
+impl core::clone::Clone for plakous_providers::openai::PlatformStoragePolicy
+pub fn plakous_providers::openai::PlatformStoragePolicy::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::PlatformStoragePolicy
+impl core::cmp::Eq for plakous_providers::openai::PlatformStoragePolicy
+impl core::cmp::PartialEq for plakous_providers::openai::PlatformStoragePolicy
+pub fn plakous_providers::openai::PlatformStoragePolicy::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::PlatformStoragePolicy
+pub fn plakous_providers::openai::PlatformStoragePolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::PlatformStoragePolicy
+impl core::marker::StructuralPartialEq for plakous_providers::openai::PlatformStoragePolicy
+impl serde_core::ser::Serialize for plakous_providers::openai::PlatformStoragePolicy
+pub fn plakous_providers::openai::PlatformStoragePolicy::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::PlatformStoragePolicy
+pub fn plakous_providers::openai::PlatformStoragePolicy::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::PlatformStoragePolicy
+impl core::marker::Send for plakous_providers::openai::PlatformStoragePolicy
+impl core::marker::Sync for plakous_providers::openai::PlatformStoragePolicy
+impl core::marker::Unpin for plakous_providers::openai::PlatformStoragePolicy
+impl core::marker::UnsafeUnpin for plakous_providers::openai::PlatformStoragePolicy
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::PlatformStoragePolicy
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::PlatformStoragePolicy
+#[non_exhaustive] pub enum plakous_providers::openai::ResponsesFeature
+pub plakous_providers::openai::ResponsesFeature::Approvals
+pub plakous_providers::openai::ResponsesFeature::Citations
+pub plakous_providers::openai::ResponsesFeature::ClientFunctionCalls
+pub plakous_providers::openai::ResponsesFeature::Compaction
+pub plakous_providers::openai::ResponsesFeature::Conversations
+pub plakous_providers::openai::ResponsesFeature::CustomToolCalls
+pub plakous_providers::openai::ResponsesFeature::FullOutputReplay
+pub plakous_providers::openai::ResponsesFeature::HostedTools
+pub plakous_providers::openai::ResponsesFeature::HttpSse
+pub plakous_providers::openai::ResponsesFeature::ImageInput
+pub plakous_providers::openai::ResponsesFeature::IncompleteResponse
+pub plakous_providers::openai::ResponsesFeature::MessageOutput
+pub plakous_providers::openai::ResponsesFeature::NativeOptions
+pub plakous_providers::openai::ResponsesFeature::ParallelFunctionCalls
+pub plakous_providers::openai::ResponsesFeature::PreviousResponseId
+pub plakous_providers::openai::ResponsesFeature::ProgrammaticCallers
+pub plakous_providers::openai::ResponsesFeature::PromptCaching
+pub plakous_providers::openai::ResponsesFeature::ReasoningOutput
+pub plakous_providers::openai::ResponsesFeature::RefusalOutput
+pub plakous_providers::openai::ResponsesFeature::StructuredOutput
+pub plakous_providers::openai::ResponsesFeature::UnknownOutputItems
+pub plakous_providers::openai::ResponsesFeature::WebSocket
+impl core::clone::Clone for plakous_providers::openai::ResponsesFeature
+pub fn plakous_providers::openai::ResponsesFeature::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::ResponsesFeature
+impl core::cmp::Eq for plakous_providers::openai::ResponsesFeature
+impl core::cmp::Ord for plakous_providers::openai::ResponsesFeature
+pub fn plakous_providers::openai::ResponsesFeature::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for plakous_providers::openai::ResponsesFeature
+pub fn plakous_providers::openai::ResponsesFeature::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for plakous_providers::openai::ResponsesFeature
+pub fn plakous_providers::openai::ResponsesFeature::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for plakous_providers::openai::ResponsesFeature
+pub fn plakous_providers::openai::ResponsesFeature::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for plakous_providers::openai::ResponsesFeature
+pub fn plakous_providers::openai::ResponsesFeature::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for plakous_providers::openai::ResponsesFeature
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ResponsesFeature
+impl core::marker::Freeze for plakous_providers::openai::ResponsesFeature
+impl core::marker::Send for plakous_providers::openai::ResponsesFeature
+impl core::marker::Sync for plakous_providers::openai::ResponsesFeature
+impl core::marker::Unpin for plakous_providers::openai::ResponsesFeature
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ResponsesFeature
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ResponsesFeature
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ResponsesFeature
+#[non_exhaustive] pub enum plakous_providers::openai::ResponsesProviderConfigurationError
+pub plakous_providers::openai::ResponsesProviderConfigurationError::Identity
+pub plakous_providers::openai::ResponsesProviderConfigurationError::PolicyMismatch(&'static str)
+pub plakous_providers::openai::ResponsesProviderConfigurationError::ProviderConfiguration(plakous_model::configuration::ProviderConfigurationError)
+impl core::clone::Clone for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::cmp::Eq for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::eq(&self, &Self) -> bool
+impl core::convert::From<plakous_model::configuration::ProviderConfigurationError> for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::from(plakous_model::configuration::ProviderConfigurationError) -> Self
+impl core::convert::From<plakous_providers::openai::ResponsesProviderConfigurationError> for plakous_providers::openai::OpenAiPlatformBuildError
+pub fn plakous_providers::openai::OpenAiPlatformBuildError::from(plakous_providers::openai::ResponsesProviderConfigurationError) -> Self
+impl core::convert::From<plakous_providers::openai::ResponsesProviderConfigurationError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
+pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_providers::openai::ResponsesProviderConfigurationError) -> Self
+impl core::error::Error for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::ResponsesProviderConfigurationError
+pub fn plakous_providers::openai::ResponsesProviderConfigurationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Freeze for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Send for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Sync for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::Unpin for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ResponsesProviderConfigurationError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ResponsesProviderConfigurationError
+#[non_exhaustive] pub enum plakous_providers::openai::RetryClass
+pub plakous_providers::openai::RetryClass::BeforeAcceptance
+pub plakous_providers::openai::RetryClass::Never
+pub plakous_providers::openai::RetryClass::OperationOwnedDuplicateRisk
+pub plakous_providers::openai::RetryClass::ProviderTransient
+impl core::clone::Clone for plakous_providers::openai::RetryClass
+pub fn plakous_providers::openai::RetryClass::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::RetryClass
+impl core::cmp::Eq for plakous_providers::openai::RetryClass
+impl core::cmp::PartialEq for plakous_providers::openai::RetryClass
+pub fn plakous_providers::openai::RetryClass::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::RetryClass
+pub fn plakous_providers::openai::RetryClass::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::RetryClass
+impl core::marker::StructuralPartialEq for plakous_providers::openai::RetryClass
+impl core::marker::Freeze for plakous_providers::openai::RetryClass
+impl core::marker::Send for plakous_providers::openai::RetryClass
+impl core::marker::Sync for plakous_providers::openai::RetryClass
+impl core::marker::Unpin for plakous_providers::openai::RetryClass
+impl core::marker::UnsafeUnpin for plakous_providers::openai::RetryClass
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::RetryClass
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::RetryClass
+pub enum plakous_providers::openai::Routability
+pub plakous_providers::openai::Routability::NonRoutable
+pub plakous_providers::openai::Routability::Routable
+impl core::clone::Clone for plakous_providers::openai::Routability
+pub fn plakous_providers::openai::Routability::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::Routability
+impl core::cmp::Eq for plakous_providers::openai::Routability
+impl core::cmp::PartialEq for plakous_providers::openai::Routability
+pub fn plakous_providers::openai::Routability::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::Routability
+pub fn plakous_providers::openai::Routability::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::Routability
+impl core::marker::StructuralPartialEq for plakous_providers::openai::Routability
+impl core::marker::Freeze for plakous_providers::openai::Routability
+impl core::marker::Send for plakous_providers::openai::Routability
+impl core::marker::Sync for plakous_providers::openai::Routability
+impl core::marker::Unpin for plakous_providers::openai::Routability
+impl core::marker::UnsafeUnpin for plakous_providers::openai::Routability
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::Routability
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::Routability
+#[non_exhaustive] pub enum plakous_providers::openai::StandardOpenAiHttpBuildError
+pub plakous_providers::openai::StandardOpenAiHttpBuildError::InvalidPolicy
+pub plakous_providers::openai::StandardOpenAiHttpBuildError::SharedBinding
+pub plakous_providers::openai::StandardOpenAiHttpBuildError::UnsupportedRoute
+impl core::clone::Clone for plakous_providers::openai::StandardOpenAiHttpBuildError
+pub fn plakous_providers::openai::StandardOpenAiHttpBuildError::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::cmp::Eq for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::cmp::PartialEq for plakous_providers::openai::StandardOpenAiHttpBuildError
+pub fn plakous_providers::openai::StandardOpenAiHttpBuildError::eq(&self, &Self) -> bool
+impl core::error::Error for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::fmt::Debug for plakous_providers::openai::StandardOpenAiHttpBuildError
+pub fn plakous_providers::openai::StandardOpenAiHttpBuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::StandardOpenAiHttpBuildError
+pub fn plakous_providers::openai::StandardOpenAiHttpBuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::marker::StructuralPartialEq for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::marker::Freeze for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::marker::Send for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::marker::Sync for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::marker::Unpin for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::StandardOpenAiHttpBuildError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::StandardOpenAiHttpBuildError
+pub enum plakous_providers::openai::StorageMode
+pub plakous_providers::openai::StorageMode::ProviderStored
+pub plakous_providers::openai::StorageMode::Stateless
+impl core::clone::Clone for plakous_providers::openai::StorageMode
+pub fn plakous_providers::openai::StorageMode::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::StorageMode
+impl core::cmp::Eq for plakous_providers::openai::StorageMode
+impl core::cmp::PartialEq for plakous_providers::openai::StorageMode
+pub fn plakous_providers::openai::StorageMode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::StorageMode
+pub fn plakous_providers::openai::StorageMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::StorageMode
+impl core::marker::StructuralPartialEq for plakous_providers::openai::StorageMode
+impl core::marker::Freeze for plakous_providers::openai::StorageMode
+impl core::marker::Send for plakous_providers::openai::StorageMode
+impl core::marker::Sync for plakous_providers::openai::StorageMode
+impl core::marker::Unpin for plakous_providers::openai::StorageMode
+impl core::marker::UnsafeUnpin for plakous_providers::openai::StorageMode
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::StorageMode
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::StorageMode
+pub struct plakous_providers::openai::ApiKey
+impl plakous_providers::auth::api_key::ApiKey
+pub const fn plakous_providers::auth::api_key::ApiKey::authority(&self) -> &plakous_providers::auth::api_key::ApiKeyAuthorityToken
+pub fn plakous_providers::auth::api_key::ApiKey::generation_grant<A>(&self, plakous_providers::auth::api_key::CredentialProviderTag, A) -> plakous_providers::auth::api_key::ApiKeyGenerationGrant<A>
+pub fn plakous_providers::auth::api_key::ApiKey::new(impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, plakous_providers::auth::api_key::ApiKeyError>
+pub fn plakous_providers::auth::api_key::ApiKey::renew_with(&self, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, plakous_providers::auth::api_key::ApiKeyError>
+impl core::fmt::Debug for plakous_providers::auth::api_key::ApiKey
+pub fn plakous_providers::auth::api_key::ApiKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::auth::api_key::ApiKey
+pub fn plakous_providers::auth::api_key::ApiKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl plakous_providers::auth::api_key::ExposeApiKey for plakous_providers::auth::api_key::ApiKey
+pub fn plakous_providers::auth::api_key::ApiKey::expose_secret(&self) -> &str
+impl core::marker::Freeze for plakous_providers::auth::api_key::ApiKey
+impl core::marker::Send for plakous_providers::auth::api_key::ApiKey
+impl core::marker::Sync for plakous_providers::auth::api_key::ApiKey
+impl core::marker::Unpin for plakous_providers::auth::api_key::ApiKey
+impl core::marker::UnsafeUnpin for plakous_providers::auth::api_key::ApiKey
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::auth::api_key::ApiKey
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::auth::api_key::ApiKey
+pub struct plakous_providers::openai::CodexSubscriptionRouteConfig
+impl plakous_providers::openai::CodexSubscriptionRouteConfig
+pub const fn plakous_providers::openai::CodexSubscriptionRouteConfig::new(plakous_providers::openai::EndpointOrigin) -> Self
+pub const fn plakous_providers::openai::CodexSubscriptionRouteConfig::routability(&self) -> plakous_providers::openai::Routability
+impl core::clone::Clone for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub fn plakous_providers::openai::CodexSubscriptionRouteConfig::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub fn plakous_providers::openai::CodexSubscriptionRouteConfig::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub fn plakous_providers::openai::CodexSubscriptionRouteConfig::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub fn plakous_providers::openai::CodexSubscriptionRouteConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl serde_core::ser::Serialize for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub fn plakous_providers::openai::CodexSubscriptionRouteConfig::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub fn plakous_providers::openai::CodexSubscriptionRouteConfig::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl core::marker::Send for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl core::marker::Sync for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl core::marker::Unpin for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl core::marker::UnsafeUnpin for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::CodexSubscriptionRouteConfig
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::CodexSubscriptionRouteConfig
+pub struct plakous_providers::openai::CredentialAuthorityId(_)
+impl plakous_providers::openai::CredentialAuthorityId
+pub fn plakous_providers::openai::CredentialAuthorityId::as_str(&self) -> &str
+pub fn plakous_providers::openai::CredentialAuthorityId::new(impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+impl core::clone::Clone for plakous_providers::openai::CredentialAuthorityId
+pub fn plakous_providers::openai::CredentialAuthorityId::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::CredentialAuthorityId
+pub fn plakous_providers::openai::CredentialAuthorityId::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::CredentialAuthorityId
+pub fn plakous_providers::openai::CredentialAuthorityId::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::CredentialAuthorityId
+pub fn plakous_providers::openai::CredentialAuthorityId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::CredentialAuthorityId
+impl core::marker::Freeze for plakous_providers::openai::CredentialAuthorityId
+impl core::marker::Send for plakous_providers::openai::CredentialAuthorityId
+impl core::marker::Sync for plakous_providers::openai::CredentialAuthorityId
+impl core::marker::Unpin for plakous_providers::openai::CredentialAuthorityId
+impl core::marker::UnsafeUnpin for plakous_providers::openai::CredentialAuthorityId
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::CredentialAuthorityId
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::CredentialAuthorityId
+pub struct plakous_providers::openai::CredentialReference
+impl plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::application(impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+pub fn plakous_providers::openai::CredentialReference::as_str(&self) -> &str
+impl core::clone::Clone for plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::CredentialReference
+impl serde_core::ser::Serialize for plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::serialize<S>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error> where S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::CredentialReference
+pub fn plakous_providers::openai::CredentialReference::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::CredentialReference
+impl core::marker::Send for plakous_providers::openai::CredentialReference
+impl core::marker::Sync for plakous_providers::openai::CredentialReference
+impl core::marker::Unpin for plakous_providers::openai::CredentialReference
+impl core::marker::UnsafeUnpin for plakous_providers::openai::CredentialReference
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::CredentialReference
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::CredentialReference
+pub struct plakous_providers::openai::EndpointOrigin(_)
+impl plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::as_str(&self) -> &str
+pub fn plakous_providers::openai::EndpointOrigin::parse(&str) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+impl core::clone::Clone for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::StructuralPartialEq for plakous_providers::openai::EndpointOrigin
+impl serde_core::ser::Serialize for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::serialize<S>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error> where S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::EndpointOrigin
+pub fn plakous_providers::openai::EndpointOrigin::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::EndpointOrigin
+impl core::marker::Send for plakous_providers::openai::EndpointOrigin
+impl core::marker::Sync for plakous_providers::openai::EndpointOrigin
+impl core::marker::Unpin for plakous_providers::openai::EndpointOrigin
+impl core::marker::UnsafeUnpin for plakous_providers::openai::EndpointOrigin
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::EndpointOrigin
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::EndpointOrigin
+pub struct plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> plakous_providers::openai::OpenAiApiKeyRequest<'a>
+pub const fn plakous_providers::openai::OpenAiApiKeyRequest<'a>::endpoint(&self) -> &plakous_providers::openai::EndpointOrigin
+pub const fn plakous_providers::openai::OpenAiApiKeyRequest<'a>::reference(&self) -> &plakous_providers::openai::CredentialReference
+impl plakous_providers::auth::api_key::ApiKeyRequest for plakous_providers::openai::OpenAiApiKeyRequest<'_>
+pub fn plakous_providers::openai::OpenAiApiKeyRequest<'_>::credential_reference(&self) -> core::option::Option<&str>
+pub fn plakous_providers::openai::OpenAiApiKeyRequest<'_>::origin(&self) -> &str
+pub fn plakous_providers::openai::OpenAiApiKeyRequest<'_>::provider(&self) -> plakous_providers::auth::api_key::CredentialProviderTag
+impl<'a> core::marker::Freeze for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> core::marker::Send for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> core::marker::Sync for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> core::marker::Unpin for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiApiKeyRequest<'a>
+pub struct plakous_providers::openai::OpenAiApiModel
+impl plakous_providers::openai::OpenAiApiModel
+pub fn plakous_providers::openai::OpenAiApiModel::efforts(&self) -> &[plakous_model::request::policy::ReasoningEffort]
+pub fn plakous_providers::openai::OpenAiApiModel::facts_digest(&self) -> alloc::string::String
+pub fn plakous_providers::openai::OpenAiApiModel::id(&self) -> &str
+pub const fn plakous_providers::openai::OpenAiApiModel::max_input_tokens(&self) -> u64
+pub const fn plakous_providers::openai::OpenAiApiModel::max_tokens(&self) -> u32
+pub const fn plakous_providers::openai::OpenAiApiModel::price_threshold_input_tokens(&self) -> core::option::Option<u64>
+pub const fn plakous_providers::openai::OpenAiApiModel::profile(&self) -> core::option::Option<&'static str>
+pub const fn plakous_providers::openai::OpenAiApiModel::status(&self) -> &plakous_providers::openai::OpenAiApiModelStatus
+impl core::clone::Clone for plakous_providers::openai::OpenAiApiModel
+pub fn plakous_providers::openai::OpenAiApiModel::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::OpenAiApiModel
+pub fn plakous_providers::openai::OpenAiApiModel::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiApiModel
+pub fn plakous_providers::openai::OpenAiApiModel::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::OpenAiApiModel
+pub fn plakous_providers::openai::OpenAiApiModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiApiModel
+impl core::marker::Freeze for plakous_providers::openai::OpenAiApiModel
+impl core::marker::Send for plakous_providers::openai::OpenAiApiModel
+impl core::marker::Sync for plakous_providers::openai::OpenAiApiModel
+impl core::marker::Unpin for plakous_providers::openai::OpenAiApiModel
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiApiModel
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiApiModel
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiApiModel
+pub struct plakous_providers::openai::OpenAiError
+impl plakous_providers::openai::OpenAiError
+pub const fn plakous_providers::openai::OpenAiError::diagnostic(&self) -> &plakous_model::diagnostic::SafeDiagnostic
+pub const fn plakous_providers::openai::OpenAiError::kind(&self) -> plakous_model::model::error::ModelErrorKind
+pub fn plakous_providers::openai::OpenAiError::new(plakous_providers::openai::ErrorPhase, plakous_model::model::error::ModelErrorKind, plakous_providers::openai::RetryClass, impl core::convert::Into<alloc::string::String>) -> Self
+pub const fn plakous_providers::openai::OpenAiError::phase(&self) -> plakous_providers::openai::ErrorPhase
+pub fn plakous_providers::openai::OpenAiError::provider_code(&self) -> core::option::Option<&str>
+pub fn plakous_providers::openai::OpenAiError::request_id(&self) -> core::option::Option<&str>
+pub const fn plakous_providers::openai::OpenAiError::retry_class(&self) -> plakous_providers::openai::RetryClass
+pub fn plakous_providers::openai::OpenAiError::safe_message(&self) -> &str
+pub const fn plakous_providers::openai::OpenAiError::safe_status(&self) -> core::option::Option<u16>
+pub fn plakous_providers::openai::OpenAiError::with_provider_metadata(self, core::option::Option<u16>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> Self
+impl core::clone::Clone for plakous_providers::openai::OpenAiError
+pub fn plakous_providers::openai::OpenAiError::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::OpenAiError
+pub fn plakous_providers::openai::OpenAiError::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiError
+pub fn plakous_providers::openai::OpenAiError::eq(&self, &Self) -> bool
+impl core::error::Error for plakous_providers::openai::OpenAiError
+impl core::fmt::Debug for plakous_providers::openai::OpenAiError
+pub fn plakous_providers::openai::OpenAiError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for plakous_providers::openai::OpenAiError
+pub fn plakous_providers::openai::OpenAiError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiError
+impl core::marker::Freeze for plakous_providers::openai::OpenAiError
+impl core::marker::Send for plakous_providers::openai::OpenAiError
+impl core::marker::Sync for plakous_providers::openai::OpenAiError
+impl core::marker::Unpin for plakous_providers::openai::OpenAiError
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiError
+pub struct plakous_providers::openai::OpenAiListedModel
+pub plakous_providers::openai::OpenAiListedModel::id: alloc::string::String
+impl core::clone::Clone for plakous_providers::openai::OpenAiListedModel
+pub fn plakous_providers::openai::OpenAiListedModel::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::OpenAiListedModel
+pub fn plakous_providers::openai::OpenAiListedModel::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiListedModel
+pub fn plakous_providers::openai::OpenAiListedModel::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::OpenAiListedModel
+pub fn plakous_providers::openai::OpenAiListedModel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiListedModel
+impl serde_core::ser::Serialize for plakous_providers::openai::OpenAiListedModel
+pub fn plakous_providers::openai::OpenAiListedModel::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::OpenAiListedModel
+pub fn plakous_providers::openai::OpenAiListedModel::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::OpenAiListedModel
+impl core::marker::Send for plakous_providers::openai::OpenAiListedModel
+impl core::marker::Sync for plakous_providers::openai::OpenAiListedModel
+impl core::marker::Unpin for plakous_providers::openai::OpenAiListedModel
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiListedModel
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiListedModel
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiListedModel
+pub struct plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+pub const fn plakous_providers::openai::OpenAiPlatformConfigurationAuthority::descriptor(&self) -> &plakous_model::descriptor::ResolvedModelDescriptor
+pub const fn plakous_providers::openai::OpenAiPlatformConfigurationAuthority::http_config(&self) -> plakous_providers::openai::StandardOpenAiHttpConfig
+pub fn plakous_providers::openai::OpenAiPlatformConfigurationAuthority::project(&self) -> &plakous_providers::openai::PlatformProjectPolicy
+pub fn plakous_providers::openai::OpenAiPlatformConfigurationAuthority::selected_configuration(&self, plakous_model::configuration::ProviderBehaviorConfiguration) -> core::result::Result<plakous_model::configuration::SelectedProviderConfiguration, plakous_model::configuration::ProviderConfigurationError>
+impl core::clone::Clone for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+pub fn plakous_providers::openai::OpenAiPlatformConfigurationAuthority::clone(&self) -> Self
+impl core::fmt::Debug for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+pub fn plakous_providers::openai::OpenAiPlatformConfigurationAuthority::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformConfigurationAuthority
+pub struct plakous_providers::openai::OpenAiPlatformModel
+impl plakous_providers::openai::OpenAiPlatformModel
+pub const fn plakous_providers::openai::OpenAiPlatformModel::configuration(&self) -> &plakous_model::configuration::compiled::CompiledProviderConfiguration
+pub async fn plakous_providers::openai::OpenAiPlatformModel::configured(alloc::sync::Arc<Self>) -> core::result::Result<plakous_model::configuration::runtime::ConfiguredLanguageModel, plakous_providers::openai::OpenAiPlatformResolveError>
+pub async fn plakous_providers::openai::OpenAiPlatformModel::with_gateway(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::transport::RouteTransport) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
+pub fn plakous_providers::openai::OpenAiPlatformModel::with_http_transport(plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::SelectedProviderConfiguration, alloc::sync::Arc<(dyn plakous_model::runtime::HttpTransport + core::marker::Send + core::marker::Sync)>, [u8; 32]) -> core::result::Result<Self, plakous_providers::openai::OpenAiPlatformBuildError>
+impl plakous_model::model::LanguageModel for plakous_providers::openai::OpenAiPlatformModel
+pub fn plakous_providers::openai::OpenAiPlatformModel::prepare_call(alloc::sync::Arc<Self>, plakous_model::descriptor::ValidatedRequestPlan, plakous_model::model::preparation::ModelPreparationContext) -> core::result::Result<plakous_model::model::prepared_call::PreparedModelCall, plakous_model::model::preparation::ModelPreparationError>
+pub fn plakous_providers::openai::OpenAiPlatformModel::revalidate_runtime_authority(alloc::sync::Arc<Self>, plakous_model::identity::Timestamp) -> plakous_model::model::authority::RuntimeModelAuthorityOperation
+impl !core::marker::Freeze for plakous_providers::openai::OpenAiPlatformModel
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformModel
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformModel
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformModel
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformModel
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformModel
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformModel
+pub struct plakous_providers::openai::OpenAiPlatformModelBuilder
+impl plakous_providers::openai::OpenAiPlatformModelBuilder
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::admitted_facts(self, alloc::vec::Vec<u8>) -> Self
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::clock(self, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> Self
+pub const fn plakous_providers::openai::OpenAiPlatformModelBuilder::context_envelope(self, core::num::nonzero::NonZeroU64) -> Self
+pub const fn plakous_providers::openai::OpenAiPlatformModelBuilder::http_config(self, plakous_providers::openai::StandardOpenAiHttpConfig) -> Self
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::new(plakous_providers::openai::CredentialReference, alloc::sync::Arc<plakous_providers::openai::OpenAiKeySource>, plakous_providers::openai::OpenAiPlatformModelFacts, plakous_providers::openai::PlatformStoragePolicy, plakous_providers::openai::PlatformProjectPolicy) -> Self
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::seal(self) -> core::result::Result<plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_providers::openai::ConfigError>
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::seal_local_fixture(self, plakous_providers::openai::EndpointOrigin) -> core::result::Result<plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_providers::openai::ConfigError>
+impl core::clone::Clone for plakous_providers::openai::OpenAiPlatformModelBuilder
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::clone(&self) -> Self
+impl core::fmt::Debug for plakous_providers::openai::OpenAiPlatformModelBuilder
+pub fn plakous_providers::openai::OpenAiPlatformModelBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for plakous_providers::openai::OpenAiPlatformModelBuilder
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformModelBuilder
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformModelBuilder
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformModelBuilder
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformModelBuilder
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformModelBuilder
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformModelBuilder
+pub struct plakous_providers::openai::OpenAiPlatformRouteConfig
+impl plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::account_binding(&self) -> plakous_model::digest::Digest
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::new(plakous_providers::openai::EndpointOrigin, plakous_providers::openai::CredentialReference, plakous_providers::openai::PlatformStoragePolicy, plakous_providers::openai::PlatformProjectPolicy) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::new_local_fixture(plakous_providers::openai::EndpointOrigin, plakous_providers::openai::CredentialReference, plakous_providers::openai::PlatformStoragePolicy, plakous_providers::openai::PlatformProjectPolicy) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::resolve(self, alloc::sync::Arc<plakous_providers::openai::OpenAiKeySource>) -> plakous_providers::openai::OpenAiRoute
+impl core::clone::Clone for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl serde_core::ser::Serialize for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub fn plakous_providers::openai::OpenAiPlatformRouteConfig::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl core::marker::Send for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl core::marker::Sync for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl core::marker::Unpin for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiPlatformRouteConfig
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiPlatformRouteConfig
+pub struct plakous_providers::openai::OpenAiProjectId(_)
+impl plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::as_str(&self) -> &str
+pub fn plakous_providers::openai::OpenAiProjectId::new(impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+impl core::clone::Clone for plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::eq(&self, &Self) -> bool
+impl core::convert::From<plakous_providers::openai::OpenAiProjectId> for alloc::string::String
+pub fn alloc::string::String::from(plakous_providers::openai::OpenAiProjectId) -> Self
+impl core::convert::TryFrom<alloc::string::String> for plakous_providers::openai::OpenAiProjectId
+pub type plakous_providers::openai::OpenAiProjectId::Error = plakous_providers::openai::ConfigError
+pub fn plakous_providers::openai::OpenAiProjectId::try_from(alloc::string::String) -> core::result::Result<Self, Self::Error>
+impl core::fmt::Debug for plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiProjectId
+impl serde_core::ser::Serialize for plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for plakous_providers::openai::OpenAiProjectId
+pub fn plakous_providers::openai::OpenAiProjectId::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for plakous_providers::openai::OpenAiProjectId
+impl core::marker::Send for plakous_providers::openai::OpenAiProjectId
+impl core::marker::Sync for plakous_providers::openai::OpenAiProjectId
+impl core::marker::Unpin for plakous_providers::openai::OpenAiProjectId
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiProjectId
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiProjectId
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiProjectId
+pub struct plakous_providers::openai::OpenAiRoute
+impl plakous_providers::openai::OpenAiRoute
+pub const fn plakous_providers::openai::OpenAiRoute::access_mode(&self) -> plakous_providers::openai::AccessMode
+pub fn plakous_providers::openai::OpenAiRoute::account_binding(&self) -> core::result::Result<plakous_model::digest::Digest, plakous_providers::openai::ConfigError>
+pub const fn plakous_providers::openai::OpenAiRoute::conformance(&self) -> plakous_providers::openai::OpenAiRouteConformance
+pub fn plakous_providers::openai::OpenAiRoute::credential_authority_binding(&self) -> core::result::Result<plakous_model::digest::Digest, plakous_providers::openai::ConfigError>
+pub const fn plakous_providers::openai::OpenAiRoute::dialect(&self) -> &plakous_providers::openai::ResponsesDialect
+pub const fn plakous_providers::openai::OpenAiRoute::id(&self) -> &plakous_model::identity::RouteId
+pub const fn plakous_providers::openai::OpenAiRoute::origin(&self) -> &plakous_providers::openai::EndpointOrigin
+pub const fn plakous_providers::openai::OpenAiRoute::platform_project(&self) -> core::option::Option<&plakous_providers::openai::PlatformProjectPolicy>
+pub const fn plakous_providers::openai::OpenAiRoute::responses_path(&self) -> &'static str
+pub const fn plakous_providers::openai::OpenAiRoute::routability(&self) -> plakous_providers::openai::Routability
+pub const fn plakous_providers::openai::OpenAiRoute::storage(&self) -> plakous_providers::openai::StorageMode
+impl core::clone::Clone for plakous_providers::openai::OpenAiRoute
+pub fn plakous_providers::openai::OpenAiRoute::clone(&self) -> Self
+impl core::fmt::Debug for plakous_providers::openai::OpenAiRoute
+pub fn plakous_providers::openai::OpenAiRoute::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for plakous_providers::openai::OpenAiRoute
+impl core::marker::Send for plakous_providers::openai::OpenAiRoute
+impl core::marker::Sync for plakous_providers::openai::OpenAiRoute
+impl core::marker::Unpin for plakous_providers::openai::OpenAiRoute
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiRoute
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiRoute
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiRoute
+pub struct plakous_providers::openai::OpenAiRouteConformance
+impl plakous_providers::openai::OpenAiRouteConformance
+pub const fn plakous_providers::openai::OpenAiRouteConformance::feature(self, plakous_providers::openai::ResponsesFeature) -> plakous_providers::openai::ConformanceStatus
+pub const fn plakous_providers::openai::OpenAiRouteConformance::revision(self) -> &'static str
+impl core::clone::Clone for plakous_providers::openai::OpenAiRouteConformance
+pub fn plakous_providers::openai::OpenAiRouteConformance::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::OpenAiRouteConformance
+impl core::cmp::Eq for plakous_providers::openai::OpenAiRouteConformance
+pub fn plakous_providers::openai::OpenAiRouteConformance::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::OpenAiRouteConformance
+pub fn plakous_providers::openai::OpenAiRouteConformance::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::OpenAiRouteConformance
+pub fn plakous_providers::openai::OpenAiRouteConformance::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::OpenAiRouteConformance
+impl core::marker::StructuralPartialEq for plakous_providers::openai::OpenAiRouteConformance
+impl core::marker::Freeze for plakous_providers::openai::OpenAiRouteConformance
+impl core::marker::Send for plakous_providers::openai::OpenAiRouteConformance
+impl core::marker::Sync for plakous_providers::openai::OpenAiRouteConformance
+impl core::marker::Unpin for plakous_providers::openai::OpenAiRouteConformance
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiRouteConformance
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiRouteConformance
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiRouteConformance
+pub struct plakous_providers::openai::OpenAiTarget
+impl plakous_providers::openai::OpenAiTarget
+pub const fn plakous_providers::openai::OpenAiTarget::descriptor(&self) -> &plakous_model::descriptor::ResolvedModelDescriptor
+pub const fn plakous_providers::openai::OpenAiTarget::model(&self) -> &plakous_model::identity::ModelId
+pub fn plakous_providers::openai::OpenAiTarget::new_offline_codec(plakous_providers::openai::OpenAiRoute, plakous_model::descriptor::ResolvedModelDescriptor) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+pub fn plakous_providers::openai::OpenAiTarget::new_offline_codec_with_clock(plakous_providers::openai::OpenAiRoute, plakous_model::descriptor::ResolvedModelDescriptor, alloc::sync::Arc<dyn plakous_model::identity::Clock>) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+pub const fn plakous_providers::openai::OpenAiTarget::profile(&self) -> &plakous_model::identity::ModelAdapterProfileId
+pub const fn plakous_providers::openai::OpenAiTarget::routability(&self) -> plakous_providers::openai::Routability
+pub const fn plakous_providers::openai::OpenAiTarget::route(&self) -> &plakous_providers::openai::OpenAiRoute
+pub fn plakous_providers::openai::OpenAiTarget::validate_plan(&self, &plakous_model::descriptor::ValidatedRequestPlan) -> core::result::Result<(), plakous_providers::openai::ConfigError>
+impl core::clone::Clone for plakous_providers::openai::OpenAiTarget
+pub fn plakous_providers::openai::OpenAiTarget::clone(&self) -> Self
+impl core::fmt::Debug for plakous_providers::openai::OpenAiTarget
+pub fn plakous_providers::openai::OpenAiTarget::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for plakous_providers::openai::OpenAiTarget
+impl core::marker::Send for plakous_providers::openai::OpenAiTarget
+impl core::marker::Sync for plakous_providers::openai::OpenAiTarget
+impl core::marker::Unpin for plakous_providers::openai::OpenAiTarget
+impl core::marker::UnsafeUnpin for plakous_providers::openai::OpenAiTarget
+impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::OpenAiTarget
+impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::OpenAiTarget
+pub struct plakous_providers::openai::ResponsesDialect
+impl plakous_providers::openai::ResponsesDialect
+pub fn plakous_providers::openai::ResponsesDialect::codex_subscription() -> Self
+pub fn plakous_providers::openai::ResponsesDialect::explicit(plakous_model::identity::ProtocolId, impl core::convert::Into<alloc::string::String>) -> core::result::Result<Self, plakous_providers::openai::ConfigError>
+pub fn plakous_providers::openai::ResponsesDialect::platform() -> Self
+pub const fn plakous_providers::openai::ResponsesDialect::protocol(&self) -> &plakous_model::identity::ProtocolId
+pub fn plakous_providers::openai::ResponsesDialect::revision(&self) -> &str
+impl core::clone::Clone for plakous_providers::openai::ResponsesDialect
+pub fn plakous_providers::openai::ResponsesDialect::clone(&self) -> Self
+impl core::cmp::Eq for plakous_providers::openai::ResponsesDialect
+pub fn plakous_providers::openai::ResponsesDialect::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::ResponsesDialect
+pub fn plakous_providers::openai::ResponsesDialect::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::openai::ResponsesDialect
+pub fn plakous_providers::openai::ResponsesDialect::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for plakous_providers::openai::ResponsesDialect
+impl core::marker::Freeze for plakous_providers::openai::ResponsesDialect
+impl core::marker::Send for plakous_providers::openai::ResponsesDialect
+impl core::marker::Sync for plakous_providers::openai::ResponsesDialect
+impl core::marker::Unpin for plakous_providers::openai::ResponsesDialect
+impl core::marker::UnsafeUnpin for plakous_providers::openai::ResponsesDialect
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::ResponsesDialect
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::ResponsesDialect
+pub struct plakous_providers::openai::StandardOpenAiHttpConfig
+impl plakous_providers::openai::StandardOpenAiHttpConfig
+pub const fn plakous_providers::openai::StandardOpenAiHttpConfig::event_channel_capacity(self) -> usize
+pub fn plakous_providers::openai::StandardOpenAiHttpConfig::new(core::time::Duration, usize, plakous_providers::families::responses::ResponsesStreamLimits) -> core::result::Result<Self, plakous_providers::openai::StandardOpenAiHttpBuildError>
+pub const fn plakous_providers::openai::StandardOpenAiHttpConfig::operation_timeout(self) -> core::time::Duration
+pub const fn plakous_providers::openai::StandardOpenAiHttpConfig::responses_limits(self) -> plakous_providers::families::responses::ResponsesStreamLimits
+impl core::clone::Clone for plakous_providers::openai::StandardOpenAiHttpConfig
+pub fn plakous_providers::openai::StandardOpenAiHttpConfig::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::cmp::Eq for plakous_providers::openai::StandardOpenAiHttpConfig
+pub fn plakous_providers::openai::StandardOpenAiHttpConfig::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_providers::openai::StandardOpenAiHttpConfig
+pub fn plakous_providers::openai::StandardOpenAiHttpConfig::eq(&self, &Self) -> bool
+impl core::default::Default for plakous_providers::openai::StandardOpenAiHttpConfig
+pub fn plakous_providers::openai::StandardOpenAiHttpConfig::default() -> Self
+impl core::fmt::Debug for plakous_providers::openai::StandardOpenAiHttpConfig
+pub fn plakous_providers::openai::StandardOpenAiHttpConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::marker::StructuralPartialEq for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::marker::Freeze for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::marker::Send for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::marker::Sync for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::marker::Unpin for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::marker::UnsafeUnpin for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::openai::StandardOpenAiHttpConfig
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::openai::StandardOpenAiHttpConfig
+pub const plakous_providers::openai::CODEX_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::openai::MAX_PROVIDER_REQUEST_ID_BYTES: usize
+pub const plakous_providers::openai::OPENAI_API_HOSTED_RETRIEVAL: plakous_model::hosted_retrieval::HostedRetrievalTable
+pub const plakous_providers::openai::OPENAI_CHATGPT_ORIGIN: &str
+pub const plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID: &str
+pub const plakous_providers::openai::OPENAI_CODEX_ENCRYPTED_REASONING_INCLUDE: &str
+pub const plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str
+pub const plakous_providers::openai::OPENAI_CODEX_RESPONSES_PATH: &str
+pub const plakous_providers::openai::OPENAI_CODEX_RESPONSES_PROTOCOL_ID: &str
+pub const plakous_providers::openai::OPENAI_CODEX_SOURCE_REVISION: &str
+pub const plakous_providers::openai::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID: &str
+pub const plakous_providers::openai::OPENAI_PLATFORM_AUTHORITY_CLASS: &str
+pub const plakous_providers::openai::OPENAI_PLATFORM_AUTH_PROFILE_ID: &str
+pub const plakous_providers::openai::OPENAI_PLATFORM_AUTH_REVISION: &str
+pub const plakous_providers::openai::OPENAI_PLATFORM_CREDENTIAL_SELECTION: &str
+pub const plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS: u64
+pub const plakous_providers::openai::OPENAI_PLATFORM_ORIGIN: &str
+pub const plakous_providers::openai::OPENAI_PLATFORM_ROUTE_ID: &str
+pub const plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION: &str
+pub const plakous_providers::openai::OPENAI_RESPONSES_PROTOCOL_ID: &str
+pub fn plakous_providers::openai::accept_openai_listed_models(&[plakous_providers::openai::OpenAiListedModel]) -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiListedModel>, plakous_providers::openai::OpenAiError>
+pub fn plakous_providers::openai::compile_openai_platform_configuration(&plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::ResolvedProviderAuthorityBinding) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
+pub fn plakous_providers::openai::decode_codex_subscription_usage(&[u8], plakous_model::identity::Timestamp) -> core::result::Result<plakous_model::subscription_usage::SubscriptionUsageSnapshot, plakous_model::subscription_usage::SubscriptionUsageValueError>
+pub fn plakous_providers::openai::openai_api_bundled_listing() -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiListedModel>, plakous_providers::openai::OpenAiError>
+pub fn plakous_providers::openai::openai_api_key_fingerprint(&plakous_providers::openai::CredentialReference, &plakous_providers::openai::OpenAiKeySource) -> core::result::Result<alloc::string::String, plakous_providers::openai::OpenAiError>
+pub fn plakous_providers::openai::openai_api_models(&[plakous_providers::openai::OpenAiListedModel]) -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiApiModel>, plakous_providers::openai::OpenAiError>
+pub fn plakous_providers::openai::openai_platform_request_policy(&plakous_providers::openai::OpenAiPlatformConfigurationAuthority) -> core::result::Result<plakous_providers::families::responses::ResponsesRequestPolicy, plakous_providers::openai::ResponsesProviderConfigurationError>
+pub fn plakous_providers::openai::static_openai_api_key_source(plakous_providers::auth::api_key::ApiKey, plakous_providers::openai::CredentialReference, plakous_providers::openai::CredentialAuthorityId) -> plakous_providers::openai::StaticOpenAiKeySource
+pub type plakous_providers::openai::OpenAiKeyGeneration = plakous_providers::auth::api_key::ApiKeyGenerationGrant<plakous_providers::openai::CredentialAuthorityId>
+pub type plakous_providers::openai::OpenAiKeySource = dyn for<'a> plakous_providers::auth::api_key::ApiKeySource<plakous_providers::openai::OpenAiApiKeyRequest<'a>, plakous_providers::openai::CredentialAuthorityId>
+pub type plakous_providers::openai::StaticOpenAiKeySource = plakous_providers::auth::api_key::StaticApiKeySource<plakous_providers::openai::CredentialAuthorityId>
 pub mod plakous_providers::openai_compat
 #[non_exhaustive] pub enum plakous_providers::openai_compat::BuildError
 pub plakous_providers::openai_compat::BuildError::Authority(plakous_model::model::authority::RuntimeModelAuthorityError)
@@ -36694,7 +37687,7 @@ pub plakous_providers::openrouter::OpenRouterResponsesBuildError::ForeignEvidenc
 pub plakous_providers::openrouter::OpenRouterResponsesBuildError::Identity(plakous_model::identity::IdentityError)
 pub plakous_providers::openrouter::OpenRouterResponsesBuildError::InvalidContextContract
 pub plakous_providers::openrouter::OpenRouterResponsesBuildError::ProviderConfiguration(plakous_model::configuration::ProviderConfigurationError)
-pub plakous_providers::openrouter::OpenRouterResponsesBuildError::ResponsesConfiguration(plakous_providers::families::responses::ResponsesProviderConfigurationError)
+pub plakous_providers::openrouter::OpenRouterResponsesBuildError::ResponsesConfiguration(plakous_providers::openai::ResponsesProviderConfigurationError)
 pub plakous_providers::openrouter::OpenRouterResponsesBuildError::StaleEvidence
 impl core::convert::From<plakous_model::configuration::ProviderConfigurationError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
 pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_model::configuration::ProviderConfigurationError) -> Self
@@ -36702,8 +37695,8 @@ impl core::convert::From<plakous_model::digest::DigestError> for plakous_provide
 pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_model::digest::DigestError) -> Self
 impl core::convert::From<plakous_model::identity::IdentityError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
 pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_model::identity::IdentityError) -> Self
-impl core::convert::From<plakous_providers::families::responses::ResponsesProviderConfigurationError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
-pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_providers::families::responses::ResponsesProviderConfigurationError) -> Self
+impl core::convert::From<plakous_providers::openai::ResponsesProviderConfigurationError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
+pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_providers::openai::ResponsesProviderConfigurationError) -> Self
 impl core::convert::From<plakous_providers::openrouter::OpenRouterAuthError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
 pub fn plakous_providers::openrouter::OpenRouterResponsesBuildError::from(plakous_providers::openrouter::OpenRouterAuthError) -> Self
 impl core::convert::From<plakous_providers::openrouter::OpenRouterChatBuildError> for plakous_providers::openrouter::OpenRouterResponsesBuildError
@@ -37447,7 +38440,7 @@ pub const plakous_providers::openrouter::OPENROUTER_RESPONSES_PATH: &str
 pub const plakous_providers::openrouter::OPENROUTER_RESPONSES_PROFILE: &str
 pub const plakous_providers::openrouter::OPENROUTER_RESPONSES_PROTOCOL_ID: &str
 pub const plakous_providers::openrouter::OPENROUTER_UPSTREAM_PINS: &[plakous_providers::auth::custody::UpstreamPin]
-pub fn plakous_providers::openrouter::compile_openrouter_responses_configuration(&plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::openrouter::OpenRouterResponsesTarget, &plakous_model::model::authority::RuntimeModelAuthority) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::families::responses::ResponsesProviderConfigurationError>
+pub fn plakous_providers::openrouter::compile_openrouter_responses_configuration(&plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::openrouter::OpenRouterResponsesTarget, &plakous_model::model::authority::RuntimeModelAuthority) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
 pub fn plakous_providers::openrouter::decode_openrouter_key_usage(&[u8], plakous_model::identity::Timestamp) -> core::result::Result<plakous_providers::openrouter::OpenRouterKeyUsage, plakous_providers::openrouter::OpenRouterKeyUsageError>
 pub fn plakous_providers::openrouter::static_openrouter_api_key_source(plakous_providers::auth::api_key::ApiKey, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> core::result::Result<plakous_providers::openrouter::StaticOpenRouterKeySource, plakous_providers::openrouter::OpenRouterRouteError>
 pub fn plakous_providers::openrouter::static_openrouter_api_key_source_with_generation_binding(plakous_providers::auth::api_key::ApiKey, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, &[u8]) -> core::result::Result<plakous_providers::openrouter::StaticOpenRouterKeySource, plakous_providers::openrouter::OpenRouterRouteError>

@@ -124,6 +124,28 @@ async fn configured_builder(
         credential.clone(),
         CredentialAuthorityId::new("offline-worker-fixture")?,
     ));
+    let (authority, selected) =
+        platform_configuration(credential, source, utc.clone(), local_durability)?;
+    let configured = Arc::new(OpenAiPlatformModel::with_http_transport(
+        authority,
+        selected,
+        Arc::new(FetchTransport),
+        *b"plakous-worker-fetch-behavior-v1",
+    )?)
+    .configured()
+    .await?;
+    request_builder(configured, runtime, utc)
+}
+
+fn platform_configuration(
+    credential: CredentialReference,
+    source: Arc<OpenAiKeySource>,
+    utc: Arc<dyn Clock>,
+    local_durability: LocalDurabilityDisposition,
+) -> Result<(
+    OpenAiPlatformConfigurationAuthority,
+    SelectedProviderConfiguration,
+)> {
     let authority = OpenAiPlatformModelBuilder::new(
         credential,
         source,
@@ -131,7 +153,7 @@ async fn configured_builder(
         PlatformStoragePolicy::Stateless,
         PlatformProjectPolicy::DefaultProject,
     )
-    .clock(utc.clone())
+    .clock(utc)
     .context_envelope(NonZeroU64::new(65536).ok_or("zero context bound")?)
     .seal()?;
     let behavior = ProviderBehaviorConfiguration {
@@ -160,14 +182,14 @@ async fn configured_builder(
         local_durability,
     };
     let selected = authority.selected_configuration(behavior)?;
-    let configured = Arc::new(OpenAiPlatformModel::with_http_transport(
-        authority,
-        selected,
-        Arc::new(FetchTransport),
-        *b"plakous-worker-fetch-behavior-v1",
-    )?)
-    .configured()
-    .await?;
+    Ok((authority, selected))
+}
+
+fn request_builder(
+    configured: ConfiguredLanguageModel,
+    runtime: Arc<WorkerRuntime>,
+    utc: Arc<dyn Clock>,
+) -> Result<AgentBuilder> {
     let effective = configured.configuration().effective().behavior();
     let request_policy = AgentRequestPolicy::new(
         GenerationLimits::new(effective.output_bound.bound(), Vec::new())?,
@@ -265,6 +287,65 @@ impl DurableProof {
         .map(|report| JsValue::from_str(&report.to_string()))
         .map_err(|error| JsValue::from_str(&error.to_string()))
     }
+
+    #[cfg(feature = "gateway-binding-proof")]
+    pub async fn run_gateway(&self, caller_key: String) -> std::result::Result<JsValue, JsValue> {
+        let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+        plakous::runtime::scope(
+            self.runtime.clone(),
+            utc.clone(),
+            durable_gateway_turn(&self.sessions, self.runtime.clone(), utc, caller_key),
+        )
+        .await
+        .map(|report| JsValue::from_str(&report.to_string()))
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+}
+
+#[cfg(feature = "gateway-binding-proof")]
+async fn durable_gateway_turn(
+    sessions: &AgentSessions,
+    runtime: Arc<WorkerRuntime>,
+    utc: Arc<dyn Clock>,
+    caller_key: String,
+) -> Result<serde_json::Value> {
+    let gateway = gateway_proof::custody(caller_key)?;
+    let credential = CredentialReference::application("offline-worker-fixture")?;
+    let source = Arc::new(gateway.key_source(
+        "openai-api",
+        plakous::api_key::CredentialProviderTag::OpenAiPlatform,
+        OPENAI_PLATFORM_ORIGIN,
+        Some(credential.as_str().to_owned()),
+        CredentialAuthorityId::new("offline-worker-fixture")?,
+    )?);
+    let transport = gateway.transport();
+    let (authority, selected) = platform_configuration(
+        credential,
+        source,
+        utc.clone(),
+        LocalDurabilityDisposition::DurableRequired,
+    )?;
+    let model = OpenAiPlatformModel::with_gateway(authority, selected, &transport).await?;
+    let configured = Arc::new(model).configured().await?;
+    let builder = request_builder(configured, runtime, utc)?;
+    let CreateSessionOutcome::Created { session, .. } = builder
+        .create_session(sessions, SessionOperationId::new("worker-gateway-create")?)
+        .await?
+    else {
+        return Err("gateway session did not attach a driver".into());
+    };
+    completed(
+        &session
+            .agent()
+            .prompt("first question")
+            .await?
+            .result()
+            .await?,
+    )?;
+    let locator = session.release().await?;
+    let readback = first_history(sessions, locator).await?;
+    let feed = released_feed(sessions, locator).await?;
+    Ok(serde_json::json!({"readback": readback, "feed": feed}))
 }
 
 async fn durable(

@@ -170,6 +170,15 @@ async function run(mode, checkDurable) {
 
 for (const mode of ["normal", "retry", "malformed", "truncated", "redirect"]) await run(mode);
 await mkdir(join(bundle, "durable"));
+await run("durable-gateway", async (request, counts) => {
+    const turn = await request("gateway");
+    assert.deepEqual(turn.readback, ["first question", "first café"]);
+    assert.ok(turn.feed >= 3);
+    assert.deepEqual(turn.relay, {
+        completed: 1, refused: 0, cancelled: 0, deadline: 0, wrongUrl: 0, invalid: 0,
+    });
+    assert.equal((await counts()).requests, 0, "durable turn used direct outbound Fetch");
+});
 const {created, tree} = await run("durable-create", async (request, counts, treeRequest) => {
     const tree = await treeRequest("create");
     assertTree(tree);

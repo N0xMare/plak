@@ -161,6 +161,50 @@ impl OpenAiPlatformModel {
         port: Arc<dyn plakous_model::HttpTransport + Send + Sync>,
         transport_identity: [u8; 32],
     ) -> Result<Self, OpenAiPlatformBuildError> {
+        Self::validate_wasm_configuration(&authority, &selected)?;
+        Self::assemble(
+            authority,
+            selected,
+            Client::new(port, transport_identity),
+            None,
+        )
+    }
+
+    /// Binds the exact Platform Responses route to a credential gateway.
+    ///
+    /// Supply the transport and key source from the same
+    /// `plakous::gateway::GatewayCustody`. The bound HTTP carrier negotiates
+    /// gateway v3; the upstream credential stays with the gateway.
+    ///
+    /// # Errors
+    /// Returns an error for direct transport, unusable credential facts, or
+    /// unadmitted route behavior.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn with_gateway(
+        authority: OpenAiPlatformConfigurationAuthority,
+        selected: SelectedProviderConfiguration,
+        transport: &crate::transport::RouteTransport,
+    ) -> Result<Self, OpenAiPlatformBuildError> {
+        Self::validate_wasm_configuration(&authority, &selected)?;
+        let client = Client::relayed(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
+        .ok_or(OpenAiPlatformBuildError::SharedBinding)?;
+        authority
+            .target()
+            .route()
+            .prepare_platform_credential()
+            .await
+            .map_err(|_| OpenAiPlatformBuildError::Configuration)?;
+        Self::assemble(authority, selected, client, None)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn validate_wasm_configuration(
+        authority: &OpenAiPlatformConfigurationAuthority,
+        selected: &SelectedProviderConfiguration,
+    ) -> Result<(), OpenAiPlatformBuildError> {
         if authority.is_local_fixture()
             || authority.target().route().origin().as_str() != crate::openai::OPENAI_PLATFORM_ORIGIN
         {
@@ -171,12 +215,7 @@ impl OpenAiPlatformModel {
         {
             return Err(OpenAiPlatformBuildError::Configuration);
         }
-        Self::assemble(
-            authority,
-            selected,
-            Client::new(port, transport_identity),
-            None,
-        )
+        Ok(())
     }
 
     /// Binds exact authority to the shared HTTP executor.

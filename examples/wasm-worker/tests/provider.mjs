@@ -5,6 +5,7 @@ const binding = "11".repeat(32);
 const providerModel = "vendor/model-v1:free";
 const anthropic = "claude-sonnet-5";
 const xai = "grok-4.6";
+const openai = "gpt-5.6-luna";
 const routerOrigin = "https://openrouter.ai/api/v1";
 const compatUrl = "https://compat.invalid/configured/v1/chat/completions";
 const counts = { completed: 0, refused: 0, cancelled: 0, deadline: 0, wrongUrl: 0, invalid: 0 };
@@ -35,6 +36,7 @@ const routes = new Map([
     [routerOrigin + "/messages", ["openrouter", "messages", providerModel]],
     [routerOrigin + "/responses", ["openrouter", "responses", providerModel]],
     ["https://api.x.ai/v1/responses", ["xai-api", "responses", xai]],
+    ["https://api.openai.com/v1/responses", ["openai-api", "responses", openai]],
 ]);
 
 const catalogs = new Map([
@@ -92,8 +94,9 @@ function stream(wire, model) {
         ].map(value => event(value, true));
     }
     const head = { id: "resp-exact", object: "response", model };
-    const router = model !== xai;
-    const part = { type: "output_text", text: "café", ...(router ? { annotations: [] } : {}) };
+    const router = model === providerModel;
+    const part = { type: "output_text", text: model === openai ? "first café" : "café",
+        ...(router ? { annotations: [] } : {}) };
     const message = { type: "message", id: "msg-exact", role: "assistant", status: "completed", content: [part] };
     const content = { output_index: 0, content_index: 0, ...(router ? { item_id: message.id } : {}) };
     const events = [
@@ -104,11 +107,11 @@ function stream(wire, model) {
         { type: "response.output_text.done", ...content, text: part.text },
         { type: "response.content_part.done", ...content, part },
         { type: "response.output_item.done", output_index: 0, item: message },
-        { type: model === xai ? "response.completed" : "response.done",
+        { type: router ? "response.done" : "response.completed",
             response: { ...head, status: "completed", output: [message], error: null, incomplete_details: null,
                 usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } },
     ].map((value, sequence_number) => event({ ...value, sequence_number }));
-    if (model !== xai) events.push("data: [DONE]\n\n");
+    if (router) events.push("data: [DONE]\n\n");
     return events;
 }
 
@@ -158,7 +161,7 @@ export async function providerFixture(request, url, envelope, body) {
     if (request.method !== "POST") return invalid("gateway method");
     if (url.pathname === "/v3/facts") {
         const { accounts } = await request.json();
-        if (accounts.length !== 1 || !["anthropic-api", "openai-compat", "openrouter", "xai-api"].includes(accounts[0])) {
+        if (accounts.length !== 1 || !["anthropic-api", "openai-api", "openai-compat", "openrouter", "xai-api"].includes(accounts[0])) {
             return invalid("facts account");
         }
         return Response.json({ facts: accounts.map(facts) });
@@ -209,7 +212,8 @@ export async function providerFixture(request, url, envelope, body) {
     const user = (selected.input || selected.messages || []).find(item => item.role === "user");
     const prompt = typeof user?.content === "string" ? user.content : user?.content?.map(part => part.text).join("");
     if (selected.model !== model || selected.stream !== true ||
-        (selected.max_completion_tokens ?? selected.max_tokens ?? selected.max_output_tokens) !== 64 ||
+        (selected.max_completion_tokens ?? selected.max_tokens ?? selected.max_output_tokens) !==
+            (model === openai ? 128 : 64) ||
         (wire === "responses" && selected.store !== false) ||
         (account === "openrouter" && (selected.provider?.data_collection !== "deny" || selected.provider?.zdr !== true
             || selected.provider?.allow_fallbacks !== false))) {
@@ -229,7 +233,7 @@ export async function providerFixture(request, url, envelope, body) {
         if (prompt === "time out this stream") counts.deadline++;
         return response(200, "text/event-stream", events.slice(0, { chat: 1, messages: 3, responses: 4 }[wire]), true);
     }
-    if (prompt !== "complete normally") return invalid("prompt lowering");
+    if (prompt !== (model === openai ? "first question" : "complete normally")) return invalid("prompt lowering");
     reservations.delete(id);
     counts.completed++;
     return response(200, "text/event-stream", events, false);
