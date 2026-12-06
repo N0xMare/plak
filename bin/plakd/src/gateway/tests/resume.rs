@@ -184,6 +184,7 @@ mod active {
 
     const URL: &str = "https://api.openai.com/v1/responses";
     const PAYLOAD: &str = "fake-journal-payload";
+    const REQUEST: &[u8] = b"fake-private-request";
 
     struct Active {
         server: Server,
@@ -262,7 +263,7 @@ mod active {
                 url: URL.to_owned(),
                 expected,
                 headers: vec![RequestHeader::custodied("authorization").unwrap()],
-                body_len: 0,
+                body_len: u64::try_from(REQUEST.len()).unwrap(),
                 limits: RelayLimits {
                     head_timeout_ms: 30_000,
                     body_idle_timeout_ms: 30_000,
@@ -271,7 +272,7 @@ mod active {
                 },
                 deadline_unix_ms: Some(scope.deadline_unix_ms),
             },
-            &[],
+            REQUEST,
         )
         .unwrap();
         let (release, wait) = oneshot::channel();
@@ -285,6 +286,9 @@ mod active {
                     break;
                 }
             }
+            let mut received = [0; REQUEST.len()];
+            reader.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, REQUEST);
             let bytes = format!("data: {PAYLOAD}\n\n");
             reader
                 .get_mut()
@@ -379,6 +383,64 @@ mod active {
                 .iter()
                 .all(|line| !line.contains(ticket.id.as_str()) && !line.contains(PAYLOAD))
         );
+    }
+
+    #[tokio::test]
+    async fn relay_and_delivery_audit_share_operation_without_recording_ticket_or_payload() {
+        let (_dir, paths) = home();
+        let state = state_for(&paths);
+        let account = GatewayAccount::new("openai/fixture").unwrap();
+        let Active {
+            server,
+            ticket,
+            caller,
+            connection,
+            release,
+            upstream,
+        } = start(&paths, &state, &account, 1).await;
+        drop(caller);
+        let _ = connection.await.unwrap();
+        release.send(()).unwrap();
+        upstream.await.unwrap();
+        super::super::super::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
+        let body = call::encode(&Attach {
+            transmission: ticket.clone(),
+            cursor: 0,
+        })
+        .unwrap();
+        let reply = client(&server, LOCAL, None)
+            .call(Endpoint::Attach, body, &RelayClient::call_control())
+            .await
+            .unwrap();
+        assert!(
+            reply
+                .windows(PAYLOAD.len())
+                .any(|window| window == PAYLOAD.as_bytes())
+        );
+
+        let lines = super::super::super::audit::read_lines(
+            &super::super::super::server_config::audit_dir(&paths),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(lines.iter().all(|line| !line.contains(ticket.id.as_str())
+            && !line.contains(PAYLOAD)
+            && !line.contains(std::str::from_utf8(REQUEST).unwrap())));
+        let events = lines
+            .iter()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let event = |verb: &str| events.iter().find(|event| event["verb"] == verb).unwrap();
+        let relay = event("relay");
+        assert_eq!(relay["bytes_up"], REQUEST.len());
+        assert!(relay["operation"].as_str().is_some());
+        for verb in ["relay_detach", "relay_reattach"] {
+            let delivery = event(verb);
+            for field in ["instance", "caller", "account", "operation", "attempt"] {
+                assert_eq!(delivery[field], relay[field]);
+            }
+        }
     }
 
     #[tokio::test]

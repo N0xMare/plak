@@ -99,6 +99,8 @@ impl<S: GatewayService> ServerInner<S> {
                 let service = self.service.clone();
                 let audit_caller = caller.clone();
                 let account = scope.account.clone();
+                let operation = scope.operation.clone();
+                let attempt = scope.attempt;
                 json_reply(&Journal::reserve(
                     &self.records,
                     &self.instance,
@@ -108,7 +110,14 @@ impl<S: GatewayService> ServerInner<S> {
                     cut,
                     guard,
                     remaining,
-                    Box::new(move |event| service.audit_delivery(&audit_caller, &account, event)),
+                    Box::new(move |event| {
+                        service.audit_delivery(
+                            &audit_caller,
+                            &account,
+                            (&operation, attempt),
+                            event,
+                        );
+                    }),
                 )?)
             }
             Endpoint::Attach => {

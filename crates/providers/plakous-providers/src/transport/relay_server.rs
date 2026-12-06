@@ -186,6 +186,8 @@ pub struct RelayRecord {
     pub method: Option<String>,
     /// The upstream status, once a head arrived.
     pub upstream_status: Option<u16>,
+    /// Request body bytes accepted by the gateway, not evidence of an upstream write.
+    pub bytes_up: u64,
     /// Upstream body bytes relayed.
     pub bytes_down: u64,
     /// Redacted transport failure, for the local audit only.
@@ -326,7 +328,14 @@ pub trait GatewayService: Send + Sync + 'static {
     }
 
     /// Records metadata only about journal delivery.
-    fn audit_delivery(&self, _caller: &str, _account: &GatewayAccount, _event: DeliveryEvent) {}
+    fn audit_delivery(
+        &self,
+        _caller: &str,
+        _account: &GatewayAccount,
+        _operation: (&UuidText, u32),
+        _event: DeliveryEvent,
+    ) {
+    }
 }
 
 /// One gateway's relay server core over its upstream client.
@@ -693,6 +702,7 @@ impl<S: GatewayService> ServerInner<S> {
             upstream: None,
             method: Some(envelope.method.clone()),
             upstream_status: None,
+            bytes_up: envelope.body_len,
             bytes_down: 0,
             upstream_failure: None,
             duration: Duration::ZERO,

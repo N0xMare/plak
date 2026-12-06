@@ -75,6 +75,9 @@ replacement or moving the old unit definition.
 
 `plakd gateway audit --since 2026-11-18T00:00:00Z` filters by an RFC 3339
 time. `plakd gateway status` shows how many audit lines failed to append.
+For relays, `bytes_up` counts request body bytes accepted by the gateway,
+not bytes confirmed written upstream. Detach and reattach rows carry the
+relay's operation ID and attempt, not the reservation ticket.
 
 ## Install
 

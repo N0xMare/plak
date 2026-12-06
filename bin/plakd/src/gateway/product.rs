@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use plakous::gateway::protocol::Endpoint;
-use plakous::gateway::protocol::GatewayAccount;
 use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
 use plakous::gateway::protocol::call::{self, CallError};
 use plakous::gateway::protocol::envelope::RelayEnvelope;
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshRequest};
 use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
+use plakous::gateway::protocol::{GatewayAccount, UuidText};
 use plakous::gateway::server::{
     DeliveryEvent, GatewayService, Injection, Peer as ServerPeer, RelayOutcome, RelayRecord,
     ServiceFuture,
@@ -273,7 +273,13 @@ impl GatewayService for ProductGateway {
             .record(&relay_event(&self.state, &caller, &record));
     }
 
-    fn audit_delivery(&self, caller: &str, account: &GatewayAccount, event: DeliveryEvent) {
+    fn audit_delivery(
+        &self,
+        caller: &str,
+        account: &GatewayAccount,
+        (operation, attempt): (&UuidText, u32),
+        event: DeliveryEvent,
+    ) {
         let caller = if caller.is_empty() {
             "local-admin"
         } else {
@@ -285,14 +291,16 @@ impl GatewayService for ProductGateway {
             DeliveryEvent::Cancel => "relay_cancel",
             DeliveryEvent::Expire => "relay_expire",
         };
-        dispatch::audit(
-            &self.state,
-            caller,
-            verb,
-            Some(account),
-            None,
-            std::time::Instant::now(),
-        );
+        self.state.audit.record(&AuditEvent {
+            ts: stamp(),
+            instance: self.state.instance.as_str().to_owned(),
+            caller: caller.to_owned(),
+            verb: verb.to_owned(),
+            account: Some(account.to_string()),
+            operation: Some(operation.as_str().to_owned()),
+            attempt: Some(attempt),
+            ..AuditEvent::default()
+        });
     }
 }
 
@@ -540,6 +548,7 @@ fn relay_event(state: &GatewayState, caller: &str, record: &RelayRecord) -> Audi
             .map(|(operation, _)| operation.as_str().to_owned()),
         attempt: record.operation.as_ref().map(|(_, attempt)| *attempt),
         upstream_status: record.upstream_status,
+        bytes_up: record.bytes_up,
         bytes_down: record.bytes_down,
         duration_ms: u64::try_from(record.duration.as_millis()).unwrap_or(u64::MAX),
         gateway_error: relay_error(&record.outcome),
