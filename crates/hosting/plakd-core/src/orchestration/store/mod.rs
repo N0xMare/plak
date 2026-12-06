@@ -15,7 +15,6 @@ mod custody;
 pub mod database;
 #[cfg(not(target_arch = "wasm32"))]
 mod directory;
-#[cfg(target_arch = "wasm32")]
 mod durable_object;
 mod image;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,10 +22,7 @@ pub mod rows;
 #[cfg(target_arch = "wasm32")]
 mod rows;
 mod sql;
-#[cfg(target_arch = "wasm32")]
 pub use durable_object::DoTreeStore;
-#[cfg(not(target_arch = "wasm32"))]
-use store::sqlite_write_error as write_error;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schema;
 #[cfg(target_arch = "wasm32")]
@@ -67,17 +63,21 @@ pub(crate) fn to_i64(value: u64) -> Result<i64, String> {
 
 /// The reverse: a stored integer that is negative is a corrupt row, not a
 /// small number.
-pub(crate) fn from_i64(value: i64) -> sql::Result<u64> {
-    u64::try_from(value).map_err(|_| sql::invalid_column(0, "u64", sql::Type::Integer))
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn from_i64(value: i64) -> rusqlite::Result<u64> {
+    u64::try_from(value).map_err(|_| {
+        rusqlite::Error::InvalidColumnType(0, "u64".to_owned(), rusqlite::types::Type::Integer)
+    })
 }
 
-#[cfg(target_arch = "wasm32")]
 fn write_error(error: sql::Error, phase: String) -> crate::orchestration::tree::TreeStoreError {
+    use crate::hosted::cloud::sql::Error;
     use crate::orchestration::tree::TreeStoreError;
     match error {
-        sql::Error::Hosted(crate::hosted::cloud::sql::Error::Limit) => {
-            TreeStoreError::unavailable(format!("{phase}: exceeds DO SQL representation limits"))
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        sql::Error::Native(error) => store::sqlite_write_error(error, phase),
+        sql::Error::Hosted(Error::Limit) => TreeStoreError::representation_limit(phase),
+        sql::Error::Hosted(Error::StorageFull) => TreeStoreError::storage_full(),
         _ => TreeStoreError::unavailable(phase),
     }
 }

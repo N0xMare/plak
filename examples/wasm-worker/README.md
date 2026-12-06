@@ -105,11 +105,13 @@ The tree proof is separate from the session DO. It uses
 `plakd_core::hosted::cloud::sql`, whose admission generation is the sole
 hosted tree custody fence; there is no release or break-glass custody.
 Node and workerd use the same Rust `TreeStore` implementation to commit a mail update and successor
-epoch together, inject an epoch write failure after the mail write, refuse
-an oversized row, and reject stale revision and generation writes. The
+epoch together, inject a storage-full refusal after the mail write, verify
+rollback of a chunked command, and reject stale revision and generation writes. The
 fixture reads back runner placement and counters above JavaScript's safe
-integer range; workerd also reads them after a process restart. The DO store
-rejects rows over its encoded budget rather than truncating canonical data.
+integer range; workerd also reads them after a process restart. Large tree
+values round-trip through chunks committed with the tree rows. The isolated
+`DoDatabase` callback adapter can move to `plakd-cloudflare` when W1 lands;
+the tree codec also runs against the native conformance adapter.
 
 The next product-store slice must compose its intent, receipt, cursor and
 projection changes with tree CAS in one coordinator transaction and admit

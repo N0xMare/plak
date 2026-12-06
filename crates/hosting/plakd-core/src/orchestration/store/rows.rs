@@ -1,15 +1,13 @@
 //! The twelve tree-row codecs.
 //!
 //! A whole tree in, a whole tree out, or single keyed rows for a row-level
-//! save, over one `rusqlite` transaction the caller hands in. The codecs
+//! save, over one transaction the caller hands in. The codecs
 //! own no connection or file.
 
 mod codec;
 
 use super::sql::Sql;
-use super::sql::{
-    self, OptionalExtension, Transaction, Type, integer_projection, params, projection,
-};
+use super::sql::{self, OptionalExtension, Type, integer_projection, params, projection};
 use super::write_error;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +26,8 @@ use crate::orchestration::tree::{
 
 pub(crate) use codec::{Row, RowKey};
 
-use crate::orchestration::store::{from_i64, to_i64};
+use crate::orchestration::store::to_i64;
+use sql::from_i64;
 
 /// The exact wire spelling of a tree enum, for the `CHECK` constraint that
 /// admits it.
@@ -64,10 +63,17 @@ fn decode_id_list(value: &str) -> Result<Vec<String>, String> {
 
 /// Clears every row of one tree, child tables first, so the foreign keys
 /// never see a parent disappear under a child.
-pub fn delete_agent_tree_rows(tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+#[cfg(not(target_arch = "wasm32"))]
+pub fn delete_agent_tree_rows(
+    tx: &rusqlite::Transaction<'_>,
+    tree_id: &str,
+) -> Result<(), TreeStoreError> {
+    delete_tree(tx, tree_id)
+}
+
+pub(super) fn delete_tree(tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
     for statement in [
         "DELETE FROM agent_retired_children WHERE tree_id=?1",
-        #[cfg(not(target_arch = "wasm32"))]
         "DELETE FROM agent_move_seeds WHERE tree_id=?1",
         "DELETE FROM agent_tree_runner_ancestors WHERE tree_id=?1",
         "DELETE FROM agent_tree_epochs WHERE tree_id=?1",
@@ -82,6 +88,9 @@ pub fn delete_agent_tree_rows(tx: &Transaction<'_>, tree_id: &str) -> Result<(),
         "DELETE FROM agent_nodes WHERE tree_id=?1",
         "DELETE FROM agent_trees WHERE tree_id=?1",
     ] {
+        if tx.hosted() && statement == "DELETE FROM agent_move_seeds WHERE tree_id=?1" {
+            continue;
+        }
         tx.run(statement, params![tree_id])
             .map_err(|error| write_error(error, "could not replace agent tree rows".to_owned()))?;
     }
@@ -95,13 +104,19 @@ pub fn delete_agent_tree_rows(tx: &Transaction<'_>, tree_id: &str) -> Result<(),
 /// Each insert asserts it changed exactly one row, so a constraint that
 /// silently dropped a write fails the save instead of persisting a tree the
 /// reopen would read back short.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn insert_agent_tree_rows(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     tree: &ProductAgentTree,
 ) -> Result<(), TreeStoreError> {
+    insert_tree(tx, tree)
+}
+
+pub(super) fn insert_tree(tx: &impl Sql, tree: &ProductAgentTree) -> Result<(), TreeStoreError> {
     let header = Header::of(tree)?;
     let changed = tx
-        .run(
+        .write_cell_row(
+            "agent_trees", 1,
             "INSERT INTO agent_trees(tree_id, root_agent_id, revision, host_generation, state, writer_mode, selected_tuple, launch_checkout, snapshot_json, current_epoch, forked_from) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 tree.tree_id,
@@ -140,11 +155,12 @@ pub fn insert_agent_tree_rows(
 /// the store still holds `tree.stored_revision`, and returns how many rows
 /// that changed, 0 or 1.
 pub(crate) fn swap_agent_tree_header(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree: &ProductAgentTree,
 ) -> Result<usize, TreeStoreError> {
     let header = Header::of(tree)?;
-    tx.run(
+    tx.write_cell_row(
+        "agent_trees", 1,
         "UPDATE agent_trees SET root_agent_id=?2, revision=?3, host_generation=?4, state=?5, writer_mode=?6, selected_tuple=?7, launch_checkout=?8, snapshot_json=?9, current_epoch=?10, forked_from=?11 WHERE tree_id=?1 AND revision=?12",
         params![
             tree.tree_id,
@@ -198,7 +214,7 @@ impl Header {
 }
 
 fn insert_rows<R: Row>(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
     rows: &BTreeMap<R::Key, R>,
 ) -> Result<(), TreeStoreError> {
@@ -213,7 +229,7 @@ fn insert_rows<R: Row>(
 /// requires it to change exactly one row. `verb` names the write in the
 /// error: `insert` for the whole-tree path, `upsert` for the row path.
 pub(crate) fn write_row<R: Row>(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     sql: &str,
     verb: &str,
     tree_id: &str,
@@ -232,7 +248,7 @@ pub(crate) fn write_row<R: Row>(
 
 /// Deletes one keyed row of `R::TABLE`, requiring it to have existed.
 pub(crate) fn delete_row<R: Row>(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     sql: &str,
     tree_id: &str,
     key: &R::Key,
@@ -244,6 +260,13 @@ pub(crate) fn delete_row<R: Row>(
     if changed != 1 {
         return Err(format!("{noun} delete was not exact").into());
     }
+    let key = key.sql();
+    tx.clear_cell_row(R::TABLE.name, sql::Bind::bind(&key))
+        .map_err(|error| write_error(error, format!("could not delete {noun} cells")))?;
+    if R::TABLE.name == "agent_nodes" {
+        tx.clear_cell_row("node_session_heads", sql::Bind::bind(&key))
+            .map_err(|error| write_error(error, "could not delete node head cells".to_owned()))?;
+    }
     Ok(())
 }
 
@@ -253,10 +276,27 @@ pub(crate) fn delete_row<R: Row>(
 /// The result is deliberately [`PersistedTree`] and not a live tree: the
 /// reopen law — paused admission, no restored turn — is the tree's to apply,
 /// not the store's.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_agent_tree(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     tree_id: &str,
 ) -> Result<Option<PersistedTree>, String> {
+    load_tree(tx, tree_id).map_err(|error| error.detail)
+}
+
+fn read_error(error: sql::Error, detail: &'static str) -> TreeStoreError {
+    match error {
+        sql::Error::Hosted(error) if error != crate::hosted::cloud::sql::Error::Shape => {
+            error.into()
+        }
+        _ => TreeStoreError::corrupt(detail),
+    }
+}
+
+pub(super) fn load_tree(
+    tx: &impl Sql,
+    tree_id: &str,
+) -> Result<Option<PersistedTree>, TreeStoreError> {
     let header = tx
         .one(
             projection!(
@@ -271,21 +311,21 @@ pub fn load_agent_tree(
             params![tree_id],
             |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<String>(0)?,
                     from_i64(row.get(1)?)?,
                     from_i64(row.get(2)?)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    PathBuf::from(row.get::<_, String>(6)?),
-                    row.get::<_, String>(7)?,
+                    row.get::<String>(3)?,
+                    row.get::<String>(4)?,
+                    row.get::<String>(5)?,
+                    PathBuf::from(row.get::<String>(6)?),
+                    row.get::<String>(7)?,
                     from_i64(row.get(8)?)?,
-                    row.get::<_, Option<String>>(9)?,
+                    row.get::<Option<String>>(9)?,
                 ))
             },
         )
         .optional()
-        .map_err(|_| "agent tree row is invalid".to_owned())?;
+        .map_err(|error| read_error(error, "agent tree row is invalid"))?;
     let Some((
         root_agent_id,
         revision,
@@ -301,10 +341,12 @@ pub fn load_agent_tree(
     else {
         return Ok(None);
     };
-    let state = parse_agent_tree_enum::<TreeAdmissionState>(&state)?;
-    let writer_mode = parse_agent_tree_enum::<WriterMode>(&writer_mode)?;
+    let state =
+        parse_agent_tree_enum::<TreeAdmissionState>(&state).map_err(TreeStoreError::corrupt)?;
+    let writer_mode =
+        parse_agent_tree_enum::<WriterMode>(&writer_mode).map_err(TreeStoreError::corrupt)?;
     let snapshot: OrchestrationSnapshot = serde_json::from_str(&snapshot_json)
-        .map_err(|_| "orchestration snapshot is invalid".to_owned())?;
+        .map_err(|_| TreeStoreError::corrupt("orchestration snapshot is invalid"))?;
     let nodes = load_nodes(tx, tree_id)?;
     let grants = load_grants(tx, tree_id)?;
     let mut attempts = load_attempts(tx, tree_id)?;
@@ -312,7 +354,7 @@ pub fn load_agent_tree(
     let workspaces = load_workspaces(tx, tree_id)?;
     let messages = load_messages(tx, tree_id)?;
     let operations = load_operations(tx, tree_id)?;
-    restore_submitted_outputs(&operations, &mut attempts)?;
+    restore_submitted_outputs(&operations, &mut attempts).map_err(TreeStoreError::corrupt)?;
     let commands = load_commands(tx, tree_id)?;
     let feed_cursors = load_feed_cursors(tx, tree_id)?;
     let epochs = TreeEpochs {
@@ -320,12 +362,14 @@ pub fn load_agent_tree(
         successors: load_epochs(tx, tree_id)?,
     };
     if !epochs.is_coherent() || nodes.values().any(|node| !epochs.holds(node.epoch_no)) {
-        return Err("agent tree epoch rows are incoherent".to_owned());
+        return Err(TreeStoreError::corrupt(
+            "agent tree epoch rows are incoherent",
+        ));
     }
     let forked_from = forked_from
         .map(|text| serde_json::from_str::<ForkedFrom>(&text))
         .transpose()
-        .map_err(|_| "agent tree provenance is invalid".to_owned())?;
+        .map_err(|_| TreeStoreError::corrupt("agent tree provenance is invalid"))?;
     let runner_ancestors = load_runner_ancestors(tx, tree_id)?;
     let retired_children = load_retired_children(tx, tree_id)?;
     let tree = PersistedTree::from_rows(
@@ -353,32 +397,35 @@ pub fn load_agent_tree(
 }
 
 fn load_retired_children(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, RetiredChild>, String> {
-    let invalid = |_| "agent retirement summary is unreadable".to_owned();
+) -> Result<BTreeMap<String, RetiredChild>, TreeStoreError> {
+    let invalid = |error| read_error(error, "agent retirement summary is unreadable");
     let rows = tx
         .scan(
             "SELECT agent_id, summary FROM agent_retired_children WHERE tree_id=?1",
             params![tree_id],
-            |row| Ok((row.get(0)?, row.get::<_, String>(1)?)),
+            |row| Ok((row.get(0)?, row.get::<String>(1)?)),
         )
         .map_err(invalid)?;
     rows.into_iter()
         .map(|row| {
             let (agent, body) = row.map_err(invalid)?;
             let summary = serde_json::from_str(&body)
-                .map_err(|_| "agent retirement summary is invalid".to_owned())?;
+                .map_err(|_| TreeStoreError::corrupt("agent retirement summary is invalid"))?;
             Ok((agent, summary))
         })
         .collect()
 }
 
-fn load_nodes(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, NodeRecord>, String> {
+fn load_nodes(
+    tx: &impl Sql,
+    tree_id: &str,
+) -> Result<BTreeMap<String, NodeRecord>, TreeStoreError> {
     let mut nodes = BTreeMap::new();
     let node_rows = tx.scan(projection!("SELECT n.agent_id, parent_agent_id, ", ("depth"), ", description, prompt, output_schema_json, schema_digest, template, tuple_id, account, effort, status, workspace_id, tier, attempt_id, COALESCE(h.root_locator,c.locator), path, branch, ", ("active_turn"), ", ", ("fold_order"), ", h.line_id, ", ("epoch_no"), ", runner_id, workspace_root, workspace_cwd, parent_composition FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id,agent_id) LEFT JOIN child_conversations c ON c.id=h.child_id WHERE n.tree_id=?1"), params![tree_id], |row| {
             let template = row
-                .get::<_, Option<String>>(7)?
+                .get::<Option<String>>(7)?
                 .map(|text| {
                     TemplateName::parse(&text).map_err(|_| {
                         sql::invalid_column(7, "template", Type::Text)
@@ -392,7 +439,7 @@ fn load_nodes(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, No
                 abandoned_turn: None,
                 agent_id: row.get(0)?,
                 parent_agent_id: row.get(1)?,
-                depth: u8::try_from(row.get::<_, i64>(2)?).map_err(|_| {
+                depth: u8::try_from(row.get::<i64>(2)?).map_err(|_| {
                     sql::invalid_column(2, "depth", Type::Integer)
                 })?,
                 description: row.get(3)?,
@@ -403,19 +450,19 @@ fn load_nodes(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, No
                 tuple_id: row.get(8)?,
                 account: row.get(9)?,
                 effort: row.get(10)?,
-                status: parse_sql_enum(&row.get::<_, String>(11)?)?,
+                status: parse_sql_enum(&row.get::<String>(11)?)?,
                 workspace_id: row.get(12)?,
-                tier: parse_sql_enum(&row.get::<_, String>(13)?)?,
+                tier: parse_sql_enum(&row.get::<String>(13)?)?,
                 attempt_id: row
-                    .get::<_, Option<String>>(14)?
+                    .get::<Option<String>>(14)?
                     .map(AttemptId::from_persisted),
                 session_locator: row.get(15)?,
-                path: PathBuf::from(row.get::<_, String>(16)?),
+                path: PathBuf::from(row.get::<String>(16)?),
                 branch: row.get(17)?,
-                active_turn: row.get::<_, i64>(18)? != 0,
-                fold_order: row.get::<_, Option<i64>>(19)?.map(from_i64).transpose()?,
+                active_turn: row.get::<i64>(18)? != 0,
+                fold_order: row.get::<Option<i64>>(19)?.map(from_i64).transpose()?,
                 line_id: row
-                    .get::<_, Option<String>>(20)?
+                    .get::<Option<String>>(20)?
                     .map(|text| {
                         NodeLineId::parse(&text).map_err(|_| {
                             sql::invalid_column(20, "line_id", Type::Text)
@@ -426,8 +473,8 @@ fn load_nodes(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, No
                 placement: NodePlacement {
                     runner_id: row.get(22)?,
                     workspace: match (
-                        row.get::<_, Option<String>>(23)?,
-                        row.get::<_, Option<String>>(24)?,
+                        row.get::<Option<String>>(23)?,
+                        row.get::<Option<String>>(24)?,
                     ) {
                         (Some(root), Some(cwd)) => Some(NodeWorkspace {
                             root: PathBuf::from(root),
@@ -437,23 +484,23 @@ fn load_nodes(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, No
                     },
                 },
                 parent_composition: row
-                    .get::<_, Option<String>>(25)?
+                    .get::<Option<String>>(25)?
                     .map(|text| parse_sql_enum(&text))
                     .transpose()?,
             })
         })
-        .map_err(|_| "could not query agent nodes".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent nodes"))?;
     for node in node_rows {
-        let node = node.map_err(|_| "agent node row is invalid".to_owned())?;
+        let node = node.map_err(|error| read_error(error, "agent node row is invalid"))?;
         nodes.insert(node.agent_id.clone(), node);
     }
     Ok(nodes)
 }
 
 fn load_grants(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, TopologyGrant>, String> {
+) -> Result<BTreeMap<String, TopologyGrant>, TreeStoreError> {
     let mut grants = BTreeMap::new();
     let grant_rows = tx
         .scan(
@@ -473,33 +520,34 @@ fn load_grants(
             params![tree_id],
             |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<String>(0)?,
                     TopologyGrant {
-                        visible_ids: decode_id_list(&row.get::<_, String>(5)?)
+                        visible_ids: decode_id_list(&row.get::<String>(5)?)
                             .map_err(|_| sql::invalid_column(5, "visible_ids", Type::Text))?,
-                        message_peers: decode_id_list(&row.get::<_, String>(6)?)
+                        message_peers: decode_id_list(&row.get::<String>(6)?)
                             .map_err(|_| sql::invalid_column(6, "message_peers", Type::Text))?,
-                        managed_ids: decode_id_list(&row.get::<_, String>(7)?)
+                        managed_ids: decode_id_list(&row.get::<String>(7)?)
                             .map_err(|_| sql::invalid_column(7, "managed_ids", Type::Text))?,
-                        interrupt_ids: decode_id_list(&row.get::<_, String>(8)?)
+                        interrupt_ids: decode_id_list(&row.get::<String>(8)?)
                             .map_err(|_| sql::invalid_column(8, "interrupt_ids", Type::Text))?,
-                        close_ids: decode_id_list(&row.get::<_, String>(9)?)
+                        close_ids: decode_id_list(&row.get::<String>(9)?)
                             .map_err(|_| sql::invalid_column(9, "close_ids", Type::Text))?,
-                        may_spawn: row.get::<_, i64>(1)? != 0,
-                        may_adopt: row.get::<_, i64>(10)? != 0,
-                        max_depth: u8::try_from(row.get::<_, i64>(2)?)
+                        may_spawn: row.get::<i64>(1)? != 0,
+                        may_adopt: row.get::<i64>(10)? != 0,
+                        max_depth: u8::try_from(row.get::<i64>(2)?)
                             .map_err(|_| sql::invalid_column(2, "max_depth", Type::Integer))?,
-                        max_nodes: u8::try_from(row.get::<_, i64>(3)?)
+                        max_nodes: u8::try_from(row.get::<i64>(3)?)
                             .map_err(|_| sql::invalid_column(3, "max_nodes", Type::Integer))?,
-                        max_children: u8::try_from(row.get::<_, i64>(4)?)
+                        max_children: u8::try_from(row.get::<i64>(4)?)
                             .map_err(|_| sql::invalid_column(4, "max_children", Type::Integer))?,
                     },
                 ))
             },
         )
-        .map_err(|_| "could not query agent grants".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent grants"))?;
     for grant in grant_rows {
-        let (agent_id, grant) = grant.map_err(|_| "agent grant row is invalid".to_owned())?;
+        let (agent_id, grant) =
+            grant.map_err(|error| read_error(error, "agent grant row is invalid"))?;
         grants.insert(agent_id, grant);
     }
     Ok(grants)
@@ -507,24 +555,24 @@ fn load_grants(
 
 fn decode_attempt(row: &sql::Row<'_>) -> sql::Result<AttemptRecord> {
     let blocked = match (
-        row.get::<_, Option<String>>(11)?,
-        row.get::<_, Option<String>>(12)?,
+        row.get::<Option<String>>(11)?,
+        row.get::<Option<String>>(12)?,
     ) {
         (Some(quota), Some(account)) => Some(BlockedReason {
             quota,
             account,
-            resets_at: row.get::<_, Option<i64>>(13)?.map(from_i64).transpose()?,
+            resets_at: row.get::<Option<i64>>(13)?.map(from_i64).transpose()?,
         }),
         _ => None,
     };
     Ok(AttemptRecord {
         output_schema_json: row.get(22)?,
         schema_digest: row.get(23)?,
-        applied_terminal_read_seqs: serde_json::from_str(&row.get::<_, String>(24)?)
+        applied_terminal_read_seqs: serde_json::from_str(&row.get::<String>(24)?)
             .map_err(|_| sql::invalid_column(24, "applied_terminal_read_seqs", Type::Text))?,
-        attempt_id: AttemptId::from_persisted(row.get::<_, String>(0)?),
+        attempt_id: AttemptId::from_persisted(row.get::<String>(0)?),
         agent_id: row.get(1)?,
-        status: parse_sql_enum(&row.get::<_, String>(2)?)?,
+        status: parse_sql_enum(&row.get::<String>(2)?)?,
         turn_token: from_i64(row.get(3)?)?,
         turn_id: row.get(4)?,
         output_json: None,
@@ -538,25 +586,23 @@ fn decode_attempt(row: &sql::Row<'_>) -> sql::Result<AttemptRecord> {
                 .ok_or_else(|| sql::invalid_column(5, "submit_harness_nudge", Type::Integer))?
         },
         candidate_id: row
-            .get::<_, Option<String>>(6)?
+            .get::<Option<String>>(6)?
             .map(CandidateId::from_persisted),
-        retry_of: row
-            .get::<_, Option<String>>(7)?
-            .map(AttemptId::from_persisted),
+        retry_of: row.get::<Option<String>>(7)?.map(AttemptId::from_persisted),
         request_key: row.get(8)?,
         spawn_identity: row
-            .get::<_, Option<String>>(21)?
+            .get::<Option<String>>(21)?
             .map(|value| {
                 serde_json::from_str(&value)
                     .map_err(|_| sql::invalid_column(21, "spawn_identity", Type::Text))
             })
             .transpose()?,
         started_at: from_i64(row.get(9)?)?,
-        ended_at: row.get::<_, Option<i64>>(10)?.map(from_i64).transpose()?,
+        ended_at: row.get::<Option<i64>>(10)?.map(from_i64).transpose()?,
         blocked,
         failure: match (
-            row.get::<_, Option<String>>(14)?,
-            row.get::<_, Option<String>>(15)?,
+            row.get::<Option<String>>(14)?,
+            row.get::<Option<String>>(15)?,
         ) {
             (Some(kind), Some(message)) => Some(AttemptFailure { kind, message }),
             _ => None,
@@ -568,9 +614,9 @@ fn decode_attempt(row: &sql::Row<'_>) -> sql::Result<AttemptRecord> {
 fn decode_usage(row: &sql::Row<'_>) -> sql::Result<UsageRow> {
     Ok(UsageRow {
         elapsed_ms: from_i64(row.get(16)?)?,
-        turns: u32::try_from(row.get::<_, i64>(17)?)
+        turns: u32::try_from(row.get::<i64>(17)?)
             .map_err(|_| sql::invalid_column(17, "turns", Type::Integer))?,
-        tool_calls: u32::try_from(row.get::<_, i64>(18)?)
+        tool_calls: u32::try_from(row.get::<i64>(18)?)
             .map_err(|_| sql::invalid_column(18, "tool_calls", Type::Integer))?,
         input_tokens: from_i64(row.get(19)?)?,
         output_tokens: from_i64(row.get(20)?)?,
@@ -578,48 +624,48 @@ fn decode_usage(row: &sql::Row<'_>) -> sql::Result<UsageRow> {
 }
 
 fn load_attempts(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<AttemptId, AttemptRecord>, String> {
+) -> Result<BTreeMap<AttemptId, AttemptRecord>, TreeStoreError> {
     let mut attempts = BTreeMap::new();
     let attempt_rows = tx.scan(projection!("SELECT attempt_id, agent_id, status, ", ("turn_token"), ", turn_id, ", ("submit_harness_nudge"), ", candidate_id, retry_of, request_key, ", ("started_at"), ", ", ("ended_at"), ", blocked_kind, blocked_account, ", ("blocked_resets_at"), ", failure_kind, failure_message, ", ("elapsed_ms"), ", ", ("turns"), ", ", ("tool_calls"), ", ", ("input_tokens"), ", ", ("output_tokens"), ", spawn_identity, output_schema_json, schema_digest, applied_terminal_read_seqs FROM agent_attempts WHERE tree_id=?1"), params![tree_id], decode_attempt)
-        .map_err(|_| "could not query agent attempts".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent attempts"))?;
     for attempt in attempt_rows {
-        let attempt = attempt.map_err(|_| "agent attempt row is invalid".to_owned())?;
+        let attempt = attempt.map_err(|error| read_error(error, "agent attempt row is invalid"))?;
         attempts.insert(attempt.attempt_id.clone(), attempt);
     }
     Ok(attempts)
 }
 
 fn load_candidates(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<CandidateId, CandidateRecord>, String> {
+) -> Result<BTreeMap<CandidateId, CandidateRecord>, TreeStoreError> {
     let mut candidates = BTreeMap::new();
     let candidate_rows = tx.scan(projection!("SELECT candidate_id, workspace_id, producing_agent_id, producing_attempt_id, base_commit, base_content, base_change_id, commit_id, content, change_id, ", ("sealed_at"), ", adopted_by, adopted_evidence, merged_at, target_before, kind, source_candidate_id, conflict_target, conflict_paths, resolves, adopted_via, reverted_at, reverted_by FROM agent_candidates WHERE tree_id=?1"), params![tree_id], |row| {
             Ok(CandidateRecord {
-                kind: parse_sql_enum(&row.get::<_, String>(15)?)?,
+                kind: parse_sql_enum(&row.get::<String>(15)?)?,
                 source_candidate_id: row
-                    .get::<_, Option<String>>(16)?
+                    .get::<Option<String>>(16)?
                     .map(CandidateId::from_persisted),
                 conflict_target: row.get(17)?,
-                conflict_paths: serde_json::from_str(&row.get::<_, String>(18)?).map_err(
+                conflict_paths: serde_json::from_str(&row.get::<String>(18)?).map_err(
                     |error| {
                         sql::invalid_json(18, error)
                     },
                 )?,
                 resolves: row
-                    .get::<_, Option<String>>(19)?
+                    .get::<Option<String>>(19)?
                     .map(CandidateId::from_persisted),
                 adopted_via: row
-                    .get::<_, Option<String>>(20)?
+                    .get::<Option<String>>(20)?
                     .map(CandidateId::from_persisted),
                 reverted_at: row.get(21)?,
                 reverted_by: row.get(22)?,
-                candidate_id: CandidateId::from_persisted(row.get::<_, String>(0)?),
+                candidate_id: CandidateId::from_persisted(row.get::<String>(0)?),
                 workspace_id: row.get(1)?,
                 producing_agent_id: row.get(2)?,
-                producing_attempt_id: AttemptId::from_persisted(row.get::<_, String>(3)?),
+                producing_attempt_id: AttemptId::from_persisted(row.get::<String>(3)?),
                 base_commit: row.get(4)?,
                 base_content: row.get(5)?,
                 base_change_id: row.get(6)?,
@@ -630,62 +676,64 @@ fn load_candidates(
                 adopted_by: row.get(11)?,
                 merged_at: row.get(13)?,
                 target_before: row.get(14)?,
-                adopted_evidence: serde_json::from_str(&row.get::<_, String>(12)?)
+                adopted_evidence: serde_json::from_str(&row.get::<String>(12)?)
                     .unwrap_or_default(),
             })
         })
-        .map_err(|_| "could not query agent candidates".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent candidates"))?;
     for candidate in candidate_rows {
-        let candidate = candidate.map_err(|_| "agent candidate row is invalid".to_owned())?;
+        let candidate =
+            candidate.map_err(|error| read_error(error, "agent candidate row is invalid"))?;
         candidates.insert(candidate.candidate_id.clone(), candidate);
     }
     Ok(candidates)
 }
 
 fn load_workspaces(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, WorkspaceRecord>, String> {
+) -> Result<BTreeMap<String, WorkspaceRecord>, TreeStoreError> {
     let mut workspaces = BTreeMap::new();
     let workspace_rows = tx.scan(projection!("SELECT workspace_id, owner_agent_id, path, mode, status, base_commit, base_content, base_change_id, ", ("generation"), ", adopter_agent_id, input_candidate_id, resolves, conflict_base, conflict_target, conflict_paths FROM agent_workspaces WHERE tree_id=?1"), params![tree_id], |row| {
             Ok(WorkspaceRecord {
                 workspace_id: row.get(0)?,
                 owner_agent_id: row.get(1)?,
-                path: PathBuf::from(row.get::<_, String>(2)?),
-                mode: parse_sql_enum(&row.get::<_, String>(3)?)?,
-                status: parse_sql_enum(&row.get::<_, String>(4)?)?,
+                path: PathBuf::from(row.get::<String>(2)?),
+                mode: parse_sql_enum(&row.get::<String>(3)?)?,
+                status: parse_sql_enum(&row.get::<String>(4)?)?,
                 base_commit: row.get(5)?,
                 base_content: row.get(6)?,
                 base_change_id: row.get(7)?,
                 generation: from_i64(row.get(8)?)?,
                 adopter_agent_id: row.get(9)?,
                 input_candidate_id: row
-                    .get::<_, Option<String>>(10)?
+                    .get::<Option<String>>(10)?
                     .map(CandidateId::from_persisted),
                 resolves: row
-                    .get::<_, Option<String>>(11)?
+                    .get::<Option<String>>(11)?
                     .map(CandidateId::from_persisted),
                 conflict_base: row.get(12)?,
                 conflict_target: row.get(13)?,
-                conflict_paths: serde_json::from_str(&row.get::<_, String>(14)?).map_err(
+                conflict_paths: serde_json::from_str(&row.get::<String>(14)?).map_err(
                     |error| {
                         sql::invalid_json(14, error)
                     },
                 )?,
             })
         })
-        .map_err(|_| "could not query agent workspaces".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent workspaces"))?;
     for workspace in workspace_rows {
-        let workspace = workspace.map_err(|_| "agent workspace row is invalid".to_owned())?;
+        let workspace =
+            workspace.map_err(|error| read_error(error, "agent workspace row is invalid"))?;
         workspaces.insert(workspace.workspace_id.clone(), workspace);
     }
     Ok(workspaces)
 }
 
 fn load_messages(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, MailRecord>, String> {
+) -> Result<BTreeMap<String, MailRecord>, TreeStoreError> {
     let mut messages = BTreeMap::new();
     let message_rows = tx.scan("SELECT message_id, from_agent, to_agent, body, purpose, priority, in_reply_to, disposition, durable FROM agent_messages WHERE tree_id=?1", params![tree_id], |row| {
             Ok(MailRecord {
@@ -693,16 +741,16 @@ fn load_messages(
                 from: row.get(1)?,
                 to: row.get(2)?,
                 body: row.get(3)?,
-                purpose: parse_sql_enum(&row.get::<_, String>(4)?)?,
-                priority: parse_sql_enum(&row.get::<_, String>(5)?)?,
+                purpose: parse_sql_enum(&row.get::<String>(4)?)?,
+                priority: parse_sql_enum(&row.get::<String>(5)?)?,
                 in_reply_to: row.get(6)?,
-                disposition: parse_sql_enum(&row.get::<_, String>(7)?)?,
-                durable: parse_sql_enum(&row.get::<_, String>(8)?)?,
+                disposition: parse_sql_enum(&row.get::<String>(7)?)?,
+                durable: parse_sql_enum(&row.get::<String>(8)?)?,
             })
         })
-        .map_err(|_| "could not query agent messages".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent messages"))?;
     for message in message_rows {
-        let message = message.map_err(|_| "agent message row is invalid".to_owned())?;
+        let message = message.map_err(|error| read_error(error, "agent message row is invalid"))?;
         let sequence = message
             .message_id
             .strip_prefix('m')
@@ -710,7 +758,9 @@ fn load_messages(
         if !sequence
             .is_some_and(|sequence| sequence > 0 && message.message_id == format!("m{sequence}"))
         {
-            return Err("agent message sequence identity is invalid".to_owned());
+            return Err(TreeStoreError::corrupt(
+                "agent message sequence identity is invalid",
+            ));
         }
         messages.insert(message.message_id.clone(), message);
     }
@@ -718,12 +768,12 @@ fn load_messages(
 }
 
 fn load_operations(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, OperationRecord>, String> {
+) -> Result<BTreeMap<String, OperationRecord>, TreeStoreError> {
     let mut operations = BTreeMap::new();
     let operation_rows = tx.scan(projection!("SELECT operation_id, caller_agent_id, tool_name, canonical_request, request_digest, terminal_code, terminal_response, ", ("fold_anchor"), ", ", ("fold_order"), " FROM agent_operations WHERE tree_id=?1"), params![tree_id], |row| {
-            let terminal_code = match row.get::<_, Option<String>>(5)? {
+            let terminal_code = match row.get::<Option<String>>(5)? {
                 Some(value) => Some(parse_sql_enum(&value)?),
                 None => None,
             };
@@ -735,7 +785,7 @@ fn load_operations(
                 request_digest: row.get(4)?,
                 terminal_code,
                 terminal_response: row.get(6)?,
-                fold: match (row.get::<_, Option<i64>>(7)?, row.get::<_, Option<i64>>(8)?) {
+                fold: match (row.get::<Option<i64>>(7)?, row.get::<Option<i64>>(8)?) {
                     (None, None) => None,
                     (Some(seq), Some(order)) => Some(FoldAnchor {
                         seq: from_i64(seq)?,
@@ -747,9 +797,10 @@ fn load_operations(
                 },
             })
         })
-        .map_err(|_| "could not query agent operations".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent operations"))?;
     for operation in operation_rows {
-        let operation = operation.map_err(|_| "agent operation row is invalid".to_owned())?;
+        let operation =
+            operation.map_err(|error| read_error(error, "agent operation row is invalid"))?;
         operations.insert(operation.operation_id.clone(), operation);
     }
     Ok(operations)
@@ -779,11 +830,11 @@ fn restore_submitted_outputs(
 }
 
 fn load_commands(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, AgentCommand>, String> {
+) -> Result<BTreeMap<String, AgentCommand>, TreeStoreError> {
     let rows = tx.scan(projection!("SELECT command_id, recipient_agent_id, attempt_id, kind, canonical_text, message_ids, ", ("withdrawn"), ", fact, turn_id, ", ("accepted_seq"), " FROM agent_commands WHERE tree_id=?1"), params![tree_id], |row| {
-            let fact = match row.get::<_, Option<String>>(7)? {
+            let fact = match row.get::<Option<String>>(7)? {
                 Some(value) => Some(parse_sql_enum(&value)?),
                 None => None,
             };
@@ -792,31 +843,34 @@ fn load_commands(
                     command_id: row.get(0)?,
                     recipient: row.get(1)?,
                     attempt_id: row
-                        .get::<_, Option<String>>(2)?
+                        .get::<Option<String>>(2)?
                         .map(AttemptId::from_persisted),
-                    kind: parse_sql_enum(&row.get::<_, String>(3)?)?,
+                    kind: parse_sql_enum(&row.get::<String>(3)?)?,
                     text: row.get(4)?,
                     message_ids: Vec::new(),
-                    withdrawn: row.get::<_, i64>(6)? == 1,
+                    withdrawn: row.get::<i64>(6)? == 1,
                     fact,
-                    accepted_seq: row.get::<_, Option<i64>>(9)?.map(from_i64).transpose()?,
+                    accepted_seq: row.get::<Option<i64>>(9)?.map(from_i64).transpose()?,
                     turn_id: row.get(8)?,
                 },
-                row.get::<_, String>(5)?,
+                row.get::<String>(5)?,
             ))
         })
-        .map_err(|_| "could not query agent commands".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent commands"))?;
     let mut commands = BTreeMap::new();
     for row in rows {
         let (mut command, message_ids) =
-            row.map_err(|_| "agent command row is invalid".to_owned())?;
+            row.map_err(|error| read_error(error, "agent command row is invalid"))?;
         command.message_ids = decode_id_list(&message_ids)?;
         commands.insert(command.command_id.clone(), command);
     }
     Ok(commands)
 }
 
-fn load_feed_cursors(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, u64>, String> {
+fn load_feed_cursors(
+    tx: &impl Sql,
+    tree_id: &str,
+) -> Result<BTreeMap<String, u64>, TreeStoreError> {
     let rows = tx
         .scan(
             projection!(
@@ -825,21 +879,22 @@ fn load_feed_cursors(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<Str
                 " FROM agent_feed_cursors WHERE tree_id=?1"
             ),
             params![tree_id],
-            |row| Ok((row.get::<_, String>(0)?, from_i64(row.get(1)?)?)),
+            |row| Ok((row.get::<String>(0)?, from_i64(row.get(1)?)?)),
         )
-        .map_err(|_| "could not query agent feed cursors".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent feed cursors"))?;
     let mut cursors = BTreeMap::new();
     for row in rows {
-        let (session, applied) = row.map_err(|_| "agent feed cursor row is invalid".to_owned())?;
+        let (session, applied) =
+            row.map_err(|error| read_error(error, "agent feed cursor row is invalid"))?;
         cursors.insert(session, applied);
     }
     Ok(cursors)
 }
 
 fn load_epochs(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<u64, OrchestrationSnapshot>, String> {
+) -> Result<BTreeMap<u64, OrchestrationSnapshot>, TreeStoreError> {
     let rows = tx
         .scan(
             projection!(
@@ -851,20 +906,22 @@ fn load_epochs(
             |row| {
                 Ok((
                     from_i64(row.get(0)?)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
+                    row.get::<String>(1)?,
+                    row.get::<String>(2)?,
                 ))
             },
         )
-        .map_err(|_| "could not query agent tree epochs".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent tree epochs"))?;
     let mut epochs = BTreeMap::new();
     for row in rows {
         let (epoch_no, snapshot_json, digest) =
-            row.map_err(|_| "agent tree epoch row is invalid".to_owned())?;
+            row.map_err(|error| read_error(error, "agent tree epoch row is invalid"))?;
         let snapshot: OrchestrationSnapshot = serde_json::from_str(&snapshot_json)
-            .map_err(|_| "agent tree epoch snapshot is invalid".to_owned())?;
+            .map_err(|_| TreeStoreError::corrupt("agent tree epoch snapshot is invalid"))?;
         if snapshot.digest != digest {
-            return Err("agent tree epoch digest does not match its snapshot".to_owned());
+            return Err(TreeStoreError::corrupt(
+                "agent tree epoch digest does not match its snapshot",
+            ));
         }
         epochs.insert(epoch_no, snapshot);
     }
@@ -872,22 +929,23 @@ fn load_epochs(
 }
 
 fn load_runner_ancestors(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree_id: &str,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+) -> Result<BTreeMap<String, BTreeSet<String>>, TreeStoreError> {
     let rows = tx
         .scan(
             "SELECT runner_id, commits FROM agent_tree_runner_ancestors WHERE tree_id=?1",
             params![tree_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| Ok((row.get::<String>(0)?, row.get::<String>(1)?)),
         )
-        .map_err(|_| "could not query agent tree runner ancestors".to_owned())?;
+        .map_err(|error| read_error(error, "could not query agent tree runner ancestors"))?;
     let mut ancestors = BTreeMap::new();
     for row in rows {
         let (runner_id, commits) =
-            row.map_err(|_| "agent tree runner ancestor row is invalid".to_owned())?;
-        let commits: BTreeSet<String> = serde_json::from_str(&commits)
-            .map_err(|_| "agent tree runner ancestor commits are invalid".to_owned())?;
+            row.map_err(|error| read_error(error, "agent tree runner ancestor row is invalid"))?;
+        let commits: BTreeSet<String> = serde_json::from_str(&commits).map_err(|_| {
+            TreeStoreError::corrupt("agent tree runner ancestor commits are invalid")
+        })?;
         ancestors.insert(runner_id, commits);
     }
     Ok(ancestors)

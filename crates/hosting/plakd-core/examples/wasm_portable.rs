@@ -6,7 +6,7 @@ const _: fn(&str) -> Option<&'static str> = effort::parse;
 fn main() {}
 
 #[cfg(target_arch = "wasm32")]
-const _: fn(js_sys::Function) = |host| {
+const _: fn(plakd_core::hosted::cloud::sql::DoDatabase) = |database| {
     use plakd_core::orchestration::{
         cell_budget::CellAgentBudget,
         epoch::OrchestrationSnapshot,
@@ -15,7 +15,7 @@ const _: fn(js_sys::Function) = |host| {
     };
 
     fn tree_port(_: &dyn TreeStore) {}
-    if let Ok(store) = DoTreeStore::open("tree".to_owned(), host) {
+    if let Ok(store) = DoTreeStore::open("tree".to_owned(), database, 0) {
         tree_port(&store);
     }
     let _ = ProductAgentTree::append_epoch;

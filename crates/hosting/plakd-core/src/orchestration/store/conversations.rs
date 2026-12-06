@@ -1,7 +1,7 @@
 //! Exact node-to-conversation association, written with the tree CAS.
 
 use super::sql::Sql;
-use super::sql::{self, OptionalExtension as _, Transaction, params};
+use super::sql::{self, OptionalExtension as _, params};
 use plakous::sessions::SessionLocator;
 use sha2::{Digest as _, Sha256};
 
@@ -33,8 +33,20 @@ impl std::fmt::Display for NodeHeadError {
 ///
 /// This is also used by offline transfer after it has copied the node row.
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_node_head(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
+    tree: &str,
+    agent: &str,
+    child: bool,
+    locator: Option<&str>,
+    line: Option<&str>,
+) -> Result<(), NodeHeadError> {
+    write_head(tx, tree, agent, child, locator, line)
+}
+
+pub(super) fn write_head(
+    tx: &impl Sql,
     tree: &str,
     agent: &str,
     child: bool,
@@ -46,6 +58,7 @@ pub fn write_node_head(
             "DELETE FROM node_session_heads WHERE tree_id=?1 AND agent_id=?2",
             params![tree, agent],
         )?;
+        tx.clear_cell_row("node_session_heads", sql::Bind::bind(&agent))?;
         return Ok(());
     }
     let child_id = if let Some(locator) = locator.filter(|_| child) {
@@ -57,7 +70,9 @@ pub fn write_node_head(
         None
     };
     let root_locator = locator.filter(|_| !child);
-    tx.run(
+    tx.write_cell_row(
+        "node_session_heads",
+        2,
         "INSERT INTO node_session_heads(tree_id,agent_id,line_id,root_locator,child_id)
          VALUES(?1,?2,?3,?4,?5) ON CONFLICT(tree_id,agent_id) DO UPDATE SET
          line_id=excluded.line_id,root_locator=excluded.root_locator,child_id=excluded.child_id
@@ -69,7 +84,7 @@ pub fn write_node_head(
 }
 
 fn write_child(
-    tx: &Transaction<'_>,
+    tx: &impl Sql,
     tree: &str,
     agent: &str,
     locator: SessionLocator,
@@ -99,7 +114,8 @@ fn write_child(
         .map(|(previous_id, _, _)| previous_id)
         .filter(|prior| prior != &id);
     let changed = tx
-        .run(
+        .write_cell_row(
+            "child_conversations", 1,
             "INSERT INTO child_conversations(id,tree_id,agent_id,runtime_session,runtime_branch,
              locator,line_id,predecessor_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(id) DO UPDATE SET locator=excluded.locator,line_id=excluded.line_id
@@ -170,7 +186,7 @@ pub fn child_node_settled(connection: &rusqlite::Connection, id: &str) -> rusqli
 /// later read folds them again from the feed.
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
-pub fn discard_settled_child_views(tx: &Transaction<'_>) -> rusqlite::Result<usize> {
+pub fn discard_settled_child_views(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
     let stale = settled_child_open_turns(tx, None)?;
     discard_views(tx, &stale)?;
     Ok(stale.len())
@@ -181,7 +197,7 @@ pub fn discard_settled_child_views(tx: &Transaction<'_>) -> rusqlite::Result<usi
 /// reads no node rows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn discard_settled_tree_child_views(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     tree: &str,
     settled: impl Fn(&str) -> bool,
 ) -> rusqlite::Result<()> {
@@ -200,7 +216,7 @@ pub(crate) fn discard_settled_tree_child_views(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn discard_views(tx: &Transaction<'_>, ids: &[String]) -> rusqlite::Result<()> {
+fn discard_views(tx: &rusqlite::Transaction<'_>, ids: &[String]) -> rusqlite::Result<()> {
     for id in ids {
         for table in VIEW_TABLES {
             tx.execute(&format!("DELETE FROM {table} WHERE session_id=?1"), [id])?;

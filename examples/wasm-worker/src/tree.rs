@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use js_sys::Function;
-use plakd_core::hosted::cloud::sql::Sql as _;
+use plakd_core::hosted::cloud::sql::{DoDatabase, Sql as _};
 use plakd_core::orchestration::{
     epoch::OrchestrationSnapshot,
     store::DoTreeStore,
@@ -20,14 +20,15 @@ const WIDE: u64 = 9_007_199_254_740_993;
 
 #[wasm_bindgen]
 pub struct TreeProof {
-    store: DoTreeStore,
+    store: DoTreeStore<DoDatabase>,
 }
 
 #[wasm_bindgen]
 impl TreeProof {
     #[wasm_bindgen(constructor)]
     pub fn new(host: Function) -> Result<TreeProof, JsValue> {
-        let store = DoTreeStore::open(TREE.to_owned(), host).map_err(js)?;
+        let database = DoDatabase::new(host.into()).map_err(js)?;
+        let store = DoTreeStore::open(TREE.to_owned(), database, 0).map_err(js)?;
         Ok(Self { store })
     }
 
@@ -91,7 +92,8 @@ impl TreeProof {
             BTreeMap::new(),
             BTreeMap::from([("runtime".to_owned(), WIDE + 6)]),
         )
-        .into_rows();
+        .rows()
+        .clone();
         tree.stored_revision = 0;
         let published = self.store.save(&tree, self.store.claim()).map_err(js)?;
         tree.acknowledge_revision(published);
@@ -114,6 +116,7 @@ impl TreeProof {
             "epoch": tree.epochs().current.to_string(),
             "epoch_tuple": tree.current_epoch().root_tuple,
             "mail": mail.body,
+            "large_command_bytes": tree.commands().get("large").map(|command| command.text.len()),
             "disposition": mail.disposition,
             "placement": place,
             "line": tree.node(TREE).map_err(js)?.line_id.as_ref().map(NodeLineId::as_str),
@@ -121,18 +124,18 @@ impl TreeProof {
         .to_string())
     }
 
-    pub fn modify(&self, refuse: bool, oversize: bool) -> Result<String, JsValue> {
+    pub fn modify(&self, refuse: bool, large: bool) -> Result<String, JsValue> {
         let mut tree = self.read()?;
         tree.redeliver_mail("m1", MailDisposition::Steered);
         let snapshot = OrchestrationSnapshot::unpinned("next");
         tree.append_epoch(snapshot).map_err(js)?;
-        if oversize {
+        if large {
             tree.record_command(plakd_core::orchestration::tree::AgentCommand::intent(
-                "too-big".to_owned(),
+                "large".to_owned(),
                 TREE.to_owned(),
                 None,
                 plakd_core::orchestration::tree::AgentCommandKind::RootBatch,
-                "é".repeat(1_000_000),
+                "aé".repeat(1_000_000),
                 Vec::new(),
             ))
             .map_err(js)?;
@@ -140,7 +143,7 @@ impl TreeProof {
         let saved = self.store.save(&tree, self.store.claim());
         if refuse {
             let error = saved.err().ok_or_else(|| js("expected save refusal"))?;
-            if oversize && !error.detail.contains("representation limits") {
+            if error.kind != TreeStoreErrorKind::StorageFull {
                 return Err(js(error));
             }
         } else {
@@ -198,7 +201,7 @@ impl TreeProof {
         self.store
             .load(TREE)
             .map_err(js)?
-            .map(PersistedTree::into_rows)
+            .map(|persisted| persisted.rows().clone())
             .ok_or_else(|| js("missing tree"))
     }
 }

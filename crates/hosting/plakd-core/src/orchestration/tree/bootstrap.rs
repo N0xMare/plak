@@ -198,7 +198,6 @@ impl ProductAgentTree {
         };
         Self::bootstrap_root_records(
             #[cfg(not(target_arch = "wasm32"))]
-            #[cfg(not(target_arch = "wasm32"))]
             vcs,
             tree_id,
             selected_tuple,

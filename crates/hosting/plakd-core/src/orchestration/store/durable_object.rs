@@ -3,9 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use js_sys::Function;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
-use crate::hosted::cloud::sql::{Admission, Bind, Database, DoDatabase, Sql as HostedSql, admit};
+use crate::hosted::cloud::sql::{Admission, Bind, Database, Sql as HostedSql, admit};
 use crate::orchestration::tree::{
     CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyRecord, HolderGone,
     HostInstance, PersistedTree, ProductAgentTree, Revision, TreeCustody, TreeStore,
@@ -13,11 +16,9 @@ use crate::orchestration::tree::{
 };
 
 use super::image::TreeImage;
-use super::rows::{
-    delete_agent_tree_rows, insert_agent_tree_rows, load_agent_tree, swap_agent_tree_header,
-};
+use super::rows::{delete_tree, insert_tree, load_tree, swap_agent_tree_header};
 use super::schema::SCHEMA_OBJECTS;
-use super::sql::{self, Transaction, integer_projection, projection};
+use super::sql::{self, CHUNK_SCHEMA, HostedRows, integer_projection, projection};
 
 const APP: &str = "plakd.tree";
 const FORMAT: u64 = 1;
@@ -46,24 +47,31 @@ const OBJECTS: &[&str] = &[
 ];
 
 /// A tree store in its coordinator's Durable Object SQLite database.
-pub struct DoTreeStore {
-    database: DoDatabase,
+pub struct DoTreeStore<D> {
+    database: D,
     admission: Admission,
     claim: CustodyClaim,
     admitted_at_ms: u64,
+    baseline: Mutex<Option<Baseline>>,
+    invalidate: AtomicBool,
 }
 
-impl DoTreeStore {
+struct Baseline {
+    generation: u64,
+    revision: u64,
+    image: TreeImage,
+}
+
+impl<D: Database + Send + Sync> DoTreeStore<D> {
     /// Opens one tree and advances its durable generation. Call once on
-    /// activation, with the trusted SQL callback from that exact DO.
-    pub fn open(tree_id: String, host: Function) -> Result<Self, TreeStoreError> {
+    /// activation, with the SQL database from that exact object.
+    pub fn open(tree_id: String, database: D, admitted_at_ms: u64) -> Result<Self, TreeStoreError> {
         if !crate::orchestration::tree::valid_id(&tree_id) {
             return Err(TreeStoreError::unavailable(
                 "invalid coordinator tree identity",
             ));
         }
-        let database = DoDatabase::new(host)?;
-        let admission = admit::<_, TreeStoreError>(&database, APP, FORMAT, |tx, prior| {
+        let admission = admit::<_, TreeStoreError>(&database, APP, FORMAT, FORMAT, |tx, prior| {
             admit_tree(tx, prior, &tree_id)
         })?;
         let fence = admission.generation();
@@ -76,8 +84,6 @@ impl DoTreeStore {
             binary: None,
             host_name: "tree coordinator".to_owned(),
         };
-        #[expect(clippy::cast_sign_loss, reason = "clamped Unix timestamp")]
-        let admitted_at_ms = js_sys::Date::now().max(0.0) as u64;
         Ok(Self {
             database,
             admission,
@@ -87,6 +93,8 @@ impl DoTreeStore {
                 fence,
             },
             admitted_at_ms,
+            baseline: Mutex::new(None),
+            invalidate: AtomicBool::new(false),
         })
     }
 
@@ -105,15 +113,31 @@ impl DoTreeStore {
     fn transaction<T>(
         &self,
         tree_id: &str,
-        operation: impl FnOnce(&Transaction<'_>) -> Result<T, TreeStoreError>,
+        operation: impl FnOnce(&D::Tx<'_>, &mut Option<Baseline>) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
-        if tree_id != self.claim.tree_id {
-            return Err(TreeStoreError::not_in_custody("different coordinator tree"));
+        // Keep cache publication ordered with SQL acknowledgement, including
+        // saves that make no revision change. A recursive call must not wait.
+        let Ok(mut baseline) = self.baseline.try_lock() else {
+            self.invalidate.store(true, Ordering::Relaxed);
+            return Err(TreeStoreError::unavailable(
+                "coordinator tree transaction is busy",
+            ));
+        };
+        if self.invalidate.swap(false, Ordering::Relaxed) {
+            *baseline = None;
         }
-        self.database.transaction(|tx| {
-            self.admission.require_current(tx)?;
-            operation(tx)
-        })
+        let result = if tree_id == self.claim.tree_id {
+            self.database.transaction(|tx| {
+                self.admission.require_current(tx)?;
+                operation(tx, &mut baseline)
+            })
+        } else {
+            Err(TreeStoreError::not_in_custody("different coordinator tree"))
+        };
+        if result.is_err() || self.invalidate.swap(false, Ordering::Relaxed) {
+            *baseline = None;
+        }
+        result
     }
 
     fn require_claim(&self, claim: &CustodyClaim) -> Result<(), TreeStoreError> {
@@ -124,44 +148,63 @@ impl DoTreeStore {
     }
     /// Publishes a tree and additional coordinator-local SQL in one fenced
     /// transaction. The callback sees the proposed tree rows and must not
-    /// dispatch effects; any refusal rolls the whole publication back.
+    /// mutate the tree tables or dispatch effects; any refusal rolls the
+    /// whole publication back.
     pub fn save_with<T>(
         &self,
         tree: &ProductAgentTree,
         claim: &CustodyClaim,
-        alongside: impl FnOnce(&Transaction<'_>) -> Result<T, TreeStoreError>,
+        alongside: impl FnOnce(&D::Tx<'_>) -> Result<T, TreeStoreError>,
     ) -> Result<(Revision, T), TreeStoreError> {
         let tree_id = &tree.tree_id;
-        self.transaction(tree_id, |tx| {
+        self.transaction(tree_id, |tx, cached| {
             self.require_claim(claim)?;
             let stored = revision(tx, tree_id)?;
             fence_revision(stored, tree.stored_revision, tree.revision)?;
-            if let Some(stored) = stored {
-                let baseline = load_agent_tree(tx, tree_id)
-                    .map_err(TreeStoreError::corrupt)?
-                    .ok_or_else(|| {
-                        TreeStoreError::corrupt("tree disappeared inside its transaction")
-                    })?;
-                if swap_agent_tree_header(tx, tree)? != 1 {
+            let rows = HostedRows(tx);
+            let generation = self.generation();
+            let image = if let Some(stored) = stored {
+                let mut image = match cached.take() {
+                    Some(baseline)
+                        if baseline.generation == generation && baseline.revision == stored =>
+                    {
+                        baseline.image
+                    }
+                    _ => {
+                        let baseline = load_tree(&rows, tree_id)?.ok_or_else(|| {
+                            TreeStoreError::corrupt("tree disappeared inside its transaction")
+                        })?;
+                        TreeImage::hosted(baseline.rows())
+                    }
+                };
+                if swap_agent_tree_header(&rows, tree)? != 1 {
                     return Err(TreeStoreError::stale(stored, tree.revision));
                 }
-                TreeImage::of(baseline.rows()).write_changes(tx, tree)?;
+                image.write_changes(&rows, tree)?.fold_into(&mut image);
+                image
             } else {
                 if identity(tx)?.1 {
                     return Err(TreeStoreError::not_in_custody(
                         "coordinator tree was deleted",
                     ));
                 }
-                insert_agent_tree_rows(tx, tree)?;
-            }
-            Ok((Revision::published(tree.revision), alongside(tx)?))
+                insert_tree(&rows, tree)?;
+                TreeImage::hosted(tree)
+            };
+            let extra = alongside(tx)?;
+            *cached = Some(Baseline {
+                generation,
+                revision: tree.revision,
+                image,
+            });
+            Ok((Revision::published(tree.revision), extra))
         })
     }
 }
 
-impl TreeStore for DoTreeStore {
+impl<D: Database + Send + Sync> TreeStore for DoTreeStore<D> {
     fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
-        self.transaction(tree_id, |tx| Ok(revision(tx, tree_id)?.is_some()))
+        self.transaction(tree_id, |tx, _| Ok(revision(tx, tree_id)?.is_some()))
     }
 
     fn ids(&self) -> Result<Vec<String>, TreeStoreError> {
@@ -170,8 +213,14 @@ impl TreeStore for DoTreeStore {
     }
 
     fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
-        self.transaction(tree_id, |tx| {
-            load_agent_tree(tx, tree_id).map_err(TreeStoreError::corrupt)
+        self.transaction(tree_id, |tx, cached| {
+            let tree = load_tree(&HostedRows(tx), tree_id)?;
+            *cached = tree.as_ref().map(|tree| Baseline {
+                generation: self.generation(),
+                revision: tree.rows().revision,
+                image: TreeImage::hosted(tree.rows()),
+            });
+            Ok(tree)
         })
     }
 
@@ -190,11 +239,12 @@ impl TreeStore for DoTreeStore {
         expected_revision: u64,
         claim: &CustodyClaim,
     ) -> Result<(), TreeStoreError> {
-        self.transaction(tree_id, |tx| {
+        self.transaction(tree_id, |tx, cached| {
             self.require_claim(claim)?;
             if let Some(stored) = revision(tx, tree_id)? {
                 fence_revision(Some(stored), expected_revision, expected_revision)?;
-                delete_agent_tree_rows(tx, tree_id)?;
+                delete_tree(&HostedRows(tx), tree_id)?;
+                tx.run("DELETE FROM tree_cell_chunks", &[])?;
                 if tx.run(
                     "UPDATE coordinator_tree SET deleted='yes' WHERE singleton=1 AND deleted='no'",
                     &[],
@@ -203,6 +253,7 @@ impl TreeStore for DoTreeStore {
                     return Err(bad_schema());
                 }
             }
+            *cached = None;
             Ok(())
         })
     }
@@ -212,13 +263,13 @@ impl TreeStore for DoTreeStore {
     }
 }
 
-impl TreeCustody for DoTreeStore {
+impl<D: Database + Send + Sync> TreeCustody for DoTreeStore<D> {
     fn custody_scope(&self) -> String {
         format!("do:{}", self.claim.tree_id)
     }
 
     fn custody(&self, tree_id: &str) -> Result<Option<CustodyRecord>, TreeStoreError> {
-        self.transaction(tree_id, |_| {
+        self.transaction(tree_id, |_, _| {
             Ok(Some(CustodyRecord {
                 fence: self.claim.fence,
                 holding: CustodyHolding {
@@ -232,7 +283,7 @@ impl TreeCustody for DoTreeStore {
     }
 
     fn held_custody_instances(&self) -> Result<BTreeSet<HostInstance>, TreeStoreError> {
-        self.transaction(&self.claim.tree_id, |_| {
+        self.transaction(&self.claim.tree_id, |_, _| {
             Ok(BTreeSet::from([self.claim.host.instance]))
         })
     }
@@ -243,7 +294,7 @@ impl TreeCustody for DoTreeStore {
         host: &CustodyHost,
         _takeover: Option<&HolderGone>,
     ) -> Result<CustodyClaim, CustodyError> {
-        self.transaction(tree_id, |_| {
+        self.transaction(tree_id, |_, _| {
             if *host != self.claim.host {
                 return Err(TreeStoreError::not_in_custody(
                     "tree custody belongs to its coordinator generation",
@@ -259,25 +310,27 @@ impl TreeCustody for DoTreeStore {
     }
 
     fn release_custody(&self, _claim: &CustodyClaim) -> Result<(), CustodyError> {
-        Err(object_custody())
+        self.transaction(&self.claim.tree_id, |_, _| Err(object_custody()))
+            .map_err(CustodyError::from)
     }
 
     fn prove_custody(&self, claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.transaction(&claim.tree_id, |_| self.require_claim(claim))
+        self.transaction(&claim.tree_id, |_, _| self.require_claim(claim))
             .map_err(CustodyError::from)
     }
 
     fn break_custody(&self, _tree_id: &str) -> Result<Option<CustodyRecord>, CustodyError> {
-        Err(object_custody())
+        self.transaction(&self.claim.tree_id, |_, _| Err(object_custody()))
+            .map_err(CustodyError::from)
     }
 }
 
-fn object_custody() -> CustodyError {
-    TreeStoreError::unavailable("tree custody changes only on coordinator activation").into()
+fn object_custody() -> TreeStoreError {
+    TreeStoreError::unavailable("tree custody changes only on coordinator activation")
 }
 
 fn admit_tree(
-    tx: &Transaction<'_>,
+    tx: &impl HostedSql,
     prior: Option<u64>,
     tree_id: &str,
 ) -> Result<(), TreeStoreError> {
@@ -290,14 +343,22 @@ fn admit_tree(
             Ok(())
         },
     )?;
-    let objects = SCHEMA_OBJECTS
-        .iter()
-        .filter(|(name, _)| OBJECTS.contains(name));
+    let objects = [
+        ("coordinator_tree", IDENTITY),
+        ("tree_cell_chunks", CHUNK_SCHEMA),
+    ]
+    .into_iter()
+    .chain(
+        SCHEMA_OBJECTS
+            .iter()
+            .copied()
+            .filter(|(name, _)| OBJECTS.contains(name)),
+    )
+    .map(|(name, ddl)| (name, hosted_ddl(ddl)));
     match prior {
         None if catalog.is_empty() => {
-            tx.run(IDENTITY, &[])?;
             for (_, ddl) in objects {
-                tx.run(ddl, &[])?;
+                tx.run(&ddl, &[])?;
             }
             if tx.run(
                 "INSERT INTO coordinator_tree VALUES(1,?1,'no')",
@@ -308,12 +369,12 @@ fn admit_tree(
             }
         }
         Some(FORMAT) => {
-            let mut expected = std::iter::once(&("coordinator_tree", IDENTITY)).chain(objects);
-            if catalog.len() != OBJECTS.len() + 1
-                || !expected.all(|(name, ddl)| {
+            let mut objects = objects;
+            if catalog.len() != OBJECTS.len() + 2
+                || !objects.all(|(name, ddl)| {
                     catalog
                         .iter()
-                        .any(|(found_name, found_ddl)| found_name == name && found_ddl == ddl)
+                        .any(|(found_name, found_ddl)| found_name == name && found_ddl == &ddl)
                 })
             {
                 return Err(bad_schema());
@@ -327,7 +388,33 @@ fn admit_tree(
     Ok(())
 }
 
-fn identity(tx: &Transaction<'_>) -> Result<(String, bool), TreeStoreError> {
+// The application codec still validates decoded JSON. SQLite sees either
+// inline JSON (the original CHECK) or a reference, never a JSON fragment.
+fn hosted_ddl(ddl: &str) -> String {
+    const REQUEST_KEY_INDEX: &str = "ON agent_attempts(tree_id,request_key)";
+    if ddl.contains(REQUEST_KEY_INDEX) {
+        // A chunk reference also contains its owning row. Index only the
+        // content digest for chunked request keys, with a distinct storage
+        // class so no inline text can collide with a digest.
+        return ddl.replace(
+            REQUEST_KEY_INDEX,
+            "ON agent_attempts(tree_id,CASE typeof(request_key) WHEN 'blob' THEN CAST(json_extract(CAST(request_key AS TEXT),'$.digest') AS BLOB) ELSE request_key END)",
+        );
+    }
+    [
+        ("forked_from", "forked_from IS NULL OR json_valid(forked_from)"),
+        ("applied_terminal_read_seqs", "json_valid(applied_terminal_read_seqs) AND json_type(applied_terminal_read_seqs)='array'"),
+        ("commits", "json_valid(commits) AND json_type(commits)='array'"),
+        ("summary", "json_valid(summary) AND length(CAST(summary AS BLOB))<=2097152"),
+    ]
+    .into_iter()
+    .find(|(_, check)| ddl.contains(check))
+    .map_or_else(|| ddl.to_owned(), |(column, check)| {
+        ddl.replace(check, &format!("CASE WHEN typeof({column})='blob' THEN 1 ELSE ({check}) END"))
+    })
+}
+
+fn identity(tx: &impl HostedSql) -> Result<(String, bool), TreeStoreError> {
     Ok(tx
         .optional(
             "SELECT tree_id,deleted FROM coordinator_tree WHERE singleton=1",
@@ -344,7 +431,7 @@ fn identity(tx: &Transaction<'_>) -> Result<(String, bool), TreeStoreError> {
         .ok_or_else(bad_schema)?)
 }
 
-fn revision(tx: &Transaction<'_>, tree_id: &str) -> Result<Option<u64>, TreeStoreError> {
+fn revision(tx: &impl HostedSql, tree_id: &str) -> Result<Option<u64>, TreeStoreError> {
     Ok(tx.optional(
         projection!(
             "SELECT ",

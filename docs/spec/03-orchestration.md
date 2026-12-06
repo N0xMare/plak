@@ -2099,6 +2099,12 @@ the previous one by advancing the generation, and there is no process
 lock, instance lock or break-glass release. Every write transaction
 verifies the current generation.
 
+Hosted SQLite stores large tree values in bounded chunks. The row and its
+chunks publish or roll back together in the same generation-fenced
+transaction. On reopen the codec verifies and reconstructs the exact
+value. An unrepresentable write is non-retryable; a storage-full refusal
+can be retried once capacity is available.
+
 Each node's line runs in its own line object, which owns that line's
 runtime store, turns and terminal results. The tree object never drives a
 model loop or writes runtime history; it projects committed line facts.

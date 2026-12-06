@@ -8,7 +8,7 @@ export function testTree(storage, TreeProof, stage) {
     const {host, metrics} = sqlHost(storage, statement => {
         if (rollback && statement.startsWith("INSERT INTO agent_tree_epochs")) {
             injected++;
-            throw new Error("injected epoch-row failure after the mail write");
+            throw new Error("database or disk is full: SQLITE_FULL");
         }
     }, () => false);
     const proof = new TreeProof(host);
@@ -16,11 +16,10 @@ export function testTree(storage, TreeProof, stage) {
         if (stage === "reopen") return JSON.parse(proof.inspect());
         const seeded = JSON.parse(proof.seed());
         rollback = true;
-        const rolledBack = JSON.parse(proof.modify(true, false));
+        const rolledBack = JSON.parse(proof.modify(true, true));
         rollback = false;
-        const oversized = JSON.parse(proof.modify(true, true));
         const alongside = JSON.parse(proof.rollback_alongside());
-        const committed = JSON.parse(proof.modify(false, false));
+        const committed = JSON.parse(proof.modify(false, true));
         const takeover = new TreeProof(host);
         try {
             const stale = proof.refuses_stale(takeover);
@@ -32,7 +31,7 @@ export function testTree(storage, TreeProof, stage) {
             const wide = new TreeProof(host);
             try {
                 return {
-                    seeded, rolledBack, oversized, alongside, committed, stale,
+                    seeded, rolledBack, alongside, committed, stale,
                     wide: JSON.parse(wide.inspect()),
                     injected, rollbacks: metrics.rollbacks,
                 };

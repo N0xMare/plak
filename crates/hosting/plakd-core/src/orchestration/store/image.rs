@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::sql::Transaction;
+use super::sql::Sql;
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{AttemptId, CandidateId, TopologyGrant};
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,7 +28,7 @@ pub(crate) struct TreeImage {
     #[cfg(not(target_arch = "wasm32"))]
     revision: u64,
     #[cfg(not(target_arch = "wasm32"))]
-    grant: CustodyClaim,
+    grant: Option<CustodyClaim>,
     nodes: BTreeMap<String, NodeRecord>,
     grants: BTreeMap<String, TopologyGrant>,
     attempts: BTreeMap<AttemptId, AttemptRecord>,
@@ -46,18 +46,24 @@ pub(crate) struct TreeImage {
 impl TreeImage {
     /// The persisted tree at this revision and grant, read or written inside
     /// the transaction. `data_version` is diagnostic only.
-    pub(crate) fn of(
-        tree: &ProductAgentTree,
-        #[cfg(not(target_arch = "wasm32"))] data_version: i64,
-        #[cfg(not(target_arch = "wasm32"))] grant: &CustodyClaim,
-    ) -> Self {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn of(tree: &ProductAgentTree, data_version: i64, grant: &CustodyClaim) -> Self {
+        Self {
+            data_version,
+            revision: tree.revision,
+            grant: Some(grant.clone()),
+            ..Self::hosted(tree)
+        }
+    }
+
+    pub(crate) fn hosted(tree: &ProductAgentTree) -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            data_version,
+            data_version: 0,
             #[cfg(not(target_arch = "wasm32"))]
             revision: tree.revision,
             #[cfg(not(target_arch = "wasm32"))]
-            grant: grant.clone(),
+            grant: None,
             nodes: tree.nodes().clone(),
             grants: tree.grants().clone(),
             attempts: tree.attempts().clone(),
@@ -83,7 +89,7 @@ impl TreeImage {
         revision: Option<u64>,
         grant: &CustodyClaim,
     ) -> bool {
-        if revision != Some(self.revision()) || grant != &self.grant {
+        if revision != Some(self.revision()) || Some(grant) != self.grant.as_ref() {
             return false;
         }
         if self.data_version != data_version {
@@ -115,7 +121,7 @@ impl TreeImage {
     /// and never changes.
     pub(crate) fn write_changes<'t>(
         &self,
-        tx: &Transaction<'_>,
+        tx: &impl Sql,
         tree: &'t ProductAgentTree,
     ) -> Result<Delta<'t>, TreeStoreError> {
         let tree_id = tree.tree_id.as_str();
@@ -166,7 +172,6 @@ pub(crate) struct Delta<'t> {
     runner_ancestors: Changes<'t, BTreeSet<String>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Delta<'_> {
     /// Advances `image` to the tree this delta was taken from. Only for a
     /// committed save: an image ahead of the file would skip writes.
@@ -207,7 +212,7 @@ impl<'t, R: Row> Changes<'t, R> {
         }
     }
 
-    fn upsert(&self, tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+    fn upsert(&self, tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
         if self.changed.is_empty() {
             return Ok(());
         }
@@ -218,7 +223,7 @@ impl<'t, R: Row> Changes<'t, R> {
         Ok(())
     }
 
-    fn delete(&self, tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+    fn delete(&self, tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
         if self.removed.is_empty() {
             return Ok(());
         }
@@ -229,12 +234,11 @@ impl<'t, R: Row> Changes<'t, R> {
         Ok(())
     }
 
-    fn replace(&self, tx: &Transaction<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+    fn replace(&self, tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
         self.delete(tx, tree_id)?;
         self.upsert(tx, tree_id)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn fold_into(self, image: &mut BTreeMap<R::Key, R>) {
         for key in &self.removed {
             image.remove(key);

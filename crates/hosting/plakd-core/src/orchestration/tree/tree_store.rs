@@ -31,6 +31,9 @@ pub enum TreeStoreErrorKind {
     /// Capacity refused publication; nothing was committed and the same
     /// prepared tree may be published once storage becomes writable.
     StorageFull,
+    /// An encoded statement or record exceeds the store representation.
+    /// Retrying the same publication cannot help.
+    RepresentationLimit,
     /// The store could not be opened, read, or written.
     Unavailable,
     /// The store holds a revision of this tree other than the one this
@@ -70,6 +73,14 @@ impl TreeStoreError {
         Self {
             kind: TreeStoreErrorKind::StorageFull,
             detail: "agent tree storage is full".to_owned(),
+        }
+    }
+
+    /// This publication exceeds a storage representation limit.
+    pub(crate) fn representation_limit(detail: String) -> Self {
+        Self {
+            kind: TreeStoreErrorKind::RepresentationLimit,
+            detail: format!("{detail}: exceeds hosted SQL representation limits"),
         }
     }
 
@@ -244,14 +255,6 @@ impl PersistedTree {
     #[must_use]
     pub fn rows(&self) -> &ProductAgentTree {
         &self.0
-    }
-
-    /// Takes the exact stored image for coordinator-local transitions.
-    /// This does not reconcile an interrupted Line or restore turn owners.
-    #[cfg(target_arch = "wasm32")]
-    #[must_use]
-    pub fn into_rows(self) -> ProductAgentTree {
-        self.0
     }
 }
 

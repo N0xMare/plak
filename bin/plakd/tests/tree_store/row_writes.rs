@@ -23,6 +23,8 @@ use plakd::test_hooks::contracts::orchestration::tree::{
     NodePlacement, NodeRecord, NodeWorkspace, OperationRecord, PersistedTree, ProductAgentTree,
     TreeEpochs, TreeStore, TreeStoreError, TreeStoreErrorKind, WorkspaceRecord, fence_revision,
 };
+use plakd_core::hosted::cloud::sql::{Bind, NativeDatabase, Sql as _};
+use plakd_core::orchestration::{store::DoTreeStore, tree::RetiredChild};
 use plakous_host_protocol::topology::{
     AttemptId, AttemptStatus, CandidateId, MessagePriority, MessagePurpose, NodeStatus,
     SpawnAgentRequest, SpawnWorkspace, Tier, TopologyGrant, TreeAdmissionState, WriterMode,
@@ -48,6 +50,8 @@ const TABLES: &[(&str, &str)] = &[
     ("agent_feed_cursors", "runtime_session_id"),
     ("agent_tree_epochs", "epoch_no"),
     ("agent_tree_runner_ancestors", "runner_id"),
+    ("agent_retired_children", "agent_id"),
+    ("node_session_heads", "agent_id"),
 ];
 
 /// Every column of every row of one tree, ordered by key.
@@ -72,6 +76,19 @@ fn dump(path: &Path, tree_id: &str) -> Vec<(String, Vec<Vec<Value>>)> {
             ((*table).to_owned(), rows)
         })
         .collect()
+}
+
+fn child_conversations(path: &Path) -> Vec<Vec<Value>> {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let mut statement = connection
+        .prepare("SELECT * FROM child_conversations WHERE tree_id=?1 ORDER BY id")
+        .unwrap();
+    let width = statement.column_count();
+    statement
+        .query_map([TREE], |row| (0..width).map(|i| row.get(i)).collect())
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 /// The whole-tree save, as the store wrote every save before row-level
@@ -207,6 +224,7 @@ struct Model {
     host_generation: u64,
     state: TreeAdmissionState,
     selected_tuple: String,
+    header_snapshot: OrchestrationSnapshot,
     nodes: BTreeMap<String, NodeRecord>,
     grants: BTreeMap<String, TopologyGrant>,
     attempts: BTreeMap<AttemptId, AttemptRecord>,
@@ -219,6 +237,7 @@ struct Model {
     forked_from: Option<ForkedFrom>,
     epochs: BTreeMap<u64, OrchestrationSnapshot>,
     ancestors: BTreeMap<String, BTreeSet<String>>,
+    retired: BTreeMap<String, RetiredChild>,
 }
 
 impl Model {
@@ -232,6 +251,7 @@ impl Model {
             host_generation: 1,
             state: TreeAdmissionState::Live,
             selected_tuple: "tuple".to_owned(),
+            header_snapshot: templates.tree.current_epoch().clone(),
             nodes: BTreeMap::from([(ROOT.to_owned(), root)]),
             grants: BTreeMap::new(),
             attempts: BTreeMap::new(),
@@ -244,6 +264,7 @@ impl Model {
             forked_from: None,
             epochs: BTreeMap::new(),
             ancestors: BTreeMap::new(),
+            retired: BTreeMap::new(),
         }
     }
 
@@ -453,10 +474,22 @@ impl Model {
                 snapshot.digest = snapshot.compute_digest();
                 self.epochs.insert(1 + u64::from(slot), snapshot);
             }
-            _ => {
+            10 => {
                 self.ancestors.insert(
                     format!("runner-{slot}"),
                     (0..seed % 4).map(|index| text("commit", index)).collect(),
+                );
+            }
+            _ => {
+                self.retired.insert(
+                    format!("retired-{slot}"),
+                    serde_json::from_value(serde_json::json!({
+                        "parent": ROOT, "depth": 1, "attempt": format!("retired-attempt-{slot}"),
+                        "status": "completed", "ended_at": u64::from(seed),
+                        "mail": null, "next_message_sequence": 1,
+                        "result": null, "output": null, "description": text("retired", seed),
+                    }))
+                    .unwrap(),
                 );
             }
         }
@@ -502,8 +535,11 @@ impl Model {
             9 => {
                 self.epochs.remove(&(1 + u64::from(slot)));
             }
-            _ => {
+            10 => {
                 self.ancestors.remove(&format!("runner-{slot}"));
+            }
+            _ => {
+                self.retired.remove(&format!("retired-{slot}"));
             }
         }
     }
@@ -591,7 +627,7 @@ impl Model {
             WriterMode::SingleLease,
             self.selected_tuple.clone(),
             templates.tree.launch_checkout.clone(),
-            templates.tree.current_epoch().clone(),
+            self.header_snapshot.clone(),
             self.nodes.clone(),
             self.grants.clone(),
             self.attempts.clone(),
@@ -609,6 +645,7 @@ impl Model {
             self.forked_from.clone(),
             self.ancestors.clone(),
         )
+        .with_retired_children(self.retired.clone())
         .rows()
         .clone();
         tree.stored_revision = stored_revision;
@@ -642,8 +679,8 @@ enum Step {
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        6 => (0..11_u8, 0..5_u8, any::<u32>()).prop_map(|(table, slot, seed)| Step::Put { table, slot, seed }),
-        2 => (0..11_u8, 0..5_u8).prop_map(|(table, slot)| Step::Remove { table, slot }),
+        6 => (0..12_u8, 0..5_u8, any::<u32>()).prop_map(|(table, slot, seed)| Step::Put { table, slot, seed }),
+        2 => (0..12_u8, 0..5_u8).prop_map(|(table, slot)| Step::Remove { table, slot }),
         1 => any::<u32>().prop_map(|seed| Step::Header { seed }),
         4 => any::<bool>().prop_map(|bump| Step::Save { bump }),
         1 => any::<bool>().prop_map(|ahead| Step::Stale { ahead }),
@@ -662,6 +699,7 @@ struct Harness {
     acknowledged: u64,
     store: SqliteTreeStore,
     reference: WholeTree,
+    hosted: Option<DoTreeStore<NativeDatabase>>,
 }
 
 impl Harness {
@@ -678,7 +716,20 @@ impl Harness {
             acknowledged: 0,
             store,
             reference,
+            hosted: None,
         }
+    }
+
+    fn hosted_path(&self) -> PathBuf {
+        self.root.path().join("hosted.sqlite3")
+    }
+
+    fn open_hosted(&self) -> DoTreeStore<NativeDatabase> {
+        let connection = rusqlite::Connection::open(self.hosted_path()).unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        DoTreeStore::open(TREE.to_owned(), NativeDatabase::new(connection), 0).unwrap()
     }
 
     fn rows_path(&self) -> PathBuf {
@@ -697,6 +748,14 @@ impl Harness {
                 }
             }
             _ => panic!("row-level {row_level:?} but whole-tree {whole:?}"),
+        }
+        if let Some(hosted) = &self.hosted {
+            let hosted = hosted.save(tree, hosted.claim()).map(|_| ());
+            assert_eq!(
+                row_level.as_ref().map_err(|error| &error.kind),
+                hosted.as_ref().map_err(|error| &error.kind),
+                "native {row_level:?} but hosted {hosted:?}",
+            );
         }
         row_level
     }
@@ -758,10 +817,24 @@ impl Harness {
                     .delete_in_custody(TREE, self.acknowledged)
                     .unwrap();
                 self.reference.delete(TREE, self.acknowledged);
+                if let Some(hosted) = self.hosted.take() {
+                    hosted
+                        .delete(TREE, self.acknowledged, hosted.claim())
+                        .unwrap();
+                    assert!(!hosted.exists(TREE).unwrap());
+                    // A coordinator keeps its tombstone. Recreate only in
+                    // fresh storage, unlike the native file's reusable key.
+                    drop(hosted);
+                    std::fs::remove_file(self.hosted_path()).unwrap();
+                    self.hosted = Some(self.open_hosted());
+                }
                 self.acknowledged = 0;
             }
             Step::Reopen => {
                 self.store = SqliteTreeStore::open(&self.rows_path()).unwrap();
+                if self.hosted.is_some() {
+                    self.hosted = Some(self.open_hosted());
+                }
             }
             Step::Peer { seed } => {
                 if self.acknowledged == 0 {
@@ -775,6 +848,15 @@ impl Harness {
                 let peer = SqliteTreeStore::open(&self.rows_path()).unwrap();
                 let _ = peer.save_in_custody(&tree).unwrap();
                 self.reference.save(&tree).unwrap();
+                if let Some(old) = self.hosted.take() {
+                    let current = self.open_hosted();
+                    assert_eq!(
+                        old.load(TREE).unwrap_err().kind,
+                        TreeStoreErrorKind::NotInCustody
+                    );
+                    current.save(&tree, current.claim()).unwrap();
+                    self.hosted = Some(current);
+                }
             }
         }
         assert_eq!(
@@ -782,6 +864,20 @@ impl Harness {
             dump(&self.root.path().join("whole.sqlite3"), TREE),
             "rows diverged after {step:?}"
         );
+        if self.hosted.is_some() {
+            assert_eq!(
+                dump(&self.rows_path(), TREE),
+                dump(&self.hosted_path(), TREE),
+                "hosted rows diverged after {step:?}",
+            );
+            // Native and hosted diff stores both retain earlier child
+            // segments. The whole-tree replacement is not that oracle.
+            assert_eq!(
+                child_conversations(&self.rows_path()),
+                child_conversations(&self.hosted_path()),
+                "hosted child conversation rows diverged after {step:?}",
+            );
+        }
     }
 
     /// The store reads back exactly the last acknowledged model.
@@ -789,8 +885,13 @@ impl Harness {
         if self.acknowledged == 0 {
             return;
         }
-        let loaded = self.store.load(TREE).unwrap().unwrap();
-        let loaded = loaded.rows();
+        self.assert_rows_model(self.store.load(TREE).unwrap().unwrap().rows());
+        if let Some(hosted) = &self.hosted {
+            self.assert_rows_model(hosted.load(TREE).unwrap().unwrap().rows());
+        }
+    }
+
+    fn assert_rows_model(&self, loaded: &ProductAgentTree) {
         let expected = self.model.tree(&self.templates, TREE, self.acknowledged);
         assert_eq!(loaded.revision, self.acknowledged);
         assert_eq!(loaded.grants(), expected.grants());
@@ -805,6 +906,7 @@ impl Harness {
         assert_eq!(loaded.epochs(), expected.epochs());
         assert_eq!(loaded.forked_from(), expected.forked_from());
         assert_eq!(loaded.runner_ancestors(), expected.runner_ancestors());
+        assert_eq!(loaded.retired_children(), expected.retired_children());
         let tx = self.reference.0.unchecked_transaction().unwrap();
         let whole = rows::load_agent_tree(&tx, TREE).unwrap().unwrap();
         assert_eq!(whole.rows().attempts(), expected.attempts());
@@ -825,6 +927,7 @@ proptest! {
         steps in proptest::collection::vec(step(), 1..48),
     ) {
         let mut harness = Harness::new();
+        harness.hosted = Some(harness.open_hosted());
         for step in &steps {
             harness.run(step);
         }
@@ -838,6 +941,114 @@ fn saved(harness: &mut Harness, bump: bool) -> ProductAgentTree {
     harness
         .model
         .tree(&harness.templates, TREE, harness.acknowledged)
+}
+
+#[test]
+fn hosted_large_tree_cells_publish_and_roll_back_with_their_rows() {
+    let mut harness = Harness::new();
+    let store = harness.open_hosted();
+    let initial = harness.model.tree(&harness.templates, TREE, 0);
+    store.save(&initial, store.claim()).unwrap();
+
+    let model = &mut harness.model;
+    let large = format!("{}z", "aé".repeat(1_398_101));
+    assert_eq!(large.len(), 4 * 1024 * 1024);
+    model.put(&harness.templates, 5, 0, 0);
+    model
+        .messages
+        .get_mut("m1")
+        .unwrap()
+        .body
+        .clone_from(&large);
+    model.put(&harness.templates, 6, 0, 0);
+    model.operations.get_mut("op0").unwrap().terminal_response = Some(large.clone());
+    model.put(&harness.templates, 7, 0, 0);
+    model
+        .commands
+        .get_mut("cmd0")
+        .unwrap()
+        .text
+        .clone_from(&large);
+    model
+        .header_snapshot
+        .tool_sections
+        .insert("tools.fixture".to_owned(), large);
+    model.header_snapshot.digest = model.header_snapshot.compute_digest();
+    let proposed = model.tree(&harness.templates, TREE, 1);
+
+    let oversized_key = "x".repeat(2_000_001);
+    assert_eq!(
+        store
+            .save_with(&proposed, store.claim(), |tx| {
+                Ok(tx.run("SELECT ?1", &[Bind::Text(&oversized_key)])?)
+            })
+            .unwrap_err()
+            .kind,
+        TreeStoreErrorKind::RepresentationLimit,
+    );
+    let connection = rusqlite::Connection::open(harness.hosted_path()).unwrap();
+    let chunk_count = || {
+        connection
+            .query_row("SELECT count(*) FROM tree_cell_chunks", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(chunk_count(), 0);
+    let prior = store.load(TREE).unwrap().unwrap();
+    assert!(prior.rows().messages().is_empty());
+
+    // The cache from revision 1 must be replaced even though the successful
+    // publication also lands at revision 1.
+    store.save(&proposed, store.claim()).unwrap();
+    assert!(chunk_count() > 0);
+    let reopened = harness.open_hosted();
+    let exact = reopened.load(TREE).unwrap().unwrap();
+    assert_eq!(exact.rows().messages(), proposed.messages());
+    assert_eq!(exact.rows().commands(), proposed.commands());
+    assert_eq!(exact.rows().operations(), proposed.operations());
+    assert_eq!(exact.rows().header_snapshot(), proposed.header_snapshot());
+    assert_eq!(
+        store.load(TREE).unwrap_err().kind,
+        TreeStoreErrorKind::NotInCustody
+    );
+
+    let mut shrunk = harness.model.clone();
+    shrunk.messages.clear();
+    shrunk.operations.clear();
+    shrunk.commands.clear();
+    shrunk.header_snapshot = initial.header_snapshot().clone();
+    let shrunk = shrunk.tree(&harness.templates, TREE, 1);
+    reopened.save(&shrunk, reopened.claim()).unwrap();
+    assert_eq!(chunk_count(), 0);
+}
+
+#[test]
+fn hosted_chunked_request_keys_remain_unique() {
+    let mut harness = Harness::new();
+    let store = harness.open_hosted();
+    let model = &mut harness.model;
+    model.put(&harness.templates, 2, 0, 0);
+    model.put(&harness.templates, 2, 1, 3);
+    let key = "\"é".repeat(20_000);
+    let first = AttemptId::from_persisted("a0".to_owned());
+    let second = AttemptId::from_persisted("a1".to_owned());
+    model.attempts.get_mut(&first).unwrap().request_key = Some(key.clone());
+    store
+        .save(&model.tree(&harness.templates, TREE, 0), store.claim())
+        .unwrap();
+    model.attempts.get_mut(&second).unwrap().request_key = Some(key.clone());
+    assert!(
+        store
+            .save(&model.tree(&harness.templates, TREE, 1), store.claim())
+            .is_err()
+    );
+    let exact = store.load(TREE).unwrap().unwrap();
+    assert_eq!(exact.rows().attempts()[&first].request_key, Some(key));
+    assert_ne!(
+        exact.rows().attempts()[&first].request_key,
+        exact.rows().attempts()[&second].request_key
+    );
 }
 
 #[test]
