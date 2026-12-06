@@ -82,7 +82,7 @@ pub(super) fn insert_candidate(
     admission: StoreAdmission,
 ) -> Result<InsertEvidence, SessionStoreError> {
     let epoch = x.reference.root().codec_revision();
-    if epoch != WRITER_EPOCH {
+    if !plakous_agent::internal::reads_checkpoint_epoch(epoch) {
         return Err(SessionStoreError::UnsupportedRuntimeEpoch(epoch));
     }
     if checkpoint_row(tx, x.reference.checkpoint_id())?.is_some() {
@@ -225,6 +225,7 @@ fn insert_checkpoint(tx: &Connection, x: &Candidate) -> Result<(), SessionStoreE
     let m = x.checkpoint.manifest();
     let t = m.topology();
     let r = x.reference.root();
+    activate_writer_epoch(tx, r.codec_revision())?;
     let integrity = x.reference.integrity();
     let commit = x.checkpoint.checkpoint_commit_identity();
     let fork = t.fork;

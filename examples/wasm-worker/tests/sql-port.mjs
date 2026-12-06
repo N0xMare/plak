@@ -83,6 +83,7 @@ async function testSqlPort(bundle) {
     const db = new DatabaseSync(":memory:");
     const interrupted = new DatabaseSync(":memory:");
     const journal = new DatabaseSync(":memory:");
+    const cancelledJournal = new DatabaseSync(":memory:");
     const chunks = new DatabaseSync(":memory:");
     const saturated = new DatabaseSync(":memory:");
     try {
@@ -177,13 +178,14 @@ async function testSqlPort(bundle) {
         assert.ok(takeover.metrics.rollbacks > 0);
         assert.equal(recovered.terminal, "cancelled");
         assert.equal(recovered.claim, "model_request");
+        assert.equal(interrupted.prepare("SELECT epoch FROM runtime_writer").get().epoch, 39);
         assert.equal(requests, 1);
         assert.equal(BigInt("0x" + fence()), BigInt("0x" + oldFence) + 1n);
         assert.equal(retirementDelta, 1);
 
-        const gateway = journalGateway();
+        let gateway = journalGateway();
         const { installGatewayBinding } = await import(pathToFileURL(join(bundle, "gateway.mjs")));
-        installGatewayBinding(gateway);
+        installGatewayBinding({fetch(request) { return gateway.fetch(request); }});
         const reset = new DurableProof(sqlHost(inMemoryStorage(journal), () => {}, () => false).host);
         const recoveredJournal = JSON.parse(await reset.run("journal-takeover"));
         assert.deepEqual(recoveredJournal, {
@@ -191,6 +193,12 @@ async function testSqlPort(bundle) {
         });
         assert.equal(journal.prepare("SELECT epoch FROM runtime_writer").get().epoch, 40);
         assert.equal(requests, 1);
+        assert.deepEqual(gateway.counts, {reserve: 1, relay: 1, attach: 1, cancel: 0});
+        gateway = journalGateway();
+        const cancelled = new DurableProof(sqlHost(inMemoryStorage(cancelledJournal), () => {}, () => false).host);
+        assert.deepEqual(JSON.parse(await cancelled.run("journal-cancel")), {
+            terminal: "cancelled", claim: "model_request",
+        });
         assert.deepEqual(gateway.counts, {reserve: 1, relay: 1, attach: 1, cancel: 0});
 
         const chunkStorage = inMemoryStorage(chunks);
@@ -234,6 +242,7 @@ async function testSqlPort(bundle) {
         db.close();
         interrupted.close();
         journal.close();
+        cancelledJournal.close();
         chunks.close();
         saturated.close();
     }

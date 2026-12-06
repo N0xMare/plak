@@ -230,6 +230,7 @@ impl DurableOperationTransition {
             checkpoint_id,
             state,
             relay_transmission: None,
+            relay_retry: None,
         }
     }
 
@@ -241,7 +242,20 @@ impl DurableOperationTransition {
             checkpoint_id,
             state: DurableOperationState::Dispatched,
             relay_transmission: Some(relay_transmission),
+            relay_retry: None,
         }
+    }
+
+    pub(crate) const fn with_relay_retry(
+        mut self,
+        retry: plakous_model::ModelDispatchRetry,
+    ) -> Self {
+        self.relay_retry = Some(retry);
+        self
+    }
+
+    pub(crate) const fn relay_retry(&self) -> Option<plakous_model::ModelDispatchRetry> {
+        self.relay_retry
     }
 
     pub(crate) const fn relay_transmission(&self) -> Option<&ReconstructiveComponent> {
@@ -267,10 +281,15 @@ impl DurableOperationRecord {
         request: ReconstructiveComponent,
         transitions: Vec<DurableOperationTransition>,
     ) -> Result<Self, RuntimeManifestError> {
-        if operation_id == 0
-            || transitions.is_empty()
-            || transitions.len() > MAX_DURABLE_OPERATION_TRANSITIONS
+        let limit = if transitions
+            .iter()
+            .any(|transition| transition.relay_retry().is_some())
         {
+            MAX_DURABLE_OPERATION_TRANSITIONS
+        } else {
+            super::MAX_LEGACY_OPERATION_TRANSITIONS
+        };
+        if operation_id == 0 || transitions.is_empty() || transitions.len() > limit {
             return Err(RuntimeManifestError::InvalidLedger);
         }
         expect_component(&request, RuntimeComponentKind::Operation)?;

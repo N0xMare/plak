@@ -744,7 +744,7 @@ async fn cold_attach_replays_zero_after_delivery_or_consumes_an_unclaimed_reserv
         let (locator_tx, mut locator_rx) = tokio::sync::mpsc::channel(1);
         let (ack, admitted) = tokio::sync::oneshot::channel();
         let admitted = Arc::new(tokio::sync::Mutex::new(Some(admitted)));
-        let fence = ModelDispatchFence::new(move |locator| {
+        let fence = ModelDispatchFence::new(move |locator, _| {
             let locator_tx = locator_tx.clone();
             let admitted = admitted.clone();
             Box::pin(async move {

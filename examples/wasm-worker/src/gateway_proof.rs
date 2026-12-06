@@ -4,6 +4,8 @@ use plakous::gateway::{
     GatewayCustody, Limits, Origin, RelayBodyFrame, RelayClient, RelayResponse, Request,
     SensitiveBytes, custodied_placeholder,
 };
+use plakous::model::CancellationToken;
+use plakous::runtime::{HttpRequest, HttpResponseFuture, HttpTransport};
 use wasm_bindgen::prelude::*;
 
 use crate::gateway::GatewayBindingTransport;
@@ -11,8 +13,35 @@ use crate::runtime::{UtcClock, WorkerRuntime};
 use crate::{Result, require};
 
 pub(super) fn custody(caller_key: String) -> Result<GatewayCustody> {
+    custody_with_attach_interrupt(caller_key, None)
+}
+
+struct AttachInterrupt(CancellationToken);
+
+impl HttpTransport for AttachInterrupt {
+    fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        let attach = request.url().ends_with("/v3/attach");
+        let interrupt = self.0.clone();
+        Box::pin(async move {
+            let response = GatewayBindingTransport.send(request).await?;
+            if attach {
+                interrupt.cancel();
+            }
+            Ok(response)
+        })
+    }
+}
+
+pub(super) fn custody_with_attach_interrupt(
+    caller_key: String,
+    interrupt: Option<CancellationToken>,
+) -> Result<GatewayCustody> {
+    let transport: Arc<dyn HttpTransport + Send + Sync> = match interrupt {
+        Some(interrupt) => Arc::new(AttachInterrupt(interrupt)),
+        None => Arc::new(GatewayBindingTransport),
+    };
     Ok(GatewayCustody::with_http_transport(
-        Arc::new(GatewayBindingTransport),
+        transport,
         SensitiveBytes::new(caller_key.into_bytes()),
         |kind| (kind == "openai").then_some(&["authorization"]),
     )?)

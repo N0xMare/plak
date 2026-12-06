@@ -1004,6 +1004,7 @@ async fn attach_native_source(
         super::topology::park_rejoin_parent(&topology, &tree_id, &reattach_parent).await;
     }
     // A reattach recompiles nothing, so it has no moved budget to report.
+    let runtime = if is_root { reattach_spec.state_roots.bind_recovery_interrupt(runtime) } else { runtime };
     let result = attach_runtime_source(
         sessions,
         runtime,
@@ -1174,6 +1175,7 @@ async fn attach_api_source(
         .unwrap_or(parent.plan_state_authority.as_str())
         .to_owned();
     let is_root = parent.topology_caller_id.is_none();
+    let roots_for_interrupt = parent.state_roots.clone();
     if parent.product_home.is_none() {
         return Err(CliFailure::new("plak product home is unavailable").into());
     }
@@ -1238,6 +1240,7 @@ async fn attach_api_source(
         }
     };
     let acquired_owner = topology_owner.clone();
+    let runtime = if is_root { roots_for_interrupt.bind_recovery_interrupt(runtime) } else { runtime };
     let result = attach_runtime_source(
         sessions,
         runtime,

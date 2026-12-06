@@ -113,7 +113,7 @@ async fn configured_builder(
     utc: Arc<dyn Clock>,
     local_durability: LocalDurabilityDisposition,
 ) -> Result<AgentBuilder> {
-    configured_builder_with_journal(runtime, utc, local_durability, false).await
+    configured_builder_with_journal(runtime, utc, local_durability, false, None).await
 }
 
 async fn configured_builder_with_journal(
@@ -121,6 +121,7 @@ async fn configured_builder_with_journal(
     utc: Arc<dyn Clock>,
     local_durability: LocalDurabilityDisposition,
     journal: bool,
+    attach_interrupt: Option<CancellationToken>,
 ) -> Result<AgentBuilder> {
     let credential = CredentialReference::application("offline-worker-fixture")?;
     let source: Arc<OpenAiKeySource> = Arc::new(static_openai_api_key_source(
@@ -130,8 +131,9 @@ async fn configured_builder_with_journal(
     ));
     #[cfg(feature = "gateway-binding-proof")]
     let custody = if journal {
-        Some(gateway_proof::custody(
+        Some(gateway_proof::custody_with_attach_interrupt(
             "offline-gateway-fixture".to_owned(),
+            attach_interrupt,
         )?)
     } else {
         None
@@ -148,6 +150,8 @@ async fn configured_builder_with_journal(
     } else {
         source
     };
+    #[cfg(not(feature = "gateway-binding-proof"))]
+    let _ = attach_interrupt;
     #[cfg(not(feature = "gateway-binding-proof"))]
     if journal {
         return Err("gateway binding proof is not enabled".into());
@@ -349,12 +353,13 @@ async fn durable(
             serde_json::json!({"objects": reclaimed.objects(), "bytes": reclaimed.object_bytes()}),
         );
     }
-    let journal = stage == "journal-takeover";
+    let journal = matches!(stage, "journal-takeover" | "journal-cancel");
     let builder = configured_builder_with_journal(
         runtime.clone(),
         utc.clone(),
         LocalDurabilityDisposition::DurableRequired,
         journal,
+        None,
     )
     .await?;
     if stage == "recover" {
@@ -436,7 +441,10 @@ async fn durable(
     let CreateSessionOutcome::Created { session, .. } = created? else {
         return Err("durable genesis did not attach a driver".into());
     };
-    if matches!(stage, "interrupt" | "takeover" | "journal-takeover") {
+    if matches!(
+        stage,
+        "interrupt" | "takeover" | "journal-takeover" | "journal-cancel"
+    ) {
         let turn = session.agent().prompt("first question").await?;
         wait_for_dispatch(
             &turn,
@@ -479,25 +487,43 @@ async fn durable(
             "stale driver changed the head",
         )?;
         if journal {
+            let interrupt = CancellationToken::new();
+            let cancel_attach = stage == "journal-cancel";
             let OpenSessionOutcome::Opened { session, .. } = replacement
-                .open(OpenSessionRequest::new(
-                    SessionOperationId::new("worker-reattach")?,
-                    cut,
-                    SessionRuntimeBinding::new(
-                        configured_builder_with_journal(
-                            runtime,
-                            utc,
-                            LocalDurabilityDisposition::DurableRequired,
-                            true,
-                        )
-                        .await?,
-                    ),
-                ))
+                .open(
+                    OpenSessionRequest::new(
+                        SessionOperationId::new("worker-reattach")?,
+                        cut,
+                        SessionRuntimeBinding::new(
+                            configured_builder_with_journal(
+                                runtime,
+                                utc,
+                                LocalDurabilityDisposition::DurableRequired,
+                                true,
+                                cancel_attach.then(|| interrupt.clone()),
+                            )
+                            .await?,
+                        ),
+                    )
+                    .with_recovery_interrupt(interrupt),
+                )
                 .await?
             else {
                 return Err("journal recovery did not open the reset line".into());
             };
             let head = session.locator();
+            if cancel_attach {
+                let report = session
+                    .agent()
+                    .abandoned_turn()
+                    .ok_or("cancelled attach did not close the round")?;
+                require(
+                    report.claim() == AbandonedTurnClaim::ModelRequest,
+                    "cancelled attachment was not unknown",
+                )?;
+                session.release().await?;
+                return Ok(serde_json::json!({"terminal": "cancelled", "claim": "model_request"}));
+            }
             require(
                 session.agent().abandoned_turn().is_none(),
                 "journal was abandoned",

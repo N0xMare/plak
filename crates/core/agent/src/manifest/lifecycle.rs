@@ -316,7 +316,9 @@ pub(super) fn validate_operation_transitions(
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
             DurableOperationState::Dispatched => {
-                if dispatched {
+                if dispatched != transition.relay_retry().is_some()
+                    || (dispatched && transition.relay_transmission().is_none())
+                {
                     return Err(RuntimeManifestError::InvalidLedger);
                 }
                 if let Some(locator) = transition.relay_transmission() {
@@ -335,8 +337,24 @@ pub(super) fn validate_operation_transitions(
             }
             DurableOperationState::Prepared => {}
         }
+        if transition.relay_retry().is_some()
+            && !matches!(transition.state, DurableOperationState::Dispatched)
+        {
+            return Err(RuntimeManifestError::InvalidLedger);
+        }
     }
     for pair in transitions.windows(2) {
+        if pair[1].relay_retry().is_some()
+            && matches!(pair[0].state, DurableOperationState::Dispatched)
+        {
+            if let Some(locator) = pair[1].relay_transmission()
+                && locator.bytes() != b"null"
+                && pair[0].relay_transmission() == Some(locator)
+            {
+                return Err(RuntimeManifestError::InvalidLedger);
+            }
+            continue;
+        }
         let valid = matches!(
             (pair[0].state.class(), pair[1].state.class()),
             (

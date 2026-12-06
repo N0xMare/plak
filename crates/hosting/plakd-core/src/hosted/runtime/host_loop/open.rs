@@ -107,7 +107,21 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
         // A switch successor published before a crash takes its epoch from
         // the recorded bytes before its tools compile.
         super::super::rebind::settle_before_open(&config).await?;
-        let mut opened = build_session_from_config(&mut config, &mut stderr_buf).await?;
+        let recovery_interrupt = plakous::model::CancellationToken::new();
+        config.state_roots = config.state_roots.clone().with_recovery_interrupt(Some(recovery_interrupt.clone()));
+        let mut opened = {
+            let open = build_session_from_config(&mut config, &mut stderr_buf);
+            tokio::pin!(open);
+            tokio::select! {
+                biased;
+                () = actions.storage_interrupted() => {
+                    recovery_interrupt.cancel();
+                    open.await?
+                },
+                result = &mut open => result?,
+            }
+        };
+        config.state_roots = config.state_roots.clone().with_recovery_interrupt(None);
         // Observe owner faults before attachment hooks can retire children;
         // the face's first snapshot may be much later.
         let last_tree_revision =

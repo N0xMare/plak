@@ -14,7 +14,9 @@ fn epoch_38_api_checkpoint_is_outside_the_reader_window() -> Result<(), Box<dyn 
     ));
     std::fs::write(&database, original)?;
     std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600))?;
-    assert!(SessionBackend::sqlite(&database).is_err());
+    let error = SessionBackend::sqlite(&database).expect_err("epoch 38 is outside the reader window");
+    assert_eq!(error.kind(), plakous::sessions::AgentSessionsErrorKind::IncompatibleBuild);
+    assert!(error.to_string().contains("runtime checkpoint encoding epoch 38 is unsupported"), "{error}");
     assert_eq!(std::fs::read(&database)?, original);
     Ok(())
 }
@@ -23,7 +25,7 @@ fn epoch_38_api_checkpoint_is_outside_the_reader_window() -> Result<(), Box<dyn 
 async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn std::error::Error>> {
     use crate::orchestration::protocol::WriterMode;
     use plakous::sessions::{
-        AgentSessions, AgentSessionsErrorKind, OpenSessionOutcome, OpenSessionRequest,
+        AgentSessions, OpenSessionOutcome, OpenSessionRequest,
         SessionLocator, SessionOperationId,
     };
     use std::os::unix::fs::PermissionsExt as _;
@@ -36,22 +38,21 @@ async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn s
         &database,
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/hosted/fixtures/runtime-epoch-38/runtime.sqlite3"
+            "/tests/hosted/fixtures/predecessor-bindings/runtime.sqlite3"
         )),
     )?;
     std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600))?;
-    let error = SessionBackend::sqlite(&database).expect_err("legacy open must not bootstrap");
-    assert_eq!(error.kind(), AgentSessionsErrorKind::BootstrapRequired);
-    SessionBackend::bootstrap_sqlite(&database)?;
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
-    let locator: SessionLocator = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/hosted/fixtures/runtime-epoch-38/locator.txt"
-    ))
-    .trim()
-    .parse()?;
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/tests/hosted/fixtures/predecessor-bindings/manifest.json"
+    )))?;
+    assert_eq!(manifest["runtime_epoch"], 39);
+    let authority = "previous-openai-direct-root";
+    let case = manifest["cases"].as_array().ok_or("fixture cases")?
+        .iter().find(|case| case["authority"] == authority).ok_or("API fixture")?;
+    let locator: SessionLocator = case["locator"].as_str().ok_or("fixture locator")?.parse()?;
     let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
-        "current-api",
+        "previous-api-tree",
         "root",
         "owner",
         "/".into(),
@@ -68,7 +69,7 @@ async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn s
     let runtime = crate::hosted::platform::tests::previous_fixture_runtime(
         &extensions,
         Path::new("/"),
-        "current-api",
+        authority,
         true,
         false,
         super::CompositionSelection::Direct,

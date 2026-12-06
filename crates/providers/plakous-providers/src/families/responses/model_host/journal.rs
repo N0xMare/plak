@@ -9,7 +9,10 @@ use super::{
     ResponsesHostedProgramContext, grok_length_text_terminal, incomplete_terminal_failure,
     model_error, project_canonical_terminal_with_hosted_programs, provider_terminal_error,
 };
-use crate::exchange::family::Client;
+use crate::exchange::{
+    attempt::{ObservationSnapshot, ProviderAcceptance, ReplaySafety, TerminalFacts},
+    family::Client,
+};
 use crate::families::responses::{ResponsesAttemptDialectData, attempt_host::decode_journal};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -19,6 +22,7 @@ pub(in crate::families::responses) struct Decoder {
     pub(super) canonical: ResponsesCanonicalDialectData,
     pub(super) hosted_programs: ResponsesHostedProgramContext,
     pub(super) content_filter_retry: Option<bool>,
+    pub(super) hosted_effects_possible: bool,
 }
 
 pub(in crate::families::responses) fn bind_decoder(
@@ -45,6 +49,18 @@ pub(crate) async fn recover_responses_round(
         return ModelJournalRecovery::Unknown;
     };
     let projection = prepared.projection();
+    let accepted = TerminalFacts::from_snapshot(ObservationSnapshot {
+        physical_attempts: 1,
+        provider_acceptance: ProviderAcceptance::Accepted,
+        visible_output: false,
+        replay_safety: if decoder.hosted_effects_possible {
+            ReplaySafety::ServerEffect
+        } else {
+            ReplaySafety::CostOnly
+        },
+        hosted_effects_possible: decoder.hosted_effects_possible,
+        logical_success: false,
+    });
     if execution != data.execution()
         || descriptor.semantic_binding_digest().ok() != Some(decoder.descriptor)
         || descriptor.route() != projection.route()
@@ -111,18 +127,14 @@ pub(crate) async fn recover_responses_round(
                     Box::new(provider_terminal_error(
                         descriptor,
                         terminal.response().error(),
-                        crate::exchange::attempt::TerminalFacts::preacceptance_test(),
+                        accepted,
                     )),
                     terminal.usage(),
                 );
             }
             ResponsesAttemptTerminal::ProviderError(error) => {
                 return ModelJournalRecovery::Failure(
-                    Box::new(provider_terminal_error(
-                        descriptor,
-                        Some(&error),
-                        crate::exchange::attempt::TerminalFacts::preacceptance_test(),
-                    )),
+                    Box::new(provider_terminal_error(descriptor, Some(&error), accepted)),
                     None,
                 );
             }

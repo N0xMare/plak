@@ -60,6 +60,11 @@ pub trait FamilyExchangeHooks: Send {
     /// The admitted attempt's exact shared ledger.
     fn ledger(&self) -> &PhysicalRequestLedger;
 
+    /// Optional durable fence shared by successive physical generations.
+    fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
+        None
+    }
+
     /// Authorize and execute one generation, including its wire decoding.
     fn exchange(
         &mut self,
@@ -139,7 +144,7 @@ impl FamilyExchange {
                     .map_or(deadline, |hard| hard.min(deadline)),
                 fresh_connection: std::mem::take(&mut fresh_connection),
             };
-            let (terminal, renew) = match hooks.exchange(generation).await {
+            let (terminal, renew, evidence) = match hooks.exchange(generation).await {
                 GenerationEnd::Finished(terminal) => return hooks.finish(terminal, false).await,
                 GenerationEnd::Renew(terminal) => {
                     let facts = TerminalFacts::from_snapshot(hooks.ledger().snapshot());
@@ -147,10 +152,11 @@ impl FamilyExchange {
                         return hooks.finish(terminal, true).await;
                     }
                     renewed = true;
-                    (terminal, true)
+                    (terminal, true, plakous_model::ModelDispatchRetry::Refused)
                 }
                 GenerationEnd::Retry { terminal, failure } => {
                     fresh_connection = failure.needs_fresh_connection();
+                    let evidence = failure.dispatch_retry();
                     let retry = budget.evaluate(
                         hooks.ledger(),
                         RetryWindow {
@@ -174,7 +180,7 @@ impl FamilyExchange {
                         Reauthorization::Cancelled => return hooks.cancelled(),
                         Reauthorization::Deadline => return hooks.deadline(terminal).await,
                     }
-                    (terminal, false)
+                    (terminal, false, evidence)
                 }
             };
             match hooks.reauthorize(renew).await {
@@ -182,6 +188,9 @@ impl FamilyExchange {
                 Reauthorization::End => return hooks.finish(terminal, true).await,
                 Reauthorization::Cancelled => return hooks.cancelled(),
                 Reauthorization::Deadline => return hooks.deadline(terminal).await,
+            }
+            if let Some(fence) = hooks.dispatch_fence() {
+                fence.permit_retry(evidence);
             }
             hooks.reset();
         }

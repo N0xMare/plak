@@ -1123,9 +1123,13 @@ provider ledger record. Commit the protocol, gateway instance, exact
 transmission identity, account/fence, physical attempt and original
 absolute deadline atomically with that attempt's Dispatched evidence
 before the relay request can be sent.
-Never store caller key or request bytes in the locator. Replace a locator
-only with atomically recorded proof the old transmission did not dispatch
-and a new admission for the same round. Older records without it are not
+Never store caller key or request bytes in the locator. Each physical retry
+requires a new admission for the same round and atomically replaces the
+recovery locator. A proven-unsent retry requires that proof, not a transport
+failure inferred to be unsent. Otherwise record the definitive provider refusal
+or the existing provider retry policy's authorization of cost-only replay.
+The latest physical admission is the only reattachment candidate, even if
+that admission had no usable locator. Older records without it are not
 resumable (chapter 00, persisted versions).
 
 After checking committed closure and under the exact current owner, a
@@ -1137,7 +1141,9 @@ Suppress already committed observations; reconstruct only response
 evidence, not a request, a new attempt or a tool effect. Commit exact usage,
 outcome and decision under the normal ledger fence and apply the matching
 closure below. Recovery may send an authorized cancel for an unclaimed
-locator; only a typed consumed-unclaimed result proves non-dispatch.
+locator; only a typed consumed-unclaimed result proves non-dispatch for that
+physical request. It proves the round never started only when the ledger also
+proves every prior physical request unsent.
 No recovery reattachment executes tools, dispatches a
 provider request or starts a continuation or retry.
 

@@ -120,6 +120,11 @@ async fn preceding_epoch_fork_has_a_current_closure_and_unchanged_source_receipt
     let original_seal = old_receipt(&path)?;
     SqliteSessionStore::bootstrap_stopped(&path, |_| {})?;
     let store = SqliteSessionStore::open(&path)?;
+    assert_eq!(
+        Connection::open(&path)?.query_row("SELECT epoch FROM runtime_writer", [], |row| row
+            .get::<_, u32>(0))?,
+        PREVIOUS_RUNTIME_FORMAT_EPOCH
+    );
     let lease = lease(&store).await?;
     let old = store.load_branch(selector()?, "reopen").await?;
     let source = old.checkpoint().checkpoint().manifest();
@@ -266,6 +271,18 @@ async fn sigkill_bootstrap_and_first_epoch_publication_keep_exact_authority() ->
             assert_eq!(feed(&path)?, before);
             kill_at(&path, "publication", commit_cut.name())?;
             let store = SqliteSessionStore::open_verified(&path)?;
+            assert_eq!(
+                Connection::open(&path)?.query_row(
+                    "SELECT epoch FROM runtime_writer",
+                    [],
+                    |row| row.get::<_, u32>(0)
+                )?,
+                if committed {
+                    RUNTIME_FORMAT_EPOCH
+                } else {
+                    PREVIOUS_RUNTIME_FORMAT_EPOCH
+                }
+            );
             let head = store.load_branch(selector()?, "reopen").await?;
             let retained = store.load_checkpoint(old_id).await?;
             assert_eq!(retained.reference(), old.reference());

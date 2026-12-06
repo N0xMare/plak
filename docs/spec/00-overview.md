@@ -183,7 +183,7 @@ offline using export and import (chapter 02 §2.5.1).
 | Store | Owner | Current version |
 | --- | --- | --- |
 | Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | SQLite schema **28**, additive admission revision |
-| Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | writes epoch **40**, reads **40** and **39**, state key component **e39**, context codec **4** |
+| Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | writes **39** until first locator publication, then admits **40**; reads **40** and **39**, state key component **e39**, context codec **4** |
 | Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | plakd | writes **14**, imports **14** and **13**, refuses **12** and older |
@@ -191,8 +191,11 @@ offline using export and import (chapter 02 §2.5.1).
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Checkpoint component revisions are
 frozen. Epoch 39 is the last declared runtime format cut. The v3 transmission
-locator changes the runtime ledger encoding: write epoch 40, read 40 and 39
-in place, and keep the state key's epoch component at e39. An epoch-39 record
+locator changes the runtime ledger encoding. Keep writing epoch 39 on a line
+until it publishes its first epoch-40 locator. In the same transaction admit
+epoch 40 as the store writer; opening or bootstrapping alone does not activate it.
+Once activated, the store requires a 40-capable build even for lines that have
+no locator. Read 40 and 39 in place and keep the key's epoch component at e39. An epoch-39 record
 without a locator is non-resumable. The runtime reads the current and
 immediately previous record epochs in place. No store under
 the epoch-39 key was written with epoch-38 records; stores under the

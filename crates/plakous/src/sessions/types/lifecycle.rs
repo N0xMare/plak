@@ -32,6 +32,14 @@ impl OpenSessionRequest {
         }
     }
 
+    /// Interrupts cold response attachment without dropping the open or its
+    /// fenced unknown-outcome publication.
+    #[must_use]
+    pub fn with_recovery_interrupt(mut self, interrupt: plakous_model::CancellationToken) -> Self {
+        self.runtime = self.runtime.with_recovery_interrupt(interrupt);
+        self
+    }
+
     /// Makes the open close a turn the previous owner left waiting at an
     /// effect decision instead of restoring it there: the turn ends abandoned
     /// with `cause`, the decision never made and its effect never started

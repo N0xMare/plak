@@ -109,7 +109,9 @@ export function journalGateway() {
                     request.headers.get("prefer") !== "wait=0") return refused();
                 return response(frames.slice(), 0);
             }
-            if (pathname === "/v3/cancel") counts.cancel++;
+            // The old in-process reader can be cancelled during harness
+            // cleanup. Count only a cold owner's conditional cancel.
+            if (pathname === "/v3/cancel" && request.headers.get("prefer") === "wait=0") counts.cancel++;
             return refused();
         },
     };

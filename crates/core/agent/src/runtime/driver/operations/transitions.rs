@@ -28,7 +28,7 @@ impl Driver {
         operation_id: OperationId,
         state: DurableOperationState,
     ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
-        self.transition_operation_with_relay(admission, turn_id, operation_id, state, None)
+        self.transition_operation_with_relay(admission, turn_id, operation_id, state, None, None)
             .await
     }
 
@@ -39,6 +39,7 @@ impl Driver {
         operation_id: OperationId,
         state: DurableOperationState,
         locator: Option<crate::ReconstructiveComponent>,
+        retry: Option<plakous_model::ModelDispatchRetry>,
     ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
         let runner_terminal = self.runner_terminal_call(operation_id, &state);
@@ -71,7 +72,14 @@ impl Driver {
                         operation_id.0,
                         match locator {
                             Some(locator) => {
-                                DurableOperationTransition::relay_dispatch(checkpoint_id, locator)
+                                let transition = DurableOperationTransition::relay_dispatch(
+                                    checkpoint_id,
+                                    locator,
+                                );
+                                match retry {
+                                    Some(retry) => transition.with_relay_retry(retry),
+                                    None => transition,
+                                }
                             }
                             None => DurableOperationTransition::new(checkpoint_id, state),
                         },

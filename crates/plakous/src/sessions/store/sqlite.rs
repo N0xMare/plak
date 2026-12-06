@@ -1051,7 +1051,6 @@ impl Backend {
         }
         sample_clock(clock.as_ref(), domain)?;
         bind_domain(&admission, domain)?;
-        activate_writer_epoch(&admission)?;
         admission.commit().map_err(map_sqlite)?;
         let vacuum_pending = connection
             .pragma_query_value(None, "freelist_count", |row| row.get::<_, i64>(0))

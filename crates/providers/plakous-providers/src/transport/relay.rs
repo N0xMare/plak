@@ -257,7 +257,11 @@ impl RelayClient {
         )
     ))]
     pub(crate) fn journal_protocol(&self) -> bool {
-        self.version.get().copied() == Some(crate::gateway::protocol::PROTOCOL_VERSION)
+        // Arm first-dispatch admission even before discovery. Only a
+        // successfully negotiated v3 exchange can supply a locator.
+        self.version
+            .get()
+            .is_none_or(|version| *version == crate::gateway::protocol::PROTOCOL_VERSION)
     }
 
     #[cfg(any(
@@ -595,7 +599,6 @@ impl RelayClient {
                 Answer::Relayed(response) => return Ok(response),
                 Answer::Refused(GatewayRefusal::FenceMoved { facts })
                     if !control.exact_fence()
-                        && control.dispatch_fence().is_none()
                         && attempt < MAX_FENCE_REPREPARATIONS
                         && facts.account == prepared.account =>
                 {
@@ -607,6 +610,9 @@ impl RelayClient {
                     };
                     expected = moved;
                     attempt += 1;
+                    if let Some(fence) = control.dispatch_fence() {
+                        fence.permit_retry(plakous_model::ModelDispatchRetry::ProvenUnsent);
+                    }
                 }
                 Answer::Refused(refusal) => return Err(refusal_failure(&refusal)),
             }

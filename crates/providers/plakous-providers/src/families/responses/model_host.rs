@@ -359,6 +359,8 @@ where
                     canonical: canonical.clone(),
                     hosted_programs: hosted_programs.clone(),
                     content_filter_retry,
+                    hosted_effects_possible: attempt.binding().operation().replay_safety()
+                        == crate::exchange::attempt::ReplaySafety::ServerEffect,
                 }));
             }
             attempt

@@ -1059,7 +1059,8 @@ fn prepare_branch_checkpoint(
         source_manifest.durability(),
     )
     .map_err(runtime_manifest_error)?;
-    RuntimeCheckpoint::new(manifest).map_err(runtime_manifest_error)
+    RuntimeCheckpoint::new_at(manifest, source_manifest.ledger().encoding_epoch())
+        .map_err(runtime_manifest_error)
 }
 
 /// The target's line membership and job ledger. A head-advancing target

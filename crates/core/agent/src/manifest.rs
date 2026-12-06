@@ -134,7 +134,10 @@ pub const PROCESS_SESSION_ID_BYTES: usize = 16;
 
 // Prepared/post-dispatch locators may each be checkpointed before terminal
 // evidence and finalization. The exact closed path remains statically bounded.
-const MAX_DURABLE_OPERATION_TRANSITIONS: usize = 8;
+// A relay may reprepare within each physical retry; all those transmissions
+// share the round's operation record, not the ordinary transition allowance.
+const MAX_DURABLE_OPERATION_TRANSITIONS: usize = 192;
+const MAX_LEGACY_OPERATION_TRANSITIONS: usize = 8;
 
 const LIFECYCLE_MAGIC: [u8; 8] = *b"PLAKRLC\0";
 const CONTEXT_STATE_MAGIC: [u8; 8] = *b"PLAKRCS\0";
@@ -462,6 +465,7 @@ pub struct DurableOperationTransition {
     checkpoint_id: CheckpointId,
     state: DurableOperationState,
     relay_transmission: Option<ReconstructiveComponent>,
+    relay_retry: Option<plakous_model::ModelDispatchRetry>,
 }
 
 /// Reconstruction-complete provider/tool/commit operation record.

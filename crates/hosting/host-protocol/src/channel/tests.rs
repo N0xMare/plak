@@ -1,4 +1,26 @@
 #[test]
+fn a_host_open_observes_interrupts_without_consuming_pending_intents() {
+    use std::future::Future as _;
+    use std::task::{Context, Waker};
+
+    let (sender, receiver) = intent_channel::<Core>();
+    sender.send(SessionIntent::Compact).unwrap();
+    let mut interrupt = std::pin::pin!(receiver.storage_interrupted());
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(interrupt.as_mut().poll(&mut context).is_pending());
+    sender.send(SessionIntent::Interrupt).unwrap();
+    assert!(interrupt.as_mut().poll(&mut context).is_ready());
+    assert!(matches!(
+        *receiver.try_recv().unwrap(),
+        SessionIntent::Interrupt
+    ));
+    assert!(matches!(
+        *receiver.try_recv().unwrap(),
+        SessionIntent::Compact
+    ));
+}
+
+#[test]
 fn withdrawing_correlations_keeps_other_queued_deliveries_in_fifo_order() {
     let (sender, receiver) = intent_channel::<Core>();
     for id in [

@@ -244,6 +244,14 @@ pub struct SessionInputWindow {
 }
 
 impl SessionRuntimeBinding {
+    /// Carries the host's open-time interruption into the runtime builder.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_recovery_interrupt(mut self, interrupt: plakous_model::CancellationToken) -> Self {
+        self.builder = self.builder.with_recovery_interrupt(interrupt);
+        self
+    }
+
     /// Non-secret data-only construction facts for host qualification.
     /// This hidden host-layer seam carries no embedder stability claim.
     ///

@@ -97,7 +97,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
         return Err(SessionStoreError::UnsupportedSchema);
     }
     require_readable_objects(sql, true)?;
-    activate_writer_epoch(sql)?;
+    require_writer_epoch(sql)?;
     let generation = read_u64(&generation)?;
     let previous = bound_domain(sql)?;
     if previous.epoch() != u128::from(generation).to_be_bytes() {

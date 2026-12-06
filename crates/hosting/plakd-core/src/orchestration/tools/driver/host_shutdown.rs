@@ -7,7 +7,10 @@ use super::TreeDriver;
 /// A host's shutdown, latched once signalled: a tree writer waiting on a
 /// storage outage selects on it rather than polling.
 #[derive(Clone, Debug, Default)]
-pub struct HostShutdown(tokio_util::sync::CancellationToken);
+pub struct HostShutdown(
+    tokio_util::sync::CancellationToken,
+    plakous::model::CancellationToken,
+);
 
 impl HostShutdown {
     /// A signal not yet raised.
@@ -19,6 +22,11 @@ impl HostShutdown {
     /// Raises the signal; it stays raised.
     pub fn signal(&self) {
         self.0.cancel();
+        self.1.cancel();
+    }
+
+    pub(crate) fn recovery_interrupt(&self) -> plakous::model::CancellationToken {
+        self.1.clone()
     }
 
     /// Whether the signal was raised.

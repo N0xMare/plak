@@ -240,6 +240,10 @@ conditions:
   still be what it was before the stop, and no new `*.pre-revision-*`,
   `runtime.pre-codec-bootstrap*` or pre-admission revision copy may sit
   beside the databases.
+- A same-key gateway v3 upgrade also has a runtime writer marker. Before
+  rolling back to an epoch-39 build, check that `runtime_writer.epoch` in
+  `runtime.sqlite3` is still 39. An epoch-40 marker means a journal locator
+  was published, even if the schema revision did not change.
 - The clients must still speak the old build's wire, or be moved back too.
 - Move every paired runner's link back to its old snapshot as well. A runner
   daemon only talks to a host of its exact build, so an old host with runner
@@ -437,6 +441,13 @@ account references in templates to provider kinds (for example,
 `account = "codex/work"` becomes `account = "codex"`). Upgrade the gateway
 before importing Codex or SuperGrok sessions, and use clients that match the
 destination build's exact wire version.
+Gateway v3 cold recovery keeps the existing `e39` state key. Upgrading or
+opening a store does not end rollback to an epoch-39 build. The first committed
+response-journal locator activates the epoch-40 writer atomically; from then
+on the store requires an epoch-40-capable build, even after the request closes
+or its locator is pruned. To roll back across that publication, restore a
+backup taken before it rather than downgrading the live database.
+
 The Linux-only generation-40 product cut from `r28.e39.p39.t11` is separate. Portable
 session import does not preserve the exact tree or runtime identities needed
 for that cut. Keep the source key and stopped backup intact and do not start a

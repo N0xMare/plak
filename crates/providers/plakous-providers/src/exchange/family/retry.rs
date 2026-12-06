@@ -75,6 +75,17 @@ pub struct RetryFailure {
 }
 
 impl RetryFailure {
+    pub(super) const fn dispatch_retry(&self) -> plakous_model::ModelDispatchRetry {
+        use plakous_model::ModelDispatchRetry;
+        match self.point {
+            FailurePoint::Unreachable
+            | FailurePoint::RequestIncomplete
+            | FailurePoint::RecordRejectedInTransit => ModelDispatchRetry::ProvenUnsent,
+            FailurePoint::Refused => ModelDispatchRetry::Refused,
+            FailurePoint::AfterSend | FailurePoint::MidStream => ModelDispatchRetry::PolicyReplay,
+        }
+    }
+
     /// Classifies one failure before the response head.
     #[must_use]
     pub fn transport(failure: Failure, rejection: Option<TransportRejection>) -> Option<Self> {

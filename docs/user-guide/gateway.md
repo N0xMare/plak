@@ -199,6 +199,12 @@ the supported native Responses and direct Anthropic Messages routes and for
 host-bound OpenAI Platform Responses. Dialects without a saved decoder
 still close the interrupted round as unknown.
 
+Live v3 attachment and cold recovery ship together; live-only v3 was not
+released. Completed responses remain in the gateway's journal for up to
+five minutes after End, within the original attachment deadline. That
+retention still charges the same limits: 32 MiB per transmission, 64 MiB per
+caller, and 256 MiB across the gateway. Delivery does not release those charges.
+
 ## Client configuration
 
 In the home `config.toml`:

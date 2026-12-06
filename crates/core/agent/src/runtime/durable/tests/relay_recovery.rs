@@ -5,7 +5,14 @@ use plakous_model::{ModelJournalLocator, ModelJournalRecovery, ModelJournalRecov
 enum Cut {
     BeforeSend,
     AfterEnd,
+    AfterPublication,
+    Replacement,
     ToolBatch,
+    Continue,
+    Failure,
+    Overflow,
+    Retry,
+    Oversized,
     Interrupted,
     LeaseInterrupted,
     Shutdown,
@@ -39,20 +46,33 @@ impl LanguageModel for JournalModel {
         Ok(PreparedModelCall::new(record, move |context| {
             Box::pin(async move {
                 let cancellation = context.cancellation().clone();
-                let admitted = context
-                    .dispatch_fence()
-                    .expect("deferred dispatch fence")
-                    .acknowledge(Some(ModelJournalLocator {
-                        deadline_unix_ms: if matches!(self.cut, Cut::Expired) {
-                            10_000
-                        } else {
-                            110_000
-                        },
-                        reference: "synthetic-transmission".to_owned(),
-                        decoder: String::new(),
-                    }))
-                    .await;
+                let fence = context.dispatch_fence().expect("deferred dispatch fence");
+                let locator = ModelJournalLocator {
+                    deadline_unix_ms: if matches!(self.cut, Cut::Expired) {
+                        10_000
+                    } else {
+                        110_000
+                    },
+                    reference: "synthetic-transmission".to_owned(),
+                    decoder: if matches!(self.cut, Cut::Oversized) {
+                        "x".repeat(plakous_model::MAX_JOURNAL_DECODER_BYTES + 1)
+                    } else {
+                        "fixture decoder".to_owned()
+                    },
+                };
+                let admitted = fence.acknowledge(Some(locator.clone())).await;
                 assert!(admitted);
+                if matches!(self.cut, Cut::Replacement) {
+                    fence.permit_retry(plakous_model::ModelDispatchRetry::ProvenUnsent);
+                    assert!(
+                        fence
+                            .acknowledge(Some(ModelJournalLocator {
+                                reference: "replacement-transmission".to_owned(),
+                                ..locator
+                            }))
+                            .await
+                    );
+                }
                 if !matches!(self.cut, Cut::BeforeSend) {
                     let mut stream = prepared.start(context).await?;
                     while let Some(event) = stream.next().await {
@@ -76,12 +96,23 @@ impl LanguageModel for JournalModel {
         cancellation: CancellationToken,
     ) -> ModelJournalRecoveryOperation {
         Box::pin(async move {
-            assert_eq!(locator.reference, "synthetic-transmission");
+            assert_eq!(
+                locator.reference,
+                if matches!(self.cut, Cut::Replacement) {
+                    "replacement-transmission"
+                } else {
+                    "synthetic-transmission"
+                }
+            );
             self.recoveries.fetch_add(1, Ordering::Relaxed);
             self.reattached.notify_one();
             match self.cut {
                 Cut::BeforeSend => ModelJournalRecovery::Unclaimed,
-                Cut::AfterEnd | Cut::ToolBatch => ModelJournalRecovery::Response(
+                Cut::AfterEnd
+                | Cut::AfterPublication
+                | Cut::Replacement
+                | Cut::ToolBatch
+                | Cut::Continue => ModelJournalRecovery::Response(
                     Box::new(
                         lock_mutex(&self.response)
                             .clone()
@@ -93,7 +124,20 @@ impl LanguageModel for JournalModel {
                     cancellation.cancelled().await;
                     ModelJournalRecovery::Unknown
                 }
-                Cut::Expired | Cut::Shutdown => panic!("closed journal was opened"),
+                Cut::Failure | Cut::Overflow | Cut::Retry => ModelJournalRecovery::Failure(
+                    Box::new(ModelError::new(
+                        match self.cut {
+                            Cut::Failure => ModelErrorKind::Policy,
+                            Cut::Overflow => ModelErrorKind::ContextLimit,
+                            _ => ModelErrorKind::OutputLimit,
+                        },
+                        "synthetic failure with complete journal evidence",
+                    )),
+                    None,
+                ),
+                Cut::Expired | Cut::Shutdown | Cut::Oversized => {
+                    panic!("closed journal was opened")
+                }
             }
         })
     }
@@ -104,7 +148,14 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
     for cut in [
         Cut::BeforeSend,
         Cut::AfterEnd,
+        Cut::AfterPublication,
+        Cut::Replacement,
         Cut::ToolBatch,
+        Cut::Continue,
+        Cut::Failure,
+        Cut::Overflow,
+        Cut::Retry,
+        Cut::Oversized,
         Cut::Interrupted,
         Cut::LeaseInterrupted,
         Cut::Shutdown,
@@ -121,6 +172,9 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         } else {
             fixture
         };
+        if matches!(cut, Cut::Continue) {
+            lock_mutex(&fixture.assistant_continuation_calls).insert(0);
+        }
         let model = Arc::new(JournalModel {
             inner: Arc::new(fixture),
             cut,
@@ -176,12 +230,21 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             provider.state(),
             DurableOperationState::Dispatched
         ));
-        assert!(
+        assert_eq!(
             provider
                 .transitions()
                 .last()
                 .and_then(DurableOperationTransition::relay_transmission)
-                .is_some()
+                .is_some(),
+            !matches!(cut, Cut::Oversized),
+        );
+        assert_eq!(
+            checkpoint.encoding_epoch(),
+            if matches!(cut, Cut::Oversized) {
+                39
+            } else {
+                40
+            }
         );
         let position = checkpoint.manifest().topology();
         let source =
@@ -202,8 +265,56 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         } else {
             builder
         };
-        let open = sessions.open("open:relay", source, builder);
-        tokio::pin!(open);
+        let mut open = Box::pin(sessions.open("open:relay", source, builder));
+        if matches!(cut, Cut::AfterPublication) {
+            store.halt_after_accepted_commit.store(
+                lock_mutex(&store.accepted_commits).len() + 1,
+                Ordering::Release,
+            );
+            let settled = tokio::time::timeout(Duration::from_secs(10), async {
+                while !store.commits_halted.load(Ordering::Acquire) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            });
+            tokio::select! {
+                biased;
+                result = settled => result?,
+                result = &mut open => {
+                    assert!(result.is_err());
+                    assert!(store.commits_halted.load(Ordering::Acquire));
+                },
+            }
+            drop(open);
+            let checkpoint = lock_mutex(&store.accepted_commits)
+                .last()
+                .ok_or("published P")?
+                .0
+                .clone();
+            assert!(matches!(
+                checkpoint
+                    .manifest()
+                    .ledger()
+                    .operation(provider.operation_id())
+                    .ok_or("provider")?
+                    .state(),
+                DurableOperationState::Completed(_)
+            ));
+            {
+                let mut state = lock_mutex(&store.state);
+                state.active_lease = None;
+                state.released_lease = None;
+            }
+            store.resume_commits();
+            open = Box::pin(sessions.open(
+                "open:relay:published",
+                DurableSessionAddress::new(
+                    position.session_id,
+                    position.branch_id,
+                    checkpoint.id(),
+                ),
+                make_builder()?,
+            ));
+        }
         if matches!(cut, Cut::Interrupted | Cut::LeaseInterrupted) {
             tokio::select! {
                 result = &mut open => panic!("recovery ended early: {}", result.is_ok()),
@@ -224,10 +335,14 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 .abandoned_turn()
                 .map(crate::AbandonedTurnReport::claim),
             match cut {
-                Cut::BeforeSend | Cut::ToolBatch => Some(crate::AbandonedTurnClaim::NothingStarted),
-                Cut::AfterEnd => None,
-                Cut::Interrupted | Cut::LeaseInterrupted | Cut::Expired | Cut::Shutdown =>
-                    Some(crate::AbandonedTurnClaim::ModelRequest),
+                Cut::BeforeSend | Cut::ToolBatch | Cut::Continue | Cut::Overflow | Cut::Retry =>
+                    Some(crate::AbandonedTurnClaim::NothingStarted),
+                Cut::AfterEnd | Cut::AfterPublication | Cut::Replacement | Cut::Failure => None,
+                Cut::Interrupted
+                | Cut::LeaseInterrupted
+                | Cut::Expired
+                | Cut::Shutdown
+                | Cut::Oversized => Some(crate::AbandonedTurnClaim::ModelRequest),
             }
         );
         assert_eq!(
@@ -236,8 +351,23 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         );
         assert_eq!(tool.dispatches.load(Ordering::Acquire), 0);
         assert_eq!(
+            lock_mutex(&store.feed_records)
+                .iter()
+                .flat_map(|record| record.facts())
+                .filter(
+                    |fact| matches!(fact, crate::feed::FeedFact::OperationAdvanced {
+                    operation_id, state: crate::feed::FeedOperationState::Dispatched, ..
+                } if *operation_id == provider.operation_id())
+                )
+                .count(),
+            1,
+        );
+        assert_eq!(
             model.recoveries.load(Ordering::Acquire),
-            usize::from(!matches!(cut, Cut::Expired | Cut::Shutdown))
+            usize::from(!matches!(
+                cut,
+                Cut::Expired | Cut::Shutdown | Cut::Oversized
+            ))
         );
         assert_eq!(
             lock_mutex(&store.feed_records)
@@ -268,7 +398,11 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 landed,
                 Some(DurableOperationState::ProvenNotDispatched(_))
             )),
-            Cut::AfterEnd | Cut::ToolBatch => {
+            Cut::AfterEnd
+            | Cut::AfterPublication
+            | Cut::Replacement
+            | Cut::ToolBatch
+            | Cut::Continue => {
                 let outcome =
                     crate::runtime::operation_record::provider_outcome(record)?.ok_or("outcome")?;
                 let response = lock_mutex(&model.response);
@@ -277,16 +411,47 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                     outcome.usage,
                     response.as_ref().and_then(ModelResponse::usage)
                 );
-                if matches!(cut, Cut::ToolBatch) {
+                if matches!(cut, Cut::ToolBatch | Cut::Continue) {
                     assert!(matches!(
                         outcome.decision,
                         crate::runtime::operation_record::RoundDecision::ToolBatch
+                            | crate::runtime::operation_record::RoundDecision::Continue
                     ));
+                } else {
+                    for output in response.as_ref().ok_or("journal response")?.output() {
+                        assert_eq!(
+                            head.manifest()
+                                .canonical()
+                                .history()
+                                .segments()
+                                .iter()
+                                .flat_map(HistorySegment::items)
+                                .filter(|item| *item == output)
+                                .count(),
+                            1
+                        );
+                    }
                 }
             }
-            Cut::Interrupted | Cut::LeaseInterrupted | Cut::Expired | Cut::Shutdown => assert!(
-                matches!(landed, Some(DurableOperationState::OutcomeUnknown(_)))
-            ),
+            Cut::Failure | Cut::Overflow | Cut::Retry => {
+                use crate::runtime::operation_record::RoundDecision;
+                let outcome = crate::runtime::operation_record::provider_outcome(record)?
+                    .ok_or("failure outcome")?;
+                assert!(matches!(
+                    (cut, outcome.decision),
+                    (Cut::Failure, RoundDecision::FailTurn(_))
+                        | (Cut::Overflow, RoundDecision::OverflowFold)
+                        | (Cut::Retry, RoundDecision::RetryOutputLimit)
+                ));
+            }
+            Cut::Interrupted
+            | Cut::LeaseInterrupted
+            | Cut::Expired
+            | Cut::Shutdown
+            | Cut::Oversized => assert!(matches!(
+                landed,
+                Some(DurableOperationState::OutcomeUnknown(_))
+            )),
         }
         store.reject_renewal.store(false, Ordering::Release);
         reopened.shutdown().await?;

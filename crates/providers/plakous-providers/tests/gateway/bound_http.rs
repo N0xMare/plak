@@ -712,8 +712,14 @@ async fn a_fence_move_reprepares_with_a_new_ticket_and_scope() -> TestResult {
     output.extend(Frame::End(RelayEnd::Complete {}).encode()?);
     port.push(Ok(frame_reply(vec![output])));
     let client = port.caller(Limits::default())?;
+    let (fence, dispatches) = dispatch_fence();
     let mut body = client
-        .execute(request()?, control().with_resumable_relay())
+        .execute(
+            request()?,
+            control()
+                .with_resumable_relay()
+                .with_dispatch_fence(Some(fence)),
+        )
         .await?
         .into_body();
     while let Some(chunk) = body.next_chunk().await {
@@ -737,6 +743,166 @@ async fn a_fence_move_reprepares_with_a_new_ticket_and_scope() -> TestResult {
             .as_slice()
     };
     assert_ne!(ticket(2), ticket(4));
+    assert_dispatch_replacement(&dispatches, plakous_model::ModelDispatchRetry::ProvenUnsent);
+    Ok(())
+}
+
+type Dispatches = Arc<Mutex<Vec<(String, Option<plakous_model::ModelDispatchRetry>)>>>;
+
+fn dispatch_fence() -> (plakous_model::ModelDispatchFence, Dispatches) {
+    let dispatches = Dispatches::default();
+    let retained = dispatches.clone();
+    let fence = plakous_model::ModelDispatchFence::new(move |locator, proof| {
+        match locator {
+            Some(locator) => retained.lock().unwrap().push((locator.reference, proof)),
+            None => return Box::pin(std::future::ready(false)),
+        }
+        Box::pin(std::future::ready(true))
+    });
+    (fence, dispatches)
+}
+
+fn assert_dispatch_replacement(dispatches: &Dispatches, proof: plakous_model::ModelDispatchRetry) {
+    let records = dispatches.lock().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].1, None);
+    assert_eq!(records[1].1, Some(proof));
+    assert_ne!(records[0].0, records[1].0);
+}
+
+#[cfg(feature = "exchange")]
+#[tokio::test(start_paused = true)]
+async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> TestResult {
+    use plakous_providers::exchange::attempt::{
+        LedgerPolicy, PhysicalRequestLedger, PhysicalRequestOutcome,
+    };
+    use plakous_providers::exchange::family::{
+        FamilyExchange, FamilyExchangeHooks, Generation, GenerationEnd, Reauthorization,
+        RetryDelivery, RetryFailure,
+    };
+
+    struct ScriptedExchange {
+        ledger: PhysicalRequestLedger,
+        client: Client,
+        fence: plakous_model::ModelDispatchFence,
+        reauthorized: Vec<bool>,
+    }
+
+    impl FamilyExchangeHooks for ScriptedExchange {
+        type Result = u16;
+        type Terminal = u16;
+
+        fn ledger(&self) -> &PhysicalRequestLedger {
+            &self.ledger
+        }
+        fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
+            Some(&self.fence)
+        }
+
+        async fn exchange(&mut self, _: Generation) -> GenerationEnd<u16> {
+            self.ledger.physical_request_started().unwrap();
+            let response = self
+                .client
+                .execute(
+                    request().unwrap(),
+                    control()
+                        .with_resumable_relay()
+                        .with_dispatch_fence(Some(self.fence.clone())),
+                )
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let mut body = response.into_body();
+            while let Some(frame) = body.next_chunk().await {
+                frame.unwrap();
+            }
+            self.ledger
+                .physical_request_finished(PhysicalRequestOutcome::DefiniteRejection)
+                .unwrap();
+            match status {
+                401 => GenerationEnd::Renew(status),
+                429 => GenerationEnd::Retry {
+                    terminal: status,
+                    failure: RetryFailure::status(status, true, None, String::new()).unwrap(),
+                },
+                _ => GenerationEnd::Finished(status),
+            }
+        }
+        async fn announce_retry(&mut self, _: plakous_model::ModelRetry) -> bool {
+            true
+        }
+        async fn reauthorize(&mut self, renew: bool) -> Reauthorization {
+            self.reauthorized.push(renew);
+            Reauthorization::Send(None)
+        }
+        async fn finish(&mut self, terminal: u16, _: bool) -> u16 {
+            terminal
+        }
+        fn cancelled(&mut self) -> u16 {
+            0
+        }
+        async fn deadline(&mut self, terminal: u16) -> u16 {
+            terminal
+        }
+    }
+
+    for status in [429, 401] {
+        let port = live_script()?;
+        let mut refusal = Frame::Head(Head {
+            status,
+            headers: vec![],
+        })
+        .encode()?;
+        refusal.extend(Frame::End(RelayEnd::Complete {}).encode()?);
+        port.push(Ok(frame_reply(vec![refusal])));
+        port.push(Ok(reply(
+            200,
+            vec![],
+            vec![call::encode(&Transmission {
+                instance: facts()?.instance,
+                id: plakous_providers::gateway::protocol::UuidText::new(
+                    "00000000-0000-0000-0000-000000000099",
+                )?,
+            })?],
+        )));
+        let mut output = Frame::Head(Head {
+            status: 200,
+            headers: vec![],
+        })
+        .encode()?;
+        output.extend(Frame::End(RelayEnd::Complete {}).encode()?);
+        port.push(Ok(frame_reply(vec![output])));
+        let (fence, dispatches) = dispatch_fence();
+        let ledger = PhysicalRequestLedger::new(LedgerPolicy::RESPONSES_FAMILY);
+        ledger.admit_service()?;
+        let mut exchange = ScriptedExchange {
+            ledger,
+            client: port.caller(Limits::default())?,
+            fence,
+            reauthorized: Vec::new(),
+        };
+        let result = FamilyExchange {
+            timeout: std::time::Duration::from_secs(5),
+            hard_deadline: None,
+            turn_rooted: true,
+            redispatch_available: true,
+            retry_delivery: RetryDelivery::BeforeDelay,
+        }
+        .run(&mut exchange, &plakous_model::CancellationToken::new())
+        .await;
+        assert_eq!(result, 200);
+        assert_eq!(exchange.reauthorized, vec![status == 401]);
+        assert_eq!(
+            port.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request.url().ends_with("/v3/relay"))
+                .count(),
+            2
+        );
+        assert_dispatch_replacement(&dispatches, plakous_model::ModelDispatchRetry::Refused);
+    }
     Ok(())
 }
 

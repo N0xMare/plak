@@ -939,8 +939,11 @@ async fn reopen_spawned_child_at_head(
         // previous owner left at one is closed as abandoned, never restored,
         // so nothing tells the child its request was cancelled (spec 03
         // §14.1).
-        let request = OpenSessionRequest::new(operation_id, locator, runtime)
+        let mut request = OpenSessionRequest::new(operation_id, locator, runtime)
             .closing_effect_decision_barriers(barrier_cause);
+        if let Some(shutdown) = parent.state_roots().host_shutdown() {
+            request = request.with_recovery_interrupt(shutdown.recovery_interrupt());
+        }
         match Box::pin(sessions.open(request)).await {
             Ok(OpenSessionOutcome::RecoveryRequired {
                 retry_after_seconds: Some(retry_after),

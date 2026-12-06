@@ -216,6 +216,10 @@ impl<P: ProtocolExtension> IntentQueue<P> {
         self.shutdown_requested.load(Ordering::Acquire) || self.senders.load(Ordering::Acquire) == 0
     }
 
+    fn storage_interrupt_requested(&self) -> bool {
+        self.urgent.load(Ordering::Acquire) & URGENT_INTERRUPT != 0 || self.shutting_down()
+    }
+
     /// Runs the shutdown hooks once.
     fn run_shutdown_hooks(&self) {
         let hooks = self
@@ -697,11 +701,13 @@ impl<P: ProtocolExtension> IntentReceiver<P> {
     #[must_use]
     pub fn storage_interrupt_probe(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
         let queue = Arc::clone(&self.0);
-        Arc::new(move || {
-            queue.urgent.load(Ordering::Acquire) & URGENT_INTERRUPT != 0
-                || queue.shutdown_requested.load(Ordering::Acquire)
-                || queue.senders.load(Ordering::Acquire) == 0
-        })
+        Arc::new(move || queue.storage_interrupt_requested())
+    }
+
+    /// Waits for the storage-interrupt signal without consuming an intent.
+    /// Only the host owner waits here or in `ready`, not both at once.
+    pub fn storage_interrupted(&self) -> impl Future<Output = ()> + '_ {
+        self.ready_when(move || self.0.storage_interrupt_requested())
     }
 
     /// Runs `hook` once, when shutdown is first requested or the last sender
@@ -792,6 +798,10 @@ impl<P: ProtocolExtension> IntentReceiver<P> {
     /// between the look and the wait still wakes it. One task waits at a
     /// time: a second concurrent `ready` takes the registration over.
     pub fn ready(&self) -> impl Future<Output = ()> + '_ {
+        self.ready_when(move || self.has_ready())
+    }
+
+    fn ready_when<'a>(&'a self, ready: impl Fn() -> bool + 'a) -> impl Future<Output = ()> + 'a {
         std::future::poll_fn(move |context| {
             {
                 let mut waiter = self
@@ -806,7 +816,7 @@ impl<P: ProtocolExtension> IntentReceiver<P> {
                     *waiter = Some(context.waker().clone());
                 }
             }
-            if self.has_ready() {
+            if ready() {
                 Poll::Ready(())
             } else {
                 Poll::Pending

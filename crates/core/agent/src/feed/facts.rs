@@ -129,7 +129,8 @@ pub(crate) fn commit_facts(
     for record in &operations {
         if let Some(kind) = operation_kind(parent, successor, record) {
             for transition in record.transitions() {
-                if transition.checkpoint_id() != checkpoint_id {
+                if transition.checkpoint_id() != checkpoint_id || transition.relay_retry().is_some()
+                {
                     continue;
                 }
                 if let Some(state) = reported_state(transition.state()) {

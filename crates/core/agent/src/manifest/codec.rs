@@ -943,6 +943,9 @@ enum EvidenceState {
     Claimed = 8,
     ContinuationRequired = 10,
     RelayDispatch = 11,
+    RelayRetryUnsent = 12,
+    RelayRetryRefused = 13,
+    RelayRetryReplay = 14,
 }
 
 impl EvidenceState {
@@ -975,6 +978,9 @@ impl EvidenceState {
             8 => Self::Claimed,
             10 => Self::ContinuationRequired,
             11 => Self::RelayDispatch,
+            12 => Self::RelayRetryUnsent,
+            13 => Self::RelayRetryRefused,
+            14 => Self::RelayRetryReplay,
             _ => return None,
         })
     }
@@ -995,6 +1001,16 @@ impl EvidenceState {
             Self::RelayDispatch => {
                 return DurableOperationTransition::relay_dispatch(checkpoint_id, component);
             }
+            Self::RelayRetryUnsent | Self::RelayRetryRefused | Self::RelayRetryReplay => {
+                use plakous_model::ModelDispatchRetry;
+                let retry = match self {
+                    Self::RelayRetryUnsent => ModelDispatchRetry::ProvenUnsent,
+                    Self::RelayRetryRefused => ModelDispatchRetry::Refused,
+                    _ => ModelDispatchRetry::PolicyReplay,
+                };
+                return DurableOperationTransition::relay_dispatch(checkpoint_id, component)
+                    .with_relay_retry(retry);
+            }
         };
         DurableOperationTransition::new(checkpoint_id, state)
     }
@@ -1014,7 +1030,18 @@ impl OperationRecordWire {
                 DurableOperationState::Prepared => OperationStateWire::Prepared,
                 DurableOperationState::Dispatched => match transition.relay_transmission() {
                     Some(locator) => OperationStateWire::Evidence {
-                        state: EvidenceState::RelayDispatch,
+                        state: match transition.relay_retry() {
+                            None => EvidenceState::RelayDispatch,
+                            Some(plakous_model::ModelDispatchRetry::ProvenUnsent) => {
+                                EvidenceState::RelayRetryUnsent
+                            }
+                            Some(plakous_model::ModelDispatchRetry::Refused) => {
+                                EvidenceState::RelayRetryRefused
+                            }
+                            Some(plakous_model::ModelDispatchRetry::PolicyReplay) => {
+                                EvidenceState::RelayRetryReplay
+                            }
+                        },
                         component: reference(locator)?,
                     },
                     None => OperationStateWire::Dispatched,
@@ -1101,7 +1128,12 @@ impl OperationRecordWire {
         let kind = reader.operation_kind()?;
         let request = reader.digest(Some(DigestDomain::Blob))?;
         let count = reader.count()?;
-        if count == 0 || count > MAX_DURABLE_OPERATION_TRANSITIONS {
+        let max = if epoch >= 40 {
+            MAX_DURABLE_OPERATION_TRANSITIONS
+        } else {
+            super::MAX_LEGACY_OPERATION_TRANSITIONS
+        };
+        if count == 0 || count > max {
             return Err(RuntimeManifestError::InvalidLedger);
         }
         let mut transitions = Vec::with_capacity(count);
@@ -1122,7 +1154,7 @@ impl OperationRecordWire {
                 }
                 tag => OperationStateWire::Evidence {
                     state: EvidenceState::from_tag(tag)
-                        .filter(|state| *state != EvidenceState::RelayDispatch || epoch >= 40)
+                        .filter(|state| (*state as u8) < 11 || epoch >= 40)
                         .ok_or(RuntimeManifestError::UnknownTag {
                             field: "operation state",
                             tag,

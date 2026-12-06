@@ -27,7 +27,7 @@ use plakous_model::{
     RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
     ValidatedRequestPlan, ValidationMode,
 };
-use plakous_model::{ModelDispatchFence, ModelJournalLocator};
+use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -551,14 +551,20 @@ impl Driver {
             .await?;
         }
         let (fence, mut dispatch_intent) = if prepared.deferred_dispatch() {
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            let sender = std::sync::Mutex::new(Some(sender));
-            let fence = ModelDispatchFence::new(move |locator| {
-                let sender = sender.lock().ok().and_then(|mut sender| sender.take());
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
+            let fence = ModelDispatchFence::new(move |locator, retry| {
+                let sender = sender.clone();
                 Box::pin(async move {
-                    let Some(sender) = sender else { return false };
                     let (ack, admitted) = tokio::sync::oneshot::channel();
-                    sender.send(DispatchIntent { locator, ack }).is_ok() && admitted.await.is_ok()
+                    sender
+                        .send(DispatchIntent {
+                            locator,
+                            retry,
+                            ack,
+                        })
+                        .await
+                        .is_ok()
+                        && admitted.await.is_ok()
                 })
             });
             (Some(fence), Some(receiver))
@@ -946,42 +952,85 @@ impl Driver {
         operation: OperationId,
         intent: Option<DispatchIntent>,
     ) -> Result<(), AgentError> {
-        let Some(DispatchIntent { locator, ack }) = intent else {
+        let Some(DispatchIntent {
+            locator,
+            retry,
+            ack,
+        }) = intent
+        else {
             return Ok(());
         };
         self.authority.check_heartbeat()?;
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() || ack.is_closed() {
             return Err(cancelled_error());
         }
-        let locator = locator
-            .map(|locator| {
-                crate::runtime::operation_record::relay_locator_component(
-                    &locator,
-                    self.turn_budgets,
-                    self.turn_budgets.over_round_cap(command.max_model_rounds),
-                )
-            })
-            .transpose()?;
-        let admission = super::operations::transition_admission(
-            &self.operation_state(operation)?,
-            &DurableOperationState::Dispatched,
-        );
+        let locator = locator.and_then(|locator| {
+            crate::runtime::operation_record::relay_locator_component(
+                &locator,
+                self.turn_budgets,
+                self.turn_budgets.over_round_cap(command.max_model_rounds),
+            )
+            .ok()
+        });
+        let previous = self.operation_state(operation)?;
+        let retry = match previous {
+            DurableOperationState::Dispatched => {
+                let Some(retry) = retry else {
+                    return Err(cancelled_error());
+                };
+                Some(retry)
+            }
+            _ => None,
+        };
+        if locator.is_none()
+            && retry.is_some()
+            && self
+                .authority
+                .checkpoint()
+                .manifest()
+                .ledger()
+                .operation(operation.0)
+                .is_some_and(|record| {
+                    !record
+                        .transitions()
+                        .iter()
+                        .any(|transition| transition.relay_transmission().is_some())
+                })
+        {
+            let _ = ack.send(());
+            return Ok(());
+        }
+        let locator = match (locator, retry) {
+            (None, Some(_)) => Some(runtime_component(
+                RuntimeComponentKind::Operation,
+                b"null".to_vec(),
+            )?),
+            (locator, _) => locator,
+        };
+        let admission = if retry.is_some() {
+            StoreAdmission::Ordinary
+        } else {
+            super::operations::transition_admission(&previous, &DurableOperationState::Dispatched)
+        };
         self.transition_operation_with_relay(
             admission,
             command.turn_id,
             operation,
             DurableOperationState::Dispatched,
             locator,
+            retry,
         )
         .await?;
         self.authority.check_heartbeat()?;
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(cancelled_error());
         }
-        let _ = command.shared.events.publish(
-            EventContext::attempt(command.turn_id, attempt_id),
-            AgentEventKind::ModelDispatchStarted,
-        );
+        if retry.is_none() {
+            let _ = command.shared.events.publish(
+                EventContext::attempt(command.turn_id, attempt_id),
+                AgentEventKind::ModelDispatchStarted,
+            );
+        }
         let _ = ack.send(());
         Ok(())
     }
@@ -1166,17 +1215,20 @@ impl Driver {
 
 struct DispatchIntent {
     locator: Option<ModelJournalLocator>,
+    retry: Option<ModelDispatchRetry>,
     ack: tokio::sync::oneshot::Sender<()>,
 }
 
 async fn next_dispatch_intent(
-    receiver: &mut Option<tokio::sync::oneshot::Receiver<DispatchIntent>>,
+    receiver: &mut Option<tokio::sync::mpsc::Receiver<DispatchIntent>>,
 ) -> Option<DispatchIntent> {
     let Some(receiving) = receiver.as_mut() else {
         return std::future::pending().await;
     };
-    let intent = receiving.await.ok();
-    *receiver = None;
+    let intent = receiving.recv().await;
+    if intent.is_none() {
+        *receiver = None;
+    }
     intent
 }
 

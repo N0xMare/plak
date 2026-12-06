@@ -177,9 +177,27 @@ pub(in crate::runtime) async fn recover_relay_round(
     };
     let state = match recovered {
         ModelJournalRecovery::Unknown => return Ok(None),
-        ModelJournalRecovery::Unclaimed => DurableOperationState::ProvenNotDispatched(
-            runtime_component(RuntimeComponentKind::Operation, UNCLAIMED.to_vec())?,
-        ),
+        ModelJournalRecovery::Unclaimed => {
+            if record
+                .transitions()
+                .iter()
+                .filter(|transition| {
+                    matches!(transition.state(), DurableOperationState::Dispatched)
+                })
+                .any(|transition| {
+                    transition.relay_transmission().is_none()
+                        || transition.relay_retry().is_some_and(|retry| {
+                            retry != plakous_model::ModelDispatchRetry::ProvenUnsent
+                        })
+                })
+            {
+                return Ok(None);
+            }
+            DurableOperationState::ProvenNotDispatched(runtime_component(
+                RuntimeComponentKind::Operation,
+                UNCLAIMED.to_vec(),
+            )?)
+        }
         ModelJournalRecovery::Response(response, usage) => {
             let usage = response.usage().or(usage);
             if response.plan_digest() != projection.plan()

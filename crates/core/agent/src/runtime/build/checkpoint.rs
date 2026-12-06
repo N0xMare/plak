@@ -492,7 +492,11 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
         durability,
     )
     .map_err(runtime_manifest_error)?;
-    RuntimeCheckpoint::new(manifest).map_err(runtime_manifest_error)
+    RuntimeCheckpoint::new_at(
+        manifest,
+        crate::checkpoint_bundle::PREVIOUS_RUNTIME_FORMAT_EPOCH,
+    )
+    .map_err(runtime_manifest_error)
 }
 
 /// The reopen's stable-prefix mismatch, naming the differing fields when any

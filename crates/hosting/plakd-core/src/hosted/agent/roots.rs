@@ -217,6 +217,7 @@ pub struct ProductStateRoots {
     /// runtime-store handle and tree they open waits on it, and on nothing
     /// another attachment bound.
     storage_shutdown: Option<crate::hosted::agent_tree_tools::HostShutdown>,
+    recovery_interrupt: Option<plakous::model::CancellationToken>,
     /// The topology store the hub publishes trees through: opened once per
     /// process, on the first root attach, and never per compile.
     tree_store: Arc<Mutex<Option<Arc<dyn TreeStore>>>>,
@@ -260,6 +261,24 @@ impl ProductStateRoots {
     /// The shutdown of the attachment these roots belong to.
     pub(crate) fn host_shutdown(&self) -> Option<crate::hosted::agent_tree_tools::HostShutdown> {
         self.storage_shutdown.clone()
+    }
+
+    pub(crate) fn with_recovery_interrupt(
+        mut self,
+        interrupt: Option<plakous::model::CancellationToken>,
+    ) -> Self {
+        self.recovery_interrupt = interrupt;
+        self
+    }
+
+    pub(crate) fn bind_recovery_interrupt(
+        &self,
+        runtime: plakous::sessions::SessionRuntimeBinding,
+    ) -> plakous::sessions::SessionRuntimeBinding {
+        match &self.recovery_interrupt {
+            Some(interrupt) => runtime.with_recovery_interrupt(interrupt.clone()),
+            None => runtime,
+        }
     }
 
     /// These roots as one session hands them out: what they spawn belongs to
@@ -340,6 +359,7 @@ impl ProductStateRoots {
             runtime_sessions: Arc::new(Mutex::new(None)),
             store_fill: Arc::default(),
             storage_shutdown: None,
+            recovery_interrupt: None,
             tree_store: Arc::new(Mutex::new(None)),
             tree_store_factory: tree_store,
             roster_source: roster,
@@ -1374,6 +1394,7 @@ impl ProductStateRoots {
             runtime_sessions: Arc::new(Mutex::new(None)),
             store_fill: Arc::default(),
             storage_shutdown: None,
+            recovery_interrupt: None,
             tree_store: Arc::new(Mutex::new(None)),
             tree_store_factory: Arc::new(doubles::MemoryTreeStoreFactory),
             roster_source: Arc::new(doubles::UnpinnedRosterSource),

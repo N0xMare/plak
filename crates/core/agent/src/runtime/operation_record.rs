@@ -38,6 +38,7 @@ pub(in crate::runtime) fn relay_locator_component(
     if locator.deadline_unix_ms == 0
         || locator.reference.is_empty()
         || locator.reference.len() > plakous_model::MAX_PROVIDER_CALL_RECOVERY_LOCATOR_BYTES
+        || locator.decoder.is_empty()
         || locator.decoder.len() > plakous_model::MAX_JOURNAL_DECODER_BYTES
     {
         return Err(AgentError::new(
@@ -57,10 +58,15 @@ pub(in crate::runtime) fn recorded_relay_locator(
     let Some(component) = record
         .transitions()
         .iter()
-        .find_map(crate::DurableOperationTransition::relay_transmission)
+        .rev()
+        .find(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
+        .and_then(crate::DurableOperationTransition::relay_transmission)
     else {
         return Ok(None);
     };
+    if component.bytes() == b"null" {
+        return Ok(None);
+    }
     let corrupt = || AgentError::from_store(crate::SessionStoreError::corrupt());
     let (locator, budgets, over_budget) =
         serde_json::from_slice(component.bytes()).map_err(|_| corrupt())?;

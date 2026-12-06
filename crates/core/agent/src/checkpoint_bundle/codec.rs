@@ -30,8 +30,8 @@ use super::wire::{
 use super::{
     BundleBuilder, CheckpointBundleError, CheckpointBundleStats, CheckpointObjectBundle,
     MAX_CHECKPOINT_OBJECT_BYTES, MAX_CHECKPOINT_OBJECTS, ObjectIndex, ObjectLayer,
-    RUNTIME_FORMAT_EPOCH, RuntimeCheckpointCodec, RuntimeCheckpointInspection, RuntimeObject,
-    RuntimeObjectAddress, RuntimeObjectKind, reads_checkpoint_epoch,
+    RuntimeCheckpointCodec, RuntimeCheckpointInspection, RuntimeObject, RuntimeObjectAddress,
+    RuntimeObjectKind, reads_checkpoint_epoch,
 };
 
 /// Binding-only projection of a content-addressed checkpoint.
@@ -294,7 +294,8 @@ impl RuntimeCheckpointCodec {
     ) -> Result<CheckpointObjectBundle, CheckpointBundleError> {
         require_writer_checkpoint(checkpoint)?;
         let prior_checkpoint = prior.validated_checkpoint()?;
-        if prior.root.codec_revision() != RUNTIME_FORMAT_EPOCH {
+        let epoch = checkpoint.encoding_epoch();
+        if prior.root.codec_revision() != epoch {
             if !checkpoint
                 .manifest()
                 .ledger()
@@ -314,7 +315,7 @@ impl RuntimeCheckpointCodec {
         let mut builder = BundleBuilder {
             objects: BTreeMap::new(),
             visited: 0,
-            epoch: RUNTIME_FORMAT_EPOCH,
+            epoch,
         };
         let built = builder.advance(checkpoint, &prior_checkpoint, prior, prior_reuse)?;
         builder.retain_candidate_closure(built.root, Some(prior))?;
@@ -390,7 +391,7 @@ impl RuntimeCheckpointCodec {
 }
 
 fn require_writer_checkpoint(checkpoint: &RuntimeCheckpoint) -> Result<(), CheckpointBundleError> {
-    if checkpoint.encoding_epoch() != RUNTIME_FORMAT_EPOCH {
+    if !reads_checkpoint_epoch(checkpoint.encoding_epoch()) {
         return Err(CheckpointBundleError::UnsupportedRevision);
     }
     Ok(())

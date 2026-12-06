@@ -331,6 +331,10 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for HttpGeneratio
         self.attempt.ledger()
     }
 
+    fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
+        self.attempt.context().dispatch_fence()
+    }
+
     async fn exchange(&mut self, generation: Generation) -> GenerationEnd<Self::Terminal> {
         match self.exchange_one(generation).await {
             Ok(end) => end,

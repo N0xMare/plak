@@ -35,6 +35,10 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for Respon
         self.attempt.core.observations_ref()
     }
 
+    fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
+        self.attempt.dispatch_fence.as_ref()
+    }
+
     async fn exchange(&mut self, generation: Generation) -> GenerationEnd<Self::Terminal> {
         let attempt = &mut self.attempt;
         attempt.deadline = time::to_model(generation.deadline);

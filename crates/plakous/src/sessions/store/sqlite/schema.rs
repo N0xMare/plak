@@ -6,9 +6,7 @@
 )]
 
 use super::*;
-use plakous_agent::internal::PREVIOUS_RUNTIME_FORMAT_EPOCH;
-#[cfg(not(target_arch = "wasm32"))]
-use plakous_agent::internal::reads_checkpoint_epoch;
+use plakous_agent::internal::{PREVIOUS_RUNTIME_FORMAT_EPOCH, reads_checkpoint_epoch};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const APPLICATION_ID: i64 = 0x504c_4b35;
@@ -325,7 +323,7 @@ pub(super) const WRITER_EPOCH: u32 = plakous_agent::internal::RUNTIME_FORMAT_EPO
 pub(super) fn initialize_writer_epoch(c: &Connection) -> Result<(), SessionStoreError> {
     c.run(
         "INSERT INTO runtime_writer VALUES(1,?1)",
-        bind![WRITER_EPOCH],
+        bind![PREVIOUS_RUNTIME_FORMAT_EPOCH],
     )
     .map_err(map_sqlite)?;
     Ok(())
@@ -340,7 +338,10 @@ fn writer_epoch(c: &Connection) -> Result<u32, SessionStoreError> {
     .map_err(map_sqlite)
 }
 
-pub(super) fn activate_writer_epoch(c: &Connection) -> Result<(), SessionStoreError> {
+pub(super) fn activate_writer_epoch(c: &Connection, epoch: u32) -> Result<(), SessionStoreError> {
+    if epoch != WRITER_EPOCH {
+        return require_writer_epoch(c);
+    }
     match writer_epoch(c)? {
         WRITER_EPOCH => Ok(()),
         PREVIOUS_RUNTIME_FORMAT_EPOCH => exactly_one(
@@ -356,7 +357,7 @@ pub(super) fn activate_writer_epoch(c: &Connection) -> Result<(), SessionStoreEr
 
 pub(super) fn require_writer_epoch(c: &Connection) -> Result<(), SessionStoreError> {
     let epoch = writer_epoch(c)?;
-    if epoch == WRITER_EPOCH {
+    if reads_checkpoint_epoch(epoch) {
         Ok(())
     } else {
         Err(SessionStoreError::UnsupportedRuntimeEpoch(epoch))

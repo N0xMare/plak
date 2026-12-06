@@ -32,8 +32,8 @@ mod response_journal;
 
 #[doc(hidden)]
 pub use response_journal::{
-    MAX_JOURNAL_DECODER_BYTES, ModelDispatchFence, ModelJournalLocator, ModelJournalRecovery,
-    ModelJournalRecoveryOperation,
+    MAX_JOURNAL_DECODER_BYTES, ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator,
+    ModelJournalRecovery, ModelJournalRecoveryOperation,
 };
 
 pub use authority::{
@@ -133,7 +133,7 @@ impl ModelCallContext {
         self.ordinary_round
     }
 
-    /// Installs the runtime's one-shot durable dispatch fence.
+    /// Installs the runtime's durable fence for each physical dispatch.
     #[doc(hidden)]
     #[must_use]
     pub fn with_dispatch_fence(mut self, fence: ModelDispatchFence) -> Self {
