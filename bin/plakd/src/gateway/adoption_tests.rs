@@ -91,23 +91,19 @@ mod equal_binding {
     use std::sync::Arc;
 
     use plakous::gateway::custody::{CredentialCustodian as _, CustodySlot};
-    use plakous::gateway::protocol::facts::{
-        AccountFacts, CredentialStatus, FactsReply, FactsRequest,
-    };
-    use plakous::gateway::protocol::{Endpoint, GatewayAccount, HexDigest, call};
+    use plakous::gateway::protocol::facts::{CredentialStatus, FactsReply, FactsRequest};
+    use plakous::gateway::protocol::{Endpoint, GatewayAccount, call};
     use plakous::gateway::server::{RelayServer, http1_upstream};
     use plakous::gateway::{GatewayEndpoint, InMemoryGateway, RelayClient};
-    use plakous::model::{Digest, DigestDomain};
     use plakous::subscriptions::custody::SubscriptionCustodian;
     use plakous::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
-    use sha2::{Digest as _, Sha256};
 
     use super::super::address::GatewayAddress;
-    use super::super::gateway_seed::{primary_record, seed};
+    use super::super::gateway_seed::seed;
     use super::super::product::ProductGateway;
 
     #[test]
-    fn one_product_gateway_serves_both_subscription_authorities() {
+    fn v2_and_v3_preserve_native_subscription_authority() {
         let (_temporary, paths) = super::home();
         let gateway_state = super::super::tests::state_for(&paths);
         let state = gateway_state.config.state_root.clone();
@@ -130,9 +126,8 @@ mod equal_binding {
             .enable_all()
             .build()
             .unwrap();
-        let (codex_host, grok_host, gateway, legacy) = runtime.block_on(async {
-            let (gateway, legacy) =
-                versioned_facts(server, paths.home().join("test.sock"), body).await;
+        let (codex_host, grok_host, v3, v2) = runtime.block_on(async {
+            let (v3, v2) = versioned_facts(server, paths.home().join("test.sock"), body).await;
             let subscriptions =
                 NativeSubscriptions::new(SubscriptionPaths::from_xdg_state_home(&state).unwrap());
             let codex = SubscriptionCustodian::new(subscriptions.clone(), NativeProvider::Codex);
@@ -145,10 +140,11 @@ mod equal_binding {
                 .facts(&CustodySlot::new("grok").unwrap())
                 .await
                 .unwrap();
-            (codex_facts, grok_facts, gateway.facts, legacy.facts)
+            (codex_facts, grok_facts, v3.facts, v2.facts)
         });
-        assert_eq!(gateway.len(), 2);
-        for (current, direct) in gateway.iter().zip([&codex_host, &grok_host]) {
+        assert_eq!(v3.len(), 2);
+        assert_eq!(v2.len(), 2);
+        for (current, direct) in v3.iter().zip([&codex_host, &grok_host]) {
             assert_eq!(current.credential.status, CredentialStatus::Ready);
             assert_eq!(
                 current
@@ -161,25 +157,19 @@ mod equal_binding {
             );
         }
         assert_eq!(
-            gateway[1].wire_identity.get("grok_authority_id"),
+            v3[1].wire_identity.get("grok_authority_id"),
             grok_host
                 .wire_identity
                 .get("grok_authority_id")
                 .map(String::as_str),
         );
-        assert_legacy(&state, &legacy);
-        for (current, legacy) in gateway.iter().zip(legacy) {
-            let current_id = current.identity.as_ref().unwrap();
-            let legacy_id = legacy.identity.unwrap();
-            assert_eq!(current_id.account_binding, legacy_id.account_binding);
-            assert_ne!(
-                current_id.credential_authority,
-                legacy_id.credential_authority
-            );
-            assert_ne!(
-                current.credential.selection_epoch_digest,
-                legacy.credential.selection_epoch_digest
-            );
+        // V2 already used profile-and-slot authority. Only v1 used the store
+        // path; v3 changes relay delivery, not subscription authority.
+        for (current, previous) in v3.iter().zip(v2) {
+            assert_eq!(current.account, previous.account);
+            assert_eq!(current.identity, previous.identity);
+            assert_eq!(current.credential, previous.credential);
+            assert_eq!(current.wire_identity, previous.wire_identity);
         }
     }
 
@@ -199,7 +189,7 @@ mod equal_binding {
         let relay = RelayClient::new(endpoint, None).unwrap();
         let control = RelayClient::call_control();
         assert_eq!(relay.version(&control).await.unwrap(), 3);
-        let gateway: FactsReply = call::decode(
+        let v3: FactsReply = call::decode(
             &relay
                 .call(Endpoint::Facts, body.clone(), &control)
                 .await
@@ -215,7 +205,7 @@ mod equal_binding {
                 .await
                 .unwrap();
         });
-        let legacy = tokio::task::spawn_blocking(move || {
+        let v2 = tokio::task::spawn_blocking(move || {
             let reply = super::super::client::exchange(
                 &GatewayAddress::Unix(socket),
                 None,
@@ -231,37 +221,6 @@ mod equal_binding {
         .unwrap();
         accepted.await.unwrap();
 
-        (gateway, legacy)
-    }
-
-    fn assert_legacy(state: &std::path::Path, legacy: &[AccountFacts]) {
-        let codex_path = primary_record(state, NativeProvider::Codex);
-        let codex_profile = NativeSubscriptions::notice(NativeProvider::Codex).unwrap();
-        let codex_legacy = Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[
-                b"plak-native-codex-authority",
-                codex_profile.profile_id().as_bytes(),
-                codex_path.as_os_str().as_encoded_bytes(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            legacy[0].identity.as_ref().unwrap().credential_authority,
-            HexDigest::from_bytes(codex_legacy.bytes())
-        );
-        let grok_path = primary_record(state, NativeProvider::Xai);
-        let mut grok_legacy = Sha256::new();
-        grok_legacy.update(grok_path.as_os_str().as_encoded_bytes());
-        grok_legacy.update(b"\0xai-route-credential-authority-v2\0primary");
-        let grok_legacy = format!(
-            "plak-native-xai-route:{}",
-            plakous::model::hex_lower(&grok_legacy.finalize()),
-        );
-        assert_eq!(
-            legacy[1].wire_identity.get("grok_authority_id"),
-            Some(grok_legacy.as_str())
-        );
+        (v3, v2)
     }
 }
