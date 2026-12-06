@@ -183,6 +183,9 @@ waiter aborts its local timer. Wasm session workflows scope the injected runtime
 and UTC clock without native Tokio. Clock injection changes only wall time
 unless identity sources are explicitly replaced together. Hosted task sets
 use `Runtime::spawn`; tools separately own injectable timer and task ports.
+On wasm the default tool task owner and timer run on the scoped runtime;
+registered tools are admitted, but local composition, job hosts, runner
+backends and local daemons are refused at build.
 
 ## 3. The agent loop and turn lifecycle
 
@@ -3797,6 +3800,16 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   Failed termination remains pending; no idle exit while foreground or cleanup
   remains. The nondecreasing lease clock excludes suspend; production uses
   `Instant` unless the embedding supplies `RunnerOptions::lease_clock`.
+- On the hosted host each binding object is one host instance named by its
+  object key and generation (chapter 02 §4.8). A line object's instance
+  holds exactly its own line and issues that line's effect calls, owner
+  controls and observations. The tree object's instance issues tree
+  operation steps and holds no line. A successor generation is a new
+  instance: renewal timers belong to the generation that holds the lease,
+  a successor deletes its predecessor's renewal rows at admission, and it
+  re-adopts its line by newer-owner transfer only when it has runner work.
+  An evicted idle object sends no renewal, so its lease may lapse; the line
+  is then orphaned and its floors and promoted jobs are kept as above.
 - One service listens on a same-user socket (0600) under a private directory
   (0700), keyed by version and triple hash. Close connections from a peer with
   another user credential before reading its hello. Take the exclusive lifetime

@@ -64,6 +64,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "openai-compat",
         "openrouter",
         "runner",
+        "runner-protocol",
         "sessions-sqlite",
         "store",
         "test-support",
@@ -233,6 +234,9 @@ BANNED_NATIVE_CRATES = frozenset(
         "tokio-rustls",
     }
 )
+# The hosted composition root alone runs the pinned runner edge carrier on
+# wasm32 with rustls and ring (spec 06 §7.1); the library closures stay fenced.
+PORTABLE_CARRIER_CRATES = {"plakd-cloudflare": frozenset({"ring", "rustls"})}
 _TREE_LINE = re.compile(
     r"^(?P<depth>\d+)(?P<body>.+?) feats=\[(?P<features>[^\]]*)\](?P<duplicate> \(\*\))?$"
 )
@@ -282,6 +286,7 @@ FORBIDDEN_PRODUCT_SESSION_AUTHORITY_IDENTIFIERS = frozenset(
 )
 FORBIDDEN_PLAKD_TERMINAL_DEPS = ("ratatui", "crossterm", "pulldown-cmark", "syntect", "arboard")
 COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
+    ("plakd-cloudflare", "src/runner/channel.rs"),
     ("plakd", "src/build_identity.rs"),
     ("plakd", "src/commands/exchange_capture.rs"),
 }
@@ -1823,6 +1828,8 @@ def closure_findings(package: str, resolution: str, nodes: list[_TreeNode]) -> l
         path = [*(item[1] for item in stack), node.name]
         stack.append((node.depth, node.name))
         offense = native_offense(node)
+        if node.name in PORTABLE_CARRIER_CRATES.get(package, ()):
+            offense = None
         if offense is None or offense in seen:
             continue
         seen.add(offense)

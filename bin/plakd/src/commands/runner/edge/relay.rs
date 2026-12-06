@@ -26,6 +26,7 @@ const PROBE_REPLY: &str = "edge-idle-v1";
 const READY: &str = "edge-ready-v1";
 const CONSUMED: &str = "edge-read-v1:";
 const CREDIT: &str = "edge-credit-v1";
+const OPEN: &str = "edge-open-v2:";
 const RECEIPT_BYTES: usize = 36;
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const DEAD: Duration = Duration::from_secs(45);
@@ -68,6 +69,20 @@ fn upgrade_error(error: WebSocketError) -> io::Error {
     failed()
 }
 
+/// Where a runner leg reports hosted channels the relay asks it to dial.
+pub(super) type ChannelRequests = mpsc::Sender<String>;
+
+/// A hosted channel ID from an open request: a lowercase UUID.
+fn channel_id(text: &str) -> Option<String> {
+    let id = text.strip_prefix(OPEN)?;
+    (id.len() == 36
+        && uuid::Uuid::parse_str(id).is_ok()
+        && id
+            .bytes()
+            .all(|byte| byte == b'-' || byte.is_ascii_digit() || byte.is_ascii_lowercase()))
+    .then(|| id.to_owned())
+}
+
 pub(super) async fn open(
     url: &Relay,
     role: Role,
@@ -75,9 +90,23 @@ pub(super) async fn open(
     no_replace: bool,
     allowed: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<DuplexStream> {
+    open_leg(url, role, token_path, no_replace, None, None, allowed).await
+}
+
+/// Opens a leg. A runner's primary leg forwards hosted channel requests to
+/// `channels`; a runner channel leg names the `channel` it answers.
+pub(super) async fn open_leg(
+    url: &Relay,
+    role: Role,
+    token_path: &Path,
+    no_replace: bool,
+    channel: Option<&str>,
+    channels: Option<ChannelRequests>,
+    allowed: impl Fn() -> bool + Send + 'static,
+) -> io::Result<DuplexStream> {
     let token = keys::read(token_path)?;
     let fingerprint = Sha256::digest(&*token);
-    let mut socket = timeout(IO_WAIT, dial(url, role, &token, no_replace))
+    let mut socket = timeout(IO_WAIT, dial(url, role, &token, no_replace, channel))
         .await
         .map_err(|_| failed())??;
     drop(token);
@@ -103,6 +132,13 @@ pub(super) async fn open(
             message = socket.next() => match message {
                 Some(Ok(Message::Text(text))) if text == READY => break,
                 Some(Ok(Message::Text(text))) if text == PROBE_REPLY => heard = Instant::now(),
+                Some(Ok(Message::Text(text))) if channels.is_some() && channel_id(&text).is_some() => {
+                    heard = Instant::now();
+                    if let (Some(channels), Some(id)) = (&channels, channel_id(&text)) {
+                        // A full queue drops the request; the hosted side times out.
+                        let _ = channels.try_send(id);
+                    }
+                }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => return Err(failed()),
             }
@@ -115,7 +151,7 @@ pub(super) async fn open(
     tokio::spawn(async move {
         tokio::select! {
             () = revoked(tick, allowed) => {}
-            _ = bridge(socket, wire, probe) => {}
+            _ = bridge(socket, wire, probe, channels) => {}
         }
     });
     Ok(local)
@@ -134,7 +170,13 @@ pub(super) async fn revoked(mut tick: tokio::time::Interval, allowed: impl Fn() 
     }
 }
 
-async fn dial(relay: &Relay, role: Role, token: &[u8], no_replace: bool) -> io::Result<Socket> {
+async fn dial(
+    relay: &Relay,
+    role: Role,
+    token: &[u8],
+    no_replace: bool,
+    channel: Option<&str>,
+) -> io::Result<Socket> {
     let host = relay
         .url
         .host_str()
@@ -195,6 +237,12 @@ async fn dial(relay: &Relay, role: Role, token: &[u8], no_replace: bool) -> io::
             .headers_mut()
             .insert("plak-runner-no-replace", HeaderValue::from_static("1"));
     }
+    if let Some(channel) = channel {
+        request.headers_mut().insert(
+            "plak-runner-channel",
+            HeaderValue::from_str(channel).map_err(|_| failed())?,
+        );
+    }
     let (socket, _) = tokio_tungstenite::client_async_with_config(request, tls, Some(config))
         .await
         .map_err(upgrade_error)?;
@@ -210,6 +258,7 @@ async fn bridge(
     socket: WebSocketStream<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
     wire: DuplexStream,
     mut probe: tokio::time::Interval,
+    channels: Option<ChannelRequests>,
 ) -> io::Result<()> {
     let (mut sink, mut source) = socket.split();
     let (mut output, mut input) = tokio::io::split(wire);
@@ -230,6 +279,14 @@ async fn bridge(
                 }
                 Some(Ok(Message::Text(text))) if text == CREDIT => RelayEvent::Credit,
                 Some(Ok(Message::Text(text))) if text == PROBE_REPLY => continue,
+                Some(Ok(Message::Text(text)))
+                    if channels.is_some() && channel_id(&text).is_some() =>
+                {
+                    if let (Some(channels), Some(id)) = (&channels, channel_id(&text)) {
+                        let _ = channels.try_send(id);
+                    }
+                    continue;
+                }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 _ => return Err(failed()),
             };

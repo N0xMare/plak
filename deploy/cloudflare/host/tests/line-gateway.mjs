@@ -8,7 +8,7 @@ const binding = "11".repeat(32);
 const caller = "offline-line-gateway";
 const model = "vendor/model-v1";
 const origin = "https://openrouter.ai/api/v1";
-const counts = { facts: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [] };
+const counts = { facts: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [] };
 const reservations = new Map();
 const streams = new Set();
 let nextId = 0;
@@ -59,6 +59,20 @@ function chunks(text) {
         event({ choices: [{ index: 0, delta: { role: "assistant", content: text.slice(0, 4) }, finish_reason: null }] }),
         event({ choices: [{ index: 0, delta: { content: text.slice(4) }, finish_reason: null }] }),
         event({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+        event({ choices: [], usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 } }),
+        "data: [DONE]\n\n",
+    ];
+}
+
+// A `run:` prompt asks for one shell tool call; the tool's result is echoed.
+function toolChunks(command) {
+    const event = extra => "data: " + JSON.stringify({ id: "chat-tool", object: "chat.completion.chunk",
+        created: 1, model, ...extra }) + "\n\n";
+    return [
+        event({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0,
+            id: "call_" + (++nextId), type: "function",
+            function: { name: "shell", arguments: JSON.stringify({ command }) } }] }, finish_reason: null }] }),
+        event({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
         event({ choices: [], usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 } }),
         "data: [DONE]\n\n",
     ];
@@ -162,6 +176,17 @@ export default {
         }
         counts.dispatches++;
         counts.prompts.push(text);
+        const last = selected.messages.at(-1);
+        if (last?.role === "tool") {
+            counts.toolResults.push(typeof last.content === "string" ? last.content
+                : last.content?.map(part => part.text).join(""));
+            reservations.delete(id);
+            return response(200, "text/event-stream", chunks("tool done"), false);
+        }
+        if (text.startsWith("run:")) {
+            reservations.delete(id);
+            return response(200, "text/event-stream", toolChunks(text.slice(4).trim()), false);
+        }
         if (text.startsWith("stall")) {
             return response(200, "text/event-stream", chunks("streaming...").slice(0, 1), true);
         }

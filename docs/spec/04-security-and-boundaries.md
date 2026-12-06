@@ -289,7 +289,20 @@ existing search listing/context exception is documented in 01 §8.4.
 Serving hosts share runner custody; standalone composition requires it
 exclusively and refuses before dialing a competing host.
 
-Host ID names the home; instance names the current custodian. Only the
+Host ID names the home; instance names the current custodian. On the
+hosted host each line object and each tree object is its own instance
+of the same home: a line instance holds only its line and a tree instance
+issues only tree steps (chapter 01 §8.4). Hosted objects reach runners
+only through the edge carrier via the machine's runner-link object, as
+endpoint peers with the hosted endpoint key; the runner-link Worker's
+bindings hold no endpoint key, job or lease. The hosted object runs the
+same pinned carrier itself; its private endpoint key is a Worker secret.
+Each binding object opens its own channel: the relay asks the runner's
+primary leg to dial a channel leg and pairs only that leg with the
+object's leg, under the same per-leg bounds; a channel that overruns
+them, or fails authentication, closes without affecting other channels.
+A Home saves a hosted pin only after such a channel proves the runner
+key, machine and exact triple and the runner admits the bound home. Only the
 actual L0 lease owner can mint authority, not anyone who knows the owner.
 Fence effects, controls, key answers/transfers and acknowledgements by
 exact holder/key instance. Durable runner owner floors precede acceptance.

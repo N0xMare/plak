@@ -26,7 +26,11 @@ async fn fake_relay() -> (
     let server = WebSocketStream::from_raw_socket(server, WebSocketRole::Server, None).await;
     let (local, wire) = duplex(8192);
     let probe = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
-    (local, server, tokio::spawn(bridge(client, wire, probe)))
+    (
+        local,
+        server,
+        tokio::spawn(bridge(client, wire, probe, None)),
+    )
 }
 
 #[tokio::test(start_paused = true)]

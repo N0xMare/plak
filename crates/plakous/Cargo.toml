@@ -50,6 +50,9 @@ composition = [
 composition-python = ["composition"]
 # The native runner integration for official hosting (`plakous::runner`).
 runner = ["dep:plakous-runner", "plakous-runner/native"]
+# Only the portable runner wire protocol (`plakous::runner::protocol`), for
+# hosts without the native link, such as the hosted Worker.
+runner-protocol = ["dep:plakous-runner"]
 full = [
     "anthropic",
     "auth",
@@ -109,6 +112,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
+plakous-runner = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-channel = { workspace = true, optional = true }
@@ -121,7 +125,6 @@ thiserror.workspace = true
 diffy.workspace = true
 htmd = { version = "0.5.6", optional = true }
 url = { workspace = true, optional = true }
-plakous-runner = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 

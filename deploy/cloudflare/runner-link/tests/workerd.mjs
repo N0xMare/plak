@@ -46,9 +46,9 @@ function event(source, name) {
 
 async function run(port) {
     const base = "127.0.0.1:" + port;
-    const connect = (role, generation = 1, auth = assertion(role), path = route) => {
+    const connect = (role, generation = 1, auth = assertion(role), path = route, channel = undefined) => {
         const socket = new WebSocket("ws://" + base + path + "?" +
-            new URLSearchParams({ role, generation, assertion: auth }));
+            new URLSearchParams({ role, generation, assertion: auth, ...(channel ? { channel } : {}) }));
         socket.binaryType = "arraybuffer";
         sockets.push(socket);
         return socket;
@@ -154,6 +154,60 @@ async function run(port) {
         .catch(error => { throw new Error("overflow did not close both legs", { cause: error }); });
     [host, runner] = await pair(2);
     await forward(runner, host, Buffer.from([4, 5, 6]));
+
+    // A hosted object's channel: the relay asks the runner's primary leg to
+    // dial a channel leg and pairs only that leg with the hosted leg.
+    const opened = event(runner, "message");
+    const hosted = new WebSocket("ws://" + base + route + "?hosted=1");
+    hosted.binaryType = "arraybuffer";
+    sockets.push(hosted);
+    await event(hosted, "open");
+    const open = (await opened).data;
+    assert.match(open, /^edge-open-v2:[0-9a-f-]{36}$/);
+    await event(connect("runner", 2, assertion("runner"), route, "00000000-0000-4000-8000-00000000dead"), "error");
+    const hostedReady = event(hosted, "message");
+    const channelLeg = connect("runner", 2, assertion("runner"), route, open.slice("edge-open-v2:".length));
+    const ready = await Promise.all([hostedReady, event(channelLeg, "message")]);
+    assert.deepEqual(ready.map(message => message.data), ["edge-ready-v1", "edge-ready-v1"]);
+    await forward(hosted, channelLeg, Buffer.from([9]));
+    await forward(channelLeg, hosted, Buffer.from([8]));
+    const channelClosed = event(channelLeg, "close");
+    hosted.close();
+    await channelClosed;
+    // The primary pair is untouched by the channel's loss.
+    await forward(host, runner, Buffer.from([7]));
+
+    // Hosted legs expire alone: the alarm retires an expired channel pair
+    // while the primary pair and a younger channel keep running.
+    const hostedChannel = async () => {
+        const request = event(runner, "message");
+        const leg = new WebSocket("ws://" + base + route + "?hosted=1");
+        leg.binaryType = "arraybuffer";
+        sockets.push(leg);
+        await event(leg, "open");
+        const id = (await request).data.slice("edge-open-v2:".length);
+        const legReady = event(leg, "message");
+        const peer = connect("runner", 2, assertion("runner"), route, id);
+        await Promise.all([legReady, event(peer, "message")]);
+        return [leg, peer];
+    };
+    const [older, olderPeer] = await hostedChannel();
+    await delay(1_500);
+    const [younger, youngerPeer] = await hostedChannel();
+    const legs = (await inspect()).probes.length;
+    // The relay retires the older pair at its expiry; the clients' close
+    // handshake may lag, so count the relay's live legs instead.
+    let live = legs;
+    for (let n = 0; n < 60 && live > legs - 2; n++) {
+        await delay(50);
+        live = (await inspect()).probes.length;
+    }
+    assert.equal(live, legs - 2, "the expired channel pair stayed open");
+    void older;
+    void olderPeer;
+    await forward(younger, youngerPeer, Buffer.from([6]));
+    await forward(host, runner, Buffer.from([5]));
+    younger.close();
     const lost = event(runner, "close");
     host.close();
     await lost.catch(error => { throw new Error("peer did not close on link loss", { cause: error }); });
@@ -169,7 +223,7 @@ async function run(port) {
     }
     assert.equal(attached, 0);
     await event(connect("runner", 2, assertion("runner", { exp: expires })), "error");
-    console.log("workerd runner-link: ingress, hibernation, credit limits, reset, and fresh reconciliation traffic passed");
+    console.log("workerd runner-link: ingress, hibernation, credit limits, reset, hosted channels, and fresh reconciliation traffic passed");
 }
 
 try {

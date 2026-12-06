@@ -640,6 +640,8 @@ def optional_features(manifest: dict[str, object]) -> list[str]:
         hidden.add("test-support")
     if name == "plakous":
         hidden.add("wasm-sql-test")
+    if name == "plakd-cloudflare":
+        hidden.add("runner-fixture")
     if name in {"plakous-cell", "plakous-agent"}:
         hidden.add("test-hooks")
     if name == "plakous-providers":

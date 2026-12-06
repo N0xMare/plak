@@ -23,10 +23,11 @@ plakd-wire-types.workspace = true
 plakous-host-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+serde_json_canonicalizer.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
-plakous = { workspace = true, features = ["store"] }
+plakous = { workspace = true, features = ["runner-protocol", "store"] }
 sha2.workspace = true
 uuid.workspace = true
 

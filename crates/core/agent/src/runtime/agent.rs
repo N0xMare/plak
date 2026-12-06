@@ -220,6 +220,14 @@ async fn settle_and_release_many(
     crate::runtime::cleanup::combine_cleanup_results(errors.into_iter().map(Err))
 }
 
+/// The line head this agent's environment runs processes for: its line,
+/// generation, head branch and current lease fence. A reopened agent holds a
+/// newer fence than its predecessor, which a runner owner transfer needs.
+#[must_use]
+pub fn line_owner(agent: &Agent) -> Option<plakous_tools::LineOwner> {
+    agent.inner.line_owner
+}
+
 /// Whether the exact owner's lease release committed, even if cleanup failed.
 #[must_use]
 pub fn lease_released(agent: &Agent) -> bool {

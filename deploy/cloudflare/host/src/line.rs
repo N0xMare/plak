@@ -13,10 +13,12 @@ use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
+use plakd_core::hosted::cloud::line::shell::RunnerTools;
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
     self, ExportReply, LineBinding, LineExport, LineHistory, construct,
 };
+use plakd_core::hosted::cloud::runner::RunnerRoute;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
@@ -44,6 +46,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::database::DoDatabase;
 use crate::gateway::GatewayBindingTransport;
+use crate::runner::RunnerConfig;
 use crate::runtime::{UtcClock, WorkerRuntime};
 
 #[wasm_bindgen]
@@ -75,6 +78,7 @@ struct Host {
     topology: TopologyPort,
     /// The actor this host serves, for detached outbox flushes.
     actor: std::cell::OnceCell<std::rc::Weak<LineActor<Host>>>,
+    runners: RunnerConfig,
 }
 
 /// A configuration no retry can change.
@@ -124,18 +128,29 @@ impl LineHost for Host {
     fn configure<'a>(
         &'a self,
         binding: &'a LineBinding,
+        runner: RunnerTools,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
         Box::pin(async move {
             let settings = self.settings(binding.settings_revision).await?;
+            let os = runner
+                .placement
+                .as_ref()
+                .and_then(|placement| self.runners.os(&placement.runner));
             configure(
                 &self.gateway_key,
                 self.runtime.clone(),
                 binding,
                 &settings,
                 &self.topology,
+                runner,
+                os,
             )
             .await
         })
+    }
+
+    fn runner(&self, runner: &str) -> Option<RunnerRoute> {
+        self.runners.route(&self.platform, runner)
     }
 
     fn seed<'a>(
@@ -261,6 +276,8 @@ impl LineHost for Host {
             LineCut::BeforeStart => "before_start",
             LineCut::Streaming => "streaming",
             LineCut::BeforeSettle => "before_settle",
+            LineCut::RunnerSent => "runner_sent",
+            LineCut::RunnerAnswered => "runner_answered",
         };
         let armed = self.platform.cut(name);
         Box::pin(async move {
@@ -282,6 +299,8 @@ async fn configure(
     binding: &LineBinding,
     settings: &HostedSettings,
     topology: &TopologyPort,
+    runner: RunnerTools,
+    os: Option<String>,
 ) -> Result<AgentBuilder, ConfigureFailure> {
     let account: AccountRef = binding
         .account
@@ -307,6 +326,10 @@ async fn configure(
         topology::topology_registrations(&binding.tools, topology).map_err(refused)?
     {
         tools.register(registration).map_err(refused)?;
+    }
+    // The runner's tools follow its route, which may be offered later.
+    for registration in runner.registrations {
+        tools.register(registration).map_err(transient)?;
     }
     let registry = tools.freeze();
     // Every registered tool is presented directly and executed locally, in
@@ -345,6 +368,8 @@ async fn configure(
         &registry,
         &workspace,
         &plakous::tools::ExecutionBackendDescriptor::without_tools(),
+        runner.placement.as_ref(),
+        os.as_deref(),
     )
     .map_err(refused)?;
     let effective = configured.configuration().effective().behavior();
@@ -559,6 +584,7 @@ impl LineObject {
         platform: LinePlatform,
         id: String,
         gateway_key: String,
+        runners: RunnerOptions,
     ) -> Result<LineAdmission, JsError> {
         crate::install_panic_hook();
         // Fail closed: a line without its gateway caller key cannot run.
@@ -592,6 +618,7 @@ impl LineObject {
             gateway_key,
             topology,
             actor: std::cell::OnceCell::new(),
+            runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));
@@ -612,7 +639,7 @@ impl LineObject {
     /// The admitted line storage revision.
     #[wasm_bindgen(getter)]
     pub fn revision(&self) -> u64 {
-        u64::from(line::LINE_REVISION)
+        line::LINE_STORE_REVISION
     }
 
     /// The runner host instance, `<key>:<generation>`.
@@ -682,6 +709,9 @@ impl LineObject {
             self.runtime.clone(),
             Arc::new(UtcClock),
             async move {
+                if work.renew {
+                    actor.renew().await;
+                }
                 if work.drive {
                     actor.drive().await;
                 }
@@ -726,6 +756,25 @@ impl LineObject {
             serde_json::to_string(&ExportReply::Export(Box::new(export))).map_err(js_error)
         })
         .await
+    }
+
+    /// The runner owner this activation holds and its journaled calls, for
+    /// the test driver and diagnostics.
+    pub fn runner_state(&self) -> Result<String, JsError> {
+        let calls = self
+            .actor
+            .host()
+            .database()
+            .transaction(|tx| line::runner::calls(&self.actor.object().bind(tx)?))
+            .map_err(js_error)?;
+        Ok(serde_json::json!({
+            "owner": self.actor.runner_owner(),
+            "calls": calls.iter().map(|call| serde_json::json!({
+                "call": call.call, "attempt": call.attempt, "runner": call.runner,
+                "answered": call.answer.is_some(), "acked": call.acked, "consumed": call.consumed,
+            })).collect::<Vec<_>>(),
+        })
+        .to_string())
     }
 
     /// The committed state, for the test driver and diagnostics.
@@ -776,4 +825,22 @@ pub fn line_for_operation(operation: &str) -> Result<String, JsError> {
     let operation = SessionOperationId::new(operation).map_err(js_error)?;
     let genesis = AgentSessions::genesis_locator_for(&operation).map_err(js_error)?;
     Ok(genesis.branch_id().to_string())
+}
+
+/// The home's runner configuration, from deployment variables and secrets.
+#[wasm_bindgen]
+pub struct RunnerOptions {
+    home: String,
+    key: String,
+    runners: String,
+}
+
+#[wasm_bindgen]
+impl RunnerOptions {
+    /// `home` is the home ID runners consent to, `key` the hosted endpoint's
+    /// private key secret and `runners` the JSON map of proven pairings.
+    #[wasm_bindgen(constructor)]
+    pub fn new(home: String, key: String, runners: String) -> Self {
+        Self { home, key, runners }
+    }
 }

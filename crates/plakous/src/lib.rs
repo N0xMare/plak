@@ -437,6 +437,20 @@ pub mod runner {
     pub use plakous_runner::*;
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "runner"))]
+compile_error!("the native runner integration does not build for wasm32; select `runner-protocol`");
+
+/// Unsupported portable runner wire protocol (spec 01 §8.4) for hosts
+/// without the native link.
+#[doc(hidden)]
+#[cfg(all(
+    feature = "runner-protocol",
+    any(target_arch = "wasm32", not(feature = "runner"))
+))]
+pub mod runner {
+    pub use plakous_runner::protocol;
+}
+
 /// Who holds route credentials: local custody or a credential gateway
 /// (unsupported for embedders; official hosting threads it to every route).
 #[cfg(any(

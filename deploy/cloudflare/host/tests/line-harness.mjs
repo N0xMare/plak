@@ -17,7 +17,8 @@ export class TestLine extends Line {
 
     async testState() {
         const { object } = await this[lineHooks.ready]();
-        return { state: JSON.parse(object.state()), hostInstance: object.host_instance };
+        return { state: JSON.parse(object.state()), hostInstance: object.host_instance,
+            runner: JSON.parse(object.runner_state()) };
     }
 
     [lineHooks.cut](name) {

@@ -4202,6 +4202,16 @@ the native host on a different substrate; it is not a second runtime.
   and never `hosted_elsewhere`; `release_session` only unloads. Console
   configuration, credential, login and terminal requests answer
   `unsupported`.
+- **Runners.** Each line or tree object binds to a runner through the
+  machine's runner-link object with the home identity as host ID and its
+  own host instance (chapter 01 §8.4). Model tool effects use the runner's
+  keyed effect journal, so a retried call returns the retained outcome
+  instead of running again. A reset during a call settles that call as an
+  unknown outcome without running it again; the line records and
+  acknowledges the runner's retained answer, which the model does not see.
+  The line store's runner revision is a rollback barrier: rolling back
+  across it discards line state, so it becomes two-phase before any
+  non-staging deploy.
 - **Not hosted.** Code Mode, JavaScript and Python cells, MCP servers,
   operator terminals, the web fetch tool, host-local files and VCS, home
   skills and the telemetry store are absent; their requests refuse

@@ -8,6 +8,8 @@
 //! redispatched. Each admitted turn's single terminal reaches the tree in
 //! the committed feed.
 
+mod effects;
+
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -16,13 +18,14 @@ use std::rc::Rc;
 
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt as _;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
 use plakous::agent::{
     Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, ControlErrorKind,
     TurnCommand, TurnControl, TurnEvents,
 };
 use plakous::construction::AgentBuilderSessionExt as _;
 use plakous::model::{ModelEvent, TurnId};
+use plakous::runner::protocol::LineOwner;
 use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq};
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, OpenedSession,
@@ -30,10 +33,12 @@ use plakous::sessions::{
 };
 use serde_json::json;
 
+use super::shell::{RunnerTools, ToolJob};
 use super::topology::TopologyRequest;
 use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
+use crate::hosted::cloud::runner::{Link, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::{HistorySeed, LineDeltas, TreeProjection};
 use crate::hosted::cloud::{
@@ -85,6 +90,10 @@ pub enum LineCut {
     Streaming,
     /// The runtime committed the terminal; the line has not settled it.
     BeforeSettle,
+    /// A runner effect call is claimed and sent; its answer is not recorded.
+    RunnerSent,
+    /// A runner effect call's answer is recorded; it is not acknowledged.
+    RunnerAnswered,
 }
 
 /// Platform services for one line object.
@@ -98,11 +107,17 @@ pub trait LineHost {
     /// Wall time in Unix milliseconds.
     fn now_ms(&self) -> i64;
 
-    /// Builds the line's agent over the gateway-custodied model route.
+    /// Builds the line's agent over the gateway-custodied model route with
+    /// the tree's topology tools and the line's runner tools.
     fn configure<'a>(
         &'a self,
         binding: &'a LineBinding,
+        runner: RunnerTools,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>>;
+
+    /// The paired runner named `runner`, or none when the home has no proven
+    /// pairing for it.
+    fn runner(&self, runner: &str) -> Option<RunnerRoute>;
 
     /// Creates a seeded fork or rebind: fetches the recorded source line's
     /// export at its head, admits it only if it matches `seed`, and creates
@@ -165,6 +180,9 @@ const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
 /// Session reopens one drive pass makes before waiting for the timer.
 const MAX_REOPENS: u32 = 3;
 
+/// The bound runner connection and the platform that opened it.
+type HeldLink = (Rc<Link>, Rc<dyn RunnerHost>);
+
 /// One line object's actor for one admitted generation.
 pub struct LineActor<H: LineHost> {
     host: H,
@@ -183,6 +201,11 @@ pub struct LineActor<H: LineHost> {
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
     requests: RefCell<Option<UnboundedReceiver<TopologyRequest>>>,
+    jobs: RefCell<Option<UnboundedReceiver<ToolJob>>>,
+    link: RefCell<Option<HeldLink>>,
+    owner: RefCell<Option<LineOwner>>,
+    accepted: RefCell<Option<LineOwner>>,
+    lease_ms: Cell<u64>,
 }
 
 enum Step {
@@ -245,6 +268,11 @@ impl<H: LineHost> LineActor<H> {
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
             requests: RefCell::new(None),
+            jobs: RefCell::new(None),
+            link: RefCell::new(None),
+            owner: RefCell::new(None),
+            accepted: RefCell::new(None),
+            lease_ms: Cell::new(0),
         }
     }
 
@@ -472,12 +500,32 @@ impl<H: LineHost> LineActor<H> {
                 Ok(Step::Idle)
             }
             _ if !state.created || state.turn.is_some() => {
+                let reopened = self.session.borrow().is_none();
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),
-                    Ensured::Ready(agent) => match self.state()?.and_then(|state| state.turn) {
-                        Some(turn) => self.run_turn(&state, &agent, turn).await,
-                        None => Ok(Step::Progress),
-                    },
+                    Ensured::Ready(agent) => {
+                        // A reopened session holds a newer lease: it adopts
+                        // the line on the runner and replays the calls a
+                        // reset interrupted.
+                        let owner = self
+                            .session
+                            .borrow()
+                            .as_ref()
+                            .and_then(OpenedSession::runner_owner)
+                            .map(|owner| LineOwner {
+                                line: owner.line().to_string(),
+                                generation: owner.generation(),
+                                branch: owner.branch().to_string(),
+                                fence: owner.fence(),
+                            });
+                        if reopened && let Some(owner) = owner {
+                            self.reconcile_runner(&owner).await;
+                        }
+                        match self.state()?.and_then(|state| state.turn) {
+                            Some(turn) => self.run_turn(&state, &agent, turn).await,
+                            None => Ok(Step::Progress),
+                        }
+                    }
                 }
             }
             Phase::Closing => self.close().await,
@@ -499,24 +547,9 @@ impl<H: LineHost> LineActor<H> {
         {
             return Ok(Ensured::Step(Step::Deferred));
         }
-        let builder = match self.host.configure(&state.binding).await {
-            Ok(builder) => {
-                self.transaction(|protocol| super::clear_configure_retry(protocol))?;
-                builder
-            }
-            Err(ConfigureFailure::Refused(reason)) => {
-                self.host
-                    .report(&format!("line configure refused: {reason}"));
-                let now = self.host.now_ms();
-                self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
-                return Ok(Ensured::Step(Step::Progress));
-            }
-            Err(ConfigureFailure::Transient(error)) => {
-                self.host.report(&format!("line configure: {error}"));
-                let now = self.host.now_ms();
-                self.transaction(|protocol| super::defer_configure(protocol, now))?;
-                return Ok(Ensured::Step(Step::Deferred));
-            }
+        let builder = match self.configure(&state.binding).await? {
+            Ok(builder) => builder,
+            Err(step) => return Ok(Ensured::Step(step)),
         };
         let created = state.created
             || self
@@ -529,7 +562,7 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
-            match self.open(head, builder).await? {
+            match self.open(head, builder, &state.binding).await? {
                 Opened::Session(session) => {
                     self.transaction(|protocol| super::clear_failures(protocol))?;
                     *session
@@ -575,41 +608,71 @@ impl<H: LineHost> LineActor<H> {
         Ok(Ensured::Ready(agent))
     }
 
-    async fn open(&self, head: SessionLocator, builder: AgentBuilder) -> Result<Opened> {
-        let attempt = self.opens.get() + 1;
-        self.opens.set(attempt);
-        let operation = SessionOperationId::new(format!(
-            "{}:open:{}:{attempt}",
-            self.object.id(),
-            self.object.generation()
-        ))
-        .map_err(failure)?;
-        let outcome = self
-            .sessions()
-            .open(OpenSessionRequest::new(
-                operation,
-                head,
-                SessionRuntimeBinding::new(builder),
+    async fn open(
+        &self,
+        mut head: SessionLocator,
+        builder: AgentBuilder,
+        binding: &LineBinding,
+    ) -> Result<Opened> {
+        let mut builder = Some(builder);
+        loop {
+            let builder = match builder.take() {
+                Some(builder) => builder,
+                None => match self.configure(binding).await? {
+                    Ok(builder) => builder,
+                    Err(step) => return Ok(Opened::Step(step)),
+                },
+            };
+            let attempt = self.opens.get() + 1;
+            self.opens.set(attempt);
+            let operation = SessionOperationId::new(format!(
+                "{}:open:{}:{attempt}",
+                self.object.id(),
+                self.object.generation()
             ))
-            .await
             .map_err(failure)?;
-        match outcome {
-            OpenSessionOutcome::Opened { session, .. }
-            | OpenSessionOutcome::RestoredWorking { session, .. } => {
-                Ok(Opened::Session(Box::new(session)))
+            let outcome = self
+                .sessions()
+                .open(OpenSessionRequest::new(
+                    operation,
+                    head,
+                    SessionRuntimeBinding::new(builder),
+                ))
+                .await
+                .map_err(failure)?;
+            match outcome {
+                OpenSessionOutcome::Opened { session, .. }
+                | OpenSessionOutcome::RestoredWorking { session, .. } => {
+                    return Ok(Opened::Session(Box::new(session)));
+                }
+                OpenSessionOutcome::RecoveryRequired {
+                    retry_after_seconds: Some(seconds),
+                    ..
+                } => {
+                    let delay = i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+                    return Ok(Opened::Step(Step::RetryAt(
+                        self.host.now_ms().saturating_add(delay),
+                    )));
+                }
+                // A reset interrupted a runner call: finalize it from its
+                // journal claim, never by running it again.
+                OpenSessionOutcome::RecoveryRequired { recovery, .. } => {
+                    match self.recover_effect(&recovery).await {
+                        Ok(next) => head = next,
+                        Err(error) => {
+                            self.host.report(&format!("line effect recovery: {error}"));
+                            return self
+                                .back_off("line session requires operator recovery")
+                                .map(Opened::Step);
+                        }
+                    }
+                }
+                _ => {
+                    return self
+                        .back_off("line session requires operator recovery")
+                        .map(Opened::Step);
+                }
             }
-            OpenSessionOutcome::RecoveryRequired {
-                retry_after_seconds: Some(seconds),
-                ..
-            } => {
-                let delay = i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
-                Ok(Opened::Step(Step::RetryAt(
-                    self.host.now_ms().saturating_add(delay),
-                )))
-            }
-            _ => self
-                .back_off("line session requires operator recovery")
-                .map(Opened::Step),
         }
     }
 
@@ -695,20 +758,21 @@ impl<H: LineHost> LineActor<H> {
             if let Some(mut live_turn) = submission.into_turn() {
                 let events = live_turn.take_events().ok();
                 let result = pin!(live_turn.result());
-                let live = futures_util::future::join(
+                let live = futures_util::future::join3(
                     self.forward_live(events, &state.tree, turn_id),
                     self.serve_topology(),
+                    self.serve_tools(),
                 );
                 let live = pin!(live);
-                if let Either::Right((((), ()), result)) = select(result, live).await {
+                if let Either::Right((((), (), ()), result)) = select(result, live).await {
                     let _ = result.await;
                 }
             }
         } else if let Some(handle) = submission.into_result() {
             // A duplicate start observes the original turn, whose tool calls
-            // still reach this activation's port.
+            // still reach this activation's topology port and runner.
             let result = pin!(handle.result());
-            let serve = pin!(self.serve_topology());
+            let serve = pin!(join(self.serve_topology(), self.serve_tools()));
             let _ = select(result, serve).await;
         }
         self.running.borrow_mut().take();
@@ -735,6 +799,41 @@ impl<H: LineHost> LineActor<H> {
         match kind.map(start_refusal) {
             Some(StartRefusal::Reopen) => Ok(Step::Reopen),
             Some(StartRefusal::Retry) | None => self.back_off("the runtime refused the start"),
+        }
+    }
+
+    /// Builds the line's agent with its runner tools. A refusal settles the
+    /// line. A transient failure, including runner tools that cannot be
+    /// offered yet, defers the next configure without counting toward the
+    /// refusal bound.
+    async fn configure(
+        &self,
+        binding: &LineBinding,
+    ) -> Result<std::result::Result<AgentBuilder, Step>> {
+        let configured = match self.tools() {
+            Ok(tools) => self.host.configure(binding, tools).await,
+            Err(error) => Err(ConfigureFailure::Transient(
+                format!("runner tools: {error}").into(),
+            )),
+        };
+        match configured {
+            Ok(builder) => {
+                self.transaction(|protocol| super::clear_configure_retry(protocol))?;
+                Ok(Ok(builder))
+            }
+            Err(ConfigureFailure::Refused(reason)) => {
+                self.host
+                    .report(&format!("line configure refused: {reason}"));
+                let now = self.host.now_ms();
+                self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
+                Ok(Err(Step::Progress))
+            }
+            Err(ConfigureFailure::Transient(error)) => {
+                self.host.report(&format!("line configure: {error}"));
+                let now = self.host.now_ms();
+                self.transaction(|protocol| super::defer_configure(protocol, now))?;
+                Ok(Err(Step::Deferred))
+            }
         }
     }
 

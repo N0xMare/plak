@@ -8,6 +8,8 @@
 
 pub mod actor;
 pub mod construct;
+pub mod runner;
+pub mod shell;
 pub mod topology;
 
 use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome};
@@ -43,8 +45,11 @@ use crate::orchestration::tree::tool_surface::ToolContract;
 use plakous::agent::CommandId;
 use plakous::model::TextBlock;
 
-/// Revision of the line's storage and message bodies.
+/// Revision of the line's message bodies.
 pub const LINE_REVISION: u32 = 1;
+/// Revision of the line's storage. Revision 2 adds the runner placement and
+/// effect-call journal; revision-1 stores migrate in place at admission.
+pub const LINE_STORE_REVISION: u64 = 2;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -313,15 +318,45 @@ const SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
+/// Tables revision 2 adds.
+const RUNNER_SCHEMA: &[(&str, &str)] = &[
+    (
+        "line_runner",
+        "CREATE TABLE line_runner(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), runner TEXT NOT NULL,
+        root TEXT NOT NULL, cwd TEXT NOT NULL)",
+    ),
+    (
+        "line_runner_call",
+        "CREATE TABLE line_runner_call(
+        call TEXT NOT NULL, attempt TEXT NOT NULL, request TEXT NOT NULL, runner TEXT NOT NULL,
+        claimed_at INTEGER NOT NULL, claim TEXT, answer TEXT, acked INTEGER NOT NULL,
+        consumed INTEGER NOT NULL, PRIMARY KEY(call,attempt)) WITHOUT ROWID",
+    ),
+];
+
+fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
+    match revision {
+        1 => Ok(SCHEMA.iter().chain(&RUNNER_SCHEMA[..0])),
+        2 => Ok(SCHEMA.iter().chain(RUNNER_SCHEMA)),
+        _ => Err(Error::Protocol("unknown line store revision")),
+    }
+}
+
 fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
     match step {
-        SchemaStep::Create(_) => {
-            for (_, ddl) in SCHEMA {
+        SchemaStep::Create(revision) => {
+            for (_, ddl) in tables(revision)? {
                 tx.run(ddl, &[])?;
             }
         }
-        SchemaStep::Validate(_) => {
-            for (name, ddl) in SCHEMA {
+        SchemaStep::MigrateTo(2) => {
+            for (_, ddl) in RUNNER_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+        }
+        SchemaStep::Validate(revision) => {
+            for (name, ddl) in tables(revision)? {
                 let matches = tx.optional(
                     "SELECT sql FROM sqlite_schema WHERE name=?1",
                     &[Text(name)],
@@ -349,7 +384,7 @@ pub const LINE_APP: &str = "line";
 /// # Errors
 /// Returns an error for a foreign or newer store, or a failed SQL operation.
 pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
-    let revision = u64::from(LINE_REVISION);
+    let revision = LINE_STORE_REVISION;
     let admission = super::sql::admit_in(tx, LINE_APP, revision, revision, |tx, step| {
         Object::schema(tx, step)?;
         schema(tx, step)
@@ -630,6 +665,7 @@ fn control_line<S: Sql>(
                 operation_id,
                 node,
                 seed,
+                runner,
                 ..
             },
             current,
@@ -678,6 +714,7 @@ fn control_line<S: Sql>(
                     Text(&request),
                 ],
             )?;
+            runner::record_placement(protocol, runner.as_deref(), &node)?;
             arm_drive(protocol, now)?;
             created_reply(&line, genesis, seed)
         }
@@ -1472,6 +1509,8 @@ pub fn settle_close<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<bool>
 pub struct AlarmWork {
     /// Run the actor.
     pub drive: bool,
+    /// Renew this generation's runner owner lease.
+    pub renew: bool,
     /// Destinations whose outbox should be delivered.
     pub redeliver: Vec<String>,
 }
@@ -1490,6 +1529,10 @@ pub fn take_due<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
                 kind: LocalTimerKind::LineDrive,
                 ..
             } => work.drive |= drive(protocol, &timer, now)?,
+            super::DueTimer::Local {
+                kind: LocalTimerKind::OwnerRenewal,
+                ..
+            } => work.renew |= protocol.take_timer(&timer, now)?,
             super::DueTimer::Local { .. } => {}
         }
     }

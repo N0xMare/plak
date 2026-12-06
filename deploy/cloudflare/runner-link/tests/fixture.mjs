@@ -3,8 +3,9 @@ import worker, { RunnerLink as Link } from "./worker.mjs";
 let incarnation = 0;
 
 export class RunnerLink extends Link {
-    constructor(ctx) {
-        super(ctx);
+    constructor(ctx, env) {
+        super(ctx, { ...env, HOSTED_TTL_MS: "3000", LINK_POLICY: JSON.stringify({ [env.ROUTE]: {
+            host: "test-host", runner: "test-runner", audience: "test-audience", generation: 2, hosted: true } }) });
         this.incarnation = ++incarnation;
     }
 
@@ -29,13 +30,21 @@ export default {
             return env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine))
                 .fetch("https://test.invalid/inspect");
         }
+        if (url.searchParams.has("hosted")) {
+            // The hosted Worker's cross-script binding path, which never
+            // passes through Access ingress.
+            return env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine))
+                .fetch("https://runner-link.invalid/hosted", { headers: {
+                    upgrade: "websocket", "plak-link-hosted": JSON.stringify({ route: url.pathname }) } });
+        }
         const headers = new Headers(request.headers);
+        if (url.searchParams.has("channel")) headers.set("plak-runner-channel", url.searchParams.get("channel"));
         headers.set("plak-runner-role", url.searchParams.get("role") ?? "");
         headers.set("cf-access-jwt-assertion", url.searchParams.get("assertion") ?? "");
         if (request.method === "POST") headers.set("plak-runner-reset", "1");
         const generation = Number(url.searchParams.get("generation") ?? 1);
         url.search = "";
-        const rule = { host: "test-host", runner: "test-runner", audience: "test-audience", generation };
+        const rule = { host: "test-host", runner: "test-runner", audience: "test-audience", generation, hosted: true };
         return worker.fetch(new Request(url, { method: request.method, headers }), {
             RUNNER_LINK: env.RUNNER_LINK,
             ACCESS_ISSUER: "https://fixture.cloudflareaccess.com",

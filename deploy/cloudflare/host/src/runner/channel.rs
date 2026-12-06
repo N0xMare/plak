@@ -1,0 +1,418 @@
+//! The Workers side of a hosted runner channel: the WebSocket leg the
+//! object holds on the machine's runner-link object, the relay leg framing,
+//! and the host end of the pinned carrier. Any leg, carrier or backpressure
+//! failure closes the channel; nothing is buffered without bound or replayed.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::task::{Poll, Waker};
+use std::time::Duration;
+
+use js_sys::{Promise, Uint8Array};
+use plakd_core::hosted::cloud::line::actor::{HostError, LocalFuture};
+use plakd_core::hosted::cloud::runner::{RunnerChannel, RunnerHost, RunnerPin, RunnerRoute};
+use plakous::runner::protocol::VersionTriple;
+use rustls::sign::CertifiedKey;
+use serde::Deserialize;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+use super::carrier::{Carrier, private_key, public_key};
+use super::leg::{Leg, Message};
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn report(message: &str);
+
+    /// The object's opener of relay legs through the runner-link binding.
+    pub type RelayOpener;
+    #[wasm_bindgen(method, catch, js_name = openRunner)]
+    fn open_runner(
+        this: &RelayOpener,
+        deployment: &str,
+        machine: &str,
+        route: &str,
+    ) -> Result<Promise, JsValue>;
+
+    /// One accepted WebSocket leg.
+    pub type RelaySocket;
+    #[wasm_bindgen(method, js_name = sendText)]
+    fn send_text(this: &RelaySocket, text: &str);
+    #[wasm_bindgen(method, js_name = sendBytes)]
+    fn send_bytes(this: &RelaySocket, bytes: &[u8]);
+    #[wasm_bindgen(method)]
+    fn close(this: &RelaySocket);
+    #[wasm_bindgen(method)]
+    fn listen(
+        this: &RelaySocket,
+        message: &Closure<dyn FnMut(JsValue)>,
+        closed: &Closure<dyn FnMut()>,
+    );
+}
+
+/// The protocol version triple of this build. Runners bind only an exact
+/// match; an unset revision pairs with no runner.
+#[must_use]
+pub fn version() -> VersionTriple {
+    VersionTriple::current(
+        option_env!("PLAK_SOURCE_REVISION").unwrap_or("unknown"),
+        option_env!("PLAK_HOSTED_FLAVOR").unwrap_or("release"),
+    )
+}
+
+/// One proven runner pairing as the deployment configures it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Paired {
+    /// The relay route URL exactly as the runner's consent names it.
+    relay: String,
+    /// The runner's printed public endpoint key.
+    runner_key: String,
+    /// The runner's stable identity.
+    runner_id: String,
+    /// The runner's machine identity.
+    machine_id: String,
+    /// The runner's OS, for the line prompt, when the deployment records it.
+    #[serde(default)]
+    os: Option<String>,
+}
+
+/// The home's runner configuration: its identity, the hosted endpoint key
+/// (a Worker secret) and the proven pairings.
+pub struct RunnerConfig {
+    home: String,
+    key: Option<Arc<CertifiedKey>>,
+    runners: HashMap<String, Paired>,
+}
+
+/// The deployment, machine fingerprint and route path of a relay URL.
+fn route(url: &str, home: &str) -> Option<(String, String, String)> {
+    let rest = url.strip_prefix("wss://")?;
+    let (_, path) = rest.split_once('/')?;
+    let parts: Vec<_> = path.split('/').collect();
+    let ["v1", deployment, machine, routed_home] = parts.as_slice() else {
+        return None;
+    };
+    if *routed_home != home
+        || machine.len() != 64
+        || !machine
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        || deployment.is_empty()
+        || !deployment
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return None;
+    }
+    Some((
+        (*deployment).to_owned(),
+        (*machine).to_owned(),
+        format!("/{path}"),
+    ))
+}
+
+impl RunnerConfig {
+    /// Parses the deployment configuration. A malformed entry or key leaves
+    /// the home without runners: placements then refuse unsent.
+    #[must_use]
+    pub fn parse(home: &str, key: &str, runners: &str) -> Self {
+        let key = (!key.is_empty()).then(|| private_key(key).ok()).flatten();
+        let runners = if runners.is_empty() {
+            HashMap::new()
+        } else {
+            serde_json::from_str(runners).unwrap_or_default()
+        };
+        Self {
+            home: home.to_owned(),
+            key,
+            runners,
+        }
+    }
+
+    /// The OS the deployment records for runner `name`.
+    #[must_use]
+    pub fn os(&self, name: &str) -> Option<String> {
+        self.runners.get(name).and_then(|paired| paired.os.clone())
+    }
+
+    /// The route to the paired runner `name`.
+    #[must_use]
+    pub fn route(&self, opener: &JsValue, name: &str) -> Option<RunnerRoute> {
+        let paired = self.runners.get(name)?;
+        let key = self.key.clone()?;
+        let (deployment, machine, path) = route(&paired.relay, &self.home)?;
+        let runner_key = public_key(&paired.runner_key).ok()?;
+        let host = RelayHost {
+            opener: opener.clone().unchecked_into(),
+            relay: paired.relay.clone(),
+            deployment,
+            machine: machine.clone(),
+            path,
+            key,
+            runner_key,
+        };
+        Some(RunnerRoute {
+            host: Rc::new(host),
+            home: self.home.clone(),
+            version: version(),
+            machine,
+            pin: Some(RunnerPin {
+                runner_id: paired.runner_id.clone(),
+                machine_id: paired.machine_id.clone(),
+            }),
+        })
+    }
+}
+
+/// Opens relay legs to one machine and authenticates them.
+pub struct RelayHost {
+    opener: RelayOpener,
+    relay: String,
+    deployment: String,
+    machine: String,
+    path: String,
+    key: Arc<CertifiedKey>,
+    runner_key: Vec<u8>,
+}
+
+impl RelayHost {
+    /// A host for proving a pairing: the runner key is the candidate.
+    ///
+    /// # Errors
+    /// Refuses a malformed relay URL or key.
+    pub fn candidate(
+        opener: &JsValue,
+        home: &str,
+        relay: &str,
+        key: &str,
+        runner_key: &str,
+    ) -> Result<(Self, String), HostError> {
+        let (deployment, machine, path) =
+            route(relay, home).ok_or("relay URL does not name this home's route")?;
+        let key = private_key(key)?;
+        Ok((
+            Self {
+                opener: opener.clone().unchecked_into(),
+                relay: relay.to_owned(),
+                deployment,
+                machine: machine.clone(),
+                path,
+                key,
+                runner_key: public_key(runner_key)?,
+            },
+            machine,
+        ))
+    }
+
+    /// The printed public key of the hosted endpoint.
+    #[must_use]
+    pub fn host_key(&self) -> String {
+        super::carrier::printed_public_key(&self.key)
+    }
+}
+
+impl RunnerHost for RelayHost {
+    fn open(&self) -> LocalFuture<'_, Result<Rc<dyn RunnerChannel>, HostError>> {
+        Box::pin(async move {
+            let carrier = Carrier::host(self.key.clone(), self.runner_key.clone(), &self.relay)?;
+            let promise = self
+                .opener
+                .open_runner(&self.deployment, &self.machine, &self.path)
+                .map_err(|_| "runner relay refused the leg")?;
+            let socket: RelaySocket = JsFuture::from(promise)
+                .await
+                .map_err(|error| {
+                    let detail = error
+                        .dyn_ref::<js_sys::Error>()
+                        .map_or_else(String::new, |error| String::from(error.message()));
+                    format!("runner relay is unavailable: {detail}")
+                })?
+                .unchecked_into();
+            Ok(Channel::attach(socket, carrier) as Rc<dyn RunnerChannel>)
+        })
+    }
+
+    fn spawn(&self, task: LocalFuture<'static, ()>) {
+        wasm_bindgen_futures::spawn_local(task);
+    }
+
+    fn sleep(&self, ms: u64) -> LocalFuture<'static, ()> {
+        Box::pin(crate::runtime::sleep(Duration::from_millis(ms)))
+    }
+
+    fn nonce(&self) -> String {
+        use ring::rand::SecureRandom as _;
+        let mut bytes = [0_u8; 8];
+        if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
+            bytes = (js_sys::Date::now() as u64).to_be_bytes();
+        }
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+/// Authenticated bytes held for the link reader.
+const INBOX_BYTES: usize = 4 * 1024 * 1024;
+
+struct State {
+    leg: Leg,
+    carrier: Carrier,
+    inbox: VecDeque<Vec<u8>>,
+    closed: bool,
+    waker: Option<Waker>,
+}
+
+type Listeners = (Closure<dyn FnMut(JsValue)>, Closure<dyn FnMut()>);
+
+/// One authenticated channel on one relay leg.
+struct Channel {
+    socket: Rc<RelaySocket>,
+    state: Rc<RefCell<State>>,
+    _listeners: Listeners,
+}
+
+impl Channel {
+    fn attach(socket: RelaySocket, carrier: Carrier) -> Rc<Self> {
+        let socket = Rc::new(socket);
+        let state = Rc::new(RefCell::new(State {
+            leg: Leg::default(),
+            carrier,
+            inbox: VecDeque::new(),
+            closed: false,
+            waker: None,
+        }));
+        let (on_socket, on_state) = (Rc::clone(&socket), Rc::clone(&state));
+        let message = Closure::<dyn FnMut(JsValue)>::new(move |value: JsValue| {
+            let result = receive(&mut on_state.borrow_mut(), &value);
+            if let Err(error) = &result {
+                report(&format!("runner channel failed: {error}"));
+                fail(&on_socket, &on_state);
+            } else {
+                flush(&on_socket, &on_state);
+            }
+        });
+        let closed_state = Rc::clone(&state);
+        let closed = Closure::<dyn FnMut()>::new(move || {
+            let mut state = closed_state.borrow_mut();
+            state.closed = true;
+            if let Some(waker) = state.waker.take() {
+                waker.wake();
+            }
+        });
+        socket.listen(&message, &closed);
+        Rc::new(Self {
+            socket,
+            state,
+            _listeners: (message, closed),
+        })
+    }
+}
+
+fn receive(state: &mut State, value: &JsValue) -> Result<(), HostError> {
+    if let Some(text) = value.as_string() {
+        state.leg.receive_text(&text)?;
+        return Ok(());
+    }
+    if !value.is_object() {
+        return Err("unexpected relay message type".into());
+    }
+    // Binary messages arrive as an ArrayBuffer, possibly from another realm.
+    let bytes = Uint8Array::new(value).to_vec();
+    let payload = state.leg.receive_binary(&bytes)?;
+    state.carrier.receive(&payload)?;
+    let plaintext = state.carrier.take_plaintext();
+    if !plaintext.is_empty() {
+        // The link reader drains the inbox as it fills; one that falls this
+        // far behind fails the channel rather than buffering without bound.
+        let held: usize = state.inbox.iter().map(Vec::len).sum();
+        if held + plaintext.len() > INBOX_BYTES {
+            return Err("runner channel inbox exceeds its bound".into());
+        }
+        state.inbox.push_back(plaintext);
+    }
+    if state.carrier.closed() {
+        state.closed = true;
+    }
+    if let Some(waker) = state.waker.take() {
+        waker.wake();
+    }
+    Ok(())
+}
+
+/// Moves sealed bytes onto the leg and sends what the window admits.
+fn flush(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
+    let messages = {
+        let mut guard = state.borrow_mut();
+        let outgoing = guard.carrier.take_outgoing();
+        if outgoing.is_empty() || guard.leg.send(&outgoing).is_ok() {
+            Some(guard.leg.drain())
+        } else {
+            None
+        }
+    };
+    let Some(messages) = messages else {
+        fail(socket, state);
+        return;
+    };
+    for message in messages {
+        match message {
+            Message::Text(text) => socket.send_text(&text),
+            Message::Binary(bytes) => socket.send_bytes(&bytes),
+        }
+    }
+}
+
+fn fail(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
+    let waker = {
+        let mut state = state.borrow_mut();
+        state.closed = true;
+        state.inbox.clear();
+        state.waker.take()
+    };
+    socket.close();
+    if let Some(waker) = waker {
+        waker.wake();
+    }
+}
+
+impl RunnerChannel for Channel {
+    fn send(&self, bytes: Vec<u8>) -> Result<(), HostError> {
+        let sealed = {
+            let mut state = self.state.borrow_mut();
+            if state.closed {
+                return Err("runner channel closed".into());
+            }
+            state.carrier.send(&bytes)
+        };
+        if let Err(error) = sealed {
+            fail(&self.socket, &self.state);
+            return Err(error.into());
+        }
+        flush(&self.socket, &self.state);
+        if self.state.borrow().closed {
+            return Err("runner channel failed".into());
+        }
+        Ok(())
+    }
+
+    fn recv(&self) -> LocalFuture<'_, Option<Vec<u8>>> {
+        Box::pin(std::future::poll_fn(move |context| {
+            let mut state = self.state.borrow_mut();
+            if let Some(bytes) = state.inbox.pop_front() {
+                return Poll::Ready(Some(bytes));
+            }
+            if state.closed {
+                return Poll::Ready(None);
+            }
+            state.waker = Some(context.waker().clone());
+            Poll::Pending
+        }))
+    }
+
+    fn close(&self) {
+        fail(&self.socket, &self.state);
+    }
+}

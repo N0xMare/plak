@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-import { LineObject, TreeBinding, initSync } from "./plakd_cloudflare.js";
+import { LineObject, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
-import { alarmHost, objectStub, sqlHost } from "./adapters.mjs";
+import { alarmHost, objectStub, openRunnerLeg, sqlHost } from "./adapters.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
 import { serveIngress } from "./src/ingress.mjs";
 export { Home } from "./src/home.mjs";
@@ -223,8 +223,11 @@ export class Line extends DurableObject {
             this.#id = lineKey(ctx);
             initSync({ module: wasm });
             useGateway(env.GATEWAY);
+            // Runner pairings and the hosted endpoint key come from deployment
+            // configuration and secrets, never from RPC or wire input.
+            const runners = new RunnerOptions(env.HOME_ID ?? "", env.RUNNER_EDGE_KEY ?? "", env.RUNNERS ?? "");
             const reply = LineObject.admit(sqlHost(ctx.storage), this.#platform(), this.#id,
-                env.GATEWAY_KEY ?? "");
+                env.GATEWAY_KEY ?? "", runners);
             try {
                 if (reply.revision !== undefined) {
                     return { admission: { kind: "retry_later", revision: reply.revision,
@@ -262,6 +265,7 @@ export class Line extends DurableObject {
             alarm: at => (at === undefined || at === null ? ctx.storage.deleteAlarm()
                 : ctx.storage.setAlarm(at)),
             report: message => console.error(message),
+            openRunner: (deployment, machine, route) => openRunnerLeg(env.RUNNER_LINK, deployment, machine, route),
             cut: name => this[lineHooks.cut](name),
         };
     }

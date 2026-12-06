@@ -40,9 +40,14 @@ impl LineHost for FakeHost {
     fn configure<'a>(
         &'a self,
         _: &'a LineBinding,
+        _: RunnerTools,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>> {
         self.configures.set(self.configures.get() + 1);
         Box::pin(async { Err(ConfigureFailure::Transient("gateway unreachable".into())) })
+    }
+
+    fn runner(&self, _: &str) -> Option<RunnerRoute> {
+        None
     }
 
     fn seed<'a>(

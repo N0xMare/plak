@@ -384,6 +384,14 @@ pub fn carried_from_provenance(source: SessionLocator) -> String {
 }
 
 impl OpenedSession {
+    /// The runner owner this session's driver holds: line, generation, head
+    /// branch and lease fence (unsupported hosting seam).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn runner_owner(&self) -> Option<plakous_tools::LineOwner> {
+        plakous_agent::internal::line_owner(self.agent())
+    }
+
     /// The agent line this session's branch belongs to.
     #[must_use]
     pub fn line(&self) -> LineId {

@@ -17,7 +17,8 @@ bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' tools/gate/dev-too
 
 triple=wasm32-unknown-unknown
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
-cargo rustc --locked -p plakd-cloudflare --lib --target "$triple" --target-dir "$target_dir" --release -- -D warnings
+cargo rustc --locked -p plakd-cloudflare --lib --target "$triple" --target-dir "$target_dir" --release \
+    ${PLAK_CLOUDFLARE_FEATURES:+--features "$PLAK_CLOUDFLARE_FEATURES"} -- -D warnings
 wasm-bindgen --target web --omit-default-module-path --out-dir "$bundle" \
     "$target_dir/$triple/release/plakd_cloudflare.wasm"
 wasm-opt -Os --all-features "$bundle/plakd_cloudflare_bg.wasm" \

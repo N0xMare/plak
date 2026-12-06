@@ -58,3 +58,33 @@ export function gatewayHost(binding, endpoint) {
 export const monotonicMillis = () => performance.now();
 export const installTimer = (callback, delay) => setTimeout(callback, delay);
 export const clearTimer = id => clearTimeout(id);
+
+// One hosted channel leg on the machine's runner-link object, through the
+// cross-script binding. The leg carries only carrier ciphertext.
+export async function openRunnerLeg(namespace, deployment, machine, route) {
+    if (namespace === undefined) throw new Error("no runner-link binding");
+    const stub = namespace.get(namespace.idFromName(deployment + "/" + machine));
+    const response = await stub.fetch("https://runner-link.invalid/hosted", {
+        headers: { upgrade: "websocket", "plak-link-hosted": JSON.stringify({ route }) },
+    });
+    const socket = response.webSocket;
+    if (!socket) throw new Error("runner relay refused the leg: " + response.status);
+    socket.accept();
+    // Binary chunks must arrive synchronously and in order, not as Blobs.
+    socket.binaryType = "arraybuffer";
+    const guarded = callback => (...args) => {
+        try { callback(...args); } catch { /* The channel was released. */ }
+    };
+    return {
+        sendText: text => socket.send(text),
+        sendBytes: bytes => socket.send(bytes.slice()),
+        close: () => {
+            try { socket.close(1000, "runner channel closed"); } catch { /* Already closed. */ }
+        },
+        listen(message, closed) {
+            socket.addEventListener("message", guarded(event => message(event.data)));
+            socket.addEventListener("close", guarded(() => closed()));
+            socket.addEventListener("error", guarded(() => closed()));
+        },
+    };
+}

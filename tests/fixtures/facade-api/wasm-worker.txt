@@ -2393,6 +2393,7 @@ pub const fn plakous::sessions::OpenedSession::replay_validation_error(&self) ->
 pub fn plakous::sessions::OpenedSession::segment_limit_reached(&self) -> bool
 impl plakous::sessions::OpenedSession
 pub fn plakous::sessions::OpenedSession::line(&self) -> plakous_model::identity::LineId
+pub fn plakous::sessions::OpenedSession::runner_owner(&self) -> core::option::Option<plakous_tools::environment::backend::operation::LineOwner>
 impl core::fmt::Debug for plakous::sessions::OpenedSession
 pub fn plakous::sessions::OpenedSession::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for plakous::sessions::OpenedSession
@@ -12865,6 +12866,7 @@ pub fn plakous_agent::internal::compile_explicit_profile(&plakous_agent::Harness
 pub fn plakous_agent::internal::compile_explicit_runtime_profile(&plakous_agent::HarnessProfileSpec, &dyn plakous_model::model::LanguageModel, &plakous_model::configuration::compiled::CompiledProviderConfiguration, &plakous_tools::registry::FrozenToolRegistry, &plakous_tools::context::WorkspacePolicy, &plakous_tools::environment::identity::ExecutionBackendDescriptor, alloc::vec::Vec<plakous_agent::ResolvedContextSourceFact>) -> core::result::Result<plakous_agent::ResolvedHarnessPlan, plakous_agent::AgentError>
 pub fn plakous_agent::internal::compiler_model_facts_from_model(&dyn plakous_model::model::LanguageModel, &plakous_model::configuration::compiled::CompiledProviderConfiguration) -> core::result::Result<plakous_agent::CompilerModelFacts, plakous_agent::ProfileError>
 pub fn plakous_agent::internal::lease_released(&plakous_agent::Agent) -> bool
+pub fn plakous_agent::internal::line_owner(&plakous_agent::Agent) -> core::option::Option<plakous_tools::environment::backend::operation::LineOwner>
 pub const fn plakous_agent::internal::reads_checkpoint_epoch(u32) -> bool
 pub fn plakous_agent::internal::recommended_neutral_coding_profile() -> core::result::Result<plakous_agent::HarnessProfileSpec, plakous_agent::ProfileError>
 pub fn plakous_agent::internal::select_local_daemon(plakous_agent::AgentBuilder, plakous_tools::environment::backend::runner::local::LocalDaemonBackend) -> plakous_agent::AgentBuilder

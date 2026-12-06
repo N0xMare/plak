@@ -440,7 +440,11 @@ A future exception requires immutable revision, provenance and §7.3
 review. Deny yanked/vulnerable versions and wildcards except versionless
 repository-only path edges. Material duplicate-version costs need release
 justification. Run the dependency audit for dependency changes. Provider
-SDKs are references/oracles, not production dependencies.
+SDKs are references/oracles, not production dependencies. The hosted
+composition root alone links rustls with the ring provider on wasm32 for
+the runner edge carrier; building it needs a Clang with the wasm32
+target, which Apple's Clang lacks, so its gate group runs on Linux only.
+The portable library closures stay free of both.
 
 ### 7.2 Licenses
 

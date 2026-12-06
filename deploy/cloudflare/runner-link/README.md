@@ -26,6 +26,28 @@ origin, and `LINK_POLICY` as a JSON object keyed by the exact rendezvous path:
 }
 ```
 
+A hosted host reaches the object only through a cross-script Durable
+Object binding in its own Worker; set `"hosted": true` on the route to admit
+it. Bind the namespace to no other script: any script with the binding is
+relay ingress for hosted channels. Each hosted object gets its own channel:
+the relay sends `edge-open-v2:<channel>` on the runner's primary leg, and
+the uplink dials a runner leg with `Plak-Runner-Channel: <channel>` that is
+paired with exactly that hosted leg. The relay admits at most 32 hosted
+legs per machine; each runner uplink serves at most 16 channels at once,
+so further channels wait unpaired and their objects time out and retry.
+Channel pairs have the same chunk and credit bounds as the primary pair and
+fail alone, as does an expired leg; a new generation or reset closes every
+leg. Hosted legs live at most 15 minutes (`HOSTED_TTL_MS` may shorten it),
+after which the object binds anew. The uplink serves each channel with its
+own carrier and daemon connection; losing the primary leg ends the uplink's
+channels too, and objects reconnect through the restarted uplink.
+
+An older uplink treats a channel request as an unexpected relay message and
+drops its primary leg (it then reconnects and drops it again on the next
+request); older relays refuse the channel header. Set `"hosted": true` on a
+route only after every uplink that dials it runs a build with channel
+support.
+
 Service-token secrets and endpoint private keys go only in the endpoint
 files, never in Worker configuration. The Worker requires a signed Access
 assertion for the exact application and checks the authenticated actor

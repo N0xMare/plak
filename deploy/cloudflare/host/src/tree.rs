@@ -3,7 +3,8 @@ use plakd_core::hosted::cloud::tree::TreeCoordinator;
 use plakd_core::orchestration::tree::TreeStoreErrorKind;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
-use crate::{AdmissionReply, DoDatabase};
+use crate::admission::AdmissionReply;
+use crate::database::DoDatabase;
 
 #[wasm_bindgen]
 pub struct TreeBinding {
@@ -35,6 +36,16 @@ impl TreeBinding {
             coordinator: Some(coordinator),
             readable: None,
         })
+    }
+
+    /// The tree object's runner host instance, `<object key>:<generation>`,
+    /// for its tree operation steps. It binds through the same runner route
+    /// and channel as a line (`RunnerConfig::route`, `Link::connect`) and
+    /// holds no line.
+    pub fn runner_instance(&self, key: &str) -> Option<String> {
+        self.coordinator
+            .as_ref()
+            .map(|coordinator| format!("{key}:{}", coordinator.generation()))
     }
 
     pub fn admission(&self) -> AdmissionReply {

@@ -170,6 +170,7 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` �
 | `mcp` | The MCP client (servers, tools, resources, prompts and MCP OAuth) through `plakous::mcp`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. The client links `plakous_providers::auth` for MCP OAuth without exposing `plakous::auth`; of the other features only `full` enables it |
 | `gateway` | The credential gateway (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, and as they land the remote custodian and the relay server core. Implies `auth`; enables no provider and no JWT crypto. plakd always enables it |
 | `runner` | The native runner link, service and retention, and the wire protocol (chapter 01 §8.4), through the doc-hidden, unsupported `plakous::runner` module. plakd always enables it |
+| `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for hosts without the native link; the hosted host enables it |
 | `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the process-memory `SessionStore` |
 | `sessions-sqlite` | The SQLite `SessionStore` backend; implies `store` |
 | `full` | All of the supported features above, plus the unsupported `gateway` and `runner` integrations |

@@ -5,6 +5,7 @@ pub mod home;
 pub mod line;
 mod protocol;
 mod revision;
+pub mod runner;
 pub mod sql;
 mod timers;
 pub mod tree;

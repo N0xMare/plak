@@ -5,6 +5,12 @@ const IDLE = "edge-idle-v1";
 const READY = "edge-ready-v1";
 const READ = "edge-read-v1:";
 const CREDIT = "edge-credit-v1";
+const OPEN = "edge-open-v2:";
+const CHANNEL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+// Hosted host channels per machine, and how long one leg may live before
+// the hosted object binds anew.
+const MAX_CHANNELS = 32;
+const HOSTED_TTL = 15 * 60 * 1000;
 const WINDOW = 8;
 const CHUNK = 32 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -72,8 +78,12 @@ export default {
                 throw new Error("unconfigured route");
             }
             const expires = await assertAccess(request, env, rule[role], rule.audience);
+            const channel = request.headers.get("plak-runner-channel");
+            if (channel !== null && (role !== "runner" || reset || !CHANNEL.test(channel))) {
+                return new Response(null, { status: 404 });
+            }
             admission = {
-                role, route: url.pathname, generation: rule.generation, reset,
+                role, route: url.pathname, generation: rule.generation, reset, channel,
                 expires, noReplace: role === "host" && request.headers.get("plak-runner-no-replace") === "1",
             };
         } catch {
@@ -87,14 +97,45 @@ export default {
     },
 };
 
+// Hosted host objects reach this object only through a Durable Object
+// binding in the hosted Worker. Bind this namespace to no other script: any
+// script holding the binding is relay ingress for hosted channels. The
+// binding carries no endpoint key; endpoints still authenticate each other.
+// A deployment may shorten, never lengthen, a hosted leg's lifetime.
+function hostedTtl(env) {
+    const ttl = Number(env.HOSTED_TTL_MS);
+    return Number.isSafeInteger(ttl) && ttl > 0 ? Math.min(ttl, HOSTED_TTL) : HOSTED_TTL;
+}
+
+function hostedAdmission(request, env) {
+    const { route } = JSON.parse(request.headers.get("plak-link-hosted"));
+    const policy = JSON.parse(env.LINK_POLICY);
+    const rule = typeof route === "string" && ROUTE.test(route) && Object.hasOwn(policy, route)
+        ? policy[route] : undefined;
+    if (rule?.hosted !== true || !Number.isSafeInteger(rule.generation) || rule.generation < 1) return undefined;
+    return { role: "host", route, generation: rule.generation, reset: false, channel: crypto.randomUUID(),
+        hosted: true, expires: Date.now() + hostedTtl(env), noReplace: true };
+}
+
 export class RunnerLink {
-    constructor(ctx) {
+    constructor(ctx, env) {
         this.ctx = ctx;
+        this.env = env;
         ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PROBE, IDLE));
     }
 
     async fetch(request) {
-        const admission = JSON.parse(request.headers.get("plak-link-admission"));
+        let admission;
+        try {
+            admission = new URL(request.url).pathname === "/hosted"
+                ? hostedAdmission(request, this.env)
+                : JSON.parse(request.headers.get("plak-link-admission"));
+        } catch {
+            admission = undefined;
+        }
+        if (!admission || request.headers.get("upgrade")?.toLowerCase() !== "websocket" && !admission.reset) {
+            return new Response(null, { status: 403 });
+        }
         return this.ctx.blockConcurrencyWhile(async () => {
             const { role, route, generation, expires, reset, noReplace } = admission;
             const scope = await this.ctx.storage.get("scope");
@@ -102,14 +143,22 @@ export class RunnerLink {
                 || (generation === scope?.generation && route !== scope.route)) {
                 return new Response(null, { status: 403 });
             }
-            let current = this.ctx.getWebSockets().filter(socket => this.live(socket));
+            if (admission.channel && generation === scope?.generation && !reset) {
+                return this.channel(admission);
+            }
+            if (admission.channel) return new Response(null, { status: 409 });
+            const all = this.ctx.getWebSockets().filter(socket => this.live(socket));
+            let current = all.filter(socket => socket.deserializeAttachment().channel == null);
             const expired = current.some(socket => socket.deserializeAttachment().expires <= Date.now());
             const occupied = current.some(socket => socket.deserializeAttachment().role === role);
             if (occupied && noReplace && !expired && !reset) return new Response(null, { status: 409 });
             if (generation !== scope?.generation || reset) {
                 await this.ctx.storage.put("scope", { route, generation });
+                // A new generation or reset retires every leg, channels too.
+                for (const socket of all) this.close(socket);
+                current = [];
             }
-            if (occupied || expired || generation !== scope?.generation || reset) {
+            if (occupied || expired) {
                 for (const socket of current) this.close(socket);
                 current = [];
             }
@@ -117,7 +166,7 @@ export class RunnerLink {
             const [client, server] = Object.values(new WebSocketPair());
             const peer = current[0];
             const peerTag = peer?.deserializeAttachment();
-            const tag = { role, generation, leg: crypto.randomUUID(), peer: peerTag?.leg ?? null, expires, pending: [] };
+            const tag = { role, channel: null, generation, leg: crypto.randomUUID(), peer: peerTag?.leg ?? null, expires, pending: [] };
             this.ctx.acceptWebSocket(server);
             server.serializeAttachment(tag);
             if (peer) {
@@ -136,9 +185,52 @@ export class RunnerLink {
                     this.close(server);
                 }
             }
-            await this.ctx.storage.setAlarm(Math.min(expires, peerTag?.expires ?? expires));
+            await this.lowerAlarm(Math.min(expires, peerTag?.expires ?? expires));
             return new Response(null, { status: 101, webSocket: client });
         });
+    }
+
+    // A hosted host leg waits for the runner to dial its channel; a runner
+    // channel leg pairs with exactly that waiting leg.
+    channel(admission) {
+        const { role, generation, expires, channel } = admission;
+        const live = this.ctx.getWebSockets().filter(socket => this.live(socket));
+        const tags = live.map(socket => [socket, socket.deserializeAttachment()]);
+        let peer;
+        if (role === "host") {
+            // Legs admitted before channels existed carry no channel field.
+            const runner = tags.find(([, tag]) => tag.role === "runner" && tag.channel == null
+                && tag.expires > Date.now());
+            if (!runner) return new Response(null, { status: 503 });
+            if (tags.filter(([, tag]) => tag.channel != null && tag.role === "host").length >= MAX_CHANNELS) {
+                return new Response(null, { status: 429 });
+            }
+            peer = runner;
+        } else {
+            peer = tags.find(([, tag]) => tag.role === "host" && tag.channel === channel && tag.peer === null);
+            if (!peer) return new Response(null, { status: 404 });
+        }
+        const [client, server] = Object.values(new WebSocketPair());
+        const leg = crypto.randomUUID();
+        this.ctx.acceptWebSocket(server);
+        try {
+            if (role === "host") {
+                server.serializeAttachment({ role, channel, generation, leg, peer: null, expires, pending: [] });
+                peer[0].send(OPEN + channel);
+            } else {
+                const [hostSocket, hostTag] = peer;
+                server.serializeAttachment({ role, channel, generation, leg, peer: hostTag.leg,
+                    expires: Math.min(expires, hostTag.expires), pending: [] });
+                hostSocket.serializeAttachment({ ...hostTag, peer: leg });
+                hostSocket.send(READY);
+                server.send(READY);
+            }
+        } catch {
+            this.close(server);
+            return new Response(null, { status: 409 });
+        }
+        return this.lowerAlarm(Math.min(expires, peer[1].expires))
+            .then(() => new Response(null, { status: 101, webSocket: client }));
     }
 
     live(socket) {
@@ -200,14 +292,26 @@ export class RunnerLink {
         this.webSocketClose(socket);
     }
 
+    // The one alarm is the earliest leg expiry: a new leg only lowers it.
+    async lowerAlarm(at) {
+        const current = await this.ctx.storage.getAlarm();
+        if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+    }
+
+    // Retire only the expired legs and their peers; other pairs, such as
+    // the primary pair and live channels, keep running.
     async alarm() {
-        const sockets = this.ctx.getWebSockets().filter(socket => this.live(socket));
-        if (!sockets.length) return;
-        const deadline = Math.min(...sockets.map(socket => socket.deserializeAttachment().expires));
-        if (deadline <= Date.now()) {
-            for (const socket of sockets) this.close(socket);
-        } else {
-            await this.ctx.storage.setAlarm(deadline);
+        const now = Date.now();
+        for (const socket of this.ctx.getWebSockets().filter(socket => this.live(socket))) {
+            const tag = socket.deserializeAttachment();
+            if (tag && tag.expires <= now) {
+                this.close(this.peer(tag));
+                this.close(socket);
+            }
+        }
+        const remaining = this.ctx.getWebSockets().filter(socket => this.live(socket));
+        if (remaining.length) {
+            await this.ctx.storage.setAlarm(Math.min(...remaining.map(socket => socket.deserializeAttachment().expires)));
         }
     }
 }

@@ -358,25 +358,88 @@ pub(super) async fn uplink(paths: &PlakPaths) -> CliResult<()> {
     }
 }
 
+/// Hosted channels one uplink serves at once; further requests are dropped
+/// and the hosted object retries.
+const MAX_CHANNELS: usize = 16;
+
 async fn runner_link(
     home: &RunnerHome,
     socket: &Path,
     ep: EdgeEndpoint,
-    start: impl FnOnce() -> io::Result<()>,
+    start: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
+    use futures_util::StreamExt as _;
     let key = keys::load(&ep.key_file)?;
     let public = keys::encoded_public(&key)?;
     let peer = public_key(&ep.peer)?;
     let allowed = consent_guard(home, &ep, public);
-    let wire = relay::open(
-        &ep.relay,
-        Role::Runner,
-        &ep.token_file,
-        false,
-        allowed.clone(),
-    )
-    .await?;
-    serve_link(wire, ep, socket, key, peer, allowed, start).await
+    let (requests, mut opened) = tokio::sync::mpsc::channel(MAX_CHANNELS);
+    let primary = async {
+        let wire = relay::open_leg(
+            &ep.relay,
+            Role::Runner,
+            &ep.token_file,
+            false,
+            None,
+            Some(requests),
+            allowed.clone(),
+        )
+        .await?;
+        serve_link(
+            wire,
+            ep.clone(),
+            socket,
+            key.clone(),
+            peer.clone(),
+            allowed.clone(),
+            &start,
+        )
+        .await
+    };
+    // Each hosted object's channel is its own leg, carrier and daemon
+    // connection, authenticated exactly as the primary leg is.
+    let channel = |id: String| {
+        let (ep, key, peer, allowed, start) = (
+            ep.clone(),
+            key.clone(),
+            peer.clone(),
+            allowed.clone(),
+            &start,
+        );
+        async move {
+            let wire = relay::open_leg(
+                &ep.relay,
+                Role::Runner,
+                &ep.token_file,
+                false,
+                Some(&id),
+                None,
+                allowed.clone(),
+            )
+            .await?;
+            serve_link(wire, ep, socket, key, peer, allowed, start).await
+        }
+    };
+    let channels = async {
+        let mut active = futures_util::stream::FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                id = opened.recv(), if active.len() < MAX_CHANNELS => match id {
+                    Some(id) => active.push(channel(id)),
+                    None => std::future::pending::<()>().await,
+                },
+                Some(result) = active.next() => {
+                    if let Err(error) = result {
+                        eprintln!("runner edge: hosted channel: {}", relay::diagnostic(&error));
+                    }
+                }
+            }
+        }
+    };
+    tokio::select! {
+        result = primary => result,
+        () = channels => Ok(()),
+    }
 }
 
 async fn serve_link(

@@ -198,8 +198,13 @@ function check(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-async function admitted(env, generation, revision, stageRevision) {
+// The line store is one revision ahead: revision 2 added its runner tables.
+const storeOffset = name => (name === "LINE" ? 1n : 0n);
+
+async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
+        const revision = baseRevision + storeOffset(name);
+        const stageRevision = baseStage === undefined ? undefined : baseStage + storeOffset(name);
         const stub = objectStub(env[name], key);
         const reply = await stub.admission();
         check(reply.kind === "admitted" && reply.generation === generation, name + " admission");

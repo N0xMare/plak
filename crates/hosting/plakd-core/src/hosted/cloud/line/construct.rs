@@ -16,6 +16,7 @@ use plakous::tools::{
 };
 
 use super::LineBinding;
+use super::runner::Placement;
 use crate::hosted::account::AccountRef;
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::line_settings::{HostedSettingsError, LineSettings, resolve_line};
@@ -60,8 +61,9 @@ pub fn resolve<'a>(
 
 /// Compiles the settings prompt against the line's exact tool registry. The
 /// line has no coding packs, so every registered tool is presented under its
-/// canonical name. A hosted line has no runner workspace yet, so the prompt
-/// names none.
+/// canonical name. The prompt names the runner workspace the line's tools
+/// run in, and the runner's OS when the deployment records it; a line
+/// without a runner names none.
 ///
 /// # Errors
 /// Refuses a route without an exact model family, or a profile that does
@@ -73,6 +75,8 @@ pub fn harness_plan(
     registry: &FrozenToolRegistry,
     workspace: &WorkspacePolicy,
     backend: &ExecutionBackendDescriptor,
+    placement: Option<&Placement>,
+    os: Option<&str>,
 ) -> Result<ResolvedHarnessPlan, ConstructError> {
     let configuration = configured.configuration();
     let effective = configuration.effective();
@@ -104,11 +108,13 @@ pub fn harness_plan(
         target,
         None,
     )?;
-    let root = Path::new("/");
+    let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
+        (Path::new(&placement.root), Path::new(&placement.cwd))
+    });
     let product = line.prompt_profile(
         subagents,
         &surface,
-        PromptWorkspace::new(root, root, "unknown"),
+        PromptWorkspace::new(root, cwd, os.unwrap_or("unknown")),
     )?;
     let profile = with_canonical_exposure(&product)?;
     let plan = plakous::agent::compile_explicit_runtime_profile(

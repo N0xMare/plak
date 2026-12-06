@@ -37,6 +37,8 @@ class_name = "Line"
 # name = "RUNNER_LINK"
 # class_name = "RunnerLink"
 # script_name = ""
+# With it set HOME_ID and RUNNERS in [vars] and RUNNER_EDGE_KEY as a Worker
+# secret (see README.md, Runners).
 
 [[migrations]]
 tag = "v1"

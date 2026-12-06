@@ -54,8 +54,12 @@ and checks retained attach, gap repair, and draft replay.
 ## Line object
 
 `Line` admits through one storage admission (app `line`) that covers the line
-tables and the object protocol kernel, then takes its session store over;
-the store keeps its own lease admission. Admission fails closed without the
+tables and the object protocol kernel, then takes its session store over.
+Its storage is revision 2, which adds the runner tables; a revision-1 store
+migrates in place at admission. Revision 2 is a rollback barrier: a build
+that reads only revision 1 answers `retry_later`, so rolling back means
+discarding line state. Make it two-phase (read 2, write 1, then flip)
+before any non-staging deploy; the store keeps its own lease admission. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch
 of the tree's create `operation_id`. It accepts `deliver(stream, batch, ack)`
@@ -139,10 +143,58 @@ lets one Access service token act as the browser principal
 `service:<client id>` for a scripted wire client. Both still require the
 Access assertion and, for the wire, the Home allowlist.
 
-The relay from `deploy/cloudflare/runner-link` remains a separate Worker
-script. When available, configure its class and script in the cross-script
-`RUNNER_LINK` binding; W18 connects the runner RPC subchannel through that
-binding. The host and relay never share endpoint keys.
+## Runners
+
+A line whose node places it on a runner registers one `shell` tool. Each
+call is a keyed `process.execute` effect call on that runner, journaled in
+the line's SQL before it is sent and answered from the journal afterwards;
+a retried or reset call replays its key and gets the runner's retained
+outcome, never a second run. A reset during a call settles it as an unknown
+outcome; the line still records and acknowledges the runner's retained
+answer, but the model does not see it. A call is reported as having had no effect
+only if its channel, bind or owner transfer failed before it was claimed,
+or a replay is answered `NotSeen`; any other failure after the claim is an
+unknown outcome. A call the line can no longer learn (another runner
+instance, beyond the runner's retention, or a newer owner) is recorded as
+unknown and stops being runner work. The line binds as host `HOME_ID`, instance
+`<object key>:<generation>`, only when it has runner work. After a reset
+it reopens its session first, transfers from the runner's accepted owner
+to the reopened session's newer owner, then replays the recorded keys;
+it renews the lease from a generation-scoped timer at a third of the
+lease while a turn or call is unsettled; when idle it closes its channel and
+the lease lapses, so the runner orphans the line and keeps promoted jobs.
+
+The relay from `deploy/cloudflare/runner-link` stays a separate Worker.
+Bind its `RunnerLink` class in the cross-script `RUNNER_LINK` binding and
+set `"hosted": true` on the relay route in its `LINK_POLICY`. Each object
+opens its own channel leg through that binding; the relay asks the runner's
+uplink to dial a matching leg. The pinned TLS 1.3 raw-key carrier runs in
+the object, so the relay sees only ciphertext and holds no endpoint key.
+Configure:
+
+- `HOME_ID`: the home ID runners consent to with `runner allow <home-id>
+  --edge-key <host public key>`.
+- `RUNNER_EDGE_KEY` (Worker secret): the hosted endpoint's private key, the
+  base64url (no padding) encoding of the file `plakd runner edge-key
+  generate` writes. `plakd runner edge-key public` prints its public key.
+- `RUNNERS`: a JSON object of proven pairings by runner name, each
+  `{"relay": <the runner's exact relay URL>, "runner_key", "runner_id",
+  "machine_id"}`.
+
+Runners bind only an exact version triple: build with
+`PLAK_SOURCE_REVISION` (and `PLAK_HOSTED_FLAVOR` when the runners are not
+`release` builds) set to the runners' values. `prove_runner_pairing` is the
+Home pairing hook: it binds over a fresh channel with a candidate key and
+returns the pin to save only if the runner's key, machine, triple and bind
+admission all check out. Building the module needs a Clang with the wasm32
+target for ring.
+
+The cloudflare gate runs `tests/runner-harness.mjs` against the real relay
+object and a fake runner (built with `runner-fixture`) with per-run keys:
+cuts before and after the runner accepts a call and after its answer, a
+reset mid-call, re-adoption only with runner work, an idle lapse that
+keeps a promoted job, a tampered runner record and a runner that overruns
+the relay window.
 
 ## Private gateway binding
 
