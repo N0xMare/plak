@@ -175,7 +175,7 @@ impl MemoryStoreLimits {
 
     #[cfg(any(
         feature = "sessions-sqlite",
-        all(target_arch = "wasm32", feature = "wasm-sql-test")
+        all(target_arch = "wasm32", feature = "sessions-wasm-sql")
     ))]
     pub(crate) const fn feed_limits(self) -> MemoryFeedLimits {
         self.feed
@@ -193,7 +193,7 @@ impl MemoryStoreLimits {
 #[cfg(any(
     feature = "sessions-sqlite",
     feature = "test-support",
-    all(target_arch = "wasm32", feature = "wasm-sql-test")
+    all(target_arch = "wasm32", feature = "sessions-wasm-sql")
 ))]
 impl MemoryStoreLimits {
     /// Returns the retained-session bound.

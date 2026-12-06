@@ -103,7 +103,7 @@ mod wasm_backend;
 #[cfg(target_arch = "wasm32")]
 mod wasm_chunks;
 #[cfg(target_arch = "wasm32")]
-pub(in crate::sessions) use wasm_backend::open_sql_test_backend;
+pub(in crate::sessions) use wasm_backend::open_wasm_sql_backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod spawn_genesis;
 #[cfg(test)]

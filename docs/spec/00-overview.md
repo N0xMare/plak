@@ -173,6 +173,7 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` â€
 | `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for hosts without the native link; the hosted host enables it |
 | `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the process-memory `SessionStore` |
 | `sessions-sqlite` | The SQLite `SessionStore` backend; implies `store` |
+| `sessions-wasm-sql` | The Durable Object SQLite `SessionStore` on wasm32 (`SessionBackend::open_wasm_sql`); implies `store`. Not in `full` |
 | `full` | All of the supported features above, plus the unsupported `gateway` and `runner` integrations |
 
 Evaluator capability and subscription authentication are separate choices. A

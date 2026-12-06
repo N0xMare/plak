@@ -171,7 +171,7 @@ pub(in super::super) const fn invalid_integer(_index: usize) -> SqlError {
 pub(in super::super) fn map_error(error: SqlError) -> SessionStoreError {
     match error {
         SqlError::NoRows | SqlError::Shape => SessionStoreError::corrupt(),
-        // The fixture cannot classify host exceptions as precisely as rusqlite.
+        // The host port cannot classify host exceptions as precisely as rusqlite.
         // Refuse limits like native SQLITE_TOOBIG, not as physical disk pressure.
         SqlError::Limit | SqlError::Host => SessionStoreError::BackendUnavailable,
     }

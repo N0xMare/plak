@@ -12,6 +12,8 @@ pub(super) use wasm::{Connection, OptionalExtension, Row, Rows, SqlError, Statem
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod limits;
+#[cfg(target_arch = "wasm32")]
+pub(super) use limits::cell_fits;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use native::{blob, invalid_integer};

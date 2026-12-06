@@ -348,7 +348,7 @@ regenerations of current behavior.
 
 The contracts gate's public compile contracts verify that external
 callers can use the supported facade APIs. The standalone Worker build
-checks the repository-only `wasm-sql-test` fixture seam.
+checks the `sessions-wasm-sql` Durable Object store.
 
 ### 2.5 Prompt renders are pinned in code, not in files
 

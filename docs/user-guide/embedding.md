@@ -32,6 +32,7 @@ need `store`, which `sessions-sqlite` implies.
 | `composition-python` | Python PTC and the typed Python SDK; implies `composition` |
 | `store` | `plakous::sessions` with `SessionBackend::memory` |
 | `sessions-sqlite` | `SessionBackend::sqlite`; implies `store` |
+| `sessions-wasm-sql` | wasm32 only: `SessionBackend::open_wasm_sql` over a Durable Object's SQL storage; implies `store` |
 | `anthropic`, `openrouter` | Provider integrations and explicit credential/model inputs |
 | `openai`, `xai` | Provider integration exports; the native `OpenAiLanguageModel`/`XaiLanguageModel` additionally require `codex`/`grok`, respectively |
 | `auth` | Credential store, OAuth, pins and account binding; API exports remain explicit |

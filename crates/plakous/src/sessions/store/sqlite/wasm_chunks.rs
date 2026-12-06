@@ -1,11 +1,12 @@
-//! Physical checkpoint object payloads for the unshipped SQL fixture.
+//! Physical checkpoint object payloads of the Durable Object store, in
+//! content-addressed chunks below the platform's row limit.
 
 use super::{
     Connection, OptionalExtension, RuntimeObject, RuntimeObjectAddress, SessionStoreError, Sql,
     bind, exactly_one, i64n, kind_tag, map_sqlite, nonnegative, sql, u64n,
 };
 
-const CHUNK_BYTES: usize = 256 * 1024;
+pub(super) const CHUNK_BYTES: usize = 256 * 1024;
 const RECLAIM_BATCH: usize = 16;
 
 type Result<T> = std::result::Result<T, SessionStoreError>;

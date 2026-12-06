@@ -1,4 +1,11 @@
-//! Repository-only durable fixture backed by one object's SQLite storage.
+//! The production Durable Object store: one line's session store in its
+//! object's synchronous SQLite storage, reached through a host SQL function.
+//!
+//! Cloudflare bounds each object's SQLite storage at 10 GB and each string,
+//! BLOB or row at 2 MB. Object bytes are written in [`wasm_chunks`] rows, feed
+//! records are capped by `MAX_FEED_RECORD_BYTES` and trimmed after, never
+//! inside, the write that published them, and the logical bounds below leave
+//! the remaining quota to indexes, receipts and transaction overhead.
 
 use plakous_agent::internal::{
     LineId, LineJobTerminal, LineRecord, LineTerminalsReceipt, RecordLineJobTerminals,
@@ -7,27 +14,43 @@ use plakous_agent::internal::{
 use super::*;
 
 type Result<T> = std::result::Result<T, SessionStoreError>;
-const FIXTURE_LAYOUT: i64 = 1;
+/// The object's own layout marker, persisted as `session_sql_proof`.
+const LAYOUT: i64 = 1;
+/// The documented per-object SQLite storage quota.
+const OBJECT_QUOTA_BYTES: u64 = 10 * 1000 * 1000 * 1000;
+const MAX_OBJECT_BYTES: usize = 256 * 1024 * 1024;
 
-struct ProofStore {
+// Every bounded row fits the platform's row limit with room for its key
+// columns, and the retained logical state of one line, objects plus a full
+// feed window, stays under a quarter of the object's quota.
+const _: () = assert!(sql::cell_fits(wasm_chunks::CHUNK_BYTES + 1024));
+const _: () = assert!(sql::cell_fits(
+    plakous_agent::internal::MAX_FEED_RECORD_BYTES + 1024
+));
+const _: () = assert!(
+    (MAX_OBJECT_BYTES as u64 + plakous_agent::internal::MAX_FEED_BYTES_PER_SESSION) * 4
+        < OBJECT_QUOTA_BYTES
+);
+
+struct DurableObjectSqlStore {
     connection: Connection,
-    clock: ProofClock,
+    clock: DurableObjectClock,
     limits: MemoryStoreLimits,
 }
 
-struct ProofClock {
+struct DurableObjectClock {
     runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
     domain: LeaseDomain,
 }
 
-impl LeaseClock for ProofClock {
+impl LeaseClock for DurableObjectClock {
     fn now(&self) -> Result<LeaseInstant> {
         let now = self.runtime.now();
         LeaseInstant::new(self.domain, now.as_secs(), now.subsec_nanos())
     }
 }
 
-pub(in crate::sessions) fn open_sql_test_backend(
+pub(in crate::sessions) fn open_wasm_sql_backend(
     runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
     host: js_sys::Function,
     seed: Option<&str>,
@@ -37,18 +60,16 @@ pub(in crate::sessions) fn open_sql_test_backend(
         let domain = admit_instance(sql)?;
         Ok((domain, admit_seed(sql, seed)?))
     })?;
-    let store = Arc::new(ProofStore {
+    let store = Arc::new(DurableObjectSqlStore {
         connection,
-        clock: ProofClock { runtime, domain },
-        // This fixture holds one line. Keep its logical hard bounds well
-        // below the platform quota to leave room for feed, indexes and
-        // transaction overhead as well as authoritative settlement writes.
+        clock: DurableObjectClock { runtime, domain },
+        // One object holds one line: one session and one branch.
         limits: MemoryStoreLimits::new(
             NonZeroUsize::MIN,
             NonZeroUsize::MIN,
-            fixture_bound(8_192),
-            fixture_bound(131_072),
-            fixture_bound(256 * 1024 * 1024),
+            bound(8_192),
+            bound(131_072),
+            bound(MAX_OBJECT_BYTES),
             MemoryStoreLimits::default().max_page_size(),
         ),
     });
@@ -105,7 +126,7 @@ fn admit_seed(sql: &Connection, seed: Option<&str>) -> Result<Option<String>> {
     Ok(Some(seed.to_owned()))
 }
 
-const fn fixture_bound(value: usize) -> NonZeroUsize {
+const fn bound(value: usize) -> NonZeroUsize {
     match NonZeroUsize::new(value) {
         Some(bound) => bound,
         None => unreachable!(),
@@ -114,7 +135,7 @@ const fn fixture_bound(value: usize) -> NonZeroUsize {
 
 fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
     // Native admission can build a reference catalog in a separate bundled
-    // SQLite connection. This fixture has only the supplied storage handle.
+    // SQLite connection. This store has only the supplied storage handle.
     // Check our own markers without treating host-owned tables as our schema.
     let fresh = !sql
         .one(
@@ -136,7 +157,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
         ).map_err(map_sqlite)?;
         sql.run(
             "INSERT INTO session_sql_proof VALUES(1,?1,zeroblob(8))",
-            bind![FIXTURE_LAYOUT],
+            bind![LAYOUT],
         )
         .map_err(map_sqlite)?;
     }
@@ -147,7 +168,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
         )
         .map_err(map_sqlite)?;
-    if version != FIXTURE_LAYOUT {
+    if version != LAYOUT {
         return Err(SessionStoreError::UnsupportedSchema);
     }
     require_readable_objects(sql, true)?;
@@ -191,7 +212,7 @@ fn admit_instance(sql: &Connection) -> Result<LeaseDomain> {
     Ok(domain)
 }
 
-impl ProofStore {
+impl DurableObjectSqlStore {
     fn trim_feed(&self, session: SessionId) {
         let _ = feed::trim_batches(
             &mut self.connection.clone(),
@@ -217,7 +238,7 @@ fn unsupported<T: Send>() -> StoreFuture<'static, T> {
     Box::pin(async { Err(SessionStoreError::BackendUnavailable) })
 }
 
-impl SessionStore for ProofStore {
+impl SessionStore for DurableObjectSqlStore {
     fn lease_now(&self) -> Result<LeaseInstant> {
         self.clock.now()
     }

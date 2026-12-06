@@ -1092,11 +1092,6 @@ def validate_test_hook_methods(root: Path) -> list[str]:
             "with_retained_jobs_for_test",
             'feature = "test-support"',
         ),
-        (
-            "crates/plakous/src/sessions/backend.rs",
-            "open_wasm_sql_fixture",
-            'all(target_arch = "wasm32", feature = "wasm-sql-test")',
-        ),
     )
     errors = []
     for relative, method, condition in checks:

@@ -51,7 +51,7 @@ impl AgentSessions {
         &self,
         request: CreateSessionRequest,
     ) -> Result<CreateSessionOutcome, AgentSessionsError> {
-        #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+        #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
         if self.wasm_line_seed.is_some() {
             return Err(super::wasm_line::seed_conflict());
         }

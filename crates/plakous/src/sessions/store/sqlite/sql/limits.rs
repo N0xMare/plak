@@ -8,7 +8,7 @@ const MAX_SQL: usize = 100_000;
 const MAX_BINDINGS: usize = 100;
 pub(super) const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
-pub(super) const fn cell_fits(payload: usize) -> bool {
+pub(in super::super) const fn cell_fits(payload: usize) -> bool {
     payload <= MAX_VALUE
 }
 

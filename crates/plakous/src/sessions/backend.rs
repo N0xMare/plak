@@ -21,35 +21,35 @@ pub struct SessionBackend {
     store: Arc<dyn SessionStore>,
     durability: RuntimeDurability,
     drivers: Arc<DriverRegistry>,
-    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     pub(super) wasm_line_seed: Option<String>,
 }
 
 impl SessionBackend {
-    /// Opens the repository's synchronous durable SQL session fixture.
-    /// Its external Worker supplies a callable JS function; the connection,
+    /// Opens the Durable Object SQLite session store behind `host`, the
+    /// object's synchronous SQL function. Each open starts a new durable
+    /// generation and fences every handle of earlier ones. The connection,
     /// registry handle, and SQL value types stay private.
     ///
     /// # Errors
-    /// Returns a redacted refusal if this fixture cannot admit its SQL store.
-    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
-    #[doc(hidden)]
-    pub fn open_wasm_sql_fixture(
+    /// Returns a redacted refusal if the object's SQL store cannot be admitted.
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+    pub fn open_wasm_sql(
         runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
         host: js_sys::Function,
     ) -> Result<Self, AgentSessionsError> {
         Self::open_wasm_line(runtime, host, None)
     }
 
-    /// Opens a new line reserved for the commitment already recorded by the
-    /// owning tree, or reopens a line with that exact reservation. Only the
-    /// trusted host supplies this argument, never the history sender.
+    /// [`Self::open_wasm_sql`] for a new line reserved for the commitment
+    /// already recorded by the owning tree, or a reopen of a line with that
+    /// exact reservation. Only the trusted host supplies this argument, never
+    /// the history sender.
     ///
     /// # Errors
     /// Refuses an invalid/conflicting reservation or a store that cannot open.
-    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
-    #[doc(hidden)]
-    pub fn open_seeded_wasm_sql_fixture(
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+    pub fn open_seeded_wasm_sql(
         runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
         host: js_sys::Function,
         recorded_seed: &str,
@@ -57,14 +57,43 @@ impl SessionBackend {
         Self::open_wasm_line(runtime, host, Some(recorded_seed))
     }
 
-    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    /// Former name of [`Self::open_wasm_sql`]; kept until the Worker host
+    /// moves to it.
+    ///
+    /// # Errors
+    /// See [`Self::open_wasm_sql`].
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+    #[doc(hidden)]
+    pub fn open_wasm_sql_fixture(
+        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+        host: js_sys::Function,
+    ) -> Result<Self, AgentSessionsError> {
+        Self::open_wasm_sql(runtime, host)
+    }
+
+    /// Former name of [`Self::open_seeded_wasm_sql`]; kept until the Worker
+    /// host moves to it.
+    ///
+    /// # Errors
+    /// See [`Self::open_seeded_wasm_sql`].
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+    #[doc(hidden)]
+    pub fn open_seeded_wasm_sql_fixture(
+        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+        host: js_sys::Function,
+        recorded_seed: &str,
+    ) -> Result<Self, AgentSessionsError> {
+        Self::open_seeded_wasm_sql(runtime, host, recorded_seed)
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     fn open_wasm_line(
         runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
         host: js_sys::Function,
         seed: Option<&str>,
     ) -> Result<Self, AgentSessionsError> {
         let (store, wasm_line_seed) =
-            super::store::open_sql_test_backend(runtime, host, seed).map_err(store_error)?;
+            super::store::open_wasm_sql_backend(runtime, host, seed).map_err(store_error)?;
         let mut backend = Self::from_store(store, RuntimeDurability::Required);
         backend.wasm_line_seed = wasm_line_seed;
         Ok(backend)
@@ -388,7 +417,7 @@ impl SessionBackend {
             store,
             durability,
             drivers: Arc::new(DriverRegistry::default()),
-            #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed: None,
         }
     }

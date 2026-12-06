@@ -829,22 +829,25 @@ returns `BackendBusy`. Queue, slow-job and disconnect diagnostics are
 content-free. Exact-head status reads authenticate metadata and obligation paths
 only, not history or deletion/reopen authority.
 
-The repository-only Durable Object fixture advances a durable generation at
+The Durable Object store (`sessions-wasm-sql`) advances a durable generation at
 instance admission. In the same transaction it retires the predecessor's lease
 tokens without publishing a release or resetting branch fences. Mutations
 MUST verify the current generation in their write transaction. A replacement
 can acquire the head without waiting on the predecessor's clock and recovers
 interrupted work under §5.5; takeover does not authorize another paid dispatch.
 
-The fixture stores checkpoint object payloads as bounded, ordered chunks in the
+It stores checkpoint object payloads as bounded, ordered chunks in the
 same transaction as object and checkpoint publication. Chunking does not change
 the canonical bytes, content address or digest. Reads MUST reject missing,
 extra or corrupt chunks before accepting an object. Reclaim removes chunks
 without a published object without altering retained authority or logical capacity
-accounting. Settlement and recovery retain their separate admission reserves;
-the fixture sets logical bounds below the platform quota to leave storage
-headroom for metadata and publication. The fixture layout is not a native
-schema or runtime epoch.
+accounting. Settlement and recovery retain their separate admission reserves.
+Its logical bounds (one session and branch, 256 MiB of object bytes) plus a
+full feed window stay under a quarter of the 10 GB object quota, and every
+chunk and feed record fits the 2 MB row limit, both checked at compile time.
+Feed trim runs after, never inside, the publishing write and its failure is
+ignored, so retention never blocks settlement. Its layout marker is not a
+native schema or runtime epoch.
 
 Failed operations emit redacted SQLite or static error categories. Expected
 absence reads optionally; unexpected missing rows mean corruption. Bounded
@@ -7757,12 +7760,12 @@ manifest defines the combined `full` closure. Hidden Unix child seal/reap is
 feature-independent; worker shutdown requires composition. Neither is supported
 API.
 
-The hidden repository-only `wasm-sql-test` fixture requires durability and
-fences predecessors by durable generation (§5.2). It does not perform
+The Durable Object store of `sessions-wasm-sql` (alias `wasm-sql-test`)
+requires durability and fences predecessors by durable generation (§5.2). It does not perform
 same-store fork or rebind, child retirement, line job terminal recording or
 store shutdown. It reclaims released objects only under pressure or on
 explicit reclaim; the Line object schedules reclaim after prune or delete.
-A hosted fork or new-line rebind seeds a separate fixture store from
+A hosted fork or new-line rebind seeds a separate line store from
 portable history (§5.10); the destination accepts only the seed recorded
 by its owning tree.
 

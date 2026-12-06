@@ -17,7 +17,7 @@ gateway-binding-proof = ["plakous/gateway-client", "plakous/anthropic", "plakous
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 js-sys = "=0.3.106"
 plakd-core = { path = "../../crates/hosting/plakd-core" }
-plakous = { path = "../../crates/plakous", default-features = false, features = ["openai", "store", "wasm-sql-test"] }
+plakous = { path = "../../crates/plakous", default-features = false, features = ["openai", "sessions-wasm-sql"] }
 plakous-host-protocol = { path = "../../crates/hosting/host-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

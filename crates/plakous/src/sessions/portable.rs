@@ -43,7 +43,7 @@ impl PortableSessionHistory {
     #[cfg(any(
         test,
         feature = "test-support",
-        all(target_arch = "wasm32", feature = "wasm-sql-test")
+        all(target_arch = "wasm32", feature = "sessions-wasm-sql")
     ))]
     #[doc(hidden)]
     pub fn line_seed_digest(

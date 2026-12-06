@@ -103,10 +103,10 @@ emulate the Durable Object storage engine.
 The durable report counts SQL port calls, excluding the host's `changes()`
 lookups and fixture assertions, and reports SQLite's live database size.
 
-Only the hidden Wasm test feature uses the synchronous JS receiver. It does
-not support session retention (history pruning or deletion), archive, fork,
-rebind, or store shutdown. It does not import a native SQLite file or change
-the native file format.
+Only `sessions-wasm-sql` uses the synchronous JS receiver. Its store does not
+support fork, rebind, child retirement, line job terminals, or store
+shutdown. It does not import a native SQLite file or change the native file
+format.
 It also checks that an unpolled request and a foreign route do not dispatch.
 A second run tests that an HTTP 429 with an HTTP-date Retry-After delays the
 next dispatch by about three seconds or more. The malformed and truncated

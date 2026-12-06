@@ -315,9 +315,9 @@ impl DurableProof {
         let runtime = Arc::new(WorkerRuntime::new());
         let backend = match seed {
             Some(seed) => {
-                SessionBackend::open_seeded_wasm_sql_fixture(runtime.clone(), host.clone(), &seed)
+                SessionBackend::open_seeded_wasm_sql(runtime.clone(), host.clone(), &seed)
             }
-            None => SessionBackend::open_wasm_sql_fixture(runtime.clone(), host.clone()),
+            None => SessionBackend::open_wasm_sql(runtime.clone(), host.clone()),
         };
         let sessions = backend
             .and_then(AgentSessions::new)
@@ -586,10 +586,8 @@ async fn durable(
             *interrupted.borrow_mut() = Some(session);
             return Ok(serde_json::json!({"locator": cut.to_string()}));
         }
-        let replacement = AgentSessions::new(SessionBackend::open_wasm_sql_fixture(
-            runtime.clone(),
-            host,
-        )?)?;
+        let replacement =
+            AgentSessions::new(SessionBackend::open_wasm_sql(runtime.clone(), host)?)?;
         // In the journal case, let the replacement supersede the old reader;
         // a deliberate operator cancel would stop the producer, not reset it.
         if !journal {
@@ -677,7 +675,7 @@ async fn durable(
         let hold = sessions
             .hold_branch(&SessionOperationId::new("worker-hold")?, locator)
             .await?;
-        let _replacement = SessionBackend::open_wasm_sql_fixture(runtime, host)?;
+        let _replacement = SessionBackend::open_wasm_sql(runtime, host)?;
         let Err(error) = hold.release().await else {
             return Err("stale instance unexpectedly released a lease".into());
         };

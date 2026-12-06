@@ -66,6 +66,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "runner",
         "runner-protocol",
         "sessions-sqlite",
+        "sessions-wasm-sql",
         "store",
         "test-support",
         "wasm-sql-test",

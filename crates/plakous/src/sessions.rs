@@ -424,7 +424,7 @@ pub struct AgentSessions {
     feed: Arc<feed::FeedNotifier>,
     interrupt: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     subordinate: bool,
-    #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+    #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     wasm_line_seed: Option<String>,
 }
 
@@ -437,7 +437,7 @@ mod open;
 pub use open::OpenVerification;
 mod reads;
 mod recovery;
-#[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+#[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
 mod wasm_line;
 
 impl AgentSessions {
@@ -447,7 +447,7 @@ impl AgentSessions {
     ///
     /// Returns a typed failure if the private runtime cannot be composed.
     pub fn new(backend: SessionBackend) -> Result<Self, AgentSessionsError> {
-        #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+        #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
         let wasm_line_seed = backend.wasm_line_seed.clone();
         let (backend, durability, drivers) = backend.into_parts();
         let feed = Arc::new(feed::FeedNotifier::default());
@@ -464,7 +464,7 @@ impl AgentSessions {
             feed,
             interrupt: None,
             subordinate: false,
-            #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed,
         })
     }
@@ -490,7 +490,7 @@ impl AgentSessions {
             feed: Arc::clone(&self.feed),
             interrupt,
             subordinate,
-            #[cfg(all(target_arch = "wasm32", feature = "wasm-sql-test"))]
+            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed: self.wasm_line_seed.clone(),
         }
     }
