@@ -208,7 +208,6 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "runner", "plakous-runner/native"),
     ("plakd", "test-support", "plakous-host-protocol/test-support"),
     ("plakd", "test-support", "plakd-core/test-support"),
-    ("plakd", "jj", "plakd-core/jj"),
     ("plakd", "maintainer", "plakd-core/maintainer"),
     ("plakd-core", "test-support", "plakous/test-support"),
     ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
@@ -249,7 +248,12 @@ EXCLUDED_CLOSURE_PACKAGES = {
         *REPOSITORY_ONLY_PACKAGES,
         *MCP_SERVER_FIXTURE_DEPS,
     ),
-    ("plakd", ("maintainer",)): (*REPOSITORY_ONLY_PACKAGES, *MCP_SERVER_FIXTURE_DEPS),
+    ("plakd", ("maintainer",)): (
+        "jj-lib",
+        "gix",
+        *REPOSITORY_ONLY_PACKAGES,
+        *MCP_SERVER_FIXTURE_DEPS,
+    ),
     ("plakous", ("full",)): (
         "aws-lc-rs",
         "aws-lc-sys",

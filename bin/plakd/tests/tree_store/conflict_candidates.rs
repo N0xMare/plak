@@ -10,19 +10,13 @@ use plakd::test_hooks::contracts::orchestration::{
     },
     tree::{CandidateKind, ProductAgentTree, TreeStore},
 };
-#[cfg(feature = "jj")]
-use plakd::test_hooks::contracts::workspace::vcs_fixtures::jj_available;
 use plakd::test_hooks::contracts::workspace::{
     occupancy_vcs::{AdoptFailure, SystemVcs},
-    vcs_fixtures::{git_repo, jj_repo},
+    vcs_fixtures::{git_repo, jj_available, jj_repo},
 };
 use std::{path::Path, process::Command};
 
-const BACKENDS: &[bool] = if cfg!(feature = "jj") {
-    &[false, true]
-} else {
-    &[false]
-};
+const BACKENDS: &[bool] = &[false, true];
 
 struct Fixture {
     repo: tempfile::TempDir,
@@ -173,7 +167,6 @@ fn git(path: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-#[cfg(feature = "jj")]
 fn jj_log(path: &Path, revision: &str, template: &str) -> String {
     jj(
         path,
@@ -189,7 +182,6 @@ fn jj_log(path: &Path, revision: &str, template: &str) -> String {
     )
 }
 
-#[cfg(feature = "jj")]
 fn jj(path: &Path, args: &[&str]) -> String {
     let out = Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
         .current_dir(path)
@@ -212,7 +204,6 @@ fn jj(path: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-#[cfg(feature = "jj")]
 fn jj_make_conflict(path: &Path, name: &str) {
     jj(path, &["status"]);
     let base = jj_log(path, "@", "commit_id");
@@ -704,7 +695,6 @@ fn a_live_resolver_keeps_its_sources_workspace_referenced() {
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_conflict_pin_leaves_the_target_and_acceptance_keeps_first_class_conflicts() {
     assert!(
         jj_available(),
@@ -773,7 +763,6 @@ fn jj_conflict_pin_leaves_the_target_and_acceptance_keeps_first_class_conflicts(
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_mixed_binary_conflict_is_not_pinned() {
     let mut f = Fixture::with_binary(true, true);
     let error = f
@@ -791,18 +780,15 @@ fn jj_mixed_binary_conflict_is_not_pinned() {
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_resolver_mint_keeps_dirty_target_ancestry_independent() {
     check_jj_resolver_ancestry(false);
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_resolver_mint_keeps_clean_target_ancestry_independent() {
     check_jj_resolver_ancestry(true);
 }
 
-#[cfg(feature = "jj")]
 fn check_jj_resolver_ancestry(clean: bool) {
     let mut f = Fixture::new(true);
     if clean {
@@ -840,7 +826,6 @@ fn check_jj_resolver_ancestry(clean: bool) {
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_explicit_acceptance_refuses_new_native_conflicts_outside_resolver_paths() {
     let mut f = Fixture::new(true);
     let conflict = f.conflict();
@@ -859,7 +844,6 @@ fn jj_explicit_acceptance_refuses_new_native_conflicts_outside_resolver_paths() 
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_resolver_with_raw_markers_in_a_resolved_file_requires_acceptance() {
     let mut f = Fixture::new(true);
     let conflict = f.conflict();
@@ -885,7 +869,6 @@ fn jj_resolver_with_raw_markers_in_a_resolved_file_requires_acceptance() {
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_revert_refuses_missing_or_changed_provenance() {
     for missing in [true, false] {
         let mut f = Fixture::new(true);
@@ -933,7 +916,6 @@ fn jj_revert_refuses_missing_or_changed_provenance() {
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_revert_restores_the_native_conflict_resolved_by_adoption() {
     let mut f = Fixture::new(true);
     jj_make_conflict(f.repo.path(), "OTHER.txt");
@@ -982,7 +964,6 @@ fn jj_revert_restores_the_native_conflict_resolved_by_adoption() {
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_revert_refuses_to_undo_a_later_resolution_of_the_adopted_conflict() {
     let mut f = Fixture::new(true);
     let conflict = f.conflict();
@@ -1067,7 +1048,6 @@ fn reverting_a_conflict_or_resolver_restores_source_readoptability_and_both_base
 }
 
 #[test]
-#[cfg(feature = "jj")]
 fn jj_revert_restores_exact_prior_tree_and_preserves_provenance() {
     assert!(jj_available(), "real jj is required for this law");
     let mut f = Fixture::new(true);

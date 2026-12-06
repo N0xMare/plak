@@ -138,20 +138,17 @@ The binary ID is the executable identity used by build checks and host upgrades.
 
 To update later, pull the source and repeat `just install release` (or the Cargo
 commands). Existing processes keep their immutable installed image until
-restarted or upgraded through the host. Default builds
-include the Git CLI backend only; release tarballs also omit JJ. Add
-`--features plakd/jj` to enable native JJ alongside Git (maintainer builds
-already enable it). To add native JJ to the default product:
+restarted or upgraded through the host. Every build
+supports Git and JJ checkouts:
 
 ```sh
-cargo build --locked --release -p plakd --features plakd/jj
+cargo build --locked --release -p plakd
 cargo build --locked --release -p plakous-js-runtime -p plakous-py-worker
 ```
 
-Without that extra feature the default product is Git-only. The root
-workspace's default member is only `plakd`; build both workers separately. Native
-JJ workspace operations do not require the `jj` executable; the Git CLI backend
-requires `git`.
+The root workspace's default member is only `plakd`; build both workers
+separately. Git checkouts require `git`; JJ checkouts require `jj` 0.45
+through 0.47 on PATH.
 
 ## Uninstall
 

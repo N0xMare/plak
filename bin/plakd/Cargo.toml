@@ -105,8 +105,7 @@ required-features = ["test-support"]
 
 [features]
 default = ["web"]
-jj = ["plakd-core/jj"]
-maintainer = ["jj", "web", "plakd-core/maintainer"]
+maintainer = ["web", "plakd-core/maintainer"]
 # The supported web endpoint (`plakd host --web`): HTTP/1.1 and WebSocket on a
 # private listener, the web UI's static files.
 web = [

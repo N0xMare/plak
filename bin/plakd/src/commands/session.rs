@@ -19,9 +19,7 @@ pub(crate) use attached::{
 };
 
 pub use binding::seed_new_session_binding;
-pub(crate) use binding::{
-    ROOT_BINDING_REMEDY, resolve_api_composition, seed_new_session_binding_on,
-};
+pub(crate) use binding::{ROOT_BINDING_REMEDY, resolve_api_composition};
 
 pub use delete::confirm_session_mutation;
 #[cfg(test)]

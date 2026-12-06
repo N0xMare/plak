@@ -1168,7 +1168,6 @@ fn new_record(
         None,
         false,
         None,
-        Some(validated.probe.as_ref()),
     )
     .map_err(|_| binding(BindingRefusalKind::ModelUnavailable))?;
     record.account_choices = filled.choices;

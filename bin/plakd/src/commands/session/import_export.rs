@@ -460,24 +460,7 @@ fn import_host_config(
     };
     let mut fallback = record.clone();
     fallback.target_selection = product_config::ProductTargetSelection::Native;
-    let paths = services.paths()?;
-    let context = if record.runner.is_some() {
-        paths.for_remote_workspace(&record.workspace_root)
-    } else {
-        paths.for_workspace(&record.workspace_root)
-    };
-    let roots = services.state_roots_on(
-        &context,
-        record
-            .runner
-            .as_ref()
-            .map_or("local", |runner| runner.runner_id.as_str()),
-    )?;
-    super::binding::seed_new_session_binding_on(
-        &mut fallback,
-        root,
-        roots.workspace_probe().as_ref(),
-    )?;
+    super::binding::seed_new_session_binding(&mut fallback, root)?;
     if fallback.account != record.account
         || fallback.model != record.model
         || fallback.effort != record.effort

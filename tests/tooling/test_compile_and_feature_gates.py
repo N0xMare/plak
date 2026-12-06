@@ -969,11 +969,12 @@ class FeatureGateTests(unittest.TestCase):
             )
         self.assertEqual(feature_gate.feature_sets(features)[-1], ("full", ("full",), False))
 
-    def test_maintainer_feature_enables_opt_in_jj(self) -> None:
+    def test_maintainer_feature_has_no_jj_library(self) -> None:
         manifests = feature_gate.load_workspace_manifests()
         self.assertNotIn("maintainer", manifests["plakous"]["features"])
+        self.assertNotIn("jj", manifests["plakd"]["features"])
         self.assertEqual(
-            manifests["plakd"]["features"]["maintainer"], ["jj", "web", "plakd-core/maintainer"]
+            manifests["plakd"]["features"]["maintainer"], ["web", "plakd-core/maintainer"]
         )
         self.assertIn("maintainer", feature_gate.optional_features(manifests["plakd"]))
 

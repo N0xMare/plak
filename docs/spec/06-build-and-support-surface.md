@@ -129,7 +129,7 @@ or interpreter; sidecars retain evaluator engines. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
 implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
-inventory, including default-web and optional native JJ.
+inventory, including default-web.
 
 Provider selectors enable only their wire families; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
@@ -139,8 +139,8 @@ The facade's optional `runner` integration selects `plakous-runner/native`
 and is included in `full`. Without that native feature, `plakous-runner`
 has empty defaults and exposes only the portable `protocol` module.
 
-No-JJ product handles colocated repos as Git with diagnostics; JJ-only
-refuses. Git support is always present in the product; native JJ is optional.
+Git and JJ support are always present in the product; each drives its own
+CLI.
 Source builds without web reject the web host capability.
 No product terminal UI, clipboard, or application client ships.
 Each package declares its own features, including UUID uses in tests;
@@ -411,20 +411,12 @@ Accept dependencies only for clear correctness, interoperability or
 maintenance benefit; review MSRV, security, licensing and feature cost,
 including defaults. Default JWT verification shares ring for RS256/ES256,
 not signing. An alternate provider must be installed before first use;
-AWS-LC and RSA crates are excluded. Native JJ uses Git without Watchman
-and hides repo/async machinery behind its port. A matching `gix` dependency
-with defaults disabled supplies local object and exact private ref access without
-exposing Git types on the workspace port. The JJ feature uses its existing
-Rayon dependency directly (MIT or Apache-2.0, upstream MSRV 1.80) for a
-bounded read-only stat pool that joins inside the calling job. It adds no
-dependency to the Git-only release closure. It also uses JJ's existing Prost
-codec directly (Apache-2.0, upstream MSRV 1.85) to read pinned tree-state
-records without initializing them. Each native request runs as one
-bounded blocking job; a started mutation finishes even if the caller drops
-its future. Plak does not depend directly on `pollster`. Support the library
-minor and two preceding CLI minors; on a bump update pins/guide and test
-the extremes. The opt-in compatibility lane covers all three, including a
-checkout written with the previous library minor's CLI.
+AWS-LC and RSA crates are excluded. JJ support adds no Rust dependency:
+workspaces drive the `jj` CLI, and each request runs as one bounded
+blocking job that finishes even if the caller drops its future. Support
+three CLI minors; on a bump update the supported range, pins and guide and
+test the extremes. The opt-in compatibility lane covers all three, including
+a checkout written with the previous minor's CLI.
 
 The facade owns the MCP client and the native file, process, and web packs.
 MCP uses the service-process seam for stdio and the shared HTTP stack for

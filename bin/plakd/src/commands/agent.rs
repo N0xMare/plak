@@ -137,14 +137,9 @@ pub(crate) fn new_agent_record(
     effort: Option<ReasoningEffort>,
     effort_explicit: bool,
     composition: Option<product_config::ProductCompositionSelection>,
-    workspace_probe: Option<&dyn plakous::tools::WorkspaceProbe>,
 ) -> CliResult<product_sessions::SessionRecord> {
     let mut record = product_sessions::SessionRecord::new(cwd);
-    if let Some(probe) = workspace_probe {
-        super::session::seed_new_session_binding_on(&mut record, cfg, probe)?;
-    } else {
-        seed_new_session_binding(&mut record, cfg)?;
-    }
+    seed_new_session_binding(&mut record, cfg)?;
     if let Some(account) = &account {
         record.account = Some(account.to_string());
     } else if provider.is_some() || platform.is_some() || wire.is_some() {
@@ -354,7 +349,6 @@ pub(crate) fn run_agent_after_admission(
                 effort,
                 effort_explicit,
                 composition,
-                None,
             )?;
             record.account_choices = choices;
             crate::admission::admit_session(&record)?;

@@ -456,27 +456,20 @@ that answer does not claim the child has stopped.
 
 ## git and jj
 
-Release tarballs and default source builds use Git copies. In a colocated
-repository (`.jj` and `.git`), a Git-only build reports this choice in
-`plakd doctor` and once in a new session. A JJ-only repository is refused with
-`this build has no jj support; use a build with the jj feature`.
-
-Enable `plakd/jj` for native JJ support (included in maintainer builds). When
-enabled, `.jj` takes precedence over `.git`. Workspace operations use `jj-lib`
-in process and do not require the `jj` executable. See
-[custom builds](getting-started.md#build).
+Every build supports both. `.jj` takes precedence over `.git`, so a colocated
+repository uses JJ workspaces. JJ workspace operations run the `jj` executable
+found on PATH; Git ones run `git`.
 
 - An operation that leaves the checkout tree unchanged need not stale the
-  copy. If the repository has divergent operation heads or a rewrite stales
-  the copy, plakd returns `workspace_recovery_required` and preserves modified
-  and untracked files. Inspect and integrate the operations with JJ; plakd does
-  not reconcile or reset the checkout automatically.
-- Dirty checks do not snapshot your files. A checkout that cannot be proved
-  clean—for example, a sparse checkout or one with unexplained files—may be
-  shown as dirty.
+  copy. If a rewrite stales the copy, plakd returns
+  `workspace_recovery_required` and preserves modified and untracked files.
+  Inspect and update the copy with JJ; plakd does not update or reset the
+  checkout automatically.
+- A JJ dirty check records the working copy as any `jj` command does. A
+  checkout whose state cannot be read is shown as dirty.
 - Do not run `jj git init` inside a plakd-minted copy: that creates a separate
   repository instead of a workspace of the launch repository.
-- Native operations support JJ CLI minors 0.45 through 0.47 (library 0.47.1).
+- Workspace operations support JJ CLI minors 0.45 through 0.47.
   Human JJ commands remain usable; immutable candidate pins do not create JJ bookmarks
   or tags that change normal rewrite rules.
 

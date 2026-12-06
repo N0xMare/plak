@@ -1,22 +1,6 @@
 use super::*;
 
 #[test]
-fn doctor_explains_colocated_git_selection_without_jj() {
-    if crate::build_identity::JJ_ENABLED {
-        return;
-    }
-    let directory = tempfile::tempdir().unwrap();
-    fs::create_dir(directory.path().join(".jj")).unwrap();
-    let check = cwd_check(Ok(directory.path().to_path_buf()));
-    assert_eq!(check.severity, Severity::Error);
-    assert!(check.remediation.unwrap().contains("jj feature"));
-    fs::create_dir(directory.path().join(".git")).unwrap();
-    let check = cwd_check(Ok(directory.path().to_path_buf()));
-    assert_eq!(check.severity, Severity::Ok);
-    assert!(check.detail.contains("using git copies"));
-}
-
-#[test]
 fn doctor_reports_old_telemetry_files_without_modifying_them()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

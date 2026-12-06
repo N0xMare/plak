@@ -16,7 +16,6 @@ pub(crate) trait Placement: Send + Sync {
 pub(crate) struct Validated {
     pub workspace: PathBuf,
     pub runner: Option<crate::hosted::sessions::RunnerDisplay>,
-    pub probe: std::sync::Arc<dyn plakous::tools::WorkspaceProbe>,
 }
 
 pub(super) struct RegistryPlacement {
@@ -44,17 +43,9 @@ impl Placement for RegistryPlacement {
                 workspace_root: bound.root.clone().into(),
                 workspace_cwd: bound.cwd.into(),
             });
-        let probe = bound.services.map_or_else(
-            || {
-                std::sync::Arc::new(plakous::tools::LocalWorkspaceProbe)
-                    as std::sync::Arc<dyn plakous::tools::WorkspaceProbe>
-            },
-            |services| services.workspace_probe(),
-        );
         Ok(Validated {
             workspace: PathBuf::from(bound.root),
             runner: display,
-            probe,
         })
     }
 }
@@ -158,7 +149,6 @@ impl LocalPlacement {
         Ok(Validated {
             workspace: resolved,
             runner: None,
-            probe: std::sync::Arc::new(plakous::tools::LocalWorkspaceProbe),
         })
     }
 }
