@@ -265,6 +265,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 }
 
+pub(super) fn seeded_root(tree: &ProductAgentTree, id: &str) -> Result<bool> {
+    Ok(id == tree.root_agent_id && genesis_context(tree)?.seed.is_some())
+}
+
 fn genesis_context(tree: &ProductAgentTree) -> Result<GenesisContext> {
     let genesis = tree
         .operations()
