@@ -68,7 +68,16 @@ fn uplink_channel_cap_accepts_only_whole_numbers_in_range() {
     for (value, cap) in [("1", 1), ("96", 96), ("128", 128)] {
         assert_eq!(channel_cap(Some(OsStr::new(value))), cap, "{value}");
     }
-    for value in ["0", "129", "-1", "", " 8", "8.0", "lots", "18446744073709551616"] {
+    for value in [
+        "0",
+        "129",
+        "-1",
+        "",
+        " 8",
+        "8.0",
+        "lots",
+        "18446744073709551616",
+    ] {
         assert_eq!(channel_cap(Some(OsStr::new(value))), 32, "{value:?}");
     }
     assert_eq!(channel_cap(Some(OsStr::from_bytes(b"\xff8"))), 32);
