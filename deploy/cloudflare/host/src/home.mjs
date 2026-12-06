@@ -8,6 +8,7 @@ const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
 const LIVE_BATCH_BYTES = 64 * 1024;
 const LIVE_STREAM_LIMIT = 64;
+const LINE_OWNER_LIMIT = 256;
 const ENCODER = new TextEncoder();
 const RETRY_MS = 2_000;
 const now = () => BigInt(Date.now());
@@ -56,6 +57,7 @@ export class Home extends DurableObject {
     #activation;
     #wire;
     #liveDeltas = new Map();
+    #lineOwners = new Map();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -214,6 +216,9 @@ export class Home extends DurableObject {
                 for (const [key, batch] of this.#liveDeltas) {
                     if (batch.tree === frame.stream.src) this.#liveDeltas.delete(key);
                 }
+                for (const key of this.#lineOwners.keys()) {
+                    if (JSON.parse(key)[0] === frame.stream.src) this.#lineOwners.delete(key);
+                }
             }
             for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
             this.#wire.refresh(frame.stream.src.slice(5), true);
@@ -221,19 +226,44 @@ export class Home extends DurableObject {
         return { kind };
     }
 
-    /** A live observation is not durable evidence. W15 repairs gaps with a Tree snapshot. */
+    /**
+     * Whether `tree` owns `line`: asked of the Tree once and kept until the
+     * line or tree closes, so a streaming line never wakes its Tree. A
+     * refusal or failed check is asked again with the next batch.
+     */
+    #owns(key, tree, line) {
+        let owned = this.#lineOwners.get(key);
+        if (owned) return owned;
+        if (this.#lineOwners.size >= LINE_OWNER_LIMIT) {
+            this.#lineOwners.delete(this.#lineOwners.keys().next().value);
+        }
+        owned = objectStub(this.env.TREE, tree).hasLine(line).then(found => found === true, () => false);
+        this.#lineOwners.set(key, owned);
+        owned.then(found => {
+            if (!found && this.#lineOwners.get(key) === owned) this.#lineOwners.delete(key);
+        });
+        return owned;
+    }
+
+    /**
+     * A Line's live text, sent directly by the Line. A live observation is
+     * not durable evidence. W15 repairs gaps with a Tree snapshot.
+     */
     async projectDeltas({ proto, stream, revision, body }) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (proto > 1) return { kind: "retry_later" };
-        const tree = stream?.src;
-        const { line, deltas } = body ?? {};
+        const line = stream?.src;
+        const { tree, deltas } = body ?? {};
         if (proto !== 1 || stream?.dst !== "home"
             || typeof tree !== "string" || !tree.startsWith("tree:") || tree.length <= 5 || tree.length > 64
             || typeof line !== "string" || !line.startsWith("line:") || line.length <= 5 || line.length > 64
             || !Number.isSafeInteger(revision) || revision <= 0
             || !Array.isArray(deltas) || deltas.length > 32) return { kind: "refused" };
         const key = liveKey(tree, line);
+        const owned = this.#owns(key, tree, line);
+        // A closure while the check was pending also refuses.
+        if (!await owned || this.#lineOwners.get(key) !== owned) return { kind: "refused" };
         const previous = this.#liveDeltas.get(key);
         if (previous && revision <= previous.revision) return { kind: "unchanged" };
         this.#liveDeltas.delete(key);
@@ -260,6 +290,7 @@ export class Home extends DurableObject {
     /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
     closeLiveStream(tree, line) {
         this.#liveDeltas.delete(liveKey(tree, line));
+        this.#lineOwners.delete(liveKey(tree, line));
     }
 
     /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */

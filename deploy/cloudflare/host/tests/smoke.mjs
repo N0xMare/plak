@@ -77,6 +77,15 @@ export class Tree extends inspectable(WorkerTree) {
     tick() { return this.alarm(); }
     failNextSeed() { this.#failNextSeed = true; }
 
+    // Home's ownership checks, counted durably. The live-cache case's lines
+    // belong to no real tree.
+    async hasLine(line) {
+        await this.ctx.storage.put("has-line-calls", await this.hasLineCalls() + 1);
+        return this.ctx.id.name === "tree:lru" || super.hasLine(line);
+    }
+
+    async hasLineCalls() { return await this.ctx.storage.get("has-line-calls") ?? 0; }
+
     async wireAttach(node, read) {
         const { id, seed } = JSON.parse(read);
         if (seed && this.#failNextSeed) {
@@ -357,29 +366,30 @@ export const reopen = {
         await treeObject.tick(); // Bind the root Line before it can publish observations.
         const { roster: [root] } = await treeObject.attach({ node: created.tree_id, conn: "test", cursor: null });
         const line = "line:" + root.line_id;
-        check(await treeObject.projectDeltas({
-            proto: 1, stream: { src: line, dst: tree }, revision: 2, body: [{ text: "new delta" }],
-        }), "real Tree forwarded live deltas");
-        const older = await stub.projectDeltas({
-            proto: 1, stream: { src: tree, dst: "home" }, revision: 1, body: { line, deltas: ["old delta"] },
+        // A Line sends live text straight to Home, naming its tree.
+        const live = (revision, deltas, src = line) => stub.projectDeltas({
+            proto: 1, stream: { src, dst: "home" }, revision, body: { tree, deltas },
         });
+        const checks = await treeObject.hasLineCalls();
+        check((await live(2, [{ text: "new delta" }])).kind === "applied", "Home applied a bound line's deltas");
+        const older = await live(1, ["old delta"]);
         const latest = await stub.liveDeltas(browser(), tree, line, 1);
         check(older.kind === "unchanged" && latest.kind === "deltas" && latest.deltas[0].text === "new delta",
             "live projection is latest-wins");
         const gap = await stub.liveDeltas(browser(), tree, line, 0);
         check(gap.kind === "snapshot_required" && gap.revision === 2,
             "lagging live cursor requires snapshot and supplies its next live cursor");
-        check((await stub.projectDeltas({
-            proto: 1, stream: { src: tree, dst: "home" }, revision: 3,
-            body: { line, deltas: ["x".repeat(65_536)] },
-        })).kind === "snapshot_required", "oversized live delta is not buffered");
+        check((await live(3, ["x".repeat(65_536)])).kind === "snapshot_required", "oversized live delta is not buffered");
         check((await stub.liveDeltas(browser(), tree, line, 2)).kind === "snapshot_required",
             "oversized latest batch cannot look like a complete stream");
+        check(await treeObject.hasLineCalls() === checks + 1, "Home asked the Tree once for a streaming line");
+        check((await live(4, ["stray"], "line:" + crypto.randomUUID())).kind === "refused"
+            && await treeObject.hasLineCalls() === checks + 2, "Home refused a line its tree does not hold");
 
         const cacheTree = "tree:lru";
         const cacheFrame = (id, revision) => ({
-            proto: 1, stream: { src: cacheTree, dst: "home" }, revision,
-            body: { line: "line:" + id, deltas: ["update"] },
+            proto: 1, stream: { src: "line:" + id, dst: "home" }, revision,
+            body: { tree: cacheTree, deltas: ["update"] },
         });
         await stub.closeLiveStream(tree, line);
         for (let id = 0; id < 64; id++) await stub.projectDeltas(cacheFrame(id, 1));
@@ -392,7 +402,7 @@ export const reopen = {
         await stub.closeLiveStream(cacheTree, "line:0");
         check((await stub.liveDeltas(browser(), cacheTree, "line:0", 1)).kind === "snapshot_required",
             "closing a line drops its buffer");
-        await stub.projectDirectory({ ...cacheFrame(64, 9), body: null });
+        await stub.projectDirectory({ proto: 1, stream: { src: cacheTree, dst: "home" }, revision: 9, body: null });
         check((await stub.liveDeltas(browser(), cacheTree, "line:64", 0)).kind === "snapshot_required",
             "closing a tree drops remaining line buffers");
 
@@ -577,9 +587,11 @@ export const treeClose = {
         const [, current] = await roster(stub);
         const line = "line:" + current.line_id;
         const home = objectStub(env.HOME, "home");
-        const frame = { proto: 1, stream: { src: line, dst: treeKey }, revision: 1, body: ["live child"] };
-        check(await stub.projectDeltas(frame) && (await home.liveDeltas(browser(), treeKey, line, 0)).kind === "deltas",
-            "bound child has live deltas before closure");
+        const frame = { proto: 1, stream: { src: line, dst: "home" }, revision: 1,
+            body: { tree: treeKey, deltas: ["live child"] } };
+        check((await home.projectDeltas(frame)).kind === "applied"
+            && (await home.liveDeltas(browser(), treeKey, line, 0)).kind === "deltas",
+        "bound child has live deltas before closure");
         check((await topology(stub, 6, "close_agent", { agent_id: "c1" })).result.agent_ids[0] === "c1", "close receipt");
         await objectStub(env.LINE, line).advanceHead();
         await stub.tick();
@@ -616,7 +628,7 @@ export const treeClose = {
             await scheduler.wait(10);
         }
         check((await home.liveDeltas(browser(), treeKey, line, 0)).kind === "snapshot_required"
-            && !await stub.projectDeltas({ ...frame, revision: 2 }),
+            && (await home.projectDeltas({ ...frame, revision: 2 })).kind === "refused",
         "Tree closure clears the child buffer and fences later deltas");
     },
 };
@@ -753,17 +765,18 @@ export const wire = {
         await fact(2, [{ command_accepted: { command_id: draft, kind: { root: { origin: "user_prompt" } },
             turn_id: turn, sequence: 1, operation_id: null } }], advanced(2, "working"));
         await client.read(frame => frame.observation?.body?.turn_id === turn && frame.observation.body.phase === "admitted");
-        const delta = (counter, text) => tree.projectDeltas({
-            proto: 1, stream, revision: 0x1000000 + counter, body: [{ kind: "text", turn, text }],
-        });
-        check(await delta(1, "Café ☕"), "Tree forwarded the first Line text chunk");
+        const delta = async (counter, text) => (await home.projectDeltas({
+            proto: 1, stream: { src: lineKey, dst: "home" }, revision: 0x1000000 + counter,
+            body: { tree: stream.dst, deltas: [{ kind: "text", turn, text }] },
+        })).kind === "applied";
+        check(await delta(1, "Café ☕"), "Home applied the first Line text chunk");
         const provisional = await client.read(frame => frame.frame === "snapshot" && frame.live_rows.length === 1);
         check(provisional.live_rows[0].len === 9, "initial provisional row reports UTF-8 length");
-        check(await delta(2, "!"), "Tree forwarded the contiguous Line text chunk");
+        check(await delta(2, "!"), "Home applied the contiguous Line text chunk");
         equal((await client.read(frame => frame.observation?.kind === "transcript_stream")).observation,
             native.stream, "native UTF-8 live append");
         client.frames.splice(0, client.frames.length);
-        check(await delta(4, "not contiguous"), "Tree forwarded a live batch with a gap");
+        check(await delta(4, "not contiguous"), "Home applied a live batch with a gap");
         await client.read(frame => frame.frame === "snapshot" && frame.items.some(item => item.row.text === "not contiguous"));
         check(!client.frames.some(frame => frame.observation?.kind === "transcript_stream"), "gapped delta re-seeded, not appended");
 

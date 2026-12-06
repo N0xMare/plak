@@ -26,7 +26,6 @@ function admissionReply(result) {
 export class Tree extends DurableObject {
     #ready;
     #alarm;
-    #liveRevisions = new Map();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -46,7 +45,7 @@ export class Tree extends DurableObject {
             const tree = new TreeBinding(sqlHost(ctx.storage), id, BigInt(Date.now()));
             const admission = admissionReply(tree.admission());
             if (admission.kind === "admitted") await this.#schedule(tree);
-            return { tree, admission, key: `tree:${id}` };
+            return { tree, admission };
         });
     }
 
@@ -107,23 +106,15 @@ export class Tree extends DurableObject {
         return tree.root_turn() ?? null;
     }
 
-    async projectDeltas(projection) {
-        const { tree, admission, key } = await this.#ready;
-        const { proto, stream, revision, body } = projection;
-        if (admission.kind !== "admitted" || proto !== 1 || stream.dst !== key ||
-            !Number.isSafeInteger(revision) || revision <= 0 || !Array.isArray(body) || body.length > 32 ||
-            !tree.has_line(stream.src) || revision <= (this.#liveRevisions.get(stream.src) ?? 0)) {
-            return false;
-        }
-        this.#liveRevisions.set(stream.src, revision);
-        try {
-            await objectStub(this.env.HOME, "home").projectDeltas({
-                proto, stream: { src: key, dst: "home" }, revision, body: { line: stream.src, deltas: body },
-            });
-            return true;
-        } catch {
-            return false;
-        }
+    /**
+     * Whether `line` is a bound, open line of this tree. Home asks once per
+     * line before it buffers that line's live deltas, which Lines send to
+     * Home directly so this object stays idle while they stream.
+     * @param {string} line
+     */
+    async hasLine(line) {
+        const { tree, admission } = await this.#ready;
+        return admission.kind === "admitted" && typeof line === "string" && tree.has_line(line);
     }
 
     async alarm() {
@@ -155,7 +146,6 @@ export class Tree extends DurableObject {
         try {
             const update = JSON.parse(tree.directory());
             if (!update) return;
-            for (const line of update.closed_lines) this.#liveRevisions.delete(line);
             await objectStub(this.env.HOME, "home").projectDirectory(update.projection, update.closed_lines);
         } catch {
             // Latest-wins observation. Home can read the durable snapshot again.
@@ -259,8 +249,14 @@ export class Line extends DurableObject {
                 if (typeof reply !== "string") throw new Error("source line did not export");
                 return reply;
             },
-            live: (dst, projection) => {
-                treeStub(env, dst).projectDeltas(JSON.parse(projection)).catch(() => {});
+            // Live text goes straight to Home, which checks once per line
+            // that `tree` owns it; the Tree is not woken per batch.
+            live: (tree, projection) => {
+                const { proto, stream, revision, body } = JSON.parse(projection);
+                if (!tree.startsWith("tree:") || stream?.src !== this.#id || stream.dst !== tree) return;
+                objectStub(env.HOME, "home").projectDeltas({
+                    proto, stream: { src: this.#id, dst: "home" }, revision, body: { tree, deltas: body },
+                }).catch(() => {});
             },
             alarm: at => (at === undefined || at === null ? ctx.storage.deleteAlarm()
                 : ctx.storage.setAlarm(at)),

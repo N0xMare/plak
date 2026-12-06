@@ -1,6 +1,7 @@
 // Offline Line object tests under workerd. `TreeDriver` stands in for the
-// Tree object: it sends W3 envelopes to the Line, stores the Line's facts
-// with receipts, and records live deltas. A fake gateway counts dispatches.
+// Tree object: it sends W3 envelopes to the Line and stores the Line's facts
+// with receipts. `SettingsHome` stands in for Home: it serves the settings
+// and records the live deltas Lines send it. A fake gateway counts dispatches.
 import { DurableObject } from "cloudflare:workers";
 import { initSync, line_for_operation, line_seed_fixture_digest } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
@@ -51,14 +52,23 @@ const SETTINGS = {
 };
 
 export class SettingsHome extends DurableObject {
+    #deltas = [];
+
     settingsAt(revision) {
         return revision === 1 ? SETTINGS : null;
+    }
+
+    projectDeltas(projection) {
+        this.#deltas.push(projection);
+        return { kind: "applied" };
+    }
+
+    deltas() {
+        return this.#deltas;
     }
 }
 
 export class TreeDriver extends DurableObject {
-    #deltas = [];
-
     constructor(ctx, env) {
         super(ctx, env);
         ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS inbox(src TEXT PRIMARY KEY, last INTEGER NOT NULL)`);
@@ -98,11 +108,6 @@ export class TreeDriver extends DurableObject {
         return replies;
     }
 
-    projectDeltas(projection) {
-        this.#deltas.push(projection);
-        return true;
-    }
-
     async send(dst, msgId, expect, body) {
         const { sql } = this.ctx.storage;
         const seq = ([...sql.exec("SELECT max(seq) AS seq FROM sent WHERE dst=?", dst)][0]?.seq ?? 0) + 1;
@@ -124,10 +129,6 @@ export class TreeDriver extends DurableObject {
 
     facts() {
         return [...this.ctx.storage.sql.exec("SELECT body FROM facts ORDER BY seq")].map(row => JSON.parse(row.body));
-    }
-
-    deltas() {
-        return this.#deltas;
     }
 }
 
@@ -184,6 +185,7 @@ export const line = {
         const id = line_for_operation(OPERATION);
         const key = "line:" + id;
         const tree = env.TREE.getByName(TREE);
+        const home = env.HOME.getByName("home");
         const stub = () => env.LINE.getByName(key);
         // A probe racing a harness reset sees the broken object; poll again.
         const probe = async () => {
@@ -268,8 +270,9 @@ export const line = {
         // Interrupt the exact running turn.
         check(applied(await tree.send(key, "f", expect, submit(id, "cmd-f", "stall until interrupted"))) === "accepted", "f");
         const f = await waitFor("turn f accepted", async () => accepted(await tree.facts(), "cmd-f"));
-        await waitFor("live delta", async () => (await tree.deltas()).some(p => p.stream.src === key &&
-            p.body.some(delta => delta.turn === f.turn_id)));
+        // Live text reaches Home directly, naming the owning tree.
+        await waitFor("live delta", async () => (await home.deltas()).some(p => p.stream.src === key &&
+            p.stream.dst === "home" && p.body.tree === TREE && p.body.deltas.some(delta => delta.turn === f.turn_id)));
         check(applied(await tree.send(key, "i-wrong", {}, { op: "interrupt", turn: "not-a-turn" })) === "rejected", "wrong turn");
         check(applied(await tree.send(key, "i", {}, { op: "interrupt", turn: f.turn_id })) === "accepted", "interrupt");
         const cancelled = await terminal("cmd-f");

@@ -335,8 +335,9 @@ pub struct TreeProjection<T> {
     pub body: T,
 }
 
-/// One latest-wins batch of live line deltas sent to the Tree, separate from
-/// the committed fact stream. The tree can drop it on mismatch or reset.
+/// One latest-wins batch of live line deltas, separate from the committed
+/// fact stream. Its destination names the owning tree; the platform delivers
+/// it straight to Home, which can drop it on mismatch or reset.
 pub type LineDeltas = TreeProjection<Vec<Value>>;
 
 mod coordinator;

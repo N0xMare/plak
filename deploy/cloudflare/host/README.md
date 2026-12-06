@@ -73,9 +73,13 @@ A repeated create must carry the same immutable identity (line, operation,
 node identity and binding, home, settings revision, seed, template, runner
 and tools), and a command id is remembered for the line's life. Committed feed records go back as
 `TreeRequest::Facts` through the outbox, at most 32 records per message with
-the projector reads they need; text deltas go to the tree's `projectDeltas`
-as latest-wins batches. Model calls use OpenAI Platform Responses or
-OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding.
+the projector reads they need. Live text goes straight to Home's
+`projectDeltas` as latest-wins batches, the first at once and later ones at
+most every 100 ms or 2 KiB, with the rest when the turn settles. Home asks
+the owning tree's `hasLine` once per line and keeps the answer until the
+line or tree closes, so a streaming line does not wake its tree. Model calls
+use OpenAI Platform Responses or OpenRouter Chat through gateway v3 custody
+over the `GATEWAY` binding.
 
 The line builds its agent from Home's settings revision recorded at tree
 create (`Home.settingsAt`): the node's template supplies effort, the
