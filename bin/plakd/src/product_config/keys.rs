@@ -177,10 +177,6 @@ pub const CONFIG_SECTION_DOCS: &[(&str, &str)] = &[
         "Local analytics store bounds; nothing leaves the machine.",
     ),
     (
-        "mcp",
-        "The MCP client; servers are [mcp_servers.<id>] tables.",
-    ),
-    (
         "host",
         "The per-user host: how it treats work a lost host left.",
     ),
@@ -315,8 +311,6 @@ pub enum ConfigField {
     RuntimeStoreRetireRequiresArchiveReceipt,
     /// `[telemetry] max_age_days`.
     TelemetryMaxAgeDays,
-    /// `[mcp] client_id_metadata_url`.
-    McpClientIdMetadataUrl,
     /// `[host] resume_after_loss`.
     ResumeAfterLoss,
     /// `[web] allow`.
@@ -355,7 +349,6 @@ impl ConfigField {
                 | Self::TransientResumes
                 | Self::RequestsPerAccount
                 | Self::RequireReviewEvidence
-                | Self::McpClientIdMetadataUrl
                 | Self::ReloadRequests
                 | Self::ResumeAfterLoss
                 | Self::WebAllow
@@ -386,8 +379,7 @@ impl ConfigField {
             && !self.is_openai_compat()
             && !matches!(
                 self,
-                Self::McpClientIdMetadataUrl
-                    | Self::ResumeAfterLoss
+                Self::ResumeAfterLoss
                     | Self::WebAllow
                     | Self::WebOrigin
                     | Self::WebAccountsRead
@@ -836,15 +828,6 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         scope: ConfigScope::Immediate,
     },
     ConfigKey {
-        path: "mcp.client_id_metadata_url",
-        field: ConfigField::McpClientIdMetadataUrl,
-        kind: "string",
-        constraint: "https:// URL with a path, no query or fragment; home-scoped",
-        doc: "The OAuth Client ID Metadata Document that identifies Plak to an MCP authorization server that supports one (spec 01 §8.5). Unset disables that registration path; the document lists the redirect URI http://127.0.0.1/callback, which a server matches on any port. Takes effect at the next plakd mcp login.",
-        example: "\"https://plak.example/oauth/client.json\"",
-        scope: ConfigScope::Immediate,
-    },
-    ConfigKey {
         path: "host.resume_after_loss",
         field: ConfigField::ResumeAfterLoss,
         kind: "enum",
@@ -994,28 +977,6 @@ impl ResumeAfterLoss {
             _ => Err("[host] resume_after_loss must be hold or continue".to_owned()),
         }
     }
-}
-
-/// A Client ID Metadata Document URL: `https://` with a path beyond `/`,
-/// no query, fragment or credentials.
-pub(super) fn check_client_id_metadata_url(url: &str) -> Result<(), String> {
-    let refused = || {
-        "mcp.client_id_metadata_url must be an https:// URL with a path, without query or fragment"
-            .to_owned()
-    };
-    let rest = url.strip_prefix("https://").ok_or_else(refused)?;
-    let (authority, path) = rest.split_once('/').ok_or_else(refused)?;
-    if authority.is_empty()
-        || authority.contains('@')
-        || path.is_empty()
-        || url.contains(['?', '#'])
-        || url
-            .chars()
-            .any(|character| character.is_whitespace() || character.is_control())
-    {
-        return Err(refused());
-    }
-    Ok(())
 }
 
 pub(super) fn parse_bound(key: &str, value: FieldValue<'_>, ceiling: u16) -> Result<u16, String> {

@@ -24,8 +24,8 @@ pub use tool_sections::runners::{
 };
 pub use tool_sections::{
     DEFAULT_FETCH_URL_MAX_BYTES, DEFAULT_FETCH_URL_TIMEOUT_SECONDS, DEFAULT_MCP_CALL_SECONDS,
-    DEFAULT_MCP_STARTUP_SECONDS, DEFAULT_WEB_SEARCH_MAX_USES, FetchUrlOptions, McpOAuthClient,
-    McpOAuthConfig, McpServerConfig, McpTransport, ToolSections, WebSearchOptions, XSearchOptions,
+    DEFAULT_MCP_STARTUP_SECONDS, DEFAULT_WEB_SEARCH_MAX_USES, FetchUrlOptions, McpServerConfig,
+    McpTransport, ToolSections, WebSearchOptions, XSearchOptions,
 };
 
 /// Per-repository trust for `.plak/config.toml` and `.plak/agents/`.

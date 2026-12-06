@@ -3,17 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
-/// Login required by an authorization refusal, without frontend command grammar.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct McpLoginRequirement {
-    /// Exact server whose login must be replaced.
-    pub server: String,
-    /// Validated OAuth scopes, in canonical order.
-    pub scopes: Vec<String>,
-}
-
-/// Named secret required after a server was admitted, without the secret value
-/// or a frontend command.
+/// A named secret a server definition needs, without its value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct McpSecretRequirement {
     /// Server whose configuration names the secret.
@@ -22,7 +12,7 @@ pub struct McpSecretRequirement {
     pub name: String,
 }
 
-/// Resolver failure that still names the missing secret after it is boxed.
+/// A resolver failure that still names the missing secret once boxed.
 #[derive(Debug)]
 pub struct McpNamedSecretMissing {
     requirement: McpSecretRequirement,
@@ -30,7 +20,7 @@ pub struct McpNamedSecretMissing {
 }
 
 impl McpNamedSecretMissing {
-    /// A missing named secret. `message` is operator text and must not contain
+    /// A missing named secret. `message` is operator text and must not carry
     /// the secret value.
     #[must_use]
     pub fn new(
@@ -68,35 +58,32 @@ impl Error for McpNamedSecretMissing {}
 pub enum McpErrorKind {
     /// A server definition is invalid.
     Definition,
-    /// The server process could not start or finish its handshake in time.
+    /// The server could not start, connect or finish `initialize` in time.
     Startup,
+    /// The server refused the credentials (HTTP 401 or 403).
+    Authorization,
     /// `tools/list` failed or exceeded its bounds.
     Listing,
     /// The template selection cannot bind against the server's listing.
     Selection,
-    /// The server crashed twice within the restart window and fails fast.
-    Failed,
-    /// The pool is shut down.
-    Closed,
-    /// A resource or prompt request was refused, failed or exceeded a bound.
+    /// A request after the handshake failed: a JSON-RPC error, a timeout or
+    /// a transport failure.
     Request,
-    /// An OAuth login, its stored credential or its discovery failed. A
-    /// start or request refused this way names the login remedy itself.
-    Authorization,
+    /// The connection ended: the process exited or the HTTP session expired.
+    Closed,
 }
 
 /// One MCP client failure.
 ///
 /// The message is operator text: it names servers and tools but never
-/// carries secret values. A server's stderr tail is not in it; read it
-/// through `McpLease::status`.
+/// carries secret values or server stderr.
 #[derive(Debug)]
 pub struct McpError {
     kind: McpErrorKind,
     message: String,
     source: Option<Box<dyn Error + Send + Sync>>,
-    pub(super) login: Option<McpLoginRequirement>,
     secret: Option<Box<McpSecretRequirement>>,
+    may_have_acted: bool,
 }
 
 impl McpError {
@@ -105,8 +92,8 @@ impl McpError {
             kind,
             message: message.into(),
             source: None,
-            login: None,
             secret: None,
+            may_have_acted: false,
         }
     }
 
@@ -115,34 +102,50 @@ impl McpError {
         message: impl Into<String>,
         source: impl Error + Send + Sync + 'static,
     ) -> Self {
-        let login = super::source_login_requirement(&source);
-        let secret = super::source_secret_requirement(&source).map(Box::new);
+        Self::from_boxed(kind, message, Box::new(source))
+    }
+
+    /// A failure caused by `source`; a named-secret requirement inside it is
+    /// kept after the source is boxed.
+    pub(crate) fn from_boxed(
+        kind: McpErrorKind,
+        message: impl Into<String>,
+        source: Box<dyn Error + Send + Sync>,
+    ) -> Self {
+        let secret = source
+            .downcast_ref::<McpNamedSecretMissing>()
+            .map(|missing| Box::new(missing.requirement().clone()));
         Self {
             kind,
             message: message.into(),
-            source: Some(Box::new(source)),
-            login,
+            source: Some(source),
             secret,
+            may_have_acted: false,
         }
     }
 
-    /// A resolver failure. The boxed error stays the source, and a named-secret
-    /// requirement is copied out of it when one is present.
-    #[must_use]
-    pub fn from_resolver(
-        kind: McpErrorKind,
-        message: impl Into<String>,
-        error: Box<dyn Error + Send + Sync>,
-    ) -> Self {
-        let login = super::source_login_requirement(error.as_ref());
-        let secret = super::source_secret_requirement(error.as_ref()).map(Box::new);
-        Self {
-            kind,
-            message: message.into(),
-            source: Some(error),
-            login,
-            secret,
+    /// Marks a request that may have reached the server before it failed.
+    #[cfg(feature = "mcp")]
+    pub(crate) const fn sent(mut self) -> Self {
+        self.may_have_acted = true;
+        self
+    }
+
+    /// Names where the failure happened, such as `mcp server lebop tools/call`.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn prefixed(mut self, prefix: &str) -> Self {
+        self.message = format!("{prefix}: {}", self.message);
+        self
+    }
+
+    /// A handshake failure: anything but refused credentials is a startup
+    /// failure.
+    #[cfg(feature = "mcp")]
+    pub(crate) const fn during_startup(mut self) -> Self {
+        if !matches!(self.kind, McpErrorKind::Authorization) {
+            self.kind = McpErrorKind::Startup;
         }
+        self
     }
 
     /// Returns the failure class.
@@ -157,13 +160,13 @@ impl McpError {
         &self.message
     }
 
-    /// Exact server and scope facts for an authorization repair.
+    /// Whether the failed request may have reached the server and acted.
     #[must_use]
-    pub const fn login_requirement(&self) -> Option<&McpLoginRequirement> {
-        self.login.as_ref()
+    pub const fn may_have_acted(&self) -> bool {
+        self.may_have_acted
     }
 
-    /// Exact server and secret name when a named secret is missing.
+    /// The server and secret name when a named secret is missing.
     #[must_use]
     pub fn secret_requirement(&self) -> Option<&McpSecretRequirement> {
         self.secret.as_deref()
@@ -181,24 +184,5 @@ impl Error for McpError {
         self.source
             .as_deref()
             .map(|source| source as &(dyn Error + 'static))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn from_resolver_keeps_a_named_secret_after_the_source_is_dropped() {
-        let missing = McpNamedSecretMissing::new("notes", "token", "secret token is not set");
-        let error = McpError::from_resolver(
-            McpErrorKind::Startup,
-            "could not connect; secret token is not set",
-            Box::new(missing),
-        );
-        let requirement = error.secret_requirement();
-        assert_eq!(requirement.map(|item| item.server.as_str()), Some("notes"));
-        assert_eq!(requirement.map(|item| item.name.as_str()), Some("token"));
-        assert!(error.source().is_some());
     }
 }

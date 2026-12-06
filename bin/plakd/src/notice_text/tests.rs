@@ -479,7 +479,11 @@ fn advice_and_login_wait_commands_parse() {
             .iter()
             .any(|command| command.contains("plakd models"))
     );
-    assert!(commands.iter().any(|command| command.contains("--scope")));
+    assert!(
+        commands
+            .iter()
+            .any(|command| command.contains("plakd mcp test"))
+    );
     assert!(
         commands
             .iter()

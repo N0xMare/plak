@@ -268,17 +268,6 @@ impl PlakPaths {
         self.secrets_dir().join(kind.directory())
     }
 
-    /// `secrets/mcp-oauth/<id>/credential.json`: the OAuth login of MCP
-    /// server `<id>`, a private credential record in a directory of its own.
-    /// The caller has validated `server`.
-    #[must_use]
-    pub fn mcp_login_file(&self, server: &str) -> PathBuf {
-        self.secrets_dir()
-            .join("mcp-oauth")
-            .join(server)
-            .join("credential.json")
-    }
-
     /// One named secret's file. The caller has validated `name`.
     #[must_use]
     pub fn named_secret_file(&self, name: &str) -> PathBuf {
@@ -303,23 +292,6 @@ impl PlakPaths {
             ensure_private_child(&self.secrets_dir().join("api"), "API secrets directory")?;
         }
         ensure_private_child(&self.secret_shelf_dir(kind), kind.label())
-    }
-
-    /// Creates the directory of MCP server `server`'s login record,
-    /// `secrets/mcp-oauth/<server>/`, and its parent 0700 under the private
-    /// layout, refusing either when it exists but is not private. The caller
-    /// has validated `server`.
-    pub fn ensure_mcp_login_dir(&self, server: &str) -> Result<(), String> {
-        self.ensure_layout()?;
-        let login = self.mcp_login_file(server);
-        let dir = login
-            .parent()
-            .ok_or_else(|| "the MCP login directory has no parent".to_owned())?;
-        let parent = dir
-            .parent()
-            .ok_or_else(|| "the MCP login directory has no parent".to_owned())?;
-        ensure_private_child(parent, "MCP logins directory")?;
-        ensure_private_child(dir, "MCP login directory")
     }
 
     /// Whether the shelf's directory exists, verified private along with the

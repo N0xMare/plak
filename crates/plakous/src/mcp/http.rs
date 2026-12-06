@@ -1,89 +1,60 @@
-//! The streamable HTTP transport over the shared HTTP transport.
+//! The Streamable HTTP link over the portable [`HttpTransport`], so the same
+//! client runs on native hosts and in `wasm32` Workers behind a fetch or
+//! Service Binding transport.
 //!
-//! One TLS, redirect and proxy policy serves providers and MCP alike: HTTPS
-//! origins, or plain HTTP to a loopback literal, never a redirect and never a
-//! proxy. Configured server URLs are operator input, so no destination
-//! address policy applies to them. Secret headers live only in the client
-//! built at each server start.
+//! Every message is one `POST`: a `200` carries the JSON-RPC reply as
+//! `application/json` (a single message or a batch) or as one
+//! `text/event-stream` exchange, and a `202` acknowledges a notification.
+//! No `GET` stream is opened. `Mcp-Session-Id` is echoed once the server
+//! issues one, and `DELETE` ends the session. A session the server expired
+//! (`404`) is dropped, and the client initializes a new one before its next
+//! request.
 
-use std::error::Error;
 use std::fmt;
-use std::net::IpAddr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
-use plakous_providers::auth::oauth_workflow::parse_bearer_challenge;
-use plakous_providers::transport::{
-    Bytes, CancellationToken, Client, ErrorKind, ExchangeControl, Failure, Limits, Origin, Request,
-    SensitiveBytes, sensitive_header_value,
-};
-use plakous_tools::McpServerName;
+use futures_util::StreamExt as _;
+use plakous_model::{HttpRequest, HttpTransport};
+use serde_json::Value;
 
-#[path = "http_transport.rs"]
-mod transport;
-pub(super) use transport::{Exchange, Http, Reply};
+use super::error::{McpError, McpErrorKind};
+use super::protocol::{self, Incoming};
 
-use crate::mcp::surface::error::{McpError, McpErrorKind};
-use crate::mcp::surface::oauth::{Bearer, McpOAuthSettings, OAuthHttp, OAuthSession};
+/// Largest response body one exchange may carry.
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Largest server-sent event the client accepts.
-pub const MAX_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
-/// Largest response body one HTTP exchange may carry.
-pub(super) const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
-
-const SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
-const EVENT_STREAM: &str = "text/event-stream";
-const JSON: &str = "application/json";
-
-/// Headers the transport owns; a definition may not set them.
-const RESERVED_HEADERS: [&str; 8] = [
+const SESSION_ID: &str = "mcp-session-id";
+const PROTOCOL_VERSION: &str = "mcp-protocol-version";
+/// Headers the link owns; a definition may not set them.
+const RESERVED: [&str; 7] = [
     "accept",
+    "authorization",
+    "content-length",
     "content-type",
-    "mcp-session-id",
-    "mcp-protocol-version",
-    "last-event-id",
-    "mcp-method",
-    "mcp-name",
     "host",
+    SESSION_ID,
+    PROTOCOL_VERSION,
 ];
 
-/// Which request header a resolved secret fills.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum McpHttpSecret {
-    /// `Authorization: Bearer <secret>`.
-    Bearer,
-    /// The named header carries the secret as its whole value.
-    Header(HeaderName),
-}
-
-/// Resolves an HTTP server's secret headers at each start.
-///
-/// Called again on every restart, so secret values are not retained by the
-/// pool between starts.
-pub type McpHttpSecretResolver = Arc<
-    dyn Fn() -> Result<Vec<(McpHttpSecret, SensitiveBytes)>, Box<dyn Error + Send + Sync>>
-        + Send
-        + Sync,
->;
-
-/// One frozen streamable HTTP endpoint: its URL, literal headers and the
-/// slots of its secret headers.
+/// One Streamable HTTP endpoint: its URL and request headers, with secret
+/// header values resolved by the embedder (from env or a secret store).
 #[derive(Clone)]
 pub struct McpHttpEndpoint {
-    url: Arc<str>,
-    origin: Origin,
-    path_and_query: String,
-    headers: Vec<(HeaderName, HeaderValue)>,
-    secret_slots: Vec<McpHttpSecret>,
-    secrets: Option<McpHttpSecretResolver>,
-    oauth: Option<McpOAuthSettings>,
+    url: String,
+    headers: Vec<Header>,
+}
+
+#[derive(Clone)]
+struct Header {
+    name: String,
+    value: String,
+    secret: bool,
 }
 
 impl McpHttpEndpoint {
-    /// An endpoint at `url`: `https://`, or `http://` only to `127.0.0.1` or
-    /// `[::1]`, with no credentials or fragment.
+    /// An endpoint at `url`: `https://`, or `http://` to exactly `127.0.0.1`
+    /// or `[::1]`, with no userinfo or fragment.
     ///
     /// # Errors
     ///
@@ -92,107 +63,100 @@ impl McpHttpEndpoint {
         let invalid = |reason: &str| {
             McpError::new(McpErrorKind::Definition, format!("mcp server url {reason}"))
         };
+        let (rest, plain) = if let Some(rest) = url.strip_prefix("https://") {
+            (rest, false)
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            (rest, true)
+        } else {
+            return Err(invalid("must be https://, or http:// to a loopback host"));
+        };
+        let authority = rest.split(['/', '?']).next().unwrap_or_default();
+        if authority.is_empty() || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            return Err(invalid("is not an absolute URL"));
+        }
+        if authority.contains('@') {
+            return Err(invalid("cannot carry credentials"));
+        }
         if url.contains('#') {
             return Err(invalid("cannot carry a fragment"));
         }
-        let uri = url
-            .parse::<Uri>()
-            .map_err(|_| invalid("is not an absolute URL"))?;
-        let authority = uri
-            .authority()
-            .ok_or_else(|| invalid("is not an absolute URL"))?;
-        if authority.as_str().contains('@') {
-            return Err(invalid("cannot carry credentials"));
+        let host = authority
+            .strip_prefix('[')
+            .and_then(|bracketed| bracketed.split_once(']'))
+            .map_or_else(
+                || authority.split(':').next().unwrap_or_default(),
+                |(host, _)| host,
+            );
+        if plain && !matches!(host, "127.0.0.1" | "::1") {
+            return Err(invalid("must be https://, or http:// to a loopback host"));
         }
-        let origin = match uri.scheme_str() {
-            Some("https") => Origin::parse(&format!("https://{authority}")),
-            Some("http") => {
-                let host = authority.host();
-                let address = host
-                    .strip_prefix('[')
-                    .and_then(|host| host.strip_suffix(']'))
-                    .unwrap_or(host)
-                    .parse::<IpAddr>()
-                    .map_err(|_| invalid("must be https://, or http:// to 127.0.0.1 or [::1]"))?;
-                Origin::loopback_http(address, authority.port_u16().unwrap_or(80))
-            }
-            _ => {
-                return Err(invalid(
-                    "must be https://, or http:// to 127.0.0.1 or [::1]",
-                ));
-            }
-        }
-        .map_err(|_| invalid("must be https://, or http:// to 127.0.0.1 or [::1]"))?;
-        let path_and_query = uri
-            .path_and_query()
-            .map_or_else(|| "/".to_owned(), ToString::to_string);
         Ok(Self {
-            url: url.into(),
-            origin,
-            path_and_query,
+            url: url.to_owned(),
             headers: Vec::new(),
-            secret_slots: Vec::new(),
-            secrets: None,
-            oauth: None,
         })
     }
 
-    /// Declares literal, non-secret request headers.
+    /// Adds a literal header, such as `X-Lebop-Workspace`.
     ///
     /// # Errors
     ///
-    /// Refuses `Authorization`, a transport-owned header, or a name given
-    /// twice.
-    pub fn with_headers(
-        mut self,
-        headers: impl IntoIterator<Item = (HeaderName, HeaderValue)>,
-    ) -> Result<Self, McpError> {
-        self.headers = headers.into_iter().collect();
-        for (name, _) in &self.headers {
-            if *name == AUTHORIZATION {
-                return Err(definition(
-                    "headers cannot carry Authorization; declare it as a secret",
-                ));
-            }
+    /// Refuses an invalid or transport-owned name, a repeated name, or a
+    /// value with control characters.
+    pub fn with_header(self, name: &str, value: &str) -> Result<Self, McpError> {
+        self.push(name, value, false)
+    }
+
+    /// Adds a header whose value is a secret; it is never printed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_header`].
+    pub fn with_secret_header(self, name: &str, value: &str) -> Result<Self, McpError> {
+        self.push(name, value, true)
+    }
+
+    /// Sends `Authorization: Bearer <token>`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a second bearer or a token with control characters.
+    pub fn with_bearer(mut self, token: &str) -> Result<Self, McpError> {
+        if self
+            .headers
+            .iter()
+            .any(|header| header.name == "authorization")
+        {
+            return Err(definition("declares Authorization twice"));
         }
-        self.check_names()?;
+        check_value(token)?;
+        self.headers.push(Header {
+            name: "authorization".to_owned(),
+            value: format!("Bearer {token}"),
+            secret: true,
+        });
         Ok(self)
     }
 
-    /// Declares the secret headers and how to resolve their values.
-    ///
-    /// The slots are part of the definition digest; the values are not.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a slot given twice, an `Authorization` header beside
-    /// [`McpHttpSecret::Bearer`], a transport-owned header, or a header that
-    /// is also a literal one.
-    pub fn with_secret_headers(
-        mut self,
-        slots: impl IntoIterator<Item = McpHttpSecret>,
-        resolver: McpHttpSecretResolver,
-    ) -> Result<Self, McpError> {
-        self.secret_slots = slots.into_iter().collect();
-        self.secrets = Some(resolver);
-        self.check_names()?;
-        Ok(self)
-    }
-
-    /// Authenticates with OAuth under `settings` (MCP authorization)
-    /// instead of a bearer secret.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a URL with a query, a [`McpHttpSecret::Bearer`] slot, and a
-    /// pre-registered client without an issuer pin.
-    pub fn with_oauth(mut self, settings: McpOAuthSettings) -> Result<Self, McpError> {
-        if self.path_and_query.contains('?') {
-            return Err(definition("url cannot carry a query with oauth"));
+    fn push(mut self, name: &str, value: &str, secret: bool) -> Result<Self, McpError> {
+        let name = name.to_ascii_lowercase();
+        let token = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+        if name.is_empty() || !name.bytes().all(token) {
+            return Err(definition("has an invalid header name"));
         }
-        settings.check()?;
-        self.oauth = Some(settings);
-        self.check_names()?;
+        if RESERVED.contains(&name.as_str()) || name == "proxy-authorization" {
+            return Err(definition(&format!(
+                "cannot set the transport header {name}"
+            )));
+        }
+        if self.headers.iter().any(|header| header.name == name) {
+            return Err(definition(&format!("declares header {name} twice")));
+        }
+        check_value(value)?;
+        self.headers.push(Header {
+            name,
+            value: value.to_owned(),
+            secret,
+        });
         Ok(self)
     }
 
@@ -201,412 +165,290 @@ impl McpHttpEndpoint {
     pub fn url(&self) -> &str {
         &self.url
     }
-
-    /// The literal headers, which an OAuth discovery probe carries too.
-    pub(crate) fn literal_headers(&self) -> HeaderMap {
-        self.headers.iter().cloned().collect()
-    }
-
-    /// Whether the endpoint is plain HTTP to a loopback literal.
-    pub(crate) const fn is_loopback(&self) -> bool {
-        self.origin.is_loopback_http()
-    }
-
-    pub(crate) const fn oauth(&self) -> Option<&McpOAuthSettings> {
-        self.oauth.as_ref()
-    }
-
-    /// The canonical server URI an OAuth login binds to.
-    pub(crate) fn canonical_resource(&self) -> Result<String, McpError> {
-        plakous_providers::auth::oauth_workflow::canonical_resource_uri(&self.url)
-            .map_err(|_| definition("url is not a valid oauth resource"))
-    }
-
-    fn check_names(&self) -> Result<(), McpError> {
-        if self.oauth.is_some() && self.secret_slots.contains(&McpHttpSecret::Bearer) {
-            return Err(definition("oauth cannot be combined with a bearer secret"));
-        }
-        let names = self
-            .headers
-            .iter()
-            .map(|(name, _)| name)
-            .chain(self.secret_slots.iter().map(|slot| match slot {
-                McpHttpSecret::Bearer => &AUTHORIZATION,
-                McpHttpSecret::Header(name) => name,
-            }))
-            .collect::<Vec<_>>();
-        for (index, name) in names.iter().enumerate() {
-            if RESERVED_HEADERS.contains(&name.as_str()) {
-                return Err(definition(&format!(
-                    "header {name} is set by the transport"
-                )));
-            }
-            if names[..index].contains(name) {
-                return Err(definition(&format!("header {name} is declared twice")));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn digest_parts(&self, parts: &mut Vec<Vec<u8>>) {
-        parts.push(self.url.as_bytes().to_vec());
-        parts.push(self.headers.len().to_be_bytes().to_vec());
-        for (name, value) in &self.headers {
-            parts.push(name.as_str().as_bytes().to_vec());
-            parts.push(value.as_bytes().to_vec());
-        }
-        parts.push(self.secret_slots.len().to_be_bytes().to_vec());
-        for slot in &self.secret_slots {
-            parts.push(match slot {
-                McpHttpSecret::Bearer => b"bearer".to_vec(),
-                McpHttpSecret::Header(name) => [b"header:", name.as_str().as_bytes()].concat(),
-            });
-        }
-        if let Some(oauth) = &self.oauth {
-            oauth.digest_parts(parts);
-        }
-    }
-
-    /// Builds the client for one server start, resolving secrets now; an
-    /// OAuth endpoint reads its login at each request.
-    pub(crate) fn client(
-        &self,
-        server: &McpServerName,
-        base: &Client,
-        exchange_timeout: Duration,
-    ) -> Result<PlakousStreamableClient, McpError> {
-        let mut headers = HeaderMap::new();
-        for (name, value) in &self.headers {
-            headers.insert(name.clone(), value.clone());
-        }
-        let resolved = match &self.secrets {
-            Some(resolve) => resolve().map_err(|error| {
-                McpError::from_resolver(
-                    McpErrorKind::Definition,
-                    format!("mcp server {server} secrets could not be resolved: {error}"),
-                    error,
-                )
-            })?,
-            None => Vec::new(),
-        };
-        let exact = resolved.len() == self.secret_slots.len()
-            && self
-                .secret_slots
-                .iter()
-                .all(|slot| resolved.iter().filter(|(found, _)| found == slot).count() == 1);
-        if !exact {
-            return Err(McpError::new(
-                McpErrorKind::Definition,
-                format!(
-                    "mcp server {server} secret resolution did not return exactly its declared headers"
-                ),
-            ));
-        }
-        for (slot, value) in resolved {
-            let (name, value) = match slot {
-                McpHttpSecret::Bearer => {
-                    let secret = value.into_bytes();
-                    let mut bearer = Vec::with_capacity(7 + secret.len());
-                    bearer.extend_from_slice(b"Bearer ");
-                    bearer.extend_from_slice(&secret);
-                    (AUTHORIZATION, SensitiveBytes::new(bearer))
-                }
-                McpHttpSecret::Header(name) => (name, value),
-            };
-            let value = sensitive_header_value(value).map_err(|_| {
-                McpError::new(
-                    McpErrorKind::Definition,
-                    format!(
-                        "mcp server {server} secret for header {name} is not a valid header value"
-                    ),
-                )
-            })?;
-            headers.insert(name, value);
-        }
-        let limits = Limits {
-            max_response_body_bytes: MAX_RESPONSE_BODY_BYTES,
-            response_head_timeout: exchange_timeout,
-            response_body_timeout: exchange_timeout,
-            ..Limits::default()
-        };
-        let http = base
-            .with_limits(limits)
-            .map_err(|error| {
-                McpError::with_source(
-                    McpErrorKind::Definition,
-                    format!("mcp server {server} transport limits are invalid"),
-                    error,
-                )
-            })?
-            .with_address_policy(None)
-            .pooled();
-        let oauth = match &self.oauth {
-            Some(settings) => Some(Arc::new(OAuthSession::new(
-                server.clone(),
-                settings.clone(),
-                self.canonical_resource()?,
-                OAuthHttp::new(base, self.is_loopback())?,
-            ))),
-            None => None,
-        };
-        Ok(PlakousStreamableClient {
-            inner: Arc::new(ClientState {
-                http,
-                origin: self.origin.clone(),
-                path_and_query: self.path_and_query.clone(),
-                headers,
-                exchange_timeout,
-                oauth,
-            }),
-        })
-    }
-}
-
-impl fmt::Debug for McpHttpEndpoint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Http")
-            .field("origin", &self.origin.host())
-            .field(
-                "headers",
-                &self
-                    .headers
-                    .iter()
-                    .map(|(name, _)| name)
-                    .collect::<Vec<_>>(),
-            )
-            .field("secret_slots", &self.secret_slots)
-            .field("oauth", &self.oauth)
-            .finish_non_exhaustive()
-    }
 }
 
 fn definition(reason: &str) -> McpError {
     McpError::new(McpErrorKind::Definition, format!("mcp server {reason}"))
 }
 
-/// Fixed-endpoint transport and credential custody for one generation.
-#[derive(Clone)]
-pub(crate) struct PlakousStreamableClient {
-    inner: Arc<ClientState>,
+fn check_value(value: &str) -> Result<(), McpError> {
+    if value
+        .bytes()
+        .any(|byte| byte.is_ascii_control() && byte != b'\t')
+    {
+        return Err(definition("header value has control characters"));
+    }
+    Ok(())
 }
 
-struct ClientState {
-    http: Client,
-    origin: Origin,
-    path_and_query: String,
-    /// Literal and resolved secret headers; secret values are marked
-    /// sensitive and zeroized with their last clone.
-    headers: HeaderMap,
-    exchange_timeout: Duration,
-    oauth: Option<Arc<OAuthSession>>,
-}
-
-/// One failure of the MCP HTTP client. Never carries header values or
-/// response bodies.
-#[derive(Debug)]
-pub(crate) enum McpHttpError {
-    /// The request could not be built; nothing was sent.
-    Request,
-    /// The transport failed.
-    Transport(Failure),
-    /// The server answered with a status the transport does not accept.
-    Status(StatusCode),
-    /// A server-sent event broke the framing or its size bound.
-    Sse(plakous_providers::transport::SseError),
-    SessionExpired,
-    StreamEnded,
-    /// The OAuth credentials were missing or refused; the text names the
-    /// remedy, and `renewed` says a 401 renewed them.
-    Authorization {
-        text: crate::mcp::surface::oauth::AuthorizationFailure,
-        renewed: bool,
-    },
-}
-
-impl fmt::Display for McpHttpError {
+impl fmt::Debug for McpHttpEndpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Request => formatter.write_str("the mcp http request is invalid"),
-            Self::Transport(failure) => failure.fmt(formatter),
-            Self::Status(status) => write!(formatter, "server answered HTTP {}", status.as_u16()),
-            Self::Sse(error) => error.fmt(formatter),
-            Self::SessionExpired => formatter.write_str("the mcp session expired"),
-            Self::StreamEnded => formatter.write_str(
-                "the mcp stream ended without a complete result; receive resumption is unsupported",
-            ),
-            Self::Authorization { text, .. } => text.fmt(formatter),
-        }
-    }
-}
-
-impl Error for McpHttpError {}
-
-type HttpResult<T> = Result<T, McpHttpError>;
-
-impl PlakousStreamableClient {
-    fn request(
-        &self,
-        method: Method,
-        mut headers: HeaderMap,
-        body: Bytes,
-        bearer: Option<&Bearer>,
-    ) -> HttpResult<Request> {
-        for (name, value) in &self.inner.headers {
-            if headers.contains_key(name) {
-                return Err(McpHttpError::Request);
-            }
-            headers.insert(name.clone(), value.clone());
-        }
-        if let Some(bearer) = bearer {
-            headers.insert(AUTHORIZATION, bearer.header.clone());
-        }
-        Request::new(
-            self.inner.origin.clone(),
-            method,
-            &self.inner.path_and_query,
-            headers,
-            body,
-            self.inner.http.limits(),
-        )
-        .map_err(|_| McpHttpError::Request)
-    }
-
-    async fn execute(
-        &self,
-        request: Request,
-    ) -> HttpResult<plakous_providers::transport::Response> {
-        // The exchange deadline bounds the response head; each body pull is
-        // bounded by the client's idle limit and the caller's deadline.
-        let control = ExchangeControl::streaming(
-            Instant::now() + self.inner.exchange_timeout,
-            CancellationToken::new(),
-        );
-        self.inner
-            .http
-            .execute(request, control)
-            .await
-            .map_err(McpHttpError::Transport)
-    }
-
-    /// The OAuth bearer of the next request, `None` without OAuth.
-    async fn bearer(&self) -> HttpResult<Option<Bearer>> {
-        match &self.inner.oauth {
-            Some(session) => {
-                session
-                    .bearer()
-                    .await
-                    .map(Some)
-                    .map_err(|text| McpHttpError::Authorization {
-                        text,
-                        renewed: false,
-                    })
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// Settles an OAuth endpoint's 401 or 403 and closes the response: a
-    /// 401 renews the credentials once, a 403 names the step-up login.
-    /// Nothing is re-sent. Any other response passes through.
-    async fn oauth_refusal(
-        &self,
-        response: plakous_providers::transport::Response,
-        bearer: Option<&Bearer>,
-    ) -> HttpResult<plakous_providers::transport::Response> {
-        let status = response.status();
-        let (Some(session), Some(bearer)) = (&self.inner.oauth, bearer) else {
-            return Ok(response);
-        };
-        if status.is_success()
-            && let Err(error) = session.accepted(bearer.generation).await
-        {
-            // The request succeeded; a local store failure must not report
-            // that a potentially mutating call did not run.
-            tracing::warn!(target: "plakous_mcp::surface::http", %error, "mcp login confirmation was not stored");
-        }
-        if !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            return Ok(response);
-        }
-        let challenge = response
-            .headers()
+        let headers = self
+            .headers
             .iter()
-            .filter(|(name, _)| **name == WWW_AUTHENTICATE)
-            .filter_map(|(_, value)| value.to_str().ok())
-            .find_map(parse_bearer_challenge);
-        let _ = response.into_body().close().await;
-        let (text, renewed) = if status == StatusCode::UNAUTHORIZED {
-            session.rejected(bearer.generation).await
-        } else {
-            (session.forbidden(challenge.as_ref()), false)
+            .map(|header| {
+                let value = if header.secret {
+                    "<redacted>"
+                } else {
+                    &header.value
+                };
+                format!("{}: {value}", header.name)
+            })
+            .collect::<Vec<_>>();
+        formatter
+            .debug_struct("McpHttpEndpoint")
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .finish()
+    }
+}
+
+/// The session state of one HTTP connection.
+pub(crate) struct HttpLink {
+    endpoint: McpHttpEndpoint,
+    transport: std::sync::Arc<dyn HttpTransport + Send + Sync>,
+    session: Mutex<Option<String>>,
+    version: Mutex<Option<String>>,
+    expired: AtomicBool,
+}
+
+impl HttpLink {
+    pub(crate) fn new(
+        endpoint: McpHttpEndpoint,
+        transport: std::sync::Arc<dyn HttpTransport + Send + Sync>,
+    ) -> Self {
+        Self {
+            endpoint,
+            transport,
+            session: Mutex::new(None),
+            version: Mutex::new(None),
+            expired: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the server expired the session since the last call, which
+    /// leaves the link without one until a new `initialize`.
+    pub(crate) fn take_expired(&self) -> bool {
+        self.expired.swap(false, Ordering::AcqRel)
+    }
+
+    /// Asks for another `initialize` before the next request.
+    pub(crate) fn expire(&self) {
+        *lock(&self.session) = None;
+        *lock(&self.version) = None;
+        self.expired.store(true, Ordering::Release);
+    }
+
+    /// Sends the negotiated `MCP-Protocol-Version` on every later request.
+    pub(crate) fn set_version(&self, version: &str) {
+        *lock(&self.version) = Some(version.to_owned());
+    }
+
+    fn request(&self, method: &str) -> HttpRequest {
+        let mut request = HttpRequest::new(method, self.endpoint.url.clone());
+        for header in &self.endpoint.headers {
+            request = request.header(header.name.clone(), header.value.clone());
+        }
+        if let Some(session) = lock(&self.session).clone() {
+            request = request.header(SESSION_ID, session);
+        }
+        if let Some(version) = lock(&self.version).clone() {
+            request = request.header(PROTOCOL_VERSION, version);
+        }
+        request
+    }
+
+    /// Posts one message and returns what the server sent back: nothing for
+    /// a `202`, else every JSON-RPC message in the body. `sent` is set once
+    /// the request may have reached the server.
+    pub(crate) async fn post(
+        &self,
+        message: &Value,
+        sent: &AtomicBool,
+    ) -> Result<Vec<Incoming>, McpError> {
+        let body = serde_json::to_vec(message).map_err(|error| {
+            McpError::with_source(McpErrorKind::Request, "encoding failed", error)
+        })?;
+        let request = self
+            .request("POST")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(body);
+        sent.store(true, Ordering::Release);
+        let response = self.transport.send(request).await.map_err(|error| {
+            McpError::with_source(McpErrorKind::Request, "the http exchange failed", error).sent()
+        })?;
+        let status = response.status();
+        let (session, content_type) = (
+            header(response.headers(), SESSION_ID),
+            header(response.headers(), "content-type"),
+        );
+        if let Some(session) = session.filter(|id| check_value(id).is_ok()) {
+            *lock(&self.session) = Some(session);
+        }
+        let event_stream = content_type
+            .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/event-stream"));
+        let had_session = lock(&self.session).is_some();
+        match status {
+            200 => {}
+            202 => return Ok(Vec::new()),
+            401 | 403 => {
+                return Err(McpError::new(
+                    McpErrorKind::Authorization,
+                    format!("the server refused the credentials (HTTP {status})"),
+                ));
+            }
+            404 if had_session => {
+                self.expire();
+                return Err(McpError::new(
+                    McpErrorKind::Closed,
+                    "the http session expired (HTTP 404)",
+                )
+                .sent());
+            }
+            _ => {
+                return Err(McpError::new(
+                    McpErrorKind::Request,
+                    format!("the server answered HTTP {status}"),
+                )
+                .sent());
+            }
+        }
+        let mut body = response.into_body();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|error| {
+                McpError::with_source(McpErrorKind::Request, "the response body failed", error)
+                    .sent()
+            })?;
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(McpError::new(
+                    McpErrorKind::Request,
+                    format!("the response is over {} MiB", MAX_RESPONSE_BYTES >> 20),
+                )
+                .sent());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let malformed = |reason: String| {
+            McpError::new(
+                McpErrorKind::Request,
+                format!("the response is malformed: {reason}"),
+            )
+            .sent()
         };
-        Err(McpHttpError::Authorization { text, renewed })
+        if event_stream {
+            let mut messages = Vec::new();
+            for data in sse_data(&bytes) {
+                messages.extend(protocol::parse(data.as_bytes()).map_err(malformed)?);
+            }
+            Ok(messages)
+        } else if bytes.iter().all(u8::is_ascii_whitespace) {
+            Ok(Vec::new())
+        } else {
+            protocol::parse(&bytes).map_err(malformed)
+        }
+    }
+
+    /// Ends the server session with `DELETE`; every failure, including a
+    /// `404` or `405`, is ignored.
+    pub(crate) async fn close(&self) {
+        if lock(&self.session).is_none() {
+            return;
+        }
+        let _ = self.transport.send(self.request("DELETE")).await;
+        *lock(&self.session) = None;
     }
 }
 
-/// How an HTTP failure settles a call.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum HttpRefusal {
-    /// The server refused the credentials before running anything.
-    Credentials(StatusCode),
-    /// OAuth credentials were missing or refused; nothing ran. `renewed`
-    /// says a 401 renewed them, so the same request would now be admitted.
-    Authorization {
-        text: crate::mcp::surface::oauth::AuthorizationFailure,
-        renewed: bool,
-    },
-    /// The request never reached the server.
-    NotSent,
-    /// Any other HTTP failure: the call may have reached the server.
-    Unknown,
-    SessionExpired,
+fn header(headers: &[(String, Vec<u8>)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+        .map(str::to_owned)
 }
 
-/// Classifies `error` when it is an HTTP transport failure.
-pub(crate) fn classify(error: &(dyn Error + 'static)) -> Option<HttpRefusal> {
-    let found = find_http_error(error)?;
-    Some(match found {
-        McpHttpError::Status(status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)) => {
-            HttpRefusal::Credentials(*status)
-        }
-        McpHttpError::Authorization { text, renewed } => HttpRefusal::Authorization {
-            text: text.clone(),
-            renewed: *renewed,
-        },
-        McpHttpError::Request => HttpRefusal::NotSent,
-        McpHttpError::Transport(failure)
-            if failure.kind() == ErrorKind::AddressRefused
-                || failure.transmission().peer_cannot_have_acted() =>
-        {
-            HttpRefusal::NotSent
-        }
-        McpHttpError::SessionExpired => HttpRefusal::SessionExpired,
-        McpHttpError::Transport(_)
-        | McpHttpError::Status(_)
-        | McpHttpError::Sse(_)
-        | McpHttpError::StreamEnded => HttpRefusal::Unknown,
-    })
+/// The `data` of each event in a `text/event-stream` body, its lines joined
+/// by newlines.
+fn sse_data(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    text.split("\n\n")
+        .filter_map(|event| {
+            let data = event
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(|data| data.strip_prefix(' ').unwrap_or(data))
+                .collect::<Vec<_>>();
+            (!data.is_empty()).then(|| data.join("\n"))
+        })
+        .filter(|data| !data.trim().is_empty())
+        .collect()
 }
 
-/// Operator text for refused credentials, naming the remedy.
-pub(crate) fn credentials_text(server: &McpServerName, status: StatusCode) -> String {
-    format!(
-        "mcp server {server} refused its credentials (HTTP {}); check the server's bearer token and secret headers and the stored secrets they name",
-        status.as_u16()
-    )
-}
-
-fn find_http_error<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a McpHttpError> {
-    let mut current = Some(error);
-    while let Some(error) = current {
-        if let Some(found) = error.downcast_ref::<McpHttpError>() {
-            return Some(found);
-        }
-        current = error.source();
-    }
-    None
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
-#[path = "http/tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_admit_https_and_loopback_http_only() {
+        for url in [
+            "https://lebop.example/mcp",
+            "http://127.0.0.1:8787/mcp",
+            "http://[::1]:9/mcp",
+        ] {
+            assert!(McpHttpEndpoint::new(url).is_ok(), "{url}");
+        }
+        for url in [
+            "http://example.com/mcp",
+            "http://localhost/mcp",
+            "ftp://x/mcp",
+            "https://user:pw@x/mcp",
+            "https://x/mcp#frag",
+            "https:///mcp",
+        ] {
+            assert!(McpHttpEndpoint::new(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn transport_headers_are_refused_and_secrets_never_print() -> Result<(), McpError> {
+        let endpoint = McpHttpEndpoint::new("https://x/mcp")?
+            .with_header("X-Lebop-Workspace", "ws1")?
+            .with_secret_header("X-Api-Key", "key-51d0e2")?
+            .with_bearer("tok-7f3a9c")?;
+        let shown = format!("{endpoint:?}");
+        assert!(shown.contains("x-lebop-workspace: ws1"));
+        assert!(!shown.contains("key-51d0e2") && !shown.contains("tok-7f3a9c"));
+        for name in [
+            "Mcp-Session-Id",
+            "Authorization",
+            "Content-Type",
+            "bad name",
+        ] {
+            assert!(endpoint.clone().with_header(name, "v").is_err(), "{name}");
+        }
+        assert!(
+            endpoint
+                .clone()
+                .with_header("x-lebop-workspace", "again")
+                .is_err()
+        );
+        assert!(endpoint.clone().with_bearer("again").is_err());
+        assert!(endpoint.with_header("x-mode", "a\r\nb").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn event_stream_data_is_joined_per_event() {
+        let body =
+            b": comment\r\nevent: message\r\ndata: {\"a\":\r\ndata: 1}\r\n\r\ndata:{\"b\":2}\n\n";
+        assert_eq!(sse_data(body), vec!["{\"a\":\n1}", "{\"b\":2}"]);
+    }
+}

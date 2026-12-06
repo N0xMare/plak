@@ -12,18 +12,6 @@ use super::naming::exposed_tool_name;
 /// Longest frozen tool description; longer ones are cut with a marker.
 pub const MAX_DESCRIPTION_BYTES: usize = 4 * 1024;
 
-/// Which listed tools a template selects from one server.
-#[cfg(feature = "mcp")]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum McpToolSelection {
-    /// Every allowed tool; a tool without a portable schema is omitted with a
-    /// notice.
-    All,
-    /// Exactly these MCP tool names, in this order; any that is missing,
-    /// not allowed or not lowerable refuses the bind.
-    Named(Vec<String>),
-}
-
 /// One selected tool, frozen at bind.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct McpToolRecord {

@@ -1,4 +1,4 @@
-//! `plakd mcp add|list|show|test|login|logout|prompts|remove|enable|disable`:
+//! `plakd mcp add|list|show|test|remove|enable|disable`:
 //! MCP server setup without hand editing. Tables are written through
 //! [`crate::product_config::mcp_edit`], so a command and a hand-written file
 //! pass the same parser; `test` starts the server through the same spawn,
@@ -7,7 +7,6 @@
 use std::io;
 
 use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
-use plakous::mcp::McpOAuthStatus;
 
 use crate::commands::mcp_text::shown;
 use crate::home::paths::{PlakPaths, SecretShelf};
@@ -33,20 +32,6 @@ pub(crate) enum McpCommand {
     Test {
         id: String,
     },
-    Login {
-        id: String,
-        scope: Option<String>,
-        remote: bool,
-    },
-    Logout {
-        id: String,
-        local: bool,
-    },
-    Prompts {
-        id: String,
-        prompt: Option<String>,
-        arguments: std::collections::BTreeMap<String, String>,
-    },
     Remove {
         id: String,
         scope: Option<ConfigWriteScope>,
@@ -68,10 +53,7 @@ const NEW_SESSIONS: &str = "new sessions pick this up; existing sessions keep th
 pub(crate) fn run(
     paths: &PlakPaths,
     command: McpCommand,
-    stdin: &mut dyn io::BufRead,
     stdout: &mut dyn io::Write,
-    stderr: &mut dyn io::Write,
-    ui: &mut impl crate::commands::login_flow::LoginUi,
 ) -> CliResult<ProcessOutcome> {
     let mut out = String::new();
     match command {
@@ -121,28 +103,6 @@ pub(crate) fn run(
         McpCommand::List => out = list(paths)?,
         McpCommand::Show { id } => out = show(paths, &id)?,
         McpCommand::Test { id } => out = test(paths, &id)?,
-        McpCommand::Login { id, scope, remote } => {
-            return crate::commands::mcp_login::login(
-                paths,
-                &id,
-                scope.as_deref(),
-                remote,
-                stdin,
-                stderr,
-                ui,
-            );
-        }
-        McpCommand::Logout { id, local } => {
-            return crate::commands::mcp_login::logout(paths, &id, local, stdout);
-        }
-        McpCommand::Prompts {
-            id, prompt: None, ..
-        } => out = prompts(paths, &id)?,
-        McpCommand::Prompts {
-            id,
-            prompt: Some(prompt),
-            arguments,
-        } => out = expand_prompt(paths, &id, &prompt, &arguments)?,
         McpCommand::Remove { id, scope, force } => {
             let removed =
                 mcp_edit::remove_server(paths, scope, &id, force).map_err(CliFailure::new)?;
@@ -288,67 +248,9 @@ fn server_configuration(
             .collect(),
         missing_secrets: missing_secrets(paths, server)?,
         on_runner: on_runner(server),
-        resources: server.resources,
-        login: login_line(paths, config, id),
+        resources: false,
+        login: None,
     })
-}
-
-/// An OAuth server's stored login, read without contacting the server;
-/// `None` for a server without `auth = "oauth"`.
-fn login_line(paths: &PlakPaths, config: &ProductConfig, id: &str) -> Option<String> {
-    let rendered = config.tool_sections.render_server(id)?;
-    let secrets = secrets::ProductNamedSecrets::shared(paths);
-    let status = crate::hosted::mcp_binding::mcp_login_status(id, &rendered, secrets.as_ref());
-    let login = format!("run `plakd mcp login {id}`");
-    let text = match status {
-        Ok(None) => return None,
-        Err(error) => format!("unreadable ({}); {login}", shown(error.message())),
-        Ok(Some(McpOAuthStatus::LoggedIn {
-            expires_in,
-            refreshable,
-            scope,
-        })) => {
-            let mut text = match expires_in {
-                Some(left) if left.is_zero() => "logged in, access token expired".to_owned(),
-                Some(left) => format!(
-                    "logged in, access token expires in {}",
-                    lifetime(left.as_secs())
-                ),
-                None => "logged in".to_owned(),
-            };
-            if refreshable {
-                text.push_str(", refreshable");
-            }
-            if let Some(scope) = scope {
-                text.push_str(&format!(", scope \"{}\"", shown(&scope)));
-            }
-            text
-        }
-        Ok(Some(McpOAuthStatus::NotLoggedIn)) => format!("not logged in; {login}"),
-        Ok(Some(McpOAuthStatus::Refreshing)) => "being refreshed by another process".to_owned(),
-        Ok(Some(McpOAuthStatus::Quarantined)) => {
-            format!("quarantined: a refresh or revocation did not complete safely; {login}")
-        }
-        Ok(Some(McpOAuthStatus::OtherServer)) => {
-            format!("stored for another URL, issuer or client; {login}")
-        }
-        Ok(Some(McpOAuthStatus::WrittenByNewerBuild)) => {
-            format!(
-                "written by a newer build; use that build, or `plakd mcp logout {id} --local` first"
-            )
-        }
-        Ok(Some(_)) => format!("cannot be used; {login}"),
-    };
-    Some(format!("login: {text}"))
-}
-
-/// A token lifetime in the largest whole unit.
-fn lifetime(seconds: u64) -> String {
-    match seconds {
-        0..60 => format!("{seconds} s"),
-        60..7200 => format!("{} min", seconds / 60),
-        _ => format!("{} h", seconds / 3600),
-    }
 }
 
 fn list(paths: &PlakPaths) -> CliResult<String> {
@@ -394,12 +296,6 @@ fn show(paths: &PlakPaths, id: &str) -> CliResult<String> {
             "set".to_owned()
         };
         out.push_str(&format!("secret {name}: {state}\n"));
-    }
-    if definition.resources {
-        out.push_str("resources: enabled\n");
-    }
-    if let Some(login) = login_line(paths, &config, id) {
-        out.push_str(&format!("{login}\n"));
     }
     Ok(out)
 }
@@ -448,102 +344,6 @@ fn test(paths: &PlakPaths, id: &str) -> CliResult<String> {
         out.push_str(&format!(
             "warning: [mcp_servers.{id}] tools names {}, which the server does not list\n",
             shown(name)
-        ));
-    }
-    if let Some((resources, templates)) = probe.resources {
-        out.push_str(&format!(
-            "resources: {resources} listed, {templates} resource template{}\n",
-            if templates == 1 { "" } else { "s" }
-        ));
-    }
-    Ok(out)
-}
-
-/// `plakd mcp prompts <id>`: the server's prompts and their arguments.
-fn prompts(paths: &PlakPaths, id: &str) -> CliResult<String> {
-    let (rendered, workspace) = probe_inputs(paths, id)?;
-    let prompts = crate::hosted::mcp_binding::list_mcp_prompts(
-        id,
-        &rendered,
-        &workspace,
-        secrets::ProductNamedSecrets::shared(paths),
-    )
-    .map_err(|error| {
-        CliFailure::new(format!(
-            "mcp server {id} failed: {}",
-            shown(&crate::refusal_text::failure_text(
-                &error,
-                crate::notice_text::RemedyContext {
-                    frontend: crate::notice_text::Frontend::Run,
-                    session_id: None
-                }
-            ))
-        ))
-    })?;
-    let mut out = format!(
-        "mcp server {id}: {} prompt{}\n",
-        prompts.len(),
-        if prompts.len() == 1 { "" } else { "s" }
-    );
-    for prompt in &prompts {
-        let mut line = format!("  {}", shown(&prompt.name));
-        if let Some(title) = &prompt.title {
-            line.push_str(&format!(" ({})", shown(title)));
-        }
-        if let Some(description) = &prompt.description {
-            line.push_str(&format!(": {}", shown(description)));
-        }
-        out.push_str(&format!("{line}\n"));
-        for argument in &prompt.arguments {
-            let mut line = format!("    --arg {}=…", shown(&argument.name));
-            if argument.required {
-                line.push_str(" (required)");
-            }
-            if let Some(description) = &argument.description {
-                line.push_str(&format!(": {}", shown(description)));
-            }
-            out.push_str(&format!("{line}\n"));
-        }
-    }
-    Ok(out)
-}
-
-/// `plakd mcp prompts <id> <prompt>`: the user message the prompt expands
-/// to, exactly as an invocation would send it, terminal-safe.
-fn expand_prompt(
-    paths: &PlakPaths,
-    id: &str,
-    prompt: &str,
-    arguments: &std::collections::BTreeMap<String, String>,
-) -> CliResult<String> {
-    let (rendered, workspace) = probe_inputs(paths, id)?;
-    let expansion = crate::hosted::mcp_binding::get_mcp_prompt(
-        id,
-        &rendered,
-        &workspace,
-        secrets::ProductNamedSecrets::shared(paths),
-        prompt,
-        arguments,
-    )
-    .map_err(|error| {
-        CliFailure::new(format!(
-            "mcp server {id} failed: {}",
-            shown(&crate::refusal_text::failure_text(
-                &error,
-                crate::notice_text::RemedyContext {
-                    frontend: crate::notice_text::Frontend::Run,
-                    session_id: None
-                }
-            ))
-        ))
-    })?;
-    let mut out = crate::cli_output::safe_terminal_block(expansion.text());
-    out.push('\n');
-    let images = expansion.images().len();
-    if images > 0 {
-        out.push_str(&format!(
-            "({images} image{} attached, not shown here)\n",
-            if images == 1 { "" } else { "s" }
         ));
     }
     Ok(out)

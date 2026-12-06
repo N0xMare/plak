@@ -72,12 +72,12 @@ full = [
     "xai",
     "web-fetch",
 ]
-# Model Context Protocol client: the server pool, frozen listings and the MCP
-# tool pack. Configuration, secrets and views stay with the embedding product.
+# Model Context Protocol client: Streamable HTTP over the portable HTTP
+# transport (native and wasm32), the native stdio client, frozen listings and
+# the MCP tool pack. Configuration and secrets stay with the embedding product.
 mcp = [
-    "dep:base64", "dep:http", "dep:tracing", "dep:url", "dep:zeroize",
-    "plakous-providers/auth-refresh", "serde_json/raw_value",
-    "dep:tokio", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/sync", "tokio/time",
+    "dep:base64", "dep:futures-util", "plakous-providers/transport",
+    "dep:tokio", "tokio/io-util", "tokio/sync",
 ]
 codex = ["plakous-providers/openai-native-auth", "dep:futures-util", "rustix/process", "dep:uuid"]
 grok = ["plakous-providers/xai-native-auth", "dep:futures-util", "rustix/process", "dep:uuid"]
@@ -103,8 +103,6 @@ all-features = true
 
 [dependencies]
 base64 = { workspace = true, optional = true }
-http = { workspace = true, optional = true }
-zeroize = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["std"], optional = true }
 thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4"], optional = true }

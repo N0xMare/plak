@@ -1,4 +1,4 @@
-use plakous::mcp::{SensitiveBytes, ServiceSecretValue};
+use plakous::mcp::ServiceSecretValue;
 
 /// One named secret's value on its way to a server: consumed whole into a
 /// spawn's environment or a request header, never printed.
@@ -16,8 +16,8 @@ impl NamedSecretValue {
             .map_err(|_| "it cannot be passed to a server process".to_owned())
     }
 
-    pub(super) fn into_header(self) -> SensitiveBytes {
-        SensitiveBytes::new(self.0.into_bytes())
+    pub(super) fn into_header(self) -> String {
+        self.0
     }
 }
 

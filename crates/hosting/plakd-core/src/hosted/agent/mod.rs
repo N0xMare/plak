@@ -129,7 +129,7 @@ use build::{
 };
 #[cfg(test)]
 pub(crate) use build::{
-    direct_extension_tool, enroll_product_instructions, product_prompt_variant, projection_target,
+    enroll_product_instructions, product_prompt_variant, projection_target,
     session_tool_policy, stamped_workspace_policy,
 };
 use children::{

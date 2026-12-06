@@ -25,6 +25,7 @@ pub use plakous_model::local_runtime::scope;
     feature = "claude",
     feature = "codex",
     feature = "grok",
+    feature = "mcp",
     feature = "openai",
     feature = "openrouter",
     feature = "web-fetch",

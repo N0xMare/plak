@@ -117,7 +117,6 @@ requires a gateway restart and never retargets saved sessions.
 | `runtime_store.retire_requires_archive_receipt` | bool | `false` | true or false; home-scoped | Require a verified archive receipt for the exact child revision before retirement. Serving hosts read this at startup. |
 | `telemetry.max_bytes` | integer | `536870912` | greater than 0; zero is refused as ambiguous. 536870912 is 512 MiB | Best-effort byte retention target for the main database, WAL and SHM; busy readers or unfinished sessions may keep it above target. |
 | `telemetry.max_age_days` | integer | `90` | greater than 0; zero is refused as ambiguous | Retention cutoff for local analytics rows, in days. |
-| `mcp.client_id_metadata_url` | string | `(unset)` | `https://` URL with a path, no query or fragment; home-scoped | The OAuth Client ID Metadata Document that identifies Plak to an MCP authorization server that supports one (spec 01 §8.5). Unset disables that registration path; the document lists the redirect URI `http://127.0.0.1/callback`, which a server matches on any port. Takes effect at the next `plakd mcp login`. |
 | `host.resume_after_loss` | enum | `(unset)` | hold\|continue; unset continues under plakd host and holds in embedded faces; home-scoped | Whether the root and sub-agents that lost their owner (a crash or a proven lease loss) hold for the operator's Resume or continue once by themselves with a new instruction turn, the root's restored queue draining too (chapter 03 §14.1). A loss that interrupted a continuation itself holds under either policy. Read when the root attaches and opens, and by plakd host's start scan, which opens eligible held roots under continue. |
 
 | `web.allow` | array of string | `(unset)` | tailnet logins, no duplicates; unset admits no one; home-scoped | The tailnet logins (Tailscale-User-Login) plakd host --web admits through tailscale serve. Read when plakd host starts with --web. |
@@ -301,12 +300,10 @@ without today's login, enrollment or worker binary.
 
 A table grants nothing until a listing template binds. The id grammar is
 unambiguous in `mcp__<id>__<tool>`. Require stdio command or HTTP URL;
-reject cross-transport keys, literal credentials, overlapping literal and
-secret names, and OAuth beside a static bearer. OAuth-only keys require
-OAuth; a registered client requires its issuer pin. The parser owns
-option names and bounds; resources require both opt-in and advertisement.
-Duration bounds cover startup/listing and each call; progress cannot extend
-the latter. Omitted optional fields do not perturb the canonical binding.
+reject cross-transport keys, literal credentials and overlapping literal
+and secret names. HTTP authenticates only with a bearer or header secret;
+`auth`, `oauth_*` and `resources` are unknown keys. The parser owns option
+names and bounds. Duration bounds cover startup/listing and each call. Omitted optional fields do not perturb the canonical binding.
 A reader without these keys refuses rather than ignoring them.
 
 Placement is frozen: runner placement is stdio only, uses that node's

@@ -36,7 +36,6 @@ impl PartialEq for ProductConfig {
             && self.retire_requires_archive_receipt == other.retire_requires_archive_receipt
             && self.telemetry_max_bytes == other.telemetry_max_bytes
             && self.telemetry_max_age_days == other.telemetry_max_age_days
-            && self.mcp_client_id_metadata_url == other.mcp_client_id_metadata_url
             && self.tool_sections == other.tool_sections
             && self.resume_after_loss == other.resume_after_loss
             && self.runners == other.runners

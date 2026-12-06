@@ -406,10 +406,6 @@ impl crate::hosted::mcp_binding::NamedSecrets for ProductNamedSecrets {
             }),
         )
     }
-
-    fn mcp_login_file(&self, server: &str) -> Option<PathBuf> {
-        Some(self.paths.mcp_login_file(server))
-    }
 }
 
 /// Byte bound on one named secret value.

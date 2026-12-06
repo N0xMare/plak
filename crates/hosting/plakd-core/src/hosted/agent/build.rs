@@ -76,7 +76,7 @@ pub(super) use tools::{
 };
 pub use tools::{direct_composition_capable, spawn_child_composition};
 #[cfg(test)]
-pub(crate) use tools::{direct_extension_tool, projection_target};
+pub(crate) use tools::projection_target;
 pub(super) use tools::{
     frozen_parent_composition, spawn_roster_composition, spawn_roster_processing_tier,
 };

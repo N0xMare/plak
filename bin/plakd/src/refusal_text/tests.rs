@@ -91,21 +91,18 @@ fn action_refusals_keep_typed_facts_in_each_frontend_without_parsing_prose() {
 }
 
 #[test]
-fn mcp_login_help_preserves_scope_quoting_in_every_frontend() {
+fn an_mcp_authorization_refusal_names_the_test_command_in_every_frontend() {
     let scoped = RefusalAdvice::McpLogin {
-        server: "docs".into(),
-        scopes: vec!["mcp:tools".into(), "offline_access".into()],
-    };
-    assert!(
-        advice_text(&scoped, Frontend::Wire)
-            .contains("plakd mcp login docs --scope 'mcp:tools offline_access'")
-    );
-    let quoted = RefusalAdvice::McpLogin {
         server: "docs".into(),
         scopes: vec!["scope'word".into()],
     };
-    assert!(advice_text(&quoted, Frontend::Run).contains(r"--scope 'scope'\''word'"));
     for frontend in [Frontend::Wire, Frontend::Run, Frontend::Jsonl] {
+        let advice = advice_text(&scoped, frontend);
+        assert!(advice.contains("`plakd mcp test docs`"), "{advice}");
+        assert!(
+            !advice.contains("login") && !advice.contains("scope'word"),
+            "{advice}"
+        );
         let raw = serde_json::json!({"mcp_authorization":{"message":"opaque authorization refusal; the call did not run","server":"docs","scope":"mcp:tools offline_access"}}).to_string();
         let text = tool_error_text(
             "mcp__docs__read",
@@ -117,7 +114,7 @@ fn mcp_login_help_preserves_scope_quoting_in_every_frontend() {
         )
         .unwrap();
         assert!(text.contains("the call did not run"));
-        assert!(text.contains("plakd mcp login docs --scope 'mcp:tools offline_access'"));
+        assert!(text.contains("`plakd mcp test docs`"), "{text}");
     }
 }
 
@@ -184,7 +181,10 @@ fn hosted_tool_previews_preserve_refusal_targets_before_frontend_formatting() {
             },
         )
         .unwrap();
-        assert!(text.contains(&scope));
+        // The whole payload decoded, so its server's remedy renders.
+        assert!(
+            text.contains("additional scope required") && text.contains("`plakd mcp test docs`")
+        );
     }
 }
 

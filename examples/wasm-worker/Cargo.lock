@@ -1092,7 +1092,6 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "htmd",
- "http",
  "js-sys",
  "libsqlite3-sys",
  "nix",
@@ -1116,7 +1115,6 @@ dependencies = [
  "url",
  "uuid",
  "wasm-bindgen",
- "zeroize",
 ]
 
 [[package]]

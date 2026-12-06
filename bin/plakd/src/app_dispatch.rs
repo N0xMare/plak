@@ -119,14 +119,6 @@ pub(super) fn execute_application_command(
             stderr,
             limits,
         ),
-        command => execute_command(
-            command,
-            services,
-            Some(backend),
-            stdin,
-            stdout,
-            stderr,
-            &mut commands::login_flow::SystemLoginUi,
-        ),
+        command => execute_command(command, services, Some(backend), stdin, stdout, stderr),
     }
 }

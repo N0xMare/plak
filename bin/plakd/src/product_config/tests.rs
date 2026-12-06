@@ -256,14 +256,14 @@ fn trusted_project_cannot_override_home_orchestration() {
     let (_temp, project, paths) = project_fixture();
     fs::write(
         paths.config_file(),
-        "[orchestration]\nsubagents = false\nmax_depth = 2\nmax_children = 3\nmax_nodes = 8\nmax_attempts = 12\ntransient_resumes = 0\nmax_concurrent_requests_per_account = 3\nrequire_review_evidence = true\n[turn]\nauto_continue = false\n[mcp]\nclient_id_metadata_url = \"https://home.example/plak/client.json\"\n[host]\nreload_requests = false\nresume_after_loss = \"hold\"\n[web]\nallow = [\"home@example.com\"]\norigin = \"https://home.example.ts.net\"\naccounts_read = false\nconfig_read = false\n",
+        "[orchestration]\nsubagents = false\nmax_depth = 2\nmax_children = 3\nmax_nodes = 8\nmax_attempts = 12\ntransient_resumes = 0\nmax_concurrent_requests_per_account = 3\nrequire_review_evidence = true\n[turn]\nauto_continue = false\n[host]\nreload_requests = false\nresume_after_loss = \"hold\"\n[web]\nallow = [\"home@example.com\"]\norigin = \"https://home.example.ts.net\"\naccounts_read = false\nconfig_read = false\n",
     )
     .unwrap();
     let home = project_home(&project);
     fs::create_dir_all(&home).unwrap();
     fs::write(
         home.join("config.toml"),
-        "[orchestration]\nsubagents = true\nmax_depth = 4\nmax_children = 8\nmax_nodes = 32\nmax_attempts = 64\ntransient_resumes = 2\nmax_concurrent_requests_per_account = 9\nrequire_review_evidence = false\n[turn]\nauto_continue = true\n[skills]\nenabled = false\n[mcp]\nclient_id_metadata_url = \"https://project.example/client.json\"\n[host]\nreload_requests = true\nresume_after_loss = \"continue\"\n[runners.buildbox]\nssh = \"buildbox\"\ncommand = \"/opt/bin/plakd\"\n[web]\nallow = [\"repo@example.com\"]\norigin = \"https://repo.example.ts.net\"\naccounts_read = true\nconfig_read = true\n",
+        "[orchestration]\nsubagents = true\nmax_depth = 4\nmax_children = 8\nmax_nodes = 32\nmax_attempts = 64\ntransient_resumes = 2\nmax_concurrent_requests_per_account = 9\nrequire_review_evidence = false\n[turn]\nauto_continue = true\n[skills]\nenabled = false\n[host]\nreload_requests = true\nresume_after_loss = \"continue\"\n[runners.buildbox]\nssh = \"buildbox\"\ncommand = \"/opt/bin/plakd\"\n[web]\nallow = [\"repo@example.com\"]\norigin = \"https://repo.example.ts.net\"\naccounts_read = true\nconfig_read = true\n",
     )
     .unwrap();
     project_trust::trust(&paths, project.path()).unwrap();
@@ -290,7 +290,6 @@ fn trusted_project_cannot_override_home_orchestration() {
     assert!(displayed.contains("[web] allow is home-scoped and ignored here"));
     assert_eq!(config.web_allow, ["home@example.com"]);
     assert!(config.runners.is_empty());
-    assert!(displayed.contains("[mcp] client_id_metadata_url is home-scoped and ignored here"));
     assert!(displayed.contains("origin.orchestration.subagents = user"));
 }
 

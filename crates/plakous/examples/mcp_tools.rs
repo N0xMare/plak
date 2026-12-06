@@ -9,8 +9,9 @@
 //! invoke a tool or contact a model provider.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use plakous::mcp::{McpPool, McpServerSpec, McpToolPack, McpToolSelection};
+use plakous::mcp::{McpClient, McpStdioServer, McpToolPack, McpToolSelection};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, McpServerName,
     ToolPack, ToolRegistryBuilder,
@@ -31,12 +32,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ".",
         ExecutionEnvironmentConfig::default(),
     )?);
-    let pool = McpPool::new();
+    let client = Arc::new(
+        McpClient::spawn_stdio(
+            McpServerName::new("example")?,
+            McpStdioServer::new(program, arguments),
+            &environment,
+            Duration::from_secs(30),
+        )
+        .await?,
+    );
     let registered = async {
-        let spec = McpServerSpec::stdio(McpServerName::new("example")?, program, arguments);
-        let lease = pool.lease(spec, environment).await?;
-        let listing = lease.freeze(&McpToolSelection::Named(vec![tool])).await?;
-        let pack = McpToolPack::new(lease, &listing);
+        let listing = client
+            .freeze(None, &McpToolSelection::Named(vec![tool]))
+            .await?;
+        let pack = McpToolPack::new(Arc::clone(&client), listing.records().to_vec())?;
         let mut registry = ToolRegistryBuilder::default();
         for registration in pack.registrations()? {
             registry.register(registration)?;
@@ -49,6 +58,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
-    pool.shutdown().await;
+    client.close().await;
     registered
 }

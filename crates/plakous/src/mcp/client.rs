@@ -1,376 +1,525 @@
-//! One negotiated MCP generation and its bounded request interface.
+//! One MCP client connection over Streamable HTTP or, natively, stdio.
 
-use std::fmt::Write as _;
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use plakous_model::CancellationToken;
-use plakous_tools::{ProgressSink, ServiceProcess};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use tokio::time::Instant;
+use plakous_model::{Digest, HttpTransport};
+use plakous_tools::McpServerName;
+use serde_json::{Map, Value, json};
 
-use super::http::{Exchange, Http, PlakousStreamableClient, Reply};
+use super::error::{McpError, McpErrorKind};
+use super::http::{HttpLink, McpHttpEndpoint};
+use super::listing::{FrozenMcpListing, McpToolSelection, listed_tool_digest};
 use super::protocol::{
-    self, Capabilities, Discover, Error, Id, Initialize, LEGACY, MODERN, Message, Params, Request,
-    Retain,
+    self, Incoming, InitializeResult, McpCallResult, McpServerInfo, McpTool,
+    SUPPORTED_PROTOCOL_VERSIONS, ToolsPage,
 };
-use super::routing::Routing;
-use super::stdio::Stdio;
-use super::wire_budget::{Budget, Frame};
+#[cfg(not(target_arch = "wasm32"))]
+use super::stdio::{McpStdioServer, StdioLink};
 
-pub(super) struct Peer {
-    transport: Transport,
-    budget: Budget,
-    next: AtomicI64,
-    version: Option<&'static str>,
+/// Default bound on connecting and `initialize`.
+pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default bound on one request after the handshake.
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+/// Most tools one listing may carry.
+pub const MAX_LISTED_TOOLS: usize = 512;
+/// Most encoded bytes one listing may carry.
+pub const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PAGES: usize = 64;
+const MAX_CURSOR_BYTES: usize = 1024;
+
+enum Link {
+    Http(Arc<HttpLink>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Stdio(StdioLink),
 }
 
-enum Transport {
-    Stdio(Stdio),
-    Http(Arc<Http>),
+/// One initialized connection to an MCP server.
+///
+/// Requests are bounded by the call timeout; nothing is retried, because a
+/// call that may have reached the server may have acted.
+pub struct McpClient {
+    server: McpServerName,
+    link: Link,
+    next_id: AtomicU64,
+    call_timeout: Duration,
+    protocol_version: String,
+    server_info: McpServerInfo,
+    /// Digests of the last listing, by tool name.
+    listed: Mutex<Option<BTreeMap<String, Digest>>>,
 }
 
-impl Peer {
-    pub(super) fn stdio(process: ServiceProcess, budget: Budget, root: &Path) -> Self {
-        Self {
-            transport: Transport::Stdio(Stdio::start(process, file_uri(root), budget.clone())),
-            budget,
-            next: AtomicI64::new(0),
-            version: None,
-        }
+impl std::fmt::Debug for McpClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpClient")
+            .field("server", &self.server)
+            .field("protocol_version", &self.protocol_version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpClient {
+    /// Connects to a Streamable HTTP server through `transport` and
+    /// completes `initialize` within `startup`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an authorization error for refused credentials, else a
+    /// startup error.
+    pub async fn connect_http(
+        server: McpServerName,
+        endpoint: McpHttpEndpoint,
+        transport: Arc<dyn HttpTransport + Send + Sync>,
+        startup: Duration,
+    ) -> Result<Self, McpError> {
+        let link = Link::Http(Arc::new(HttpLink::new(endpoint, transport)));
+        Self::initialize(server, link, startup).await
     }
 
-    pub(super) fn http(client: PlakousStreamableClient, budget: Budget, root: &Path) -> Self {
-        Self {
-            transport: Transport::Http(Arc::new(Http::new(client, budget.clone(), file_uri(root)))),
-            budget,
-            next: AtomicI64::new(0),
-            version: None,
-        }
-    }
-
-    pub(super) async fn negotiate(&mut self, deadline: Instant) -> Result<Capabilities, Error> {
-        let cancel = CancellationToken::new();
-        self.version = Some(MODERN);
-        match self
-            .request::<Discover>(
-                "server/discover",
-                Params::default(),
-                deadline,
-                &cancel,
-                None,
-                None,
-            )
+    /// Starts a local stdio server in `environment` and completes
+    /// `initialize` within `startup`; a failed handshake stops the process.
+    ///
+    /// # Errors
+    ///
+    /// Returns a definition error for an invalid process, else a startup
+    /// error.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn spawn_stdio(
+        server: McpServerName,
+        process: McpStdioServer,
+        environment: &plakous_tools::ExecutionEnvironment,
+        startup: Duration,
+    ) -> Result<Self, McpError> {
+        let prefix = format!("mcp server {server}");
+        let link = StdioLink::spawn(process, environment)
             .await
-        {
-            Ok(discovered) => {
-                if discovered.result_type != "complete"
-                    || discovered.supported_versions.len() > 32
-                    || discovered
-                        .supported_versions
-                        .iter()
-                        .any(|v| v.is_empty() || v.len() > 64)
-                    || !discovered.supported_versions.iter().any(|v| v == MODERN)
-                {
-                    return Err(Error::Protocol);
-                }
-                if let Transport::Stdio(stdio) = &self.transport {
-                    stdio.set_modern();
-                }
-                Ok(discovered.capabilities)
-            }
-            Err(Error::StdioProbeSilent) => self.initialize(deadline, &cancel).await,
-            // A complete rejection consistent with a legacy peer can lead to
-            // initialize, but never to a discovery probe with legacy metadata.
-            Err(error) if error.permits_initialize() => self.initialize(deadline, &cancel).await,
-            Err(error) => Err(error),
-        }
+            .map_err(|error| error.prefixed(&prefix))?;
+        Self::initialize(server, Link::Stdio(link), startup).await
     }
 
     async fn initialize(
-        &mut self,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<Capabilities, Error> {
-        self.version = None;
-        let (id, reply) = self
-            .exchange(
-                "initialize",
-                Params::default(),
-                deadline,
-                cancel,
-                None,
-                None,
+        server: McpServerName,
+        link: Link,
+        startup: Duration,
+    ) -> Result<Self, McpError> {
+        let mut client = Self {
+            server,
+            link,
+            next_id: AtomicU64::new(1),
+            call_timeout: DEFAULT_CALL_TIMEOUT,
+            protocol_version: String::new(),
+            server_info: McpServerInfo::default(),
+            listed: Mutex::new(None),
+        };
+        match client.handshake(startup).await {
+            Ok(()) => Ok(client),
+            Err(error) => {
+                client.close().await;
+                Err(error
+                    .during_startup()
+                    .prefixed(&format!("mcp server {} initialize", client.server)))
+            }
+        }
+    }
+
+    async fn handshake(&mut self, startup: Duration) -> Result<(), McpError> {
+        let result = self.initialize_exchange(startup).await?;
+        self.protocol_version = result.protocol_version;
+        self.server_info = result.server_info.unwrap_or_default();
+        Ok(())
+    }
+
+    /// Sends `initialize` and `notifications/initialized`, checking the
+    /// negotiated revision.
+    async fn initialize_exchange(&self, limit: Duration) -> Result<InitializeResult, McpError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let message = protocol::request(id, "initialize", Some(protocol::initialize_params()));
+        let result = answer(self.exchange(Some(id), message, limit).await?)?;
+        let result: InitializeResult = serde_json::from_value(result).map_err(|error| {
+            McpError::with_source(
+                McpErrorKind::Startup,
+                "the initialize result is malformed",
+                error,
             )
-            .await?;
-        let initialized: Initialize = decode_reply(id, &reply.bytes)?;
-        let version = LEGACY
-            .into_iter()
-            .find(|version| *version == initialized.protocol_version)
-            .ok_or(Error::Protocol)?;
-        self.version = Some(version);
-        match &self.transport {
-            Transport::Http(http) => {
-                http.start_legacy(version, reply.session);
-                Box::pin(http.initialized()).await?;
-            }
-            Transport::Stdio(stdio) => {
-                let initialized = self.budget.encode(&serde_json::json!({
-                    "jsonrpc": "2.0", "method": "notifications/initialized"
-                }))?;
-                stdio.initialized(initialized, deadline)?;
-            }
+        })?;
+        if !SUPPORTED_PROTOCOL_VERSIONS.contains(&result.protocol_version.as_str()) {
+            return Err(McpError::new(
+                McpErrorKind::Startup,
+                format!(
+                    "the server speaks protocol {:?}, not one of {}",
+                    result.protocol_version,
+                    SUPPORTED_PROTOCOL_VERSIONS.join(", ")
+                ),
+            ));
         }
-        Ok(initialized.capabilities)
-    }
-
-    pub(super) fn routing(&self, tool: &protocol::Tool) -> Result<Option<Routing>, Error> {
-        match &self.transport {
-            Transport::Http(http) if self.version == Some(MODERN) => http.routing(tool).map(Some),
-            _ => Ok(None),
+        #[cfg_attr(
+            target_arch = "wasm32",
+            allow(irrefutable_let_patterns, reason = "wasm32 has no stdio link")
+        )]
+        if let Link::Http(link) = &self.link {
+            link.set_version(&result.protocol_version);
         }
-    }
-
-    pub(super) async fn request<T: DeserializeOwned>(
-        &self,
-        method: &'static str,
-        params: Params<'_>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-        progress: Option<ProgressSink>,
-        routing: Option<&Routing>,
-    ) -> Result<T, Error> {
-        self.request_with_budget(method, params, deadline, cancel, progress, routing)
-            .await
-            .map(|(result, _budget)| result)
-    }
-
-    pub(super) async fn effect<T: DeserializeOwned + Retain>(
-        &self,
-        method: &'static str,
-        params: Params<'_>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-        progress: ProgressSink,
-        routing: Option<&Routing>,
-    ) -> Result<T, Error> {
-        let (mut result, budget): (T, _) = self
-            .request_with_budget(method, params, deadline, cancel, Some(progress), routing)
-            .await?;
-        result.retain(budget);
+        self.exchange(
+            None,
+            protocol::notification("notifications/initialized"),
+            limit,
+        )
+        .await?;
         Ok(result)
     }
 
-    async fn request_with_budget<T: DeserializeOwned>(
-        &self,
-        method: &'static str,
-        params: Params<'_>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-        progress: Option<ProgressSink>,
-        routing: Option<&Routing>,
-    ) -> Result<(T, tokio::sync::OwnedSemaphorePermit), Error> {
-        let (id, mut reply) = self
-            .exchange(method, params, deadline, cancel, progress, routing)
-            .await?;
-        let decode_budget = reply.bytes.reserve_decode()?;
-        Ok((decode_reply(id, &reply.bytes)?, decode_budget))
+    /// Initializes a new HTTP session after the server expired the last
+    /// one. The tools are listed again before the next call, so a tool that
+    /// changed meanwhile fails instead of running.
+    async fn resume(&self, limit: Duration) -> Result<(), McpError> {
+        #[cfg_attr(
+            target_arch = "wasm32",
+            allow(irrefutable_let_patterns, reason = "wasm32 has no stdio link")
+        )]
+        let Link::Http(link) = &self.link else {
+            return Ok(());
+        };
+        if !link.take_expired() {
+            return Ok(());
+        }
+        *lock(&self.listed) = None;
+        let resumed = self.initialize_exchange(limit).await.and_then(|result| {
+            if result.protocol_version == self.protocol_version {
+                Ok(())
+            } else {
+                Err(McpError::new(
+                    McpErrorKind::Closed,
+                    format!(
+                        "the new session speaks protocol {:?}, not {:?}",
+                        result.protocol_version, self.protocol_version
+                    ),
+                ))
+            }
+        });
+        if resumed.is_err() {
+            link.expire();
+        }
+        resumed.map_err(|error| error.prefixed("a new session"))
     }
 
-    async fn exchange(
-        &self,
-        method: &'static str,
-        params: Params<'_>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-        progress: Option<ProgressSink>,
-        routing: Option<&Routing>,
-    ) -> Result<(i64, Reply), Error> {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled { sent: false });
+    /// Bounds each later request.
+    #[must_use]
+    pub const fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = timeout;
+        self
+    }
+
+    /// Returns the configured server id.
+    #[must_use]
+    pub const fn server(&self) -> &McpServerName {
+        &self.server
+    }
+
+    /// Returns the negotiated protocol revision.
+    #[must_use]
+    pub fn protocol_version(&self) -> &str {
+        &self.protocol_version
+    }
+
+    /// Returns the server's self-description.
+    #[must_use]
+    pub const fn server_info(&self) -> &McpServerInfo {
+        &self.server_info
+    }
+
+    /// Whether a stdio server's process has exited; an HTTP connection is
+    /// never closed before [`Self::close`], and an expired session fails its
+    /// next request instead.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        match &self.link {
+            Link::Http(_) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Link::Stdio(link) => link.is_closed(),
         }
-        if Instant::now() >= deadline {
-            return Err(Error::Timeout { sent: false });
+    }
+
+    /// The retained stderr tail of a stdio server, operator text only.
+    #[must_use]
+    pub fn stderr_tail(&self) -> Option<String> {
+        match &self.link {
+            Link::Http(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Link::Stdio(link) => link.stderr_tail(),
         }
-        let id = self
-            .next
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| Error::NotSent)?;
-        let bytes = self.budget.encode(&Request::new(
-            id,
-            method,
-            params,
-            self.version,
-            progress.is_some(),
-        ))?;
-        let reply = match &self.transport {
-            Transport::Stdio(stdio) => {
-                let bytes = if method == "server/discover" {
-                    stdio.discover(id, bytes, deadline, cancel).await?
-                } else {
-                    stdio.request(id, bytes, deadline, cancel, progress).await?
-                };
-                Reply {
-                    bytes,
-                    session: None,
+    }
+
+    /// Sends `ping`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the request failure.
+    pub async fn ping(&self) -> Result<(), McpError> {
+        self.request("ping", None, self.call_timeout)
+            .await
+            .map(drop)
+            .map_err(|error| error.prefixed(&format!("mcp server {} ping", self.server)))
+    }
+
+    /// Pages through `tools/list` within [`MAX_LISTED_TOOLS`] and
+    /// [`MAX_LISTING_BYTES`], and remembers each tool's digest so a frozen
+    /// tool that changed fails its call.
+    ///
+    /// # Errors
+    ///
+    /// Returns a listing error.
+    pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
+        let prefix = format!("mcp server {} tools/list", self.server);
+        let bound = |reason: &str| McpError::new(McpErrorKind::Listing, reason.to_owned());
+        let (mut tools, mut bytes, mut cursor) = (Vec::new(), 0_usize, None::<String>);
+        let (mut cursors, mut names) = (HashSet::new(), HashSet::new());
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            if pages > MAX_PAGES {
+                return Err(bound("too many pages").prefixed(&prefix));
+            }
+            let params = cursor.as_ref().map(|cursor| json!({"cursor": cursor}));
+            let page = self
+                .request("tools/list", params, self.call_timeout)
+                .await
+                .and_then(|page| {
+                    serde_json::from_value::<ToolsPage>(page).map_err(|error| {
+                        McpError::with_source(McpErrorKind::Listing, "a page is malformed", error)
+                    })
+                })
+                .map_err(|error| error.prefixed(&prefix))?;
+            for tool in page.tools {
+                if !names.insert(tool.name.clone()) {
+                    return Err(bound("a tool is listed twice").prefixed(&prefix));
+                }
+                bytes += serde_json::to_vec(&tool).map_or(usize::MAX, |encoded| encoded.len());
+                tools.push(tool);
+                if tools.len() > MAX_LISTED_TOOLS || bytes > MAX_LISTING_BYTES {
+                    return Err(bound("the listing is over its bounds").prefixed(&prefix));
                 }
             }
-            Transport::Http(http) => {
-                let sent = AtomicBool::new(false);
-                let mut guard = HttpGuard {
-                    http,
-                    id,
-                    sent: &sent,
-                    done: false,
-                };
-                let exchange = Exchange {
-                    id,
-                    method,
-                    params: &params,
-                    version: self.version,
-                    routing,
-                    progress: progress.as_ref(),
-                    sent: &sent,
-                    cancel,
-                    deadline,
-                };
-                tokio::select! {
-                    biased;
-                    response = Box::pin(http.post(bytes, exchange)) => {
-                        guard.done = true;
-                        response
-                    }
-                    () = cancel.cancelled() => Err(Error::Cancelled { sent: sent.load(Ordering::Acquire) }),
-                    () = http.closing() => Err(if sent.load(Ordering::Acquire) { Error::Closed } else { Error::NotSent }),
-                    () = tokio::time::sleep_until(deadline) => Err(Error::Timeout { sent: sent.load(Ordering::Acquire) }),
-                }?
+            match page.next_cursor.filter(|next| !next.is_empty()) {
+                None => break,
+                Some(next) if next.len() <= MAX_CURSOR_BYTES && cursors.insert(next.clone()) => {
+                    cursor = Some(next);
+                }
+                Some(_) => return Err(bound("an invalid or repeated cursor").prefixed(&prefix)),
             }
+        }
+        let digests = tools
+            .iter()
+            .map(|tool| Ok((tool.name.clone(), listed_tool_digest(&self.server, tool)?)))
+            .collect::<Result<_, McpError>>()?;
+        *lock(&self.listed) = Some(digests);
+        Ok(tools)
+    }
+
+    /// Lists the tools and freezes `selection` within the server's
+    /// `allowlist`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a listing error or the selection's refusal.
+    pub async fn freeze(
+        &self,
+        allowlist: Option<&[String]>,
+        selection: &McpToolSelection,
+    ) -> Result<FrozenMcpListing, McpError> {
+        let tools = self.list_tools().await?;
+        FrozenMcpListing::freeze(&self.server, &tools, allowlist, selection)
+    }
+
+    /// Whether a frozen tool still matches the server's listing, listing it
+    /// first when this connection has not: a rebuilt pack checks drift at its
+    /// first call, not at bind.
+    pub(crate) async fn is_current(&self, tool: &str, digest: Digest) -> Result<bool, McpError> {
+        if lock(&self.listed).is_none() {
+            self.list_tools().await?;
+        }
+        Ok(lock(&self.listed)
+            .as_ref()
+            .is_some_and(|listed| listed.get(tool) == Some(&digest)))
+    }
+
+    /// Calls one tool. A result with `isError` is a completed call.
+    ///
+    /// # Errors
+    ///
+    /// Returns a request error; [`McpError::may_have_acted`] tells whether
+    /// the call may have run.
+    pub async fn call_tool(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<McpCallResult, McpError> {
+        let params = json!({"name": name, "arguments": arguments});
+        self.request("tools/call", Some(params), self.call_timeout)
+            .await
+            .and_then(|result| {
+                serde_json::from_value(result).map_err(|error| {
+                    McpError::with_source(McpErrorKind::Request, "the result is malformed", error)
+                        .sent()
+                })
+            })
+            .map_err(|error| error.prefixed(&format!("mcp server {} {name}", self.server)))
+    }
+
+    /// Ends the connection: `DELETE` for an HTTP session, termination for a
+    /// stdio process.
+    pub async fn close(&self) {
+        match &self.link {
+            Link::Http(link) => {
+                let link = Arc::clone(link);
+                let _ = detached(within(
+                    Duration::from_secs(2),
+                    async move { link.close().await },
+                ))
+                .await;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Link::Stdio(link) => link.close().await,
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        limit: Duration,
+    ) -> Result<Value, McpError> {
+        self.resume(limit).await?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        answer(
+            self.exchange(Some(id), protocol::request(id, method, params), limit)
+                .await?,
+        )
+    }
+
+    /// Sends one message within `limit`; a request returns its response.
+    async fn exchange(
+        &self,
+        id: Option<u64>,
+        message: Value,
+        limit: Duration,
+    ) -> Result<Option<Incoming>, McpError> {
+        let sent = Arc::new(AtomicBool::new(false));
+        let outcome = match &self.link {
+            Link::Http(link) => {
+                let (link, flag) = (Arc::clone(link), Arc::clone(&sent));
+                let posted = detached(within(
+                    limit,
+                    async move { link.post(&message, &flag).await },
+                ))
+                .await;
+                match posted {
+                    Some(Ok(Ok(messages))) => {
+                        Ok(Ok(id.and_then(|id| {
+                            messages.into_iter().find(|message| message.answers(id))
+                        })))
+                    }
+                    Some(Ok(Err(error))) => Ok(Err(error)),
+                    Some(Err(())) => Err(()),
+                    None => Ok(Err(McpError::new(
+                        McpErrorKind::Closed,
+                        "the exchange was dropped",
+                    )
+                    .sent())),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Link::Stdio(link) => within(limit, link.exchange(id, &message, &sent)).await,
         };
-        Ok((id, reply))
-    }
-
-    pub(super) fn is_closed(&self) -> bool {
-        match &self.transport {
-            Transport::Stdio(stdio) => stdio.is_closed(),
-            Transport::Http(http) => http.is_closed(),
-        }
-    }
-
-    pub(super) fn is_stdio(&self) -> bool {
-        matches!(self.transport, Transport::Stdio(_))
-    }
-
-    #[cfg(test)]
-    pub(super) const fn version(&self) -> Option<&'static str> {
-        self.version
-    }
-
-    pub(super) fn stderr_tail(&self) -> String {
-        match &self.transport {
-            Transport::Stdio(stdio) => stdio.stderr_tail(),
-            Transport::Http(_) => String::new(),
-        }
-    }
-
-    pub(super) async fn close(&self) {
-        match &self.transport {
-            Transport::Stdio(stdio) => stdio.close().await,
-            Transport::Http(http) => http.close().await,
-        }
+        outcome.unwrap_or_else(|()| {
+            let error = McpError::new(
+                McpErrorKind::Request,
+                format!("no answer within {} s", limit.as_secs()),
+            );
+            Err(if sent.load(Ordering::Acquire) {
+                error.sent()
+            } else {
+                error
+            })
+        })
     }
 }
 
-fn decode_reply<T: DeserializeOwned>(id: i64, frame: &Frame) -> Result<T, Error> {
-    match Message::parse(frame)? {
-        Message::Terminal(Id::Number(received), terminal) if received == id => {
-            protocol::terminal(terminal.map_err(Error::Peer)?)
-        }
-        _ => Err(Error::Protocol),
+/// The result of a request's reply; a JSON-RPC error is a definite refusal.
+fn answer(reply: Option<Incoming>) -> Result<Value, McpError> {
+    match reply {
+        Some(Incoming::Response {
+            outcome: Ok(result),
+            ..
+        }) => Ok(result),
+        Some(Incoming::Response {
+            outcome: Err(error),
+            ..
+        }) => Err(McpError::new(
+            McpErrorKind::Request,
+            format!(
+                "refused: {} ({})",
+                plakous_model::SafeDiagnostic::new(&error.message).as_str(),
+                error.code
+            ),
+        )),
+        _ => Err(McpError::new(McpErrorKind::Request, "the server sent no response").sent()),
     }
 }
 
-struct HttpGuard<'a> {
-    http: &'a Http,
-    id: i64,
-    sent: &'a AtomicBool,
-    done: bool,
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Drop for HttpGuard<'_> {
-    fn drop(&mut self) {
-        if !self.done && self.sent.load(Ordering::Acquire) {
-            self.http.cancel(self.id);
+/// `future` bounded by `limit` on the host's timer.
+async fn within<F: Future>(limit: Duration, future: F) -> Result<F::Output, ()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return tokio::time::timeout(limit, future).await.map_err(drop);
+    #[cfg(target_arch = "wasm32")]
+    return plakous_model::local_runtime::timeout(limit, future)
+        .await
+        .map_err(drop);
+}
+
+/// Runs `work` to completion. Natively it is awaited in place; on `wasm32`
+/// the fetch future is `!Send`, so it runs on the scoped local runtime and
+/// only its owned result crosses back, keeping callers' futures `Send`.
+/// Dropping the caller aborts the work. `None` is work that never finished.
+#[cfg(not(target_arch = "wasm32"))]
+async fn detached<T>(work: impl Future<Output = T>) -> Option<T> {
+    Some(work.await)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn detached<T: Send + 'static>(
+    work: impl Future<Output = T> + 'static,
+) -> impl Future<Output = Option<T>> + Send {
+    use futures_util::future::{AbortHandle, Abortable};
+    struct AbortOnDrop(AbortHandle);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
         }
     }
-}
-
-pub(super) fn callback(
-    budget: &Budget,
-    id: &Id,
-    method: &str,
-    root: Option<&str>,
-) -> Result<Frame, Error> {
-    let message = match (root, method) {
-        (Some(_), "ping") => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-        (Some(root), "roots/list") => serde_json::json!({
-            "jsonrpc": "2.0", "id": id, "result": {"roots": [{"uri": root}]}
-        }),
-        _ => serde_json::json!({
-            "jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}
-        }),
-    };
-    budget.encode(&message)
-}
-
-pub(crate) fn file_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for byte in path.as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
-            uri.push(char::from(*byte));
-        } else {
-            let _ = write!(uri, "%{byte:02X}");
-        }
-    }
-    uri
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct ProgressUpdate {
-    pub(super) progress_token: Id,
-    progress: f64,
-    total: Option<f64>,
-    message: Option<String>,
-}
-
-impl ProgressUpdate {
-    pub(super) fn report(&self, sink: &ProgressSink) {
-        let units = |value: f64| {
-            (0.0..=9_007_199_254_740_991.0)
-                .contains(&value)
-                .then(|| format!("{value:.0}").parse::<u64>().ok())
-                .flatten()
-        };
-        let total = self.total.and_then(units);
-        let completed = units(self.progress).map(|done| total.map_or(done, |all| done.min(all)));
-        let percent = match (completed, total) {
-            (Some(done), Some(all)) if all > 0 => Some(done.saturating_mul(100) / all),
-            _ => None,
-        };
-        let text = plakous_model::SafeDiagnostic::new(self.message.as_deref().unwrap_or(""));
-        let text = text.as_str().trim();
-        let mut message = match percent {
-            Some(percent) if text.is_empty() => format!("{percent}%"),
-            Some(percent) => format!("{percent}% {text}"),
-            None => text.to_owned(),
-        };
-        let mut end = message.len().min(256);
-        while !message.is_char_boundary(end) {
-            end -= 1;
-        }
-        message.truncate(end);
-        let _ = sink.report(message, completed, total);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let (abort, registration) = AbortHandle::new_pair();
+    let guard = AbortOnDrop(abort);
+    let task = Abortable::new(
+        async move {
+            let _ = sender.send(work.await);
+        },
+        registration,
+    );
+    drop(
+        plakous_model::local_runtime::current().spawn(Box::pin(async move {
+            let _ = task.await;
+        })),
+    );
+    async move {
+        let _guard = guard;
+        receiver.await.ok()
     }
 }

@@ -1362,40 +1362,20 @@ fn mcp_add_takes_secret_names_never_values_and_one_transport() {
     assert_eq!(command, "docker");
     assert_eq!(argv, ["run", "-i", "--rm", "img"]);
     assert_eq!(secret_env["GITHUB_PERSONAL_ACCESS_TOKEN"], "github");
-    let Ok(Command::Mcp(McpCommand::Add { server, .. })) = parse(args(&[
-        "mcp",
-        "add",
-        "docs",
-        "--url",
-        "https://docs.test/mcp",
-        "--oauth",
-        "--oauth-issuer",
-        "https://auth.test",
-        "--oauth-client-id",
-        "plakd",
-        "--oauth-client-secret",
-        "docs-client",
-        "--oauth-callback-port",
-        "4321",
-        "--resources",
-    ])) else {
-        panic!("oauth add must parse");
-    };
-    assert!(server.resources);
-    let McpTransport::Http { oauth, .. } = server.transport else {
-        panic!("expected http");
-    };
-    assert_eq!(
-        oauth,
-        Some(crate::product_config::McpOAuthConfig {
-            issuer: Some("https://auth.test".to_owned()),
-            client: Some(crate::product_config::McpOAuthClient {
-                id: "plakd".to_owned(),
-                secret: Some("docs-client".to_owned()),
-            }),
-            callback_port: Some(4321),
-        })
-    );
+    for removed in ["--oauth", "--resources"] {
+        assert!(
+            parse(args(&[
+                "mcp",
+                "add",
+                "docs",
+                "--url",
+                "https://docs.test/mcp",
+                removed
+            ]))
+            .is_err(),
+            "{removed}"
+        );
+    }
     assert!(matches!(
         parse(args(&[
             "mcp",

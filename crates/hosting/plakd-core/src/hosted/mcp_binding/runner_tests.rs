@@ -1,8 +1,8 @@
 //! MCP servers placed on a runner, over real processes: the runner daemon in
 //! its own process and, for host loss, the host too (spec 04 §2.9, spec 07
 //! §3.5). The server runs on the runner with the runner's own secret, a
-//! runner restart takes it down and a new runner starts it again on the next
-//! lease, and a lost host takes its servers with it.
+//! runner restart takes it down and closes its client, a new runner starts
+//! it again on the next connect, and a lost host takes its servers with it.
 
 #![allow(clippy::unwrap_used, reason = "process fixture")]
 
@@ -115,7 +115,7 @@ fn mcp_runner_daemon_process() {
     });
 }
 
-/// A host process that leases the server on the runner, says so and waits
+/// A host process that starts the server on the runner, says so and waits
 /// to be killed.
 #[test]
 fn mcp_runner_host_process() {
@@ -130,10 +130,9 @@ fn mcp_runner_host_process() {
         .unwrap();
     runtime.block_on(async {
         let (_client, backend) = bind(&directory, "host-instance").await;
-        let (pool, _lease, _environment) = lease_on_runner(&directory, backend).await;
+        let _client = connect_on_runner(&directory, backend).await;
         std::fs::write(directory.join("host-ready"), b"").unwrap();
         std::future::pending::<()>().await;
-        drop(pool);
     });
 }
 
@@ -190,18 +189,14 @@ async fn connect_socket(directory: &Path) -> tokio::net::UnixStream {
     }
 }
 
-/// Leases the runner-placed server through `backend`, as a bind does, on a
-/// pool of its own.
-async fn lease_on_runner(
-    directory: &Path,
-    backend: Arc<RunnerBackend>,
-) -> (McpPool, McpLease, Arc<ExecutionEnvironment>) {
+/// Starts the runner-placed server through `backend`, as a bind does, on a
+/// client of its own.
+async fn connect_on_runner(directory: &Path, backend: Arc<RunnerBackend>) -> McpClient {
     let server = McpServerName::new("fake").unwrap();
     let secrets: Arc<dyn NamedSecrets> = Arc::new(HostSecrets);
-    let (spec, site) =
-        placed_server_spec(&server, &table(directory), &secrets, Some(backend)).unwrap();
-    assert!(matches!(site, ServerSite::Runner(_)));
-    let environment = Arc::new(service_environment(&workspace(directory), &site, None).unwrap());
+    let definition = ServerDefinition::parse(&server, &table(directory), Some(backend)).unwrap();
+    assert!(matches!(definition.site, ServerSite::Runner(_)));
+    let environment = service_environment(&workspace(directory), &definition.site, None).unwrap();
     assert_eq!(
         environment
             .backend()
@@ -209,9 +204,19 @@ async fn lease_on_runner(
             .map(|runner| runner.as_str().to_owned()),
         Some("mcp-runner".to_owned())
     );
-    let pool = McpPool::new();
-    let lease = pool.lease(spec, Arc::clone(&environment)).await.unwrap();
-    (pool, lease, environment)
+    definition
+        .connect(&workspace(directory), None, &secrets)
+        .await
+        .unwrap()
+}
+
+async fn lists_echo(client: &McpClient) -> bool {
+    client
+        .list_tools()
+        .await
+        .unwrap()
+        .iter()
+        .any(|tool| tool.name == "echo")
 }
 
 fn server_pid(directory: &Path) -> String {
@@ -266,71 +271,67 @@ fn mcp_on_a_runner_runs_there_and_restarts_after_the_runner_does() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir(workspace(directory.path())).unwrap();
     let runner = spawn("mcp_runner_daemon_process", DAEMON, directory.path());
-    let (client, backend) = link_runtime.block_on(bind(directory.path(), "instance-1"));
+    let (link, backend) = link_runtime.block_on(bind(directory.path(), "instance-1"));
 
     // The server runs on the runner with the runner's secret: the fixture
     // exits at once on any other value.
-    let (pool, lease, environment) = mcp_runtime.block_on(async {
-        let (pool, lease, environment) = lease_on_runner(directory.path(), backend).await;
-        assert!(
-            lease
-                .listed_tool_names()
-                .await
-                .unwrap()
-                .contains(&"echo".to_owned())
-        );
-        (pool, lease, environment)
+    let client = mcp_runtime.block_on(async {
+        let client = connect_on_runner(directory.path(), Arc::clone(&backend)).await;
+        assert!(lists_echo(&client).await);
+        client
     });
     let first = server_pid(directory.path());
     assert!(alive(&first));
 
-    // Let the link observe EOF without driving the MCP stream pumps.
+    // Let the link observe EOF without driving the MCP client's reader.
     kill(runner);
     link_runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(20), client.closed())
+        tokio::time::timeout(Duration::from_secs(20), link.closed())
             .await
             .expect("the runner link never closed");
         wait_gone(&first).await;
     });
     std::fs::remove_file(pid_file(directory.path())).unwrap();
-    let spec = mcp_runtime.block_on(async {
-        // The lease must refuse even before the cached MCP client sees EOF.
-        let spec = lease.spec().clone();
-        drop(lease);
+    mcp_runtime.block_on(async {
+        // The client sees the end of its server, so a bind connects anew.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !client.is_closed() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the client never saw its server end");
+        // A connect while the runner is down fails at once, starting nothing.
+        let server = McpServerName::new("fake").unwrap();
+        let secrets: Arc<dyn NamedSecrets> = Arc::new(HostSecrets);
+        let definition =
+            ServerDefinition::parse(&server, &table(directory.path()), Some(Arc::clone(&backend)))
+                .unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(10),
-            pool.lease(spec.clone(), Arc::clone(&environment)),
+            definition.connect(&workspace(directory.path()), None, &secrets),
         )
         .await
-        .expect("the lease waited for a disconnected runner");
-        assert_eq!(result.unwrap_err().kind(), McpErrorKind::Startup);
+        .expect("the connect waited for a disconnected runner");
+        assert!(result.is_err());
         assert!(!pid_file(directory.path()).exists());
-        spec
     });
 
-    // A new runner takes the link back, and the next lease starts the
+    // A new runner takes the link back, and the next connect starts the
     // server there.
     let runner = spawn("mcp_runner_daemon_process", DAEMON, directory.path());
     link_runtime.block_on(async {
-        client
-            .reconnect(connect_socket(directory.path()).await)
+        link.reconnect(connect_socket(directory.path()).await)
             .await
             .unwrap();
     });
     mcp_runtime.block_on(async {
-        let lease = pool.lease(spec, environment).await.unwrap();
-        assert!(
-            lease
-                .listed_tool_names()
-                .await
-                .unwrap()
-                .contains(&"echo".to_owned())
-        );
+        let client = connect_on_runner(directory.path(), backend).await;
+        assert!(lists_echo(&client).await);
         let second = server_pid(directory.path());
         assert_ne!(first, second);
         assert!(alive(&second));
-        drop(lease);
-        pool.shutdown().await;
+        client.close().await;
         wait_gone(&second).await;
         kill(runner);
     });

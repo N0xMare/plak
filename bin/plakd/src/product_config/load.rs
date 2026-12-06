@@ -3,8 +3,8 @@
 use super::atomic::{AtomicStage, atomic_file, sync_parent_directory};
 use super::keys::{
     CONFIG_KEYS, CONFIG_SECTION_DOCS, ConfigField, ConfigKey, FORWARD_ONLY_SECTIONS, FieldValue,
-    ResumeAfterLoss, check_client_id_metadata_url, config_key, parse_bound, parse_max_model_rounds,
-    parse_positive, saturating_toml_integer,
+    ResumeAfterLoss, config_key, parse_bound, parse_max_model_rounds, parse_positive,
+    saturating_toml_integer,
 };
 use super::policy::{
     AgentTemplate, CEILING_MAX_ATTEMPTS, CEILING_MAX_CHILDREN, CEILING_MAX_DEPTH,
@@ -276,9 +276,6 @@ pub struct ProductConfig {
     pub(crate) child_retention_hours: u16,
     pub(crate) retire_requires_archive_receipt: bool,
     pub telemetry_max_age_days: u64,
-    /// `[mcp] client_id_metadata_url`: the Client ID Metadata Document an
-    /// MCP login may register with; home-scoped.
-    pub mcp_client_id_metadata_url: Option<String>,
     /// `[tools.<name>]` and `[mcp_servers.<id>]`: options for the optional
     /// tools templates list. A trusted project replaces entries by name.
     pub tool_sections: ToolSections,
@@ -450,9 +447,6 @@ impl ProductConfig {
             ConfigField::TelemetryMaxAgeDays => {
                 self.telemetry_max_age_days = source.telemetry_max_age_days;
             }
-            ConfigField::McpClientIdMetadataUrl => {
-                self.mcp_client_id_metadata_url = source.mcp_client_id_metadata_url.clone();
-            }
             ConfigField::ResumeAfterLoss => self.resume_after_loss = source.resume_after_loss,
             ConfigField::WebAllow => self.web_allow.clone_from(&source.web_allow),
             ConfigField::WebOrigin => self.web_origin.clone_from(&source.web_origin),
@@ -588,7 +582,6 @@ impl ProductConfig {
             runtime_store_bounds:
                 plakous::sessions::SessionBackend::default_sqlite_retention_bounds(),
             telemetry_max_age_days: crate::telemetry_store::DEFAULT_TELEMETRY_MAX_AGE_DAYS,
-            mcp_client_id_metadata_url: None,
             tool_sections: ToolSections::default(),
             resume_after_loss: None,
             runners: BTreeMap::new(),
@@ -833,7 +826,7 @@ impl ProductConfig {
     }
 
     /// The rendered `key = value` line, or `None` for a key this config leaves
-    /// unset (`[root] agent` and `[mcp] client_id_metadata_url`).
+    /// unset (`[root] agent`).
     fn value_line(&self, key: &ConfigKey) -> Option<String> {
         if matches!(
             key.field,
@@ -856,7 +849,7 @@ impl ProductConfig {
     }
 
     /// One key's value as `config.toml` carries it, or `None` for a key this
-    /// config leaves unset (`[root] agent` and `[mcp] client_id_metadata_url`).
+    /// config leaves unset (`[root] agent`).
     ///
     /// One exhaustive match over [`ConfigField`]: a new key cannot render
     /// without the compiler asking for its value. The renderer, the `default:`
@@ -946,9 +939,6 @@ impl ProductConfig {
             }
             ConfigField::TelemetryMaxAgeDays => {
                 Value::from(saturating_toml_integer(self.telemetry_max_age_days))
-            }
-            ConfigField::McpClientIdMetadataUrl => {
-                Value::from(self.mcp_client_id_metadata_url.as_deref()?)
             }
             ConfigField::ResumeAfterLoss => Value::from(self.resume_after_loss?.as_str()),
             ConfigField::WebAllow => super::web::allow_value(&self.web_allow)?,
@@ -1481,16 +1471,6 @@ impl ProductConfig {
             }
             ConfigField::TelemetryMaxBytes | ConfigField::TelemetryMaxAgeDays => {
                 self.assign_telemetry_bound(key, value)?;
-            }
-            ConfigField::McpClientIdMetadataUrl => {
-                // Empty clears it from the command line, as for [root] agent.
-                let url = value.string(key)?;
-                if matches!(value, FieldValue::Cli(_)) && url.is_empty() {
-                    self.mcp_client_id_metadata_url = None;
-                } else {
-                    check_client_id_metadata_url(url)?;
-                    self.mcp_client_id_metadata_url = Some(url.to_owned());
-                }
             }
             ConfigField::ResumeAfterLoss => {
                 self.resume_after_loss = ResumeAfterLoss::assigned(key, value)?;

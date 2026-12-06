@@ -1,8 +1,7 @@
 //! Read configuration files and combine effective scopes.
 
 use super::{
-    ConfigField, ConfigLoadError, ConfigValueOrigin, ProductConfig, ProjectConfigSource,
-    optional_input,
+    ConfigLoadError, ConfigValueOrigin, ProductConfig, ProjectConfigSource, optional_input,
 };
 use crate::home::paths::PlakPaths;
 use crate::product_config::{project_trust, templates::load_templates_dir};
@@ -175,16 +174,6 @@ impl ProductConfig {
             {
                 self.warnings.push(format!(
                     "{}: [orchestration] is home-scoped and ignored here; set it in {}",
-                    config_path.display(),
-                    paths.config_file().display(),
-                ));
-            }
-            if overlay
-                .present
-                .contains(&ConfigField::McpClientIdMetadataUrl)
-            {
-                self.warnings.push(format!(
-                    "{}: [mcp] client_id_metadata_url is home-scoped and ignored here; set it in {}",
                     config_path.display(),
                     paths.config_file().display(),
                 ));

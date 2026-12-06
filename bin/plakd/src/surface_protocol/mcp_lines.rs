@@ -37,9 +37,6 @@ pub(crate) fn server_lines(
             set_command(config.on_runner)
         ));
     }
-    if config.resources {
-        lines.push("  resources: enabled".to_owned());
-    }
     if let Some(login) = &config.login {
         lines.push(format!("  {login}"));
     }

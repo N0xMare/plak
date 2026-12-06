@@ -53,7 +53,6 @@ struct ConfigFile {
     skills: Option<SkillsSection>,
     telemetry: Option<TelemetrySection>,
     runtime_store: Option<RuntimeStoreSection>,
-    mcp: Option<McpSection>,
     tools: Option<ToolsSection>,
     mcp_servers: Option<BTreeMap<String, McpServerSection>>,
     host: Option<HostSection>,
@@ -196,12 +195,6 @@ struct RuntimeStoreSection {
     retire_finished_children: Entry,
     child_retention_hours: Entry,
     retire_requires_archive_receipt: Entry,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct McpSection {
-    client_id_metadata_url: Entry,
 }
 
 /// One `agents/<name>.toml`: one flat object plus optional `[compaction]` and `[env]` tables.
@@ -349,12 +342,6 @@ pub(super) fn parse_config(text: &str) -> Result<ProductConfig, String> {
     }
     if let Some(section) = &file.runtime_store {
         section.assign(&mut assign)?;
-    }
-    if let Some(section) = &file.mcp {
-        assign(
-            "mcp.client_id_metadata_url",
-            &section.client_id_metadata_url,
-        )?;
     }
     let forward = forward_sections(&file, &mut assign)?;
     config.forward = forward;

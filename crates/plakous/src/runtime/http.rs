@@ -13,7 +13,8 @@ use super::{
     HttpTransportErrorKind,
 };
 
-/// [`HttpTransport`] over one bounded [`Client`], for absolute `https` URLs.
+/// [`HttpTransport`] over one bounded [`Client`], for absolute `https` URLs
+/// and plain `http` to a loopback literal.
 /// Each exchange is bounded by `deadline` up to its response head, and then
 /// by the client's per-chunk idle timeout.
 #[derive(Clone, Debug)]
@@ -50,14 +51,26 @@ fn wire_request(
     request: &HttpRequest,
 ) -> Result<plakous_providers::transport::Request, HttpTransportError> {
     let url = request.url();
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| invalid("request URL is not an absolute https URL"))?;
-    let split = rest.find('/').unwrap_or(rest.len());
+    let (rest, plain) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (rest, false),
+        (None, Some(rest)) => (rest, true),
+        (None, None) => return Err(invalid("request URL is not an absolute http(s) URL")),
+    };
+    let split = rest.find(['/', '?']).unwrap_or(rest.len());
     let (authority, path) = rest.split_at(split);
-    let origin = plakous_providers::transport::Origin::parse(&format!("https://{authority}/"))
-        .map_err(|_| invalid("request URL has an invalid origin"))?;
-    let path = if path.is_empty() { "/" } else { path };
+    let origin = if plain {
+        loopback_origin(authority)
+    } else {
+        plakous_providers::transport::Origin::parse(&format!("https://{authority}/")).ok()
+    }
+    .ok_or_else(|| invalid("request URL has an invalid origin"))?;
+    let path = if path.is_empty() {
+        "/".to_owned()
+    } else if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_owned()
+    };
     let method = Method::from_bytes(request.method().as_bytes())
         .map_err(|_| invalid("request method is invalid"))?;
     let mut headers = HeaderMap::new();
@@ -71,12 +84,28 @@ fn wire_request(
     plakous_providers::transport::Request::new(
         origin,
         method,
-        path,
+        &path,
         headers,
         plakous_providers::transport::Bytes::copy_from_slice(request.body_bytes()),
         client.limits(),
     )
     .map_err(|_| invalid("request was refused by the transport limits"))
+}
+
+/// Plain HTTP only to a loopback literal: `127.0.0.1` or `[::1]`.
+fn loopback_origin(authority: &str) -> Option<plakous_providers::transport::Origin> {
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (host, rest) = bracketed.split_once(']')?;
+            (host, rest.strip_prefix(':'))
+        }
+        None => match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let port = port.map_or(Some(80), |port| port.parse().ok())?;
+    plakous_providers::transport::Origin::loopback_http(host.parse().ok()?, port).ok()
 }
 
 impl HttpTransport for NativeHttpTransport {

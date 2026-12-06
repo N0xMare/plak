@@ -199,7 +199,7 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "gateway", "plakous-providers/gateway-server"),
     ("plakous", "auth", "plakous-providers/auth"),
     ("plakous", "web-fetch", "plakous-providers/transport"),
-    ("plakous", "mcp", "plakous-providers/auth-refresh"),
+    ("plakous", "mcp", "plakous-providers/transport"),
     ("plakous", "openai", "plakous-providers/openai"),
     ("plakous", "anthropic", "plakous-providers/anthropic"),
     ("plakous", "xai", "plakous-providers/xai"),

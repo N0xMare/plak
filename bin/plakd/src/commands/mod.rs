@@ -15,7 +15,6 @@ pub mod login;
 pub(crate) mod login_flow;
 mod login_host;
 pub(crate) mod mcp;
-pub(crate) mod mcp_login;
 mod mcp_text;
 #[cfg(feature = "maintainer")]
 pub(crate) mod reload_rehearsal;

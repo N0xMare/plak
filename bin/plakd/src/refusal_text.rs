@@ -35,11 +35,8 @@ pub(crate) fn advice_text(advice: &RefusalAdvice, frontend: Frontend) -> String 
             Frontend::Wire => "choose a profile with an admitted explicit root effort through profile actions; refusing to run".into(),
             _ => "requested --effort was downgraded by the harness plan; refuse to run".into(),
         },
-        RefusalAdvice::McpLogin { server, scopes } => if scopes.is_empty() {
-            format!("run `plakd mcp login {server}`")
-        } else {
-            format!("run `plakd mcp login {server} --scope '{}'`", scopes.join(" ").replace('\'', r"'\''"))
-        },
+        // Plak runs no MCP login; a refused credential is a stored secret.
+        RefusalAdvice::McpLogin { server, .. } => format!("check the server's stored credentials, then run `plakd mcp test {server}`"),
         RefusalAdvice::SecretMissing { name, .. } => format!("run `plakd secret set {name}`"),
         RefusalAdvice::ExportSession { session_id } => format!("recover with the writing build's `plakd session export {session_id}` then this build's `plakd session import <file>`"),
     }

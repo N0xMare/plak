@@ -1,4 +1,4 @@
-//! Listing an MCP server's tools and freezing the selected ones.
+//! Freezing the selected tools of one server's listing.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -7,20 +7,24 @@ use plakous_model::{Digest, DigestDomain, ToolName};
 use plakous_tools::McpServerName;
 use serde_json::Value;
 
-use crate::mcp::surface::error::{McpError, McpErrorKind};
-use crate::mcp::surface::lowering::lower_input_schema;
-use crate::mcp::surface::naming::exposed_tool_name;
-use crate::mcp::surface::protocol::Tool;
-use crate::mcp::surface::resources::READ_RESOURCE;
-use crate::mcp::surface::spec::McpServerSpec;
+use super::error::{McpError, McpErrorKind};
+use super::lowering::lower_input_schema;
+use super::naming::exposed_tool_name;
+use super::protocol::McpTool;
+use super::record::{MAX_DESCRIPTION_BYTES, McpToolRecord};
 
-/// Most tools one server listing may carry.
-pub const MAX_LISTED_TOOLS: usize = 512;
-/// Most encoded bytes one server listing may carry.
-pub const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
 const DESCRIPTION_CUT_MARKER: &str = " [description truncated]";
 
-pub use super::record::{MAX_DESCRIPTION_BYTES, McpToolRecord, McpToolSelection};
+/// Which listed tools a template selects from one server.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum McpToolSelection {
+    /// Every allowed tool; one without a portable schema is omitted with a
+    /// notice.
+    All,
+    /// Exactly these MCP tool names, in this order; any that is missing,
+    /// not allowed or not lowerable refuses the bind.
+    Named(Vec<String>),
+}
 
 /// The frozen selection of one server, with notices for omitted tools.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,6 +34,79 @@ pub struct FrozenMcpListing {
 }
 
 impl FrozenMcpListing {
+    /// Filters `tools` by `allowlist` and `selection`, then lowers, names and
+    /// freezes each selected tool.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a named tool that is missing, disallowed or unlowerable, and
+    /// two selected tools whose exposed names collide.
+    pub fn freeze(
+        server: &McpServerName,
+        tools: &[McpTool],
+        allowlist: Option<&[String]>,
+        selection: &McpToolSelection,
+    ) -> Result<Self, McpError> {
+        let refuse = |message: String| McpError::new(McpErrorKind::Selection, message);
+        let allows = |name: &str| allowlist.is_none_or(|names| names.iter().any(|n| n == name));
+        let selected = match selection {
+            McpToolSelection::All => tools.iter().filter(|tool| allows(&tool.name)).collect(),
+            McpToolSelection::Named(names) => names
+                .iter()
+                .map(|name| {
+                    if !allows(name) {
+                        return Err(refuse(format!(
+                            "mcp tool {server}/{name} is not in the server's allowlist"
+                        )));
+                    }
+                    tools
+                        .iter()
+                        .find(|tool| &tool.name == name)
+                        .ok_or_else(|| refuse(format!("mcp server {server} has no tool {name}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let (mut records, mut notices) = (Vec::new(), Vec::new());
+        let mut exposed: BTreeMap<ToolName, String> = BTreeMap::new();
+        for tool in selected {
+            let input_schema = match lower_input_schema(&tool.input_schema) {
+                Ok(schema) => schema,
+                Err(refusal) => {
+                    let line = format!("mcp tool {server}/{}: {refusal}", tool.name);
+                    if matches!(selection, McpToolSelection::Named(_)) {
+                        return Err(refuse(line));
+                    }
+                    notices.push(format!("{line}; omitted"));
+                    continue;
+                }
+            };
+            let exposed_name = exposed_tool_name(server, &tool.name)?;
+            if let Some(previous) = exposed.insert(exposed_name.clone(), tool.name.clone()) {
+                return Err(refuse(format!(
+                    "mcp tools {server}/{previous} and {server}/{} both expose as {}",
+                    tool.name,
+                    exposed_name.as_str()
+                )));
+            }
+            let fallback = format!("{} (mcp server {server})", tool.name);
+            let description = tool
+                .description
+                .as_deref()
+                .filter(|description| !description.trim().is_empty())
+                .unwrap_or(&fallback);
+            records.push(McpToolRecord {
+                server: server.clone(),
+                mcp_name: Arc::from(tool.name.as_str()),
+                exposed_name,
+                description: Arc::from(bounded_description(description)),
+                input_schema,
+                annotations: tool.annotations.clone(),
+                definition_digest: listed_tool_digest(server, tool)?,
+            });
+        }
+        Ok(Self { records, notices })
+    }
+
     /// Returns the selected tools in presentation order.
     #[must_use]
     pub fn records(&self) -> &[McpToolRecord] {
@@ -44,7 +121,10 @@ impl FrozenMcpListing {
 }
 
 /// The digest of one listed tool's name, description and input schema.
-pub(crate) fn listed_tool_digest(server: &McpServerName, tool: &Tool) -> Result<Digest, McpError> {
+pub(crate) fn listed_tool_digest(
+    server: &McpServerName,
+    tool: &McpTool,
+) -> Result<Digest, McpError> {
     let mut document = serde_json::Map::new();
     document.insert("name".into(), Value::String(tool.name.clone()));
     if let Some(description) = &tool.description {
@@ -105,114 +185,7 @@ fn write_canonical(value: &Value, output: &mut Vec<u8>) {
     }
 }
 
-/// Filters a listing by the server allowlist and the template selection,
-/// then lowers, names and freezes each selected tool.
-///
-/// # Errors
-///
-/// Refuses an explicit selection that names a missing, disallowed or
-/// unlowerable tool, any two selected tools whose exposed names collide, and
-/// a definition with resources enabled when the server does not advertise
-/// them or a selected tool exposes as the resources tool.
-pub(crate) fn freeze_listing(
-    spec: &McpServerSpec,
-    tools: &[Tool],
-    advertises_resources: bool,
-    selection: &McpToolSelection,
-) -> Result<FrozenMcpListing, McpError> {
-    let server = spec.name();
-    if spec.resources() && !advertises_resources {
-        return Err(McpError::new(
-            McpErrorKind::Selection,
-            format!(
-                "mcp server {server} has resources enabled but does not advertise the resources capability"
-            ),
-        ));
-    }
-    let selected: Vec<&Tool> = match selection {
-        McpToolSelection::All => tools
-            .iter()
-            .filter(|tool| spec.allows(&tool.name))
-            .collect(),
-        McpToolSelection::Named(names) => names
-            .iter()
-            .map(|name| {
-                if !spec.allows(name) {
-                    return Err(McpError::new(
-                        McpErrorKind::Selection,
-                        format!("mcp tool {server}/{name} is not in the server's allowlist"),
-                    ));
-                }
-                tools
-                    .iter()
-                    .find(|tool| tool.name == name.as_str())
-                    .ok_or_else(|| {
-                        McpError::new(
-                            McpErrorKind::Selection,
-                            format!("mcp server {server} has no tool {name}"),
-                        )
-                    })
-            })
-            .collect::<Result<_, _>>()?,
-    };
-    let mut records = Vec::with_capacity(selected.len());
-    let mut notices = Vec::new();
-    let mut exposed: BTreeMap<ToolName, Arc<str>> = BTreeMap::new();
-    let resources_tool = exposed_tool_name(server, READ_RESOURCE)?;
-    for tool in selected {
-        let input_schema = match lower_input_schema(&tool.input_schema) {
-            Ok(schema) => schema,
-            Err(refusal) => {
-                let line = format!("mcp tool {server}/{}: {refusal}", tool.name);
-                if matches!(selection, McpToolSelection::Named(_)) {
-                    return Err(McpError::new(McpErrorKind::Selection, line));
-                }
-                notices.push(format!("{line}; omitted"));
-                continue;
-            }
-        };
-        let exposed_name = exposed_tool_name(server, &tool.name)?;
-        let mcp_name: Arc<str> = Arc::from(tool.name.as_str());
-        if spec.resources() && exposed_name == resources_tool {
-            return Err(McpError::new(
-                McpErrorKind::Selection,
-                format!(
-                    "mcp tool {server}/{mcp_name} and the resources tool both expose as {}",
-                    exposed_name.as_str()
-                ),
-            ));
-        }
-        if let Some(previous) = exposed.insert(exposed_name.clone(), Arc::clone(&mcp_name)) {
-            return Err(McpError::new(
-                McpErrorKind::Selection,
-                format!(
-                    "mcp tools {server}/{previous} and {server}/{mcp_name} both expose as {}",
-                    exposed_name.as_str()
-                ),
-            ));
-        }
-        records.push(McpToolRecord {
-            server: server.clone(),
-            exposed_name,
-            description: Arc::from(bounded_description(
-                tool.description
-                    .as_deref()
-                    .filter(|description| !description.trim().is_empty())
-                    .unwrap_or(&format!("{} (mcp server {server})", tool.name)),
-            )),
-            input_schema,
-            annotations: tool
-                .annotations
-                .as_ref()
-                .and_then(|annotations| serde_json::to_value(annotations).ok()),
-            definition_digest: listed_tool_digest(server, tool)?,
-            mcp_name,
-        });
-    }
-    Ok(FrozenMcpListing { records, notices })
-}
-
-pub(crate) fn bounded_description(description: &str) -> String {
+fn bounded_description(description: &str) -> String {
     if description.len() <= MAX_DESCRIPTION_BYTES {
         return description.to_owned();
     }
@@ -222,6 +195,3 @@ pub(crate) fn bounded_description(description: &str) -> String {
     }
     format!("{}{DESCRIPTION_CUT_MARKER}", &description[..end])
 }
-
-#[cfg(test)]
-mod tests;

@@ -611,7 +611,6 @@ pub(in crate::hosted::agent) fn bind_node_tool_plan(
             crate::hosted::mcp_binding::recorded_mcp_tools(
                 selection,
                 &tools.tool_sections,
-                &state_roots.named_secrets(),
                 tools.mcp_tools.as_deref(),
                 crate::hosted::mcp_binding::McpNodeServices {
                     runner: state_roots.runner_services().cloned(),

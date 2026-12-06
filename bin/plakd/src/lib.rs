@@ -797,7 +797,6 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
                     &mut stdin,
                     &mut stdout,
                     &mut stderr,
-                    &mut commands::login_flow::SystemLoginUi,
                 )
                 .map_err(|failure| failure.or_kind(failure_kind));
             }
@@ -988,7 +987,6 @@ fn execute_command<Backend: AccountOps>(
     stdin: &mut dyn io::BufRead,
     stdout: &mut dyn io::Write,
     stderr: &mut dyn io::Write,
-    login_ui: &mut impl commands::login_flow::LoginUi,
 ) -> CliResult<ProcessOutcome> {
     match command {
         Command::Models(provider) => list_models(
@@ -1074,9 +1072,7 @@ fn execute_command<Backend: AccountOps>(
         Command::SecretList { shelf } => {
             commands::secret::secret_list(services.paths()?, shelf, stdout)
         }
-        Command::Mcp(command) => {
-            commands::mcp::run(services.paths()?, command, stdin, stdout, stderr, login_ui)
-        }
+        Command::Mcp(command) => commands::mcp::run(services.paths()?, command, stdout),
         Command::Runner(_) => unreachable!("runner commands dispatch before the stdio locks"),
         Command::SessionList { include_archived } => {
             dispatch::execute_session_list(services, stdout, include_archived)

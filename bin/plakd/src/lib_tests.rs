@@ -1079,7 +1079,6 @@ fn invoke(
         &mut stdin,
         &mut stdout,
         &mut stderr,
-        &mut commands::login_flow::TestLoginUi::default(),
     );
     (result, stdout, stderr)
 }
@@ -1121,7 +1120,6 @@ fn child_wake_config_set_is_immediate_even_with_a_non_quiescent_tree() {
         &mut Cursor::new([]),
         &mut output,
         &mut Vec::new(),
-        &mut commands::login_flow::TestLoginUi::default(),
     )
     .unwrap();
     assert!(
@@ -1165,7 +1163,6 @@ fn command_and_attach_workers_share_one_lazy_product_store() {
             &mut Cursor::new([]),
             &mut output,
             &mut Vec::new(),
-            &mut commands::login_flow::TestLoginUi::default(),
         )
         .unwrap();
         String::from_utf8(output).unwrap()
@@ -1343,7 +1340,6 @@ fn command_store_reopens_after_product_home_replacement() {
         &mut Cursor::new([]),
         &mut output,
         &mut Vec::new(),
-        &mut commands::login_flow::TestLoginUi::default(),
     )
     .unwrap();
     let output = String::from_utf8(output).unwrap();
