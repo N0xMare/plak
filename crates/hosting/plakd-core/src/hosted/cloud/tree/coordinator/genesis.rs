@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use plakous::sessions::SessionLocator;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +12,10 @@ use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
 
 use super::super::{CreateTree, CreateTreeReceipt, HistorySeed};
-use super::*;
+use super::{
+    Database, Expectations, LineControl, ProductAgentTree, Result, Stream, TreeCoordinator,
+    TreeStoreError, encode, topology_error,
+};
 
 const GENESIS: &str = "hosted:genesis";
 
@@ -129,7 +134,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             runner: Some(runner.clone()),
             title_override: None,
             archived: false,
-            account_choices: Default::default(),
+            account_choices: BTreeMap::new(),
         })?;
         self.enqueue_create(tx, &tree, id, now)?;
         *slot = Some(tree);
@@ -166,10 +171,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         )
     }
 
-    pub(super) fn root_session(&self, tx: &D::Tx<'_>, tree: &ProductAgentTree) -> Result<String> {
-        ProductTransaction::new(tx, tree).root_session_id()
-    }
-
     pub(super) fn conversation(
         &self,
         tx: &D::Tx<'_>,
@@ -177,7 +178,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         id: &str,
     ) -> Result<Option<String>> {
         if id == tree.root_agent_id {
-            return self.root_session(tx, tree).map(Some);
+            return ProductTransaction::new(tx, tree)
+                .root_session_id()
+                .map(Some);
         }
         tree.node(id)
             .map_err(topology_error)?

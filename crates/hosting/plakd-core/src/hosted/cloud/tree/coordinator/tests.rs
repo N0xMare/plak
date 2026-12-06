@@ -65,7 +65,7 @@ fn send(
     };
     match tree
         .deliver(&stream, &[envelope], 0, now)
-        .unwrap()
+        .unwrap_or_else(|error| panic!("delivery from {src} sequence {seq}: {error}"))
         .remove(0)
     {
         Delivery::Receipt(receipt) => receipt,
@@ -341,8 +341,8 @@ fn stale_generation_recovers_exact_receipt_and_fence_never_resends() {
     let tree = reopen(dir.path(), 10);
     create(&tree, None);
     drain(&tree, dir.path(), 10);
-    let submission = |id: &str| {
-        TreeRequest::Submit(Submission {
+    let submission = |id: &str| TreeRequest::Submit {
+        submission: Submission {
             command_id: id.to_owned(),
             kind: SubmissionKind::RootStart,
             queue_item_id: id.to_owned(),
@@ -350,7 +350,7 @@ fn stale_generation_recovers_exact_receipt_and_fence_never_resends() {
             target_turn_id: None,
             canonical_command: "hello".to_owned(),
             submitted_at_ms: 11,
-        })
+        },
     };
     send(&tree, "home", 2, submission("accept"), 11);
     let delivery = tree.alarm(11).unwrap().remove(0);

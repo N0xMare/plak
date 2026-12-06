@@ -8,7 +8,11 @@ use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::tree::{MailDurableState, OperationRecord, TopologyError};
 
 use super::super::{CreatedLine, TopologyCall, TopologyTool};
-use super::*;
+use super::{
+    AgentCommand, AgentCommandKind, Database, Envelope, Expectations, LineControl, NodeLineId,
+    ProductAgentTree, ProductTransaction, Receipt, Result, Settlement, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, decode, encode, product, refusal, topology_error,
+};
 
 const WAIT: &str = "hosted_wait";
 
@@ -56,12 +60,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 },
             );
         }
-        let caller = tree
+        let Some(caller) = tree
             .hosted_line_node(line)
             .filter(|node| node.attempt_id == call.attempt)
-            .ok_or_else(|| TreeStoreError::not_in_custody("topology caller line or attempt moved"))?
-            .agent_id
-            .clone();
+        else {
+            return refusal(
+                TopologyErrorCode::AttemptMismatch,
+                "topology caller line or attempt moved".to_owned(),
+            );
+        };
+        let caller = caller.agent_id.clone();
         let mut record = OperationRecord {
             operation_id: id,
             caller_agent_id: caller.clone(),
@@ -282,8 +290,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 };
                 tree.hosted_set_head(&node.agent_id, head);
                 if node.agent_id == tree.root_agent_id {
-                    let id = self.root_session(tx, tree)?;
                     let product = ProductTransaction::new(tx, tree);
+                    let id = product.root_session_id()?;
                     let mut row = product
                         .session(&id)?
                         .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;

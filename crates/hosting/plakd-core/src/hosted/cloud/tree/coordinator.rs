@@ -14,7 +14,7 @@ use super::{
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
-    Receipt, RevisionCodec, Settlement, Stream,
+    ObjectTransaction, Receipt, RevisionCodec, Settlement, Stream,
 };
 
 mod genesis;
@@ -118,7 +118,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .ok_or_else(|| TreeStoreError::unavailable("tree genesis is not published"))?;
         if frame.stream.src == "home" {
             return match request {
-                TreeRequest::Submit(submission) => self.submit(tx, tree, &submission, now),
+                TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -146,7 +146,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         submission: &Submission,
         now: i64,
     ) -> Result<Value> {
-        let id = self.root_session(tx, tree)?;
+        let id = ProductTransaction::new(tx, tree).root_session_id()?;
         let node = tree.root_agent_id.clone();
         let command = AgentCommand::intent(
             &submission.command_id,
@@ -264,7 +264,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Time to program the platform alarm after the transaction commits.
     pub fn next_alarm(&self) -> Result<Option<i64>> {
         self.store
-            .with_outbox(&self.object, |protocol| protocol.next_alarm())
+            .with_outbox(&self.object, ObjectTransaction::next_alarm)
     }
 
     /// Verify that an ephemeral observation came from a bound Line.

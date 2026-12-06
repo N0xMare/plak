@@ -150,7 +150,10 @@ pub enum TreeRequest {
     /// Committed line facts.
     Facts(LineFacts),
     /// Root product submission authored by Home.
-    Submit(Submission),
+    Submit {
+        /// The immutable queue submission and its explicit command kind.
+        submission: Submission,
+    },
     /// Append an explicit profile epoch from Home.
     Epoch {
         /// Frozen profile and roster.

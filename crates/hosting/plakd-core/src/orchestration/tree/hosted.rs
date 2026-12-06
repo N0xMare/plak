@@ -111,12 +111,12 @@ impl ProductAgentTree {
                 "caller cannot spawn at this depth",
             ));
         }
-        let live = |node: &&NodeRecord| !node.status.settles_a_wait();
-        if self.nodes.values().filter(live).count() >= usize::from(grant.max_nodes)
+        let holds_slot = |node: &&NodeRecord| !node.status.settles_a_wait();
+        if self.nodes.values().filter(holds_slot).count() >= usize::from(grant.max_nodes)
             || self
                 .nodes
                 .values()
-                .filter(live)
+                .filter(holds_slot)
                 .filter(|n| n.parent_agent_id.as_deref() == Some(caller))
                 .count()
                 >= usize::from(grant.max_children)
@@ -395,11 +395,12 @@ impl ProductAgentTree {
                 "target attempt changed",
             ));
         }
-        let mut ids = vec![request.agent_id.clone()];
-        if close {
-            self.collect_subtree(&request.agent_id, &mut ids);
-            ids.reverse();
+        if !close {
+            return Ok(vec![request.agent_id.clone()]);
         }
+        let mut ids = Vec::new();
+        self.collect_subtree(&request.agent_id, &mut ids);
+        ids.reverse();
         Ok(ids)
     }
 

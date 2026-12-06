@@ -105,17 +105,20 @@ export class Tree extends DurableObject {
             throw new Error("invalid tree delivery sequence");
         }
         if (batch.length === 0) return [];
-        const replies = await this.ctx.blockConcurrencyWhile(async () => {
+        const outcome = await this.ctx.blockConcurrencyWhile(async () => {
             await this.#armFallback();
             try {
-                return JSON.parse(tree.deliver(JSON.stringify(stream), JSON.stringify(batch), BigInt(ack), BigInt(Date.now())));
+                return { replies: JSON.parse(tree.deliver(JSON.stringify(stream), JSON.stringify(batch), BigInt(ack), BigInt(Date.now()))) };
+            } catch (error) {
+                return { error };
             } finally {
                 // Earlier messages may have committed even if a later one failed.
                 await this.#schedule(tree);
             }
         });
+        if ("error" in outcome) throw outcome.error;
         this.ctx.waitUntil(this.#projectDirectory(tree));
-        return replies;
+        return outcome.replies;
     }
 
     /** @param {{conn: string, node: string, cursor: string | null}} attachment */
@@ -143,10 +146,14 @@ export class Tree extends DurableObject {
             return false;
         }
         this.#liveRevisions.set(stream.src, revision);
-        await objectStub(this.env.HOME, "home").projectDeltas({
-            proto, stream: { src: key, dst: "home" }, revision, body: { line: stream.src, deltas: body },
-        });
-        return true;
+        try {
+            await objectStub(this.env.HOME, "home").projectDeltas({
+                proto, stream: { src: key, dst: "home" }, revision, body: { line: stream.src, deltas: body },
+            });
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     async alarm() {
@@ -157,15 +164,14 @@ export class Tree extends DurableObject {
             const pending = JSON.parse(tree.alarm(BigInt(Date.now())));
             for (const { envelope, ack } of pending) {
                 const { stream, seq } = envelope;
-                let reply;
                 try {
-                    reply = await objectStub(this.env.LINE, stream.dst).deliver(stream, [envelope], ack);
+                    const replies = await objectStub(this.env.LINE, stream.dst).deliver(stream, [envelope], ack);
+                    const delivery = Array.isArray(replies) ? replies[0] : undefined;
+                    if (delivery?.kind === "receipt" && tree.acknowledge(JSON.stringify(delivery.body), BigInt(Date.now()))) {
+                        continue;
+                    }
                 } catch {
-                    // Transport failure leaves the original envelope pending.
-                }
-                const delivery = Array.isArray(reply) ? reply[0] : undefined;
-                if (delivery?.kind === "receipt" && tree.acknowledge(JSON.stringify(delivery.body), BigInt(Date.now()))) {
-                    continue;
+                    // Transport and refused local publication both keep the exact envelope.
                 }
                 tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + 1000 + Math.floor(Math.random() * 1000)));
             }

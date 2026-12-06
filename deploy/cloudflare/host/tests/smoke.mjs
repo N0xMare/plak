@@ -187,8 +187,8 @@ async function epoch() {
         root_delegation: "explicit", bind_hints: { pinnable: ["fixture"] },
         roster: { review: {
             template: "review", account: "fixture", tuple_id: "test", processing_tier: "Standard",
-            description: "Review", max_tier: "read_only", spawns: [], may_adopt: false,
-            delegation: "explicit", cost_tier: null, max_turns: null, on_mint: null,
+            description: "Review", max_tier: "read_only", may_adopt: false,
+            delegation: "explicit",
             show_model: false,
         } },
     };

@@ -166,9 +166,15 @@ impl RunnerDisplay {
                     .chars()
                     .any(|character| character.is_whitespace() || character.is_control())
         };
+        // Hosted paths name a Unix runner's checkout, not a path on the Wasm host.
+        let rooted = if cfg!(target_arch = "wasm32") {
+            self.workspace_root.has_root()
+        } else {
+            self.workspace_root.is_absolute()
+        };
         if !visible(&self.name, 64)
             || !visible(&self.runner_id, 128)
-            || !self.workspace_root.is_absolute()
+            || !rooted
             || !self.workspace_cwd.starts_with(&self.workspace_root)
         {
             return Err("runner display is invalid".to_owned());

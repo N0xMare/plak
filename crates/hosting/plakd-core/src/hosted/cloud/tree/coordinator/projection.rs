@@ -1,10 +1,13 @@
 use plakous::sessions::{SessionLocator, feed::FeedFact};
 
-use crate::hosted::sessions::projector::{self, ReadCache, SessionViews};
+use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
 use crate::orchestration::tree::CommandFact;
 
 use super::super::LineFacts;
-use super::*;
+use super::{
+    BATCH_LIMIT, Database, NodeLineId, ProductAgentTree, ProductTransaction, Result,
+    TreeCoordinator, TreeStoreError, Value, encode,
+};
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
     pub(super) fn project(
@@ -33,7 +36,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let intents = if node == tree.root_agent_id {
             product.intents(&id)?
         } else {
-            Default::default()
+            ProductIntents::default()
         };
         if facts.records.len() > BATCH_LIMIT || facts.reads.len() > BATCH_LIMIT * 16 {
             return Err(TreeStoreError::corrupt("line fact batch exceeds bound"));
