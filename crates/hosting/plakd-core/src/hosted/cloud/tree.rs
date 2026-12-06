@@ -11,12 +11,74 @@ use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{ReadRequest, ReadValue, Submission};
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{
-    AttemptId, AttemptScopedRequest, SendAgentMessageRequest, SpawnAgentRequest,
-    SubmitResultRequest, WaitAgentRequest,
+    AttemptId, AttemptScopedRequest, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest,
+    SubmitResultRequest, TopologyErrorCode, WaitAgentRequest,
 };
-use crate::orchestration::tree::{NodeLineId, NodeRecord};
+use crate::orchestration::tree::{AttemptRecord, MailRecord, NodeLineId, NodeRecord};
 
 use super::{Envelope, Stream};
+
+/// Maximum number of committed records in one line fact batch.
+pub const MAX_LINE_FACT_RECORDS: usize = 32;
+/// Maximum number of checkpoint reads in one line fact batch.
+pub const MAX_LINE_FACT_READS: usize = 512;
+/// Serialized output budget for a wait result.
+pub const WAIT_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// A line control receipt uses the same explicit outcomes as a submit.
+pub type ControlReply = EffectOutcome;
+
+/// The outcome of a topology invocation, independent of protocol settlement.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TopologyReply {
+    /// The call committed its result.
+    Completed {
+        /// Tool-specific output.
+        result: Value,
+    },
+    /// A wait is parked; its result arrives as a line control.
+    Pending,
+    /// The invocation was refused without blocking the stream.
+    Refused {
+        /// Machine-readable domain error.
+        code: TopologyErrorCode,
+        /// Human-readable explanation.
+        message: String,
+    },
+}
+
+/// A watched child, including its attempt only when the output fits.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitRow {
+    /// Stable child identity.
+    pub agent_id: String,
+    /// Current node state.
+    pub status: NodeStatus,
+    /// Attempt details, if included.
+    pub attempt: Option<AttemptRecord>,
+}
+
+/// The exact output committed for one wait.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WaitResult {
+    /// Watched children in request order.
+    pub agents: Vec<WaitRow>,
+    /// Newly read mail in arrival order.
+    pub mail: Vec<MailRecord>,
+    /// Whether the deadline expired.
+    pub timed_out: bool,
+    /// Number of withheld outputs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_outputs: usize,
+    /// Number of withheld mail envelopes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_mail: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
 
 /// Immutable portable-history identity. The Line compares its loaded history
 /// with all three fields before committing genesis.
@@ -158,6 +220,11 @@ pub enum TreeRequest {
     Epoch {
         /// Frozen profile and roster.
         epoch: Box<OrchestrationSnapshot>,
+    },
+    /// Interrupt the root only if the exact named turn is still active.
+    InterruptRoot {
+        /// Exact turn id observed by Home.
+        turn: String,
     },
 }
 
