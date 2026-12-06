@@ -194,11 +194,15 @@ export class Home extends DurableObject {
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
         const latest = this.#liveDeltas.get(liveKey(tree, line));
-        if (!Number.isSafeInteger(after) || after < 0 || !latest || latest.revision > after + 1) {
+        if (!Number.isSafeInteger(after) || after < 0 || !latest) {
             return { kind: "snapshot_required" };
         }
         if (latest.revision <= after) return { kind: "unchanged" };
-        return latest.deltas === null ? { kind: "snapshot_required" } : { kind: "deltas", ...latest };
+        // Recover the durable baseline before using this live cursor again.
+        if (latest.revision > after + 1 || latest.deltas === null) {
+            return { kind: "snapshot_required", revision: latest.revision };
+        }
+        return { kind: "deltas", ...latest };
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */

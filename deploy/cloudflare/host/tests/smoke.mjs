@@ -274,8 +274,9 @@ export const reopen = {
         const latest = await stub.liveDeltas(browser(), tree, line, 1);
         check(older.kind === "unchanged" && latest.kind === "deltas" && latest.deltas[0].text === "new delta",
             "live projection is latest-wins");
-        check((await stub.liveDeltas(browser(), tree, line, 0)).kind === "snapshot_required",
-            "lagging live cursor requires snapshot");
+        const gap = await stub.liveDeltas(browser(), tree, line, 0);
+        check(gap.kind === "snapshot_required" && gap.revision === 2,
+            "lagging live cursor requires snapshot and supplies its next live cursor");
         check((await stub.projectDeltas({
             proto: 1, stream: { src: tree, dst: "home" }, revision: 3,
             body: { line, deltas: ["x".repeat(65_536)] },
