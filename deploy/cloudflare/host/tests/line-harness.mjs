@@ -33,7 +33,27 @@ export class TestLine extends Line {
 const TREE = "tree:t1";
 const OPERATION = "tree:t1:root:create";
 const ATTEMPT = "c1-a1";
-const SEED_FIXTURE_DIGEST = "abebe73f95baab31f66d9f30a919fa8e96be268881a8aa71b29f50fc30539197";
+const SEED_FIXTURE_DIGEST = "6355a77032bf3d44aff3e490d908cdb7194aaae2b194e8bf50b027843ef53a40";
+
+// Home's settings revision 1, the only one the harness lines name.
+const SETTINGS = {
+    revision: 1, default_profile: { root: "root", working_set: [] }, profiles: {},
+    templates: { root: {
+        account: "openrouter", model: "vendor/model-v1", composition: "direct", protocol: "auto",
+        description: "Root", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+        delegation: "explicit", requires_native_mint: false, show_model: false,
+    } },
+    prompts: { variant: "parity" }, principals: [], subagents: false, max_model_rounds: 8,
+    compaction_enabled: false,
+    tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
+        x_search_allowed_handles: [] },
+};
+
+export class SettingsHome extends DurableObject {
+    settingsAt(revision) {
+        return revision === 1 ? SETTINGS : null;
+    }
+}
 
 export class TreeDriver extends DurableObject {
     #deltas = [];
@@ -142,6 +162,7 @@ function submit(line, command, text) {
 function create(line, operation = OPERATION, seed = null) {
     return {
         op: "create", line, operation_id: operation, home_id: "home", settings_revision: 1, seed,
+        template: "root", runner: "remote", tools: [],
         node: { agent_id: "root", parent_agent_id: null, depth: 0, description: "", prompt: "",
             output_schema_json: "", schema_digest: "", template: null, tuple_id: "vendor/model-v1",
             account: "openrouter", effort: null, status: "running", workspace_id: "w", tier: "mutate",

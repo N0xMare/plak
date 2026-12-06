@@ -14,6 +14,8 @@ use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 
+use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use plakous::agent::{
     Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, ControlErrorKind,
@@ -28,6 +30,7 @@ use plakous::sessions::{
 };
 use serde_json::json;
 
+use super::topology::TopologyRequest;
 use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
@@ -142,8 +145,12 @@ const LIVE_BATCH_MS: i64 = 100;
 const OUTBOX_BATCH: u32 = 32;
 /// Feed records read per page, one facts message each.
 const FEED_PAGE: usize = super::FACTS_RECORDS;
-/// Delay before retrying a temporarily refused start.
-const START_RETRY_MS: i64 = 2_000;
+/// Bounds for the backoff after a start or reopen the runtime refused
+/// without a recorded fact or a retry hint.
+const START_RETRY_MS: (i64, i64) = (2_000, 300_000);
+/// Consecutive refused starts or reopens before the line gives up and
+/// reports `LineRefused` to the tree.
+const MAX_LINE_FAILURES: u32 = 8;
 /// Bounds for the backoff after a transient seed failure.
 const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
 /// Session reopens one drive pass makes before waiting for the timer.
@@ -164,7 +171,9 @@ pub struct LineActor<H: LineHost> {
     live_revision: Cell<u64>,
     live_pending: RefCell<Vec<u8>>,
     seed_failures: Cell<u32>,
+    line_failures: Cell<u32>,
     reclaimed: Cell<bool>,
+    topology: RefCell<Vec<TopologyRequest>>,
 }
 
 enum Step {
@@ -183,7 +192,7 @@ enum Ensured {
 
 enum Opened {
     Session(Box<OpenedSession>),
-    RetryAt(i64),
+    Step(Step),
 }
 
 fn failure(error: impl std::fmt::Display) -> Error {
@@ -213,7 +222,9 @@ impl<H: LineHost> LineActor<H> {
             live_revision: Cell::new(0),
             live_pending: RefCell::new(Vec::new()),
             seed_failures: Cell::new(0),
+            line_failures: Cell::new(0),
             reclaimed: Cell::new(false),
+            topology: RefCell::new(Vec::new()),
         }
     }
 
@@ -260,7 +271,47 @@ impl<H: LineHost> LineActor<H> {
     /// stays pending.
     pub fn receive(&self, envelope: &Envelope, ack: i64) -> Result<Delivery> {
         let now = self.host.now_ms();
-        self.transaction(|protocol| super::receive(protocol, envelope, ack, now))
+        let delivery = self.transaction(|protocol| super::receive(protocol, envelope, ack, now))?;
+        // A wait result may complete a parked topology call.
+        self.answer_topology();
+        Ok(delivery)
+    }
+
+    /// Serves the line's topology tool calls: records each for the tree,
+    /// delivers it, and answers it from the committed reply. Runs for the
+    /// activation's lifetime.
+    pub async fn serve_topology(&self, mut requests: UnboundedReceiver<TopologyRequest>) {
+        while let Some(request) = requests.next().await {
+            self.topology.borrow_mut().push(request);
+            self.answer_topology();
+            self.flush().await;
+        }
+    }
+
+    /// Answers every parked call whose reply is committed; drops calls whose
+    /// tool execution ended.
+    fn answer_topology(&self) {
+        let pending = std::mem::take(&mut *self.topology.borrow_mut());
+        let now = self.host.now_ms();
+        let mut kept = Vec::new();
+        for request in pending {
+            if request.reply.is_canceled() {
+                continue;
+            }
+            match self.transaction(|protocol| {
+                super::topology_call(protocol, &request.call, &request.tool, now)
+            }) {
+                Ok(Some(reply)) => {
+                    let _ = request.reply.send(reply);
+                }
+                Ok(None) => kept.push(request),
+                Err(error) => {
+                    self.host.report(&format!("line topology: {error}"));
+                    kept.push(request);
+                }
+            }
+        }
+        self.topology.borrow_mut().extend(kept);
     }
 
     /// Prunes receipts the tree acknowledged.
@@ -373,7 +424,7 @@ impl<H: LineHost> LineActor<H> {
             return Ok(Step::Idle);
         };
         match state.phase {
-            Phase::Closed | Phase::SeedRefused => {
+            Phase::Closed | Phase::SeedRefused | Phase::Refused => {
                 // A create that raced a close leaves nothing held.
                 self.drop_session().await;
                 Ok(Step::Idle)
@@ -414,8 +465,11 @@ impl<H: LineHost> LineActor<H> {
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
             match self.open(head, builder).await? {
-                Opened::Session(session) => *session,
-                Opened::RetryAt(at) => return Ok(Ensured::Step(Step::RetryAt(at))),
+                Opened::Session(session) => {
+                    self.line_failures.set(0);
+                    *session
+                }
+                Opened::Step(step) => return Ok(Ensured::Step(step)),
             }
         } else if let Some(seed) = &state.seed {
             match self.host.seed(seed, &state.operation, builder).await {
@@ -484,9 +538,13 @@ impl<H: LineHost> LineActor<H> {
                 ..
             } => {
                 let delay = i64::try_from(seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
-                Ok(Opened::RetryAt(self.host.now_ms().saturating_add(delay)))
+                Ok(Opened::Step(Step::RetryAt(
+                    self.host.now_ms().saturating_add(delay),
+                )))
             }
-            _ => Err(Error::Protocol("line session requires operator recovery")),
+            _ => self
+                .back_off("line session requires operator recovery")
+                .map(Opened::Step),
         }
     }
 
@@ -551,6 +609,7 @@ impl<H: LineHost> LineActor<H> {
             (_, Some(turn_id)) => turn_id,
         };
         let turn_text = turn_id.to_string();
+        self.line_failures.set(0);
         self.live_pending.borrow_mut().clear();
         self.transaction(|protocol| super::record_turn(protocol, &turn.command, &turn_text))?;
         // The tree learns the turn identity from the acceptance it records.
@@ -598,12 +657,25 @@ impl<H: LineHost> LineActor<H> {
         if self.published_fact(command)? {
             return self.settle(command, None).await;
         }
-        Ok(match kind.map(start_refusal) {
-            Some(StartRefusal::Reopen) => Step::Reopen,
-            Some(StartRefusal::Retry) | None => {
-                Step::RetryAt(self.host.now_ms().saturating_add(START_RETRY_MS))
-            }
-        })
+        match kind.map(start_refusal) {
+            Some(StartRefusal::Reopen) => Ok(Step::Reopen),
+            Some(StartRefusal::Retry) | None => self.back_off("the runtime refused the start"),
+        }
+    }
+
+    /// Retries with exponential backoff, or after the bound records a typed
+    /// refusal for the tree and stops driving.
+    fn back_off(&self, reason: &str) -> Result<Step> {
+        let failures = self.line_failures.get().saturating_add(1);
+        self.line_failures.set(failures);
+        if failures > MAX_LINE_FAILURES {
+            let now = self.host.now_ms();
+            self.transaction(|protocol| super::refuse_line(protocol, reason, now))?;
+            return Ok(Step::Progress);
+        }
+        let (first, cap) = START_RETRY_MS;
+        let delay = first.saturating_mul(1_i64 << (failures - 1).min(16)).min(cap);
+        Ok(Step::RetryAt(self.host.now_ms().saturating_add(delay)))
     }
 
     fn published_fact(&self, command: &str) -> Result<bool> {
@@ -744,14 +816,20 @@ impl<H: LineHost> LineActor<H> {
                 let mut settled = 0;
                 for delivery in &deliveries {
                     if let Delivery::Receipt(receipt) = delivery
-                        && protocol.acknowledge(receipt, now + FIRST_RETRY_MS, |_, _, _| Ok(()))?
-                            == Acknowledgement::Settled
+                        && protocol.acknowledge(
+                            receipt,
+                            now + FIRST_RETRY_MS,
+                            |protocol, envelope, receipt| {
+                                super::record_topology_receipt(protocol, envelope, receipt)
+                            },
+                        )? == Acknowledgement::Settled
                     {
                         settled += 1;
                     }
                 }
                 Ok(settled)
             })?;
+            self.answer_topology();
             if settled == 0 {
                 self.retry(&tree, first)?;
                 return Ok(());

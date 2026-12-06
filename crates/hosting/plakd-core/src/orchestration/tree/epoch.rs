@@ -10,33 +10,6 @@ use super::{
 use super::TopologyGrant;
 
 impl ProductAgentTree {
-    /// The topology tools this caller is granted right now, in wire order.
-    ///
-    /// `spawn_agent` is withheld when the caller's spawn menu is empty: an
-    /// advertised tool that can only fail closed is worse than an absent one.
-    ///
-    /// # Errors
-    ///
-    /// Refuses when `caller_id` is not a node of this tree.
-    pub fn compiled_tool_names(&self, caller_id: &str) -> Result<Vec<&'static str>, TopologyError> {
-        let grant = self.grant(caller_id)?;
-        let node = self.node(caller_id)?;
-        let remaining_depth = node.depth < grant.max_depth;
-        let mut names = grant.compiled_tool_names(caller_id == self.root_agent_id, remaining_depth);
-        // An empty menu must not advertise spawn_agent. The tree API still
-        // fails closed with template_not_spawnable or template_unknown.
-        let caller_template = node.template.as_ref().map(TemplateName::as_str);
-        if self
-            .caller_epoch(caller_id)?
-            .spawnable_template_names(caller_template)
-            .next()
-            .is_none()
-        {
-            names.retain(|name| *name != "spawn_agent");
-        }
-        Ok(names)
-    }
-
     /// The current epoch, mutable, so a test can shape a roster the epoch
     /// would otherwise have frozen. A real roster change is an install or an
     /// append.

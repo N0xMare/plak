@@ -120,6 +120,16 @@ pub enum LineControl {
         settings_revision: u64,
         /// Exact expected portable history, or none for clean genesis.
         seed: Option<HistorySeed>,
+        /// The settings template the line binds from: the node's own, or
+        /// the root template of its epoch. None for an explicit root bind.
+        #[serde(default)]
+        template: Option<String>,
+        /// The session's paired runner name.
+        #[serde(default)]
+        runner: Option<String>,
+        /// The node's granted topology tools, executed by this tree.
+        #[serde(default)]
+        tools: Vec<crate::orchestration::tree::tool_surface::ToolContract>,
     },
     /// Interrupt one exact turn.
     Interrupt {
@@ -212,6 +222,13 @@ pub enum TreeRequest {
     },
     /// A line could not install its recorded seed and created nothing.
     SeedRefused {
+        /// The refusing line.
+        line: NodeLineId,
+        /// Redacted reason.
+        reason: String,
+    },
+    /// A line gave up starting or reopening its session within its bound.
+    LineRefused {
         /// The refusing line.
         line: NodeLineId,
         /// Redacted reason.

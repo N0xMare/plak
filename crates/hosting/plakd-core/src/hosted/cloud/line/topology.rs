@@ -1,0 +1,194 @@
+//! Topology tools on a line. The model calls them here; the owning tree
+//! executes them. A call is keyed by its turn and provider call identity, so
+//! a call replayed after a reset receives the tree's recorded reply.
+
+use std::sync::Arc;
+
+use futures_channel::{mpsc, oneshot};
+use futures_util::future::{Either, select};
+use plakous::model::{
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+};
+use plakous::tools::{
+    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
+    ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration, ToolRuntimeError,
+    ToolRuntimeErrorKind,
+};
+use serde_json::{Value, json};
+
+use crate::hosted::cloud::tree::{TopologyReply, TopologyTool};
+use crate::orchestration::tree::tool_surface::ToolContract;
+
+const ISSUER: &[u8] = b"plak.hosted-topology.v1";
+
+/// One model call waiting for the tree's reply.
+pub struct TopologyRequest {
+    /// Stable call identity across replays of the same tool call.
+    pub call: String,
+    /// The validated invocation.
+    pub tool: TopologyTool,
+    /// Receives the committed reply.
+    pub reply: oneshot::Sender<TopologyReply>,
+}
+
+/// The sending half the line's tool executors share. It is `Send`; the
+/// receiving half stays with the single-threaded line actor.
+#[derive(Clone)]
+pub struct TopologyPort(mpsc::UnboundedSender<TopologyRequest>);
+
+/// A port and the receiver the actor serves.
+#[must_use]
+pub fn topology_port() -> (TopologyPort, mpsc::UnboundedReceiver<TopologyRequest>) {
+    let (sender, receiver) = mpsc::unbounded();
+    (TopologyPort(sender), receiver)
+}
+
+/// The tree-call identity of one model tool call.
+#[must_use]
+pub fn call_identity(turn: &str, call: &str) -> String {
+    format!(
+        "topology:{}",
+        plakous::model::sha256_hex(&[turn.as_bytes(), b"\0", call.as_bytes()])
+    )
+}
+
+/// Builds the registrations for the tools the tree granted this line.
+///
+/// # Errors
+/// Refuses an invalid tool name, schema or identity.
+pub fn topology_registrations(
+    tools: &[ToolContract],
+    port: &TopologyPort,
+) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
+    let invalid = |message: &str| ToolRuntimeError::new(ToolRuntimeErrorKind::InvalidDefinition, message);
+    tools
+        .iter()
+        .map(|contract| {
+            let name = contract.name.as_str();
+            let mutating = !matches!(name, "list_agents" | "wait_agent");
+            let definition = ToolDefinition::new(
+                ToolName::new(name).map_err(|_| invalid("topology tool name is invalid"))?,
+                "plak.topology.v1",
+                contract.description.clone(),
+                ToolInputContract::structured(contract.schema.clone())
+                    .map_err(|_| invalid("topology tool schema is invalid"))?,
+                ToolOutputContract::portable_model_content(),
+                ToolConcurrency::Serial,
+                if mutating {
+                    ToolEffect::Mutating
+                } else {
+                    ToolEffect::ReadOnly
+                },
+            )
+            .map_err(|_| invalid("topology tool definition is invalid"))?;
+            Ok(ToolRegistration::new(
+                RegisteredToolId::new(format!("plak.hosted-topology.{name}.v1"))
+                    .map_err(|_| invalid("topology tool id is invalid"))?,
+                ToolExecutorId::new(format!("plak.hosted-topology.{name}.executor.v1"))
+                    .map_err(|_| invalid("topology executor id is invalid"))?,
+                ToolExecutorBindingIdentity::new(1, &[ISSUER, name.as_bytes()])
+                    .map_err(|_| invalid("topology binding identity is invalid"))?,
+                definition,
+                Arc::new(LineTopologyTool {
+                    name: name.to_owned(),
+                    port: port.clone(),
+                }),
+            ))
+        })
+        .collect()
+}
+
+struct LineTopologyTool {
+    name: String,
+    port: TopologyPort,
+}
+
+/// Decodes the model's arguments as the tree's tool request.
+fn tool_request(name: &str, arguments: &Value) -> Result<TopologyTool, serde_json::Error> {
+    let tagged = if name == "list_agents" {
+        json!({ "name": name })
+    } else {
+        json!({ "name": name, "args": arguments })
+    };
+    serde_json::from_value(tagged)
+}
+
+fn present(reply: TopologyReply) -> Result<ToolOutcome, ToolRuntimeError> {
+    match reply {
+        TopologyReply::Completed { result } => ToolOutcome::success_text(result.to_string()),
+        TopologyReply::Refused { code, message } => ToolOutcome::failure_text(
+            json!({ "error": { "code": code, "message": message } }).to_string(),
+        ),
+        TopologyReply::Pending => Err(ToolRuntimeError::new(
+            ToolRuntimeErrorKind::Execution,
+            "topology reply is still pending",
+        )),
+    }
+}
+
+impl ToolExecutor for LineTopologyTool {
+    fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
+        Box::pin(async move {
+            let tool = match tool_request(&self.name, invocation.arguments().value().as_ref()) {
+                Ok(tool) => tool,
+                Err(error) => {
+                    return ToolOutcome::failure_text(
+                        json!({ "error": { "code": "schema_mismatch", "message": error.to_string() } })
+                            .to_string(),
+                    );
+                }
+            };
+            let (reply, receiver) = oneshot::channel();
+            let request = TopologyRequest {
+                call: call_identity(
+                    &invocation.turn_id().to_string(),
+                    &invocation.call_id().to_string(),
+                ),
+                tool,
+                reply,
+            };
+            let unavailable = || {
+                ToolRuntimeError::new(
+                    ToolRuntimeErrorKind::Execution,
+                    "the line's tree link is unavailable",
+                )
+            };
+            self.port.0.unbounded_send(request).map_err(|_| unavailable())?;
+            let cancelled = std::pin::pin!(context.cancellation().cancelled());
+            match select(receiver, cancelled).await {
+                Either::Left((Ok(reply), _)) => present(reply),
+                Either::Left((Err(_), _)) => Err(unavailable()),
+                Either::Right(((), _)) => Err(ToolRuntimeError::new(
+                    ToolRuntimeErrorKind::Cancelled,
+                    "topology call cancelled",
+                )),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_identity_is_a_command_id_and_stable() {
+        let id = call_identity("turn-1", "call-1");
+        assert!(plakous::agent::CommandId::new(&id).is_ok());
+        assert_eq!(id, call_identity("turn-1", "call-1"));
+        assert_ne!(id, call_identity("turn-1", "call-2"));
+    }
+
+    #[test]
+    fn model_arguments_decode_as_tree_requests() {
+        assert!(matches!(
+            tool_request("list_agents", &json!({"include_self": true})),
+            Ok(TopologyTool::ListAgents)
+        ));
+        assert!(matches!(
+            tool_request("wait_agent", &json!({"agent_ids": ["c1"]})),
+            Ok(TopologyTool::WaitAgent(_))
+        ));
+        assert!(tool_request("send_agent_message", &json!({})).is_err());
+    }
+}

@@ -134,6 +134,9 @@ fn create(operation: &str) -> LineControl {
         home_id: "home".into(),
         settings_revision: 1,
         seed: None,
+        template: None,
+        runner: None,
+        tools: Vec::new(),
     }
 }
 
@@ -400,6 +403,9 @@ fn a_seeded_create_records_only_its_exact_seed() {
             home_id,
             settings_revision,
             seed: Some(seed),
+            template: None,
+            runner: None,
+            tools: Vec::new(),
         })
         .unwrap()
     };
@@ -603,10 +609,49 @@ fn only_the_owning_tree_and_the_exact_create_are_accepted() {
         home_id: "another-home".into(),
         settings_revision,
         seed,
+        template: None,
+        runner: None,
+        tools: Vec::new(),
     })
     .unwrap();
     assert_eq!(
         line.send("create-again", Expectations::default(), changed),
+        applied(EffectOutcome::Rejected)
+    );
+}
+
+#[test]
+fn a_repeated_create_compares_only_its_immutable_identity() {
+    let mut line = Line::new();
+    line.create();
+    let LineControl::Create {
+        line: id,
+        operation_id,
+        mut node,
+        home_id,
+        settings_revision,
+        seed,
+        ..
+    } = create(OPERATION)
+    else {
+        unreachable!()
+    };
+    // Mutable tree fields may differ in a later create message.
+    node.description = "renamed".to_owned();
+    let repeated = serde_json::to_value(LineControl::Create {
+        line: id,
+        operation_id,
+        node,
+        home_id,
+        settings_revision,
+        seed,
+        template: None,
+        runner: None,
+        tools: Vec::new(),
+    })
+    .unwrap();
+    assert_ne!(
+        line.send("create-repeated", Expectations::default(), repeated),
         applied(EffectOutcome::Rejected)
     );
 }
@@ -652,6 +697,9 @@ fn a_refused_seed_settles_and_reports_once() {
         home_id,
         settings_revision,
         seed: Some(seed),
+        template: None,
+        runner: None,
+        tools: Vec::new(),
     })
     .unwrap();
     line.send("fork", Expectations::default(), body);
@@ -673,7 +721,7 @@ fn a_refused_seed_settles_and_reports_once() {
 /// The commitment of [`seed_fixture`]; the workerd harness checks the
 /// wasm32 build against the same value.
 const SEED_FIXTURE_DIGEST: &str =
-    "abebe73f95baab31f66d9f30a919fa8e96be268881a8aa71b29f50fc30539197";
+    "6355a77032bf3d44aff3e490d908cdb7194aaae2b194e8bf50b027843ef53a40";
 
 #[test]
 fn the_seed_commitment_is_stable_across_builds_and_transfer() {

@@ -7,6 +7,8 @@
 //! tree contracts in [`super::tree`].
 
 pub mod actor;
+pub mod construct;
+pub mod topology;
 
 use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome};
 use std::collections::BTreeMap;
@@ -25,17 +27,19 @@ use super::sql::{
 };
 use super::tree::{
     ControlReply, CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_READS,
-    MAX_LINE_FACT_RECORDS, TreeRequest,
+    MAX_LINE_FACT_RECORDS, TopologyCall, TopologyReply, TopologyTool, TreeRequest,
 };
 use super::{
-    Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Result,
-    RevisionCodec, Timer,
+    Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
+    Result, RevisionCodec, Settlement, Timer,
 };
+use crate::orchestration::protocol::TopologyErrorCode;
 use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
 use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
 use crate::orchestration::tree::NodeLineId;
+use crate::orchestration::tree::tool_surface::ToolContract;
 use plakous::agent::CommandId;
 use plakous::model::TextBlock;
 
@@ -61,13 +65,86 @@ pub const fn codec() -> RevisionCodec {
     RevisionCodec::initial(LINE_REVISION)
 }
 
-/// The model route a line runs, taken from its tree node.
+/// The model route a line runs, taken from its tree node, and the
+/// settings inputs the tree recorded at create.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LineBinding {
     /// Exact gateway account.
     pub account: String,
     /// Exact model literal on the account's route.
     pub model: String,
+    /// Home's settings revision the tree was created under.
+    pub settings_revision: u64,
+    /// Settings template the line binds from, if any.
+    pub template: Option<String>,
+    /// The session's paired runner name.
+    pub runner: Option<String>,
+    /// Whether the line serves a spawned child rather than the root.
+    pub spawned_child: bool,
+    /// Reasoning effort named by the node's binding.
+    pub effort: Option<String>,
+    /// Granted topology tools; the owning tree executes them.
+    pub tools: Vec<ToolContract>,
+}
+
+impl LineBinding {
+    fn from_create(account: String, model: String, request: &str) -> Result<Self> {
+        let Ok(LineControl::Create {
+            node,
+            settings_revision,
+            template,
+            runner,
+            tools,
+            ..
+        }) = serde_json::from_str::<LineControl>(request)
+        else {
+            return Err(Error::Protocol("stored line create is unreadable"));
+        };
+        Ok(Self {
+            account,
+            model,
+            settings_revision,
+            template,
+            runner,
+            spawned_child: node.parent_agent_id.is_some(),
+            effort: node.effort,
+            tools,
+        })
+    }
+}
+
+/// The fields that identify a create. A repeated create must match them
+/// exactly; node status and other mutable tree fields are not compared.
+fn create_identity(control: &LineControl) -> Option<Value> {
+    let LineControl::Create {
+        line,
+        operation_id,
+        node,
+        home_id,
+        settings_revision,
+        seed,
+        template,
+        runner,
+        tools,
+    } = control
+    else {
+        return None;
+    };
+    Some(serde_json::json!([
+        line,
+        operation_id,
+        node.agent_id,
+        node.attempt_id,
+        node.account,
+        node.tuple_id,
+        node.effort,
+        home_id,
+        settings_revision,
+        seed,
+        template,
+        runner,
+        tools,
+    ]))
 }
 
 /// Line lifecycle.
@@ -81,6 +158,9 @@ pub enum Phase {
     Closed,
     /// The recorded seed could not be installed; nothing was created.
     SeedRefused,
+    /// The line could not start or reopen its session within its bound;
+    /// the tree was told and holds the node for recovery.
+    Refused,
 }
 
 impl Phase {
@@ -90,6 +170,7 @@ impl Phase {
             Self::Closing => "closing",
             Self::Closed => "closed",
             Self::SeedRefused => "seed_refused",
+            Self::Refused => "refused",
         }
     }
 
@@ -99,6 +180,7 @@ impl Phase {
             "closing" => Ok(Self::Closing),
             "closed" => Ok(Self::Closed),
             "seed_refused" => Ok(Self::SeedRefused),
+            "refused" => Ok(Self::Refused),
             _ => Err(Error::Protocol("unknown line phase")),
         }
     }
@@ -182,7 +264,7 @@ impl LineState {
         match self.phase {
             Phase::Open => !self.created || self.turn.is_some(),
             Phase::Closing => true,
-            Phase::Closed | Phase::SeedRefused => false,
+            Phase::Closed | Phase::SeedRefused | Phase::Refused => false,
         }
     }
 }
@@ -201,6 +283,11 @@ const SCHEMA: &[(&str, &str)] = &[
         "line_wait",
         "CREATE TABLE line_wait(
         call TEXT PRIMARY KEY, result TEXT NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "line_topology",
+        "CREATE TABLE line_topology(
+        call TEXT PRIMARY KEY, reply TEXT) WITHOUT ROWID",
     ),
     (
         "line_turn",
@@ -317,6 +404,7 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
                 } else {
                     Some(row.text(7)?.to_owned())
                 },
+                row.text(8)?.to_owned(),
                 row.i64(9)?,
                 row.text(10)?.to_owned(),
                 row.i64(11)?,
@@ -329,6 +417,7 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
         attempt,
         [account, model, genesis],
         seed,
+        request,
         created,
         head,
         seq,
@@ -342,7 +431,7 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
         line: NodeLineId::parse(&line).map_err(|_| Error::Protocol("invalid stored line"))?,
         operation,
         attempt: attempt.map(AttemptId::from_persisted),
-        binding: LineBinding { account, model },
+        binding: LineBinding::from_create(account, model, &request)?,
         genesis: locator(&genesis)?,
         seed: seed.map(|seed| serde_json::from_str(&seed)).transpose()?,
         created: created != 0,
@@ -522,6 +611,7 @@ fn control_line<S: Sql>(
         return rejected();
     }
     let request = serde_json::to_string(&control)?;
+    let identity = create_identity(&control);
     match (control, current) {
         (
             LineControl::Create {
@@ -534,14 +624,15 @@ fn control_line<S: Sql>(
             current,
         ) => {
             if let Some(state) = current {
-                // A repeated create must be the same create in every field.
+                // A repeated create must carry the same immutable identity.
                 let recorded = tx
                     .optional(
                         "SELECT request FROM line_state WHERE singleton=1",
                         &[],
-                        |row| Ok(row.text(0)? == request),
+                        |row| Ok(row.text(0)?.to_owned()),
                     )?
-                    .unwrap_or(false);
+                    .and_then(|stored| serde_json::from_str::<LineControl>(&stored).ok())
+                    .is_some_and(|stored| create_identity(&stored) == identity);
                 return if recorded {
                     created_reply(&state.line, state.genesis, state.seed)
                 } else {
@@ -604,7 +695,9 @@ fn control_line<S: Sql>(
             // Nothing to release when no session was created.
             let next = match (state.phase, state.created) {
                 (Phase::Open, true) => Some(Phase::Closing),
-                (Phase::Open, false) | (Phase::SeedRefused, _) => Some(Phase::Closed),
+                (Phase::Open, false) | (Phase::SeedRefused | Phase::Refused, _) => {
+                    Some(Phase::Closed)
+                }
                 (Phase::Closing | Phase::Closed, _) => None,
             };
             if let Some(next) = next {
@@ -855,6 +948,134 @@ pub fn refuse_seed<S: Sql>(
         now + FIRST_RETRY_MS,
         |_| {
             Ok(serde_json::to_value(TreeRequest::SeedRefused {
+                line: state.line.clone(),
+                reason: reason.to_owned(),
+            })?)
+        },
+    )?;
+    Ok(true)
+}
+
+/// Records a model topology call for the tree, or returns its committed
+/// reply. A parked wait completes with the tree's later wait result.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn topology_call<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    call: &str,
+    tool: &TopologyTool,
+    now: i64,
+) -> Result<Option<TopologyReply>> {
+    let state = require_state(protocol)?;
+    let tx = protocol.sql();
+    let recorded = tx.optional(
+        "SELECT reply FROM line_topology WHERE call=?1",
+        &[Text(call)],
+        |row| {
+            Ok(if row.is_null(0)? {
+                None
+            } else {
+                Some(row.text(0)?.to_owned())
+            })
+        },
+    )?;
+    match recorded {
+        Some(Some(reply)) => match serde_json::from_str(&reply)? {
+            TopologyReply::Pending => {
+                let result = tx.optional(
+                    "SELECT result FROM line_wait WHERE call=?1",
+                    &[Text(call)],
+                    |row| Ok(row.text(0)?.to_owned()),
+                )?;
+                result
+                    .map(|result| {
+                        Ok(TopologyReply::Completed {
+                            result: serde_json::from_str(&result)?,
+                        })
+                    })
+                    .transpose()
+            }
+            reply => Ok(Some(reply)),
+        },
+        Some(None) => Ok(None),
+        None => {
+            tx.run(
+                "INSERT INTO line_topology VALUES(?1,NULL)",
+                &[Text(call)],
+            )?;
+            let request = TreeRequest::Topology(TopologyCall {
+                call: call.to_owned(),
+                attempt: state.attempt.clone(),
+                tool: tool.clone(),
+            });
+            protocol.enqueue(
+                &state.tree,
+                call,
+                Expectations::default(),
+                now + FIRST_RETRY_MS,
+                |_| Ok(serde_json::to_value(&request)?),
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+/// Stores the tree's reply to a topology call when its receipt settles.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn record_topology_receipt<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    envelope: &Envelope,
+    receipt: &Receipt,
+) -> Result<()> {
+    let Ok(TreeRequest::Topology(call)) = serde_json::from_value(envelope.body.clone()) else {
+        return Ok(());
+    };
+    let reply = match &receipt.settlement {
+        Settlement::Applied(body) => serde_json::from_value(body.clone()).unwrap_or_else(|_| {
+            TopologyReply::Refused {
+                code: TopologyErrorCode::SchemaMismatch,
+                message: "the tree's reply was unreadable".to_owned(),
+            }
+        }),
+        Settlement::Fenced | Settlement::AlreadyApplied => TopologyReply::Refused {
+            code: TopologyErrorCode::AttemptMismatch,
+            message: "the tree fenced this call".to_owned(),
+        },
+    };
+    protocol.sql().run(
+        "UPDATE line_topology SET reply=?2 WHERE call=?1 AND reply IS NULL",
+        &[Text(&call.call), Text(&serde_json::to_string(&reply)?)],
+    )?;
+    Ok(())
+}
+
+/// Gives up on a line whose session could not start or reopen within the
+/// actor's bound, and records one typed `LineRefused` for the tree. Returns
+/// false when the line already ended.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn refuse_line<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<bool> {
+    let state = require_state(protocol)?;
+    if state.phase != Phase::Open {
+        return Ok(false);
+    }
+    set_phase(protocol, Phase::Refused)?;
+    protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    protocol.enqueue(
+        &state.tree,
+        "line-refused",
+        Expectations::default(),
+        now + FIRST_RETRY_MS,
+        |_| {
+            Ok(serde_json::to_value(TreeRequest::LineRefused {
                 line: state.line.clone(),
                 reason: reason.to_owned(),
             })?)

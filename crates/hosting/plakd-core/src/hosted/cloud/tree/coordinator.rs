@@ -200,6 +200,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 self.refuse_seed(tx, tree, &line, &frame.msg_id, now)
             }
+            TreeRequest::LineRefused {
+                line: refusing_line,
+                ..
+            } => {
+                if line != refusing_line {
+                    return refusal(
+                        TopologyErrorCode::GrantDenied,
+                        "line refusal names another line",
+                    );
+                }
+                self.refuse_line(tx, tree, &line, &frame.msg_id, now)
+            }
             _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
         }
     }

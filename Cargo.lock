@@ -2961,6 +2961,7 @@ version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "futures",
+ "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
  "gix",

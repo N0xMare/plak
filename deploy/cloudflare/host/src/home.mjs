@@ -169,9 +169,36 @@ export class Home extends DurableObject {
                 return beginPairing(operation, body);
             case "import": // The settled-session import transition belongs to W21.
                 return { kind: "unsupported" };
+            case "testRunnerPin":
+                return this.#stageRunnerPin(operation.runner, body);
             default:
                 return response(404);
         }
+    }
+
+    /**
+     * Preview environments only: records a runner pin without the pairing
+     * proof, for hosted sessions that never reach the runner (no runner
+     * tools). Production builds leave HOME_TEST_HOOKS unset.
+     */
+    async #stageRunnerPin(runner, body) {
+        if (this.env.HOME_TEST_HOOKS !== "enabled") return response(404);
+        let pin;
+        try {
+            pin = await new Response(body).json();
+        } catch {
+            return response(400);
+        }
+        if (typeof pin?.machine !== "string" || typeof pin.runner_key !== "string"
+            || typeof pin.host_key !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(pin.machine)) {
+            return response(400);
+        }
+        const value = { machine: pin.machine, runner_key: pin.runner_key, host_key: pin.host_key };
+        this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
+            "INSERT INTO home_runner_pin VALUES(?,?,?) ON CONFLICT DO NOTHING",
+            runner, value.machine, JSON.stringify(value),
+        ));
+        return response(204);
     }
 
     async projectDirectory(frame, closedLines = []) {

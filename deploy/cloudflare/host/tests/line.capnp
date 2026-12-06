@@ -9,10 +9,12 @@ const config :Workerd.Config = (
             durableObjectNamespaces = [
                 (className = "TestLine", uniqueKey = "test-line-object", enableSql = true),
                 (className = "TreeDriver", uniqueKey = "test-tree-driver", enableSql = true),
+                (className = "SettingsHome", uniqueKey = "test-settings-home", enableSql = true),
             ],
             bindings = [
                 (name = "LINE", durableObjectNamespace = "TestLine"),
                 (name = "TREE", durableObjectNamespace = "TreeDriver"),
+                (name = "HOME", durableObjectNamespace = "SettingsHome"),
                 (name = "GATEWAY", service = "gateway"),
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
             ],

@@ -167,6 +167,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<()> {
         let context = genesis_context(tree)?;
         let node = tree.node(id).map_err(topology_error)?;
+        let template = match &node.template {
+            Some(template) => Some(template.as_str().to_owned()),
+            None => tree
+                .caller_epoch(id)
+                .map_err(topology_error)?
+                .root_template
+                .clone(),
+        };
+        let runner = ProductTransaction::new(tx, tree)
+            .session(&ProductTransaction::new(tx, tree).root_session_id()?)?
+            .and_then(|session| session.runner)
+            .map(|runner| runner.name);
+        let tools = tree
+            .line_tool_contracts(id, "none")
+            .map_err(topology_error)?;
         let line = node
             .line_id
             .as_ref()
@@ -183,6 +198,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 home_id: context.home_id,
                 settings_revision: context.settings_revision,
                 seed: (id == tree.root_agent_id).then_some(context.seed).flatten(),
+                template,
+                runner,
+                tools,
             },
             now,
         )

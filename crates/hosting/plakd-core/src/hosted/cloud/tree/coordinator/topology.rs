@@ -381,6 +381,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         encode(ControlReply::Accepted)
     }
 
+    /// A line that gave up holds its node for recovery; root commands that
+    /// cannot start are rejected and waits settle.
+    pub(super) fn refuse_line(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        receipt_id: &str,
+        now: i64,
+    ) -> Result<Value> {
+        let Some(node) = tree.hosted_line_node(line) else {
+            return refusal(TopologyErrorCode::GrantDenied, "unbound line");
+        };
+        let id = node.agent_id.clone();
+        self.refuse_creation(tx, tree, &id, receipt_id, now)?;
+        encode(ControlReply::Accepted)
+    }
+
     fn refuse_creation(
         &self,
         tx: &D::Tx<'_>,

@@ -249,6 +249,8 @@ export class Line extends DurableObject {
                 if (!Array.isArray(reply)) throw new Error("tree did not accept line facts");
                 return JSON.stringify(reply);
             },
+            settingsAt: async revision => JSON.stringify(
+                await objectStub(env.HOME, "home").settingsAt(revision) ?? null),
             exportHistory: async (line, head) => {
                 const reply = await objectStub(env.LINE, "line:" + line).exportHistory(head);
                 if (typeof reply !== "string") throw new Error("source line did not export");

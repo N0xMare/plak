@@ -6,18 +6,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Function, Promise};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use plakd_core::hosted::account::{AccountRef, Vertical};
 use plakd_core::hosted::cloud::line::actor::SeedFailure;
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
-use plakd_core::hosted::cloud::line::{self, ExportReply, LineBinding, LineExport, LineHistory};
+use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
+use plakd_core::hosted::cloud::line::{
+    self, ExportReply, LineBinding, LineExport, LineHistory, construct,
+};
+use plakd_wire_types::HostedSettings;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
-use plakous::agent::{AgentBuilder, AgentRequestPolicy};
+use plakous::agent::{AgentBuilder, AgentConfig, AgentRequestPolicy};
 use plakous::api_key::CredentialProviderTag;
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::model::LineId;
@@ -58,6 +62,8 @@ extern "C" {
     fn report(this: &LinePlatform, message: &str);
     #[wasm_bindgen(method)]
     fn cut(this: &LinePlatform, cut: &str) -> bool;
+    #[wasm_bindgen(method, catch, js_name = settingsAt)]
+    fn settings_at(this: &LinePlatform, revision: f64) -> Result<Promise, JsValue>;
 }
 
 struct Host {
@@ -66,10 +72,29 @@ struct Host {
     runtime: Arc<WorkerRuntime>,
     platform: LinePlatform,
     gateway_key: String,
+    topology: TopologyPort,
 }
 
 fn host_error(message: impl Into<String>) -> HostError {
     message.into().into()
+}
+
+impl Host {
+    /// The exact settings revision the line's tree was created under, read
+    /// from Home. Home keeps revisions pinned by live trees.
+    async fn settings(&self, revision: u64) -> Result<HostedSettings, HostError> {
+        let promise = self
+            .platform
+            .settings_at(revision as f64)
+            .map_err(|_| host_error("settings read refused"))?;
+        let reply = JsFuture::from(promise)
+            .await
+            .map_err(|_| host_error("settings read failed"))?
+            .as_string()
+            .ok_or_else(|| host_error("settings read returned no document"))?;
+        serde_json::from_str::<Option<HostedSettings>>(&reply)?
+            .ok_or_else(|| host_error("the line's settings revision is not available"))
+    }
 }
 
 impl LineHost for Host {
@@ -87,7 +112,17 @@ impl LineHost for Host {
         &'a self,
         binding: &'a LineBinding,
     ) -> LocalFuture<'a, Result<AgentBuilder, HostError>> {
-        Box::pin(configure(&self.gateway_key, self.runtime.clone(), binding))
+        Box::pin(async move {
+            let settings = self.settings(binding.settings_revision).await?;
+            configure(
+                &self.gateway_key,
+                self.runtime.clone(),
+                binding,
+                &settings,
+                &self.topology,
+            )
+            .await
+        })
     }
 
     fn seed<'a>(
@@ -213,26 +248,23 @@ impl LineHost for Host {
     }
 }
 
-/// Output bound for hosted preview lines until hosted settings carry the
-/// route's derived bound.
-const OUTPUT_TOKENS: u32 = 1024;
-
-fn output_bound() -> Result<std::num::NonZeroU32, HostError> {
-    std::num::NonZeroU32::new(OUTPUT_TOKENS).ok_or_else(|| host_error("zero output bound"))
-}
-
 /// Builds the line's agent over the account's route, custodied by the
 /// gateway through the installed private binding. Gateway v3 is required by
-/// the custody client; nothing falls back to direct Fetch.
+/// the custody client; nothing falls back to direct Fetch. The settings
+/// template supplies effort, the prompt and the turn bounds; the route
+/// supplies the output bound; the tree supplies the granted tools.
 async fn configure(
     gateway_key: &str,
     runtime: Arc<WorkerRuntime>,
     binding: &LineBinding,
+    settings: &HostedSettings,
+    topology: &TopologyPort,
 ) -> Result<AgentBuilder, HostError> {
     let account: AccountRef = binding
         .account
         .parse()
         .map_err(|_| host_error("invalid line account"))?;
+    let line = construct::resolve(settings, binding, account.clone())?;
     let gateway = GatewayCustody::with_http_transport(
         Arc::new(GatewayBindingTransport),
         SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
@@ -240,10 +272,28 @@ async fn configure(
     )?;
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
     let configured = match account.vertical() {
-        Vertical::OpenAi => openai(&gateway, utc.clone(), &account, &binding.model).await?,
-        Vertical::OpenRouter => openrouter(&gateway, utc.clone(), &account, &binding.model).await?,
+        Vertical::OpenAi => {
+            openai(&gateway, utc.clone(), &account, &binding.model, line.effort).await?
+        }
+        Vertical::OpenRouter => {
+            openrouter(&gateway, utc.clone(), &account, &binding.model, line.effort).await?
+        }
         _ => return Err(host_error("this account's route is not hosted yet")),
     };
+    let mut tools = ToolRegistryBuilder::default();
+    for registration in topology::topology_registrations(&binding.tools, topology)? {
+        tools.register(registration)?;
+    }
+    let registry = tools.freeze();
+    let workspace = Arc::new(WorkspacePolicy::without_workspace());
+    let plan = construct::harness_plan(
+        &line,
+        settings.subagents,
+        &configured,
+        &registry,
+        &workspace,
+        &plakous::tools::ExecutionBackendDescriptor::without_tools(),
+    )?;
     let effective = configured.configuration().effective().behavior();
     let reasoning = match effective.reasoning_effort {
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
@@ -257,23 +307,29 @@ async fn configure(
         reasoning,
     )
     .with_context_admission_requirement(effective.context_evidence_requirement);
-    Ok(AgentBuilder::new(
-        configured,
-        ToolRegistryBuilder::default().freeze(),
-        Arc::new(WorkspacePolicy::without_workspace()),
-    )
+    Ok(AgentBuilder::new(configured, registry, workspace)
+    .harness_plan(plan)
+    .config(AgentConfig::default().with_max_model_rounds(usize::from(settings.max_model_rounds)))
     .request_policy(policy)
     .runtime(runtime)
     .clock(utc))
 }
 
+fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
+    effort.map_or(
+        ReasoningEffortDisposition::Disabled,
+        ReasoningEffortDisposition::Enabled,
+    )
+}
+
 /// OpenAI Platform Responses for a reviewed model, stateless and without
-/// provider storage.
+/// provider storage, bounded by the model's own output limit.
 async fn openai(
     gateway: &GatewayCustody,
     utc: Arc<dyn Clock>,
     account: &AccountRef,
     model: &str,
+    effort: Option<ReasoningEffort>,
 ) -> Result<ConfiguredLanguageModel, HostError> {
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
         .ok_or_else(|| host_error("model is not a reviewed OpenAI Platform model"))?;
@@ -299,11 +355,17 @@ async fn openai(
         NonZeroU64::new(facts.context_window()).ok_or_else(|| host_error("zero context"))?,
     )
     .seal()?;
+    let output = NonZeroU32::new(facts.max_output_tokens())
+        .ok_or_else(|| host_error("model has no output limit"))?;
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
         tool_mode: ToolPresentationMode::Direct,
-        reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
-        reasoning_summary: ReasoningSummaryDisposition::Auto,
+        reasoning_effort: effort_disposition(effort),
+        reasoning_summary: if effort.is_some() {
+            ReasoningSummaryDisposition::Auto
+        } else {
+            ReasoningSummaryDisposition::Omit
+        },
         reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
         replay: ReplayDisposition::StrictEncrypted,
         cache: CachePolicy::Disabled,
@@ -312,7 +374,7 @@ async fn openai(
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),
-        output_bound: OutputBoundDisposition::Enforced(output_bound()?),
+        output_bound: OutputBoundDisposition::Enforced(output),
         storage: ProviderStorageDisposition::DisabledOnWire,
         retention: RetentionDisposition::RouteContract {
             profile: authority.descriptor().profile().clone(),
@@ -326,12 +388,14 @@ async fn openai(
     Ok(plakous::openai::configured_with_gateway(gateway, utc, authority, selected).await?)
 }
 
-/// OpenRouter Chat with strict retention for a discovered model.
+/// OpenRouter Chat with strict retention for a discovered model, bounded by
+/// the route's reported output and input limits.
 async fn openrouter(
     gateway: &GatewayCustody,
     utc: Arc<dyn Clock>,
     account: &AccountRef,
     model: &str,
+    effort: Option<ReasoningEffort>,
 ) -> Result<ConfiguredLanguageModel, HostError> {
     let authority = OpenRouterCredentialBinding::platform(
         "plak.openrouter",
@@ -351,24 +415,24 @@ async fn openrouter(
     )?;
     let evidence = router.discover_exact(model).await?;
     let context = evidence.context_length();
-    let input = context
-        .checked_sub(u64::from(OUTPUT_TOKENS))
-        .filter(|input| *input > 0)
-        .ok_or_else(|| host_error("output bound exceeds the context window"))?;
+    let reasoning = effort.is_some();
+    let protocol = plakous::openrouter::OPENROUTER_CHAT_PROTOCOL_ID;
+    let output = evidence.gateway_output_bound(protocol, reasoning)?;
+    let input = evidence.gateway_maximum_projected_input(protocol, reasoning, output)?;
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
         tool_mode: ToolPresentationMode::Direct,
-        reasoning_effort: ReasoningEffortDisposition::Disabled,
+        reasoning_effort: effort_disposition(effort),
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,
         replay: ReplayDisposition::DropUnreplayableReasoning,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
         hosted_tools: Vec::new(),
-        tool_choice: ToolChoice::None,
+        tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),
-        output_bound: OutputBoundDisposition::Enforced(output_bound()?),
+        output_bound: OutputBoundDisposition::DerivedFromRoute(output),
         storage: ProviderStorageDisposition::DisabledOnWire,
         retention: RetentionDisposition::RouteContract {
             profile: ModelAdapterProfileId::new("openrouter.chat.dynamic-v1")?,
@@ -448,25 +512,30 @@ impl LineObject {
         let sessions = SessionBackend::open_wasm_sql_fixture(runtime.clone(), sql.clone())
             .and_then(AgentSessions::new)
             .map_err(js_error)?;
+        let (topology, requests) = topology::topology_port();
         let host = Host {
             database,
             sql,
             runtime: runtime.clone(),
             platform,
             gateway_key,
+            topology,
         };
-        let actor = LineActor::new(host, object, sessions);
+        let actor = Rc::new(LineActor::new(host, object, sessions));
         let alarm = actor
             .host()
             .database()
             .transaction(|tx| actor.object().bind(tx)?.next_alarm())
             .map_err(js_error)?;
         actor.host().alarm(alarm);
+        let serving = actor.clone();
+        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+            runtime.clone(),
+            Arc::new(UtcClock),
+            async move { serving.serve_topology(requests).await },
+        ));
         Ok(LineAdmission {
-            object: Some(Self {
-                actor: Rc::new(actor),
-                runtime,
-            }),
+            object: Some(Self { actor, runtime }),
             revision: None,
             supported_revision: None,
         })
@@ -568,6 +637,10 @@ impl LineObject {
                 }
                 Err(error) => return Err(js_error(error)),
             };
+            // The commitment names the facade line; it must be this object's.
+            if line.to_string() != state.line.as_str() {
+                return refused("exported line is not this line".to_owned());
+            }
             let history_digest = history.line_seed_digest(line, head).map_err(js_error)?;
             let export = LineExport {
                 line: state.line,

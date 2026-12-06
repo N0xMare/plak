@@ -1052,6 +1052,7 @@ pub use refresh::RefreshReport;
 #[cfg(not(target_arch = "wasm32"))]
 mod runtime_error;
 pub mod text;
+pub mod tool_surface;
 mod tree_store;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod turn_outcome;

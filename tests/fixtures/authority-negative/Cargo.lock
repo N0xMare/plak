@@ -1043,6 +1043,7 @@ name = "plakd-core"
 version = "0.0.5"
 dependencies = [
  "base64",
+ "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
  "nix",

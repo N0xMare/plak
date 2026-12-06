@@ -4,6 +4,8 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 const adminRunner = /^\/admin\/runners\/([a-z][a-z0-9-]{0,31})\/(pair|unpair)$/;
+// Preview only: Home refuses it unless HOME_TEST_HOOKS is enabled.
+const adminTestPin = /^\/admin\/test\/runner-pins\/([a-z][a-z0-9-]{0,31})$/;
 const revisionTag = /^"(0|[1-9][0-9]{0,19})"$/;
 const ticketId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const issuerUrl = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/;
@@ -169,6 +171,8 @@ function adminOperation(path, method) {
     if (path === "/admin/import") return method === "POST" ? { kind: "import" } : { allow: "POST" };
     const runner = adminRunner.exec(path);
     if (runner) return method === "POST" ? { kind: runner[2], runner: runner[1] } : { allow: "POST" };
+    const staged = adminTestPin.exec(path);
+    if (staged) return method === "PUT" ? { kind: "testRunnerPin", runner: staged[1] } : { allow: "PUT" };
     return null;
 }
 

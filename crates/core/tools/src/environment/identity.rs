@@ -428,8 +428,11 @@ impl ExecutionBackendDescriptor {
         Self::local_runner_for_platform(std::env::consts::OS, HostPathFormat::current())
     }
 
+    /// The descriptor of a wasm host that grants no tool backend; plans for
+    /// sessions on such a host are compiled against it.
     #[cfg(target_arch = "wasm32")]
-    fn without_tools() -> Self {
+    #[must_use]
+    pub fn without_tools() -> Self {
         Self {
             kind: ExecutionBackendKind::NoTools,
             runner_id: None,

@@ -37,7 +37,8 @@ const catalogs = new Map([
     }],
     [origin + "/models/vendor/model-v1/endpoints", {
         data: { id: model, endpoints: [{ tag: "provider/model-v1", provider_name: "Provider",
-            supported_parameters: ["tools", "tool_choice"] }] },
+            context_length: 8192, max_completion_tokens: 8192,
+            supported_parameters: ["tools", "tool_choice", "max_tokens"] }] },
     }],
 ]);
 
