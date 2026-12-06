@@ -42,15 +42,20 @@ impl Admission {
 /// The schema callback validates the catalog and may create or add schema
 /// in this transaction. It receives the prior revision, or None for a
 /// database with no admission row; it must refuse foreign shapes and
-/// unsupported older revisions. A newer or foreign admission row is
-/// refused before invoking it.
+/// unsupported older revisions, and only migrate a revision below the write
+/// revision. A foreign or unreadable admission row is refused before invoking it.
 pub fn admit<D: Database, E: From<Error>>(
     database: &D,
     app: &'static str,
-    schema_revision: u64,
+    write_revision: u64,
+    max_readable_revision: u64,
     schema: impl FnOnce(&D::Tx<'_>, Option<u64>) -> Result<(), E>,
 ) -> Result<Admission, E> {
-    if app.is_empty() || app.len() > 128 || schema_revision == 0 {
+    if app.is_empty()
+        || app.len() > 128
+        || write_revision == 0
+        || write_revision > max_readable_revision
+    {
         return Err(Error::Admission.into());
     }
     database.transaction(|tx| {
@@ -58,24 +63,29 @@ pub fn admit<D: Database, E: From<Error>>(
         let prior = tx.optional(READ, &[], |row| {
             Ok((row.text(0)?.to_owned(), row.u64(1)?, row.u64(2)?))
         })?;
-        let generation = match prior {
+        let (schema_revision, generation) = match prior {
             None => {
                 schema(tx, None)?;
                 if tx.run(
                     "INSERT INTO cloud_admission VALUES(1,?1,?2,?3)",
-                    &[Bind::Text(app), Bind::U64(schema_revision), Bind::U64(1)],
+                    &[Bind::Text(app), Bind::U64(write_revision), Bind::U64(1)],
                 )? != 1
                 {
                     return Err(Error::Admission.into());
                 }
-                1
+                (write_revision, 1)
             }
             Some((stored_app, revision, prior)) => {
-                if stored_app != app || revision == 0 || revision > schema_revision || prior == 0 {
+                if stored_app != app
+                    || revision == 0
+                    || revision > max_readable_revision
+                    || prior == 0
+                {
                     return Err(Error::Admission.into());
                 }
                 let next = prior.checked_add(1).ok_or(Error::Admission)?;
                 schema(tx, Some(revision))?;
+                let schema_revision = revision.max(write_revision);
                 if tx.run(
                     "UPDATE cloud_admission SET schema_revision=?1,generation=?2
                     WHERE singleton=1 AND app=?3 AND schema_revision=?4 AND generation=?5",
@@ -90,7 +100,7 @@ pub fn admit<D: Database, E: From<Error>>(
                 {
                     return Err(Error::Fenced.into());
                 }
-                next
+                (schema_revision, next)
             }
         };
         Ok(Admission {

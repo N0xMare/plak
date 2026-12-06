@@ -19,6 +19,8 @@ pub enum Error {
     Limit,
     /// A statement or a returned row did not have the expected shape.
     Shape,
+    /// SQLite could not commit because its storage is full.
+    StorageFull,
     /// The engine did not acknowledge the operation.
     Unavailable,
     /// This store or schema revision cannot be opened.
@@ -62,6 +64,7 @@ impl Bind<'_> {
     }
 }
 
+#[derive(Clone)]
 enum Cell {
     Null,
     #[cfg(not(target_arch = "wasm32"))]
@@ -70,7 +73,8 @@ enum Cell {
     Blob(Vec<u8>),
 }
 
-/// A positional row, valid only for the duration of its visit.
+/// A positional row with owned values.
+#[derive(Clone)]
 pub struct Row(Vec<Cell>);
 
 impl Row {
@@ -253,15 +257,57 @@ mod tests {
     use super::{Bind, Database, Error, NativeDatabase, Sql, admit};
 
     #[test]
+    fn a_compatible_writer_preserves_a_newer_schema_revision() {
+        let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
+        let first = admit::<_, Error>(&db, "test", 1, 2, |_, prior| {
+            assert_eq!(prior, None);
+            Ok(())
+        })
+        .unwrap();
+        let upgraded = admit::<_, Error>(&db, "test", 2, 2, |_, prior| {
+            assert_eq!(prior, Some(1));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            admit::<_, Error>(&db, "test", 1, 1, |_, _| panic!("unreadable catalog")),
+            Err(Error::Admission)
+        );
+        let compatible = admit::<_, Error>(&db, "test", 1, 2, |_, prior| {
+            assert_eq!(prior, Some(2));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(compatible.generation(), 3);
+        assert_eq!(db.transaction(|tx| compatible.require_current(tx)), Ok(()));
+        assert_eq!(
+            db.transaction(|tx| first.require_current(tx)),
+            Err(Error::Fenced)
+        );
+        assert_eq!(
+            db.transaction(|tx| upgraded.require_current(tx)),
+            Err(Error::Fenced)
+        );
+        assert_eq!(
+            db.transaction(|tx| tx.optional(
+                "SELECT schema_revision FROM cloud_admission",
+                &[],
+                |row| row.u64(0)
+            )),
+            Ok(Some(2))
+        );
+    }
+
+    #[test]
     fn admits_exact_integers_and_fences_old_transactions() {
         let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
-        let first = admit::<_, Error>(&db, "test", 1, |tx, prior| {
+        let first = admit::<_, Error>(&db, "test", 1, 1, |tx, prior| {
             assert_eq!(prior, None);
             tx.run("CREATE TABLE entries(n INTEGER, u BLOB)", &[])?;
             Ok(())
         })
         .unwrap();
-        let second = admit::<_, Error>(&db, "test", 1, |_, prior| {
+        let second = admit::<_, Error>(&db, "test", 1, 1, |_, prior| {
             assert_eq!(prior, Some(1));
             Ok(())
         })

@@ -24,7 +24,8 @@ impl DoDatabase {
     /// throws on a false Rust result; it returns true only on commit.
     /// It takes ("run" or "select", statement, bindings) inside that callback,
     /// returning changes() or an iterable of raw positional rows respectively.
-    pub fn new(host: Function) -> Result<Self, Error> {
+    pub fn new(host: JsValue) -> Result<Self, Error> {
+        let host = host.dyn_into::<Function>().map_err(|_| Error::Shape)?;
         let id = NEXT.with(|next| {
             let id = next.get();
             next.set(id.checked_add(1).ok_or(Error::Limit)?);
@@ -57,7 +58,7 @@ impl Database for DoDatabase {
         let tx = DoTransaction(&host);
         let mut operation = Some(operation);
         let mut result = None;
-        let accepted = {
+        let acknowledgement = {
             let mut run = || {
                 let value = operation
                     .take()
@@ -73,14 +74,18 @@ impl Database for DoDatabase {
                 &JsValue::from_str("transaction"),
                 callback.as_js_value(),
             )
-            .ok()
-            .and_then(|value| value.as_bool())
-                == Some(true)
+            .map_err(js_sql_error)
         };
         match result {
-            Some(Ok(value)) if accepted => Ok(value),
+            Some(Ok(value))
+                if acknowledgement
+                    .as_ref()
+                    .is_ok_and(|ack| ack.as_bool() == Some(true)) =>
+            {
+                Ok(value)
+            }
             Some(Err(error)) => Err(error),
-            _ => Err(Error::Unavailable.into()),
+            _ => Err(acknowledgement.err().unwrap_or(Error::Unavailable).into()),
         }
     }
 }
@@ -108,7 +113,7 @@ impl DoTransaction<'_> {
                 &JsValue::from_str(&statement),
                 args.as_ref(),
             )
-            .map_err(|_| Error::Unavailable)
+            .map_err(js_sql_error)
     }
 }
 
@@ -134,11 +139,11 @@ impl Sql for DoTransaction<'_> {
     ) -> Result<(), Error> {
         let rows = self.call("select", statement, binds)?;
         for row in js_sys::try_iter(&rows)
-            .map_err(|_| Error::Unavailable)?
+            .map_err(js_sql_error)?
             .ok_or(Error::Shape)?
         {
             let row: Array = row
-                .map_err(|_| Error::Unavailable)?
+                .map_err(js_sql_error)?
                 .dyn_into()
                 .map_err(|_| Error::Shape)?;
             visit(&Row(row.iter().map(cell).collect::<Result<_, _>>()?))?;
@@ -160,5 +165,22 @@ fn cell(value: JsValue) -> Result<Cell, Error> {
     } else {
         // No Number can prove that the engine did not round a wide integer.
         Err(Error::Shape)
+    }
+}
+
+fn js_sql_error(value: JsValue) -> Error {
+    let property = |name| {
+        js_sys::Reflect::get(&value, &JsValue::from_str(name))
+            .ok()
+            .and_then(|value| value.as_string())
+    };
+    if property("code").as_deref() == Some("SQLITE_FULL")
+        || property("message")
+            .or_else(|| value.as_string())
+            .is_some_and(|message| message == "SQLITE_FULL" || message.ends_with(": SQLITE_FULL"))
+    {
+        Error::StorageFull
+    } else {
+        Error::Unavailable
     }
 }

@@ -30,10 +30,10 @@ impl Database for NativeDatabase {
         let tx = NativeTransaction(
             connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::Unavailable)?,
+                .map_err(native_error)?,
         );
         let value = operation(&tx)?;
-        tx.0.commit().map_err(|_| Error::Unavailable)?;
+        tx.0.commit().map_err(native_error)?;
         Ok(value)
     }
 }
@@ -46,7 +46,7 @@ impl Sql for NativeTransaction<'_> {
                 &statement,
                 params_from_iter(binds.iter().copied().map(value)),
             )
-            .map_err(|_| Error::Unavailable)
+            .map_err(native_error)
     }
 
     fn visit(
@@ -56,12 +56,12 @@ impl Sql for NativeTransaction<'_> {
         mut visit: impl FnMut(&Row) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let statement = prepare(statement, binds)?;
-        let mut stmt = self.0.prepare(&statement).map_err(|_| Error::Unavailable)?;
+        let mut stmt = self.0.prepare(&statement).map_err(native_error)?;
         let width = stmt.column_count();
         let mut rows = stmt
             .query(params_from_iter(binds.iter().copied().map(value)))
-            .map_err(|_| Error::Unavailable)?;
-        while let Some(row) = rows.next().map_err(|_| Error::Unavailable)? {
+            .map_err(native_error)?;
+        while let Some(row) = rows.next().map_err(native_error)? {
             let cells = (0..width)
                 .map(|index| cell(row.get_ref(index).map_err(|_| Error::Shape)?))
                 .collect::<Result<_, _>>()?;
@@ -99,4 +99,12 @@ fn cell(value: ValueRef<'_>) -> Result<Cell, Error> {
         }
         ValueRef::Real(_) => return Err(Error::Shape),
     })
+}
+
+fn native_error(error: rusqlite::Error) -> Error {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        Error::StorageFull
+    } else {
+        Error::Unavailable
+    }
 }
