@@ -161,6 +161,10 @@ impl OpenAiPlatformModel {
         port: Arc<dyn plakous_model::HttpTransport + Send + Sync>,
         transport_identity: [u8; 32],
     ) -> Result<Self, OpenAiPlatformBuildError> {
+        // The direct lane admits no tools; only gateway custody does.
+        if !selected.behavior().tools.is_empty() {
+            return Err(OpenAiPlatformBuildError::Configuration);
+        }
         Self::with_portable_client(authority, selected, Client::new(port, transport_identity))
     }
 

@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use plakd_wire_types::HostedSettings;
-use plakous::agent::{HarnessProfileSpecBuilder, ResolvedHarnessPlan, ToolExposureStrategy};
+use plakous::agent::{
+    HarnessProfileSpec, HarnessProfileSpecBuilder, ResolvedHarnessPlan, ToolExposureStrategy,
+};
 use plakous::model::ConfiguredLanguageModel;
 use plakous::prompts::identity::PromptWorkspace;
 use plakous::tools::{
@@ -108,20 +110,7 @@ pub fn harness_plan(
         &surface,
         PromptWorkspace::new(root, root, "unknown"),
     )?;
-    let profile = HarnessProfileSpecBuilder::new()
-        .id(product.id().clone())
-        .semantic_version(product.semantic_version())
-        .provenance(product.provenance())
-        .base_instructions(product.base_instructions())
-        .instruction_strategy(product.instruction_strategy())
-        .instruction_sources(product.instruction_sources().to_vec())
-        .tool_exposure_strategy(ToolExposureStrategy::CanonicalAll)
-        .tool_overrides(product.tool_overrides().to_vec())
-        .reasoning_strategy(product.reasoning_strategy())
-        .preferred_reasoning_effort(product.preferred_reasoning_effort())
-        .continuation_strategy(product.continuation_strategy())
-        .cache_strategy(product.cache_strategy())
-        .build()?;
+    let profile = with_canonical_exposure(&product)?;
     let plan = plakous::agent::compile_explicit_runtime_profile(
         &profile,
         configured.model().as_ref(),
@@ -132,4 +121,29 @@ pub fn harness_plan(
         Vec::new(),
     )?;
     Ok(plan)
+}
+
+/// The same profile with only its tool exposure strategy set to
+/// `CanonicalAll`.
+fn with_canonical_exposure(
+    profile: &HarnessProfileSpec,
+) -> Result<HarnessProfileSpec, plakous::agent::ProfileError> {
+    let builder = HarnessProfileSpecBuilder::new()
+        .id(profile.id().clone())
+        .semantic_version(profile.semantic_version())
+        .provenance(profile.provenance())
+        .base_instructions(profile.base_instructions())
+        .instruction_strategy(profile.instruction_strategy())
+        .instruction_sources(profile.instruction_sources().to_vec())
+        .tool_exposure_strategy(ToolExposureStrategy::CanonicalAll)
+        .tool_overrides(profile.tool_overrides().to_vec())
+        .reasoning_strategy(profile.reasoning_strategy())
+        .preferred_reasoning_effort(profile.preferred_reasoning_effort())
+        .continuation_strategy(profile.continuation_strategy())
+        .cache_strategy(profile.cache_strategy());
+    match profile.display_name() {
+        Some(name) => builder.display_name(name),
+        None => builder,
+    }
+    .build()
 }

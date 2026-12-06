@@ -5,7 +5,22 @@ use super::*;
 /// The spawn enum is this node's menu (the working set for the root, its
 /// own card's `spawns` list otherwise), never a fixed set.
 pub(super) fn schema(kind: TopologyKind, spawnable_templates: &[String]) -> Value {
-    crate::orchestration::tree::tool_surface::topology_tool_schema(kind.name(), spawnable_templates)
+    use crate::orchestration::tree::tool_surface::{TopologySchema, topology_tool_schema};
+    let shape = match kind {
+        TopologyKind::Spawn => TopologySchema::Spawn,
+        TopologyKind::Send => TopologySchema::Send,
+        TopologyKind::List => TopologySchema::List,
+        TopologyKind::Wait => TopologySchema::Wait,
+        TopologyKind::Interrupt | TopologyKind::Close => TopologySchema::AgentScoped,
+        TopologyKind::Submit => TopologySchema::Submit,
+        TopologyKind::Adopt => TopologySchema::Adopt,
+        TopologyKind::Discard => TopologySchema::Discard,
+        TopologyKind::TaskOutput => TopologySchema::TaskOutput,
+        TopologyKind::TaskKill => TopologySchema::TaskKill,
+        TopologyKind::JobsWait => TopologySchema::JobsWait,
+        TopologyKind::JobsStop => TopologySchema::JobsStop,
+    };
+    topology_tool_schema(shape, spawnable_templates)
 }
 
 /// The caller-specific parts of the `spawn_agent` description.

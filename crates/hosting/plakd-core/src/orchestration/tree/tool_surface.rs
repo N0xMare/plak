@@ -23,11 +23,40 @@ fn object_schema(properties: Value, required: &[&str]) -> Value {
     })
 }
 
+/// The argument shapes of the topology tools, in every vocabulary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TopologySchema {
+    /// `spawn_agent`.
+    Spawn,
+    /// `send_agent_message`.
+    Send,
+    /// `list_agents`.
+    List,
+    /// `wait_agent`.
+    Wait,
+    /// `interrupt_agent` and `close_agent`.
+    AgentScoped,
+    /// `submit_result`.
+    Submit,
+    /// `adopt_candidate`.
+    Adopt,
+    /// `discard_workspace`.
+    Discard,
+    /// Grok's output slot.
+    TaskOutput,
+    /// Grok's kill slot.
+    TaskKill,
+    /// pi's `wait`.
+    JobsWait,
+    /// pi's `stop`.
+    JobsStop,
+}
+
 /// The spawn enum is this node's menu (the working set for the root, its
 /// own card's `spawns` list otherwise), never a fixed set.
-pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value {
-    match name {
-        "spawn_agent" => object_schema(
+pub fn topology_tool_schema(kind: TopologySchema, spawnable_templates: &[String]) -> Value {
+    match kind {
+        TopologySchema::Spawn => object_schema(
             json!({
                 "template": {
                     "type": "string",
@@ -70,7 +99,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["template", "prompt", "output_schema_json", "tier"],
         ),
-        "send_agent_message" => object_schema(
+        TopologySchema::Send => object_schema(
             json!({
                 "acknowledge_recovery": {
                     "type": "string"
@@ -95,7 +124,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["agent_id", "message"],
         ),
-        "list_agents" => object_schema(
+        TopologySchema::List => object_schema(
             json!({
                 "include_self": { "type": "boolean" },
                 "include_completed": { "type": "boolean" },
@@ -103,7 +132,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &[],
         ),
-        "wait_agent" => object_schema(
+        TopologySchema::Wait => object_schema(
             json!({
                 "agent_ids": {
                     "type": "array",
@@ -117,7 +146,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &[],
         ),
-        "interrupt_agent" | "close_agent" => object_schema(
+        TopologySchema::AgentScoped => object_schema(
             json!({
                 "agent_id": { "type": "string" },
                 "expected_attempt_id": {
@@ -127,14 +156,14 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["agent_id"],
         ),
-        "submit_result" => object_schema(
+        TopologySchema::Submit => object_schema(
             json!({
                 "turn_token": { "type": "integer", "minimum": 1 },
                 "output_json": { "type": "string" }
             }),
             &["turn_token", "output_json"],
         ),
-        "adopt_candidate" => object_schema(
+        TopologySchema::Adopt => object_schema(
             json!({
                 "revert": { "type": "boolean" },
                 "candidate_id": { "type": "string" },
@@ -154,11 +183,11 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["candidate_id"],
         ),
-        "discard_workspace" => object_schema(
+        TopologySchema::Discard => object_schema(
             json!({ "workspace_id": { "type": "string" } }),
             &["workspace_id"],
         ),
-        "get_command_or_subagent_output" => object_schema(
+        TopologySchema::TaskOutput => object_schema(
             json!({
                 "task_ids": {
                     "description": "Process ids returned by run_terminal_command (N or pN) and child agent ids.",
@@ -175,7 +204,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["task_ids"],
         ),
-        "kill_command_or_subagent" => object_schema(
+        TopologySchema::TaskKill => object_schema(
             json!({
                 "task_id": {
                     "description": "Process id (N or pN) to stop, or child agent id to interrupt.",
@@ -184,7 +213,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["task_id"],
         ),
-        "wait" => object_schema(
+        TopologySchema::JobsWait => object_schema(
             json!({
                 "ids": {
                     "description": "Process ids returned by bash (N or pN) and child agent ids; omit for every child that has not reported and every own process",
@@ -201,7 +230,7 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &[],
         ),
-        "stop" => object_schema(
+        TopologySchema::JobsStop => object_schema(
             json!({
                 "id": {
                     "description": "Process id returned by bash (N or pN) to stop, or child agent id to interrupt",
@@ -210,7 +239,6 @@ pub fn topology_tool_schema(name: &str, spawnable_templates: &[String]) -> Value
             }),
             &["id"],
         ),
-        _ => object_schema(json!({}), &[]),
     }
 }
 
@@ -317,10 +345,19 @@ impl ProductAgentTree {
                 "close_agent" => PLAK_TOPOLOGY_CLOSE_DESCRIPTION.to_owned(),
                 _ => PLAK_TOPOLOGY_SUBMIT_DESCRIPTION.to_owned(),
             };
+            let schema = match name {
+                "spawn_agent" => topology_tool_schema(TopologySchema::Spawn, &spawnable),
+                "send_agent_message" => topology_tool_schema(TopologySchema::Send, &spawnable),
+                // The tree lists the caller's visible roster; it takes no options.
+                "list_agents" => object_schema(json!({}), &[]),
+                "wait_agent" => topology_tool_schema(TopologySchema::Wait, &spawnable),
+                "submit_result" => topology_tool_schema(TopologySchema::Submit, &spawnable),
+                _ => topology_tool_schema(TopologySchema::AgentScoped, &spawnable),
+            };
             tools.push(ToolContract {
                 name: name.to_owned(),
                 description,
-                schema: topology_tool_schema(name, &spawnable),
+                schema,
             });
         }
         Ok(tools)
