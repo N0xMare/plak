@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Error as WebSocketError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 
 use super::{Relay, Role, failed, keys};
@@ -33,7 +34,7 @@ const IO_WAIT: Duration = Duration::from_secs(10);
 type Socket = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
 #[derive(Debug)]
-struct Refusal(tokio_tungstenite::tungstenite::http::StatusCode);
+struct Refusal(StatusCode);
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -60,8 +61,8 @@ pub(in crate::commands::runner) fn diagnostic(error: &io::Error) -> String {
         )
 }
 
-fn upgrade_error(error: tokio_tungstenite::tungstenite::Error) -> io::Error {
-    if let tokio_tungstenite::tungstenite::Error::Http(response) = error {
+fn upgrade_error(error: WebSocketError) -> io::Error {
+    if let WebSocketError::Http(response) = error {
         return io::Error::other(Refusal(response.status()));
     }
     failed()
