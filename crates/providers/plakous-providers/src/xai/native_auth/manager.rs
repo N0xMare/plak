@@ -1012,7 +1012,7 @@ impl XaiNativeAuthManager {
             system_unix_seconds()?,
         )?;
         let parts = native_route_authority(&self.core, &receipt)?;
-        XaiGrokSubscriptionRoute::from_native_authority_with_origin(
+        XaiGrokSubscriptionRoute::from_native_authority_origin(
             parts.authority,
             parts.admission,
             origin,

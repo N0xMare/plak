@@ -7,7 +7,6 @@ fn hooks() -> ResponsesFamilyHooks {
         .decode_json_event(
             r#"{"type":"response.created","response":{"id":"r","model":"m"}}"#,
             None,
-            None,
         )
         .expect("creation");
     hooks

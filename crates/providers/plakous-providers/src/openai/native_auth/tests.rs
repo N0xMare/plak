@@ -2089,7 +2089,7 @@ fn executable_catalog_predicate_matches_exact_source_enrollment() {
     ];
     assert_eq!(RELEASE_ENROLLED_CODEX_MODELS.len(), expected.len());
     for (model, tool_mode) in expected {
-        assert!(executable_codex_catalog_model(model), "{model}");
+        assert!(release_enrolled_codex_model(model), "{model}");
         assert_eq!(release_enrolled_codex_tool_mode(model), Some(tool_mode));
     }
     for model in [
@@ -2110,7 +2110,7 @@ fn executable_catalog_predicate_matches_exact_source_enrollment() {
         "gpt-valid-anchor",
         "",
     ] {
-        assert!(!executable_codex_catalog_model(model), "{model}");
+        assert!(!release_enrolled_codex_model(model), "{model}");
         assert_eq!(release_enrolled_codex_tool_mode(model), None);
     }
 }

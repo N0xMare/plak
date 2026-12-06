@@ -212,12 +212,6 @@ impl LifecycleDialectPolicy {
             added_status_completed_label: false,
         }
     }
-
-    /// Alias for [`Self::openai_codex`] (historical name).
-    #[must_use]
-    pub const fn openai() -> Self {
-        Self::openai_codex()
-    }
 }
 
 /// Binding policy for provider-reported response model identity.

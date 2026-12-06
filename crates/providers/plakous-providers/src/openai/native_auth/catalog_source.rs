@@ -15,10 +15,10 @@ use super::{
     RESPONSES_FAMILY_ID, ReasoningEffort, RefreshForce, ResolvedCatalog, ResolvedModelDescriptor,
     RouteId, RuntimeModelAuthority, StatusCode, Support, Timestamp, WitnessedDescriptor,
     bearer_headers, catalog_content_filter_guidance, catalog_enum_fingerprint,
-    catalog_service_tiers, credential_selection_epoch, executable_codex_catalog_model,
-    execute_catalog_bounded, parse_catalog_json, parse_stored,
-    reference_client_envelope_context_contract, require_json_media_type, require_status,
-    resolution_route_fingerprint, sensitive_header_value, validate_identifier,
+    catalog_service_tiers, credential_selection_epoch, execute_catalog_bounded, parse_catalog_json,
+    parse_stored, reference_client_envelope_context_contract, release_enrolled_codex_model,
+    require_json_media_type, require_status, resolution_route_fingerprint, sensitive_header_value,
+    validate_identifier,
 };
 use super::{
     CredentialFence, Digest, HeaderMap, ReadyCredentialLease, StoredCredential, base_headers,
@@ -263,7 +263,7 @@ impl CodexCatalogSource {
         for raw in document.models {
             let Ok(model) = parse_catalog_json::<CatalogModelWire>(raw.get().as_bytes()) else {
                 if let Ok(row) = parse_catalog_json::<CatalogSlug>(raw.get().as_bytes())
-                    && executable_codex_catalog_model(&row.slug)
+                    && release_enrolled_codex_model(&row.slug)
                     && !ambiguous_slugs.contains(&row.slug)
                     && let Some(reason) = raw_contract_drift(raw.get(), &row.slug)
                 {
@@ -282,7 +282,7 @@ impl CodexCatalogSource {
             };
             if ambiguous_slugs.contains(&model.slug)
                 || validate_identifier(&model.slug, MAX_MODEL_ID_BYTES).is_err()
-                || !executable_codex_catalog_model(&model.slug)
+                || !release_enrolled_codex_model(&model.slug)
             {
                 continue;
             }

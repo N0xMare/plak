@@ -78,7 +78,7 @@ use catalog::{
     CatalogDocument, CatalogInputModality, CatalogModelWire, CatalogShellType,
     CodexReasoningEffortSet, CodexResponsesWireMode, ResolvedCatalog, WitnessedDescriptor,
     catalog_content_filter_guidance, catalog_enum_fingerprint, catalog_service_tiers,
-    executable_codex_catalog_model, reference_client_envelope_context_contract,
+    reference_client_envelope_context_contract,
 };
 pub use catalog::{
     CodexCatalogApiSupport, CodexCatalogCapacityFacts, CodexCatalogEntry, CodexCatalogServiceTier,

@@ -361,18 +361,6 @@ impl PrivateCredentialStore {
             Ok(crate::auth::OfflineCredentialLifecycle::Revoked)
         })
     }
-
-    /// Revokes locally using the same stale-writer-safe tombstone as logout.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::logout`].
-    pub fn revoke(
-        &self,
-        expected_generation: CredentialGeneration,
-    ) -> Result<CredentialGeneration, PrivateStoreError> {
-        self.logout(expected_generation)
-    }
 }
 
 #[cfg(all(

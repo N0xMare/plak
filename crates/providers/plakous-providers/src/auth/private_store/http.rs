@@ -513,19 +513,6 @@ impl PrivateCredentialStore {
         result?;
         Ok(next)
     }
-
-    /// Alias for [`Self::logout_claimed_http`] naming local revocation.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::logout_claimed_http`].
-    #[cfg(feature = "auth-refresh")]
-    pub fn revoke_claimed_http(
-        &self,
-        response: ClaimedHttpResponse,
-    ) -> Result<CredentialGeneration, PrivateStoreError> {
-        self.logout_claimed_http(response)
-    }
 }
 
 #[cfg(all(

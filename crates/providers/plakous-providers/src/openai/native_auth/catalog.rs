@@ -957,7 +957,3 @@ pub fn release_enrolled_codex_tool_mode(model: &str) -> Option<CodexCatalogToolM
         .iter()
         .find_map(|(enrolled, mode)| (*enrolled == model).then_some(*mode))
 }
-
-pub(super) fn executable_codex_catalog_model(model: &str) -> bool {
-    release_enrolled_codex_model(model)
-}

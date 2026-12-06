@@ -8,10 +8,9 @@ use std::fmt;
 use crate::families::responses::{
     BomPolicy, FinishPolicy, LifecycleDialectPolicy, ReasoningLifecycleMode, ResponsesDecodeLimits,
     ResponsesDialectProfile, ResponsesFieldError, ResponsesLifecycle, ResponsesLifecycleError,
-    ResponsesStreamLimits, SequencePolicy, SequenceValidationError, TerminalPolicy,
-    required_object, required_provider_label, required_string, required_u32,
+    SequencePolicy, TerminalPolicy, required_object, required_provider_label, required_string,
+    required_u32,
 };
-use crate::transport::SseError;
 pub use event_kind::ResponsesStreamEventKind;
 use plakous_model::{Digest, DigestDomain};
 use serde_json::{Map, Value};
@@ -28,10 +27,7 @@ mod error;
 
 pub use decoder::ResponsesFamilySseDecoder;
 use error::map_lifecycle_error;
-pub use error::{
-    ResponsesFamilyStreamError, ResponsesFamilyStreamEvent, map_sequence_error_standard,
-    map_sse_error_standard,
-};
+pub use error::{ResponsesFamilyStreamError, ResponsesFamilyStreamEvent};
 
 mod event_kind;
 
@@ -951,63 +947,10 @@ impl ResponsesFamilyHooks {
 }
 
 impl ResponsesFamilyHooks {
-    pub(in crate::families::responses) fn map_sse_error(
-        error: SseError,
-        limits: &ResponsesStreamLimits,
-    ) -> ResponsesFamilyStreamError {
-        map_sse_error_standard(error, limits)
-    }
-
-    pub(in crate::families::responses) fn map_sequence_error(
-        error: SequenceValidationError,
-    ) -> ResponsesFamilyStreamError {
-        map_sequence_error_standard(error)
-    }
-
-    pub(in crate::families::responses) fn map_done_forbidden() -> ResponsesFamilyStreamError {
-        ResponsesFamilyStreamError::DonePolicy
-    }
-
-    pub(in crate::families::responses) fn map_event_after_terminal() -> ResponsesFamilyStreamError {
-        ResponsesFamilyStreamError::EventAfterTerminal
-    }
-
-    pub(in crate::families::responses) fn map_truncated() -> ResponsesFamilyStreamError {
-        ResponsesFamilyStreamError::Truncated
-    }
-
-    pub(in crate::families::responses) fn map_missing_terminal() -> ResponsesFamilyStreamError {
-        ResponsesFamilyStreamError::MissingTerminal
-    }
-
-    pub(in crate::families::responses) fn map_missing_done() -> ResponsesFamilyStreamError {
-        ResponsesFamilyStreamError::DonePolicy
-    }
-
-    pub(in crate::families::responses) fn map_resource_limit(
-        resource: &'static str,
-        _maximum: usize,
-    ) -> ResponsesFamilyStreamError {
-        ResponsesFamilyStreamError::ResourceLimit(resource)
-    }
-
-    pub(in crate::families::responses) fn map_field_error(
-        error: ResponsesFieldError,
-    ) -> ResponsesFamilyStreamError {
-        error.into()
-    }
-
-    pub(in crate::families::responses) fn event_is_terminal(
-        event: &ResponsesFamilyStreamEvent,
-    ) -> bool {
-        event.is_terminal()
-    }
-
     pub(in crate::families::responses) fn decode_json_event(
         &mut self,
         data: &str,
         event_name: Option<&str>,
-        _sequence: Option<u64>,
     ) -> Result<Option<ResponsesFamilyStreamEvent>, ResponsesFamilyStreamError> {
         let value: Value = match self.data.json_policy {
             ResponsesJsonPolicy::Standard => serde_json::from_str(data),

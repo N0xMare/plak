@@ -91,7 +91,7 @@ impl<H: ClaimedRevokeHooks> super::operation::Operation for Revoke<'_, H> {
         (): (),
     ) -> Result<Self::Receipt, PrivateStoreError> {
         store
-            .on_disk(move |store| store.revoke_claimed_http(response))
+            .on_disk(move |store| store.logout_claimed_http(response))
             .await
     }
     fn output(&mut self, generation: Self::Receipt) -> Result<Self::Output, Self::Error> {

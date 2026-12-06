@@ -664,17 +664,8 @@ impl XaiGrokSubscriptionRoute {
         )
     }
 
-    #[cfg(all(feature = "xai-native-auth", test))]
-    pub(in crate::xai) fn from_native_authority_with_origin(
-        credential_authority: Arc<dyn XaiSubscriptionCredentialAuthority>,
-        admission: NativeXaiCatalogAdmission,
-        origin: XaiOrigin,
-    ) -> Result<Self, XaiRouteError> {
-        Self::from_native_authority_origin(credential_authority, admission, origin)
-    }
-
     #[cfg(feature = "xai-native-auth")]
-    fn from_native_authority_origin(
+    pub(in crate::xai) fn from_native_authority_origin(
         credential_authority: Arc<dyn XaiSubscriptionCredentialAuthority>,
         admission: NativeXaiCatalogAdmission,
         origin: XaiOrigin,

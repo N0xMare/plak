@@ -1,6 +1,4 @@
-use crate::families::responses::{
-    ResponsesFieldError, ResponsesLifecycleError, ResponsesStreamLimits, SequenceValidationError,
-};
+use crate::families::responses::{ResponsesFieldError, ResponsesLifecycleError};
 use crate::transport::SseError;
 
 use crate::families::responses::response_host::{
@@ -106,26 +104,15 @@ pub(super) fn map_lifecycle_error(error: ResponsesLifecycleError) -> ResponsesFa
     }
 }
 
-/// Standard SSE framing error map used by OpenRouter / xAI-style dialects.
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "owned value matches the dialect hook and caller ownership"
-)]
-pub fn map_sse_error_standard(
-    error: SseError,
-    _limits: &ResponsesStreamLimits,
-) -> ResponsesFamilyStreamError {
-    match error {
-        SseError::InvalidUtf8 => ResponsesFamilyStreamError::InvalidUtf8,
-        SseError::ResourceLimit("SSE line bytes" | "SSE event bytes") => {
-            ResponsesFamilyStreamError::ResourceLimit("SSE frame bytes")
+impl From<SseError> for ResponsesFamilyStreamError {
+    fn from(error: SseError) -> Self {
+        match error {
+            SseError::InvalidUtf8 => Self::InvalidUtf8,
+            SseError::ResourceLimit("SSE line bytes" | "SSE event bytes") => {
+                Self::ResourceLimit("SSE frame bytes")
+            }
+            SseError::ResourceLimit(resource) => Self::ResourceLimit(resource),
+            SseError::AlreadyFailed => Self::DecoderFailed,
         }
-        SseError::ResourceLimit(resource) => ResponsesFamilyStreamError::ResourceLimit(resource),
-        SseError::AlreadyFailed => ResponsesFamilyStreamError::DecoderFailed,
     }
-}
-
-/// Standard sequence-policy error map.
-pub fn map_sequence_error_standard(_error: SequenceValidationError) -> ResponsesFamilyStreamError {
-    ResponsesFamilyStreamError::InvalidSequence
 }

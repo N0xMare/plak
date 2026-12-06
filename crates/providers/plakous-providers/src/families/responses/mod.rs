@@ -38,7 +38,7 @@ pub use artifact::{
 };
 pub use dialect::ResponsesDialectProfile;
 pub(in crate::families::responses) use dialect::{
-    BomPolicy, FinishPolicy, SequencePolicy, SequenceValidationError, TerminalPolicy,
+    BomPolicy, FinishPolicy, SequencePolicy, TerminalPolicy,
 };
 pub(in crate::families::responses) use json_fields::{
     ResponsesFieldError, optional_object, optional_provider_label, required_object,

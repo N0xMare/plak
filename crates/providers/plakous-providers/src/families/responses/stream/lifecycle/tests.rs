@@ -70,7 +70,7 @@ fn openrouter_policy_requires_create_identity() {
 #[test]
 fn openai_policy_requires_create_identity_and_skips_response_id() {
     assert_eq!(
-        LifecycleDialectPolicy::openai(),
+        LifecycleDialectPolicy::openai_codex(),
         LifecycleDialectPolicy {
             require_created_id: true,
             require_created_model: true,
@@ -87,7 +87,7 @@ fn openai_policy_requires_create_identity_and_skips_response_id() {
             added_status_completed_label: true,
         }
     );
-    let mut life = ResponsesLifecycle::new(LifecycleDialectPolicy::openai());
+    let mut life = ResponsesLifecycle::new(LifecycleDialectPolicy::openai_codex());
     let err = life
         .output_item_added(0, &json!({"type": "message", "id": "m"}))
         .expect_err("openai requires create before items");
@@ -140,7 +140,7 @@ fn openai_policy_requires_create_identity_and_skips_response_id() {
 
 #[test]
 fn openai_accepts_seeded_encrypted_reasoning_and_custom_tool() {
-    let mut life = ResponsesLifecycle::new(LifecycleDialectPolicy::openai());
+    let mut life = ResponsesLifecycle::new(LifecycleDialectPolicy::openai_codex());
     let event = json!({
         "type": "response.created",
         "response": { "id": "resp_1", "model": "gpt-test", "status": "in_progress" }

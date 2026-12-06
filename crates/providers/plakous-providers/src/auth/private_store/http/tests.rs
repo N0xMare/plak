@@ -589,7 +589,7 @@ async fn successful_response_has_consuming_revoke_terminal() -> ServerResult {
     let (response, server) =
         successful_claimed_response(&fixture, &store, endpoint().await?, "/revoke").await?;
     assert_eq!(
-        store.revoke_claimed_http(response)?,
+        store.logout_claimed_http(response)?,
         CredentialGeneration::new(3)?
     );
     let tombstone = load_raw_for_test(&store)?.ok_or("missing tombstone")?;

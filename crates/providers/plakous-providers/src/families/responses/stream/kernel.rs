@@ -116,10 +116,7 @@ impl ResponsesStreamKernel {
         hooks: &mut ResponsesFamilyHooks,
     ) -> Result<Vec<ResponsesFamilyStreamEvent>, ResponsesFamilyStreamError> {
         if self.failed {
-            return Err(ResponsesFamilyHooks::map_sse_error(
-                crate::transport::SseError::AlreadyFailed,
-                &self.limits,
-            ));
+            return Err(ResponsesFamilyStreamError::DecoderFailed);
         }
         match self.push_inner(chunk, hooks) {
             Ok(events) => Ok(events),
@@ -143,9 +140,8 @@ impl ResponsesStreamKernel {
         }
         self.total_bytes = self.total_bytes.saturating_add(chunk.len());
         if self.total_bytes > self.limits.max_total_bytes() {
-            return Err(ResponsesFamilyHooks::map_resource_limit(
+            return Err(ResponsesFamilyStreamError::ResourceLimit(
                 resource::TOTAL_STREAM_BYTES,
-                self.limits.max_total_bytes(),
             ));
         }
         let Some(feed) = self.bom_lead.take_bytes_after_bom(chunk) else {
@@ -154,7 +150,7 @@ impl ResponsesStreamKernel {
         let messages = self
             .sse
             .push(&feed)
-            .map_err(|error| ResponsesFamilyHooks::map_sse_error(error, &self.limits))?;
+            .map_err(ResponsesFamilyStreamError::from)?;
         if self.content_closed() {
             if self.typed_terminal_cutoff {
                 return Ok(Vec::new());
@@ -163,7 +159,7 @@ impl ResponsesStreamKernel {
                 || self.sse.has_undelivered_event()
                 || !is_comment_only_unfinished(self.sse.unfinished_line())
             {
-                return Err(ResponsesFamilyHooks::map_event_after_terminal());
+                return Err(ResponsesFamilyStreamError::EventAfterTerminal);
             }
             return Ok(Vec::new());
         }
@@ -172,12 +168,11 @@ impl ResponsesStreamKernel {
             if let Some(event) = self.decode_message(message, hooks)? {
                 self.event_count = self.event_count.saturating_add(1);
                 if self.event_count > self.limits.max_events() {
-                    return Err(ResponsesFamilyHooks::map_resource_limit(
+                    return Err(ResponsesFamilyStreamError::ResourceLimit(
                         resource::SSE_EVENTS,
-                        self.limits.max_events(),
                     ));
                 }
-                let terminal = ResponsesFamilyHooks::event_is_terminal(&event);
+                let terminal = event.is_terminal();
                 staged.push(event);
                 // Codex and xAI treat the typed terminal as the event-stream
                 // boundary and drop the response body at that point. Bytes
@@ -212,9 +207,8 @@ impl ResponsesStreamKernel {
             start = end;
             self.total_bytes = self.total_bytes.saturating_add(physical.len());
             if self.total_bytes > self.limits.max_total_bytes() {
-                return Err(ResponsesFamilyHooks::map_resource_limit(
+                return Err(ResponsesFamilyStreamError::ResourceLimit(
                     resource::TOTAL_STREAM_BYTES,
-                    self.limits.max_total_bytes(),
                 ));
             }
             let Some(feed) = self.bom_lead.take_bytes_after_bom(physical) else {
@@ -223,17 +217,16 @@ impl ResponsesStreamKernel {
             let messages = self
                 .sse
                 .push(&feed)
-                .map_err(|error| ResponsesFamilyHooks::map_sse_error(error, &self.limits))?;
+                .map_err(ResponsesFamilyStreamError::from)?;
             for message in &messages {
                 if let Some(event) = self.decode_message(message, hooks)? {
                     self.event_count = self.event_count.saturating_add(1);
                     if self.event_count > self.limits.max_events() {
-                        return Err(ResponsesFamilyHooks::map_resource_limit(
+                        return Err(ResponsesFamilyStreamError::ResourceLimit(
                             resource::SSE_EVENTS,
-                            self.limits.max_events(),
                         ));
                     }
-                    let terminal = ResponsesFamilyHooks::event_is_terminal(&event);
+                    let terminal = event.is_terminal();
                     staged.push(event);
                     if terminal {
                         return Ok(staged);
@@ -262,10 +255,7 @@ impl ResponsesStreamKernel {
         hooks: &mut ResponsesFamilyHooks,
     ) -> Result<Vec<ResponsesFamilyStreamEvent>, ResponsesFamilyStreamError> {
         if self.failed {
-            return Err(ResponsesFamilyHooks::map_sse_error(
-                crate::transport::SseError::AlreadyFailed,
-                &self.limits,
-            ));
+            return Err(ResponsesFamilyStreamError::DecoderFailed);
         }
         match self.finish_inner(hooks) {
             Ok(events) => Ok(events),
@@ -284,7 +274,7 @@ impl ResponsesStreamKernel {
             return Ok(Vec::new());
         }
         if self.bom_lead.has_pending_bytes() {
-            return Err(ResponsesFamilyHooks::map_truncated());
+            return Err(ResponsesFamilyStreamError::Truncated);
         }
         let residual = match self.profile.finish() {
             FinishPolicy::BlankLineClosed => {
@@ -293,23 +283,22 @@ impl ResponsesStreamKernel {
                 if self.sse.has_undelivered_event()
                     || !is_comment_only_unfinished(self.sse.unfinished_line())
                 {
-                    return Err(ResponsesFamilyHooks::map_truncated());
+                    return Err(ResponsesFamilyStreamError::Truncated);
                 }
                 Vec::new()
             }
             FinishPolicy::AutoDispatchResidual => self
                 .sse
                 .finish()
-                .map_err(|error| ResponsesFamilyHooks::map_sse_error(error, &self.limits))?,
+                .map_err(ResponsesFamilyStreamError::from)?,
         };
         let mut staged = Vec::new();
         for message in &residual {
             if let Some(event) = self.decode_message(message, hooks)? {
                 self.event_count = self.event_count.saturating_add(1);
                 if self.event_count > self.limits.max_events() {
-                    return Err(ResponsesFamilyHooks::map_resource_limit(
+                    return Err(ResponsesFamilyStreamError::ResourceLimit(
                         resource::SSE_EVENTS,
-                        self.limits.max_events(),
                     ));
                 }
                 staged.push(event);
@@ -317,10 +306,10 @@ impl ResponsesStreamKernel {
         }
         let terminal = self.profile.terminal();
         if !self.typed_terminal_seen {
-            return Err(ResponsesFamilyHooks::map_missing_terminal());
+            return Err(ResponsesFamilyStreamError::MissingTerminal);
         }
         if matches!(terminal, TerminalPolicy::ThenDone) && !self.done_marker_seen {
-            return Err(ResponsesFamilyHooks::map_missing_done());
+            return Err(ResponsesFamilyStreamError::DonePolicy);
         }
         debug_assert!(terminal_finish_ok(
             terminal,
@@ -369,19 +358,19 @@ impl ResponsesStreamKernel {
                     Ok(None)
                 }
                 DoneMarkerDecision::Forbidden | DoneMarkerDecision::OutOfOrder => {
-                    Err(ResponsesFamilyHooks::map_done_forbidden())
+                    Err(ResponsesFamilyStreamError::DonePolicy)
                 }
             };
         }
         if self.typed_terminal_seen {
-            return Err(ResponsesFamilyHooks::map_event_after_terminal());
+            return Err(ResponsesFamilyStreamError::EventAfterTerminal);
         }
         let event_name = message.event().filter(|name| !name.is_empty());
-        let sequence = self.extract_and_validate_sequence(data, hooks)?;
-        let Some(event) = hooks.decode_json_event(data, event_name, sequence)? else {
+        self.extract_and_validate_sequence(data)?;
+        let Some(event) = hooks.decode_json_event(data, event_name)? else {
             return Ok(None);
         };
-        if ResponsesFamilyHooks::event_is_terminal(&event) {
+        if event.is_terminal() {
             self.typed_terminal_seen = true;
         }
         Ok(Some(event))
@@ -391,19 +380,17 @@ impl ResponsesStreamKernel {
     ///
     /// Non-object / non-JSON payloads skip kernel sequence validation so dialect
     /// hooks can emit their native JSON errors. Field-type failures on optional
-    /// sequence keys fail closed via `ResponsesFamilyHooks::map_field_error`.
+    /// sequence keys fail closed as field errors.
     fn extract_and_validate_sequence(
         &mut self,
         data: &str,
-        _hooks: &ResponsesFamilyHooks,
-    ) -> Result<Option<u64>, ResponsesFamilyStreamError> {
+    ) -> Result<(), ResponsesFamilyStreamError> {
         match peek_sequence(self.profile.sequence(), data) {
-            SequencePeek::NotObject => Ok(None),
-            SequencePeek::FieldError(error) => Err(ResponsesFamilyHooks::map_field_error(error)),
+            SequencePeek::NotObject => Ok(()),
+            SequencePeek::FieldError(error) => Err(error.into()),
             SequencePeek::Value(sequence) => {
                 validate_next_sequence(self.profile.sequence(), &mut self.sequence, sequence)
-                    .map_err(ResponsesFamilyHooks::map_sequence_error)?;
-                Ok(sequence)
+                    .map_err(|_| ResponsesFamilyStreamError::InvalidSequence)
             }
         }
     }
