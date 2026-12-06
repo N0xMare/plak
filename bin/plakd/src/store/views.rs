@@ -1058,14 +1058,14 @@ pub(super) fn view_cursor_and_state(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<(FeedSeq, SessionViewState)>, String> {
-    super::product_rows::view_cursor_and_state(connection, session_id).map_err(invalid)
+    super::product_rows::view_cursor_and_state(connection, session_id)
 }
 
 pub(super) fn views_of(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<SessionViews>, String> {
-    super::product_rows::views_of(connection, session_id).map_err(invalid)
+    super::product_rows::views_of(connection, session_id)
 }
 
 /// Writes a committing record's operator notices as intents, anchored at

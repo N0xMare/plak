@@ -59,15 +59,15 @@ pub fn commit_views(
     views::commit_views(connection, id, writes, state).map_err(error)
 }
 
-pub fn views_of(connection: &Connection, id: &str) -> rusqlite::Result<Option<SessionViews>> {
-    views::views_of(connection, id).map_err(error)
+pub fn views_of(connection: &Connection, id: &str) -> Result<Option<SessionViews>, String> {
+    views::views_of(connection, id).map_err(|error| error.detail().to_owned())
 }
 
 pub fn view_cursor_and_state(
     connection: &Connection,
     id: &str,
-) -> rusqlite::Result<Option<(plakous::sessions::feed::FeedSeq, SessionViewState)>> {
-    views::view_cursor_and_state(connection, id).map_err(error)
+) -> Result<Option<(plakous::sessions::feed::FeedSeq, SessionViewState)>, String> {
+    views::view_cursor_and_state(connection, id).map_err(|error| error.detail().to_owned())
 }
 
 pub fn insert_submission(

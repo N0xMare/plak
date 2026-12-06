@@ -1555,12 +1555,12 @@ fn a_projection_commits_by_cursor_cas_and_a_stale_applier_changes_nothing() {
 }
 
 /// Spec 02 §2.6: nothing but the projector writes views. Every statement
-/// that writes a view table lives in this module, behind
+/// that writes a view table lives in the shared product view codec, behind
 /// `commit_projection_views` and `delete_views`.
 #[test]
 fn only_the_projector_commit_writes_view_tables() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let own = manifest.join("src/store/views.rs");
+    let own = manifest.join("../../crates/hosting/plakd-core/src/hosted/product/views.rs");
     let own_tests = manifest.join("src/store/views/tests.rs");
     let offline_source_fixture = manifest.join("src/store_cut/tests.rs");
     let mut offenders = Vec::new();

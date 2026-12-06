@@ -218,12 +218,37 @@ fn write_keyed<K: Bind, V: serde::Serialize>(
     Ok(())
 }
 
+pub(super) enum ReadError {
+    Unavailable(sql::Error),
+    MissingState,
+    InvalidState,
+    InvalidRow,
+}
+
+impl ReadError {
+    pub(super) const fn detail(&self) -> &'static str {
+        match self {
+            Self::Unavailable(_) => "product store is unavailable",
+            Self::MissingState => "product session views are missing their state",
+            Self::InvalidState => "product session views are invalid",
+            Self::InvalidRow => "product view row is invalid",
+        }
+    }
+
+    pub(super) fn into_tree_error(self) -> crate::orchestration::tree::TreeStoreError {
+        match self {
+            Self::Unavailable(error) => super::tree_error(error),
+            invalid => crate::orchestration::tree::TreeStoreError::corrupt(invalid.detail()),
+        }
+    }
+}
+
 fn keyed_of<K: Decode + Ord, V: serde::de::DeserializeOwned>(
     db: &impl Sql,
     session: &str,
     table: &str,
     column: &str,
-) -> Result<BTreeMap<K, V>> {
+) -> std::result::Result<BTreeMap<K, V>, ReadError> {
     let column = if column == "process_id" {
         integer_projection!("process_id")
     } else {
@@ -233,23 +258,35 @@ fn keyed_of<K: Decode + Ord, V: serde::de::DeserializeOwned>(
         &format!("SELECT {column},value FROM {table} WHERE session_id=?1"),
         params![session],
         |row| Ok((row.get(0)?, decode(&row.get::<String>(1)?)?)),
-    )?
+    )
+    .map_err(ReadError::Unavailable)?
     .into_iter()
-    .collect()
+    .collect::<Result<_>>()
+    .map_err(|_| ReadError::InvalidRow)
 }
 
 pub(super) fn view_cursor_and_state(
     db: &impl Sql,
     session: &str,
-) -> Result<Option<(FeedSeq, SessionViewState)>> {
-    db.one(
+) -> std::result::Result<Option<(FeedSeq, SessionViewState)>, ReadError> {
+    let row: Option<(i64, Option<String>)> = db.one(
         projection!("SELECT ", ("applied_seq"), ",state FROM projector_cursors LEFT JOIN session_views USING (session_id) WHERE session_id=?1"),
         params![session],
-        |row| Ok((FeedSeq::new(from_i64(row.get(0)?)?), decode(&row.get::<String>(1)?)?)),
-    ).optional()
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(ReadError::Unavailable)?;
+    let Some((cursor, state)) = row else {
+        return Ok(None);
+    };
+    let state = state.ok_or(ReadError::MissingState)?;
+    let state = decode(&state).map_err(|_| ReadError::InvalidState)?;
+    let cursor = FeedSeq::new(from_i64(cursor).map_err(|_| ReadError::InvalidRow)?);
+    Ok(Some((cursor, state)))
 }
 
-pub(super) fn views_of(db: &impl Sql, session: &str) -> Result<Option<SessionViews>> {
+pub(super) fn views_of(
+    db: &impl Sql,
+    session: &str,
+) -> std::result::Result<Option<SessionViews>, ReadError> {
     let Some((cursor, mut state)) = view_cursor_and_state(db, session)? else {
         return Ok(None);
     };
@@ -259,7 +296,8 @@ pub(super) fn views_of(db: &impl Sql, session: &str) -> Result<Option<SessionVie
     state.processes = processes
         .into_iter()
         .map(|(key, value)| Ok((from_i64(key)?, value)))
-        .collect::<Result<_>>()?;
+        .collect::<Result<_>>()
+        .map_err(|_| ReadError::InvalidRow)?;
     let rows = db
         .scan(
             projection!(
@@ -285,9 +323,11 @@ pub(super) fn views_of(db: &impl Sql, session: &str) -> Result<Option<SessionVie
                     decode(&row.get::<String>(3)?)?,
                 ))
             },
-        )?
+        )
+        .map_err(ReadError::Unavailable)?
         .into_iter()
-        .collect::<Result<_>>()?;
+        .collect::<Result<_>>()
+        .map_err(|_| ReadError::InvalidRow)?;
     Ok(Some(SessionViews {
         cursor,
         state,

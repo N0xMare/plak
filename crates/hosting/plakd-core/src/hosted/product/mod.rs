@@ -112,7 +112,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                         )
                     })?;
                 let head = views::view_cursor_and_state(&self.sql, root)
-                    .map_err(tree_error)?
+                    .map_err(views::ReadError::into_tree_error)?
                     .map_or(session.locator, |(_, views)| {
                         views.projected_locator(session.locator)
                     });
@@ -179,7 +179,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
 
     /// Loads the view state and transcript at the last committed cursor.
     pub fn views(&self, id: &str) -> std::result::Result<Option<SessionViews>, TreeStoreError> {
-        views::views_of(&self.sql, id).map_err(tree_error)
+        views::views_of(&self.sql, id).map_err(views::ReadError::into_tree_error)
     }
 
     /// Loads the root's committed intent journal in submission order.
@@ -372,7 +372,9 @@ impl<D: crate::hosted::cloud::sql::Database + Send + Sync> DoTreeStore<D> {
         &self,
         id: &str,
     ) -> std::result::Result<Option<SessionViews>, TreeStoreError> {
-        self.read_with(|tx| views::views_of(&HostedRows(tx), id).map_err(tree_error))
+        self.read_with(|tx| {
+            views::views_of(&HostedRows(tx), id).map_err(views::ReadError::into_tree_error)
+        })
     }
 
     /// Loads the product intent journal after activation or a reset.
