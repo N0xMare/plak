@@ -311,7 +311,7 @@ async fn classify_error_response(
     let provider = match read_complete_error_body(
         response.into_body(),
         &attempt.cancellation,
-        attempt.deadline.into(),
+        time::from_model(attempt.deadline),
         http_cancellation,
     )
     .await
@@ -472,7 +472,7 @@ pub(super) async fn decode_body(
         match pull_body(
             body,
             &attempt.cancellation,
-            deadline.map(Into::into),
+            deadline.map(time::from_model),
             http_cancellation,
         )
         .await

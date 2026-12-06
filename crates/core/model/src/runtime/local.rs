@@ -56,11 +56,10 @@ pub async fn scope<F: Future>(
 /// Outside an agent runtime scope.
 pub fn current() -> Arc<dyn Runtime + Send + Sync> {
     CURRENT.with_borrow(|binding| {
-        binding
-            .as_ref()
-            .expect("outside an agent runtime scope")
-            .runtime
-            .clone()
+        let Some(binding) = binding.as_ref() else {
+            panic!("outside an agent runtime scope");
+        };
+        binding.runtime.clone()
     })
 }
 

@@ -66,6 +66,13 @@ enum Carrier {
 }
 
 impl Carrier {
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only the native client can refuse limits"
+        )
+    )]
     fn with_limits(&self, limits: Limits) -> Result<Self, ConfigError> {
         Ok(match self {
             #[cfg(not(target_arch = "wasm32"))]
