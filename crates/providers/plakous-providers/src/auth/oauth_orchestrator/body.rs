@@ -1,19 +1,9 @@
 //! Bounded, secret-bearing bodies for authentication exchanges.
 
-use crate::transport::{Failure, ResponseBody};
-use thiserror::Error;
+use crate::transport::ResponseBody;
 use zeroize::Zeroizing;
 
-/// A content-free authentication body failure.
-#[derive(Debug, Error)]
-pub enum AuthBodyError {
-    /// The transport failed while pulling the body.
-    #[error("authentication body transport failed")]
-    Failure(#[from] Failure),
-    /// The body exceeded the caller's bound.
-    #[error("authentication body too large")]
-    TooLarge,
-}
+pub use super::portable::AuthBodyError;
 
 /// Pulls an ordinary authentication response through EOF into zeroizing storage.
 /// Closes the body before returning a size refusal. Claimed refresh responses
@@ -39,15 +29,7 @@ pub async fn pull_auth_body(
     Ok(bytes)
 }
 
-/// Recognizes a JSON media type, ignoring parameters and ASCII case.
-/// Header multiplicity policy remains with the caller.
-#[must_use]
-pub fn is_json_media_type(value: &str) -> bool {
-    value
-        .split(';')
-        .next()
-        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
-}
+pub use super::portable::is_json_media_type;
 
 #[cfg(test)]
 mod tests {

@@ -2,12 +2,16 @@
 
 use super::{
     AccountBinding, COMPATIBILITY_KILLED, COMPATIBILITY_REVIEW_DUE_UNIX,
-    COMPATIBILITY_REVIEWED_UNIX, CredentialGeneration, CredentialSlotId, CredentialStatus,
-    OfflineCredentialLifecycle, PathBuf, PrivateCredentialStore, PrivateStoreError,
-    ReasoningEffort, Timestamp, XAI_GROK_BUILD_SOURCE_REVISION,
+    COMPATIBILITY_REVIEWED_UNIX, CredentialGeneration, CredentialStatus,
+    OfflineCredentialLifecycle, ReasoningEffort, Timestamp, XAI_GROK_BUILD_SOURCE_REVISION,
     XAI_GROK_COMPATIBILITY_NOTICE_REVISION, XAI_GROK_COMPATIBILITY_PROFILE,
-    XAI_GROK_KILL_SWITCH_REVISION, XAI_OPENCODE_SOURCE_REVISION, XaiNativeAuthError,
-    auth_profile_id, fmt, grok_enrollment, refuse_retired_payload,
+    XAI_GROK_KILL_SWITCH_REVISION, XAI_OPENCODE_SOURCE_REVISION, XaiNativeAuthError, fmt,
+    grok_enrollment,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    CredentialSlotId, PathBuf, PrivateCredentialStore, PrivateStoreError, auth_profile_id,
+    refuse_retired_payload,
 };
 
 /// Provenance of the fixed compatibility facts.
@@ -150,6 +154,7 @@ impl XaiSubscriptionStatus {
 /// Credential-free lifecycle for offline SuperGrok selected-slot maintenance.
 pub type XaiOfflineCredentialStatus = OfflineCredentialLifecycle;
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Offline maintenance handle for one explicit native xAI slot.
 ///
 /// This handle owns no HTTP client, accepts no compatibility capability, and
@@ -166,6 +171,7 @@ pub struct XaiOfflineSelectedSlot {
     pub(super) store: PrivateCredentialStore,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl XaiOfflineSelectedSlot {
     /// Reads an authenticated upstream-account digest without exposing identity or credentials.
     /// Missing, non-Ready or busy evidence is unknown, not another account.
@@ -253,6 +259,7 @@ impl XaiOfflineSelectedSlot {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl fmt::Debug for XaiOfflineSelectedSlot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("XaiOfflineSelectedSlot(<explicit credential-free maintenance>)")

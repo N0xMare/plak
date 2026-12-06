@@ -13,16 +13,11 @@ use crate::auth::{PrivateStoreError, ReadyCredentialLease};
 #[cfg(test)]
 use crate::native_auth_fixture::custody::{LeaseRead, run_before_lease};
 
-use super::refresh::RefreshForce;
+use super::custodied::{CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY};
 use super::{
-    ClaudeNativeAuthError, ClaudeNativeAuthManager, CredentialFence, StoredTokens,
+    ClaudeNativeAuthError, ClaudeNativeAuthManager, CredentialFence, RefreshForce, StoredTokens,
     validate_current_ready_record,
 };
-
-/// The wire-identity keys a Claude request body carries (`metadata.user_id`).
-pub const CLAUDE_ACCOUNT_UUID_IDENTITY: &str = "claude_account_uuid";
-/// The per-install client device id key.
-pub const CLAUDE_DEVICE_ID_IDENTITY: &str = "claude_device_id";
 
 const GRANT_DOMAIN: &[u8] = b"plak.custody.claude-grant.v1";
 

@@ -42,3 +42,21 @@ pub fn semantic_provider_evidence(
     let bytes = serde_json::to_vec(projection).map_err(|_| ProviderConfigurationError::Identity)?;
     ProviderSemanticEvidence::new(revision, bytes)
 }
+
+/// The current Unix time in whole seconds: the system clock natively, the
+/// host scope's clock on wasm32. `None` before the epoch or outside a host
+/// scope.
+#[must_use]
+pub fn unix_seconds() -> Option<u64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_secs())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        plakous_model::local_runtime::wall_now().map(|now| now.seconds())
+    }
+}

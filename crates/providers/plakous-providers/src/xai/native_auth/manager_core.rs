@@ -1,25 +1,37 @@
 //! The shared manager core: admission, refresh, catalog and resolution.
 
-use super::RefreshForce;
+#[cfg(not(target_arch = "wasm32"))]
 use super::{
-    ACCESS_REFRESH_LEAD_SECONDS, AccountBinding, Arc, AuthTransportError, Bytes, CATALOG_PATH,
-    CATALOG_TTL_SECONDS, CatalogReceiptCore, CatalogResponse, CredentialFence,
-    CredentialGeneration, CredentialRefreshDetail, CredentialStatus, Duration, Endpoint,
-    ExchangeControl, Failure, HEADER_ACCEPT, HEADER_AUTHORIZATION, HeaderValue, Instant,
-    LoginHttpStage, MAX_AUTH_BODY_BYTES, MAX_TOKEN_BYTES, ManagerCore, Method, Origin, PkceS256,
-    PrivateCredentialStore, REQUEST_TIMEOUT, ReadyCredentialLease, Request, SecretBytes,
-    SecretString, SensitiveBytes, StatusCode, StoredTokens, Timestamp, TokenResponse,
-    XAI_GROK_COMPATIBILITY_PROFILE, XAI_PUBLIC_CLIENT_ID, XaiNativeAuthError,
-    XaiNativeCatalogReceipt, XaiRefreshCancelGuard, XaiRefreshHooks, XaiRevokeHooks,
-    XaiSubscriptionStatus, Zeroizing, access_needs_refresh, authorization_code_token_form,
-    bearer_header, catalog_subject_header, credential_record, decode_json, fixed_headers,
-    headers_are_json, insert_subscription_catalog_headers, network_failure, remaining_until,
-    run_claimed_refresh, run_claimed_revoke, status_error, system_unix_seconds, urlencoded_form,
-    valid_admitted_catalog_entries, valid_login_selection_epoch, validate_acceptance,
+    ACCESS_REFRESH_LEAD_SECONDS, Arc, AuthTransportError, CredentialGeneration,
+    CredentialRefreshDetail, ExchangeControl, LoginHttpStage, MAX_TOKEN_BYTES, PkceS256,
+    PrivateCredentialStore, ReadyCredentialLease, SecretBytes, SecretString, SensitiveBytes,
+    StoredTokens, TokenResponse, XAI_PUBLIC_CLIENT_ID, XaiRefreshCancelGuard, XaiRefreshHooks,
+    XaiRevokeHooks, XaiSubscriptionStatus, access_needs_refresh, authorization_code_token_form,
+    credential_record, run_claimed_refresh, run_claimed_revoke, urlencoded_form,
 };
+use super::{
+    AccountBinding, Bytes, CATALOG_PATH, CATALOG_TTL_SECONDS, CatalogReceiptCore, CatalogResponse,
+    CredentialFence, CredentialStatus, Duration, Endpoint, Failure, HEADER_ACCEPT,
+    HEADER_AUTHORIZATION, HeaderValue, Instant, MAX_AUTH_BODY_BYTES, ManagerCore, Method, Origin,
+    REQUEST_TIMEOUT, Request, StatusCode, Timestamp, XAI_GROK_COMPATIBILITY_PROFILE,
+    XaiNativeAuthError, XaiNativeCatalogReceipt, Zeroizing, catalog_subject_header, decode_json,
+    fixed_headers, headers_are_json, insert_subscription_catalog_headers, network_failure,
+    remaining_until, status_error, system_unix_seconds, valid_admitted_catalog_entries,
+    valid_login_selection_epoch, validate_acceptance,
+};
+use super::{RefreshForce, bearer_header};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::pull_auth_body;
 
+/// What a resolution holds while it reads its receipt's credential: the
+/// local slot's Ready lease. A custodied login holds none.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) type ResolutionLease = ReadyCredentialLease;
+#[cfg(target_arch = "wasm32")]
+pub(super) enum ResolutionLease {}
+
 /// The slot state a login commits over and which account it may replace.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub(super) struct LoginCommit<'a> {
     pub(super) baseline: Option<&'a CredentialFence>,
@@ -27,6 +39,7 @@ pub(super) struct LoginCommit<'a> {
 }
 
 impl ManagerCore {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn validate_login_discovery(&self) -> Result<(), XaiNativeAuthError> {
         // Only fixture constructors replace the compiled auth origin with
         // loopback. No URL served by discovery ever reaches dispatch.
@@ -53,12 +66,14 @@ impl ManagerCore {
         validate_acceptance(&self.acceptance, system_unix_seconds()?)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ensure_flow_active(&self, deadline: Instant) -> Result<(), XaiNativeAuthError> {
         self.ensure_active()?;
         remaining_until(deadline, Instant::now()).ok_or(XaiNativeAuthError::LoginExpired)?;
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn flow_deadline(&self, maximum: Duration) -> Result<Instant, XaiNativeAuthError> {
         self.ensure_active()?;
         Instant::now()
@@ -66,6 +81,7 @@ impl ManagerCore {
             .ok_or(XaiNativeAuthError::LoginExpired)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn exchange_code(
         &self,
         code: Zeroizing<String>,
@@ -97,6 +113,7 @@ impl ManagerCore {
         self.persist_login(commit.baseline, &stored, commit.replacement, Some(deadline))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ensure_login_validation_active(
         &self,
         flow_deadline: Option<Instant>,
@@ -125,61 +142,66 @@ impl ManagerCore {
         if let Some(login) = &self.custodied {
             return self.custodied_catalog(login, renewal).await;
         }
-        match self
-            .refresh_if_needed(
-                renewal.map(|renewal| renewal.account),
-                renewal.map(|renewal| renewal.selection_epoch),
-                renewal.map(|renewal| renewal.authority_id),
-            )
-            .await
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            Ok(()) => {}
-            Err(XaiNativeAuthError::NotReady) => {
-                let fence = self
-                    .store()?
-                    .load()?
-                    .ok_or(XaiNativeAuthError::NotLoggedIn)?;
-                if fence.status() != CredentialStatus::Ready {
-                    return Err(XaiNativeAuthError::NotReady);
+            match self
+                .refresh_if_needed(
+                    renewal.map(|renewal| renewal.account),
+                    renewal.map(|renewal| renewal.selection_epoch),
+                    renewal.map(|renewal| renewal.authority_id),
+                )
+                .await
+            {
+                Ok(()) => {}
+                Err(XaiNativeAuthError::NotReady) => {
+                    let fence = self
+                        .store()?
+                        .load()?
+                        .ok_or(XaiNativeAuthError::NotLoggedIn)?;
+                    if fence.status() != CredentialStatus::Ready {
+                        return Err(XaiNativeAuthError::NotReady);
+                    }
                 }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+            let store = self.store()?;
+            let fence = store.load()?.ok_or(XaiNativeAuthError::NotLoggedIn)?;
+            if fence.status() != CredentialStatus::Ready {
+                return Err(XaiNativeAuthError::NotReady);
+            }
+            let lease = store.acquire_ready(&fence)?;
+            let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
+                .map_err(|_| XaiNativeAuthError::InvalidStoredCredential)?;
+            stored.validate(fence.account_binding())?;
+            if let Some(renewal) = renewal
+                && (fence.account_binding() != renewal.account
+                    || stored.selection_epoch != renewal.selection_epoch
+                    || !self.authority_is(renewal.authority_id))
+            {
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            let requested_at = system_unix_seconds()?;
+            let response = self
+                .get(
+                    self.endpoints.catalog(),
+                    Some(&stored.access_token),
+                    Some(fence.account_binding()),
+                    renewal.is_none() && self.catalog_retries,
+                )
+                .await?;
+            let receipt = self.admit_catalog(
+                &response,
+                renewal,
+                requested_at,
+                fence,
+                stored.selection_epoch.clone(),
+                self.authority_id()?,
+            )?;
+            drop(lease);
+            Ok(receipt)
         }
-        let store = self.store()?;
-        let fence = store.load()?.ok_or(XaiNativeAuthError::NotLoggedIn)?;
-        if fence.status() != CredentialStatus::Ready {
-            return Err(XaiNativeAuthError::NotReady);
-        }
-        let lease = store.acquire_ready(&fence)?;
-        let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
-            .map_err(|_| XaiNativeAuthError::InvalidStoredCredential)?;
-        stored.validate(fence.account_binding())?;
-        if let Some(renewal) = renewal
-            && (fence.account_binding() != renewal.account
-                || stored.selection_epoch != renewal.selection_epoch
-                || !self.authority_is(renewal.authority_id))
-        {
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        let requested_at = system_unix_seconds()?;
-        let response = self
-            .get(
-                self.endpoints.catalog(),
-                Some(&stored.access_token),
-                Some(fence.account_binding()),
-                renewal.is_none() && self.catalog_retries,
-            )
-            .await?;
-        let receipt = self.admit_catalog(
-            &response,
-            renewal,
-            requested_at,
-            fence,
-            stored.selection_epoch.clone(),
-            self.authority_id()?,
-        )?;
-        drop(lease);
-        Ok(receipt)
     }
 
     /// Admits one catalog reply into the receipt of `fence`, its login
@@ -227,32 +249,37 @@ impl ManagerCore {
     pub(super) fn acquire_resolution_lease(
         &self,
         receipt: &CatalogReceiptCore,
-    ) -> Result<Option<ReadyCredentialLease>, XaiNativeAuthError> {
+    ) -> Result<Option<ResolutionLease>, XaiNativeAuthError> {
         self.ensure_resolution_receipt_current(receipt)?;
         if let Some(login) = &self.custodied {
             login.require_receipt(receipt)?;
             return Ok(None);
         }
-        let store = self.store()?;
-        let current = store.load()?.ok_or(XaiNativeAuthError::NotLoggedIn)?;
-        if current != receipt.fence || current.status() != CredentialStatus::Ready {
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        let lease = store
-            .acquire_ready(&receipt.fence)
-            .map_err(|_| XaiNativeAuthError::SelectionChanged)?;
-        if lease.fence() != receipt.fence {
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
-            .map_err(|_| XaiNativeAuthError::InvalidStoredCredential)?;
-        stored.validate(receipt.fence.account_binding())?;
-        if stored.selection_epoch != receipt.selection_epoch
-            || !self.authority_is(&receipt.authority_id)
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            return Err(XaiNativeAuthError::SelectionChanged);
+            let store = self.store()?;
+            let current = store.load()?.ok_or(XaiNativeAuthError::NotLoggedIn)?;
+            if current != receipt.fence || current.status() != CredentialStatus::Ready {
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            let lease = store
+                .acquire_ready(&receipt.fence)
+                .map_err(|_| XaiNativeAuthError::SelectionChanged)?;
+            if lease.fence() != receipt.fence {
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            let stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
+                .map_err(|_| XaiNativeAuthError::InvalidStoredCredential)?;
+            stored.validate(receipt.fence.account_binding())?;
+            if stored.selection_epoch != receipt.selection_epoch
+                || !self.authority_is(&receipt.authority_id)
+            {
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            Ok(Some(lease))
         }
-        Ok(Some(lease))
     }
 
     pub(super) fn ensure_resolution_receipt_current(
@@ -325,6 +352,7 @@ impl ManagerCore {
         Ok(receipt)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn persist_login(
         &self,
         baseline: Option<&CredentialFence>,
@@ -398,26 +426,32 @@ impl ManagerCore {
                 )
                 .await;
         }
-        let store = self.store()?;
-        let store_arc = self.store_arc()?;
-        let flight = self.refresh_flight.lock().await;
-        let mut hooks = XaiRefreshHooks {
-            cancel_guard: XaiRefreshCancelGuard::new(store_arc, self.refresh_observer.clone()),
-            core: self,
-            expected_account,
-            expected_selection_epoch,
-            expected_authority,
-            _flight: flight,
-            request_permit: None,
-            started: Instant::now(),
-            force,
-            detail: CredentialRefreshDetail::default(),
-        };
-        let result = run_claimed_refresh(store, &self.client, &mut hooks).await;
-        hooks.cancel_guard.finished();
-        result
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = self.store()?;
+            let store_arc = self.store_arc()?;
+            let flight = self.refresh_flight.lock().await;
+            let mut hooks = XaiRefreshHooks {
+                cancel_guard: XaiRefreshCancelGuard::new(store_arc, self.refresh_observer.clone()),
+                core: self,
+                expected_account,
+                expected_selection_epoch,
+                expected_authority,
+                _flight: flight,
+                request_permit: None,
+                started: Instant::now(),
+                force,
+                detail: CredentialRefreshDetail::default(),
+            };
+            let result = run_claimed_refresh(store, &self.client, &mut hooks).await;
+            hooks.cancel_guard.finished();
+            result
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn validate_expected_selection(
         &self,
         fence: &CredentialFence,
@@ -449,80 +483,93 @@ impl ManagerCore {
         if let Some(login) = &self.custodied {
             return self.custodied_route_current(login, expected_receipt, witness_failures);
         }
-        let fence = self
-            .store()?
-            .load()
-            .inspect_err(|_| {
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let fence = self
+                .store()?
+                .load()
+                .inspect_err(|_| {
+                    if witness_failures {
+                        crate::xai::route::log_authority_rejection(
+                            "native.route_current.fence_read",
+                        );
+                    }
+                })?
+                .ok_or_else(|| {
+                    if witness_failures {
+                        crate::xai::route::log_authority_rejection(
+                            "native.route_current.fence_missing",
+                        );
+                    }
+                    XaiNativeAuthError::NotLoggedIn
+                })?;
+            if fence.status() != CredentialStatus::Ready {
                 if witness_failures {
-                    crate::xai::route::log_authority_rejection("native.route_current.fence_read");
+                    crate::xai::route::log_authority_rejection("native.route_current.fence_status");
                 }
-            })?
-            .ok_or_else(|| {
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            if fence.generation() != expected_receipt.fence.generation() {
+                if witness_failures {
+                    crate::xai::route::log_authority_rejection("native.route_current.generation");
+                }
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            if fence.account_binding() != &expected_receipt.public.account {
+                if witness_failures {
+                    crate::xai::route::log_authority_rejection("native.route_current.account");
+                }
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            if fence != expected_receipt.fence {
                 if witness_failures {
                     crate::xai::route::log_authority_rejection(
-                        "native.route_current.fence_missing",
+                        "native.route_current.fence_binding",
                     );
                 }
-                XaiNativeAuthError::NotLoggedIn
+                return Err(XaiNativeAuthError::SelectionChanged);
+            }
+            let stored = self.read_stored(&expected_receipt.fence).inspect_err(|_| {
+                if witness_failures {
+                    crate::xai::route::log_authority_rejection(
+                        "native.route_current.stored_selection",
+                    );
+                }
             })?;
-        if fence.status() != CredentialStatus::Ready {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.fence_status");
-            }
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        if fence.generation() != expected_receipt.fence.generation() {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.generation");
-            }
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        if fence.account_binding() != &expected_receipt.public.account {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.account");
-            }
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        if fence != expected_receipt.fence {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.fence_binding");
-            }
-            return Err(XaiNativeAuthError::SelectionChanged);
-        }
-        let stored = self.read_stored(&expected_receipt.fence).inspect_err(|_| {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.stored_selection");
-            }
-        })?;
-        self.validate_expected_selection(
-            &fence,
-            Some(&expected_receipt.selection_epoch),
-            Some(&expected_receipt.authority_id),
-        )
-        .inspect_err(|_| {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.stored_selection");
-            }
-        })?;
-        let now = system_unix_seconds().inspect_err(|_| {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.clock");
-            }
-        })?;
-        let active = self
-            .active_catalog_receipt(&fence, &stored.selection_epoch, now)
+            self.validate_expected_selection(
+                &fence,
+                Some(&expected_receipt.selection_epoch),
+                Some(&expected_receipt.authority_id),
+            )
             .inspect_err(|_| {
+                if witness_failures {
+                    crate::xai::route::log_authority_rejection(
+                        "native.route_current.stored_selection",
+                    );
+                }
+            })?;
+            let now = system_unix_seconds().inspect_err(|_| {
+                if witness_failures {
+                    crate::xai::route::log_authority_rejection("native.route_current.clock");
+                }
+            })?;
+            let active = self
+                .active_catalog_receipt(&fence, &stored.selection_epoch, now)
+                .inspect_err(|_| {
+                    if witness_failures {
+                        crate::xai::route::log_authority_rejection("native.route_current.catalog");
+                    }
+                })?;
+            if active != *expected_receipt {
                 if witness_failures {
                     crate::xai::route::log_authority_rejection("native.route_current.catalog");
                 }
-            })?;
-        if active != *expected_receipt {
-            if witness_failures {
-                crate::xai::route::log_authority_rejection("native.route_current.catalog");
+                return Err(XaiNativeAuthError::CatalogUnavailable);
             }
-            return Err(XaiNativeAuthError::CatalogUnavailable);
+            Ok(())
         }
-        Ok(())
     }
 
     pub(super) fn ensure_route_receipt_current_while_leased(
@@ -545,6 +592,7 @@ impl ManagerCore {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_stored(
         &self,
         fence: &CredentialFence,
@@ -552,6 +600,7 @@ impl ManagerCore {
         Self::read_stored_from(self.store()?, fence)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_stored_from(
         store: &PrivateCredentialStore,
         fence: &CredentialFence,
@@ -560,6 +609,7 @@ impl ManagerCore {
         Self::decode_stored(fence, lease.payload())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn decode_stored(
         fence: &CredentialFence,
         payload: &SecretBytes,
@@ -577,56 +627,64 @@ impl ManagerCore {
         if let Some(login) = &self.custodied {
             return self.custodied_grant(login, expected_receipt);
         }
-        let store = self
-            .store()
-            .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
-        let fence = store
-            .load()
-            .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?
-            .ok_or(crate::xai::XaiAuthError::MissingCredential)?;
-        if fence != expected_receipt.fence
-            || fence.account_binding() != &expected_receipt.public.account
-            || fence.status() != CredentialStatus::Ready
+        #[cfg(target_arch = "wasm32")]
+        return Err(crate::xai::XaiAuthError::CredentialSource);
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            return Err(crate::xai::XaiAuthError::BindingMismatch);
+            let store = self
+                .store()
+                .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
+            let fence = store
+                .load()
+                .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?
+                .ok_or(crate::xai::XaiAuthError::MissingCredential)?;
+            if fence != expected_receipt.fence
+                || fence.account_binding() != &expected_receipt.public.account
+                || fence.status() != CredentialStatus::Ready
+            {
+                return Err(crate::xai::XaiAuthError::BindingMismatch);
+            }
+            let lease = store
+                .acquire_ready(&expected_receipt.fence)
+                .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
+            if lease.fence() != expected_receipt.fence {
+                return Err(crate::xai::XaiAuthError::BindingMismatch);
+            }
+            let mut stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
+                .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
+            stored
+                .validate(&expected_receipt.public.account)
+                .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
+            if stored.selection_epoch != expected_receipt.selection_epoch
+                || !self.authority_is(&expected_receipt.authority_id)
+            {
+                return Err(crate::xai::XaiAuthError::BindingMismatch);
+            }
+            let now =
+                system_unix_seconds().map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
+            let active = self
+                .active_catalog_receipt(&fence, &stored.selection_epoch, now)
+                .map_err(|_| crate::xai::XaiAuthError::BindingMismatch)?;
+            if active != *expected_receipt {
+                return Err(crate::xai::XaiAuthError::BindingMismatch);
+            }
+            if access_needs_refresh(stored.expires_at, now, ACCESS_REFRESH_LEAD_SECONDS) {
+                return Err(crate::xai::XaiAuthError::MissingCredential);
+            }
+            let access = SecretString::from(std::mem::take(&mut stored.access_token));
+            Ok(crate::xai::XaiSubscriptionCredentialGrant::native(
+                &access, lease,
+            ))
         }
-        let lease = store
-            .acquire_ready(&expected_receipt.fence)
-            .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
-        if lease.fence() != expected_receipt.fence {
-            return Err(crate::xai::XaiAuthError::BindingMismatch);
-        }
-        let mut stored: StoredTokens = serde_json::from_slice(lease.payload().expose_secret())
-            .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
-        stored
-            .validate(&expected_receipt.public.account)
-            .map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
-        if stored.selection_epoch != expected_receipt.selection_epoch
-            || !self.authority_is(&expected_receipt.authority_id)
-        {
-            return Err(crate::xai::XaiAuthError::BindingMismatch);
-        }
-        let now = system_unix_seconds().map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
-        let active = self
-            .active_catalog_receipt(&fence, &stored.selection_epoch, now)
-            .map_err(|_| crate::xai::XaiAuthError::BindingMismatch)?;
-        if active != *expected_receipt {
-            return Err(crate::xai::XaiAuthError::BindingMismatch);
-        }
-        if access_needs_refresh(stored.expires_at, now, ACCESS_REFRESH_LEAD_SECONDS) {
-            return Err(crate::xai::XaiAuthError::MissingCredential);
-        }
-        let access = SecretString::from(std::mem::take(&mut stored.access_token));
-        Ok(crate::xai::XaiSubscriptionCredentialGrant::native(
-            &access, lease,
-        ))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn revoke(&self) -> Result<CredentialGeneration, XaiNativeAuthError> {
         self.ensure_active()?;
         self.revoke_current().await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn revoke_current(&self) -> Result<CredentialGeneration, XaiNativeAuthError> {
         let flight = self.refresh_flight.lock().await;
         let mut hooks = XaiRevokeHooks {
@@ -638,6 +696,7 @@ impl ManagerCore {
         run_claimed_revoke(self.store()?, &self.client, &mut hooks).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn send_form(
         &self,
         endpoint: &Endpoint,
@@ -650,6 +709,7 @@ impl ManagerCore {
         Ok(response)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn send_login_token_form(
         &self,
         endpoint: &Endpoint,
@@ -662,6 +722,7 @@ impl ManagerCore {
         Ok(response)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn send_login_token_form_raw(
         &self,
         endpoint: &Endpoint,
@@ -679,6 +740,7 @@ impl ManagerCore {
         Ok((status, response))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn send_form_raw(
         &self,
         endpoint: &Endpoint,
@@ -689,6 +751,7 @@ impl ManagerCore {
         Ok((status, response))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn form_request(
         &self,
         endpoint: &Endpoint,
@@ -707,6 +770,7 @@ impl ManagerCore {
         .map_err(Into::into)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn get(
         &self,
         endpoint: &Endpoint,
@@ -749,6 +813,7 @@ impl ManagerCore {
             self.client.limits(),
         )?;
         let (status, is_json, response) = if endpoint.path == CATALOG_PATH {
+            #[cfg(not(target_arch = "wasm32"))]
             let client = if let Some(observer) = &self.catalog_observer {
                 self.client
                     .clone()
@@ -756,6 +821,8 @@ impl ManagerCore {
             } else {
                 self.client.clone()
             };
+            #[cfg(target_arch = "wasm32")]
+            let client = self.client.clone();
             let mut dispatch = crate::auth::subscription_limit::CatalogRequestDispatch::new(
                 self.request_gate.clone(),
             );
@@ -790,6 +857,10 @@ impl ManagerCore {
             })?;
             (reply.status, headers_are_json(&reply.headers), reply.body)
         } else {
+            // Only the catalog is read over a custodied hosted line.
+            #[cfg(target_arch = "wasm32")]
+            return Err(XaiNativeAuthError::Custodied);
+            #[cfg(not(target_arch = "wasm32"))]
             self.execute(request).await?
         };
         if endpoint.path == CATALOG_PATH
@@ -806,6 +877,7 @@ impl ManagerCore {
         Ok(response)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn get_login_json(
         &self,
         endpoint: &Endpoint,
@@ -837,6 +909,7 @@ impl ManagerCore {
         Ok(response)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn execute(
         &self,
         request: Request,

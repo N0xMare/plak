@@ -35,10 +35,10 @@ use crate::auth::{
 mod body;
 mod browser;
 mod claims;
-mod diagnostic;
 mod hooks;
 mod jwks;
 mod operation;
+mod portable;
 mod refresh;
 mod revoke;
 
@@ -62,29 +62,7 @@ pub use jwks::{FetchedJwks, JwksCache, JwksResolvePolicy, parse_cache_control_ma
 pub use refresh::{run_claimed_refresh, run_claimed_refresh_from_claim};
 pub use revoke::run_claimed_revoke;
 
-/// An operator refresh or the exact rejected credential may force a refresh
-/// even when its access token is not yet due.
-#[derive(Clone, Copy)]
-pub enum RefreshForce<F> {
-    /// Let the dialect's expiry check decide.
-    IfDue,
-    /// An explicit refresh regardless of expiry.
-    Always,
-    /// Force only the rejected fence or generation.
-    WhileCurrent(F),
-}
-
-impl<F: Copy + PartialEq> RefreshForce<F> {
-    /// Report whether this exact candidate bypasses the expiry check.
-    #[must_use]
-    pub fn forces(self, current: F) -> bool {
-        match self {
-            Self::IfDue => false,
-            Self::Always => true,
-            Self::WhileCurrent(rejected) => rejected == current,
-        }
-    }
-}
+pub use crate::auth::oauth_workflow::RefreshForce;
 
 /// Decide whether to claim the fence returned by the store's single
 /// shared-lock inspection. A non-Ready payload must not be read to decide:

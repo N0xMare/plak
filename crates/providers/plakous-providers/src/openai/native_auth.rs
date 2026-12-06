@@ -1,25 +1,41 @@
 //! Plak-owned, revision-pinned ChatGPT/Codex authentication and model discovery.
+//!
+//! On wasm32 only the custodied half builds: login, local refresh, JWKS
+//! verification and the private store stay with the credential gateway.
+
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "wasm32 builds the custodied half; local-custody items stay unread"
+    )
+)]
 
 mod authority;
 mod authorization;
 mod catalog;
 mod catalog_source;
 mod custodied;
+#[cfg(not(target_arch = "wasm32"))]
 mod custody;
 mod dispatch;
 mod error;
 mod evidence;
 mod http;
+#[cfg(not(target_arch = "wasm32"))]
 mod local_admin;
+#[cfg(not(target_arch = "wasm32"))]
 mod login;
 mod manager;
 mod profile;
 mod refresh;
 mod renewal;
 mod resolver;
+#[cfg(not(target_arch = "wasm32"))]
 mod verify;
 
-#[cfg(feature = "gateway-client")]
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 /// Builds the reviewed Codex catalog probe.
 pub fn catalog_probe() -> crate::auth::custody::ProbeRead {
     crate::auth::custody::ProbeRead::new(
@@ -37,11 +53,14 @@ pub use evidence::CodexModelResolutionEvidence;
 
 #[cfg(test)]
 use http::HttpReply;
+#[cfg(not(target_arch = "wasm32"))]
+use http::pull_claimed_body_cancellable;
 use http::{
     base_headers, bearer_headers, claimed_request, endpoint_url, execute_bounded,
     execute_catalog_bounded, form_body, form_headers, json_headers, parse_catalog_json,
-    parse_strict_json, pull_claimed_body_cancellable, require_json_media_type, require_status,
+    parse_strict_json, require_json_media_type, require_status,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use local_admin::CodexSubscriptionLocalAdmin;
 pub use manager::CodexSubscriptionCredentialManager;
 pub use profile::{
@@ -66,12 +85,14 @@ pub use catalog::{
     CodexCatalogToolMode, CodexCatalogVisibility, CodexModelCatalog, RELEASE_ENROLLED_CODEX_MODELS,
     release_enrolled_codex_model, release_enrolled_codex_tool_mode,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use login::{CodexBrowserLogin, CodexDeviceAuthorization, CodexDeviceLogin};
 #[cfg(test)]
 use login::{
     DeviceCodeResponse, DeviceUserCodeResponse, parse_browser_callback, write_callback_response,
 };
 use refresh::RefreshForce;
+#[cfg(not(target_arch = "wasm32"))]
 use verify::{RsaJwk, validate_exact_scopes};
 #[cfg(test)]
 use verify::{rsa_components_are_acceptable, validate_jose_header};
@@ -91,18 +112,21 @@ use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::jwt::decode;
 #[cfg(test)]
-#[cfg(test)]
 use crate::auth::oauth_orchestrator::write_all_before_deadline;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::{
     BrowserLoopbackHooks, BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks,
-    CredentialRefreshDetail, CredentialRefreshFailureReason, CredentialRefreshObserver,
     FetchedJwks, JwksCache, JwksResolvePolicy, LoopbackConnectionEvent, PullBodyError,
     bind_loopback_listener, parse_cache_control_max_age, pull_claimed_body,
     run_browser_loopback_session, run_claimed_refresh, run_claimed_revoke,
+};
+use crate::auth::oauth_orchestrator::{
+    CredentialRefreshDetail, CredentialRefreshFailureReason, CredentialRefreshObserver,
 };
 #[cfg(test)]
 use crate::auth::oauth_workflow::format_http11_text_response;
@@ -118,20 +142,36 @@ use crate::auth::subscription_limit::{
     SubscriptionRequestPermit,
 };
 use crate::auth::{
-    AccountBinding, AuthSingleFlight, AuthSingleFlightGuard, ClaimedHttpDisposition,
-    ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration, CredentialRecord,
-    CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle, PrivateCredentialStore,
-    PrivateStoreError, ReadyCredentialLease, RecordAge, RefreshClaim, SecretBytes,
+    AccountBinding, AuthSingleFlight, AuthSingleFlightGuard, CredentialFence, CredentialGeneration,
+    CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle, RecordAge, SecretBytes,
     SecretString as AuthSecretString, SubscriptionIntegrationProfileId as AuthProfileId,
     generate_login_selection_epoch, generate_oauth_correlation_token, valid_login_selection_epoch,
 };
+use crate::exchange::time::Instant;
+/// A Ready lease on the local slot. wasm32 holds no local slot, so no lease
+/// exists there and every local-custody arm is unreachable.
+#[cfg(target_arch = "wasm32")]
+enum ReadyCredentialLease {}
+#[cfg(target_arch = "wasm32")]
+impl ReadyCredentialLease {
+    fn fence(&self) -> CredentialFence {
+        match *self {}
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::{
+    ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse, CredentialRecord,
+    PrivateCredentialStore, PrivateStoreError, ReadyCredentialLease, RefreshClaim,
+};
+use crate::exchange::family::Client;
 use crate::exchange::network_failure;
 use crate::transport::{
-    CancellationToken, Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method,
-    Origin, Request, SensitiveBytes, StatusCode, sensitive_header_value,
+    CancellationToken, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin,
+    Request, SensitiveBytes, StatusCode, sensitive_header_value,
 };
 #[cfg(test)]
 use base64::Engine as _;
+#[cfg(not(target_arch = "wasm32"))]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode_header};
 use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule, Clock,
@@ -148,6 +188,7 @@ use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 #[cfg(test)]
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::TcpListener;
 #[cfg(test)]
 use tokio::net::TcpStream;
@@ -303,6 +344,7 @@ fn map_oauth_workflow_error(error: OAuthWorkflowError) -> NativeCodexAuthError {
 /// build cannot parse (an earlier build's login) is `LoginRequired`, one
 /// written under another compatibility profile is `ProfileChanged`; a record
 /// whose lease is busy keeps its stored status.
+#[cfg(not(target_arch = "wasm32"))]
 fn local_credential_status(
     store: &PrivateCredentialStore,
 ) -> Result<CodexCredentialStatus, NativeCodexAuthError> {
@@ -343,6 +385,7 @@ fn local_credential_status(
     ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_logout(
     store: &PrivateCredentialStore,
 ) -> Result<CodexCredentialStatus, NativeCodexAuthError> {
@@ -351,6 +394,7 @@ fn local_logout(
         .map_err(|_| NativeCodexAuthError::Store)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn run_blocking<T, F>(operation: F) -> Result<T, NativeCodexAuthError>
 where
     T: Send + 'static,
@@ -430,6 +474,7 @@ fn parse_stored(payload: &SecretBytes) -> Result<StoredCredential, NativeCodexAu
     Ok(credential)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stored_record(
     credential: &StoredCredential,
     generation: CredentialGeneration,

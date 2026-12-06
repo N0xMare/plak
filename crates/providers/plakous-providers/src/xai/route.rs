@@ -8,10 +8,12 @@ use std::pin::Pin;
 #[cfg(feature = "xai-native-auth")]
 use std::sync::Arc;
 
+#[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
+use crate::auth::ReadyCredentialLease;
+#[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
+use crate::auth::SecretString;
 #[cfg(feature = "xai-native-auth")]
 use crate::auth::subscription_limit::SubscriptionRequestPermit;
-#[cfg(feature = "xai-native-auth")]
-use crate::auth::{ReadyCredentialLease, SecretString};
 #[cfg(feature = "xai-native-auth")]
 use plakous_model::DigestDomain;
 use plakous_model::{Digest, DigestError, IdentityError, RouteId};
@@ -585,11 +587,13 @@ impl fmt::Debug for NativeXaiCatalogAdmission {
 #[cfg(feature = "xai-native-auth")]
 pub(in crate::xai) struct XaiSubscriptionCredentialGrant {
     authorization: Arc<Zeroizing<Vec<u8>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     _native_lease: Option<ReadyCredentialLease>,
 }
 
 #[cfg(feature = "xai-native-auth")]
 impl XaiSubscriptionCredentialGrant {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) fn native(token: &SecretString, lease: ReadyCredentialLease) -> Self {
         let field = crate::auth::custody::CredentialField::bearer(token.expose_secret().as_bytes());
         Self {
@@ -602,6 +606,7 @@ impl XaiSubscriptionCredentialGrant {
     pub(in crate::xai) const fn custodied(authorization: Arc<Zeroizing<Vec<u8>>>) -> Self {
         Self {
             authorization,
+            #[cfg(not(target_arch = "wasm32"))]
             _native_lease: None,
         }
     }

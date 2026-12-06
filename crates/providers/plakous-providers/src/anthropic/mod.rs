@@ -51,12 +51,10 @@ mod http;
 mod journal;
 mod model;
 #[cfg(feature = "anthropic-native-auth")]
-#[cfg(not(target_arch = "wasm32"))]
 mod native_auth;
 mod oauth;
 mod oauth_identity;
 #[cfg(feature = "anthropic-native-auth")]
-#[cfg(not(target_arch = "wasm32"))]
 mod oauth_model;
 mod request;
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,12 +110,13 @@ pub use http::{
 };
 pub use model::AnthropicLanguageModel;
 #[cfg(feature = "anthropic-native-auth")]
-#[cfg(not(target_arch = "wasm32"))]
 pub use native_auth::{
     CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY, ClaudeCompatibilityAcceptance,
-    ClaudeEnrolledModel, ClaudeNativeAuthError, ClaudeNativeAuthManager, ClaudeOAuthLogin,
-    ClaudeOfflineSelectedSlot, ClaudeSubscriptionIntegrationProfile, ClaudeSubscriptionStatus,
+    ClaudeEnrolledModel, ClaudeNativeAuthError, ClaudeNativeAuthManager,
+    ClaudeSubscriptionIntegrationProfile, ClaudeSubscriptionStatus,
 };
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
+pub use native_auth::{ClaudeOAuthLogin, ClaudeOfflineSelectedSlot};
 pub use oauth::{
     CLAUDE_ENROLLMENTS, CLAUDE_OAUTH_ADAPTER_REVISION, CLAUDE_OAUTH_BASELINE_BETAS,
     CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID, CLAUDE_OAUTH_IDENTITY,

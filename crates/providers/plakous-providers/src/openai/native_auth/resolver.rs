@@ -87,6 +87,25 @@ impl CodexModelResolver {
         })
     }
 
+    /// Binds a custodied manager to the exact `ChatGPT` route on a hosted
+    /// line: catalog reads and inference relay through the credential
+    /// gateway's `transport`, whose custodian injects the credential.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`], and `Unavailable` for a transport that is not a
+    /// gateway's.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub fn with_gateway(
+        manager: Arc<CodexSubscriptionCredentialManager>,
+        transport: &crate::transport::RouteTransport,
+        config: StandardOpenAiHttpConfig,
+    ) -> Result<Self, NativeCodexAuthError> {
+        let client = Client::relayed_route(transport, Limits::for_streaming_inference())
+            .ok_or(NativeCodexAuthError::Unavailable)?;
+        Self::new(manager, client, config)
+    }
+
     /// Limits catalog resolution to one physical GET while a session is attached.
     #[must_use]
     pub fn without_catalog_retries(mut self) -> Self {
@@ -209,6 +228,7 @@ impl CodexModelResolver {
         Ok((model, evidence))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Resolves the model as [`Self::resolve_with_evidence`] does, with the
     /// hosted web search side-request executor and the image generation
     /// executor on the same route, login, model and client.
@@ -348,11 +368,16 @@ impl CodexModelResolver {
             Arc::clone(&self.clock),
         )
         .map_err(|_| NativeCodexAuthError::Catalog)?;
+        // A relayed hosted client is built by its caller with the streaming
+        // limits and pools nothing per credential: the gateway does.
+        #[cfg(target_arch = "wasm32")]
+        let inference_client = self.client.clone();
         // Auth keeps the 30s REST stall. Inference SSE (including compaction)
         // waits the streaming idle bound between frames: a 30s body idle
         // killed Codex auto-compact at ~32s while a later manual compact
         // needed 81s. Rebuild from the caller client so test TLS and
         // inherited observers stay attached.
+        #[cfg(not(target_arch = "wasm32"))]
         let mut inference_client = self
             .client
             .with_limits(Limits::for_streaming_inference())
@@ -363,6 +388,7 @@ impl CodexModelResolver {
                 account_fingerprint.bytes(),
                 credential_authority_binding.bytes(),
             );
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(observer) = &self.inference_observer {
             inference_client = inference_client.with_observer(Some(Arc::clone(observer)));
         }

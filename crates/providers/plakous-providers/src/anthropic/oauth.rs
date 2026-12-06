@@ -23,10 +23,10 @@ pub(in crate::anthropic) const CLAUDE_OAUTH_AUTHORIZE_ORIGIN: &str = "https://cl
 /// are rejected by `/v1/messages`.
 pub(in crate::anthropic) const CLAUDE_OAUTH_AUTHORIZE_PATH: &str = "/cai/oauth/authorize";
 /// Token origin.
-#[cfg(feature = "anthropic-native-auth")]
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
 pub(in crate::anthropic) const CLAUDE_OAUTH_TOKEN_ORIGIN: &str = "https://platform.claude.com";
 /// Token path.
-#[cfg(feature = "anthropic-native-auth")]
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
 pub(in crate::anthropic) const CLAUDE_OAUTH_TOKEN_PATH: &str = "/v1/oauth/token";
 /// Canonical HTTPS redirect registered for the public client.
 pub(in crate::anthropic) const CLAUDE_OAUTH_REDIRECT_URI: &str =
@@ -316,7 +316,7 @@ pub fn claude_oauth_request_max_tokens(model: &str) -> Option<u32> {
 pub const CLAUDE_OAUTH_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 
 /// Plak User-Agent used by OAuth token exchange and non-inference traffic.
-#[cfg(feature = "anthropic-native-auth")]
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
 pub(in crate::anthropic) const CLAUDE_OAUTH_USER_AGENT: &str =
     concat!("plak/", env!("CARGO_PKG_VERSION"));
 /// Claude Code 2.1.336 Messages `User-Agent` (edge costume, not token exchange).
@@ -337,6 +337,10 @@ pub const CLAUDE_OAUTH_STAINLESS_TIMEOUT: &str = "600";
 /// Stainless arch label matching the official CLI (`x64` / `arm64`).
 #[must_use]
 pub fn claude_oauth_stainless_arch() -> &'static str {
+    // A wasm32 hosted line presents the Linux x86_64 gateway's reference client.
+    if cfg!(target_arch = "wasm32") {
+        return "x64";
+    }
     match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -347,6 +351,9 @@ pub fn claude_oauth_stainless_arch() -> &'static str {
 /// Stainless OS label matching the official CLI (`Linux` / `MacOS` / `Windows`).
 #[must_use]
 pub fn claude_oauth_stainless_os() -> &'static str {
+    if cfg!(target_arch = "wasm32") {
+        return "Linux";
+    }
     match std::env::consts::OS {
         "linux" => "Linux",
         "macos" => "MacOS",

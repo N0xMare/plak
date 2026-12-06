@@ -34,8 +34,7 @@ pub(super) struct RefreshProbePause {
     pub(super) resume: Arc<tokio::sync::Notify>,
 }
 
-pub(super) type RefreshForce =
-    crate::auth::oauth_orchestrator::RefreshForce<crate::auth::CredentialGeneration>;
+use super::RefreshForce;
 
 pub(super) struct ClaudeRefreshPrepared {
     pub(super) account_uuid: Option<crate::anthropic::ClaudeAccountUuid>,

@@ -1,23 +1,28 @@
 //! The app-owned manager for one explicit Claude selected-account slot.
 
 use super::custodied::{ClaudeCustodiedLogin, ClaudeOAuthAccess};
-use super::refresh::RefreshForce;
 use super::{
-    AccountBinding, Arc, AsyncMutex, AuthBodyError, CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-    CLAUDE_OAUTH_TOKEN_ORIGIN, CLAUDE_SUBSCRIPTION_PROFILE_PATH, CLAUDE_SUBSCRIPTION_USAGE_PATH,
-    ClaudeCompatibilityAcceptance, ClaudeEnrolledModel, ClaudeNativeAuthError, ClaudeOAuthLogin,
-    ClaudeRefreshHooks, ClaudeSubscriptionStatus, Client, CredentialFence, CredentialGeneration,
-    CredentialRefreshDetail, CredentialRefreshObserver, CredentialSlotId, CredentialStatus,
-    LOGIN_TIMEOUT, ManagerCore, PathBuf, PkceS256, PrivateCredentialStore, PrivateStoreError,
-    StoredTokens, SubscriptionRequestGate, SubscriptionUsageCredentialState, SubscriptionUsageRead,
-    SubscriptionUsageUnavailable, Timestamp, attach_claude_profile, auth_profile_id,
-    claude_authorize_url, credential_record, fmt, network_failure, oauth_control_headers,
-    oauth_control_headers_with, refuse_newer_record, run_claimed_refresh, system_unix_seconds,
-    usage_credential_refusal, validate_acceptance, validate_current_ready_record,
+    AccountBinding, Arc, AsyncMutex, CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+    ClaudeCompatibilityAcceptance, ClaudeEnrolledModel, ClaudeNativeAuthError,
+    ClaudeSubscriptionStatus, CredentialStatus, ManagerCore, RefreshForce, SubscriptionRequestGate,
+    fmt, validate_acceptance,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    AuthBodyError, CLAUDE_OAUTH_TOKEN_ORIGIN, CLAUDE_SUBSCRIPTION_PROFILE_PATH,
+    CLAUDE_SUBSCRIPTION_USAGE_PATH, ClaudeOAuthLogin, ClaudeRefreshHooks, Client, CredentialFence,
+    CredentialGeneration, CredentialRefreshDetail, CredentialRefreshObserver, CredentialSlotId,
+    LOGIN_TIMEOUT, PathBuf, PkceS256, PrivateCredentialStore, PrivateStoreError, StoredTokens,
+    SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
+    Timestamp, attach_claude_profile, auth_profile_id, claude_authorize_url, credential_record,
+    network_failure, oauth_control_headers, oauth_control_headers_with, refuse_newer_record,
+    run_claimed_refresh, system_unix_seconds, usage_credential_refusal,
+    validate_current_ready_record,
 };
 #[cfg(test)]
 use super::{Origin, parse_claude_oauth_token_grant};
 
+#[cfg(not(target_arch = "wasm32"))]
 const CUSTODIED_PROFILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// App-owned manager for one explicit Claude selected-account slot.
@@ -25,6 +30,7 @@ const CUSTODIED_PROFILE_TIMEOUT: std::time::Duration = std::time::Duration::from
 pub struct ClaudeNativeAuthManager {
     pub(super) core: Arc<ManagerCore>,
     pub(super) request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) refresh_observer: Option<Arc<dyn CredentialRefreshObserver>>,
     source_scope: Option<String>,
     /// The custodian holding the login; `None` under local custody.
@@ -50,6 +56,7 @@ impl ClaudeNativeAuthManager {
     }
 
     /// Opens one explicit private selected-slot record.
+    #[cfg(not(target_arch = "wasm32"))]
     ///
     /// # Errors
     ///
@@ -78,6 +85,7 @@ impl ClaudeNativeAuthManager {
                 refresh_flight: AsyncMutex::new(()),
                 #[cfg(test)]
                 refresh_probe_pause: std::sync::Mutex::new(None),
+                clock: Arc::new(plakous_model::SystemClock),
             }),
             request_gate: None,
             refresh_observer: None,
@@ -95,29 +103,70 @@ impl ClaudeNativeAuthManager {
     ///
     /// Fails for invalid compatibility acceptance, an unreachable custodian,
     /// or a login that is not Ready with its account identity.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn custodied(
         custodian: Arc<dyn crate::auth::custody::CredentialCustodian>,
         slot: crate::auth::custody::CustodySlot,
         client: Client,
         acceptance: ClaudeCompatibilityAcceptance,
     ) -> Result<Self, ClaudeNativeAuthError> {
-        validate_acceptance(&acceptance, system_unix_seconds()?)?;
+        Self::open_custodied(
+            custodian,
+            slot,
+            Some(client),
+            acceptance,
+            Arc::new(plakous_model::SystemClock),
+        )
+        .await
+    }
+
+    /// Opens the login a credential custodian holds for `slot`, reading time
+    /// from `clock`. No token, refresh or control-plane client is kept: the
+    /// custodian refreshes, and the route's own client dispatches.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::custodied`].
+    #[cfg(target_arch = "wasm32")]
+    pub async fn custodied(
+        custodian: Arc<dyn crate::auth::custody::CredentialCustodian>,
+        slot: crate::auth::custody::CustodySlot,
+        acceptance: ClaudeCompatibilityAcceptance,
+        clock: Arc<dyn plakous_model::Clock>,
+    ) -> Result<Self, ClaudeNativeAuthError> {
+        Self::open_custodied(custodian, slot, None, acceptance, clock).await
+    }
+
+    async fn open_custodied(
+        custodian: Arc<dyn crate::auth::custody::CredentialCustodian>,
+        slot: crate::auth::custody::CustodySlot,
+        #[cfg(not(target_arch = "wasm32"))] client: Option<Client>,
+        #[cfg(target_arch = "wasm32")] _client: Option<std::convert::Infallible>,
+        acceptance: ClaudeCompatibilityAcceptance,
+        clock: Arc<dyn plakous_model::Clock>,
+    ) -> Result<Self, ClaudeNativeAuthError> {
+        validate_acceptance(&acceptance, clock.now().seconds())?;
         let login = ClaudeCustodiedLogin::open(custodian, slot).await?;
         let ((_, _, _), identity) = login.identity_credentials()?;
         Ok(Self {
             core: Arc::new(ManagerCore {
                 device_id: identity.device_id().clone(),
+                #[cfg(not(target_arch = "wasm32"))]
                 store: None,
-                client,
+                #[cfg(not(target_arch = "wasm32"))]
+                client: client.ok_or(ClaudeNativeAuthError::NotReady)?,
                 acceptance,
+                #[cfg(not(target_arch = "wasm32"))]
                 token_origin: CLAUDE_OAUTH_TOKEN_ORIGIN.to_owned(),
                 #[cfg(test)]
                 control_origin: None,
                 refresh_flight: AsyncMutex::new(()),
                 #[cfg(test)]
                 refresh_probe_pause: std::sync::Mutex::new(None),
+                clock,
             }),
             request_gate: None,
+            #[cfg(not(target_arch = "wasm32"))]
             refresh_observer: None,
             source_scope: None,
             custodied: Some(Arc::new(login)),
@@ -150,6 +199,7 @@ impl ClaudeNativeAuthManager {
     }
 
     /// Attaches a content-free claimed-refresh observer (product telemetry).
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn with_credential_refresh_observer(
         mut self,
@@ -157,6 +207,11 @@ impl ClaudeNativeAuthManager {
     ) -> Self {
         self.refresh_observer = Some(observer);
         self
+    }
+
+    /// The UTC clock this manager admits and resolves against.
+    pub(in crate::anthropic) fn clock(&self) -> Arc<dyn plakous_model::Clock> {
+        Arc::clone(&self.core.clock)
     }
 
     pub(in crate::anthropic) fn request_gate(&self) -> Option<Arc<dyn SubscriptionRequestGate>> {
@@ -172,15 +227,20 @@ impl ClaudeNativeAuthManager {
         if let Some(login) = &self.custodied {
             return Ok(login.status());
         }
-        validate_current_ready_record(self.core.store()?)?;
-        Ok(self
-            .core
-            .store()?
-            .load()?
-            .map(|fence| ClaudeSubscriptionStatus {
-                generation: fence.generation(),
-                status: fence.status(),
-            }))
+        #[cfg(target_arch = "wasm32")]
+        return Err(ClaudeNativeAuthError::NotReady);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            validate_current_ready_record(self.core.store()?)?;
+            Ok(self
+                .core
+                .store()?
+                .load()?
+                .map(|fence| ClaudeSubscriptionStatus {
+                    generation: fence.generation(),
+                    status: fence.status(),
+                }))
+        }
     }
 
     pub(in crate::anthropic) async fn async_status(
@@ -190,10 +250,15 @@ impl ClaudeNativeAuthManager {
             login.read().await?;
             return Ok(login.status());
         }
-        let manager = self.clone();
-        tokio::task::spawn_blocking(move || manager.status())
-            .await
-            .map_err(|_| ClaudeNativeAuthError::NotReady)?
+        #[cfg(target_arch = "wasm32")]
+        return Err(ClaudeNativeAuthError::NotReady);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let manager = self.clone();
+            tokio::task::spawn_blocking(move || manager.status())
+                .await
+                .map_err(|_| ClaudeNativeAuthError::NotReady)?
+        }
     }
 
     pub(in crate::anthropic) async fn wait_for_ready(
@@ -217,12 +282,13 @@ impl ClaudeNativeAuthManager {
             }
             // Login is cross-process; observe the durable generation/readiness,
             // not an in-process notification that another process cannot send.
-            tokio::time::sleep(delay).await;
+            crate::exchange::time::sleep(delay).await;
             delay = (delay * 2).min(std::time::Duration::from_secs(2));
         }
     }
 
     /// Performs the Claude Code `/usage` control-plane reads.
+    #[cfg(not(target_arch = "wasm32"))]
     ///
     /// `GET /api/oauth/usage` supplies the session, all-models weekly, and
     /// Fable-scoped meters. `GET /api/oauth/profile` supplies the account
@@ -383,6 +449,7 @@ impl ClaudeNativeAuthManager {
     }
 
     /// The pinned usage and optional profile GETs use the same custodied field.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn custodied_usage(&self, login: &ClaudeCustodiedLogin) -> SubscriptionUsageRead {
         let unavailable = |reason| SubscriptionUsageRead::Unavailable {
             observed_at: Timestamp::new(system_unix_seconds().unwrap_or(0), 0)
@@ -483,6 +550,7 @@ impl ClaudeNativeAuthManager {
     }
 
     /// Begins PKCE Claude OAuth. Completion is always paste of code or callback URL.
+    #[cfg(not(target_arch = "wasm32"))]
     ///
     /// # Errors
     ///
@@ -536,12 +604,17 @@ impl ClaudeNativeAuthManager {
         if let Some(login) = &self.custodied {
             return login.access_expires_at();
         }
-        let fence = self
-            .core
-            .store()?
-            .load()?
-            .ok_or(ClaudeNativeAuthError::NotLoggedIn)?;
-        Ok(self.core.read_stored(&fence)?.expires_at)
+        #[cfg(target_arch = "wasm32")]
+        return Err(ClaudeNativeAuthError::NotLoggedIn);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let fence = self
+                .core
+                .store()?
+                .load()?
+                .ok_or(ClaudeNativeAuthError::NotLoggedIn)?;
+            Ok(self.core.read_stored(&fence)?.expires_at)
+        }
     }
 
     pub(super) async fn refresh_with_force(
@@ -563,25 +636,34 @@ impl ClaudeNativeAuthManager {
                 Err(ClaudeNativeAuthError::NotReady)
             };
         }
-        let store = self.core.store()?;
-        store
-            .on_disk(|store| Ok(refuse_newer_record(store)))
-            .await??;
-        let flight = self.core.refresh_flight.lock().await;
-        let mut hooks = ClaudeRefreshHooks {
-            core: &self.core,
-            expected_grant,
-            request_gate: self.request_gate.as_ref(),
-            observer: self.refresh_observer.as_deref(),
-            _flight: flight,
-            request_permit: None,
-            force,
-            detail: CredentialRefreshDetail::default(),
+        #[cfg(target_arch = "wasm32")]
+        return {
+            let _ = expected_grant;
+            Err(ClaudeNativeAuthError::NotReady)
         };
-        run_claimed_refresh(store, &self.core.client, &mut hooks).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = self.core.store()?;
+            store
+                .on_disk(|store| Ok(refuse_newer_record(store)))
+                .await??;
+            let flight = self.core.refresh_flight.lock().await;
+            let mut hooks = ClaudeRefreshHooks {
+                core: &self.core,
+                expected_grant,
+                request_gate: self.request_gate.as_ref(),
+                observer: self.refresh_observer.as_deref(),
+                _flight: flight,
+                request_permit: None,
+                force,
+                detail: CredentialRefreshDetail::default(),
+            };
+            run_claimed_refresh(store, &self.core.client, &mut hooks).await
+        }
     }
 
     /// Replaces the current credential with a local revoked tombstone.
+    #[cfg(not(target_arch = "wasm32"))]
     ///
     /// Claude Code OAuth has no pinned remote revoke endpoint.
     ///
@@ -598,6 +680,7 @@ impl ClaudeNativeAuthManager {
     }
 
     /// Local-only retirement. There is no pinned Claude remote revoke.
+    #[cfg(not(target_arch = "wasm32"))]
     ///
     /// # Errors
     ///
@@ -610,6 +693,7 @@ impl ClaudeNativeAuthManager {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn revoke_from_store(
         store: &PrivateCredentialStore,
         mut load: impl FnMut() -> Result<CredentialFence, ClaudeNativeAuthError>,
@@ -645,14 +729,19 @@ impl ClaudeNativeAuthManager {
                 return Err(ClaudeNativeAuthError::NotReady);
             }
         } else {
-            validate_current_ready_record(self.core.store()?)?;
-            let fence = self
-                .core
-                .store()?
-                .load()?
-                .ok_or(ClaudeNativeAuthError::NotLoggedIn)?;
-            if fence.status() != CredentialStatus::Ready {
-                return Err(ClaudeNativeAuthError::NotReady);
+            #[cfg(target_arch = "wasm32")]
+            return Err(ClaudeNativeAuthError::NotReady);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                validate_current_ready_record(self.core.store()?)?;
+                let fence = self
+                    .core
+                    .store()?
+                    .load()?
+                    .ok_or(ClaudeNativeAuthError::NotLoggedIn)?;
+                if fence.status() != CredentialStatus::Ready {
+                    return Err(ClaudeNativeAuthError::NotReady);
+                }
             }
         }
         Ok(crate::anthropic::oauth::CLAUDE_ENROLLMENTS
@@ -680,6 +769,15 @@ impl ClaudeNativeAuthManager {
                 Err(ClaudeNativeAuthError::AccountIdentityUnavailable)
             };
         }
+        #[cfg(target_arch = "wasm32")]
+        return Err(ClaudeNativeAuthError::AccountIdentityUnavailable);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hydrate_local_account_identity().await
+    }
+
+    /// The local-custody half of [`Self::ensure_account_identity`].
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn hydrate_local_account_identity(&self) -> Result<(), ClaudeNativeAuthError> {
         let _flight = self.core.refresh_flight.lock().await;
         self.core.ensure_active()?;
         let mut observed_account = None;
@@ -792,6 +890,22 @@ impl ClaudeNativeAuthManager {
         if let Some(login) = &self.custodied {
             return login.identity_credentials();
         }
+        #[cfg(target_arch = "wasm32")]
+        return Err(ClaudeNativeAuthError::NotLoggedIn);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.local_identity_credentials()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn local_identity_credentials(
+        &self,
+    ) -> Result<
+        (
+            (ClaudeOAuthAccess, u64, AccountBinding),
+            crate::anthropic::ClaudeOAuthRequestIdentity,
+        ),
+        ClaudeNativeAuthError,
+    > {
         let fence = self
             .core
             .store()?
@@ -824,6 +938,16 @@ impl ClaudeNativeAuthManager {
                 .identity_credentials()
                 .map(|(credentials, _)| credentials);
         }
+        #[cfg(target_arch = "wasm32")]
+        return Err(ClaudeNativeAuthError::NotLoggedIn);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.local_dispatch_credentials()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn local_dispatch_credentials(
+        &self,
+    ) -> Result<(ClaudeOAuthAccess, u64, AccountBinding), ClaudeNativeAuthError> {
         validate_current_ready_record(self.core.store()?)?;
         let fence = self
             .core

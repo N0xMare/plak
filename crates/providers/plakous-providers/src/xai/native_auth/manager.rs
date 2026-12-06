@@ -3,27 +3,31 @@
 use super::RefreshForce;
 use super::custodied::CustodiedLogin;
 use super::{
-    Arc, AsyncMutex, AuthEndpoints, AuthTransportError, BrowserLoginFlow, Bytes, CallbackBinding,
-    CatalogReceiptCore, Client, CredentialGeneration, CredentialRefreshObserver, CredentialSlotId,
-    CredentialStatus, DeviceResponse, Duration, GrokCodingProfile, HEADER_AUTHORIZATION,
-    HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy, LOGIN_TIMEOUT,
-    LanguageModel, MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, ManagerCore,
-    Method, ModelFamilyId, ModelId, Mutex, Origin, PathBuf, PkceS256, PrivateCredentialStore,
-    PrivateStoreError, Request, SecretString, StandardXaiHttpConfig, StoredTokens,
-    SubscriptionRequestGate, SubscriptionUsageCredentialState, SubscriptionUsageRead,
-    SubscriptionUsageUnavailable, Timestamp, XAI_GROK_COMPATIBILITY_PROFILE, XAI_LOOPBACK_REDIRECT,
-    XAI_OAUTH, XAI_OAUTH_SCOPE, XAI_PUBLIC_CLIENT_ID, XAI_RESPONSES_ADAPTER_REVISION,
-    XaiBrowserLogin, XaiCompatibilityAcceptance, XaiDeviceLogin, XaiDialect,
-    XaiGrokSubscriptionRoute, XaiLanguageModel, XaiModel, XaiModelResolutionEvidence,
-    XaiNativeAuthError, XaiNativeCatalogReceipt, XaiRemoteBrowserLogin, XaiResolvedModel,
-    XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus, auth_profile_id, authorization_url,
-    bearer_header, bind_loopback_listener, decode_json, fmt, is_subscription_coding_model_id,
-    native_route_authority, network_failure, refuse_retired_payload, sensitive_header_value,
-    system_unix_seconds, until_deadline, urlencoded_form, usage_credential_refusal,
-    validate_acceptance,
+    Arc, AsyncMutex, AuthEndpoints, CatalogReceiptCore, Client, GrokCodingProfile, LanguageModel,
+    ManagerCore, ModelFamilyId, ModelId, Mutex, StandardXaiHttpConfig, SubscriptionRequestGate,
+    XAI_GROK_COMPATIBILITY_PROFILE, XAI_RESPONSES_ADAPTER_REVISION, XaiCompatibilityAcceptance,
+    XaiDialect, XaiGrokSubscriptionRoute, XaiLanguageModel, XaiModel, XaiModelResolutionEvidence,
+    XaiNativeAuthError, XaiNativeCatalogReceipt, XaiResolvedModel,
+    XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus, fmt, is_subscription_coding_model_id,
+    native_route_authority, system_unix_seconds, validate_acceptance,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    AuthTransportError, BrowserLoginFlow, Bytes, CallbackBinding, CredentialGeneration,
+    CredentialRefreshObserver, CredentialSlotId, CredentialStatus, DeviceResponse, Duration,
+    HEADER_AUTHORIZATION, HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy,
+    LOGIN_TIMEOUT, MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, Method, Origin,
+    PathBuf, PkceS256, PrivateCredentialStore, PrivateStoreError, Request, SecretString,
+    StoredTokens, SubscriptionUsageCredentialState, SubscriptionUsageRead,
+    SubscriptionUsageUnavailable, Timestamp, XAI_LOOPBACK_REDIRECT, XAI_OAUTH, XAI_OAUTH_SCOPE,
+    XAI_PUBLIC_CLIENT_ID, XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin, auth_profile_id,
+    authorization_url, bearer_header, bind_loopback_listener, decode_json, network_failure,
+    refuse_retired_payload, sensitive_header_value, until_deadline, urlencoded_form,
+    usage_credential_refusal,
 };
 #[cfg(test)]
 use super::{COMPATIBILITY_REVIEWED_UNIX, refuse_pinned_test_loopback};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::custody::CredentialField;
 
 /// App-owned manager for one explicit xAI selected-account slot.
@@ -49,6 +53,7 @@ impl XaiNativeAuthManager {
     /// # Errors
     ///
     /// Fails for an unaccepted/expired profile or unsafe explicit store path.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_selected_slot(
         path: impl Into<PathBuf>,
         slot: CredentialSlotId,
@@ -73,6 +78,7 @@ impl XaiNativeAuthManager {
                 request_gate: None,
                 refresh_observer: None,
                 catalog_observer: None,
+                clock: Arc::new(plakous_model::SystemClock),
                 #[cfg(test)]
                 resolution_pause: Mutex::new(None),
                 #[cfg(test)]
@@ -92,29 +98,74 @@ impl XaiNativeAuthManager {
     ///
     /// Fails for an unaccepted or expired profile and for a custodian that
     /// cannot be read.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn custodied(
         custodian: Arc<dyn crate::auth::custody::CredentialCustodian>,
         slot: crate::auth::custody::CustodySlot,
         client: Client,
         acceptance: XaiCompatibilityAcceptance,
     ) -> Result<Self, XaiNativeAuthError> {
-        validate_acceptance(&acceptance, system_unix_seconds()?)?;
+        Self::open_custodied(
+            custodian,
+            slot,
+            client,
+            acceptance,
+            Arc::new(plakous_model::SystemClock),
+        )
+        .await
+    }
+
+    /// Opens the login a credential custodian holds for `slot` on a hosted
+    /// line: catalog and usage reads relay through `transport` (a credential
+    /// gateway's), whose custodian fills the credential fields; time is read
+    /// from `clock`. Login, refresh and JWKS verification stay with the
+    /// custodian.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::custodied`], and for a transport that is not a gateway's.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn custodied(
+        custodian: Arc<dyn crate::auth::custody::CredentialCustodian>,
+        slot: crate::auth::custody::CustodySlot,
+        transport: &crate::transport::RouteTransport,
+        acceptance: XaiCompatibilityAcceptance,
+        clock: Arc<dyn plakous_model::Clock>,
+    ) -> Result<Self, XaiNativeAuthError> {
+        let client = Client::relayed_route(transport, crate::transport::Limits::default())
+            .ok_or(XaiNativeAuthError::Custodied)?;
+        Self::open_custodied(custodian, slot, client, acceptance, clock).await
+    }
+
+    async fn open_custodied(
+        custodian: Arc<dyn crate::auth::custody::CredentialCustodian>,
+        slot: crate::auth::custody::CustodySlot,
+        client: Client,
+        acceptance: XaiCompatibilityAcceptance,
+        clock: Arc<dyn plakous_model::Clock>,
+    ) -> Result<Self, XaiNativeAuthError> {
+        validate_acceptance(&acceptance, clock.now().seconds())?;
         let login = CustodiedLogin::open(custodian, slot).await?;
         Ok(Self {
             core: Arc::new(ManagerCore {
                 source_scope: None,
                 catalog_retries: true,
+                #[cfg(not(target_arch = "wasm32"))]
                 store: None,
                 custodied: Some(login),
                 client,
                 acceptance,
                 endpoints: AuthEndpoints::production(),
+                #[cfg(not(target_arch = "wasm32"))]
                 jwks: JwksCache::new(JwksResolvePolicy::xai(), MAX_JWKS_KEYS),
                 refresh_flight: AsyncMutex::new(()),
                 catalog: Mutex::new(None),
                 request_gate: None,
+                #[cfg(not(target_arch = "wasm32"))]
                 refresh_observer: None,
+                #[cfg(not(target_arch = "wasm32"))]
                 catalog_observer: None,
+                clock,
                 #[cfg(test)]
                 resolution_pause: Mutex::new(None),
                 #[cfg(test)]
@@ -154,6 +205,7 @@ impl XaiNativeAuthManager {
         Ok(self)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Attaches a content-free claimed-refresh observer (product telemetry).
     ///
     /// # Errors
@@ -178,6 +230,7 @@ impl XaiNativeAuthManager {
         Ok(self)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Observes catalog GETs only, never credential or usage exchanges.
     ///
     /// # Errors
@@ -206,18 +259,24 @@ impl XaiNativeAuthManager {
         if let Some(login) = &self.core.custodied {
             return login.status();
         }
-        let store = self.core.store()?;
-        let Some(fence) = store.load()? else {
-            return Ok(None);
-        };
-        refuse_retired_payload(store, &fence)?;
-        Ok(Some(XaiSubscriptionStatus {
-            generation: fence.generation(),
-            status: fence.status(),
-            account: fence.account_binding().clone(),
-        }))
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = self.core.store()?;
+            let Some(fence) = store.load()? else {
+                return Ok(None);
+            };
+            refuse_retired_payload(store, &fence)?;
+            Ok(Some(XaiSubscriptionStatus {
+                generation: fence.generation(),
+                status: fence.status(),
+                account: fence.account_binding().clone(),
+            }))
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Performs exactly one read-only Grok subscription usage request.
     ///
     /// This observation acquires no inference permit and grants no catalog,
@@ -317,6 +376,7 @@ impl XaiNativeAuthManager {
             .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// The usage read of a custodied login: the same request, its
     /// credential header values the custodian's fields for fresh facts,
     /// relayed through the route's client. Refresh stays with the custodian.
@@ -389,6 +449,7 @@ impl XaiNativeAuthManager {
             .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// The usage request with its credential header values, its bounded
     /// exchange and decode; `held` says whether the credential it was
     /// prepared from is still held once the reply arrived.
@@ -465,6 +526,7 @@ impl XaiNativeAuthManager {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Begins PKCE/state/nonce browser login on the fixed loopback redirect.
     ///
     /// # Errors
@@ -486,6 +548,7 @@ impl XaiNativeAuthManager {
         Ok(XaiBrowserLogin { flow, listener })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Begins a browser login that can be completed by pasting the full fixed
     /// loopback redirect URL on a different machine or in a different process.
     ///
@@ -504,6 +567,7 @@ impl XaiNativeAuthManager {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Begins an RFC 8628 device authorization flow.
     ///
     /// # Errors
@@ -573,21 +637,26 @@ impl XaiNativeAuthManager {
             )?;
             return self.subscription_route_from_receipt(&receipt);
         }
-        let fence = self
-            .core
-            .store()?
-            .load()?
-            .ok_or(XaiNativeAuthError::NotLoggedIn)?;
-        if fence.status() != CredentialStatus::Ready {
-            return Err(XaiNativeAuthError::NotReady);
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let fence = self
+                .core
+                .store()?
+                .load()?
+                .ok_or(XaiNativeAuthError::NotLoggedIn)?;
+            if fence.status() != CredentialStatus::Ready {
+                return Err(XaiNativeAuthError::NotReady);
+            }
+            let stored = self.core.read_stored(&fence)?;
+            let receipt = self.core.active_catalog_receipt(
+                &fence,
+                &stored.selection_epoch,
+                system_unix_seconds()?,
+            )?;
+            self.subscription_route_from_receipt(&receipt)
         }
-        let stored = self.core.read_stored(&fence)?;
-        let receipt = self.core.active_catalog_receipt(
-            &fence,
-            &stored.selection_epoch,
-            system_unix_seconds()?,
-        )?;
-        self.subscription_route_from_receipt(&receipt)
     }
 
     fn subscription_route_from_receipt(
@@ -631,6 +700,31 @@ impl XaiNativeAuthManager {
             .0)
     }
 
+    /// Resolves the model and its evidence as
+    /// [`Self::resolve_model_with_evidence`] does on a hosted line: inference
+    /// relays through the credential gateway's `transport`, whose custodian
+    /// injects the credential at dispatch.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_model_with_evidence`], and for a transport that is
+    /// not a gateway's.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn resolve_model_with_gateway(
+        &self,
+        requested_model: &str,
+        transport: &crate::transport::RouteTransport,
+        config: StandardXaiHttpConfig,
+    ) -> Result<(Arc<dyn LanguageModel>, XaiModelResolutionEvidence), XaiNativeAuthError> {
+        let client = Client::relayed_route(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
+        .ok_or(XaiNativeAuthError::Custodied)?;
+        self.resolve_model_with_evidence(requested_model, client, config)
+            .await
+    }
+
     /// Resolves one exact model and its atomically corresponding evidence.
     ///
     /// The returned model and evidence are constructed while retaining a shared
@@ -658,6 +752,7 @@ impl XaiNativeAuthManager {
         Ok((model, evidence))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Resolves the model as [`Self::resolve_model_with_evidence`] does,
     /// with the hosted web and X search side-request executor on the same
     /// route, login, model and client.
@@ -758,6 +853,8 @@ impl XaiNativeAuthManager {
                 .map_err(|_| XaiNativeAuthError::CatalogUnavailable)?,
             profile_revision: XAI_GROK_COMPATIBILITY_PROFILE.to_owned(),
         };
+        // A relayed client pools nothing per credential: the gateway does.
+        #[cfg(not(target_arch = "wasm32"))]
         let client = client.with_credential_scope(
             "xai.subscription.responses",
             evidence.account_fingerprint.bytes(),
@@ -801,14 +898,20 @@ impl XaiNativeAuthManager {
         if let Some(login) = &self.core.custodied {
             return Ok(login.ready()?.expires_at);
         }
-        let fence = self
-            .core
-            .store()?
-            .load()?
-            .ok_or(XaiNativeAuthError::NotLoggedIn)?;
-        Ok(self.core.read_stored(&fence)?.expires_at)
+        #[cfg(target_arch = "wasm32")]
+        return Err(XaiNativeAuthError::Custodied);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let fence = self
+                .core
+                .store()?
+                .load()?
+                .ok_or(XaiNativeAuthError::NotLoggedIn)?;
+            Ok(self.core.read_stored(&fence)?.expires_at)
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Replaces the current credential with a local revoked tombstone.
     ///
     /// # Errors
@@ -820,6 +923,7 @@ impl XaiNativeAuthManager {
         Ok(store.logout(fence.generation())?)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Revokes the refresh token at the fixed issuer and then writes a local tombstone.
     ///
     /// # Errors
@@ -829,6 +933,7 @@ impl XaiNativeAuthManager {
         self.core.revoke().await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn begin_browser_login_flow(
         &self,
         redirect_uri: String,
@@ -879,6 +984,7 @@ impl XaiNativeAuthManager {
                 request_gate: None,
                 refresh_observer: None,
                 catalog_observer: None,
+                clock: Arc::new(plakous_model::SystemClock),
                 resolution_pause: Mutex::new(None),
                 refresh_probe_pause: Mutex::new(None),
             }),
@@ -914,10 +1020,14 @@ impl XaiNativeAuthManager {
 impl fmt::Debug for XaiNativeAuthManager {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("XaiNativeAuthManager");
-        match (&self.core.store, &self.core.custodied) {
-            (Some(store), _) => debug.field("store", store),
-            (None, login) => debug.field("custodied", login),
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &self.core.store {
+            debug.field("store", store);
+        } else {
+            debug.field("custodied", &self.core.custodied);
+        }
+        #[cfg(target_arch = "wasm32")]
+        debug.field("custodied", &self.core.custodied);
         debug
             .field("profile", &XAI_GROK_COMPATIBILITY_PROFILE)
             .finish_non_exhaustive()

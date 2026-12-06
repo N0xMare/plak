@@ -13,51 +13,19 @@ use crate::auth::{PrivateStoreError, ReadyCredentialLease};
 #[cfg(test)]
 use crate::native_auth_fixture::custody::{LeaseRead, run_before_lease};
 
+use super::custodied::{
+    SELECTION_DOMAIN, SUPERGROK_AUTHORITY_ID_IDENTITY, SUPERGROK_SELECTION_EPOCH_IDENTITY,
+    SUPERGROK_SUBJECT_IDENTITY, grok_subscription_bindings, identity,
+};
 use super::{
     Arc, CredentialFence, RefreshForce, StoredTokens, XaiNativeAuthError, XaiNativeAuthManager,
 };
-
-pub(super) const SELECTION_DOMAIN: &[u8] = b"plak.custody.grok-selection.v1";
-
-/// The wire-identity key of the login's raw selection epoch, which a
-/// SuperGrok route binds a session to (non-secret identity).
-pub const SUPERGROK_SELECTION_EPOCH_IDENTITY: &str = "grok_selection_epoch";
-/// The wire-identity key of the account subject the catalog and billing
-/// reads carry as `x-userid` (non-secret identity).
-pub const SUPERGROK_SUBJECT_IDENTITY: &str = "grok_subject";
-/// The wire-identity key of the route credential-authority id the custodian
-/// computed over its own store, which a SuperGrok route binds a session to
-/// (non-secret identity).
-pub const SUPERGROK_AUTHORITY_ID_IDENTITY: &str = "grok_authority_id";
 
 fn store_error(error: XaiNativeAuthError) -> CustodyError {
     match error {
         XaiNativeAuthError::Store(error) => error.into(),
         _ => CustodyError::Store,
     }
-}
-
-/// The account and credential-authority bindings the SuperGrok route binds a
-/// session to, for a stored `account` under its route `authority`.
-pub(super) fn grok_subscription_bindings(
-    account: &str,
-    authority: &str,
-) -> Option<(plakous_model::Digest, plakous_model::Digest)> {
-    let identity = crate::xai::XaiRouteIdentity::new(
-        crate::xai::XaiRouteKind::GrokSubscription,
-        crate::xai::XaiOrigin::new(crate::xai::SUPERGROK_RESPONSES_ORIGIN).ok()?,
-        crate::xai::XaiAccessMode::GrokSubscriptionOAuth,
-        &crate::xai::XaiCredentialBinding::grok_subscription(account, authority).ok()?,
-    )
-    .ok()?;
-    Some((
-        identity.account_binding(),
-        identity.credential_authority_binding(),
-    ))
-}
-
-pub(super) fn identity(digest: plakous_model::Digest) -> IdentityDigest {
-    IdentityDigest::from_bytes(*digest.bytes())
 }
 
 impl LocalCustody for XaiNativeAuthManager {

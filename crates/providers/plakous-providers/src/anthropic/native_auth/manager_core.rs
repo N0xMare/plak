@@ -1,32 +1,39 @@
 //! The shared manager core: admission, stored credentials and leases.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{
     AuthBodyError, Bytes, CLAUDE_OAUTH_MESSAGES_ORIGIN, CLAUDE_OAUTH_TOKEN_PATH,
-    ClaudeNativeAuthError, ClaudeOAuthTokenGrant, ClaudeSubscriptionStatus, CredentialFence,
-    CredentialGeneration, Duration, ExchangeControl, HEADER_ACCEPT, HEADER_CONTENT_TYPE,
-    HEADER_USER_AGENT, HeaderMap, HeaderValue, Instant, MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES,
-    MAX_TOKEN_BYTES, ManagerCore, Method, Origin, PrivateCredentialStore, REQUEST_TIMEOUT, Request,
-    SensitiveBytes, StatusCode, StoredTokens, USER_AGENT, Zeroizing, credential_record_from_grant,
-    network_failure, remaining_until, system_unix_seconds, validate_acceptance,
+    ClaudeOAuthTokenGrant, ClaudeSubscriptionStatus, CredentialFence, CredentialGeneration,
+    Duration, ExchangeControl, HEADER_ACCEPT, HEADER_CONTENT_TYPE, HEADER_USER_AGENT, HeaderMap,
+    HeaderValue, Instant, MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES, MAX_TOKEN_BYTES, Method,
+    Origin, PrivateCredentialStore, REQUEST_TIMEOUT, Request, SensitiveBytes, StatusCode,
+    StoredTokens, USER_AGENT, Zeroizing, credential_record_from_grant, network_failure,
+    remaining_until,
 };
+use super::{ClaudeNativeAuthError, ManagerCore, validate_acceptance};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::{is_json_media_type, pull_auth_body};
 
 impl ManagerCore {
     /// The private slot, under local custody.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn store(&self) -> Result<&PrivateCredentialStore, ClaudeNativeAuthError> {
         self.store.as_ref().ok_or(ClaudeNativeAuthError::NotReady)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ensure_active(&self) -> Result<(), ClaudeNativeAuthError> {
-        validate_acceptance(&self.acceptance, system_unix_seconds()?)
+        validate_acceptance(&self.acceptance, self.clock.now().seconds())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn flow_deadline(limit: Duration) -> Result<Instant, ClaudeNativeAuthError> {
         Instant::now()
             .checked_add(limit)
             .ok_or(ClaudeNativeAuthError::LoginExpired)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn ensure_flow_active(
         &self,
         deadline: Instant,
@@ -36,6 +43,7 @@ impl ManagerCore {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn persist_grant(
         &self,
         baseline: Option<&CredentialFence>,
@@ -64,6 +72,7 @@ impl ManagerCore {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// The stored record must name the grant's Claude account UUID. A record
     /// that names none (retired, or never hydrated) cannot prove it.
     fn require_same_account(
@@ -86,6 +95,7 @@ impl ManagerCore {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn post_json(
         &self,
         body: secrecy::SecretString,
@@ -112,6 +122,7 @@ impl ManagerCore {
         Ok(bytes)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn json_request(
         &self,
         body: secrecy::SecretString,
@@ -135,6 +146,7 @@ impl ManagerCore {
         .map_err(Into::into)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn oauth_control_get(
         &self,
         path: &'static str,
@@ -154,6 +166,7 @@ impl ManagerCore {
         .map_err(Into::into)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn execute_usage(
         &self,
         request: Request,
@@ -176,6 +189,7 @@ impl ManagerCore {
         Ok((status, is_json, bytes))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_stored(
         &self,
         fence: &CredentialFence,
@@ -183,6 +197,7 @@ impl ManagerCore {
         Self::read_stored_from(self.store()?, fence)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read_stored_from(
         store: &PrivateCredentialStore,
         fence: &CredentialFence,

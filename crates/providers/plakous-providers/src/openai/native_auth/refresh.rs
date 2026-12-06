@@ -3,27 +3,32 @@
 use super::authorization::AuthorizationMaterial;
 use super::custodied::CustodiedLogin;
 use super::{
-    ACCESS_REFRESH_SKEW, AccountBinding, Arc, AuthSingleFlightGuard, BuildRequestFailure,
-    CancellationToken, ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse,
-    ClaimedRefreshHooks, ClaimedRevokeHooks, Client, CodexCredentialStatus,
-    CodexSubscriptionCredentialManager, CredentialFence, CredentialGeneration, CredentialRecord,
-    CredentialRefreshDetail, CredentialRefreshFailureReason, CredentialRefreshObserver,
-    CredentialStatus, Digest, Duration, ExchangeControl, ExpectedSelection, Instant,
-    MAX_AUTH_BODY_BYTES, MAX_TOKEN_BYTES, Method, NativeCodexAuthError, NativeCodexAuthorization,
+    ACCESS_REFRESH_SKEW, CodexSubscriptionCredentialManager, CredentialFence, CredentialStatus,
+    Digest, Duration, ExpectedSelection, Instant, NativeCodexAuthError, NativeCodexAuthorization,
     NativeCodexCatalogWitness, NativeCodexCredentialAuthority, NativeCodexPreflightRequest,
-    OAuthRefreshTokenResponse, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+    OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, ResolvedModelDescriptor, RuntimeModelAuthority,
+    RuntimeModelAuthorityError, Timestamp, validate_profile,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    AccountBinding, Arc, AuthSingleFlightGuard, BuildRequestFailure, CancellationToken,
+    ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse, ClaimedRefreshHooks,
+    ClaimedRevokeHooks, Client, CodexCredentialStatus, CredentialGeneration, CredentialRecord,
+    CredentialRefreshDetail, CredentialRefreshFailureReason, CredentialRefreshObserver,
+    ExchangeControl, MAX_AUTH_BODY_BYTES, MAX_TOKEN_BYTES, Method, OAuthRefreshTokenResponse,
     OPENAI_CODEX_NATIVE_CLIENT_ID, OPENAI_CODEX_OAUTH_SCOPES, PrivateCredentialStore,
     PrivateStoreError, PullBodyError, REVOKE_PATH, ReadyCredentialLease, RefreshClaim, Request,
-    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityError, Serialize,
-    StatusCode, StoredCredential, SubscriptionRequestClass, SubscriptionRequestPermit, TOKEN_PATH,
-    Timestamp, access_needs_refresh, claimed_request, credential_selection_epoch, json_headers,
+    Serialize, StatusCode, StoredCredential, SubscriptionRequestClass, SubscriptionRequestPermit,
+    TOKEN_PATH, access_needs_refresh, claimed_request, credential_selection_epoch, json_headers,
     local_logout, network_failure, parse_stored, parse_strict_json, pull_claimed_body,
     pull_claimed_body_cancellable, run_blocking, run_claimed_refresh, run_claimed_revoke,
-    stored_record, validate_exact_scopes, validate_profile, validate_profile_at,
+    stored_record, validate_exact_scopes, validate_profile_at,
 };
 use crate::auth::custody::{CustodyStatus, IdentityDigest, RefreshRequest as CustodyRefresh};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::select_refresh_fence;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize)]
 pub(super) struct RefreshRequest<'a> {
     pub(super) client_id: &'a str,
@@ -31,6 +36,7 @@ pub(super) struct RefreshRequest<'a> {
     pub(super) refresh_token: &'a str,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Serialize)]
 pub(super) struct RevokeRequest<'a> {
     pub(super) token: &'a str,
@@ -38,6 +44,7 @@ pub(super) struct RevokeRequest<'a> {
     pub(super) client_id: &'a str,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Shared-orchestrator hooks for Codex claimed refresh (JSON body, RS256).
 pub(super) struct CodexRefreshHooks<'a> {
     pub(super) manager: &'a CodexSubscriptionCredentialManager,
@@ -62,9 +69,9 @@ pub(super) struct RefreshProbePause {
     pub(super) resume: Arc<tokio::sync::Notify>,
 }
 
-pub(super) type RefreshForce<'a> =
-    crate::auth::oauth_orchestrator::RefreshForce<&'a CredentialFence>;
+pub(super) type RefreshForce<'a> = crate::auth::oauth_workflow::RefreshForce<&'a CredentialFence>;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl CodexRefreshHooks<'_> {
     pub(super) fn check_expected(
         &self,
@@ -168,6 +175,7 @@ impl CodexRefreshHooks<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
@@ -418,6 +426,7 @@ impl ClaimedRefreshHooks for CodexRefreshHooks<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Shared-orchestrator hooks for Codex claimed remote revoke (JSON body).
 pub(super) struct CodexRevokeHooks<'a> {
     pub(super) manager: &'a CodexSubscriptionCredentialManager,
@@ -426,6 +435,7 @@ pub(super) struct CodexRevokeHooks<'a> {
     pub(super) after_fence_read: Option<&'a mut (dyn FnMut(&CredentialFence) + Send)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::unused_async_trait_impl,
     reason = "hook methods implement the orchestrator's async trait; some bodies finish without awaiting, and async keeps them lazy until the orchestrator polls"
@@ -556,6 +566,7 @@ impl ClaimedRevokeHooks for CodexRevokeHooks<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn codex_store_error(error: PrivateStoreError) -> NativeCodexAuthError {
     match error {
         PrivateStoreError::StoreBusy => NativeCodexAuthError::StoreBusy,
@@ -563,6 +574,7 @@ fn codex_store_error(error: PrivateStoreError) -> NativeCodexAuthError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn map_codex_claimed_http_error(error: ClaimedHttpError) -> NativeCodexAuthError {
     match error.disposition() {
         ClaimedHttpDisposition::RestoredNotStarted
@@ -615,19 +627,27 @@ impl CodexSubscriptionCredentialManager {
         if let Some(login) = &self.custodied {
             return self.custodied_refresh(login, force, expected).await;
         }
-        let mut hooks = CodexRefreshHooks {
-            manager: self,
-            expected,
-            deadline,
-            cancellation,
-            flight: None,
-            request_permit: None,
-            transport_cancellation: None,
-            cancelled_during_exchange: false,
-            force,
-            detail: CredentialRefreshDetail::default(),
+        #[cfg(target_arch = "wasm32")]
+        return {
+            let _ = (deadline, cancellation);
+            Err(NativeCodexAuthError::Unavailable)
         };
-        run_claimed_refresh(self.store()?, &self.client, &mut hooks).await
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut hooks = CodexRefreshHooks {
+                manager: self,
+                expected,
+                deadline,
+                cancellation,
+                flight: None,
+                request_permit: None,
+                transport_cancellation: None,
+                cancelled_during_exchange: false,
+                force,
+                detail: CredentialRefreshDetail::default(),
+            };
+            run_claimed_refresh(self.store()?, &self.client, &mut hooks).await
+        }
     }
 
     /// The custodian's refresh for `force`: due-ness is judged on its clock,
@@ -716,6 +736,7 @@ impl CodexSubscriptionCredentialManager {
         .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Revokes the rotating refresh token and commits a local tombstone.
     /// Any post-start failure remains quarantined.
     ///
@@ -734,6 +755,7 @@ impl CodexSubscriptionCredentialManager {
         run_claimed_revoke(self.store()?, &self.client, &mut hooks).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Alias making explicit that logout performs provider revocation first.
     ///
     /// # Errors
@@ -743,6 +765,7 @@ impl CodexSubscriptionCredentialManager {
         self.logout().await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Commits an always-available local revoked tombstone without network I/O.
     ///
     /// This cleanup remains available after profile expiry or kill-switch
@@ -764,16 +787,22 @@ impl CodexSubscriptionCredentialManager {
         if let Some(login) = &self.custodied {
             return login.load_fence().await;
         }
-        let store = Arc::clone(self.store()?);
-        run_blocking(move || {
-            store
-                .load()
-                .map_err(|_| NativeCodexAuthError::Store)?
-                .ok_or(NativeCodexAuthError::Unavailable)
-        })
-        .await
+        #[cfg(target_arch = "wasm32")]
+        return Err(NativeCodexAuthError::Unavailable);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = Arc::clone(self.store()?);
+            run_blocking(move || {
+                store
+                    .load()
+                    .map_err(|_| NativeCodexAuthError::Store)?
+                    .ok_or(NativeCodexAuthError::Unavailable)
+            })
+            .await
+        }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn try_load_fence(&self) -> Result<CredentialFence, NativeCodexAuthError> {
         let store = Arc::clone(self.store()?);
         run_blocking(move || {
@@ -788,6 +817,7 @@ impl CodexSubscriptionCredentialManager {
         .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Whether a durable Unknown `fence` is a settled outcome rather than a
     /// refresh still in flight in this or another process; see
     /// [`PrivateCredentialStore::refresh_outcome_settled`].
@@ -804,6 +834,7 @@ impl CodexSubscriptionCredentialManager {
         .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn acquire_ready_lease(
         &self,
         fence: CredentialFence,
@@ -817,6 +848,7 @@ impl CodexSubscriptionCredentialManager {
         .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Attempts a shared Ready lease without waiting. `Ok(None)` means another
     /// holder currently has the store lease; it is contention, not a fault.
     pub(super) async fn try_acquire_ready_lease(
@@ -832,6 +864,7 @@ impl CodexSubscriptionCredentialManager {
         .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn enter_flight(
         &self,
         fence: &CredentialFence,
@@ -872,59 +905,64 @@ impl CodexSubscriptionCredentialManager {
                 .custodied_runtime_authority(login, descriptor, witness, checked_at)
                 .await;
         }
-        let expected = witness.credential_fence();
-        let current = self
-            .load_fence()
-            .await
-            .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
-        let selected = self
-            .selected_account()
-            .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
-        let account_binding = self.route_account_digest();
-        if current != *expected
-            || current.status() != CredentialStatus::Ready
-            || current.profile_id().as_str() != OPENAI_CODEX_COMPATIBILITY_PROFILE_ID
-            || current.account_binding() != &selected
+        #[cfg(target_arch = "wasm32")]
+        return Err(RuntimeModelAuthorityError::Unavailable);
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            return Err(RuntimeModelAuthorityError::Unavailable);
-        }
-        let lease = self
-            .acquire_ready_lease(current.clone())
-            .await
-            .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
-        let credential =
-            parse_stored(lease.payload()).map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
-        let stored_epoch = credential_selection_epoch(
-            account_binding,
-            self.authority_binding,
-            &credential.selection_epoch,
-        )
-        .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let usable_until_seconds = credential
-            .access_expires_at
-            .saturating_sub(ACCESS_REFRESH_SKEW);
-        if lease.fence() != current
-            || witness.credential_selection_epoch() != stored_epoch
-            || credential.account_id != selected.as_str()
-            || usable_until_seconds <= checked_at.seconds()
-            || validate_exact_scopes(&credential.scopes.join(" ")).is_err()
-        {
-            return Err(RuntimeModelAuthorityError::Unavailable);
-        }
-        let access_until = Timestamp::new(usable_until_seconds, 0)
+            let expected = witness.credential_fence();
+            let current = self
+                .load_fence()
+                .await
+                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+            let selected = self
+                .selected_account()
+                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+            let account_binding = self.route_account_digest();
+            if current != *expected
+                || current.status() != CredentialStatus::Ready
+                || current.profile_id().as_str() != OPENAI_CODEX_COMPATIBILITY_PROFILE_ID
+                || current.account_binding() != &selected
+            {
+                return Err(RuntimeModelAuthorityError::Unavailable);
+            }
+            let lease = self
+                .acquire_ready_lease(current.clone())
+                .await
+                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+            let credential = parse_stored(lease.payload())
+                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+            let stored_epoch = credential_selection_epoch(
+                account_binding,
+                self.authority_binding,
+                &credential.selection_epoch,
+            )
             .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let valid_until = witness.expires_at().min(access_until);
-        if valid_until <= checked_at {
-            return Err(RuntimeModelAuthorityError::Stale);
+            let usable_until_seconds = credential
+                .access_expires_at
+                .saturating_sub(ACCESS_REFRESH_SKEW);
+            if lease.fence() != current
+                || witness.credential_selection_epoch() != stored_epoch
+                || credential.account_id != selected.as_str()
+                || usable_until_seconds <= checked_at.seconds()
+                || validate_exact_scopes(&credential.scopes.join(" ")).is_err()
+            {
+                return Err(RuntimeModelAuthorityError::Unavailable);
+            }
+            let access_until = Timestamp::new(usable_until_seconds, 0)
+                .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
+            let valid_until = witness.expires_at().min(access_until);
+            if valid_until <= checked_at {
+                return Err(RuntimeModelAuthorityError::Stale);
+            }
+            RuntimeModelAuthority::new(
+                descriptor,
+                account_binding,
+                self.authority_binding,
+                current.generation().get(),
+                checked_at,
+                Some(valid_until),
+            )
         }
-        RuntimeModelAuthority::new(
-            descriptor,
-            account_binding,
-            self.authority_binding,
-            current.generation().get(),
-            checked_at,
-            Some(valid_until),
-        )
     }
 
     pub(super) fn validate_preflight_target(
@@ -969,7 +1007,9 @@ impl CodexSubscriptionCredentialManager {
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Err(NativeCodexAuthError::Transport(None)),
-            () = tokio::time::sleep_until(deadline.into()) => Err(NativeCodexAuthError::Transport(None)),
+            () = crate::exchange::time::sleep_until(deadline.into()) => {
+                Err(NativeCodexAuthError::Transport(None))
+            }
             result = &mut operation => result,
         }
     }
@@ -1012,42 +1052,47 @@ impl CodexSubscriptionCredentialManager {
                 headers_consumed: false,
             });
         }
-        let current = self.load_fence().await?;
-        if current != expected_fence {
-            return Err(NativeCodexAuthError::Unavailable);
-        }
-        let lease = self.acquire_ready_lease(expected_fence.clone()).await?;
-        let credential = parse_stored(lease.payload()).map_err(|error| match error {
-            NativeCodexAuthError::Validation => NativeCodexAuthError::CatalogCredential,
-            other => other,
-        })?;
-        let stored_epoch = credential_selection_epoch(
-            request.target().account_binding(),
-            request.target().credential_authority_binding(),
-            &credential.selection_epoch,
-        )?;
-        if lease.fence() != expected_fence
-            || stored_epoch != expected_selection_epoch
-            || credential.account_id != expected_fence.account_binding().as_str()
-            || credential.access_expires_at
-                <= self
-                    .clock
-                    .now()
-                    .seconds()
-                    .saturating_add(ACCESS_REFRESH_SKEW)
-            || validate_exact_scopes(&credential.scopes.join(" ")).is_err()
+        #[cfg(target_arch = "wasm32")]
+        return Err(NativeCodexAuthError::Unavailable);
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            return Err(NativeCodexAuthError::Unavailable);
+            let current = self.load_fence().await?;
+            if current != expected_fence {
+                return Err(NativeCodexAuthError::Unavailable);
+            }
+            let lease = self.acquire_ready_lease(expected_fence.clone()).await?;
+            let credential = parse_stored(lease.payload()).map_err(|error| match error {
+                NativeCodexAuthError::Validation => NativeCodexAuthError::CatalogCredential,
+                other => other,
+            })?;
+            let stored_epoch = credential_selection_epoch(
+                request.target().account_binding(),
+                request.target().credential_authority_binding(),
+                &credential.selection_epoch,
+            )?;
+            if lease.fence() != expected_fence
+                || stored_epoch != expected_selection_epoch
+                || credential.account_id != expected_fence.account_binding().as_str()
+                || credential.access_expires_at
+                    <= self
+                        .clock
+                        .now()
+                        .seconds()
+                        .saturating_add(ACCESS_REFRESH_SKEW)
+                || validate_exact_scopes(&credential.scopes.join(" ")).is_err()
+            {
+                return Err(NativeCodexAuthError::Unavailable);
+            }
+            self.validate_preflight_target(&request)?;
+            Ok(NativeCodexAuthorization {
+                material: AuthorizationMaterial::Local { lease, credential },
+                expected_fence,
+                expected_selection_epoch,
+                preflight: request,
+                physical_request: None,
+                headers_consumed: false,
+            })
         }
-        self.validate_preflight_target(&request)?;
-        Ok(NativeCodexAuthorization {
-            material: AuthorizationMaterial::Local { lease, credential },
-            expected_fence,
-            expected_selection_epoch,
-            preflight: request,
-            physical_request: None,
-            headers_consumed: false,
-        })
     }
 }
 

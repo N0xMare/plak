@@ -1,15 +1,19 @@
 //! Bounded auth and catalog HTTP exchanges, headers and JSON bodies.
 
 use super::{
-    Arc, CODEX_ORIGINATOR, CancellationToken, ClaimedHttpResponse, Client, Deserialize,
-    EndpointOrigin, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Instant,
-    MAX_AUTH_BODY_BYTES, MAX_CATALOG_BODY_BYTES, MAX_TOKEN_BYTES, Method, NativeCodexAuthError,
-    Origin, PullBodyError, Request, SensitiveBytes, StatusCode, SubscriptionRequestGate,
-    USER_AGENT, Url, Zeroizing, decode_json_bounded, map_oauth_workflow_error, network_failure,
-    pull_claimed_body, sensitive_header_value, urlencoded_form_bytes, validate_oauth_value,
+    Arc, CODEX_ORIGINATOR, CancellationToken, Client, Deserialize, EndpointOrigin, ExchangeControl,
+    HeaderMap, HeaderName, HeaderValue, Instant, MAX_AUTH_BODY_BYTES, MAX_CATALOG_BODY_BYTES,
+    MAX_TOKEN_BYTES, Method, NativeCodexAuthError, Origin, Request, SensitiveBytes, StatusCode,
+    SubscriptionRequestGate, USER_AGENT, Url, Zeroizing, decode_json_bounded,
+    map_oauth_workflow_error, network_failure, sensitive_header_value, urlencoded_form_bytes,
+    validate_oauth_value,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{ClaimedHttpResponse, PullBodyError, pull_claimed_body};
 use crate::auth::custody::CredentialField;
-use crate::auth::oauth_orchestrator::{AuthBodyError, is_json_media_type, pull_auth_body};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::oauth_orchestrator::pull_auth_body;
+use crate::auth::oauth_orchestrator::{AuthBodyError, is_json_media_type};
 
 pub(super) struct HttpReply {
     pub(super) status: StatusCode,
@@ -176,6 +180,7 @@ pub(super) fn claimed_request(
     .map_err(|_| NativeCodexAuthError::Validation)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn pull_claimed_body_cancellable(
     response: &mut ClaimedHttpResponse,
     cancellation: Option<&plakous_model::CancellationToken>,
@@ -333,4 +338,24 @@ pub(super) fn bearer_headers(token: &str, json: bool) -> Result<HeaderMap, Nativ
 pub(super) fn form_body(values: &[(&str, &str)]) -> Vec<u8> {
     let mut encoded = urlencoded_form_bytes(values);
     std::mem::take(&mut *encoded)
+}
+
+/// Pulls a relayed authentication response through EOF into zeroizing
+/// storage, closing the body before a size refusal: the wasm32 counterpart of
+/// the native `pull_auth_body` over a gateway's response body.
+#[cfg(target_arch = "wasm32")]
+async fn pull_auth_body(
+    mut body: crate::exchange::family::ResponseBody,
+    maximum: usize,
+) -> Result<Zeroizing<Vec<u8>>, AuthBodyError> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    while let Some(chunk) = body.next_chunk().await {
+        let chunk = chunk?;
+        if bytes.len().saturating_add(chunk.len()) > maximum {
+            let _ = body.close().await;
+            return Err(AuthBodyError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }

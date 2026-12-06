@@ -4,105 +4,149 @@
 //! loopback listener: local and remote product modes share this paste-complete
 //! handle. Token exchange is JSON against the pinned Platform token origin.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::custody::CredentialField;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::native_auth::usage_credential_refusal;
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::{
     AuthBodyError, BuildRequestFailure, ClaimedRefreshHooks, CredentialRefreshDetail,
     CredentialRefreshFailureReason, CredentialRefreshObserver, PullBodyError, pull_claimed_body,
     run_claimed_refresh,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_workflow::{access_needs_refresh, remaining_until};
-use crate::auth::subscription_limit::{
-    SubscriptionRequestClass, SubscriptionRequestGate, SubscriptionRequestPermit,
-};
+use crate::auth::subscription_limit::SubscriptionRequestGate;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::subscription_limit::{SubscriptionRequestClass, SubscriptionRequestPermit};
+use crate::auth::{AccountBinding, CredentialGeneration, CredentialStatus};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::{
-    AccountBinding, ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse, CredentialFence,
-    CredentialGeneration, CredentialRecord, CredentialSlotId, CredentialStatus,
-    OfflineCredentialLifecycle, PkceS256, PrivateCredentialStore, PrivateStoreError, RecordAge,
-    RefreshClaim, SecretBytes, SubscriptionIntegrationProfileId,
+    ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse, CredentialFence,
+    CredentialRecord, CredentialSlotId, OfflineCredentialLifecycle, PkceS256,
+    PrivateCredentialStore, PrivateStoreError, RecordAge, RefreshClaim, SecretBytes,
+    SubscriptionIntegrationProfileId,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::{
-    Bytes, Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request,
-    SensitiveBytes, StatusCode, sensitive_header_value,
+    Bytes, Client, ExchangeControl, HeaderName, Method, Origin, Request, SensitiveBytes, StatusCode,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::{HeaderMap, HeaderValue, sensitive_header_value};
 use futures_util::lock::Mutex as AsyncMutex;
+use plakous_model::Timestamp;
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_model::{
     Digest, DigestDomain, SubscriptionUsageCredentialState, SubscriptionUsageRead,
-    SubscriptionUsageSnapshot, SubscriptionUsageUnavailable, Timestamp,
+    SubscriptionUsageSnapshot, SubscriptionUsageUnavailable,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+#[cfg(not(target_arch = "wasm32"))]
 use zeroize::{Zeroize as _, Zeroizing};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::anthropic::oauth::{
-    CLAUDE_OAUTH_CLIENT_ID, CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID, CLAUDE_OAUTH_INFERENCE_SCOPE,
-    CLAUDE_OAUTH_KILL_SWITCH_REVISION, CLAUDE_OAUTH_MESSAGES_ORIGIN,
-    CLAUDE_OAUTH_MESSAGES_USER_AGENT, CLAUDE_OAUTH_NOTICE_REVISION, CLAUDE_OAUTH_REDIRECT_URI,
-    CLAUDE_OAUTH_SOURCE_REVISION, CLAUDE_OAUTH_TOKEN_ORIGIN, CLAUDE_OAUTH_TOKEN_PATH,
-    CLAUDE_OAUTH_USER_AGENT, ClaudeOAuthTokenGrant, claude_authorize_url,
+    CLAUDE_OAUTH_CLIENT_ID, CLAUDE_OAUTH_INFERENCE_SCOPE, CLAUDE_OAUTH_MESSAGES_ORIGIN,
+    CLAUDE_OAUTH_MESSAGES_USER_AGENT, CLAUDE_OAUTH_REDIRECT_URI, CLAUDE_OAUTH_TOKEN_ORIGIN,
+    CLAUDE_OAUTH_TOKEN_PATH, CLAUDE_OAUTH_USER_AGENT, ClaudeOAuthTokenGrant, claude_authorize_url,
     claude_oauth_scope_admits_inference, claude_token_code_body, claude_token_refresh_body,
     parse_claude_oauth_authorization_input, parse_claude_oauth_token_grant,
 };
+use crate::anthropic::oauth::{
+    CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID, CLAUDE_OAUTH_KILL_SWITCH_REVISION,
+    CLAUDE_OAUTH_NOTICE_REVISION, CLAUDE_OAUTH_SOURCE_REVISION,
+};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::anthropic::{
     subscription_usage::CLAUDE_SUBSCRIPTION_PROFILE_PATH,
     subscription_usage::CLAUDE_SUBSCRIPTION_USAGE_PATH,
     subscription_usage::MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::exchange::network_failure;
 
 mod custodied;
+#[cfg(not(target_arch = "wasm32"))]
 mod custody;
 mod error;
+#[cfg(not(target_arch = "wasm32"))]
 mod login;
 mod manager;
+#[cfg(not(target_arch = "wasm32"))]
 mod manager_core;
 mod profile;
+#[cfg(not(target_arch = "wasm32"))]
 mod refresh;
 
 pub(in crate::anthropic) use custodied::ClaudeOAuthAccess;
-pub use custody::{CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY};
+pub use custodied::{CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY};
 pub use error::ClaudeNativeAuthError;
+#[cfg(not(target_arch = "wasm32"))]
 pub use login::ClaudeOAuthLogin;
 pub use manager::ClaudeNativeAuthManager;
+#[cfg(not(target_arch = "wasm32"))]
+pub use profile::ClaudeOfflineSelectedSlot;
 pub use profile::{
-    ClaudeCompatibilityAcceptance, ClaudeEnrolledModel, ClaudeOfflineSelectedSlot,
-    ClaudeSubscriptionIntegrationProfile, ClaudeSubscriptionStatus,
+    ClaudeCompatibilityAcceptance, ClaudeEnrolledModel, ClaudeSubscriptionIntegrationProfile,
+    ClaudeSubscriptionStatus,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use refresh::ClaudeRefreshHooks;
 
+/// Which refresh a dispatch or operator asks for.
+type RefreshForce = crate::auth::oauth_workflow::RefreshForce<CredentialGeneration>;
+
+#[cfg(not(target_arch = "wasm32"))]
 const USER_AGENT: &str = CLAUDE_OAUTH_USER_AGENT;
+#[cfg(not(target_arch = "wasm32"))]
 const STORED_VERSION: u32 = 3;
+#[cfg(not(target_arch = "wasm32"))]
 const REFRESH_SKEW_SECONDS: u64 = 120;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_TOKEN_BYTES: usize = 128 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_STRING_BYTES: usize = 64 * 1024;
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
-#[cfg(not(test))]
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_ACCEPT: HeaderName = HeaderName::from_static("accept");
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_ANTHROPIC_BETA: HeaderName = HeaderName::from_static("anthropic-beta");
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_USER_AGENT: HeaderName = HeaderName::from_static("user-agent");
+#[cfg(not(target_arch = "wasm32"))]
 const CLAUDE_USAGE_BETA: &str = "oauth-2025-04-20";
 
+#[cfg(not(target_arch = "wasm32"))]
 fn oauth_control_headers(stored: &StoredTokens) -> Result<HeaderMap, SubscriptionUsageUnavailable> {
     oauth_control_headers_with(CredentialField::bearer(stored.access_token.as_bytes()))
 }
 
 /// The control-plane read headers carrying `authorization` as `field`.
+#[cfg(not(target_arch = "wasm32"))]
 fn oauth_control_headers_with(
     field: CredentialField,
 ) -> Result<HeaderMap, SubscriptionUsageUnavailable> {
@@ -114,6 +158,7 @@ fn oauth_control_headers_with(
     Ok(headers)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn oauth_control_base_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(HEADER_ACCEPT, HeaderValue::from_static("application/json"));
@@ -150,6 +195,7 @@ pub fn usage_probe() -> crate::auth::custody::ProbeRead {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn attach_claude_profile(
     mut snapshot: SubscriptionUsageSnapshot,
     profile_reply: Option<&(StatusCode, bool, Zeroizing<Vec<u8>>)>,
@@ -176,21 +222,35 @@ fn attach_claude_profile(
     snapshot
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        dead_code,
+        reason = "a custodied manager keeps the login's identity facts unread"
+    )
+)]
 struct ManagerCore {
     device_id: crate::anthropic::ClaudeClientDeviceId,
     /// The private slot under local custody; `None` when a custodian holds
     /// the login.
+    #[cfg(not(target_arch = "wasm32"))]
     store: Option<PrivateCredentialStore>,
+    /// The token and control-plane client, under local custody.
+    #[cfg(not(target_arch = "wasm32"))]
     client: Client,
     acceptance: ClaudeCompatibilityAcceptance,
+    #[cfg(not(target_arch = "wasm32"))]
     token_origin: String,
     #[cfg(test)]
     control_origin: Option<String>,
     refresh_flight: AsyncMutex<()>,
     #[cfg(test)]
     refresh_probe_pause: std::sync::Mutex<Option<refresh::RefreshProbePause>>,
+    /// The UTC clock admission and the custodied model read.
+    clock: Arc<dyn plakous_model::Clock>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StoredTokens {
@@ -205,12 +265,14 @@ struct StoredTokens {
     grant_binding: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Only the version of a stored payload, read when the current shape fails.
 #[derive(Deserialize)]
 struct StoredVersion {
     version: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl StoredTokens {
     fn validate(&self) -> Result<(), ClaudeNativeAuthError> {
         if self.version != STORED_VERSION
@@ -229,6 +291,7 @@ impl StoredTokens {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for StoredTokens {
     fn drop(&mut self) {
         self.access_token.zeroize();
@@ -236,6 +299,7 @@ impl Drop for StoredTokens {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stored_tokens(
     access_token: &str,
     refresh_token: &str,
@@ -263,6 +327,7 @@ fn stored_tokens(
     Ok(stored)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn credential_record_from_grant(
     generation: CredentialGeneration,
     grant: &ClaudeOAuthTokenGrant,
@@ -282,6 +347,7 @@ fn credential_record_from_grant(
     credential_record(generation, &stored)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn credential_record(
     generation: CredentialGeneration,
     stored: &StoredTokens,
@@ -297,6 +363,7 @@ fn credential_record(
     )?)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Refuses a record in any lifecycle state whose payload a newer build wrote.
 fn refuse_newer_record(store: &PrivateCredentialStore) -> Result<(), ClaudeNativeAuthError> {
     let newer = store.inspect_payload(|payload| {
@@ -310,6 +377,7 @@ fn refuse_newer_record(store: &PrivateCredentialStore) -> Result<(), ClaudeNativ
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn validate_current_ready_record(
     store: &PrivateCredentialStore,
 ) -> Result<(), ClaudeNativeAuthError> {
@@ -324,6 +392,7 @@ fn validate_current_ready_record(
     decode_current_ready_payload(&fence, lease.payload()).map(drop)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn decode_current_ready_payload(
     fence: &CredentialFence,
     payload: &SecretBytes,
@@ -350,6 +419,7 @@ fn decode_current_ready_payload(
     Ok(current)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn oauth_grant_binding(refresh_token: &str) -> Result<AccountBinding, ClaudeNativeAuthError> {
     let digest = Digest::sha256(
         DigestDomain::ProviderAuthorityBinding,
@@ -365,6 +435,7 @@ fn oauth_grant_binding(refresh_token: &str) -> Result<AccountBinding, ClaudeNati
         .map_err(|_| ClaudeNativeAuthError::InvalidTokenResponse)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn auth_profile_id() -> Result<SubscriptionIntegrationProfileId, ClaudeNativeAuthError> {
     Ok(SubscriptionIntegrationProfileId::new(
         CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
@@ -381,13 +452,12 @@ fn validate_acceptance(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn system_unix_seconds() -> Result<u64, ClaudeNativeAuthError> {
-    std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .map_err(|_| ClaudeNativeAuthError::CompatibilityInactive)
+    crate::auth::native_auth::unix_seconds().ok_or(ClaudeNativeAuthError::CompatibilityInactive)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn until_flow_deadline<T, F>(
     deadline: Instant,
     operation: F,
@@ -403,6 +473,7 @@ where
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn acquire_refresh_permit(
     gate: Option<&Arc<dyn SubscriptionRequestGate>>,
 ) -> Result<Option<Box<dyn SubscriptionRequestPermit>>, ClaudeNativeAuthError> {
@@ -411,6 +482,7 @@ fn acquire_refresh_permit(
         .map_err(|_| ClaudeNativeAuthError::NotReady)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn map_pull_body_error(error: PullBodyError) -> ClaudeNativeAuthError {
     match error {
         PullBodyError::TooLarge => ClaudeNativeAuthError::InvalidTokenResponse,

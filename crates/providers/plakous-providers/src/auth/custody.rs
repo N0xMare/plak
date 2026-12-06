@@ -22,7 +22,7 @@ use crate::auth::CredentialGeneration;
 /// Custody through a credential gateway (feature `gateway`).
 #[cfg(feature = "auth-gateway")]
 pub mod gateway;
-#[cfg(feature = "auth-refresh")]
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub mod local;
 mod local_key;
@@ -32,6 +32,17 @@ mod local_key;
     feature = "openai-native-auth",
     feature = "xai-native-auth"
 ))]
+#[cfg_attr(
+    not(all(
+        feature = "anthropic-native-auth",
+        feature = "openai-native-auth",
+        feature = "xai-native-auth"
+    )),
+    allow(
+        dead_code,
+        reason = "each provider reads its own part of the shared core"
+    )
+)]
 pub(crate) mod login;
 mod pins;
 

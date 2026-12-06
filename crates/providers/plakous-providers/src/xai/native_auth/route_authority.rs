@@ -43,36 +43,41 @@ impl NativeRouteAuthority {
         if let Some(login) = &self.core.custodied {
             return self.custodied_ready_selection(login);
         }
-        let store = self
-            .core
-            .store()
-            .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let fence = store
-            .load()
-            .map_err(|_| RuntimeModelAuthorityError::Invalid)?
-            .ok_or(RuntimeModelAuthorityError::AwaitingCredential)?;
-        if fence.status() != crate::auth::CredentialStatus::Ready {
-            if matches!(
-                store
-                    .offline_lifecycle()
-                    .map_err(|_| RuntimeModelAuthorityError::Invalid)?,
-                crate::auth::OfflineCredentialLifecycle::Refreshing
-                    | crate::auth::OfflineCredentialLifecycle::Ready
-            ) {
-                return Err(RuntimeModelAuthorityError::Stale);
+        #[cfg(target_arch = "wasm32")]
+        return Err(RuntimeModelAuthorityError::Invalid);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = self
+                .core
+                .store()
+                .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
+            let fence = store
+                .load()
+                .map_err(|_| RuntimeModelAuthorityError::Invalid)?
+                .ok_or(RuntimeModelAuthorityError::AwaitingCredential)?;
+            if fence.status() != crate::auth::CredentialStatus::Ready {
+                if matches!(
+                    store
+                        .offline_lifecycle()
+                        .map_err(|_| RuntimeModelAuthorityError::Invalid)?,
+                    crate::auth::OfflineCredentialLifecycle::Refreshing
+                        | crate::auth::OfflineCredentialLifecycle::Ready
+                ) {
+                    return Err(RuntimeModelAuthorityError::Stale);
+                }
+                return Err(RuntimeModelAuthorityError::AwaitingCredential);
             }
-            return Err(RuntimeModelAuthorityError::AwaitingCredential);
+            if fence.account_binding() != &self.expected_receipt.public.account {
+                return Err(RuntimeModelAuthorityError::AccountChanged);
+            }
+            if fence.generation() < self.expected_receipt.fence.generation() {
+                return Err(RuntimeModelAuthorityError::ForeignAuthority);
+            }
+            self.core
+                .read_stored(&fence)
+                .map(|stored| stored.selection_epoch.clone())
+                .map_err(|_| RuntimeModelAuthorityError::Invalid)
         }
-        if fence.account_binding() != &self.expected_receipt.public.account {
-            return Err(RuntimeModelAuthorityError::AccountChanged);
-        }
-        if fence.generation() < self.expected_receipt.fence.generation() {
-            return Err(RuntimeModelAuthorityError::ForeignAuthority);
-        }
-        self.core
-            .read_stored(&fence)
-            .map(|stored| stored.selection_epoch.clone())
-            .map_err(|_| RuntimeModelAuthorityError::Invalid)
     }
 
     /// The custodied counterpart of [`Self::ready_selection`], on the kept
@@ -242,9 +247,8 @@ impl crate::xai::XaiSubscriptionCredentialAuthority for NativeRouteAuthority {
                 .await
                 .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
             let reader = self.clone();
-            let current = tokio::task::spawn_blocking(move || reader.ready_selection())
-                .await
-                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+            let current =
+                crate::xai::native_auth::read_authority(move || reader.ready_selection()).await?;
             match current {
                 Err(error) => Err(error),
                 Ok(current) if current != selection => {
@@ -272,10 +276,13 @@ impl crate::xai::XaiSubscriptionCredentialAuthority for NativeRouteAuthority {
             Some(login) => login
                 .ready()
                 .map(|ready| (ready.selection_epoch.clone(), ready.expires_at)),
+            #[cfg(not(target_arch = "wasm32"))]
             None => self
                 .core
                 .read_stored(&self.expected_receipt.fence)
                 .map(|stored| (stored.selection_epoch.clone(), stored.expires_at)),
+            #[cfg(target_arch = "wasm32")]
+            None => Err(XaiNativeAuthError::Custodied),
         };
         let (selection_epoch, expires_at) = held.map_err(|_| {
             crate::xai::route::log_authority_rejection("native.stored_selection");

@@ -21,7 +21,7 @@ mod binding;
 mod compatibility;
 mod credential;
 pub mod custody;
-#[cfg(feature = "auth-jwt")]
+#[cfg(all(feature = "auth-jwt", not(target_arch = "wasm32")))]
 mod jwt_crypto;
 #[doc(hidden)]
 pub mod native_auth;
@@ -39,7 +39,12 @@ mod single_flight;
 
 /// Claimed OAuth refresh/revoke, browser loopback, and JWKS orchestrators
 /// (feature `auth-refresh`).
-#[cfg(feature = "auth-refresh")]
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+pub mod oauth_orchestrator;
+/// The portable refresh observations and body refusals (wasm32): refresh
+/// itself runs at the credential gateway.
+#[cfg(all(feature = "auth-refresh", target_arch = "wasm32"))]
+#[path = "oauth_orchestrator/portable.rs"]
 pub mod oauth_orchestrator;
 /// Pure OAuth and compatibility pin tables for subscription dialects.
 pub mod oauth_pins;

@@ -29,7 +29,6 @@ mod dialect;
 mod images;
 mod model;
 #[cfg(feature = "xai-native-auth")]
-#[cfg(not(target_arch = "wasm32"))]
 mod native_auth;
 #[cfg(feature = "xai-native-auth")]
 mod oauth_pins;
@@ -74,13 +73,16 @@ pub use native_auth::{
     SUPERGROK_AUTHORITY_ID_IDENTITY, SUPERGROK_SELECTION_EPOCH_IDENTITY,
     SUPERGROK_SUBJECT_IDENTITY, XAI_GROK_46_CODING_MODEL, XAI_GROK_BUILD_MODEL,
     XAI_GROK_BUILD_SOURCE_REVISION, XAI_GROK_COMPATIBILITY_PROFILE, XAI_GROK_PRIMARY_CODING_MODEL,
-    XaiBrowserLogin, XaiCatalogDiagnosticFacts, XaiCompatibilityAcceptance,
-    XaiCompatibilityProvenance, XaiDeviceLogin, XaiModelResolutionEvidence, XaiNativeAuthError,
-    XaiNativeAuthManager, XaiNativeCatalogEntry, XaiNativeCatalogReceipt,
-    XaiOfflineCredentialStatus, XaiOfflineSelectedSlot, XaiRemoteBrowserLogin,
-    XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus, grok_max_output_tokens,
-    is_subscription_coding_model_id, subscription_coding_model_ids,
-    subscription_model_reasoning_effort_options, subscription_model_supports_reasoning,
+    XaiCatalogDiagnosticFacts, XaiCompatibilityAcceptance, XaiCompatibilityProvenance,
+    XaiModelResolutionEvidence, XaiNativeAuthError, XaiNativeAuthManager, XaiNativeCatalogEntry,
+    XaiNativeCatalogReceipt, XaiOfflineCredentialStatus, XaiSubscriptionIntegrationProfile,
+    XaiSubscriptionStatus, grok_max_output_tokens, is_subscription_coding_model_id,
+    subscription_coding_model_ids, subscription_model_reasoning_effort_options,
+    subscription_model_supports_reasoning,
+};
+#[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
+pub use native_auth::{
+    XaiBrowserLogin, XaiDeviceLogin, XaiOfflineSelectedSlot, XaiRemoteBrowserLogin,
 };
 pub use platform::{
     XAI_PLATFORM_API_KEY_AUTH_PROFILE, XAI_PLATFORM_API_KEY_AUTH_REVISION,

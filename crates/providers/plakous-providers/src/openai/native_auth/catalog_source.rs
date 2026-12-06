@@ -108,53 +108,58 @@ impl CodexCatalogSource {
                 .fetch_catalog_with(renewal, requested_at, fence, selection_epoch, headers, None)
                 .await;
         }
-        let fence = self.manager.load_fence().await?;
-        if fence.status() != CredentialStatus::Ready
-            || fence.account_binding() != &self.manager.selected_account()?
+        #[cfg(target_arch = "wasm32")]
+        return Err(NativeCodexAuthError::Unavailable);
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            return Err(NativeCodexAuthError::Unavailable);
+            let fence = self.manager.load_fence().await?;
+            if fence.status() != CredentialStatus::Ready
+                || fence.account_binding() != &self.manager.selected_account()?
+            {
+                return Err(NativeCodexAuthError::Unavailable);
+            }
+            let lease = self.manager.acquire_ready_lease(fence.clone()).await?;
+            let credential = parse_stored(lease.payload())?;
+            if credential.access_expires_at
+                <= self
+                    .clock
+                    .now()
+                    .seconds()
+                    .saturating_add(ACCESS_REFRESH_SKEW)
+                || credential.account_id != fence.account_binding().as_str()
+            {
+                return Err(NativeCodexAuthError::Unavailable);
+            }
+            let selection_epoch = credential_selection_epoch(
+                self.manager.route_account_digest(),
+                self.manager.authority_binding,
+                &credential.selection_epoch,
+            )?;
+            if let Some(renewal) = renewal {
+                renewal.check(fence.account_binding(), selection_epoch)?;
+            }
+            let requested_at = self.clock.now();
+            let mut headers =
+                bearer_headers(&credential.access_token, false).map_err(|error| match error {
+                    NativeCodexAuthError::Validation => {
+                        NativeCodexAuthError::CatalogAuthorizationHeader
+                    }
+                    other => other,
+                })?;
+            let account = CredentialField::exact(credential.account_id.as_bytes().to_vec());
+            let account = sensitive_header_value(account.into_header_bytes())
+                .map_err(|_| NativeCodexAuthError::CatalogAccountHeader)?;
+            headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
+            self.fetch_catalog_with(
+                renewal,
+                requested_at,
+                fence,
+                selection_epoch,
+                headers,
+                Some((credential, lease)),
+            )
+            .await
         }
-        let lease = self.manager.acquire_ready_lease(fence.clone()).await?;
-        let credential = parse_stored(lease.payload())?;
-        if credential.access_expires_at
-            <= self
-                .clock
-                .now()
-                .seconds()
-                .saturating_add(ACCESS_REFRESH_SKEW)
-            || credential.account_id != fence.account_binding().as_str()
-        {
-            return Err(NativeCodexAuthError::Unavailable);
-        }
-        let selection_epoch = credential_selection_epoch(
-            self.manager.route_account_digest(),
-            self.manager.authority_binding,
-            &credential.selection_epoch,
-        )?;
-        if let Some(renewal) = renewal {
-            renewal.check(fence.account_binding(), selection_epoch)?;
-        }
-        let requested_at = self.clock.now();
-        let mut headers =
-            bearer_headers(&credential.access_token, false).map_err(|error| match error {
-                NativeCodexAuthError::Validation => {
-                    NativeCodexAuthError::CatalogAuthorizationHeader
-                }
-                other => other,
-            })?;
-        let account = CredentialField::exact(credential.account_id.as_bytes().to_vec());
-        let account = sensitive_header_value(account.into_header_bytes())
-            .map_err(|_| NativeCodexAuthError::CatalogAccountHeader)?;
-        headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
-        self.fetch_catalog_with(
-            renewal,
-            requested_at,
-            fence,
-            selection_epoch,
-            headers,
-            Some((credential, lease)),
-        )
-        .await
     }
 
     /// The catalog exchange and its admission, for a fence and login

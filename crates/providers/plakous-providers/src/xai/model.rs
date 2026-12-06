@@ -374,9 +374,10 @@ pub const fn dialect_matches_route(route: XaiRouteKind, dialect: XaiDialect) -> 
 mod shared_host_model {
     use std::fmt;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use crate::exchange::attempt::LedgerPolicy;
+    use crate::exchange::time::Instant;
     use crate::families::responses::{
         CanonicalIdSources, ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
     };
@@ -555,7 +556,7 @@ mod shared_host_model {
         renewal_floor: crate::xai::XaiRenewalFloor,
         admitted_from: Timestamp,
         admitted_until: Timestamp,
-        client: crate::transport::Client,
+        client: crate::exchange::family::Client,
         config: StandardXaiHttpConfig,
         attempt_data: ResponsesAttemptDialectData,
         descriptor: ResolvedModelDescriptor,
@@ -568,6 +569,10 @@ mod shared_host_model {
     /// renewal replaces the whole target; a prepared call keeps its own.
     struct SuperGrokDispatchTarget {
         resolved: XaiResolvedModel,
+        #[cfg_attr(
+            target_arch = "wasm32",
+            allow(dead_code, reason = "hosted side requests stay native")
+        )]
         execution: Arc<SuperGrokResponsesExecution>,
         service: Arc<ResponsesAttemptService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>,
     }
@@ -591,7 +596,7 @@ mod shared_host_model {
     }
 
     fn dispatch_service(
-        client: &crate::transport::Client,
+        client: &crate::exchange::family::Client,
         attempt_data: &ResponsesAttemptDialectData,
         execution: &Arc<SuperGrokResponsesExecution>,
     ) -> Result<DispatchService, XaiLanguageModelConfigError> {
@@ -610,7 +615,7 @@ mod shared_host_model {
         /// Binds one exact native subscription target to the shared family host.
         pub fn new(
             resolved: XaiResolvedModel,
-            client: crate::transport::Client,
+            client: crate::exchange::family::Client,
         ) -> Result<Self, XaiLanguageModelConfigError> {
             Self::with_config(resolved, client, StandardXaiHttpConfig::default())
         }
@@ -618,7 +623,7 @@ mod shared_host_model {
         /// Binds one exact target with explicit transport/decoder bounds.
         pub fn with_config(
             resolved: XaiResolvedModel,
-            client: crate::transport::Client,
+            client: crate::exchange::family::Client,
             config: StandardXaiHttpConfig,
         ) -> Result<Self, XaiLanguageModelConfigError> {
             let execution = SuperGrokResponsesExecution::new(resolved.clone(), client.clone())
@@ -628,7 +633,7 @@ mod shared_host_model {
 
         fn with_execution(
             resolved: XaiResolvedModel,
-            client: crate::transport::Client,
+            client: crate::exchange::family::Client,
             config: StandardXaiHttpConfig,
             execution: SuperGrokResponsesExecution,
         ) -> Result<Self, XaiLanguageModelConfigError> {
@@ -743,6 +748,7 @@ mod shared_host_model {
         /// The session's hosted web and X search side-request executor on
         /// this exact route, login, model and client, at the lowest effort
         /// the model's ladder admits.
+        #[cfg(not(target_arch = "wasm32"))]
         #[must_use]
         pub fn retrieval(self: &Arc<Self>) -> crate::xai::XaiRetrieval {
             let effort = crate::families::responses::lowest_responses_effort(
@@ -754,17 +760,20 @@ mod shared_host_model {
         }
 
         /// The session's image generation on the same login and client.
+        #[cfg(not(target_arch = "wasm32"))]
         pub fn images(self: &Arc<Self>) -> crate::xai::XaiImages {
             crate::xai::XaiImages::supergrok(Arc::clone(self))
         }
 
-        pub(in crate::xai) const fn client(&self) -> &crate::transport::Client {
+        #[cfg(not(target_arch = "wasm32"))]
+        pub(in crate::xai) const fn client(&self) -> &crate::exchange::family::Client {
             &self.client
         }
 
         /// Revalidates admission exactly as before a model round (renewing a
         /// stale receipt), then authorizes one physical side request
         /// carrying `body` on the current receipt.
+        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) async fn side_request(
             self: &Arc<Self>,
             body: &[u8],
@@ -778,6 +787,7 @@ mod shared_host_model {
         }
 
         /// [`Self::side_request`] to another `path` of the same origin.
+        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) async fn side_request_to(
             self: &Arc<Self>,
             path: &'static str,
@@ -798,6 +808,7 @@ mod shared_host_model {
         /// One claimed refresh of the session's login after a side
         /// request's HTTP 401, as a model round gets; `true` when the grant
         /// was renewed.
+        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) async fn side_request_rejected(&self) -> bool {
             let Ok(target) = self.current_target() else {
                 return false;
@@ -931,7 +942,7 @@ mod shared_host_model {
     }
 
     impl LanguageModel for XaiLanguageModel {
-        #[cfg(feature = "gateway-client")]
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         fn recover_round(
             self: Arc<Self>,
             prepared: PreparedCallRecord,
@@ -970,6 +981,7 @@ mod shared_host_model {
             })
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
         fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
             let origin = crate::transport::Origin::parse(
                 self.current_target()
@@ -1008,10 +1020,11 @@ mod shared_host_model {
                     .ok_or(RuntimeModelAuthorityError::Unavailable)?;
                 authority.observe().await?;
                 let reader = Arc::clone(authority);
-                let checked = tokio::task::spawn_blocking(move || reader.ensure_credential_ready())
-                    .await
-                    .map_err(|_| RuntimeModelAuthorityError::Unavailable)?
-                    .and_then(|()| self.revalidate_target(&target, checked_at));
+                let checked = crate::xai::native_auth::read_authority(move || {
+                    reader.ensure_credential_ready()
+                })
+                .await?
+                .and_then(|()| self.revalidate_target(&target, checked_at));
                 let result = match checked {
                     Err(RuntimeModelAuthorityError::Stale) => self.renew(target, checked_at).await,
                     result => result,
@@ -1026,16 +1039,17 @@ mod shared_host_model {
                             .ok_or(RuntimeModelAuthorityError::Unavailable)?,
                     );
                     reader.observe().await?;
-                    tokio::task::spawn_blocking(move || reader.ensure_credential_ready())
-                        .await
-                        .map_err(|_| RuntimeModelAuthorityError::Unavailable)?
-                        .or_else(|error| {
-                            if error == RuntimeModelAuthorityError::Stale {
-                                Ok(())
-                            } else {
-                                Err(error)
-                            }
-                        })?;
+                    crate::xai::native_auth::read_authority(move || {
+                        reader.ensure_credential_ready()
+                    })
+                    .await?
+                    .or_else(|error| {
+                        if error == RuntimeModelAuthorityError::Stale {
+                            Ok(())
+                        } else {
+                            Err(error)
+                        }
+                    })?;
                 }
                 result
             })
@@ -1059,9 +1073,9 @@ mod shared_host_model {
                     }
                     authority.observe().await?;
                     let reader = Arc::clone(authority);
-                    let observation = tokio::task::spawn_blocking(move || reader.ready_selection())
-                        .await
-                        .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+                    let observation =
+                        crate::xai::native_auth::read_authority(move || reader.ready_selection())
+                            .await?;
                     if previous.as_ref() != Some(&observation) {
                         delay = Duration::from_millis(250);
                     }
@@ -1351,9 +1365,15 @@ mod shared_host_model {
             })?;
             let clock = Arc::clone(&self.clock);
             let timeout = self.config.operation_timeout();
-            #[cfg(feature = "gateway-client")]
+            #[cfg(all(
+                feature = "gateway-client",
+                any(not(target_arch = "wasm32"), feature = "openai")
+            ))]
             let deferred = self.client.journals_relay();
-            #[cfg(not(feature = "gateway-client"))]
+            #[cfg(not(all(
+                feature = "gateway-client",
+                any(not(target_arch = "wasm32"), feature = "openai")
+            )))]
             let deferred = false;
             Ok(PreparedModelCall::new(record, move |call_context| {
                 Box::pin(async move {

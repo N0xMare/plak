@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt as _;
 
 use crate::auth::subscription_limit::SubscriptionRequestPermit;
-use crate::transport::{Client, Origin};
+use crate::exchange::family::Client;
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use crate::transport::Origin;
 use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule, Clock,
     ContextContract, ContextEvidenceSource, CountCertificateKind, CountObservation, Digest,
@@ -33,9 +35,8 @@ use crate::anthropic::{
     ClaudeNativeAuthError, ClaudeNativeAuthManager, ClaudeProfile, MessagesRequestTranslator,
     ResolvedAnthropicMessages, ThinkingSupport, ToolOwnership, start_anthropic_messages_model_call,
 };
-use plakous_model::SystemClock;
 
-#[cfg(feature = "gateway-client")]
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 use super::journal;
 
 const WIRE_DOMAIN: &[u8] = b"plakous-anthropic/claude-oauth-messages-wire-v1";
@@ -45,24 +46,32 @@ const REFERENCE_ADMISSION_TTL_SECONDS: u64 = 90 * 86_400;
 const ACCOUNTING_REVISION: &str = "messages.accounting.v1";
 // Linux aarch64 is admitted so the Harbor eval plane can build the same
 // product for native arm64 cells; it is an eval build target, not a supported
-// product platform (chapter 06 owns that list).
+// product platform (chapter 06 owns that list). A wasm32 hosted line dispatches
+// through the Linux x86_64 credential gateway and presents that reference client.
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
     all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "linux", target_arch = "aarch64")
+    all(target_os = "linux", target_arch = "aarch64"),
+    target_arch = "wasm32"
 )))]
 compile_error!(
     "Claude OAuth envelope pin is Apple Silicon macOS, Linux x86_64 or Linux aarch64 only"
 );
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const REFERENCE_ARTIFACT_ID: &str = "claude-code-2.1.284-darwin-aarch64";
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_arch = "wasm32"
+))]
 const REFERENCE_ARTIFACT_ID: &str = "claude-code-2.1.284-linux-x86_64";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const REFERENCE_ARTIFACT_ID: &str = "claude-code-2.1.284-linux-aarch64";
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const REFERENCE_ARTIFACT_REVISION: &str = "2.1.284-darwin-aarch64";
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_arch = "wasm32"
+))]
 const REFERENCE_ARTIFACT_REVISION: &str = "2.1.284-linux-x86_64";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const REFERENCE_ARTIFACT_REVISION: &str = "2.1.284-linux-aarch64";
@@ -71,7 +80,10 @@ const REFERENCE_ARTIFACT_SHA256: &str =
     "50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe";
 /// Claude Code 2.1.284 Linux x86_64 executable identity from the official manifest.
 /// reference-client evidence for Plak's Linux product.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_arch = "wasm32"
+))]
 const REFERENCE_ARTIFACT_SHA256: &str =
     "5cd90aabd83f8a15136c35aa37bb1d92b348993573316643dc3fe4e04afbf88f";
 /// Claude Code 2.1.284 Linux arm64 executable identity from the official manifest.
@@ -161,6 +173,7 @@ pub(in crate::anthropic) fn oauth_request_translator(
         .with_session_id(session_id)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ClaudeOAuthLanguageModel {
     /// Revalidates admission and authority exactly as before a model round,
     /// reserves and authorizes one inference permit, and returns the current
@@ -175,7 +188,7 @@ impl ClaudeOAuthLanguageModel {
         ),
         AnthropicError,
     > {
-        let checked_at = SystemClock.now();
+        let checked_at = self.resolved.clock().now();
         self.resolved
             .ensure_current_admission(checked_at)
             .map_err(|_| oauth_retry_error())?;
@@ -220,7 +233,7 @@ impl ClaudeOAuthLanguageModel {
 }
 
 impl LanguageModel for ClaudeOAuthLanguageModel {
-    #[cfg(feature = "gateway-client")]
+    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
     fn recover_round(
         self: Arc<Self>,
         prepared: PreparedCallRecord,
@@ -238,6 +251,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
             .await
         })
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = Origin::parse(self.resolved.route().origin()).ok()?;
         #[cfg(test)]
@@ -438,7 +452,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
         let credentials = self.credentials.clone();
         let client = self.client.clone();
         let route = self.resolved.route().clone();
-        let clock = Arc::new(SystemClock);
+        let clock = Arc::clone(self.resolved.clock());
         let ids = Arc::new(plakous_model::SystemIdGenerator);
         let input_bound = wire_size.max(1);
         let expected_account_binding = self.authority.account_binding();
@@ -449,18 +463,18 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
         );
         let retry_model = Arc::clone(&self);
         let login_renewed = Arc::clone(&self.login_renewed);
-        #[cfg(feature = "gateway-client")]
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         let decoder = journal::decoder(&client, &prepared)
             .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        #[cfg(feature = "gateway-client")]
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         let deferred = decoder.is_some();
-        #[cfg(not(feature = "gateway-client"))]
+        #[cfg(any(not(feature = "gateway-client"), target_arch = "wasm32"))]
         let deferred = false;
         #[cfg(test)]
         let test_dial_origin = self.test_dial_origin.clone();
         Ok(
             PreparedModelCall::new(record, move |call_context: ModelCallContext| {
-                #[cfg(feature = "gateway-client")]
+                #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
                 let call_context = journal::bind_fence(call_context, decoder);
                 Box::pin(async move {
                     let permit = refresh_then_reserve_inference(&credentials, input_bound)
@@ -523,7 +537,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
                             let retry_model = Arc::clone(&retry_model);
                             let identity = retry_model.identity.clone();
                             Box::pin(async move {
-                                let checked_at = SystemClock.now();
+                                let checked_at = retry_model.resolved.clock().now();
                                 retry_model
                                     .resolved
                                     .ensure_current_admission(checked_at)
@@ -536,7 +550,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
                                     refresh_then_reserve_inference(&credentials, input_bound)
                                         .await
                                         .map_err(|_| oauth_retry_error())?;
-                                let checked_at = SystemClock.now();
+                                let checked_at = retry_model.resolved.clock().now();
                                 retry_model
                                     .resolved
                                     .ensure_current_admission(checked_at)
@@ -652,6 +666,36 @@ impl ClaudeNativeAuthManager {
         Ok((model, authority, descriptor))
     }
 
+    /// Resolves the model as [`Self::resolve_model`] does on a hosted line:
+    /// inference relays through the credential gateway's `transport`, whose
+    /// custodian injects the credential at dispatch.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::resolve_model`], and `NotReady` for a transport that is not
+    /// a gateway's.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn resolve_model_with_gateway(
+        &self,
+        requested_model: &str,
+        transport: &crate::transport::RouteTransport,
+        lineage: SessionLineage,
+    ) -> Result<
+        (
+            Arc<dyn LanguageModel>,
+            RuntimeModelAuthority,
+            ResolvedModelDescriptor,
+        ),
+        ClaudeNativeAuthError,
+    > {
+        let client = Client::relayed_route(
+            transport,
+            crate::transport::Limits::for_streaming_inference(),
+        )
+        .ok_or(ClaudeNativeAuthError::NotReady)?;
+        self.resolve_model(requested_model, client, lineage).await
+    }
+
     /// Resolves the model as [`Self::resolve_model`] does, with the
     /// hosted-retrieval side-request port on the same route, account,
     /// credential and model, for the logical session `session_id`.
@@ -659,6 +703,7 @@ impl ClaudeNativeAuthManager {
     /// # Errors
     ///
     /// Requires a Ready selected credential and an enrolled model id.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn resolve_model_with_retrieval(
         &self,
         requested_model: &str,
@@ -719,11 +764,12 @@ impl ClaudeNativeAuthManager {
                     .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
             }
         };
-        let now = SystemClock.now();
+        let now = self.clock().now();
         let expires_at = reference_admission_expires_at(now)
             .map_err(|_| ClaudeNativeAuthError::CompatibilityInactive)?;
         let (account_binding, credential_authority_binding) =
             claude_route_bindings(identity.account_uuid(), self.credential_source_scope())?;
+        #[cfg(not(target_arch = "wasm32"))]
         let client = client.with_credential_scope(
             "anthropic.oauth.messages",
             account_binding.bytes(),
@@ -734,10 +780,15 @@ impl ClaudeNativeAuthManager {
             credential_authority_binding,
         )
         .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
-        let resolved =
-            oauth_resolved_target(route, requested_model, context_authority_binding, now)
-                .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
-                .with_session_lineage(lineage);
+        let resolved = oauth_resolved_target_at(
+            route,
+            requested_model,
+            context_authority_binding,
+            now,
+            self.clock(),
+        )
+        .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
+        .with_session_lineage(lineage);
         let authority = RuntimeModelAuthority::new(
             resolved.descriptor(),
             account_binding,
@@ -810,7 +861,7 @@ impl ClaudeCredentialRenewal for ClaudeForcedRenewal {
             // target before reserving another inference request.
             self.model
                 .resolved
-                .ensure_current_admission(SystemClock.now())
+                .ensure_current_admission(self.model.resolved.clock().now())
                 .map_err(|_| renewal_error())?;
             let gate = self.credentials.request_gate().ok_or_else(renewal_error)?;
             let permit = gate
@@ -828,7 +879,7 @@ impl ClaudeCredentialRenewal for ClaudeForcedRenewal {
             if identity != self.identity || account_binding != self.expected_account_binding {
                 return Err(renewal_error());
             }
-            let checked_at = SystemClock.now();
+            let checked_at = self.model.resolved.clock().now();
             self.model
                 .resolved
                 .ensure_current_admission(checked_at)
@@ -977,11 +1028,28 @@ fn reference_admission_expires_at(
     )
 }
 
+#[cfg(test)]
 fn oauth_resolved_target(
     route: AnthropicPlatformRoute,
     model_id: &str,
     context_authority_binding: Digest,
     now: Timestamp,
+) -> Result<ResolvedAnthropicMessages, AnthropicError> {
+    oauth_resolved_target_at(
+        route,
+        model_id,
+        context_authority_binding,
+        now,
+        Arc::new(plakous_model::SystemClock),
+    )
+}
+
+fn oauth_resolved_target_at(
+    route: AnthropicPlatformRoute,
+    model_id: &str,
+    context_authority_binding: Digest,
+    now: Timestamp,
+    clock: Arc<dyn Clock>,
 ) -> Result<ResolvedAnthropicMessages, AnthropicError> {
     let row = crate::anthropic::oauth::claude_enrollment(model_id)
         .filter(|row| row.oauth)
@@ -1069,7 +1137,7 @@ fn oauth_resolved_target(
                 .map_err(configuration_identity)?,
             expires_at,
         },
-        Arc::new(SystemClock),
+        clock,
     )
 }
 

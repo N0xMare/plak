@@ -1,23 +1,44 @@
 //! Plakous-owned xAI OIDC authentication and selected-slot credential authority.
+//!
+//! On wasm32 only the custodied half builds: login, local refresh, JWKS
+//! verification and the private store stay with the credential gateway.
+
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "wasm32 builds the custodied half; local-custody items stay unread"
+    )
+)]
 
 mod catalog;
 mod custodied;
+#[cfg(not(target_arch = "wasm32"))]
 mod custody;
 mod dispatch;
 mod error;
 mod evidence;
+#[cfg(not(target_arch = "wasm32"))]
 mod login;
 mod manager;
 mod manager_core;
 mod profile;
+#[cfg(not(target_arch = "wasm32"))]
 mod refresh;
 mod route_authority;
+#[cfg(not(target_arch = "wasm32"))]
 mod verify;
 
 use crate::auth::native_auth::usage_credential_refusal;
 
 use crate::auth::oauth_orchestrator::AuthBodyError as AuthTransportError;
-pub use custody::{
+use crate::auth::oauth_orchestrator::{
+    CredentialRefreshDetail, CredentialRefreshEvent, CredentialRefreshFailureClass,
+    CredentialRefreshFailureReason, CredentialRefreshObserver, CredentialRefreshPhase,
+    is_json_media_type,
+};
+pub use custodied::{
     SUPERGROK_AUTHORITY_ID_IDENTITY, SUPERGROK_SELECTION_EPOCH_IDENTITY, SUPERGROK_SUBJECT_IDENTITY,
 };
 use error::LoginHttpStage;
@@ -25,11 +46,12 @@ pub use error::XaiNativeAuthError;
 pub use evidence::XaiModelResolutionEvidence;
 pub use manager::XaiNativeAuthManager;
 use manager_core::CatalogRenewal;
+#[cfg(not(target_arch = "wasm32"))]
+pub use profile::XaiOfflineSelectedSlot;
 pub use profile::{
     XaiCompatibilityAcceptance, XaiCompatibilityProvenance, XaiOfflineCredentialStatus,
-    XaiOfflineSelectedSlot, XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus,
-    is_subscription_coding_model_id, subscription_model_reasoning_effort_options,
-    subscription_model_supports_reasoning,
+    XaiSubscriptionIntegrationProfile, XaiSubscriptionStatus, is_subscription_coding_model_id,
+    subscription_model_reasoning_effort_options, subscription_model_supports_reasoning,
 };
 use route_authority::native_route_authority;
 
@@ -37,15 +59,21 @@ use route_authority::native_route_authority;
 use catalog::ProxyCatalogModel;
 use catalog::{CatalogResponse, valid_admitted_catalog_entries};
 pub use catalog::{XaiCatalogDiagnosticFacts, XaiNativeCatalogEntry, XaiNativeCatalogReceipt};
+#[cfg(not(target_arch = "wasm32"))]
 use login::BrowserLoginFlow;
 #[cfg(test)]
 use login::{
     BrowserCallback, oauth_callback_to_browser, parse_callback_request, xai_callback_policy,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use login::{XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin};
 #[cfg(test)]
 use refresh::xai_refresh_failure_is_retryable;
-use refresh::{RefreshForce, XaiRefreshCancelGuard, XaiRefreshHooks, XaiRevokeHooks};
+#[cfg(not(target_arch = "wasm32"))]
+use refresh::{XaiRefreshCancelGuard, XaiRefreshHooks, XaiRevokeHooks};
+
+/// Which refresh a dispatch, rejection or operator asks for.
+type RefreshForce = crate::auth::oauth_workflow::RefreshForce<CredentialGeneration>;
 
 #[cfg(test)]
 use dispatch::supergrok_generation_fingerprint;
@@ -55,22 +83,26 @@ pub(in crate::xai) use dispatch::{
     supergrok_side_request,
 };
 
+#[cfg(target_arch = "wasm32")]
+use crate::exchange::time::Instant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crate::auth::api_key::CredentialGenerationFingerprint;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::jwt::decode;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::{
     BrowserLoopbackHooks, BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks,
-    CredentialRefreshDetail, CredentialRefreshEvent, CredentialRefreshFailureClass,
-    CredentialRefreshFailureReason, CredentialRefreshObserver, CredentialRefreshPhase, FetchedJwks,
-    JwksCache, JwksResolvePolicy, LoopbackConnectionEvent, PullBodyError, bind_loopback_listener,
-    is_json_media_type, pull_claimed_body, run_browser_loopback_session, run_claimed_refresh,
+    FetchedJwks, JwksCache, JwksResolvePolicy, LoopbackConnectionEvent, PullBodyError,
+    bind_loopback_listener, pull_claimed_body, run_browser_loopback_session, run_claimed_refresh,
     run_claimed_revoke, until_deadline,
 };
 use crate::auth::oauth_workflow::{
@@ -85,12 +117,16 @@ use crate::auth::subscription_limit::{
     SubscriptionRequestClass, SubscriptionRequestGate, SubscriptionRequestPermit,
 };
 use crate::auth::{
-    AccountBinding, CallbackBinding, ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse,
-    CredentialFence, CredentialGeneration, CredentialRecord, CredentialSlotId, CredentialStatus,
-    OfflineCredentialLifecycle, PkceS256, PrivateCredentialStore, PrivateStoreError,
-    ReadyCredentialLease, RecordAge, RefreshClaim, SecretBytes, SecretString,
+    AccountBinding, CallbackBinding, CredentialFence, CredentialGeneration, CredentialSlotId,
+    CredentialStatus, OfflineCredentialLifecycle, PkceS256, RecordAge, SecretBytes, SecretString,
     generate_login_selection_epoch, valid_login_selection_epoch,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::{
+    ClaimedHttpDisposition, ClaimedHttpError, ClaimedHttpResponse, CredentialRecord,
+    PrivateCredentialStore, PrivateStoreError, ReadyCredentialLease, RefreshClaim,
+};
+use crate::exchange::family::Client;
 use crate::exchange::network_failure;
 use crate::families::responses::{
     ResponsesAuthSlot, ResponsesCredentialAuthority, ResponsesDispatchRejection,
@@ -98,13 +134,15 @@ use crate::families::responses::{
     ResponsesPreparedPhysicalRequest, ResponsesRevalidationRequest,
 };
 use crate::transport::{
-    Bytes, Client, ExchangeControl, Failure, HeaderMap, HeaderName, HeaderValue, Headers, Method,
-    Origin, Request, SensitiveBytes, StatusCode, sensitive_header_value,
+    Bytes, ExchangeControl, Failure, HeaderMap, HeaderName, HeaderValue, Headers, Method, Origin,
+    Request, SensitiveBytes, StatusCode, sensitive_header_value,
 };
 use futures_util::lock::Mutex as AsyncMutex;
+#[cfg(not(target_arch = "wasm32"))]
 use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode_header};
 #[cfg(test)]
 use plakous_model::DigestDomain;
@@ -117,6 +155,7 @@ use plakous_model::{
 use serde::de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::net::TcpListener;
 use url::Url;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -253,6 +292,24 @@ pub(in crate::xai) fn model_catalog_source_revision(model: &str) -> &'static str
     grok_enrollment(model).map_or(XAI_GROK_MODEL_CATALOG_SOURCE_REVISION, |row| {
         row.catalog_source_revision
     })
+}
+
+/// Reads route authority state off the async runtime: natively on the
+/// blocking pool, which a local store read needs; inline on wasm32, which
+/// has no blocking pool and whose custodied reads touch no store.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(clippy::unused_async, reason = "native reads await the blocking pool")
+)]
+pub(in crate::xai) async fn read_authority<T: Send + 'static>(
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RuntimeModelAuthorityError> {
+    #[cfg(target_arch = "wasm32")]
+    return Ok(read());
+    #[cfg(not(target_arch = "wasm32"))]
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|_| RuntimeModelAuthorityError::Unavailable)
 }
 
 /// The enrolled model's own per-response output ceiling, reasoning included.
@@ -403,17 +460,23 @@ struct ManagerCore {
     catalog_retries: bool,
     /// The selected slot under local custody; `None` when a custodian holds
     /// the login.
+    #[cfg(not(target_arch = "wasm32"))]
     store: Option<Arc<PrivateCredentialStore>>,
     custodied: Option<custodied::CustodiedLogin>,
     client: Client,
+    #[cfg(not(target_arch = "wasm32"))]
     catalog_observer: Option<Arc<dyn crate::transport::ExchangeObserver>>,
     acceptance: XaiCompatibilityAcceptance,
     endpoints: AuthEndpoints,
+    #[cfg(not(target_arch = "wasm32"))]
     jwks: JwksCache<Jwk>,
     refresh_flight: AsyncMutex<()>,
     catalog: Mutex<Option<CatalogReceiptCore>>,
     request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    #[cfg(not(target_arch = "wasm32"))]
     refresh_observer: Option<Arc<dyn CredentialRefreshObserver>>,
+    /// The UTC clock admission, catalog freshness and grants read.
+    clock: Arc<dyn plakous_model::Clock>,
     #[cfg(test)]
     resolution_pause: Mutex<Option<ManagerPause>>,
     #[cfg(test)]
@@ -432,6 +495,7 @@ fn headers_are_json(headers: &Headers) -> bool {
         && values.next().is_none()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn claimed_response_is_json(response: &ClaimedHttpResponse) -> bool {
     headers_are_json(response.headers())
 }
@@ -762,6 +826,7 @@ fn authorization_url(
     .map_err(|_| XaiNativeAuthError::Request)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn credential_record(
     account: AccountBinding,
     generation: CredentialGeneration,
@@ -828,6 +893,7 @@ struct StoredTokensVersion {
 /// Refuses a record in any lifecycle state whose payload a newer build wrote,
 /// then a Ready record whose payload predates [`STORED_TOKENS_VERSION`].
 /// A lease held elsewhere is not waited for; the next read names it.
+#[cfg(not(target_arch = "wasm32"))]
 fn refuse_retired_payload(
     store: &PrivateCredentialStore,
     fence: &CredentialFence,
@@ -857,6 +923,7 @@ fn refuse_retired_payload(
 
 /// A retired payload is restored (nothing was sent, and the record needs a new
 /// login rather than quarantine); any other invalid payload stays quarantined.
+#[cfg(not(target_arch = "wasm32"))]
 fn retired_or_quarantined(error: XaiNativeAuthError) -> BuildRequestFailure<XaiNativeAuthError> {
     match error {
         XaiNativeAuthError::StoredCredentialFormatRetired => BuildRequestFailure::Restore(error),
@@ -891,10 +958,7 @@ fn map_oauth_workflow_error(error: OAuthWorkflowError) -> XaiNativeAuthError {
 }
 
 fn system_unix_seconds() -> Result<u64, XaiNativeAuthError> {
-    std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .map_err(|_| XaiNativeAuthError::CompatibilityInactive)
+    crate::auth::native_auth::unix_seconds().ok_or(XaiNativeAuthError::CompatibilityInactive)
 }
 
 #[cfg(test)]
@@ -977,7 +1041,7 @@ fn usage_base_headers() -> HeaderMap {
     headers
 }
 
-#[cfg(feature = "gateway-client")]
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 /// Builds the reviewed SuperGrok billing probe.
 pub fn usage_probe() -> crate::auth::custody::ProbeRead {
     crate::auth::custody::ProbeRead::new(

@@ -3,9 +3,12 @@
 use super::{
     CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID, CLAUDE_OAUTH_KILL_SWITCH_REVISION,
     CLAUDE_OAUTH_NOTICE_REVISION, CLAUDE_OAUTH_SOURCE_REVISION, ClaudeNativeAuthError,
-    CredentialGeneration, CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle, PathBuf,
-    PrivateCredentialStore, PrivateStoreError, Timestamp, auth_profile_id, fmt,
-    validate_current_ready_record,
+    CredentialGeneration, CredentialStatus, Timestamp, fmt,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    CredentialSlotId, OfflineCredentialLifecycle, PathBuf, PrivateCredentialStore,
+    PrivateStoreError, auth_profile_id, validate_current_ready_record,
 };
 
 use crate::anthropic::oauth::{CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX, CLAUDE_OAUTH_REVIEWED_AT_UNIX};
@@ -142,10 +145,12 @@ impl ClaudeEnrolledModel {
 }
 
 /// Offline maintenance handle for one explicit Claude selected slot.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct ClaudeOfflineSelectedSlot {
     pub(super) store: PrivateCredentialStore,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ClaudeOfflineSelectedSlot {
     /// Reads the verified upstream UUID as a digest, without exposing it or credentials.
     /// Missing, non-Ready, busy or not-yet-verified UUID evidence is unknown.
@@ -229,6 +234,7 @@ impl ClaudeOfflineSelectedSlot {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl fmt::Debug for ClaudeOfflineSelectedSlot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("ClaudeOfflineSelectedSlot(<explicit credential-free maintenance>)")

@@ -35,6 +35,7 @@ impl CodexDispatchGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::families::responses::ResponsesRetrievalGuard for CodexDispatchGuard {
     fn transport_failed(&mut self, failure: crate::transport::Failure) {
         Self::transport_failed(self, failure);

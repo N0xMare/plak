@@ -2,26 +2,32 @@
 
 use super::custodied::CustodiedLogin;
 use super::{
-    AUTH_REQUEST_CAP, AccountBinding, Arc, AsyncMutex, AuthProfileId, AuthSingleFlight, Client,
-    Clock, CodexCompatibilityAcceptance, CodexCredentialStatus,
-    CodexSubscriptionIntegrationProfile, CredentialFence, CredentialRefreshObserver,
-    CredentialSlotId, CredentialStatus, Digest, DigestDomain, HeaderMap, HeaderName, HeaderValue,
-    Instant, JwksCache, JwksResolvePolicy, MAX_JWKS_NEGATIVE_KEYS, Method, Mutex,
-    NativeCodexAuthError, NativeCodexCatalogWitness, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-    PROFILE_KILLED, Path, PathBuf, PrivateCredentialStore, PrivateStoreError, ProfileEndpoints,
-    ResolvedModelDescriptor, RsaJwk, SelectedAccount, SubscriptionRequestGate,
+    AUTH_REQUEST_CAP, AccountBinding, Arc, AsyncMutex, AuthSingleFlight, Client, Clock,
+    CodexCompatibilityAcceptance, CodexCredentialStatus, CodexSubscriptionIntegrationProfile,
+    CredentialFence, CredentialRefreshObserver, CredentialStatus, Digest, DigestDomain, HeaderMap,
+    HeaderName, HeaderValue, Instant, Method, Mutex, NativeCodexAuthError,
+    NativeCodexCatalogWitness, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, PROFILE_KILLED,
+    ProfileEndpoints, ResolvedModelDescriptor, SelectedAccount, SubscriptionRequestGate,
     SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
-    SystemClock, Timestamp, USER_AGENT, execute_bounded, fmt, local_credential_status,
-    parse_stored, require_json_media_type, sensitive_header_value, usage_credential_refusal,
-    validate_profile, validate_profile_policy_at,
+    SystemClock, Timestamp, USER_AGENT, execute_bounded, fmt, require_json_media_type,
+    usage_credential_refusal, validate_profile, validate_profile_policy_at,
 };
-use crate::auth::custody::{CredentialCustodian, CredentialField, CustodySlot};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{
+    AuthProfileId, CredentialSlotId, JwksCache, JwksResolvePolicy, MAX_JWKS_NEGATIVE_KEYS, Path,
+    PathBuf, PrivateCredentialStore, PrivateStoreError, RsaJwk, local_credential_status,
+    parse_stored, sensitive_header_value,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::auth::custody::CredentialField;
+use crate::auth::custody::{CredentialCustodian, CustodySlot};
 
 /// Plak-owned credential manager for one explicit selected-account slot.
 pub struct CodexSubscriptionCredentialManager {
     pub(super) clock: Arc<dyn Clock>,
     /// The private slot under local custody; `None` when a custodian holds
     /// the login.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) store: Option<Arc<PrivateCredentialStore>>,
     pub(super) custodied: Option<Arc<CustodiedLogin>>,
     pub(super) client: Client,
@@ -30,15 +36,18 @@ pub struct CodexSubscriptionCredentialManager {
     pub(super) selected: Mutex<SelectedAccount>,
     pub(super) lifecycle: AsyncMutex<()>,
     pub(super) flights: AuthSingleFlight,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) jwks: JwksCache<RsaJwk>,
     pub(super) authority_binding: Digest,
     pub(super) request_gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) refresh_observer: Option<Arc<dyn CredentialRefreshObserver>>,
     #[cfg(test)]
     pub(super) refresh_probe_pause: Mutex<Option<super::refresh::RefreshProbePause>>,
 }
 
 impl CodexSubscriptionCredentialManager {
+    #[cfg(not(target_arch = "wasm32"))]
     /// Opens one application-selected private slot. No ambient path, home,
     /// environment, external login, or process credential is consulted.
     ///
@@ -62,6 +71,7 @@ impl CodexSubscriptionCredentialManager {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[cfg(any(test, feature = "openai-test-support"))]
     #[doc(hidden)]
     pub fn new_with_clock(
@@ -81,6 +91,7 @@ impl CodexSubscriptionCredentialManager {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn new_with_endpoints(
         slot_path: &Path,
         slot: CredentialSlotId,
@@ -102,6 +113,7 @@ impl CodexSubscriptionCredentialManager {
         Ok(manager)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn new_with_endpoints_and_policy(
         slot_path: &Path,
         slot: CredentialSlotId,
@@ -168,6 +180,7 @@ impl CodexSubscriptionCredentialManager {
     ///
     /// Rejects profile drift, expiry or kill switch, and a login the
     /// custodian reports without an account identity.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn custodied(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
@@ -175,6 +188,28 @@ impl CodexSubscriptionCredentialManager {
         acceptance: CodexCompatibilityAcceptance,
     ) -> Result<Self, NativeCodexAuthError> {
         Self::custodied_with_clock(custodian, slot, client, acceptance, Arc::new(SystemClock)).await
+    }
+
+    /// Opens the login a credential custodian holds for `slot` on a hosted
+    /// line: usage reads relay through `transport` (a credential gateway's),
+    /// whose custodian fills the credential fields; time is read from
+    /// `clock`. Login, refresh and JWKS verification stay with the custodian.
+    ///
+    /// # Errors
+    ///
+    /// As the native constructor, and `Unavailable` for a transport that is
+    /// not a gateway's.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn custodied(
+        custodian: Arc<dyn CredentialCustodian>,
+        slot: CustodySlot,
+        transport: &crate::transport::RouteTransport,
+        acceptance: CodexCompatibilityAcceptance,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, NativeCodexAuthError> {
+        let client = Client::relayed_route(transport, crate::transport::Limits::default())
+            .ok_or(NativeCodexAuthError::Unavailable)?;
+        Self::custodied_with_clock(custodian, slot, client, acceptance, clock).await
     }
 
     /// [`Self::custodied`] with an explicit clock.
@@ -196,6 +231,7 @@ impl CodexSubscriptionCredentialManager {
         )?;
         let login = CustodiedLogin::open(custodian, slot).await?;
         Ok(Self {
+            #[cfg(not(target_arch = "wasm32"))]
             store: None,
             selected: Mutex::new(SelectedAccount {
                 binding: Some(login.binding.clone()),
@@ -208,14 +244,17 @@ impl CodexSubscriptionCredentialManager {
             acceptance,
             lifecycle: AsyncMutex::new(()),
             flights: AuthSingleFlight::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             jwks: JwksCache::new(JwksResolvePolicy::codex(), MAX_JWKS_NEGATIVE_KEYS),
             request_gate: None,
+            #[cfg(not(target_arch = "wasm32"))]
             refresh_observer: None,
             #[cfg(test)]
             refresh_probe_pause: Mutex::new(None),
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// The private slot, under local custody.
     pub(super) fn store(&self) -> Result<&Arc<PrivateCredentialStore>, NativeCodexAuthError> {
         self.store.as_ref().ok_or(NativeCodexAuthError::Unavailable)
@@ -250,6 +289,7 @@ impl CodexSubscriptionCredentialManager {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Attaches a content-free claimed-refresh observer (product telemetry).
     #[must_use]
     pub fn with_credential_refresh_observer(
@@ -266,6 +306,7 @@ impl CodexSubscriptionCredentialManager {
         CodexSubscriptionIntegrationProfile
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Returns the exact explicit slot path selected by the application,
     /// under local custody.
     #[must_use]
@@ -282,6 +323,9 @@ impl CodexSubscriptionCredentialManager {
         if let Some(login) = &self.custodied {
             return Ok(login.last_status());
         }
+        #[cfg(target_arch = "wasm32")]
+        return Err(NativeCodexAuthError::Unavailable);
+        #[cfg(not(target_arch = "wasm32"))]
         local_credential_status(self.store()?)
     }
 
@@ -294,15 +338,20 @@ impl CodexSubscriptionCredentialManager {
         if let Some(login) = &self.custodied {
             return login.last_access_expires_at();
         }
-        let store = self.store()?;
-        let fence = store
-            .load()
-            .map_err(|_| NativeCodexAuthError::Store)?
-            .ok_or(NativeCodexAuthError::Unavailable)?;
-        let lease = store
-            .acquire_ready(&fence)
-            .map_err(|_| NativeCodexAuthError::Unavailable)?;
-        Ok(parse_stored(lease.payload())?.access_expires_at)
+        #[cfg(target_arch = "wasm32")]
+        return Err(NativeCodexAuthError::Unavailable);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let store = self.store()?;
+            let fence = store
+                .load()
+                .map_err(|_| NativeCodexAuthError::Store)?
+                .ok_or(NativeCodexAuthError::Unavailable)?;
+            let lease = store
+                .acquire_ready(&fence)
+                .map_err(|_| NativeCodexAuthError::Unavailable)?;
+            Ok(parse_stored(lease.payload())?.access_expires_at)
+        }
     }
 
     /// Performs exactly one read-only Codex subscription usage request.
@@ -330,119 +379,125 @@ impl CodexSubscriptionCredentialManager {
         if let Some(login) = &self.custodied {
             return self.custodied_usage(login, deadline).await;
         }
-        // Every refusal before the HTTP exchange is local and is named as such:
-        // a held lifecycle or store lease is `Busy`, a non-Ready record is its
-        // exact `CredentialState`, and unsafe storage is `LocalState`. Only the
-        // bounded exchange below may report `Transport`.
-        let Ok(_lifecycle) = self.lifecycle.try_lock() else {
-            return unavailable(SubscriptionUsageUnavailable::Busy);
-        };
-        let fence = match self.try_load_fence().await {
-            Ok(fence) => fence,
-            Err(NativeCodexAuthError::Unavailable) => {
-                return unavailable(SubscriptionUsageUnavailable::NotConnected);
-            }
-            Err(NativeCodexAuthError::StoreBusy) => {
+        #[cfg(target_arch = "wasm32")]
+        return unavailable(SubscriptionUsageUnavailable::NotConnected);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Every refusal before the HTTP exchange is local and is named as such:
+            // a held lifecycle or store lease is `Busy`, a non-Ready record is its
+            // exact `CredentialState`, and unsafe storage is `LocalState`. Only the
+            // bounded exchange below may report `Transport`.
+            let Ok(_lifecycle) = self.lifecycle.try_lock() else {
                 return unavailable(SubscriptionUsageUnavailable::Busy);
-            }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-        };
-        if fence.status() == CredentialStatus::RefreshOutcomeUnknown {
-            match self.refresh_outcome_settled(fence.clone()).await {
-                Ok(true) => {}
-                Ok(false) => return unavailable(SubscriptionUsageUnavailable::Busy),
+            };
+            let fence = match self.try_load_fence().await {
+                Ok(fence) => fence,
+                Err(NativeCodexAuthError::Unavailable) => {
+                    return unavailable(SubscriptionUsageUnavailable::NotConnected);
+                }
+                Err(NativeCodexAuthError::StoreBusy) => {
+                    return unavailable(SubscriptionUsageUnavailable::Busy);
+                }
                 Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+            };
+            if fence.status() == CredentialStatus::RefreshOutcomeUnknown {
+                match self.refresh_outcome_settled(fence.clone()).await {
+                    Ok(true) => {}
+                    Ok(false) => return unavailable(SubscriptionUsageUnavailable::Busy),
+                    Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+                }
             }
-        }
-        if let Some(reason) = usage_credential_refusal(fence.status()) {
-            return unavailable(reason);
-        }
-        let lease = match self.try_acquire_ready_lease(fence.clone()).await {
-            Ok(Some(lease)) => lease,
-            Ok(None) => return unavailable(SubscriptionUsageUnavailable::Busy),
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
-        };
-        let credential = match parse_stored(lease.payload()) {
-            Ok(credential) => credential,
-            Err(NativeCodexAuthError::WrittenByNewerBuild) => {
+            if let Some(reason) = usage_credential_refusal(fence.status()) {
+                return unavailable(reason);
+            }
+            let lease = match self.try_acquire_ready_lease(fence.clone()).await {
+                Ok(Some(lease)) => lease,
+                Ok(None) => return unavailable(SubscriptionUsageUnavailable::Busy),
+                Err(_) => return unavailable(SubscriptionUsageUnavailable::LocalState),
+            };
+            let credential = match parse_stored(lease.payload()) {
+                Ok(credential) => credential,
+                Err(NativeCodexAuthError::WrittenByNewerBuild) => {
+                    return unavailable(SubscriptionUsageUnavailable::CredentialState(
+                        SubscriptionUsageCredentialState::WrittenByNewerBuild,
+                    ));
+                }
+                Err(_) => {
+                    return unavailable(SubscriptionUsageUnavailable::CredentialState(
+                        SubscriptionUsageCredentialState::LoginRequired,
+                    ));
+                }
+            };
+            if credential.access_expires_at <= self.clock.now().seconds() {
                 return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::WrittenByNewerBuild,
+                    SubscriptionUsageCredentialState::RefreshRequired,
                 ));
             }
-            Err(_) => {
-                return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                    SubscriptionUsageCredentialState::LoginRequired,
-                ));
+            if lease.fence() != fence
+                || fence.account_binding().as_str() != credential.account_id
+                || self.selected_account().as_ref() != Ok(fence.account_binding())
+            {
+                return unavailable(SubscriptionUsageUnavailable::AccountChanged);
             }
-        };
-        if credential.access_expires_at <= self.clock.now().seconds() {
-            return unavailable(SubscriptionUsageUnavailable::CredentialState(
-                SubscriptionUsageCredentialState::RefreshRequired,
-            ));
-        }
-        if lease.fence() != fence
-            || fence.account_binding().as_str() != credential.account_id
-            || self.selected_account().as_ref() != Ok(fence.account_binding())
-        {
-            return unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        }
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("accept"),
-            HeaderValue::from_static("application/json"),
-        );
-        let bearer = CredentialField::bearer(credential.access_token.as_bytes());
-        let Ok(authorization) = sensitive_header_value(bearer.into_header_bytes()) else {
-            return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
-        };
-        let account = CredentialField::exact(credential.account_id.as_bytes().to_vec());
-        let Ok(account) = sensitive_header_value(account.into_header_bytes()) else {
-            return unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        };
-        headers.insert(HeaderName::from_static("authorization"), authorization);
-        headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
-        headers.insert(
-            HeaderName::from_static("user-agent"),
-            HeaderValue::from_static(USER_AGENT),
-        );
-        let reply = match execute_bounded(
-            &self.client,
-            &self.endpoints.chatgpt_origin,
-            Method::GET,
-            crate::openai::subscription_usage::CODEX_SUBSCRIPTION_USAGE_PATH,
-            headers,
-            Vec::new(),
-            deadline,
-        )
-        .await
-        {
-            Ok(reply) => reply,
-            Err(NativeCodexAuthError::Transport(cause)) => {
-                return unavailable(SubscriptionUsageUnavailable::Transport(cause));
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                HeaderName::from_static("accept"),
+                HeaderValue::from_static("application/json"),
+            );
+            let bearer = CredentialField::bearer(credential.access_token.as_bytes());
+            let Ok(authorization) = sensitive_header_value(bearer.into_header_bytes()) else {
+                return unavailable(SubscriptionUsageUnavailable::InvalidResponse);
+            };
+            let account = CredentialField::exact(credential.account_id.as_bytes().to_vec());
+            let Ok(account) = sensitive_header_value(account.into_header_bytes()) else {
+                return unavailable(SubscriptionUsageUnavailable::AccountChanged);
+            };
+            headers.insert(HeaderName::from_static("authorization"), authorization);
+            headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
+            headers.insert(
+                HeaderName::from_static("user-agent"),
+                HeaderValue::from_static(USER_AGENT),
+            );
+            let reply = match execute_bounded(
+                &self.client,
+                &self.endpoints.chatgpt_origin,
+                Method::GET,
+                crate::openai::subscription_usage::CODEX_SUBSCRIPTION_USAGE_PATH,
+                headers,
+                Vec::new(),
+                deadline,
+            )
+            .await
+            {
+                Ok(reply) => reply,
+                Err(NativeCodexAuthError::Transport(cause)) => {
+                    return unavailable(SubscriptionUsageUnavailable::Transport(cause));
+                }
+                Err(_) => return unavailable(SubscriptionUsageUnavailable::Transport(None)),
+            };
+            let observed_at = Timestamp::new(self.clock.now().seconds(), 0)
+                .unwrap_or_else(|_| unreachable!("system epoch is a valid timestamp"));
+            if let Some(reason) = usage_reply_refusal(&reply) {
+                return SubscriptionUsageRead::Unavailable {
+                    observed_at,
+                    reason,
+                };
             }
-            Err(_) => return unavailable(SubscriptionUsageUnavailable::Transport(None)),
-        };
-        let observed_at = Timestamp::new(self.clock.now().seconds(), 0)
-            .unwrap_or_else(|_| unreachable!("system epoch is a valid timestamp"));
-        if let Some(reason) = usage_reply_refusal(&reply) {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason,
-            };
+            // The lease retains the exact Ready record and its cross-process
+            // shared lock through this observation. Reopening the credential file
+            // here would recursively contend on that same inode; the lifecycle
+            // guard and selected-account check cover this manager while the lease
+            // fences replacement, refresh, logout, and revoke elsewhere.
+            if lease.fence() != fence
+                || self.selected_account().as_ref() != Ok(fence.account_binding())
+            {
+                return SubscriptionUsageRead::Unavailable {
+                    observed_at,
+                    reason: SubscriptionUsageUnavailable::AccountChanged,
+                };
+            }
+            decoded_usage(&reply.body, observed_at)
         }
-        // The lease retains the exact Ready record and its cross-process
-        // shared lock through this observation. Reopening the credential file
-        // here would recursively contend on that same inode; the lifecycle
-        // guard and selected-account check cover this manager while the lease
-        // fences replacement, refresh, logout, and revoke elsewhere.
-        if lease.fence() != fence || self.selected_account().as_ref() != Ok(fence.account_binding())
-        {
-            return SubscriptionUsageRead::Unavailable {
-                observed_at,
-                reason: SubscriptionUsageUnavailable::AccountChanged,
-            };
-        }
-        decoded_usage(&reply.body, observed_at)
     }
 
     /// The usage read of a custodied login: the same request, its

@@ -29,7 +29,9 @@ auth = [
     "dep:secrecy", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle",
     "dep:thiserror", "dep:url", "dep:zeroize",
 ]
-auth-refresh = ["auth", "transport", "tokio/io-util", "tokio/net", "tokio/rt", "tokio/time"]
+# Native tokio always carries `net` (target table below); wasm32 builds the
+# custodied subscription surface without local refresh, sockets or JWKS.
+auth-refresh = ["auth", "transport", "tokio/io-util", "tokio/rt", "tokio/time"]
 auth-jwt = ["auth-refresh", "dep:jsonwebtoken", "dep:ring"]
 auth-gateway = ["auth", "gateway-client"]
 gateway-protocol = ["dep:base64", "dep:serde", "dep:serde_json", "dep:zeroize"]
@@ -53,11 +55,11 @@ chat-completions = [
 anthropic = ["auth", "messages", "dep:time", "tokio/rt", "tokio/time"]
 anthropic-native-auth = ["anthropic", "auth-refresh"]
 openai = ["responses"]
-openai-native-auth = ["openai", "auth-jwt", "tokio/io-util", "tokio/macros", "tokio/net"]
+openai-native-auth = ["openai", "auth-jwt", "tokio/io-util", "tokio/macros"]
 openai-compat = ["auth", "chat-completions"]
 openrouter = ["responses", "messages", "chat-completions"]
 xai = ["responses", "dep:time", "dep:tracing"]
-xai-native-auth = ["xai", "auth-jwt", "futures-util/async-await", "tokio/io-util", "tokio/net"]
+xai-native-auth = ["xai", "auth-jwt", "futures-util/async-await", "tokio/io-util"]
 
 # Repository-only seams; do not select providers on their own.
 fault-injection = ["transport", "tokio/io-util"]
@@ -74,9 +76,7 @@ futures-util = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 httpdate = { workspace = true, optional = true }
-jsonwebtoken = { workspace = true, optional = true }
 plakous-model = { workspace = true, optional = true }
-ring = { workspace = true, optional = true }
 secrecy = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
@@ -102,6 +102,8 @@ http-body = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, features = ["client", "http1", "http2"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
+jsonwebtoken = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs", "process"], optional = true }
 rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"], optional = true }

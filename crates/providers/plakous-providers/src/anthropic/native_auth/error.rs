@@ -1,6 +1,8 @@
 //! Redaction-safe native Claude OAuth errors.
 
-use super::{Error, PrivateStoreError};
+use super::Error;
+#[cfg(not(target_arch = "wasm32"))]
+use super::PrivateStoreError;
 
 /// Redaction-safe native Claude OAuth failure.
 #[derive(Debug, Error)]
@@ -65,6 +67,7 @@ pub enum ClaudeNativeAuthError {
     #[error(transparent)]
     CredentialValue(#[from] crate::auth::CredentialValueError),
     /// Private selected-slot storage failed.
+    #[cfg(not(target_arch = "wasm32"))]
     #[error(transparent)]
     Store(#[from] PrivateStoreError),
     /// Fixed request construction failed.

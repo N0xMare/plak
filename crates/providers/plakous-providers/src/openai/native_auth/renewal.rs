@@ -235,23 +235,28 @@ impl CodexReceiptRenewal {
         if let Some(login) = &self.source.manager.custodied {
             return self.custodied_ready_selection(login, &expected).await;
         }
-        let renewal = self.clone();
-        let fence = tokio::task::spawn_blocking(move || renewal.read_ready_fence(&expected))
-            .await
-            .map_err(|_| RuntimeModelAuthorityError::Unavailable)??;
-        let lease = self
-            .source
-            .manager
-            .acquire_ready_lease(fence)
-            .await
-            .map_err(renewal_error)?;
-        let stored = super::parse_stored(lease.payload()).map_err(renewal_error)?;
-        credential_selection_epoch(
-            stale.account_binding(),
-            stale.credential_authority_binding(),
-            &stored.selection_epoch,
-        )
-        .map_err(|_| RuntimeModelAuthorityError::Invalid)
+        #[cfg(target_arch = "wasm32")]
+        return Err(RuntimeModelAuthorityError::Invalid);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let renewal = self.clone();
+            let fence = tokio::task::spawn_blocking(move || renewal.read_ready_fence(&expected))
+                .await
+                .map_err(|_| RuntimeModelAuthorityError::Unavailable)??;
+            let lease = self
+                .source
+                .manager
+                .acquire_ready_lease(fence)
+                .await
+                .map_err(renewal_error)?;
+            let stored = super::parse_stored(lease.payload()).map_err(renewal_error)?;
+            credential_selection_epoch(
+                stale.account_binding(),
+                stale.credential_authority_binding(),
+                &stored.selection_epoch,
+            )
+            .map_err(|_| RuntimeModelAuthorityError::Invalid)
+        }
     }
 
     /// The custodied counterpart of [`Self::read_ready_fence`] and the
@@ -286,6 +291,7 @@ impl CodexReceiptRenewal {
         Ok(ready.selection_epoch)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn read_ready_fence(
         &self,
         expected: &CredentialFence,
@@ -486,6 +492,9 @@ pub(super) fn validate_catalog_fence(
 ) -> Result<(), NativeCodexAuthError> {
     let current = match &manager.custodied {
         Some(login) => login.last_fence()?,
+        #[cfg(target_arch = "wasm32")]
+        None => return Err(NativeCodexAuthError::Unavailable),
+        #[cfg(not(target_arch = "wasm32"))]
         None => manager
             .store()?
             .load()

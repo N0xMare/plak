@@ -19,12 +19,20 @@ use crate::auth::custody::{
 };
 use zeroize::Zeroizing;
 
-use super::custody::{CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_DEVICE_ID_IDENTITY};
 use super::{AccountBinding, ClaudeNativeAuthError, ClaudeSubscriptionStatus};
+
+/// The wire-identity keys a Claude request body carries (`metadata.user_id`).
+pub const CLAUDE_ACCOUNT_UUID_IDENTITY: &str = "claude_account_uuid";
+/// The per-install client device id key.
+pub const CLAUDE_DEVICE_ID_IDENTITY: &str = "claude_device_id";
 
 /// The credential a Claude OAuth request carries in `authorization`.
 pub(in crate::anthropic) enum ClaudeOAuthAccess {
     /// The stored access token, under local custody.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(dead_code, reason = "wasm32 builds only custodied logins")
+    )]
     Token(String),
     /// The custodian's exact header value for the attempt's fence.
     Custodied(Arc<Zeroizing<Vec<u8>>>),
@@ -184,6 +192,7 @@ impl ClaudeCustodiedLogin {
     }
 
     /// The kept field, for a control-plane read.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn field(&self) -> Option<CustodiedField> {
         self.ready().ok().and_then(|(_, field)| field)
     }

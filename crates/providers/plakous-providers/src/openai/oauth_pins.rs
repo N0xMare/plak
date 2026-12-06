@@ -12,6 +12,7 @@ const CODEX_LOOPBACK_PORTS: &[u16] = &[1455, 1457];
 pub(in crate::openai) const CODEX_ORIGINATOR: &str = "plak";
 
 /// Extra authorization-URL pairs of the Codex browser login, in wire order.
+#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::openai) const CODEX_AUTHORIZE_EXTRA_PAIRS: &[(&str, &str)] = &[
     ("id_token_add_organizations", "true"),
     ("codex_cli_simplified_flow", "true"),

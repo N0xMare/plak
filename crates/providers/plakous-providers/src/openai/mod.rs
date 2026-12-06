@@ -72,7 +72,7 @@ pub use api_models::{
     OpenAiApiModel, OpenAiApiModelStatus, OpenAiListedModel, accept_openai_listed_models,
     openai_api_bundled_listing, openai_api_key_fingerprint, openai_api_models,
 };
-#[cfg(feature = "openai-native-auth")]
+#[cfg(all(feature = "openai-native-auth", not(target_arch = "wasm32")))]
 pub use codex_search::CodexRetrieval;
 #[cfg(not(target_arch = "wasm32"))]
 pub use codex_search::{
@@ -95,7 +95,7 @@ pub use config::{
 };
 pub use error::{ErrorPhase, MAX_PROVIDER_REQUEST_ID_BYTES, OpenAiError, RetryClass};
 pub use hosted_support::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
-#[cfg(feature = "openai-native-auth")]
+#[cfg(all(feature = "openai-native-auth", not(target_arch = "wasm32")))]
 pub use images::CodexImages;
 #[cfg(not(target_arch = "wasm32"))]
 pub use images::{
@@ -110,15 +110,17 @@ pub use model::{
     OpenAiPlatformResolveError, StandardOpenAiHttpBuildError, StandardOpenAiHttpConfig,
     compile_openai_platform_configuration, openai_platform_request_policy,
 };
+#[cfg(all(feature = "openai-native-auth", not(target_arch = "wasm32")))]
+pub use native_auth::{
+    CodexBrowserLogin, CodexDeviceAuthorization, CodexDeviceLogin, CodexSubscriptionLocalAdmin,
+};
 #[cfg(feature = "openai-native-auth")]
 pub use native_auth::{
-    CodexBrowserLogin, CodexCatalogApiSupport, CodexCatalogCapacityFacts, CodexCatalogEntry,
-    CodexCatalogServiceTier, CodexCatalogToolMode, CodexCatalogVisibility,
-    CodexCompatibilityAcceptance, CodexCredentialStatus, CodexDeviceAuthorization,
-    CodexDeviceLogin, CodexModelCatalog, CodexModelResolutionEvidence, CodexModelResolver,
-    CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile,
-    CodexSubscriptionLocalAdmin, NativeCodexAuthError, RELEASE_ENROLLED_CODEX_MODELS,
-    SubscriptionIntegrationProvenance, release_enrolled_codex_model,
+    CodexCatalogApiSupport, CodexCatalogCapacityFacts, CodexCatalogEntry, CodexCatalogServiceTier,
+    CodexCatalogToolMode, CodexCatalogVisibility, CodexCompatibilityAcceptance,
+    CodexCredentialStatus, CodexModelCatalog, CodexModelResolutionEvidence, CodexModelResolver,
+    CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile, NativeCodexAuthError,
+    RELEASE_ENROLLED_CODEX_MODELS, SubscriptionIntegrationProvenance, release_enrolled_codex_model,
     release_enrolled_codex_tool_mode,
 };
 #[cfg(not(target_arch = "wasm32"))]

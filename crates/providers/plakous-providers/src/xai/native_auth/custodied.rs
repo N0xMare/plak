@@ -19,17 +19,50 @@ use crate::auth::custody::{
     RefreshRequest,
 };
 
-use super::custody::{
-    SELECTION_DOMAIN, SUPERGROK_AUTHORITY_ID_IDENTITY, SUPERGROK_SELECTION_EPOCH_IDENTITY,
-    SUPERGROK_SUBJECT_IDENTITY, grok_subscription_bindings, identity,
-};
 use super::{
     ACCESS_REFRESH_LEAD_SECONDS, AccountBinding, Arc, CatalogReceiptCore, CatalogRenewal,
-    CredentialFence, CredentialStatus, HeaderValue, ManagerCore, PrivateCredentialStore,
-    RefreshForce, XaiNativeAuthError, XaiSubscriptionStatus, access_needs_refresh, auth_profile_id,
-    route_credential_authority_id, sensitive_header_value, system_unix_seconds,
+    CredentialFence, CredentialStatus, HeaderValue, ManagerCore, RefreshForce, XaiNativeAuthError,
+    XaiSubscriptionStatus, access_needs_refresh, auth_profile_id, sensitive_header_value,
     valid_login_selection_epoch,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{PrivateCredentialStore, route_credential_authority_id};
+
+pub(super) const SELECTION_DOMAIN: &[u8] = b"plak.custody.grok-selection.v1";
+
+/// The wire-identity key of the login's raw selection epoch, which a
+/// SuperGrok route binds a session to (non-secret identity).
+pub const SUPERGROK_SELECTION_EPOCH_IDENTITY: &str = "grok_selection_epoch";
+/// The wire-identity key of the account subject the catalog and billing
+/// reads carry as `x-userid` (non-secret identity).
+pub const SUPERGROK_SUBJECT_IDENTITY: &str = "grok_subject";
+/// The wire-identity key of the route credential-authority id the custodian
+/// computed over its own store, which a SuperGrok route binds a session to
+/// (non-secret identity).
+pub const SUPERGROK_AUTHORITY_ID_IDENTITY: &str = "grok_authority_id";
+
+/// The account and credential-authority bindings the SuperGrok route binds a
+/// session to, for a stored `account` under its route `authority`.
+pub(super) fn grok_subscription_bindings(
+    account: &str,
+    authority: &str,
+) -> Option<(plakous_model::Digest, plakous_model::Digest)> {
+    let identity = crate::xai::XaiRouteIdentity::new(
+        crate::xai::XaiRouteKind::GrokSubscription,
+        crate::xai::XaiOrigin::new(crate::xai::SUPERGROK_RESPONSES_ORIGIN).ok()?,
+        crate::xai::XaiAccessMode::GrokSubscriptionOAuth,
+        &crate::xai::XaiCredentialBinding::grok_subscription(account, authority).ok()?,
+    )
+    .ok()?;
+    Some((
+        identity.account_binding(),
+        identity.credential_authority_binding(),
+    ))
+}
+
+pub(super) fn identity(digest: plakous_model::Digest) -> IdentityDigest {
+    IdentityDigest::from_bytes(*digest.bytes())
+}
 
 /// The Ready state of a custodied login, as one prepared request uses it.
 pub(super) struct CustodiedReady {
@@ -235,11 +268,18 @@ impl CustodiedLogin {
 }
 
 impl ManagerCore {
+    /// The current Unix time on this manager's clock.
+    pub(super) fn unix_now(&self) -> u64 {
+        self.clock.now().seconds()
+    }
+
     /// The selected slot, under local custody.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn store(&self) -> Result<&PrivateCredentialStore, XaiNativeAuthError> {
         self.store.as_deref().ok_or(XaiNativeAuthError::Custodied)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn store_arc(&self) -> Result<Arc<PrivateCredentialStore>, XaiNativeAuthError> {
         self.store
             .as_ref()
@@ -250,6 +290,7 @@ impl ManagerCore {
     /// The route credential-authority id: computed over the local slot, or
     /// the custodian's, which it computed over its own.
     pub(super) fn authority_id(&self) -> Result<String, XaiNativeAuthError> {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &self.store {
             return Ok(route_credential_authority_id(
                 store.profile_id().as_str(),
@@ -304,7 +345,7 @@ impl ManagerCore {
         {
             return Err(XaiNativeAuthError::SelectionChanged);
         }
-        let requested_at = system_unix_seconds()?;
+        let requested_at = self.unix_now();
         let response = self
             .get_with(
                 self.endpoints.catalog(),
@@ -434,7 +475,7 @@ impl ManagerCore {
             reject("native.route_current.stored_selection");
             return Err(XaiNativeAuthError::SelectionChanged);
         }
-        let now = system_unix_seconds().inspect_err(|_| reject("native.route_current.clock"))?;
+        let now = self.unix_now();
         let active = self
             .active_catalog_receipt(fence, &ready.selection_epoch, now)
             .inspect_err(|_| reject("native.route_current.catalog"))?;
@@ -463,7 +504,7 @@ impl ManagerCore {
         {
             return Err(crate::xai::XaiAuthError::BindingMismatch);
         }
-        let now = system_unix_seconds().map_err(|_| crate::xai::XaiAuthError::CredentialSource)?;
+        let now = self.unix_now();
         let active = self
             .active_catalog_receipt(&ready.fence, &ready.selection_epoch, now)
             .map_err(|_| crate::xai::XaiAuthError::BindingMismatch)?;

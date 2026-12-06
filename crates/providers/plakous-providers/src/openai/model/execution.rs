@@ -38,6 +38,7 @@ impl LanguageModel for OpenAiLanguageModel {
             .await
         })
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         let origin = crate::transport::Origin::parse(
             self.current_target().ok()?.target.route().origin().as_str(),
@@ -447,7 +448,7 @@ impl LanguageModel for OpenAiLanguageModel {
                         .map_err(plakous_model::ModelError::from)?
                         .service,
                 );
-                let now = std::time::Instant::now();
+                let now = crate::exchange::time::Instant::now();
                 let deadline = now.checked_add(config.operation_timeout()).unwrap_or(now);
                 start_prepared_responses_model_call(
                     prepared_execution,
