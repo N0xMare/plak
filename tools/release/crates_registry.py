@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from graphlib import TopologicalSorter
 from pathlib import Path
 from urllib.error import HTTPError
@@ -51,6 +53,51 @@ def indexed(name: str, version: str) -> bool:
         return False
 
 
+def rehearse(parser: argparse.ArgumentParser, packages: list[dict], target: Path) -> None:
+    # Cargo keys the overlay's unpacked sources and its registry-package fingerprints by
+    # name and version only, so a reused CARGO_HOME or target directory verifies against a
+    # stale cohort once any rehearsal has packaged the same version. A fresh target
+    # directory and a scratch CARGO_HOME that shares only the immutable registry cache keep
+    # every verification on the cohort packaged by this run.
+    target = target / "crates-rehearsal"
+    shutil.rmtree(target, ignore_errors=True)
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    with tempfile.TemporaryDirectory(prefix="crates-rehearsal-") as scratch:
+        home = Path(scratch)
+        for entry in ("config.toml", "config", "git", "registry/index", "registry/cache"):
+            if (cargo_home / entry).exists():
+                (home / entry).parent.mkdir(parents=True, exist_ok=True)
+                (home / entry).symlink_to(cargo_home / entry)
+        sources = home / "registry/src"
+        sources.mkdir(parents=True)
+        # Overlay sources are unpacked under a fresh name; published dependencies reuse theirs.
+        for source in (cargo_home / "registry/src").glob("index.*"):
+            (sources / source.name).symlink_to(source)
+        # A single invocation stages the selected crates in Cargo's local registry overlay,
+        # then builds the extracted archives against that overlay, not workspace paths.
+        subprocess.run(
+            [
+                "cargo",
+                "package",
+                "--offline",
+                "--locked",
+                "--allow-dirty",
+                "--all-features",
+                "--target-dir",
+                str(target),
+                *(arg for pkg in packages for arg in ("-p", pkg["name"])),
+            ],
+            cwd=ROOT,
+            env=dict(os.environ, CARGO_HOME=str(home)),
+            check=True,
+        )
+    for pkg in packages:
+        archive = target / "package" / f"{pkg['name']}-{pkg['version']}.crate"
+        size = archive.stat().st_size
+        if size > MAX_CRATE_BYTES:
+            parser.exit(1, f"{archive.name}: {size} bytes exceeds crates.io's 10 MiB limit\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -67,27 +114,7 @@ def main() -> None:
     if not packages:
         parser.error("no publishable workspace packages")
     if not args.publish:
-        # A single invocation stages the selected crates in Cargo's local registry overlay,
-        # then builds the extracted archives against that overlay, not workspace paths.
-        subprocess.run(
-            [
-                "cargo",
-                "package",
-                "--offline",
-                "--locked",
-                "--allow-dirty",
-                "--all-features",
-                *(arg for pkg in packages for arg in ("-p", pkg["name"])),
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        archive_dir = Path(metadata["target_directory"]) / "package"
-        for pkg in packages:
-            archive = archive_dir / f"{pkg['name']}-{pkg['version']}.crate"
-            size = archive.stat().st_size
-            if size > MAX_CRATE_BYTES:
-                parser.exit(1, f"{archive.name}: {size} bytes exceeds crates.io's 10 MiB limit\n")
+        rehearse(parser, packages, Path(metadata["target_directory"]))
         return
     version = next(pkg["version"] for pkg in packages if pkg["name"] == "plakous")
     tag = f"v{version}"

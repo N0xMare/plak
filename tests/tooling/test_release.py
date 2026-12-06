@@ -931,27 +931,79 @@ class CratesRegistryTests(unittest.TestCase):
         ).encode()
 
     def test_rehearsal_accepts_dirty_sources_and_checks_compressed_archive_sizes(self) -> None:
-        package_dir = self.target / "package"
-        package_dir.mkdir()
+        package_dir = self.target / "crates-rehearsal/package"
         archive = package_dir / f"plakous-{VERSION}.crate"
-        (package_dir / "vendor-1.2.3.crate").touch()
+        size = crates_registry.MAX_CRATE_BYTES
+
+        def package(command: list[str], **_: object) -> None:
+            package_dir.mkdir(parents=True)
+            (package_dir / "vendor-1.2.3.crate").touch()
+            with archive.open("wb") as stream:
+                stream.truncate(size)
+
         with (
             patch.object(sys, "argv", ["crates_registry.py"]),
             patch.object(crates_registry.subprocess, "check_output", return_value=self.metadata),
-            patch.object(crates_registry.subprocess, "run") as cargo,
+            patch.object(crates_registry.subprocess, "run", side_effect=package) as cargo,
             patch.object(sys, "stderr"),
         ):
-            with archive.open("wb") as stream:
-                stream.truncate(crates_registry.MAX_CRATE_BYTES)
             crates_registry.main()
             command = cargo.call_args.args[0]
             self.assertEqual(command[:2], ["cargo", "package"])
             self.assertIn("--allow-dirty", command)
-            with archive.open("ab") as stream:
-                stream.write(b"x")
+            size += 1
             with self.assertRaises(SystemExit) as failure:
                 crates_registry.main()
             self.assertEqual(failure.exception.code, 1)
+
+    def test_rehearsal_never_reuses_cargo_state_keyed_by_published_versions(self) -> None:
+        # Cargo reuses unpacked overlay sources and registry-package fingerprints by name and
+        # version, so a rerun at an already packaged version must start from neither.
+        cargo_home = self.target / "cargo-home"
+        for entry in ("registry/index", "registry/cache", "registry/src/index.crates.io-x", "git"):
+            (cargo_home / entry).mkdir(parents=True)
+        (cargo_home / "config.toml").touch()
+        (cargo_home / "credentials.toml").touch()
+        stale = cargo_home / "registry/src/-overlay/plakous-0.0.2"
+        stale.mkdir(parents=True)
+        rehearsal = self.target / "crates-rehearsal"
+        (rehearsal / "debug").mkdir(parents=True)
+        seen: dict[str, object] = {}
+
+        def package(command: list[str], *, env: dict[str, str], **_: object) -> None:
+            home = pathlib.Path(env["CARGO_HOME"])
+            seen["target"] = command[command.index("--target-dir") + 1]
+            seen["stale target"] = (rehearsal / "debug").exists()
+            seen["home"] = sorted(
+                str(path.relative_to(home)) for path in home.rglob("*") if path.is_symlink()
+            )
+            seen["src"] = sorted(path.name for path in (home / "registry/src").iterdir())
+            package_dir = rehearsal / "package"
+            package_dir.mkdir(parents=True)
+            for name in (f"plakous-{VERSION}", "vendor-1.2.3"):
+                (package_dir / f"{name}.crate").touch()
+
+        with (
+            patch.object(sys, "argv", ["crates_registry.py"]),
+            patch.dict(os.environ, {"CARGO_HOME": str(cargo_home)}),
+            patch.object(crates_registry.subprocess, "check_output", return_value=self.metadata),
+            patch.object(crates_registry.subprocess, "run", side_effect=package),
+        ):
+            crates_registry.main()
+        self.assertEqual(seen["target"], str(rehearsal))
+        self.assertFalse(seen["stale target"])
+        self.assertEqual(
+            seen["home"],
+            [
+                "config.toml",
+                "git",
+                "registry/cache",
+                "registry/index",
+                "registry/src/index.crates.io-x",
+            ],
+        )
+        self.assertEqual(seen["src"], ["index.crates.io-x"])
+        self.assertTrue(stale.exists())
 
     def test_publish_requires_the_exact_final_facade_tag(self) -> None:
         for tag in ("", f"v{VERSION}-rc.1", "v9.9.9"):
