@@ -1,22 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
-import { ObjectKind, TreeBinding, admit_object, initSync } from "./plakd_cloudflare.js";
+import { LineObject, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 import { alarmHost, objectStub, sqlHost } from "./adapters.mjs";
+import { installGatewayBinding } from "./gateway.mjs";
 import { serveIngress } from "./src/ingress.mjs";
 export { Home } from "./src/home.mjs";
 
 /** @typedef {{kind: "admitted", revision: bigint, generation: bigint}} Admitted */
 /** @typedef {{kind: "retry_later", revision: bigint, supportedRevision: bigint}} RetryLater */
 /** @typedef {Admitted | RetryLater} Admission */
-/** @typedef {RetryLater | {kind: "unsupported"}} StubReply */
 /** @typedef {{src: string, dst: string}} Stream */
 /** @typedef {{proto: number, stream: Stream, seq: number, msg_id: string, expect: unknown, body: unknown}} Envelope */
-
-/** @returns {Admission} */
-function admit(storage, objectKind) {
-    initSync({ module: wasm });
-    return admissionReply(admit_object(sqlHost(storage), objectKind));
-}
 
 function admissionReply(result) {
     try {
@@ -27,26 +21,6 @@ function admissionReply(result) {
     } finally {
         result.free();
     }
-}
-
-class HostedObject extends DurableObject {
-    #ready;
-
-    constructor(ctx, env, objectKind) {
-        super(ctx, env);
-        this.#ready = ctx.blockConcurrencyWhile(async () => admit(ctx.storage, objectKind));
-    }
-
-    /** @returns {Promise<Admission>} */
-    admission() {
-        return this.#ready;
-    }
-}
-
-/** @returns {Promise<StubReply>} */
-async function unsupported(object) {
-    const admission = await object.admission();
-    return admission.kind === "retry_later" ? admission : { kind: "unsupported" };
 }
 
 export class Tree extends DurableObject {
@@ -203,11 +177,160 @@ export class Tree extends DurableObject {
     }
 }
 
-export class Line extends HostedObject {
-    constructor(ctx, env) { super(ctx, env, ObjectKind.Line); }
+let gatewayInstalled = false;
 
-    /** @param {Stream} stream @param {Envelope[]} batch */
-    deliver(stream, batch) { return unsupported(this); }
+// The deployment binding is installed once per isolate, never from request data.
+function useGateway(binding) {
+    if (binding !== undefined && !gatewayInstalled) {
+        installGatewayBinding(binding);
+        gatewayInstalled = true;
+    }
+}
+
+function treeStub(env, dst) {
+    if (!dst.startsWith("tree:")) throw new Error("line facts go only to the owning tree");
+    return objectStub(env.TREE, dst);
+}
+
+// An alarm activation may carry only the opaque platform id; a created line
+// recorded its own identity.
+function lineKey(ctx) {
+    const name = ctx.id.name;
+    if (name !== undefined) {
+        if (!name.startsWith("line:")) throw new Error("invalid line object name");
+        return name;
+    }
+    const { sql } = ctx.storage;
+    const created = [...sql.exec("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='line_state'")];
+    const row = created.length === 0 ? undefined : [...sql.exec("SELECT line FROM line_state")][0];
+    if (row === undefined) throw new Error("unnamed line object has no recorded identity");
+    return "line:" + row.line;
+}
+
+// A Line holds one agent line's session store and drives its turns. The tree
+// reaches it only through `deliver`; every reply is a stored receipt.
+export class Line extends DurableObject {
+    #ready;
+    #id;
+    #cuts = new Set();
+
+    constructor(ctx, env) {
+        super(ctx, env);
+        this.#ready = ctx.blockConcurrencyWhile(async () => {
+            this.#id = lineKey(ctx);
+            initSync({ module: wasm });
+            useGateway(env.GATEWAY);
+            const reply = LineObject.admit(sqlHost(ctx.storage), this.#platform(), this.#id,
+                env.GATEWAY_KEY ?? "");
+            try {
+                if (reply.revision !== undefined) {
+                    return { admission: { kind: "retry_later", revision: reply.revision,
+                        supportedRevision: reply.supported_revision } };
+                }
+                const object = reply.take();
+                object.wake();
+                return { object, admission: { kind: "admitted", revision: object.revision,
+                    generation: object.generation } };
+            } finally {
+                reply.free();
+            }
+        });
+    }
+
+    #platform() {
+        const { ctx, env } = this;
+        return {
+            deliver: async (dst, batch, ack) => {
+                const reply = await treeStub(env, dst).deliver({ src: this.#id, dst }, JSON.parse(batch), ack);
+                if (reply?.kind === "retry_later") return JSON.stringify([{ kind: "retry_later" }]);
+                if (!Array.isArray(reply)) throw new Error("tree did not accept line facts");
+                return JSON.stringify(reply);
+            },
+            exportHistory: async (line, head) => {
+                const reply = await objectStub(env.LINE, "line:" + line).exportHistory(head);
+                if (typeof reply !== "string") throw new Error("source line did not export");
+                return reply;
+            },
+            live: (dst, projection) => {
+                treeStub(env, dst).projectDeltas(JSON.parse(projection)).catch(() => {});
+            },
+            alarm: at => (at === undefined || at === null ? ctx.storage.deleteAlarm()
+                : ctx.storage.setAlarm(at)),
+            report: message => console.error(message),
+            cut: name => {
+                if (!this.#cuts.delete(name)) return false;
+                setTimeout(() => ctx.abort("line test cut " + name), 0);
+                return true;
+            },
+        };
+    }
+
+    /** @returns {Promise<Admission>} */
+    async admission() {
+        return (await this.#ready).admission;
+    }
+
+    /**
+     * @param {Stream} stream
+     * @param {Envelope[]} batch
+     * @param {number} ack The sender's committed acknowledgement watermark.
+     * @returns {Promise<object[] | RetryLater>} One delivery per envelope.
+     */
+    async deliver(stream, batch, ack = 0) {
+        const { object, admission } = await this.#ready;
+        if (!object) return admission;
+        if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
+            throw new Error("misrouted line stream");
+        }
+        const deliveries = [];
+        for (const envelope of batch) {
+            if (envelope.stream?.src !== stream.src || envelope.stream?.dst !== stream.dst) {
+                throw new Error("envelope does not match its stream");
+            }
+            if (this.#cuts.delete("before_receive")) this.ctx.abort("line test cut before_receive");
+            deliveries.push(JSON.parse(object.receive(JSON.stringify(envelope), ack)));
+            if (this.#cuts.delete("after_receive")) this.ctx.abort("line test cut after_receive");
+        }
+        object.wake();
+        return deliveries;
+    }
+
+    /** @param {Stream} stream @param {number} ack */
+    async prune(stream, ack) {
+        const { object, admission } = await this.#ready;
+        if (!object) return admission;
+        object.prune(stream.src, ack);
+        return { kind: "pruned" };
+    }
+
+    async alarm() {
+        const { object } = await this.#ready;
+        object?.alarm();
+    }
+
+    /**
+     * Portable history at one exact quiescent head, for a seeded fork or
+     * rebind recorded by the tree. The destination admits it only against
+     * its recorded seed.
+     * @param {string} head
+     */
+    async exportHistory(head) {
+        const { object, admission } = await this.#ready;
+        if (!object) return admission;
+        return object.export_history(head);
+    }
+
+    // Harness controls, refused unless the test configuration enables them.
+    async testCut(name) {
+        if (this.env.LINE_TEST_HOOKS !== "enabled") throw new Error("not available");
+        this.#cuts.add(name);
+    }
+
+    async testState() {
+        if (this.env.LINE_TEST_HOOKS !== "enabled") throw new Error("not available");
+        const { object } = await this.#ready;
+        return { state: JSON.parse(object.state()), hostInstance: object.host_instance };
+    }
 }
 
 export default {

@@ -22,6 +22,8 @@ pub enum LocalTimerKind {
     Retention,
     /// Sweep expired browser socket credentials.
     SocketExpiry,
+    /// Resume or keep alive a line's unsettled work.
+    LineDrive,
 }
 
 impl LocalTimerKind {
@@ -33,6 +35,7 @@ impl LocalTimerKind {
             Self::IdleRelease => "idle_release",
             Self::Retention => "retention",
             Self::SocketExpiry => "socket_expiry",
+            Self::LineDrive => "line_drive",
         }
     }
 
@@ -44,6 +47,7 @@ impl LocalTimerKind {
             "idle_release" => Ok(Self::IdleRelease),
             "retention" => Ok(Self::Retention),
             "socket_expiry" => Ok(Self::SocketExpiry),
+            "line_drive" => Ok(Self::LineDrive),
             _ => Err(sql::Error::Shape),
         }
     }

@@ -1,0 +1,559 @@
+//! The Line Durable Object binding: maps platform events to the core line
+//! actor. JavaScript supplies the SQL callback, the gateway binding and the
+//! tree RPC; this module holds no authority of its own.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use js_sys::{Function, Promise};
+use std::num::NonZeroU64;
+
+use plakd_core::hosted::account::{AccountRef, Vertical};
+use plakd_core::hosted::cloud::line::actor::{
+    HostError, LineActor, LineCut, LineHost, LocalFuture,
+};
+use plakd_core::hosted::cloud::line::{self, LineBinding, LineExport, LineHistory};
+use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
+use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
+use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
+use plakous::agent::{AgentBuilder, AgentRequestPolicy};
+use plakous::api_key::CredentialProviderTag;
+use plakous::gateway::{GatewayCustody, SensitiveBytes};
+use plakous::model::LineId;
+use plakous::model::*;
+use plakous::openai::{
+    CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
+    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts,
+    PlatformProjectPolicy, PlatformStoragePolicy,
+};
+use plakous::openrouter::{
+    OpenRouterChatClient, OpenRouterCredentialBinding, OpenRouterRetentionPolicy,
+};
+use plakous::sessions::{
+    AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenedSession, SessionBackend,
+    SessionLocator, SessionOperationId, SessionRuntimeBinding,
+};
+use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+use crate::database::DoDatabase;
+use crate::gateway::GatewayBindingTransport;
+use crate::runtime::{UtcClock, WorkerRuntime};
+
+#[wasm_bindgen]
+extern "C" {
+    /// The Line class's platform callbacks.
+    pub type LinePlatform;
+    #[wasm_bindgen(method, catch)]
+    fn deliver(this: &LinePlatform, dst: &str, batch: &str, ack: f64) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = exportHistory)]
+    fn export_history(this: &LinePlatform, line: &str, head: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method)]
+    fn live(this: &LinePlatform, tree: &str, batch: &str);
+    #[wasm_bindgen(method)]
+    fn alarm(this: &LinePlatform, at: Option<f64>);
+    #[wasm_bindgen(method)]
+    fn report(this: &LinePlatform, message: &str);
+    #[wasm_bindgen(method)]
+    fn cut(this: &LinePlatform, cut: &str) -> bool;
+}
+
+struct Host {
+    database: DoDatabase,
+    sql: Function,
+    runtime: Arc<WorkerRuntime>,
+    platform: LinePlatform,
+    gateway_key: String,
+}
+
+fn host_error(message: impl Into<String>) -> HostError {
+    message.into().into()
+}
+
+impl LineHost for Host {
+    type Database = DoDatabase;
+
+    fn database(&self) -> &DoDatabase {
+        &self.database
+    }
+
+    fn now_ms(&self) -> i64 {
+        js_sys::Date::now() as i64
+    }
+
+    fn configure<'a>(
+        &'a self,
+        binding: &'a LineBinding,
+    ) -> LocalFuture<'a, Result<AgentBuilder, HostError>> {
+        Box::pin(configure(&self.gateway_key, binding))
+    }
+
+    fn seed<'a>(
+        &'a self,
+        seed: &'a HistorySeed,
+        operation: &'a str,
+        builder: AgentBuilder,
+    ) -> LocalFuture<'a, Result<(AgentSessions, OpenedSession), HostError>> {
+        Box::pin(async move {
+            let promise = self
+                .platform
+                .export_history(seed.source_line.as_str(), &seed.source_head)
+                .map_err(|_| host_error("source export refused"))?;
+            let export = JsFuture::from(promise)
+                .await
+                .map_err(|_| host_error("source export failed"))?
+                .as_string()
+                .ok_or_else(|| host_error("source export returned no document"))?;
+            let export: LineExport = serde_json::from_str(&export)?;
+            let source = export.admit(seed)?;
+            let source_line: LineId = export.line.as_str().parse()?;
+            let history = export.history.into_portable()?;
+            let operation = SessionOperationId::new(operation)?;
+            let recorded = history.wasm_line_seed(&operation, source_line, source)?;
+            let sessions = AgentSessions::new(SessionBackend::open_seeded_wasm_sql_fixture(
+                self.runtime.clone(),
+                self.sql.clone(),
+                &recorded,
+            )?)?;
+            let request = CreateSessionRequest::new(operation, SessionRuntimeBinding::new(builder))
+                .with_history(history);
+            let CreateSessionOutcome::Created { session, .. } = sessions
+                .create_seeded_wasm_line(request, source_line, source)
+                .await?
+            else {
+                return Err(host_error("seeded create did not attach"));
+            };
+            Ok((sessions, session))
+        })
+    }
+
+    fn deliver<'a>(
+        &'a self,
+        dst: &'a str,
+        batch: &'a [Envelope],
+        ack: i64,
+    ) -> LocalFuture<'a, Result<Vec<Delivery>, HostError>> {
+        Box::pin(async move {
+            let batch = serde_json::to_string(batch)?;
+            let promise = self
+                .platform
+                .deliver(dst, &batch, ack as f64)
+                .map_err(|_| host_error("tree delivery refused"))?;
+            let reply = JsFuture::from(promise)
+                .await
+                .map_err(|_| host_error("tree delivery failed"))?
+                .as_string()
+                .ok_or_else(|| host_error("tree delivery returned no frame"))?;
+            Ok(serde_json::from_str(&reply)?)
+        })
+    }
+
+    fn live(&self, deltas: &LineDeltas) {
+        if let Ok(batch) = serde_json::to_string(deltas) {
+            self.platform.live(&deltas.stream.dst, &batch);
+        }
+    }
+
+    fn alarm(&self, at: Option<i64>) {
+        self.platform.alarm(at.map(|at| at as f64));
+    }
+
+    fn report(&self, message: &str) {
+        self.platform.report(message);
+    }
+
+    fn cut(&self, cut: LineCut) -> LocalFuture<'_, ()> {
+        let name = match cut {
+            LineCut::BeforeStart => "before_start",
+            LineCut::Streaming => "streaming",
+            LineCut::BeforeSettle => "before_settle",
+        };
+        let armed = self.platform.cut(name);
+        Box::pin(async move {
+            if armed {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
+}
+
+/// Output bound for hosted preview lines until hosted settings carry the
+/// route's derived bound.
+const OUTPUT_TOKENS: u32 = 1024;
+
+fn output_bound() -> Result<std::num::NonZeroU32, HostError> {
+    std::num::NonZeroU32::new(OUTPUT_TOKENS).ok_or_else(|| host_error("zero output bound"))
+}
+
+/// Builds the line's agent over the account's route, custodied by the
+/// gateway through the installed private binding. Gateway v3 is required by
+/// the custody client; nothing falls back to direct Fetch.
+async fn configure(gateway_key: &str, binding: &LineBinding) -> Result<AgentBuilder, HostError> {
+    let account: AccountRef = binding
+        .account
+        .parse()
+        .map_err(|_| host_error("invalid line account"))?;
+    let gateway = GatewayCustody::with_http_transport(
+        Arc::new(GatewayBindingTransport),
+        SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
+        |_| None,
+    )?;
+    let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+    let configured = match account.vertical() {
+        Vertical::OpenAi => openai(&gateway, utc.clone(), &account, &binding.model).await?,
+        Vertical::OpenRouter => openrouter(&gateway, utc.clone(), &account, &binding.model).await?,
+        _ => return Err(host_error("this account's route is not hosted yet")),
+    };
+    let effective = configured.configuration().effective().behavior();
+    let reasoning = match effective.reasoning_effort {
+        ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
+        ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
+            effort: Some(effort),
+            requirement: CapabilityRequirement::Required,
+        },
+    };
+    let policy = AgentRequestPolicy::new(
+        GenerationLimits::new(effective.output_bound.bound(), Vec::new())?,
+        reasoning,
+    )
+    .with_context_admission_requirement(effective.context_evidence_requirement);
+    Ok(AgentBuilder::new(
+        configured,
+        ToolRegistryBuilder::default().freeze(),
+        Arc::new(WorkspacePolicy::without_workspace()),
+    )
+    .request_policy(policy)
+    .runtime(Arc::new(WorkerRuntime::new()))
+    .clock(utc))
+}
+
+/// OpenAI Platform Responses for a reviewed model, stateless and without
+/// provider storage.
+async fn openai(
+    gateway: &GatewayCustody,
+    utc: Arc<dyn Clock>,
+    account: &AccountRef,
+    model: &str,
+) -> Result<ConfiguredLanguageModel, HostError> {
+    let facts = OpenAiPlatformModelFacts::from_model_id(model)
+        .ok_or_else(|| host_error("model is not a reviewed OpenAI Platform model"))?;
+    let reference = CredentialReference::application(account.credential_reference())?;
+    let authority =
+        CredentialAuthorityId::new(account.source_authority("plak/openai/environment-or-file"))?;
+    let source = Arc::new(gateway.key_source(
+        account.as_str(),
+        CredentialProviderTag::OpenAiPlatform,
+        OPENAI_PLATFORM_ORIGIN,
+        Some(reference.as_str().to_owned()),
+        authority,
+    )?);
+    let authority = OpenAiPlatformModelBuilder::new(
+        reference,
+        source,
+        facts,
+        PlatformStoragePolicy::Stateless,
+        PlatformProjectPolicy::DefaultProject,
+    )
+    .clock(utc.clone())
+    .context_envelope(
+        NonZeroU64::new(facts.context_window()).ok_or_else(|| host_error("zero context"))?,
+    )
+    .seal()?;
+    let behavior = ProviderBehaviorConfiguration {
+        processing_tier: ProcessingTierDisposition::Standard,
+        tool_mode: ToolPresentationMode::Direct,
+        reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
+        reasoning_summary: ReasoningSummaryDisposition::Auto,
+        reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
+        replay: ReplayDisposition::StrictEncrypted,
+        cache: CachePolicy::Disabled,
+        tools: Vec::new(),
+        hosted_tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        parallel_tools: ParallelToolDisposition::Disabled,
+        output: OutputPolicy::default(),
+        output_bound: OutputBoundDisposition::Enforced(output_bound()?),
+        storage: ProviderStorageDisposition::DisabledOnWire,
+        retention: RetentionDisposition::RouteContract {
+            profile: authority.descriptor().profile().clone(),
+            revision: ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)?,
+        },
+        response_state: ResponseStateDisposition::Stateless,
+        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+        local_durability: LocalDurabilityDisposition::DurableRequired,
+    };
+    let selected = authority.selected_configuration(behavior)?;
+    Ok(plakous::openai::configured_with_gateway(gateway, utc, authority, selected).await?)
+}
+
+/// OpenRouter Chat with strict retention for a discovered model.
+async fn openrouter(
+    gateway: &GatewayCustody,
+    utc: Arc<dyn Clock>,
+    account: &AccountRef,
+    model: &str,
+) -> Result<ConfiguredLanguageModel, HostError> {
+    let authority = OpenRouterCredentialBinding::platform(
+        "plak.openrouter",
+        account.source_authority("plak.product-secrets.openrouter.v1"),
+    )?;
+    let router = OpenRouterChatClient::connect_gateway(
+        gateway,
+        utc,
+        Arc::new(gateway.key_source(
+            account.as_str(),
+            CredentialProviderTag::OpenRouterPlatform,
+            "https://openrouter.ai",
+            None,
+            authority,
+        )?),
+        OpenRouterRetentionPolicy::strict(),
+    )?;
+    let evidence = router.discover_exact(model).await?;
+    let context = evidence.context_length();
+    let input = context
+        .checked_sub(u64::from(OUTPUT_TOKENS))
+        .filter(|input| *input > 0)
+        .ok_or_else(|| host_error("output bound exceeds the context window"))?;
+    let behavior = ProviderBehaviorConfiguration {
+        processing_tier: ProcessingTierDisposition::Standard,
+        tool_mode: ToolPresentationMode::Direct,
+        reasoning_effort: ReasoningEffortDisposition::Disabled,
+        reasoning_summary: ReasoningSummaryDisposition::Omit,
+        reasoning_include: ReasoningIncludeDisposition::Omit,
+        replay: ReplayDisposition::DropUnreplayableReasoning,
+        cache: CachePolicy::Disabled,
+        tools: Vec::new(),
+        hosted_tools: Vec::new(),
+        tool_choice: ToolChoice::None,
+        parallel_tools: ParallelToolDisposition::Disabled,
+        output: OutputPolicy::default(),
+        output_bound: OutputBoundDisposition::Enforced(output_bound()?),
+        storage: ProviderStorageDisposition::DisabledOnWire,
+        retention: RetentionDisposition::RouteContract {
+            profile: ModelAdapterProfileId::new("openrouter.chat.dynamic-v1")?,
+            revision: ProviderProfileRevisionId::new("openrouter-chat-retention-v1")?,
+        },
+        response_state: ResponseStateDisposition::Stateless,
+        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+        local_durability: LocalDurabilityDisposition::DurableRequired,
+    };
+    Ok(router.configured_gateway_managed_behavior(
+        evidence,
+        router.custom_context_contract(context, input)?,
+        behavior,
+    )?)
+}
+
+/// One admitted Line object activation.
+#[wasm_bindgen]
+pub struct LineObject {
+    actor: Rc<LineActor<Host>>,
+    runtime: Arc<WorkerRuntime>,
+}
+
+/// Activation reply: an object, or the stored revision this build cannot read.
+#[wasm_bindgen]
+pub struct LineAdmission {
+    object: Option<LineObject>,
+    #[wasm_bindgen(readonly)]
+    pub revision: Option<u64>,
+    #[wasm_bindgen(readonly)]
+    pub supported_revision: Option<u64>,
+}
+
+#[wasm_bindgen]
+impl LineAdmission {
+    /// Takes the admitted object.
+    pub fn take(&mut self) -> Option<LineObject> {
+        self.object.take()
+    }
+}
+
+fn js_error(error: impl std::fmt::Display) -> JsError {
+    JsError::new(&error.to_string())
+}
+
+#[wasm_bindgen]
+impl LineObject {
+    /// Admits the activation (one generation advance and the drive timer),
+    /// then takes the session store over. Call once inside
+    /// `blockConcurrencyWhile`, before any RPC.
+    pub fn admit(
+        sql: Function,
+        platform: LinePlatform,
+        id: String,
+        gateway_key: String,
+    ) -> Result<LineAdmission, JsError> {
+        crate::install_panic_hook();
+        let database = DoDatabase::new(sql.clone()).map_err(js_error)?;
+        let now = js_sys::Date::now() as i64;
+        let admitted = database.transaction(|tx| line::admit(tx, id, now));
+        let object = match admitted {
+            Ok(object) => object,
+            Err(ObjectError::Sql(SqlError::NewerRevision { stored, readable })) => {
+                return Ok(LineAdmission {
+                    object: None,
+                    revision: Some(stored),
+                    supported_revision: Some(readable),
+                });
+            }
+            Err(error) => return Err(js_error(error)),
+        };
+        let runtime = Arc::new(WorkerRuntime::new());
+        let sessions = SessionBackend::open_wasm_sql_fixture(runtime.clone(), sql.clone())
+            .and_then(AgentSessions::new)
+            .map_err(js_error)?;
+        let host = Host {
+            database,
+            sql,
+            runtime: runtime.clone(),
+            platform,
+            gateway_key,
+        };
+        let actor = LineActor::new(host, object, sessions);
+        let alarm = actor
+            .host()
+            .database()
+            .transaction(|tx| actor.object().bind(tx)?.next_alarm())
+            .map_err(js_error)?;
+        actor.host().alarm(alarm);
+        Ok(LineAdmission {
+            object: Some(Self {
+                actor: Rc::new(actor),
+                runtime,
+            }),
+            revision: None,
+            supported_revision: None,
+        })
+    }
+
+    /// The admitted line storage revision.
+    #[wasm_bindgen(getter)]
+    pub fn revision(&self) -> u64 {
+        u64::from(line::LINE_REVISION)
+    }
+
+    /// The runner host instance, `<key>:<generation>`.
+    #[wasm_bindgen(getter)]
+    pub fn host_instance(&self) -> String {
+        line::host_instance(self.actor.object())
+    }
+
+    /// This activation's generation.
+    #[wasm_bindgen(getter)]
+    pub fn generation(&self) -> u64 {
+        self.actor.object().generation()
+    }
+
+    /// Applies one envelope and returns the delivery JSON. Committed work
+    /// is driven in the background.
+    pub fn receive(&self, envelope: &str, ack: f64) -> Result<String, JsError> {
+        let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
+        let delivery = self
+            .actor
+            .receive(&envelope, ack as i64)
+            .map_err(js_error)?;
+        serde_json::to_string(&delivery).map_err(js_error)
+    }
+
+    /// Prunes receipts at the sender's committed watermark.
+    pub fn prune(&self, src: &str, ack: f64) -> Result<(), JsError> {
+        self.actor.prune(src, ack as i64).map_err(js_error)
+    }
+
+    /// Sends any requested cancellation and runs committed work. Returns
+    /// once this round of work is idle or waiting.
+    pub fn wake(&self) -> Result<(), JsError> {
+        if let Some(control) = self.actor.interrupt_target().map_err(js_error)? {
+            let runtime = self.runtime.clone();
+            wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+                runtime,
+                Arc::new(UtcClock),
+                async move {
+                    let _ = control.cancel().await;
+                },
+            ));
+        }
+        let actor = self.actor.clone();
+        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+            self.runtime.clone(),
+            Arc::new(UtcClock),
+            async move {
+                actor.drive().await;
+            },
+        ));
+        Ok(())
+    }
+
+    /// Claims due timers, then drives and delivers in the background.
+    pub fn alarm(&self) -> Result<(), JsError> {
+        let work = self.actor.take_alarm().map_err(js_error)?;
+        let actor = self.actor.clone();
+        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+            self.runtime.clone(),
+            Arc::new(UtcClock),
+            async move {
+                if work.drive {
+                    actor.drive().await;
+                }
+                actor.flush().await;
+            },
+        ));
+        Ok(())
+    }
+
+    /// Exports this line's portable history at one exact quiescent head for
+    /// a seeded fork or rebind, with its digest.
+    pub async fn export_history(&self, head: String) -> Result<String, JsError> {
+        let actor = self.actor.clone();
+        plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+            let state = actor
+                .state()
+                .map_err(js_error)?
+                .ok_or_else(|| JsError::new("line is not created"))?;
+            let head: SessionLocator = head.parse().map_err(js_error)?;
+            let (_, history) = actor
+                .sessions()
+                .export_wasm_line(head)
+                .await
+                .map_err(js_error)?;
+            let export = LineExport::new(
+                state.line,
+                head,
+                LineHistory::from_portable(&history).map_err(js_error)?,
+            )
+            .map_err(js_error)?;
+            serde_json::to_string(&export).map_err(js_error)
+        })
+        .await
+    }
+
+    /// The committed state, for the test driver and diagnostics.
+    pub fn state(&self) -> Result<String, JsError> {
+        let state = self.actor.state().map_err(js_error)?;
+        Ok(match state {
+            None => "null".to_owned(),
+            Some(state) => serde_json::json!({
+                "phase": format!("{:?}", state.phase),
+                "head": state.head.to_string(),
+                "feed_seq": state.feed_seq,
+                "created": state.created,
+                "turn": state.turn.map(|turn| serde_json::json!({
+                    "command": turn.command, "turn": turn.turn, "interrupt": turn.interrupt,
+                })),
+            })
+            .to_string(),
+        })
+    }
+}
+
+/// The line identity a tree derives for a facade create identity: the
+/// genesis branch of `genesis_locator_for(operation)`.
+#[wasm_bindgen]
+pub fn line_for_operation(operation: &str) -> Result<String, JsError> {
+    let operation = SessionOperationId::new(operation).map_err(js_error)?;
+    let genesis = AgentSessions::genesis_locator_for(&operation).map_err(js_error)?;
+    Ok(genesis.branch_id().to_string())
+}

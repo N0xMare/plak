@@ -53,3 +53,8 @@ export function objectStub(namespace, objectKey) {
 export function gatewayHost(binding, endpoint) {
     return init => binding.fetch(new Request(endpoint, { ...init, redirect: "manual" }));
 }
+
+// Facade runtime scheduling: the isolate's monotonic clock and timers.
+export const monotonicMillis = () => performance.now();
+export const installTimer = (callback, delay) => setTimeout(callback, delay);
+export const clearTimer = id => clearTimeout(id);

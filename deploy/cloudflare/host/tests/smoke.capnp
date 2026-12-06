@@ -23,6 +23,7 @@ const config :Workerd.Config = (
                 (name = "worker.mjs", esModule = embed "worker.mjs"),
                 (name = "adapters.mjs", esModule = embed "adapters.mjs"),
                 (name = "binary-id.mjs", esModule = embed "binary-id.mjs"),
+                (name = "gateway.mjs", esModule = embed "gateway.mjs"),
                 (name = "src/ingress.mjs", esModule = embed "src/ingress.mjs"),
                 (name = "src/home.mjs", esModule = embed "src/home.mjs"),
                 (name = "src/wire.mjs", esModule = embed "src/wire.mjs"),

@@ -245,6 +245,12 @@ impl Object {
         })
     }
 
+    /// The stable object ID that names this object's streams.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// This activation's durable generation.
     #[must_use]
     pub const fn generation(&self) -> u64 {

@@ -133,7 +133,8 @@ export class Line extends DurableObject {
 
     constructor(ctx, env) {
         super(ctx, env);
-        if (!ctx.id.name?.startsWith("line:")) this.#entry = new InspectableLine(ctx, env);
+        // The admission cases use the real Line; tree cases use this fake.
+        if (ctx.id.name === "line:smoke") this.#entry = new InspectableLine(ctx, env);
     }
 
     admission() { return this.#entry.admission(); }
@@ -186,11 +187,11 @@ export class Line extends DurableObject {
     advanceHead() { this.ctx.storage.sql.exec("UPDATE fake_line SET head=head || ':advanced'"); }
 }
 
-const stream = { src: "tree:test", dst: "line:test" };
+const stream = { src: "tree:test", dst: "line:smoke" };
 const cases = [
     ["HOME", "smoke", stub => stub.openWire({ principal: "test", exp: 0 })],
     ["TREE", "tree:smoke", stub => stub.deliver({ src: "home", dst: "tree:smoke" }, [])],
-    ["LINE", "smoke", stub => stub.deliver(stream, [])],
+    ["LINE", "line:smoke", stub => stub.deliver(stream, [])],
 ];
 
 function check(condition, message) {
@@ -204,8 +205,8 @@ async function admitted(env, generation, revision, stageRevision) {
         check(reply.kind === "admitted" && reply.generation === generation, name + " admission");
         check(reply.revision === revision, name + " admitted revision");
         const response = await rpc(stub);
-        check(name === "TREE" ? Array.isArray(response) && response.length === 0 :
-            response.kind === (name === "HOME" ? "refused" : "unsupported"), name + " RPC");
+        check(name === "HOME" ? response.kind === "refused" : Array.isArray(response) && response.length === 0,
+            name + " RPC");
         if (name === "HOME") {
             const admin = await stub.admin({ principal: "test", exp: 0 }, { kind: "getSettings" }, null);
             check(admin.kind === "refused", "expired non-owner refused");

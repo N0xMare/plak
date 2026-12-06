@@ -1,0 +1,272 @@
+// Offline Line object tests under workerd. `TreeDriver` stands in for the
+// Tree object: it sends W3 envelopes to the Line, stores the Line's facts
+// with receipts, and records live deltas. A fake gateway counts dispatches.
+import { DurableObject } from "cloudflare:workers";
+import { initSync, line_for_operation } from "./plakd_cloudflare.js";
+import wasm from "./plakd_cloudflare_bg.wasm";
+
+export { Line } from "./worker.mjs";
+
+const TREE = "tree:t1";
+const OPERATION = "tree:t1:root:create";
+const ATTEMPT = "c1-a1";
+
+export class TreeDriver extends DurableObject {
+    #deltas = [];
+
+    constructor(ctx, env) {
+        super(ctx, env);
+        ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS inbox(src TEXT PRIMARY KEY, last INTEGER NOT NULL)`);
+        ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS receipts(src TEXT, seq INTEGER, frame TEXT,
+            PRIMARY KEY(src, seq))`);
+        ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS facts(src TEXT, seq INTEGER, body TEXT)`);
+        ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS sent(dst TEXT, seq INTEGER, frame TEXT,
+            PRIMARY KEY(dst, seq))`);
+    }
+
+    // The Line's committed facts, applied once per sequence with a stored receipt.
+    deliver(stream, batch, ack) {
+        const { sql } = this.ctx.storage;
+        if (!Number.isSafeInteger(ack)) throw new Error("bad ack");
+        const replies = [];
+        for (const envelope of batch) {
+            const last = [...sql.exec("SELECT last FROM inbox WHERE src=?", stream.src)][0]?.last ?? 0;
+            if (envelope.seq <= last) {
+                const frame = sql.exec("SELECT frame FROM receipts WHERE src=? AND seq=?", stream.src, envelope.seq).one().frame;
+                replies.push({ kind: "receipt", body: JSON.parse(frame) });
+                continue;
+            }
+            if (envelope.seq !== last + 1) {
+                replies.push({ kind: "gap", body: { expected: last + 1 } });
+                continue;
+            }
+            const receipt = { proto: envelope.proto, admitted_revision: 1, stream, seq: envelope.seq,
+                msg_id: envelope.msg_id, settlement: { kind: "applied", body: null } };
+            this.ctx.storage.transactionSync(() => {
+                sql.exec("INSERT INTO facts VALUES(?,?,?)", stream.src, envelope.seq, JSON.stringify(envelope.body));
+                sql.exec("INSERT INTO receipts VALUES(?,?,?)", stream.src, envelope.seq, JSON.stringify(receipt));
+                sql.exec("INSERT INTO inbox VALUES(?,?) ON CONFLICT(src) DO UPDATE SET last=excluded.last",
+                    stream.src, envelope.seq);
+            });
+            replies.push({ kind: "receipt", body: receipt });
+        }
+        return replies;
+    }
+
+    projectDeltas(projection) {
+        this.#deltas.push(projection);
+        return true;
+    }
+
+    async send(dst, msgId, expect, body) {
+        const { sql } = this.ctx.storage;
+        const seq = ([...sql.exec("SELECT max(seq) AS seq FROM sent WHERE dst=?", dst)][0]?.seq ?? 0) + 1;
+        const envelope = { proto: 1, stream: { src: TREE, dst }, seq, msg_id: msgId, expect, body };
+        sql.exec("INSERT INTO sent VALUES(?,?,?)", dst, seq, JSON.stringify(envelope));
+        return this.resend(dst, seq);
+    }
+
+    async resend(dst, seq) {
+        const frame = this.ctx.storage.sql.exec("SELECT frame FROM sent WHERE dst=? AND seq=?", dst, seq).one().frame;
+        const envelope = JSON.parse(frame);
+        try {
+            const replies = await this.env.LINE.getByName(dst).deliver(envelope.stream, [envelope], 0);
+            return { seq, delivery: replies[0] };
+        } catch (error) {
+            return { seq, error: String(error) };
+        }
+    }
+
+    facts() {
+        return [...this.ctx.storage.sql.exec("SELECT body FROM facts ORDER BY seq")].map(row => JSON.parse(row.body));
+    }
+
+    deltas() {
+        return this.#deltas;
+    }
+}
+
+function check(condition, message, detail) {
+    if (!condition) throw new Error(message + (detail === undefined ? "" : ": " + JSON.stringify(detail)));
+}
+
+async function waitFor(what, probe, timeout = 20_000) {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+        const value = await probe();
+        if (value) return value;
+        if (Date.now() > deadline) throw new Error("timed out waiting for " + what);
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+}
+
+const records = facts => facts.flatMap(body => body.kind === "facts" ? body.records : []);
+const factsOf = facts => records(facts).flatMap(record => record.facts);
+const terminals = (facts, command) => factsOf(facts)
+    .filter(fact => fact.turn_terminal?.command_id === command).map(fact => fact.turn_terminal);
+const accepted = (facts, command) => factsOf(facts)
+    .find(fact => fact.command_accepted?.command_id === command)?.command_accepted;
+
+function submit(line, command, text) {
+    return {
+        command: { accepted_seq: null, attempt_id: ATTEMPT, command_id: command, fact: null, kind: "start",
+            message_ids: [], recipient: "c1", text, turn_id: null, withdrawn: false },
+        expected_attempt: null, expected_locator: null, line_id: line, root: null,
+    };
+}
+
+function create(line, operation = OPERATION, seed = null) {
+    return {
+        op: "create", line, operation_id: operation, home_id: "home", settings_revision: 1, seed,
+        node: { agent_id: "root", parent_agent_id: null, depth: 0, description: "", prompt: "",
+            output_schema_json: "", schema_digest: "", template: null, tuple_id: "vendor/model-v1",
+            account: "openrouter", effort: null, status: "running", workspace_id: "w", tier: "mutate",
+            attempt_id: ATTEMPT, session_locator: null, path: "/work", branch: null, active_turn: false,
+            fold_order: 0, line_id: line, epoch_no: 0, placement: { runner_id: null, workspace: null },
+            parent_composition: null, abandoned_turn: null },
+    };
+}
+
+const applied = reply => reply.delivery?.kind === "receipt" && reply.delivery.body.settlement.kind === "applied"
+    ? reply.delivery.body.settlement.body : undefined;
+
+export const line = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const id = line_for_operation(OPERATION);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName(TREE);
+        const stub = () => env.LINE.getByName(key);
+        // A probe racing a harness reset sees the broken object; poll again.
+        const probe = async () => {
+            try {
+                return await stub().testState();
+            } catch {
+                return { state: {} };
+            }
+        };
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const expect = { attempt: ATTEMPT };
+        const settled = () => waitFor("settled line", async () => {
+            const { state } = await probe();
+            return state.turn === null && state;
+        });
+        const terminal = async command => {
+            const facts = await waitFor("terminal " + command, async () => {
+                await probe();
+                const facts = await tree.facts();
+                return terminals(facts, command).length > 0 && facts;
+            }, 30_000);
+            await settled();
+            const final = await tree.facts();
+            check(terminals(final, command).length === 1, "one terminal for " + command);
+            return terminals(final, command)[0];
+        };
+
+        // Create: the reply carries the genesis head derived from the operation.
+        const created = applied(await tree.send(key, "create", {}, create(id)));
+        check(created?.line === id && created.head.includes(id), "create reply", created);
+        await waitFor("created session", async () => (await probe()).state.created);
+        const { hostInstance } = await stub().testState();
+        check(hostInstance.startsWith(key + ":"), "host instance", hostInstance);
+
+        // A failed head expectation is fenced and admits nothing.
+        const fenced = await tree.send(key, "fenced", { attempt: ATTEMPT, line_head: "stale" }, submit(id, "cmd-x", "x"));
+        check(fenced.delivery.body.settlement.kind === "fenced", "head fence", fenced);
+
+        // Reset before the line's admitting transaction: the resend applies once.
+        await stub().testCut("before_receive");
+        const lost = await tree.send(key, "a", expect, submit(id, "cmd-a", "first prompt"));
+        check(lost.error !== undefined, "reset before admission", lost);
+        check(applied(await tree.resend(key, lost.seq)) === "accepted", "resent submit");
+        const a = await terminal("cmd-a");
+        check(a.outcome.completed !== undefined || JSON.stringify(a.outcome).includes("complet"), "turn a", a);
+        check((await counts()).dispatches === 1, "one dispatch for a");
+
+        // Reset after the receipt committed: the resend returns the stored receipt.
+        await stub().testCut("after_receive");
+        const dropped = await tree.send(key, "b", expect, submit(id, "cmd-b", "second prompt"));
+        check(dropped.error !== undefined, "reset after admission", dropped);
+        const first = await tree.resend(key, dropped.seq);
+        check(applied(first) === "accepted", "stored receipt", first);
+        const again = await tree.resend(key, dropped.seq);
+        check(JSON.stringify(again.delivery) === JSON.stringify(first.delivery), "duplicate submit receipt");
+        await terminal("cmd-b");
+        check((await counts()).dispatches === 2, "one dispatch for b");
+
+        // Reset after admission, before the runtime start.
+        await stub().testCut("before_start");
+        check(applied(await tree.send(key, "c", expect, submit(id, "cmd-c", "third prompt"))) === "accepted", "c");
+        await terminal("cmd-c");
+        check((await counts()).dispatches === 3, "one dispatch for c");
+
+        // Reset after the paid fence while streaming: settled without redispatch.
+        await stub().testCut("streaming");
+        check(applied(await tree.send(key, "d", expect, submit(id, "cmd-d", "stall forever"))) === "accepted", "d");
+        const d = await terminal("cmd-d");
+        check((await counts()).dispatches === 4, "no redispatch after the paid fence", await counts());
+        const unknown = factsOf(await tree.facts()).some(fact =>
+            fact.operation_advanced?.state === "outcome_unknown");
+        check(unknown && JSON.stringify(d.outcome).includes("model_request"),
+            "recovery recorded the unknown paid outcome", d);
+
+        // Reset after the runtime terminal, before the line settles it.
+        await stub().testCut("before_settle");
+        check(applied(await tree.send(key, "e", expect, submit(id, "cmd-e", "fifth prompt"))) === "accepted", "e");
+        await terminal("cmd-e");
+        check((await counts()).dispatches === 5, "one dispatch for e");
+
+        // Interrupt the exact running turn.
+        check(applied(await tree.send(key, "f", expect, submit(id, "cmd-f", "stall until interrupted"))) === "accepted", "f");
+        const f = await waitFor("turn f accepted", async () => accepted(await tree.facts(), "cmd-f"));
+        await waitFor("live delta", async () => (await tree.deltas()).some(p => p.stream.src === key &&
+            p.body.some(delta => delta.turn === f.turn_id)));
+        check(applied(await tree.send(key, "i-wrong", {}, { op: "interrupt", turn: "not-a-turn" })) === "rejected", "wrong turn");
+        check(applied(await tree.send(key, "i", {}, { op: "interrupt", turn: f.turn_id })) === "accepted", "interrupt");
+        const cancelled = await terminal("cmd-f");
+        check(JSON.stringify(cancelled.outcome).includes("cancel"), "interrupted turn", cancelled);
+        check((await counts()).dispatches === 6, "one dispatch for f");
+
+        // Close releases the session; later submits are rejected.
+        check(applied(await tree.send(key, "close", {}, { op: "close" })) === "accepted", "close");
+        await waitFor("closed", async () => (await probe()).state.phase === "Closed");
+        check(records(await tree.facts()).at(-1).header.change.lease_released !== undefined, "release published");
+        check(applied(await tree.send(key, "g", expect, submit(id, "cmd-g", "late"))) === "rejected", "closed line");
+
+        const bodies = (await tree.facts()).filter(body => body.kind === "facts");
+        check(bodies.every(body => body.records.length <= 32), "facts batch limit");
+        const reads = bodies.flatMap(body => body.reads.map(([request]) => Object.keys(request)[0]));
+        check(reads.includes("Items") && reads.includes("Abandoned"), "facts carry projector reads", reads);
+        // A seeded line admits only the recorded source line, head and history.
+        const { state: closed } = await probe();
+        const exported = JSON.parse(await stub().exportHistory(closed.head));
+        const seed = { source_line: id, source_head: closed.head, history_digest: exported.history_digest };
+        const forkOperation = "tree:t1:fork:create";
+        const forkId = line_for_operation(forkOperation);
+        const fork = () => env.LINE.getByName("line:" + forkId);
+        const forked = applied(await tree.send("line:" + forkId, "fork", {}, create(forkId, forkOperation, seed)));
+        check(forked?.seed?.history_digest === seed.history_digest, "seeded create reply", forked);
+        await waitFor("seeded session", async () => {
+            try { return (await fork().testState()).state.created; } catch { return false; }
+        });
+        check(applied(await tree.send("line:" + forkId, "fork-s", expect, submit(forkId, "cmd-fork", "after the fork"))) === "accepted", "fork submit");
+        const forkTerminal = await waitFor("fork terminal", async () => terminals(await tree.facts(), "cmd-fork")[0]);
+        check(JSON.stringify(forkTerminal.outcome).includes("completed"), "seeded turn", forkTerminal);
+        const forkPrompt = (await counts()).prompts.at(-1);
+        check(forkPrompt === "after the fork", "seeded dispatch", forkPrompt);
+        const badOperation = "tree:t1:bad-fork:create";
+        const badId = line_for_operation(badOperation);
+        const bad = { ...seed, history_digest: "00".repeat(32) };
+        check(applied(await tree.send("line:" + badId, "bad", {}, create(badId, badOperation, bad)))?.seed !== undefined, "recorded bad seed");
+        await new Promise(resolve => setTimeout(resolve, 500));
+        check(!(await env.LINE.getByName("line:" + badId).testState()).state.created, "mismatched seed installs nothing");
+
+        const final = await counts();
+        check(final.dispatches === 7 && final.invalid === 0, "dispatch per round", final);
+        const all = factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
+        check(all.length === 7, "one terminal per admitted turn", all.length);
+        console.log("line object passed: " + JSON.stringify({ dispatches: final.dispatches,
+            reservations: final.reservations, cancelled: final.cancelled, terminals: all.length }));
+    },
+};

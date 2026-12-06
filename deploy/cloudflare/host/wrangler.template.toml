@@ -43,6 +43,8 @@ tag = "v1"
 new_sqlite_classes = ["Home", "Tree", "Line"]
 
 # Enable this binding with the deployment's private VPC service.
+# Set GATEWAY_KEY as a Worker secret: the caller key the gateway issued for
+# this deployment. Never set LINE_TEST_HOOKS.
 # [[vpc_services]]
 # binding = "GATEWAY"
 # service_id = ""

@@ -14,9 +14,11 @@ workerd. To run only ingress, use `sh deploy/cloudflare/host/tests/ingress.sh`.
 
 The Worker authenticates all served assets and routes. Home serves the web
 client's v14 `/wire` socket and relays the owning Tree's view. Runner proof
-acquisition and import remain unsupported. The
+acquisition and import remain unsupported. The `Line` class is described
+below. The
 `cloud_admission` table is owned by `plakd-core`; each new instance advances
-its generation before answering RPC. An unreadable newer schema returns
+its generation before answering RPC. Home, Tree and Line admit through their
+own stores. An unreadable newer schema returns
 `retry_later` without a write.
 
 Configure a browser Access application and a separate Access application for
@@ -48,6 +50,38 @@ genesis receipt before reporting creation. The workerd test lets the Tree
 commit genesis, discards its first reply, then verifies replay after reset.
 It also leaves a browser socket open across Home hibernation during a turn
 and checks retained attach, gap repair, and draft replay.
+
+## Line object
+
+`Line` admits through one storage admission (app `line`) that covers the line
+tables and the object protocol kernel, then takes its session store over;
+the store keeps its own lease admission. Its runner host instance is
+`<object key>:<generation>`. The object is named `line:<line id>`, where the
+line id is the genesis branch of the tree's create `operation_id`. It accepts
+`deliver(stream, batch, ack)` from its tree only: `LineControl` create,
+interrupt, close and wait results, and `CommandEffect` starts, each applied
+once with a stored receipt. Committed feed records go back as
+`TreeRequest::Facts` through the outbox, at most 32 records per message with
+the projector reads they need; text deltas go to the tree's `projectDeltas`
+as latest-wins batches. Model calls use OpenAI Platform Responses or
+OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding with
+the `GATEWAY_KEY` secret. A reset after dispatch settles the turn as an
+abandoned model request under spec 01 §5.5; it is never redispatched.
+Gateway v3 reattach is not implemented yet. The session store is the
+repository SQL-port fixture.
+
+A seeded create records the tree's `HistorySeed`. The line then fetches the
+source line's `exportHistory(head)` document and installs it only if the
+source line, exact head and SHA-256 of the history's canonical JSON match
+the seed.
+
+The cloudflare gate runs `tests/line-harness.mjs` under workerd with a fake
+gateway: it resets the object before and after admission, before the start,
+while streaming, and before the line settles a committed terminal, then
+checks one dispatch per round and one terminal per admitted turn, the
+stored receipt for a duplicate submit, interrupt, close and seeded forks.
+Only a Worker with `LINE_TEST_HOOKS = "enabled"` accepts the harness
+controls; never set it in a deployment.
 
 The relay from `deploy/cloudflare/runner-link` remains a separate Worker
 script. When available, configure its class and script in the cross-script

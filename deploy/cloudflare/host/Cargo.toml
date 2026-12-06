@@ -17,14 +17,18 @@ neutral = false
 crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util = { workspace = true, features = ["std"] }
 js-sys = "=0.3.106"
 plakd-core.workspace = true
-# Reserved for the hosted wire and line composition work.
+# Reserved for the hosted wire composition work.
 plakd-wire-types.workspace = true
-plakous.workspace = true
+# The line session store is the repository SQL-port fixture until the
+# supported Durable Object backend lands.
+plakous = { workspace = true, features = ["gateway-client", "openai", "openrouter", "store", "wasm-sql-test"] }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
 
 [lints]
 workspace = true
