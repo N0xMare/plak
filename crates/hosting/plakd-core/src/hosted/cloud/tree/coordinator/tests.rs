@@ -668,15 +668,19 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
     tree.store.assert_hosted_baseline().unwrap();
 }
 
+fn seed_fixture() -> HistorySeed {
+    HistorySeed {
+        source_line: NodeLineId::parse("00000000-0000-4000-8000-000000000100").unwrap(),
+        source_head: head("source").to_string(),
+        history_digest: "1".repeat(64),
+    }
+}
+
 #[test]
 fn seed_mismatch_cannot_publish_a_line_head() {
     let dir = tempfile::tempdir().unwrap();
     let tree = reopen(dir.path(), 10);
-    let seed = HistorySeed {
-        source_line: NodeLineId::parse("00000000-0000-4000-8000-000000000100").unwrap(),
-        source_head: head("source").to_string(),
-        history_digest: "1".repeat(64),
-    };
+    let seed = seed_fixture();
     create(&tree, Some(seed.clone()));
     let submission = TreeRequest::Submit {
         submission: Submission {
@@ -718,6 +722,99 @@ fn seed_mismatch_cannot_publish_a_line_head() {
         send(&tree, "home", 3, submission, 31).settlement,
         Settlement::Applied(body) if body["code"] == "recipient_recovery_required"
     ));
+}
+
+#[test]
+fn seed_refusal_replays_after_the_create_reservation_and_tree_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let seed = seed_fixture();
+    let foreign = line_object(&seed.source_line);
+    create(&tree, Some(seed));
+    send(&tree, "home", 2, root_submission("pending", "hello"), 11);
+    drain(&tree, dir, 11);
+    let line = line_for_node(ID, ID).unwrap();
+    let src = line_object(&line);
+    let refusal = TreeRequest::SeedRefused {
+        line,
+        reason: "source head is not exportable".to_owned(),
+    };
+    let tree = reopen(dir, 20);
+    assert!(!tree.has_line(&src).unwrap());
+    assert_eq!(tree.alarm(20).unwrap(), []);
+    assert!(matches!(
+        send(&tree, &foreign, 1, refusal.clone(), 21).settlement,
+        Settlement::Applied(body) if body["code"] == "grant_denied"
+    ));
+    let before = tree.attach(ID, None).unwrap().unwrap();
+    let receipt = send(&tree, &src, 1, refusal.clone(), 22);
+    assert_eq!(
+        receipt.settlement,
+        Settlement::Applied(json!(ControlReply::Accepted))
+    );
+    let tree = reopen(dir, 30);
+    assert_eq!(send(&tree, &src, 1, refusal, 30), receipt);
+    let after = tree.attach(ID, Some(before.sequence)).unwrap().unwrap();
+    assert_eq!(
+        after.roster[0].status,
+        crate::orchestration::protocol::NodeStatus::RecoveryRequired
+    );
+    let rows = tree.store.load(ID).unwrap().unwrap();
+    assert!(rows.rows().command("pending").unwrap().withdrawn);
+    let disposition = tree.store.read_with(|tx| {
+        Ok(tx.optional("SELECT terminal_disposition FROM identity_bindings WHERE identity='plak:effect-receipt:pending'", &[], |row| Ok(row.text(0)?.to_owned()))?)
+    }).unwrap();
+    assert_eq!(disposition.as_deref(), Some("rejected"));
+    assert_eq!(tree.alarm(30).unwrap(), []);
+    assert!(matches!(
+        send(&tree, "home", 3, root_submission("later", "hello"), 31).settlement,
+        Settlement::Applied(body) if body["code"] == "recipient_recovery_required"
+    ));
+}
+
+#[test]
+fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, Some(seed_fixture()));
+    send(&tree, "home", 2, root_submission("pending", "hello"), 11);
+    let reservation = tree.alarm(11).unwrap().remove(0);
+    let receipt = fake_line(dir, &reservation, true, false);
+    let line = line_for_node(ID, ID).unwrap();
+    let src = line_object(&line);
+    let locator = head(&line_create_id(ID, ID));
+    let created = FeedRecord::from_store(
+        serde_json::from_value::<FeedHeader>(json!({
+            "seq": 1, "session_id": locator.session_id(), "branch_id": locator.branch_id(), "committed_at_ms": 12,
+            "change": {"created": {"genesis": locator.checkpoint_id(), "revision": 1, "line": line, "generation": 1}},
+        })).unwrap(),
+        vec![],
+    );
+    let tree = reopen(dir, 20);
+    let fact = TreeRequest::Facts(LineFacts {
+        records: vec![created],
+        reads: vec![],
+    });
+    assert_eq!(
+        send(&tree, &src, 1, fact.clone(), 21).settlement,
+        Settlement::Applied(json!(1))
+    );
+    assert!(tree.has_line(&src).unwrap());
+    let tree = reopen(dir, 30);
+    assert_eq!(
+        send(&tree, &src, 1, fact, 30).settlement,
+        Settlement::Applied(json!(1))
+    );
+    tree.acknowledge(&receipt, 30).unwrap();
+    let next = tree.alarm(30).unwrap().remove(0);
+    let effect: CommandEffect = decode(&next.envelope.body).unwrap();
+    assert_eq!(effect.command.command_id, "pending");
+    assert_eq!(effect.expected_locator, Some(locator.to_string()));
+    tree.acknowledge(&fake_line(dir, &next, true, false), 30)
+        .unwrap();
+    assert_eq!(tree.alarm(30).unwrap(), []);
 }
 
 #[test]

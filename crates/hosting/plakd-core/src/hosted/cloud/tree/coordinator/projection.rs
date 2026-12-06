@@ -1,12 +1,14 @@
 use plakous::sessions::{
-    SessionLocator,
-    feed::{FeedFact, FeedRecord, FeedTurnOutcome},
+    AgentSessions, SessionLocator, SessionOperationId,
+    feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome},
 };
 
 use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
 use crate::orchestration::tree::CommandFact;
+use crate::orchestration::tree::hosted::line_create_id;
 
 use super::super::{LineFacts, MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS};
+use super::genesis::seeded_root;
 use super::waits::ReceiptEnd;
 use super::{
     Database, NodeLineId, ProductAgentTree, ProductTransaction, Result, TopologyErrorCode,
@@ -25,15 +27,31 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let Some(node) = tree.hosted_line_node(line) else {
             return refusal(TopologyErrorCode::GrantDenied, "unbound line");
         };
-        let Some(head) = node.session_locator.as_ref() else {
-            return refusal(
-                TopologyErrorCode::OperationRecoveryRequired,
-                "line has no admitted genesis",
-            );
+        let installing_seed = node.session_locator.is_none();
+        let head: SessionLocator = if let Some(head) = &node.session_locator {
+            head.parse()
+                .map_err(|_| TreeStoreError::corrupt("invalid line head"))?
+        } else {
+            if node.status.settles_a_wait() || !seeded_root(tree, &node.agent_id)? {
+                return refusal(
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "line has no admitted genesis",
+                );
+            }
+            let operation = SessionOperationId::new(line_create_id(&tree.tree_id, &node.agent_id))
+                .map_err(|error| TreeStoreError::corrupt(error.to_string()))?;
+            let genesis = AgentSessions::genesis_locator_for(&operation)
+                .map_err(|error| TreeStoreError::corrupt(error.to_string()))?;
+            if !matches!(facts.records.first().map(|record| record.header().change),
+                Some(FeedChange::Created { genesis: checkpoint, .. }) if checkpoint == genesis.checkpoint_id())
+            {
+                return refusal(
+                    TopologyErrorCode::OperationRecoveryRequired,
+                    "seeded line must publish its genesis first",
+                );
+            }
+            genesis
         };
-        let head: SessionLocator = head
-            .parse()
-            .map_err(|_| TreeStoreError::corrupt("invalid line head"))?;
         let node = node.agent_id.clone();
         let id = Self::conversation(tx, tree, &node)?
             .ok_or_else(|| TreeStoreError::corrupt("missing line conversation"))?;
@@ -199,6 +217,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             &projection.writes,
             &projection.views.state,
         )?;
+        if installing_seed {
+            self.publish_root_creation(tx, tree, head, now)?;
+        }
         self.settle_waits(tx, tree, now)?;
         tree.hosted_prune_commands();
         encode(cursor)

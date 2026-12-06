@@ -84,8 +84,10 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-/// Immutable portable-history identity. The Line compares its loaded history
-/// with all three fields before committing genesis.
+/// Immutable seed identity for a hosted fork or rebind (spec 03 §14.4).
+/// The tree records it before creating the line and passes it through
+/// unchanged; the line admits only a history whose facade commitment equals
+/// `history_digest`, never a value recomputed from the sender's document.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistorySeed {
@@ -93,23 +95,11 @@ pub struct HistorySeed {
     pub source_line: NodeLineId,
     /// Exact checkpoint locator at export.
     pub source_head: String,
-    /// SHA-256 of the canonical portable-history bytes.
+    /// The facade's seed commitment, as lowercase hex, that the source line's
+    /// export reports: the source line and head, the replay account and
+    /// model, every segment identity in order and each named value's
+    /// canonical bytes. The destination create operation is not part of it.
     pub history_digest: String,
-}
-
-impl HistorySeed {
-    /// Verify all three facts against the source export before installing
-    /// history. A matching digest alone cannot authorize a different head.
-    pub fn matches(
-        &self,
-        source: &NodeLineId,
-        head: plakous::sessions::SessionLocator,
-        canonical_history: &[u8],
-    ) -> bool {
-        self.source_line == *source
-            && self.source_head == head.to_string()
-            && self.history_digest == plakous::model::sha256_hex(&[canonical_history])
-    }
 }
 
 /// Line effects other than the product's untagged [`CommandEffect`].
@@ -219,6 +209,13 @@ pub enum TreeRequest {
     Submit {
         /// The immutable queue submission and its explicit command kind.
         submission: Submission,
+    },
+    /// A line could not install its recorded seed and created nothing.
+    SeedRefused {
+        /// The refusing line.
+        line: NodeLineId,
+        /// Redacted reason.
+        reason: String,
     },
     /// Append an explicit profile epoch from Home.
     Epoch {

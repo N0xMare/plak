@@ -8,6 +8,7 @@ use crate::orchestration::protocol::{AttemptStatus, NodeStatus};
 use crate::orchestration::tree::{OperationRecord, TopologyError};
 
 use super::super::{ControlReply, CreatedLine, TopologyCall, TopologyReply, TopologyTool};
+use super::genesis::seeded_root;
 use super::waits::{ReceiptScope, TOPOLOGY, WAIT, prune_closed_receipts};
 use super::{
     AgentCommand, AgentCommandKind, Database, Envelope, Expectations, LineControl, NodeLineId,
@@ -258,6 +259,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .clone();
         match control {
             LineControl::Create { line, seed, .. } => {
+                if seed.is_some() && node.session_locator.is_some() {
+                    // The seeded line may publish its installed genesis before
+                    // the Tree processes the reservation receipt.
+                    return Ok(());
+                }
                 let installed = match &receipt.settlement {
                     Settlement::Applied(body) => decode::<CreatedLine>(body).ok(),
                     _ => None,
@@ -267,42 +273,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .and_then(|installed| installed.head.parse::<SessionLocator>().ok())
                     .filter(|head| head.branch_id().to_string() == line.as_str());
                 let Some(head) = head else {
-                    tree.hosted_line_refused(&node.agent_id);
-                    if node.agent_id == tree.root_agent_id {
-                        let commands: Vec<_> = tree
-                            .commands()
-                            .values()
-                            .filter(|command| {
-                                command.recipient == node.agent_id && command.unresolved()
-                            })
-                            .map(|command| command.command_id.clone())
-                            .collect();
-                        for command in commands {
-                            ProductTransaction::new(tx, tree)
-                                .reject_unready_root(&command, &frame.msg_id)?;
-                            tree.withdraw_command(&command);
-                        }
-                    }
-                    return self.settle_waits(tx, tree, now);
+                    return self.refuse_creation(tx, tree, &node.agent_id, &frame.msg_id, now);
                 };
+                if seed.is_some() {
+                    // W12 acknowledges the reservation before installing the
+                    // seed. Only its committed genesis can admit root commands.
+                    return Ok(());
+                }
                 tree.hosted_set_head(&node.agent_id, head);
                 if node.agent_id == tree.root_agent_id {
-                    let product = ProductTransaction::new(tx, tree);
-                    let id = product.root_session_id()?;
-                    let mut row = product
-                        .session(&id)?
-                        .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
-                    row.locator = Some(head);
-                    product.save_session(&row)?;
-                    for command in tree.commands().values().filter(|command| {
-                        command.recipient == node.agent_id && command.unresolved()
-                    }) {
-                        product.enqueue_effect(
-                            &self.object,
-                            &product.command_effect(&command.command_id, Some(&id))?,
-                            now,
-                        )?;
-                    }
+                    self.publish_root_creation(tx, tree, head, now)?;
                 } else if !matches!(
                     node.status,
                     NodeStatus::Closed | NodeStatus::RecoveryRequired | NodeStatus::Interrupted
@@ -344,6 +324,80 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 self.settle_waits(tx, tree, now)?;
             }
             LineControl::WaitResult { .. } => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn refuse_seed(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        receipt_id: &str,
+        now: i64,
+    ) -> Result<Value> {
+        let Some(node) = tree.hosted_line_node(line) else {
+            return refusal(TopologyErrorCode::GrantDenied, "unbound line");
+        };
+        if !seeded_root(tree, &node.agent_id)? || node.session_locator.is_some() {
+            return refusal(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "line has no pending seed",
+            );
+        }
+        let id = node.agent_id.clone();
+        self.refuse_creation(tx, tree, &id, receipt_id, now)?;
+        encode(ControlReply::Accepted)
+    }
+
+    fn refuse_creation(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        id: &str,
+        receipt_id: &str,
+        now: i64,
+    ) -> Result<()> {
+        tree.hosted_line_refused(id);
+        if id == tree.root_agent_id {
+            let commands: Vec<_> = tree
+                .commands()
+                .values()
+                .filter(|command| command.recipient == id && command.unresolved())
+                .map(|command| command.command_id.clone())
+                .collect();
+            for command in commands {
+                ProductTransaction::new(tx, tree).reject_unready_root(&command, receipt_id)?;
+                tree.withdraw_command(&command);
+            }
+        }
+        self.settle_waits(tx, tree, now)
+    }
+
+    pub(super) fn publish_root_creation(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &ProductAgentTree,
+        head: SessionLocator,
+        now: i64,
+    ) -> Result<()> {
+        let product = ProductTransaction::new(tx, tree);
+        let id = product.root_session_id()?;
+        let mut row = product
+            .session(&id)?
+            .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
+        row.locator = Some(head);
+        product.save_session(&row)?;
+        for command in tree
+            .commands()
+            .values()
+            .filter(|command| command.recipient == tree.root_agent_id && command.unresolved())
+        {
+            product.enqueue_effect(
+                &self.object,
+                &product.command_effect(&command.command_id, Some(&id))?,
+                now,
+            )?;
         }
         Ok(())
     }
