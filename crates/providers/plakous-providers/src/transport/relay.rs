@@ -249,17 +249,54 @@ mod test_support {
 }
 
 impl RelayClient {
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        any(
-            feature = "openai",
-            feature = "xai",
-            feature = "anthropic",
-            feature = "openrouter"
+    #[cfg(any(
+        feature = "openai",
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "xai", feature = "anthropic", feature = "openrouter")
         )
     ))]
     pub(crate) fn journal_protocol(&self) -> bool {
         self.version.get().copied() == Some(crate::gateway::protocol::PROTOCOL_VERSION)
+    }
+
+    #[cfg(any(
+        feature = "openai",
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "xai", feature = "anthropic", feature = "openrouter")
+        )
+    ))]
+    pub(crate) async fn recover_transmission(
+        &self,
+        locator: &plakous_model::ModelJournalLocator,
+        limits: &Limits,
+    ) -> Result<RelayResponse, plakous_model::ModelJournalRecovery> {
+        use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
+        use plakous_model::ModelJournalRecovery;
+
+        let transmission: RelayTransmission =
+            serde_json::from_str(&locator.reference).map_err(|_| ModelJournalRecovery::Unknown)?;
+        if transmission.deadline_unix_ms != locator.deadline_unix_ms {
+            return Err(ModelJournalRecovery::Unknown);
+        }
+        let control = ExchangeControl::new(Instant::now() + Duration::from_secs(20 * 60));
+        match self
+            .attach_transmission(&transmission, limits, control.clone())
+            .await
+        {
+            Ok(response) => Ok(response),
+            Err(error) if error.cause() == Some("gateway_attach_refused") => {
+                match self
+                    .cancel_transmission(&transmission, limits, control)
+                    .await
+                {
+                    Some(Cancelled::NotStarted) => Err(ModelJournalRecovery::Unclaimed),
+                    _ => Err(ModelJournalRecovery::Unknown),
+                }
+            }
+            Err(_) => Err(ModelJournalRecovery::Unknown),
+        }
     }
 
     pub(crate) const fn is_bound_http(&self) -> bool {
@@ -765,6 +802,7 @@ async fn answer(
                 frames,
                 control: control.clone(),
                 limits: limits.clone(),
+                data_bytes: 0,
             }))
         }
         Frame::End(RelayEnd::UpstreamFailed {

@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { sqlHost } from "../sql.mjs";
 import upstream from "./upstream.mjs";
+import { journalGateway } from "./gateway.mjs";
 import { checkChunks, fillOrdinaryBudget } from "../chunk-proof.mjs";
 
 // Transport-limit and wide-integer harness, not an emulation of the DO engine.
@@ -180,13 +181,17 @@ async function testSqlPort(bundle) {
         assert.equal(BigInt("0x" + fence()), BigInt("0x" + oldFence) + 1n);
         assert.equal(retirementDelta, 1);
 
+        const gateway = journalGateway();
+        const { installGatewayBinding } = await import(pathToFileURL(join(bundle, "gateway.mjs")));
+        installGatewayBinding(gateway);
         const reset = new DurableProof(sqlHost(inMemoryStorage(journal), () => {}, () => false).host);
         const recoveredJournal = JSON.parse(await reset.run("journal-takeover"));
         assert.deepEqual(recoveredJournal, {
             terminal: "completed", readback: ["first question", "first café"],
         });
         assert.equal(journal.prepare("SELECT epoch FROM runtime_writer").get().epoch, 40);
-        assert.equal(requests, 2);
+        assert.equal(requests, 1);
+        assert.deepEqual(gateway.counts, {reserve: 1, relay: 1, attach: 1, cancel: 0});
 
         const chunkStorage = inMemoryStorage(chunks);
         let orphanInjected = false;
@@ -205,7 +210,7 @@ async function testSqlPort(bundle) {
             async (stage, locator) => JSON.parse(await chunked.run(stage, locator)));
         assert.ok(report.objectBytes > 8 * 1024 * 1024);
         assert.equal(orphanInjected, true);
-        assert.equal(requests, 2);
+        assert.equal(requests, 1);
 
         const full = inMemoryStorage(saturated);
         let threshold, pressured;
@@ -223,7 +228,7 @@ async function testSqlPort(bundle) {
         const settled = JSON.parse(await settlement.run("settlement"));
         assert.ok(settled.feed >= 3);
         assert.equal(pressured, true);
-        assert.equal(requests, 3);
+        assert.equal(requests, 2);
     } finally {
         globalThis.fetch = originalFetch;
         db.close();

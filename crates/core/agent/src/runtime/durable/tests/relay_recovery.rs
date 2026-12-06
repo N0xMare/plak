@@ -5,6 +5,7 @@ use plakous_model::{ModelJournalLocator, ModelJournalRecovery, ModelJournalRecov
 enum Cut {
     BeforeSend,
     AfterEnd,
+    ToolBatch,
     Interrupted,
     LeaseInterrupted,
     Shutdown,
@@ -80,7 +81,7 @@ impl LanguageModel for JournalModel {
             self.reattached.notify_one();
             match self.cut {
                 Cut::BeforeSend => ModelJournalRecovery::Unclaimed,
-                Cut::AfterEnd => ModelJournalRecovery::Response(
+                Cut::AfterEnd | Cut::ToolBatch => ModelJournalRecovery::Response(
                     Box::new(
                         lock_mutex(&self.response)
                             .clone()
@@ -103,6 +104,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
     for cut in [
         Cut::BeforeSend,
         Cut::AfterEnd,
+        Cut::ToolBatch,
         Cut::Interrupted,
         Cut::LeaseInterrupted,
         Cut::Shutdown,
@@ -112,21 +114,22 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let descriptor = durable_test_descriptor("test.route")?;
         let authority = artifact_authority(&descriptor, 1)?;
+        let fixture =
+            ArtifactModel::new(descriptor.clone(), authority.clone(), 0, 0xE8D_000, false);
+        let fixture = if matches!(cut, Cut::ToolBatch) {
+            fixture.with_tool_first()
+        } else {
+            fixture
+        };
         let model = Arc::new(JournalModel {
-            inner: Arc::new(ArtifactModel::new(
-                descriptor.clone(),
-                authority.clone(),
-                0,
-                0xE8D_000,
-                false,
-            )),
+            inner: Arc::new(fixture),
             cut,
             ready: Notify::new(),
             reattached: Notify::new(),
             response: Mutex::new(None),
             recoveries: AtomicUsize::new(0),
         });
-        let (registry, _) = session_update_registry(SessionUpdateFixtureMode::Active)?;
+        let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Active)?;
         let make_builder = || -> TestResult<AgentBuilder> {
             let configured = configured_test_model(
                 model.clone(),
@@ -221,7 +224,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 .abandoned_turn()
                 .map(crate::AbandonedTurnReport::claim),
             match cut {
-                Cut::BeforeSend => Some(crate::AbandonedTurnClaim::NothingStarted),
+                Cut::BeforeSend | Cut::ToolBatch => Some(crate::AbandonedTurnClaim::NothingStarted),
                 Cut::AfterEnd => None,
                 Cut::Interrupted | Cut::LeaseInterrupted | Cut::Expired | Cut::Shutdown =>
                     Some(crate::AbandonedTurnClaim::ModelRequest),
@@ -231,6 +234,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             model.inner.calls.load(Ordering::Acquire),
             usize::from(!matches!(cut, Cut::BeforeSend))
         );
+        assert_eq!(tool.dispatches.load(Ordering::Acquire), 0);
         assert_eq!(
             model.recoveries.load(Ordering::Acquire),
             usize::from(!matches!(cut, Cut::Expired | Cut::Shutdown))
@@ -264,7 +268,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 landed,
                 Some(DurableOperationState::ProvenNotDispatched(_))
             )),
-            Cut::AfterEnd => {
+            Cut::AfterEnd | Cut::ToolBatch => {
                 let outcome =
                     crate::runtime::operation_record::provider_outcome(record)?.ok_or("outcome")?;
                 let response = lock_mutex(&model.response);
@@ -273,6 +277,12 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                     outcome.usage,
                     response.as_ref().and_then(ModelResponse::usage)
                 );
+                if matches!(cut, Cut::ToolBatch) {
+                    assert!(matches!(
+                        outcome.decision,
+                        crate::runtime::operation_record::RoundDecision::ToolBatch
+                    ));
+                }
             }
             Cut::Interrupted | Cut::LeaseInterrupted | Cut::Expired | Cut::Shutdown => assert!(
                 matches!(landed, Some(DurableOperationState::OutcomeUnknown(_)))

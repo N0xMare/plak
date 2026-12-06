@@ -76,7 +76,7 @@ pub struct OpenAiPlatformModel {
     configuration: CompiledProviderConfiguration,
     generation: OpenAiKeyGeneration,
     clock: Arc<dyn Clock>,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
     client: Client,
     #[cfg(not(target_arch = "wasm32"))]
     dial_origin: Origin,
@@ -161,6 +161,39 @@ impl OpenAiPlatformModel {
         port: Arc<dyn plakous_model::HttpTransport + Send + Sync>,
         transport_identity: [u8; 32],
     ) -> Result<Self, OpenAiPlatformBuildError> {
+        Self::with_portable_client(authority, selected, Client::new(port, transport_identity))
+    }
+
+    /// Binds the official Responses route to a host's credential gateway.
+    ///
+    /// The authority must use the API key source from that gateway's custody.
+    /// No request falls back to direct transport.
+    ///
+    /// # Errors
+    /// Returns a configuration error if the authority or route transport is not usable.
+    #[cfg(all(feature = "gateway-client", target_arch = "wasm32"))]
+    pub fn with_http_gateway(
+        authority: OpenAiPlatformConfigurationAuthority,
+        selected: SelectedProviderConfiguration,
+        transport: &crate::transport::RouteTransport,
+        transport_identity: [u8; 32],
+    ) -> Result<Self, OpenAiPlatformBuildError> {
+        let gateway = transport
+            .gateway()
+            .ok_or(OpenAiPlatformBuildError::Configuration)?;
+        Self::with_portable_client(
+            authority,
+            selected,
+            Client::relayed(Arc::clone(gateway), transport_identity),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn with_portable_client(
+        authority: OpenAiPlatformConfigurationAuthority,
+        selected: SelectedProviderConfiguration,
+        client: Client,
+    ) -> Result<Self, OpenAiPlatformBuildError> {
         if authority.is_local_fixture()
             || authority.target().route().origin().as_str() != crate::openai::OPENAI_PLATFORM_ORIGIN
         {
@@ -171,12 +204,7 @@ impl OpenAiPlatformModel {
         {
             return Err(OpenAiPlatformBuildError::Configuration);
         }
-        Self::assemble(
-            authority,
-            selected,
-            Client::new(port, transport_identity),
-            None,
-        )
+        Self::assemble(authority, selected, client, None)
     }
 
     /// Binds exact authority to the shared HTTP executor.
@@ -296,8 +324,8 @@ impl OpenAiPlatformModel {
             execution.dial_origin.clone(),
             descriptor.route().clone(),
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        let side_client = client.clone();
+        #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
+        let model_client = client.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let side_origin = execution.dial_origin.clone();
         let service = Arc::new(
@@ -320,8 +348,8 @@ impl OpenAiPlatformModel {
             configuration,
             generation,
             clock,
-            #[cfg(not(target_arch = "wasm32"))]
-            client: side_client,
+            #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
+            client: model_client,
             #[cfg(not(target_arch = "wasm32"))]
             dial_origin: side_origin,
         })
@@ -433,7 +461,7 @@ impl OpenAiPlatformModel {
 }
 
 impl LanguageModel for OpenAiPlatformModel {
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    #[cfg(feature = "gateway-client")]
     fn recover_round(
         self: Arc<Self>,
         prepared: plakous_model::PreparedCallRecord,
@@ -445,6 +473,9 @@ impl LanguageModel for OpenAiPlatformModel {
                 &self.client,
                 &self.attempt_data,
                 &self.descriptor,
+                &crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
+                    &self.clock,
+                )),
                 prepared,
                 locator,
                 cancellation,
@@ -569,7 +600,7 @@ impl LanguageModel for OpenAiPlatformModel {
             service: Arc::clone(&self.service),
             operation_timeout: self.config.operation_timeout(),
         })?;
-        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        #[cfg(feature = "gateway-client")]
         let prepared = prepared.with_deferred_dispatch(self.client.journals_relay());
         Ok(prepared)
     }

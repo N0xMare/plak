@@ -329,6 +329,9 @@ impl LanguageModel for OpenRouterResponsesLanguageModel {
                 &self.client,
                 &self.attempt_data,
                 &self.descriptor,
+                &crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
+                    &self.clock,
+                )),
                 prepared,
                 locator,
                 cancellation,

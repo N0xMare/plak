@@ -214,6 +214,8 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
             ["POST", ORIGIN + "/v2/facts\n", { [CALLER]: key }],
             ["POST", ORIGIN + "/v2/reserve", { [CALLER]: key }],
             ["POST", ORIGIN + "/v3/facts", { [CALLER]: key, "plak-gateway-transmission": "invalid" }],
+            ["POST", ORIGIN + "/v3/relay", { [CALLER]: key, prefer: "wait=0" }],
+            ["POST", ORIGIN + "/v3/attach", { [CALLER]: key, prefer: "wait=1" }],
             ["POST", ORIGIN + "/v2/facts", { [CALLER]: key, "x-forwarded-for": "127.0.0.1" }],
         ]) {
             assert.throws(() => prepare(method, url, fields), /invalid gateway/);

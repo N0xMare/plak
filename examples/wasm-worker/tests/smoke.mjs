@@ -39,7 +39,8 @@ async function run(mode, checkDurable) {
         '(name = "proof", worker = (compatibilityDate = "2026-11-29", globalOutbound = "fixture", ' +
         storage + 'bindings = [(name = "OFFLINE_PROOF", text = "enabled"), (name = "GATEWAY", service = "gateway")' + binding + '], modules = [' + modules + '])), ' +
         '(name = "gateway", worker = (compatibilityDate = "2026-11-29", ' +
-        'modules = [(name = "gateway-fixture.mjs", esModule = embed "gateway-fixture.mjs")])), ' +
+        'modules = [(name = "gateway-fixture.mjs", esModule = embed "gateway-fixture.mjs"), ' +
+        '(name = "upstream.mjs", esModule = embed "upstream.mjs")])), ' +
         '(name = "fixture", worker = (compatibilityDate = "2026-11-29", ' +
         'bindings = [(name = "CASE", text = "' + mode + '")], ' +
         'modules = [(name = "upstream.mjs", esModule = embed "upstream.mjs")]))], ' +

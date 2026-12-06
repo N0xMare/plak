@@ -4,7 +4,7 @@ let cancelled = 0;
 let rejected = 0;
 let firstDispatchAt, retryDispatchAt;
 
-function events(model, text, index) {
+export function events(model, text, index) {
     const id = "resp_fixture_" + index;
     const item = "msg_fixture_" + index;
     const part = { type: "output_text", text };
@@ -38,7 +38,7 @@ export default {
         }
         const index = env.CASE === "retry" ? Math.max(1, physical - 1) :
             env.CASE === "durable-reopen" ? physical + 1 :
-            ["durable-settle", "durable-reset"].includes(env.CASE) ? 1 : physical;
+            env.CASE === "durable-settle" ? 1 : physical;
         const refuse = () => {
             rejected++;
             return new Response("offline fixture refused request shape", {status: 422});

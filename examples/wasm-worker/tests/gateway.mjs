@@ -1,3 +1,5 @@
+import { events } from "./upstream.mjs";
+
 const encoder = new TextEncoder();
 const json = (value) => encoder.encode(JSON.stringify(value));
 const caller = "offline-gateway-fixture";
@@ -11,12 +13,106 @@ function frame(kind, payload) {
 }
 
 function data(seq, offset, text) {
-    const payload = new Uint8Array(16 + text.length);
+    const chunk = typeof text === "string" ? encoder.encode(text) : text;
+    const payload = new Uint8Array(16 + chunk.length);
     const view = new DataView(payload.buffer);
     view.setBigUint64(0, BigInt(seq));
     view.setBigUint64(8, BigInt(offset));
-    payload.set(encoder.encode(text), 16);
+    payload.set(chunk, 16);
     return frame(2, payload);
+}
+
+export function journalGateway() {
+    const instance = "00000000-0000-4000-8000-000000000001";
+    const transmission = { instance, id: "00000000-0000-4000-8000-000000000002" };
+    const account = "openai";
+    const accountBinding = "11".repeat(32);
+    const counts = { reserve: 0, relay: 0, attach: 0, cancel: 0 };
+    let frames;
+    let finishReader;
+    function response(parts, cursor, pending = false) {
+        return new Response(new ReadableStream({
+            async pull(controller) {
+                const part = parts.shift();
+                if (part) controller.enqueue(part);
+                else if (pending) await new Promise(resolve => { finishReader = resolve; });
+                else controller.close();
+            },
+            cancel() { finishReader?.(); },
+        }), { headers: {
+            "content-type": "application/vnd.plak.relay-frames",
+            "plak-gateway-cursor": String(cursor),
+        } });
+    }
+    return {
+        counts,
+        async fetch(request) {
+            const { pathname } = new URL(request.url);
+            if (request.headers.get("plak-gateway-key") !== caller) return new Response(null, {status: 403});
+            const refused = () => new Response(null, {status: 400});
+            if (pathname === "/versions") return Response.json({ versions: [2, 3], instance });
+            if (pathname === "/v3/facts") {
+                const { accounts } = await request.json();
+                if (accounts.length !== 1 || accounts[0] !== account) return refused();
+                return Response.json({ facts: [{
+                    account, instance, observed_at_unix_ms: Date.now(),
+                    credential: {
+                        status: "ready", generation: 1, access_expires_at_unix_ms: null,
+                        selection_epoch_digest: null,
+                    },
+                    identity: {
+                        account_binding: accountBinding, credential_authority: "22".repeat(32),
+                        email: null, plan: null,
+                    },
+                    wire_identity: { key_binding: "33".repeat(32) },
+                    profile: null,
+                    key: { source: "file", fingerprint: "44".repeat(32), env_var: null },
+                }] });
+            }
+            if (pathname === "/v3/reserve") {
+                const reservation = await request.json();
+                if (++counts.reserve !== 1 || reservation.account !== account ||
+                    reservation.deadline_unix_ms <= Date.now()) return refused();
+                return Response.json(transmission);
+            }
+            if (pathname === "/v3/relay") {
+                if (++counts.relay !== 1 || counts.reserve !== 1 ||
+                    request.headers.get("plak-gateway-transmission") !== instance + "." + transmission.id)
+                    return refused();
+                const bytes = await request.arrayBuffer();
+                const size = new DataView(bytes).getUint32(0);
+                const decoder = new TextDecoder();
+                const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
+                const body = JSON.parse(decoder.decode(bytes.slice(4 + size)));
+                if (envelope.account !== account || envelope.expected.account_binding !== accountBinding ||
+                    envelope.expected.generation !== 1 || envelope.url !== "https://api.openai.com/v1/responses" ||
+                    !envelope.headers.some(([name, value]) => name === "authorization" && value === null) ||
+                    body.model !== "gpt-5.6-luna" || !body.stream || body.store ||
+                    !JSON.stringify(body.input).includes("first question")) return refused();
+                const head = frame(1, json({ status: 200, headers: [
+                    ["content-type", btoa("text/event-stream")],
+                    ["x-request-id", btoa("req_fixture_1")],
+                ] }));
+                let offset = 0;
+                const chunks = events(body.model, "first café", 1).map((chunk, seq) => {
+                    const encoded = data(seq, offset, chunk);
+                    offset += chunk.byteLength;
+                    return encoded;
+                });
+                frames = [head, ...chunks, frame(4, json({ outcome: "complete" }))];
+                return response(frames.slice(0, 5), 0, true);
+            }
+            if (pathname === "/v3/attach") {
+                const attach = await request.json();
+                if (++counts.attach !== 1 || !frames || attach.cursor !== 0 ||
+                    attach.transmission.instance !== instance || attach.transmission.id !== transmission.id ||
+                    request.headers.get("prefer") !== "wait=0") return refused();
+                return response(frames.slice(), 0);
+            }
+            if (pathname === "/v3/cancel") counts.cancel++;
+            return refused();
+        },
+    };
 }
 
 export default {

@@ -18,6 +18,7 @@ pub struct RelayResponse {
     pub(super) frames: RelayFrames,
     pub(super) control: ExchangeControl,
     pub(super) limits: Limits,
+    pub(super) data_bytes: usize,
 }
 
 impl RelayResponse {
@@ -52,15 +53,18 @@ impl RelayResponse {
         };
         let result = next?.and_then(|frame| {
             match &frame {
-                RelayBodyFrame::Data(bytes)
-                    if bytes.len() > self.limits.max_response_chunk_bytes =>
-                {
-                    return Err(ErrorKind::LimitExceeded(LimitKind::ResponseChunkBytes));
+                RelayBodyFrame::Data(bytes) => {
+                    if bytes.len() > self.limits.max_response_chunk_bytes {
+                        return Err(ErrorKind::LimitExceeded(LimitKind::ResponseChunkBytes));
+                    }
+                    self.data_bytes = self.data_bytes.saturating_add(bytes.len());
+                    if self.data_bytes > self.limits.max_response_body_bytes {
+                        return Err(ErrorKind::LimitExceeded(LimitKind::ResponseBodyBytes));
+                    }
                 }
                 RelayBodyFrame::Trailers(headers) => {
                     super::validate_response_headers(headers, &self.limits)?;
                 }
-                RelayBodyFrame::Data(_) => {}
             }
             Ok(frame)
         });

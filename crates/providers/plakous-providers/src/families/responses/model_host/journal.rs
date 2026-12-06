@@ -9,8 +9,8 @@ use super::{
     ResponsesHostedProgramContext, grok_length_text_terminal, incomplete_terminal_failure,
     model_error, project_canonical_terminal_with_hosted_programs, provider_terminal_error,
 };
+use crate::exchange::family::Client;
 use crate::families::responses::{ResponsesAttemptDialectData, attempt_host::decode_journal};
-use crate::transport::Client;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +34,7 @@ pub(crate) async fn recover_responses_round(
     client: &Client,
     data: &ResponsesAttemptDialectData,
     descriptor: &ResolvedModelDescriptor,
+    ids: &CanonicalIdSources,
     prepared: PreparedCallRecord,
     locator: ModelJournalLocator,
     cancellation: CancellationToken,
@@ -131,7 +132,7 @@ pub(crate) async fn recover_responses_round(
             &terminal,
             &decoder.canonical,
             projection.plan(),
-            &CanonicalIdSources::system(),
+            ids,
             decoder.hosted_programs,
         ) else {
             return ModelJournalRecovery::Unknown;

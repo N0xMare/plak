@@ -194,9 +194,10 @@ original deadline and the gateway's in-memory retention still apply. This
 does not repeat prior observations, start tools, or send a continuation.
 Paid compaction and account operations are not resumable. A gateway restart
 loses its in-memory journal; without exact evidence the round stays unknown.
-Cold attachment requires a compatible saved decoder. Currently it is
-available on native Responses and direct Anthropic Messages routes; other
-dialects still close an interrupted round as unknown.
+Cold attachment requires a compatible saved decoder. It is available for
+the supported native Responses and direct Anthropic Messages routes and for
+host-bound OpenAI Platform Responses. Dialects without a saved decoder
+still close the interrupted round as unknown.
 
 ## Client configuration
 

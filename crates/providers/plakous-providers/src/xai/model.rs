@@ -943,6 +943,7 @@ mod shared_host_model {
                     &self.client,
                     &self.attempt_data,
                     &self.descriptor,
+                    &CanonicalIdSources::with_clock(Arc::clone(&self.clock)),
                     prepared,
                     locator,
                     cancellation,

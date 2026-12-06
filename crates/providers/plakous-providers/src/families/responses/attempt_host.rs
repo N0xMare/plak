@@ -89,8 +89,13 @@ mod authority;
 mod dispatch;
 #[cfg(all(
     feature = "gateway-client",
-    not(target_arch = "wasm32"),
-    any(feature = "openai", feature = "xai", feature = "openrouter")
+    any(
+        feature = "openai",
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "xai", feature = "openrouter")
+        )
+    )
 ))]
 pub(super) use dispatch::decode_journal;
 mod family;
@@ -594,7 +599,16 @@ fn monotonic_now() -> Instant {
 pub struct ResponsesAttempt {
     ordinary_round: bool,
     dispatch_fence: Option<plakous_model::ModelDispatchFence>,
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+    #[cfg(all(
+        feature = "gateway-client",
+        any(
+            feature = "openai",
+            all(
+                not(target_arch = "wasm32"),
+                any(feature = "xai", feature = "openrouter")
+            )
+        )
+    ))]
     pub(super) journal_decoder: Option<Arc<super::model_host::journal::Decoder>>,
     authority: ResponsesRequestAuthority,
     body: Bytes,
@@ -655,8 +669,13 @@ impl ResponsesAttempt {
             dispatch_fence: None,
             #[cfg(all(
                 feature = "gateway-client",
-                not(target_arch = "wasm32"),
-                any(feature = "openai", feature = "xai", feature = "openrouter")
+                any(
+                    feature = "openai",
+                    all(
+                        not(target_arch = "wasm32"),
+                        any(feature = "xai", feature = "openrouter")
+                    )
+                )
             ))]
             journal_decoder: None,
             body,

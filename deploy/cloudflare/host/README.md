@@ -13,7 +13,10 @@ for provisioning and the effect on remote native TCP callers.
 - Include `gateway.rs` in the wasm embedder. Include `gateway.mjs` next to the
   generated wasm-bindgen JavaScript. Construct `GatewayCustody` with
   `GatewayBindingTransport` and the distinct caller key from deployment
-  secrets. Use the same runtime scope as other facade HTTP ports.
+  secrets. Use the same runtime scope as other facade HTTP ports. Offline
+  OpenAI Platform embedders use the custody's key source and pass its route
+  transport to `OpenAiPlatformModel::with_http_gateway`. A reopened SQL-port
+  line then uses that same binding for response-only recovery.
 - Provision the service origin with `connectorOrigin(port)` from
   `connector-origin.mjs`. It accepts only a numeric TCP port and emits only an
   IPv4 loopback HTTP origin. Configure the private service with that origin and

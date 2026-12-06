@@ -35,8 +35,13 @@ use tokio::sync::mpsc;
 
 #[cfg(all(
     feature = "gateway-client",
-    not(target_arch = "wasm32"),
-    any(feature = "openai", feature = "xai", feature = "openrouter")
+    any(
+        feature = "openai",
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "xai", feature = "openrouter")
+        )
+    )
 ))]
 pub(crate) mod journal;
 
@@ -334,7 +339,16 @@ where
             }),
         )
         .with_observations(sender);
-        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        #[cfg(all(
+            feature = "gateway-client",
+            any(
+                feature = "openai",
+                all(
+                    not(target_arch = "wasm32"),
+                    any(feature = "xai", feature = "openrouter")
+                )
+            )
+        ))]
         let attempt = {
             let mut attempt = attempt;
             if context.dispatch_fence().is_some()

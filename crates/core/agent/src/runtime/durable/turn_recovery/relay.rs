@@ -254,8 +254,8 @@ pub(in crate::runtime) async fn recover_relay_round(
             };
             DurableOperationState::Completed(
                 ProviderOutcome {
-                    usage,
                     result,
+                    usage,
                     decision,
                     budgets,
                     steering,

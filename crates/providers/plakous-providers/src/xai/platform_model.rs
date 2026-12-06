@@ -415,6 +415,9 @@ impl LanguageModel for XaiPlatformModel {
                 &self.execution.client,
                 &self.attempt_data,
                 &self.descriptor,
+                &crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
+                    &self.execution.clock,
+                )),
                 prepared,
                 locator,
                 cancellation,

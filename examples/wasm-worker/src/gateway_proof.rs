@@ -10,11 +10,11 @@ use crate::gateway::GatewayBindingTransport;
 use crate::runtime::{UtcClock, WorkerRuntime};
 use crate::{Result, require};
 
-fn custody(caller_key: String) -> Result<GatewayCustody> {
+pub(super) fn custody(caller_key: String) -> Result<GatewayCustody> {
     Ok(GatewayCustody::with_http_transport(
         Arc::new(GatewayBindingTransport),
         SensitiveBytes::new(caller_key.into_bytes()),
-        |_| None,
+        |kind| (kind == "openai").then_some(&["authorization"]),
     )?)
 }
 

@@ -30,6 +30,7 @@ impl LanguageModel for OpenAiLanguageModel {
                 &self.client,
                 &self.attempt_data,
                 &self.descriptor,
+                &crate::families::responses::CanonicalIdSources::system(),
                 prepared,
                 locator,
                 cancellation,

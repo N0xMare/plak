@@ -7,8 +7,13 @@ use crate::exchange::family::{
 use crate::exchange::{family::Response, time};
 #[cfg(all(
     feature = "gateway-client",
-    not(target_arch = "wasm32"),
-    any(feature = "openai", feature = "xai", feature = "openrouter")
+    any(
+        feature = "openai",
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "xai", feature = "openrouter")
+        )
+    )
 ))]
 use plakous_model::ResolvedModelDescriptor;
 
@@ -100,8 +105,13 @@ async fn exchange_prepared<D: Send + Sync + 'static, G: Send + 'static>(
     let fence = attempt.dispatch_fence.clone();
     #[cfg(all(
         feature = "gateway-client",
-        not(target_arch = "wasm32"),
-        any(feature = "openai", feature = "xai", feature = "openrouter")
+        any(
+            feature = "openai",
+            all(
+                not(target_arch = "wasm32"),
+                any(feature = "xai", feature = "openrouter")
+            )
+        )
     ))]
     let fence = match (fence, &attempt.journal_decoder) {
         (Some(fence), Some(decoder)) => Some(super::super::model_host::journal::bind_decoder(
@@ -642,8 +652,13 @@ pub(super) struct StreamCollector {
 
 #[cfg(all(
     feature = "gateway-client",
-    not(target_arch = "wasm32"),
-    any(feature = "openai", feature = "xai", feature = "openrouter")
+    any(
+        feature = "openai",
+        all(
+            not(target_arch = "wasm32"),
+            any(feature = "xai", feature = "openrouter")
+        )
+    )
 ))]
 pub(in crate::families::responses) async fn decode_journal(
     mut response: crate::transport::relay::RelayResponse,

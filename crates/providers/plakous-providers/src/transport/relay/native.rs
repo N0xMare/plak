@@ -122,34 +122,10 @@ impl Client {
         &self,
         locator: &plakous_model::ModelJournalLocator,
     ) -> Result<super::RelayResponse, plakous_model::ModelJournalRecovery> {
-        use crate::gateway::protocol::resume::{Cancelled, RelayTransmission};
-        use plakous_model::ModelJournalRecovery;
-
-        let relay = self.gateway_relay().ok_or(ModelJournalRecovery::Unknown)?;
-        let transmission: RelayTransmission =
-            serde_json::from_str(&locator.reference).map_err(|_| ModelJournalRecovery::Unknown)?;
-        if transmission.deadline_unix_ms != locator.deadline_unix_ms {
-            return Err(ModelJournalRecovery::Unknown);
-        }
-        let control = ExchangeControl::new(
-            std::time::Instant::now() + std::time::Duration::from_secs(20 * 60),
-        );
-        match relay
-            .attach_transmission(&transmission, self.limits(), control.clone())
+        self.gateway_relay()
+            .ok_or(plakous_model::ModelJournalRecovery::Unknown)?
+            .recover_transmission(locator, self.limits())
             .await
-        {
-            Ok(response) => Ok(response),
-            Err(error) if error.cause() == Some("gateway_attach_refused") => {
-                match relay
-                    .cancel_transmission(&transmission, self.limits(), control)
-                    .await
-                {
-                    Some(Cancelled::NotStarted) => Err(ModelJournalRecovery::Unclaimed),
-                    _ => Err(ModelJournalRecovery::Unknown),
-                }
-            }
-            Err(_) => Err(ModelJournalRecovery::Unknown),
-        }
     }
 
     /// Returns this client relaying every exchange through a credential

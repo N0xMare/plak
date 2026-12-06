@@ -94,7 +94,7 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
     completed(&second)?;
 
     let turn = agent.prompt("cancel this stream").await?;
-    wait_for_dispatch(&turn).await?;
+    wait_for_dispatch(&turn, b"waiting").await?;
     turn.control().cancel().await?;
     let cancelled = turn.result().await?;
     require(
@@ -123,11 +123,38 @@ async fn configured_builder_with_journal(
     journal: bool,
 ) -> Result<AgentBuilder> {
     let credential = CredentialReference::application("offline-worker-fixture")?;
-    let source = Arc::new(static_openai_api_key_source(
+    let source: Arc<OpenAiKeySource> = Arc::new(static_openai_api_key_source(
         ApiKey::new("offline-fixture-only")?,
         credential.clone(),
         CredentialAuthorityId::new("offline-worker-fixture")?,
     ));
+    #[cfg(feature = "gateway-binding-proof")]
+    let custody = if journal {
+        Some(gateway_proof::custody(
+            "offline-gateway-fixture".to_owned(),
+        )?)
+    } else {
+        None
+    };
+    #[cfg(feature = "gateway-binding-proof")]
+    let source: Arc<OpenAiKeySource> = if let Some(custody) = &custody {
+        Arc::new(custody.key_source(
+            "openai",
+            plakous::api_key::CredentialProviderTag::OpenAiPlatform,
+            "https://api.openai.com/",
+            Some("offline-worker-fixture".to_owned()),
+            CredentialAuthorityId::new("offline-worker-fixture")?,
+        )?)
+    } else {
+        source
+    };
+    #[cfg(not(feature = "gateway-binding-proof"))]
+    if journal {
+        return Err("gateway binding proof is not enabled".into());
+    }
+    if journal {
+        source.prepare().await?;
+    }
     let authority = OpenAiPlatformModelBuilder::new(
         credential,
         source,
@@ -164,19 +191,30 @@ async fn configured_builder_with_journal(
         local_durability,
     };
     let selected = authority.selected_configuration(behavior)?;
-    let configured = Arc::new(OpenAiPlatformModel::with_http_transport(
+    #[cfg(feature = "gateway-binding-proof")]
+    let model = if let Some(custody) = custody {
+        OpenAiPlatformModel::with_http_gateway(
+            authority,
+            selected,
+            &custody.transport(),
+            *b"plakous-worker-relay-behavior-v1",
+        )?
+    } else {
+        OpenAiPlatformModel::with_http_transport(
+            authority,
+            selected,
+            Arc::new(FetchTransport),
+            *b"plakous-worker-fetch-behavior-v1",
+        )?
+    };
+    #[cfg(not(feature = "gateway-binding-proof"))]
+    let model = OpenAiPlatformModel::with_http_transport(
         authority,
         selected,
         Arc::new(FetchTransport),
         *b"plakous-worker-fetch-behavior-v1",
-    )?)
-    .configured()
-    .await?;
-    let configured = if journal {
-        plakous::sessions::with_journal_fixture(configured)?
-    } else {
-        configured
-    };
+    )?;
+    let configured = Arc::new(model).configured().await?;
     let effective = configured.configuration().effective().behavior();
     let request_policy = AgentRequestPolicy::new(
         GenerationLimits::new(effective.output_bound.bound(), Vec::new())?,
@@ -400,7 +438,15 @@ async fn durable(
     };
     if matches!(stage, "interrupt" | "takeover" | "journal-takeover") {
         let turn = session.agent().prompt("first question").await?;
-        wait_for_dispatch(&turn).await?;
+        wait_for_dispatch(
+            &turn,
+            if journal {
+                "first café".as_bytes()
+            } else {
+                b"waiting"
+            },
+        )
+        .await?;
         let turn_id = turn.id();
         let cut = session.locator();
         require(
@@ -417,14 +463,17 @@ async fn durable(
             runtime.clone(),
             host,
         )?)?;
-        // Force the old driver to attempt to publish at the cut after takeover.
-        let _ = turn.control().cancel().await;
-        let stale = turn.result().await?;
-        require(
-            matches!(stale.outcome(), TurnResultOutcome::RecoveryRequired(error)
-                if error.kind() == AgentErrorKind::OutcomeUnknown),
-            "stale driver did not fail its required commit",
-        )?;
+        // In the journal case, let the replacement supersede the old reader;
+        // a deliberate operator cancel would stop the producer, not reset it.
+        if !journal {
+            let _ = turn.control().cancel().await;
+            let stale = turn.result().await?;
+            require(
+                matches!(stale.outcome(), TurnResultOutcome::RecoveryRequired(error)
+                    if error.kind() == AgentErrorKind::OutcomeUnknown),
+                "stale driver did not fail its required commit",
+            )?;
+        }
         require(
             replacement.head_running_turn(cut).await? == Some(turn_id),
             "stale driver changed the head",
@@ -515,7 +564,7 @@ async fn durable(
     Ok(serde_json::json!({"locator": locator.to_string(), "feed": count}))
 }
 
-async fn wait_for_dispatch(turn: &Turn) -> Result<()> {
+async fn wait_for_dispatch(turn: &Turn, text: &[u8]) -> Result<()> {
     let mut events = turn.subscribe()?;
     loop {
         let event = events.recv().await?;
@@ -523,7 +572,7 @@ async fn wait_for_dispatch(turn: &Turn) -> Result<()> {
             event: Some(event), ..
         } = event.kind()
             && let ModelEvent::TextDelta(delta) = event.as_ref()
-            && delta.bytes() == b"waiting"
+            && delta.bytes() == text
         {
             return Ok(());
         }

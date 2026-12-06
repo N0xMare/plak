@@ -36,6 +36,9 @@ artifact actually loaded by workerd.
 The gateway portion uses a local service binding and synthetic caller key.
 It checks v3 negotiation, response-head validation, streamed data, frame
 limits, and stream completion at End. It does not test a deployed VPC tunnel.
+The Node SQL-port proof also replaces a line owner after its first text
+delta, reattaches to the gateway at offset zero, and checks that the original
+turn completes without a second relay request.
 
 When workspace package versions change, refresh the example lockfile from the
 repository root without updating unrelated dependencies:

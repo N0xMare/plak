@@ -27,8 +27,10 @@ export function prepareGateway(method, url, fields, body) {
 
     const headers = new Headers();
     for (const [name, value] of fields) {
+        const journalProbe = name === "prefer" && value === "wait=0"
+            && (path === "/v3/attach" || path === "/v3/cancel");
         if ((name !== KEY && name !== "content-type"
-            && !(name === TRANSMISSION && path === "/v3/relay")) || headers.has(name)) {
+            && !(name === TRANSMISSION && path === "/v3/relay") && !journalProbe) || headers.has(name)) {
             throw new Error("invalid gateway header");
         }
         headers.set(name, value);
