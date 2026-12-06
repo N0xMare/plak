@@ -5,7 +5,7 @@ use plakous_model::ModelOperationRoot;
 async fn facade_open_closes_finalization_debt_after_root_already_finalized() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -131,15 +131,14 @@ async fn facade_open_closes_finalization_debt_after_root_already_finalized() -> 
         .await?;
     store.release(lease).await?;
     let source = SessionLocator::new(source.session_id(), source.branch_id(), checkpoint_id);
-    #[cfg(feature = "sessions-sqlite")]
     {
-        let before = store.stats()?;
+        let before = store.stats().await?;
         let report = rehearsal::inspect_exact(&sessions.load_exact(source, "test").await?);
         assert_eq!(
             report.outcome,
             rehearsal::OfflineReopenOutcome::RecoversSavedTerminal
         );
-        assert_eq!(store.stats()?, before);
+        assert_eq!(store.stats().await?, before);
     }
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(

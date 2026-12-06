@@ -59,7 +59,7 @@ impl AgentSessions {
     /// # Errors
     /// Refuses inaccessible or corrupt evidence.
     #[doc(hidden)]
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect_spawn_genesis_sqlite(
         path: &std::path::Path,
         operation: &super::SessionOperationId,

@@ -105,6 +105,9 @@ pub(crate) struct HolderClaims {
     lock: Option<Arc<ProcessLock>>,
     held: BTreeMap<(SessionId, BranchId), Claim>,
     sweep_pending: bool,
+    /// A `:memory:` store: every holder lives in this process, so claims
+    /// are kept without records.
+    in_process: bool,
 }
 
 impl HolderClaims {
@@ -120,6 +123,18 @@ impl HolderClaims {
             lock: None,
             held: BTreeMap::new(),
             sweep_pending: false,
+            in_process: false,
+        }
+    }
+
+    /// Claims for a store no other process can open.
+    pub(crate) fn in_process() -> Self {
+        Self {
+            root: None,
+            lock: None,
+            held: BTreeMap::new(),
+            sweep_pending: false,
+            in_process: true,
         }
     }
 
@@ -147,10 +162,13 @@ impl HolderClaims {
     ) -> Result<(), StaleGrantRecord> {
         let key = key(session);
         self.held.remove(&key);
+        let claim = Claim { fence, owner };
         let Some(root) = self.root.clone() else {
+            if self.in_process {
+                self.held.insert(key, claim);
+            }
             return Ok(());
         };
-        let claim = Claim { fence, owner };
         if self.publish(&root, session, claim) {
             self.held.insert(key, claim);
             return Ok(());

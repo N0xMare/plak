@@ -17,9 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use plakous::sessions::test_support::{
-    MemorySessionStore, MemoryStoreLimits, SqliteSessionStore, SqliteStoreOptions,
-};
+use plakous::sessions::test_support::{MemoryStoreLimits, SqliteSessionStore, SqliteStoreOptions};
 use plakous_agent::internal::{
     BranchHead, CheckpointId, CheckpointObjectBundle, CommitCheckpoint, CreateSession,
     RuntimeDurability, RuntimeObject, SessionRef, SessionStore, SessionStoreError, Timestamp,
@@ -331,7 +329,7 @@ fn is_stable_host_id(value: &str) -> bool {
 async fn run_memory(turns: u64) -> BenchResult<Trace> {
     let seed = seed(turns, RuntimeDurability::Disabled)?;
     let opened = Instant::now();
-    let store = MemorySessionStore::new(MemoryStoreLimits::default())?;
+    let store = SqliteSessionStore::in_memory(MemoryStoreLimits::default())?;
     let open_ns = elapsed_ns(opened);
     let trace = run_trace(&store, &seed, turns, "memory", None).await?;
     let load_started = Instant::now();
@@ -346,12 +344,12 @@ async fn run_memory(turns: u64) -> BenchResult<Trace> {
         store.load_branch(seed.selector, "benchmark").await?.head(),
         trace.head
     );
-    let stats = store.stats()?;
+    let stats = store.stats().await?;
     assert_eq!(stats.sessions(), 1);
     assert_eq!(stats.branches(), 1);
-    assert_eq!(stats.checkpoints(), usize::try_from(turns + 1)?);
-    assert_eq!(stats.unique_objects(), trace.object_count);
-    assert_eq!(stats.unique_object_bytes(), trace.object_bytes);
+    assert_eq!(stats.checkpoints(), turns + 1);
+    assert_eq!(stats.objects(), u64::try_from(trace.object_count)?);
+    assert_eq!(stats.object_bytes(), u64::try_from(trace.object_bytes)?);
     store.shutdown().await?;
     emit_summary(
         "memory",

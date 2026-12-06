@@ -6,7 +6,7 @@ use plakous_tools::{ToolExposure, ToolExposureMap};
 async fn recompiling_fork_keeps_v1_alias_and_description_with_a_new_plan() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;

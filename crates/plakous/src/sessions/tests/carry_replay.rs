@@ -332,7 +332,7 @@ async fn responses_account_scope_survives_import_rebind_and_fork() -> TestResult
             Some(replay.clone()),
         )?)],
     )?;
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;

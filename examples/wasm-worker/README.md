@@ -70,8 +70,9 @@ internet in this configuration. Rust still constructs the exact official
 Responses request with a synthetic key through the production provider's
 account binding, admission, retry ledger, SSE parser and usage projection.
 The fixture checks that wire shape and cuts an SSE frame inside UTF-8. It
-refuses a follow-up without the committed assistant and user history. The test
-reads the first checkpoint through the session API, verifies both usage
+refuses a follow-up without the committed assistant and user history. The
+proof runs in a fresh in-memory session object over the `sessions-wasm-sql`
+Durable Object store. The test reads the first checkpoint through the session API, verifies both usage
 reports, waits for a live text delta before cancelling the third turn, and
 requires exactly three upstream requests and one upstream stream cancellation.
 
@@ -119,7 +120,6 @@ and cancellable timers. Fetch never follows redirects and checks the exact URL
 before constructing the request. The adapter bounds request, response head,
 chunk, total and error bytes. Its 8 s total, 3 s head and 2 s idle Fetch
 timeouts are fixture values, not real inference defaults.
-`SessionBackend::memory_with_clocks` uses fixed example storage limits.
 Dropping a pending request or body aborts Fetch.
 
 The tree proof is separate from the session DO. It uses

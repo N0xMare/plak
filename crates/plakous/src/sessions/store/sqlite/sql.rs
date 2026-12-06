@@ -26,7 +26,13 @@ pub(super) fn exact_integer(row: &Row<'_>, index: usize) -> Result<i64, SqlError
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use crate::sessions::store::memory_feed::wall_clock_ms;
+pub(super) fn wall_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
 #[cfg(target_arch = "wasm32")]
 #[expect(
     clippy::cast_possible_truncation,

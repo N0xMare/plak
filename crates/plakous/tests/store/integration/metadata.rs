@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use plakous::sessions::test_support::{MemorySessionStore, MemoryStoreLimits};
+use plakous::sessions::test_support::{MemoryStoreLimits, SqliteSessionStore};
 use plakous_agent::internal::{
     ArchiveSession, CommitCheckpoint, CreateReceipt, CreateSession, RuntimeCheckpoint,
     RuntimeDurability, RuntimeLifecycle, RuntimeWorkingRoot, SessionRef, SessionStore,
@@ -14,17 +14,14 @@ const OPERATION: &str = "metadata_conformance";
 
 #[tokio::test]
 async fn memory_branch_metadata_conformance() -> TestResult {
-    let store = MemorySessionStore::new(MemoryStoreLimits::default())?;
+    let store = SqliteSessionStore::in_memory(MemoryStoreLimits::default())?;
     run(&store, RuntimeDurability::Disabled).await
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_branch_metadata_conformance() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let store = plakous::sessions::test_support::SqliteSessionStore::open(
-        dir.path().join("runtime.sqlite3"),
-    )?;
+    let store = SqliteSessionStore::open(dir.path().join("runtime.sqlite3"))?;
     run(&store, RuntimeDurability::Required).await?;
     store.shutdown().await?;
     Ok(())

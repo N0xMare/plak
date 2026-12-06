@@ -7,10 +7,10 @@ use super::{
     history_page_preflight, project_history_page, require_export_job_terminals, runtime_error,
     store_error,
 };
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 impl AgentSessions {
     /// Checks whether an exclusive stopped-home owner can abort a child retirement.
     ///

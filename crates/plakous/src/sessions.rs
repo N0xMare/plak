@@ -81,7 +81,7 @@ use plakous_tools::{ToolExecutorId, ToolOutcome};
 
 /// Schema version of the SQLite runtime store this build reads and writes.
 /// A product keys its state directory by it and by [`RUNTIME_FORMAT_CUT`].
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 pub const RUNTIME_STORE_SCHEMA_VERSION: i64 = store::SQLITE_SCHEMA_VERSION;
 /// Last declared runtime format cut; encoding-epoch bumps do not move it.
 pub const RUNTIME_FORMAT_CUT: u32 = 39;
@@ -93,11 +93,11 @@ mod attached;
 
 /// Who holds a session's runtime branch, read from the SQLite store's holder
 /// records.
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod holder;
 
 /// Repository-only read-only reload diagnostics; not supported public API.
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod rehearsal;
 
@@ -130,20 +130,39 @@ mod store;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub use super::store::{
         BUNDLED_SQLITE_REQUIRED_COMPILE_OPTIONS, BUNDLED_SQLITE_SOURCE_ID, BUNDLED_SQLITE_VERSION,
-        SQLITE_SCHEMA_VERSION, SqliteCommitTrace, SqliteFeedUsage, SqliteSessionStore,
-        SqliteStoreOptions, SqliteStoreStats, SqliteTraceCollector, commit_trace,
+        MemoryFeedLimits, MemoryStoreLimits, SQLITE_SCHEMA_VERSION, SqliteCommitTrace,
+        SqliteFeedUsage, SqliteSessionStore, SqliteStoreOptions, SqliteStoreStats,
+        SqliteTraceCollector, commit_trace,
     };
-    pub use super::store::{
-        MemoryFeedLimits, MemorySessionStore, MemoryStoreLimits, MemoryStoreStats,
-    };
+
+    /// Former name of the `:memory:` store, for dependents' tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub struct MemorySessionStore;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl MemorySessionStore {
+        /// [`SqliteSessionStore::in_memory`].
+        #[allow(
+            clippy::new_ret_no_self,
+            reason = "constructs the store that replaced this type"
+        )]
+        ///
+        /// # Errors
+        /// See [`SqliteSessionStore::in_memory`].
+        pub fn new(
+            limits: MemoryStoreLimits,
+        ) -> Result<SqliteSessionStore, plakous_agent::internal::SessionStoreError> {
+            SqliteSessionStore::in_memory(limits)
+        }
+    }
 }
 pub mod feed;
 pub use backend::{SessionBackend, SessionRetention, SessionStoreBound, SessionStoreBoundUsage};
 mod call_detail;
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use backend::{SessionPersistenceShape, SessionStoreUsage};
 pub use call_detail::{
     MAX_CALL_DETAIL_SIDE_BYTES, SessionCallDetail, SessionCallDetailOutcome, SessionCallDetailText,

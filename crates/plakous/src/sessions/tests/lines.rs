@@ -10,7 +10,7 @@ use super::*;
 async fn a_carry_waits_for_the_attached_source_and_deletion_ends_the_line() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;

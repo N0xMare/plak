@@ -85,10 +85,15 @@ claude = ["plakous-providers/anthropic-native-auth", "dep:futures-util", "rustix
 openai = ["plakous-providers/openai", "dep:futures-util"]
 openai-compat = ["plakous-providers/openai-compat"]
 openrouter = ["plakous-providers/openrouter", "dep:futures-util"]
-# Session workflows (`plakous::sessions`) over the process-memory store;
-# `sessions-sqlite` adds the durable SQLite store.
-store = ["dep:nix", "dep:sysctl", "rustix/process", "rustix/system"]
-sessions-sqlite = ["store", "dep:futures-channel", "dep:libsqlite3-sys", "dep:rusqlite", "dep:tracing", "tokio/sync"]
+# Session workflows (`plakous::sessions`) over the SQLite engine: on native
+# targets bundled SQLite, file-backed or `:memory:`; on wasm32 a backend needs
+# `sessions-wasm-sql`.
+store = [
+    "dep:nix", "dep:sysctl", "rustix/process", "rustix/system",
+    "dep:futures-channel", "dep:libsqlite3-sys", "dep:rusqlite", "dep:tracing",
+]
+# Former name of the native SQLite store, which `store` now includes.
+sessions-sqlite = ["store"]
 # The Durable Object SQLite store on wasm32, behind a host SQL function.
 sessions-wasm-sql = ["store", "dep:js-sys", "dep:wasm-bindgen"]
 # Former name of `sessions-wasm-sql`, kept for the Worker host.
@@ -101,7 +106,6 @@ all-features = true
 [dependencies]
 base64 = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["std"], optional = true }
 thiserror = { workspace = true, optional = true }

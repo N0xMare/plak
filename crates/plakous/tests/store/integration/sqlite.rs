@@ -1,6 +1,5 @@
 //! Focused fresh-schema and actor lifecycle tests.
 
-#![cfg(feature = "sessions-sqlite")]
 #![allow(clippy::expect_used, reason = "test fixtures fail at exact lines")]
 
 use std::collections::BTreeSet;

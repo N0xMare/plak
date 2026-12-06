@@ -114,7 +114,7 @@ mod spawn_genesis;
 mod tests;
 
 use super::MemoryStoreLimits;
-use super::memory::{expired, expiry, require_lease_domain, sample_clock};
+use super::limits::{expired, expiry, require_lease_domain, sample_clock};
 #[cfg(not(target_arch = "wasm32"))]
 use actor::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -388,6 +388,16 @@ impl SqliteTraceCollector {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SqliteStoreStats {
+    /// The retained state alone, without the accepted-mutation counter that
+    /// lease traffic advances.
+    #[cfg(test)]
+    pub(crate) const fn retained(self) -> Self {
+        Self {
+            semantic_mutations: 0,
+            ..self
+        }
+    }
+
     /// Returns cumulative background/explicit object reclamation.
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
@@ -465,6 +475,10 @@ struct Backend {
     state: BackendState,
     /// Host-local proof of who is holding which branch right now.
     holders: crate::sessions::store::holder::HolderClaims,
+    /// What this store provides: `Required` for a file, `Disabled` for a
+    /// private `:memory:` database, the only store that admits sessions
+    /// without durability.
+    durability: RuntimeDurability,
     gc_pending: bool,
     usage_snapshot: Option<Arc<Mutex<Result<StoreUsage, SessionStoreError>>>>,
     vacuum_pending: bool,
@@ -759,9 +773,38 @@ impl SqliteSessionStore {
         options: SqliteStoreOptions,
     ) -> Result<Self, SessionStoreError> {
         Self::open_inner(
-            path,
+            Some(path.as_ref().to_path_buf()),
             clock,
             options,
+            #[cfg(feature = "test-support")]
+            None,
+        )
+    }
+
+    /// Opens a fresh private `:memory:` store on the system lease clock. It
+    /// runs the same engine, schema and admission as a file store, plus
+    /// `RuntimeDurability::Disabled` sessions; nothing survives its last handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the host lease clock cannot be established.
+    pub fn in_memory(limits: MemoryStoreLimits) -> Result<Self, SessionStoreError> {
+        Self::in_memory_with_clock(limits, Arc::new(SystemLeaseClock::new()?))
+    }
+
+    /// [`Self::in_memory`] with an injected lease clock.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the store cannot start.
+    pub fn in_memory_with_clock(
+        limits: MemoryStoreLimits,
+        clock: Arc<dyn LeaseClock>,
+    ) -> Result<Self, SessionStoreError> {
+        Self::open_inner(
+            None,
+            clock,
+            SqliteStoreOptions::new(limits, nonzero(DEFAULT_QUEUE_CAPACITY)),
             #[cfg(feature = "test-support")]
             None,
         )
@@ -777,7 +820,7 @@ impl SqliteSessionStore {
     ) -> Result<(Self, SqliteTraceCollector), SessionStoreError> {
         let trace = SqliteTraceCollector::default();
         let store = Self::open_inner(
-            path,
+            Some(path.as_ref().to_path_buf()),
             Arc::new(SystemLeaseClock::new()?),
             SqliteStoreOptions::default(),
             Some(trace.clone()),
@@ -785,22 +828,24 @@ impl SqliteSessionStore {
         Ok((store, trace))
     }
 
+    /// Opens the file at `path`, or a private `:memory:` database for `None`.
     fn open_inner(
-        path: impl AsRef<Path>,
+        path: Option<std::path::PathBuf>,
         clock: Arc<dyn LeaseClock>,
         options: SqliteStoreOptions,
         #[cfg(feature = "test-support")] trace: Option<SqliteTraceCollector>,
     ) -> Result<Self, SessionStoreError> {
         let domain = clock.now()?.domain();
-        let path = path.as_ref().to_path_buf();
         let progress = Arc::new(StartupProgress(Mutex::new(StartupStage::Header)));
-        let refuse = |error| progress.failure("preparation", error).report();
-        if admit_existing_header(&path, domain).map_err(refuse)? {
-            return Err(refuse(SessionStoreError::BootstrapRequired));
+        if let Some(path) = &path {
+            let refuse = |error| progress.failure("preparation", error).report();
+            if admit_existing_header(path, domain).map_err(refuse)? {
+                return Err(refuse(SessionStoreError::BootstrapRequired));
+            }
+            progress.set(StartupStage::PrivateFile);
+            prepare_private_file(path)
+                .map_err(|error| progress.failure("preparation", error).report())?;
         }
-        progress.set(StartupStage::PrivateFile);
-        prepare_private_file(&path)
-            .map_err(|error| progress.failure("preparation", error).report())?;
         progress.set(StartupStage::Actor);
         let (sender, receiver) = actor_queue(options.queue_capacity.get());
         let usage_snapshot = Arc::new(Mutex::new(Err(SessionStoreError::BackendUnavailable)));
@@ -810,8 +855,8 @@ impl SqliteSessionStore {
         let worker_progress = Arc::clone(&progress);
         let join = thread::Builder::new()
             .name("plakous-sqlite-store".into())
-            .spawn(
-                move || match Backend::open(&path, clock, domain, options, &worker_progress) {
+            .spawn(move || {
+                match Backend::open(path.as_deref(), clock, domain, options, &worker_progress) {
                     Ok(mut backend) => {
                         backend.usage_snapshot = Some(Arc::clone(&worker_usage));
                         *worker_usage
@@ -831,8 +876,8 @@ impl SqliteSessionStore {
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
                     }
-                },
-            )
+                }
+            })
             .map_err(|_| {
                 progress
                     .failure("spawn", SessionStoreError::BackendUnavailable)
@@ -1005,7 +1050,7 @@ impl fmt::Debug for SqliteSessionStore {
 #[cfg(not(target_arch = "wasm32"))]
 impl Backend {
     fn open(
-        path: &Path,
+        path: Option<&Path>,
         clock: Arc<dyn LeaseClock>,
         domain: LeaseDomain,
         options: SqliteStoreOptions,
@@ -1013,12 +1058,15 @@ impl Backend {
     ) -> Result<Self, SessionStoreError> {
         let limits = options.limits;
         progress.set(StartupStage::Connection);
-        let connection = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
+        let connection = match path {
+            Some(path) => Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            ),
+            None => Connection::open_in_memory(),
+        }
         .map_err(map_sqlite)?;
         progress.set(StartupStage::Runtime);
         verify_sqlite_runtime(&connection)?;
@@ -1040,12 +1088,17 @@ impl Backend {
         let admission = Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)
             .map_err(map_sqlite)?;
         progress.set(StartupStage::Schema);
-        initialize_schema(&admission, domain)?;
+        let ephemeral = path.is_none();
+        initialize_schema(&admission, domain, ephemeral)?;
         progress.set(StartupStage::Admission);
-        if options.complete_verify_on_open {
-            verify_database(&admission)?;
-        } else {
-            admit_open(&admission)?;
+        // A private `:memory:` database is always fresh: there is nothing to
+        // admit, and it cannot carry the file's WAL shape.
+        if !ephemeral {
+            if options.complete_verify_on_open {
+                verify_database(&admission)?;
+            } else {
+                admit_open(&admission)?;
+            }
         }
         sample_clock(clock.as_ref(), domain)?;
         bind_domain(&admission, domain)?;
@@ -1084,7 +1137,15 @@ impl Backend {
             domain,
             limits,
             state: BackendState::Open,
-            holders: crate::sessions::store::holder::HolderClaims::beside(path),
+            holders: path.map_or_else(
+                crate::sessions::store::holder::HolderClaims::in_process,
+                crate::sessions::store::holder::HolderClaims::beside,
+            ),
+            durability: if ephemeral {
+                RuntimeDurability::Disabled
+            } else {
+                RuntimeDurability::Required
+            },
             gc_pending,
             usage_snapshot: None,
             vacuum_pending,
@@ -1665,7 +1726,7 @@ impl SessionStore for SqliteSessionStore {
             let _label = crate::sessions::store::commit_trace::label("flush");
             b.require_open()?;
             checkpoint_wal(&b.connection, false)?;
-            Ok(report())
+            Ok(report(b.durability))
         })
     }
     fn shutdown(&self) -> StoreFuture<'_, DurabilityReport> {
@@ -1677,7 +1738,7 @@ impl SessionStore for SqliteSessionStore {
             }
             b.require_open()?;
             checkpoint_wal_shutdown(&b.connection)?;
-            let r = report();
+            let r = report(b.durability);
             b.state = BackendState::Shutdown(r);
             Ok(r)
         })

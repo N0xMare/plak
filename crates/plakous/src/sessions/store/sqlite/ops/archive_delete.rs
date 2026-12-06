@@ -101,7 +101,7 @@ pub(in super::super) fn archive_in(
                 id(session.initial_branch()),
                 u64b(session.created_at().seconds()),
                 i64::from(session.created_at().nanoseconds()),
-                durability_tag(session.durability())?,
+                durability_tag(session.durability()),
                 u64b(session.revision().get()),
                 u64b(revision.get()),
                 receipt_integrity
@@ -355,7 +355,7 @@ pub(in super::super) fn delete_in(
             id(archived.initial_branch()),
             u64b(archived.created_at().seconds()),
             i64::from(archived.created_at().nanoseconds()),
-            durability_tag(archived.durability())?,
+            durability_tag(archived.durability()),
             u64b(archived.revision().get()),
             i64n(checkpoints)?,
             integrity

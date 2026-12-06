@@ -13,7 +13,7 @@ pub(in super::super) fn fork(
     r: &ForkBranch,
 ) -> Result<ForkReceipt, SessionStoreError> {
     b.require_open()?;
-    crate::sessions::store::memory::receipts::validate_fork_semantic_request(r)?;
+    crate::sessions::store::receipts::validate_fork_semantic_request(r)?;
     let reference = bundle_ref(r.target());
     let x = candidate(r.target())?;
     let target = SessionRef::new(r.source().session().session_id(), r.target_branch());
@@ -93,7 +93,7 @@ pub(in super::super) fn fork(
             StoreInvalidReason::ForkCheckpointSemantics,
         ));
     }
-    crate::sessions::store::memory::receipts::validate_branch_manifest_transition(
+    crate::sessions::store::receipts::validate_branch_manifest_transition(
         source_checkpoint,
         &x.checkpoint,
         r.transition(),
@@ -213,7 +213,7 @@ pub(in super::super) fn fork(
                 id(session.initial_branch()),
                 u64b(session.created_at().seconds()),
                 i64::from(session.created_at().nanoseconds()),
-                durability_tag(session.durability())?,
+                durability_tag(session.durability()),
                 u64b(session.revision().get()),
                 u64b(next.revision().get()),
                 receipt_integrity,
@@ -367,7 +367,7 @@ fn load_fork(
         {
             return Err(SessionStoreError::corrupt());
         }
-        crate::sessions::store::memory::receipts::validate_materialized_fork_receipt(
+        crate::sessions::store::receipts::validate_materialized_fork_receipt(
             &receipt,
             &source_checkpoint,
             &target_checkpoint,

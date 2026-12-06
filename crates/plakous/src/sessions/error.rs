@@ -348,7 +348,7 @@ pub(super) fn store_error(error: SessionStoreError) -> AgentSessionsError {
 /// not a private regular file, but reports both as unavailable because its
 /// errors carry no paths. Only that refusal is examined, and only for causes the
 /// store refuses deterministically, so a busy store still reads as busy.
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn store_path_error(
     path: &std::path::Path,
     error: SessionStoreError,
@@ -361,7 +361,7 @@ pub(super) fn store_path_error(
     store_error(error)
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 fn unsafe_store_path(path: &std::path::Path) -> Option<String> {
     use std::os::unix::fs::PermissionsExt as _;
 

@@ -68,7 +68,7 @@ pub(super) fn semantic_key(
         ));
     }
     let mut out = b"plakous-store/semantic-key-v5".to_vec();
-    out.push(durability_tag(m.durability())?);
+    out.push(durability_tag(m.durability()));
     for a in roots[0].children().iter().skip(1) {
         encode_address(&mut out, *a);
     }
@@ -270,7 +270,7 @@ fn insert_checkpoint(tx: &Connection, x: &Candidate) -> Result<(), SessionStoreE
             fork.map(|v| u64b(v.branch_revision)),
             u64b(t.lease_fence),
             checkpoint_kind_tag(x.checkpoint.kind()),
-            durability_tag(m.durability())?,
+            durability_tag(m.durability()),
             &x.semantic_key,
             validation_seal
         ],
@@ -325,7 +325,7 @@ fn checkpoint_validation_seal(row: &CheckpointRow) -> Result<Vec<u8>, SessionSto
             lineage,
             row.fence.to_be_bytes().to_vec(),
             checkpoint_kind_tag(row.kind).to_be_bytes().to_vec(),
-            vec![durability_tag(row.durability)?],
+            vec![durability_tag(row.durability)],
             row.key.clone(),
         ],
     )

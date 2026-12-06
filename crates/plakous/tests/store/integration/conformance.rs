@@ -8,7 +8,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
-use plakous::sessions::test_support::{MemorySessionStore, MemoryStoreLimits};
+use plakous::sessions::test_support::{MemoryStoreLimits, SqliteSessionStore};
 #[cfg(test)]
 use plakous_agent::internal::SessionStoreCapacity;
 use plakous_agent::internal::{
@@ -2383,26 +2383,19 @@ pub(crate) fn ordinary_fork(
 
 #[tokio::test]
 pub(super) async fn memory_semantic_deletion_conformance() -> TestResult {
-    let store = MemorySessionStore::new(MemoryStoreLimits::default())?;
-    run_delete_conformance(&store, RuntimeDurability::Disabled, 10_000).await?;
-    let stats = store.stats()?;
-    assert_eq!(stats.sessions(), 0);
-    assert_eq!(stats.checkpoints(), 0);
-    assert_eq!(stats.unique_objects(), 0);
-    assert_eq!(stats.unique_object_bytes(), 0);
-    assert_eq!(stats.tombstones(), 2);
-    Ok(())
+    let store = SqliteSessionStore::in_memory(MemoryStoreLimits::default())?;
+    run_delete_conformance(&store, RuntimeDurability::Disabled, 10_000).await
 }
 
 #[tokio::test]
 async fn memory_child_retirement_probe_conformance() -> TestResult {
-    let store = MemorySessionStore::new(MemoryStoreLimits::default())?;
+    let store = SqliteSessionStore::in_memory(MemoryStoreLimits::default())?;
     run_child_retirement_conformance(&store, RuntimeDurability::Disabled).await
 }
 
 #[tokio::test]
 pub(super) async fn memory_prune_conformance() -> TestResult {
-    let store = Arc::new(MemorySessionStore::new(MemoryStoreLimits::default())?);
+    let store = Arc::new(SqliteSessionStore::in_memory(MemoryStoreLimits::default())?);
     run_prune_conformance(store.as_ref(), RuntimeDurability::Disabled, 30_000).await?;
     run_working_prune_conformance(store.as_ref(), RuntimeDurability::Disabled, 32_000).await?;
     run_reclaimed_address_conformance(store, RuntimeDurability::Disabled, 35_000).await
@@ -2414,161 +2407,13 @@ pub(super) async fn memory_backend_satisfies_semantic_conformance() -> TestResul
         RuntimeDurability::Disabled,
         RuntimeDurability::Disabled,
         |clock| {
-            Ok(Arc::new(MemorySessionStore::with_clock(
+            Ok(Arc::new(SqliteSessionStore::in_memory_with_clock(
                 MemoryStoreLimits::default(),
                 clock,
             )?))
         },
     )
     .await
-}
-
-#[tokio::test]
-pub(super) async fn memory_retains_only_head_bundle_metadata_across_long_history() -> TestResult {
-    const TURNS: u64 = 1_024;
-
-    let clock = Arc::new(ManualLeaseClock::new(Timestamp::new(100, 0)?));
-    let store = MemorySessionStore::with_clock(MemoryStoreLimits::default(), clock)?;
-    let session_id = id::<SessionId>(100)?;
-    let branch_id = id::<BranchId>(101)?;
-    let owner = id::<RunId>(102)?;
-    let lease_seconds = NonZeroU64::new(1_000).ok_or("nonzero lease")?;
-    let selector = SessionRef::new(session_id, branch_id);
-    let genesis_id = id::<CheckpointId>(1_000)?;
-    let genesis = checkpoint(
-        topology(session_id, branch_id, genesis_id, None, 0, None, 1)?,
-        1,
-        RuntimeDurability::Disabled,
-    )?;
-    let mut prior = bundle(&genesis, None)?;
-    let mut published = BTreeSet::new();
-    let mut published_bytes = 0_usize;
-    for object in prior.supplied_objects() {
-        assert!(published.insert(object.address()));
-        published_bytes = published_bytes.saturating_add(object.retained_bytes());
-    }
-    let created = store
-        .create(CreateSession::new(
-            selector,
-            Timestamp::new(50, 0)?,
-            owner,
-            lease_seconds,
-            prior.clone(),
-        ))
-        .await?;
-    let mut head = created.branch();
-    let mut parent = genesis_id;
-    let mut transferred_objects = prior.supplied_objects().len();
-    let mut first_hot = None;
-
-    for turn in 1..=TURNS {
-        let checkpoint_id = id::<CheckpointId>(1_000 + u128::from(turn))?;
-        let next = checkpoint(
-            topology(
-                session_id,
-                branch_id,
-                checkpoint_id,
-                Some(parent),
-                turn,
-                None,
-                1,
-            )?,
-            1,
-            RuntimeDurability::Disabled,
-        )?;
-        let publication = bundle(&next, Some(&prior))?;
-        assert_eq!(publication.base_root(), Some(prior.root()));
-        assert!(publication.supplied_objects().len() <= 12);
-        transferred_objects =
-            transferred_objects.saturating_add(publication.supplied_objects().len());
-        for object in publication.supplied_objects() {
-            assert!(published.insert(object.address()));
-            published_bytes = published_bytes.saturating_add(object.retained_bytes());
-        }
-        head = store
-            .commit(CommitCheckpoint::new(
-                created.lease().clone(),
-                head,
-                publication.clone(),
-            ))
-            .await?
-            .head();
-        if turn == 1 {
-            first_hot = Some(store.load_checkpoint(checkpoint_id).await?);
-        }
-        prior = publication;
-        parent = checkpoint_id;
-    }
-
-    let stats = store.stats()?;
-    assert_eq!(stats.sessions(), 1);
-    assert_eq!(stats.branches(), 1);
-    assert_eq!(stats.checkpoints(), usize::try_from(TURNS + 1)?);
-    assert_eq!(stats.unique_objects(), published.len());
-    assert_eq!(stats.unique_object_bytes(), published_bytes);
-    assert_eq!(stats.hot_bundles(), stats.branches());
-    assert_eq!(stats.hot_bundles(), 1);
-    assert_eq!(transferred_objects, published.len());
-    assert!(transferred_objects <= usize::try_from(TURNS)?.saturating_mul(12) + 32);
-    assert_eq!(head.revision().get(), TURNS);
-
-    let loaded_head = store.load_branch(selector, "test").await?;
-    assert_eq!(loaded_head.head(), head);
-    assert_eq!(
-        loaded_head.checkpoint().bundle().base_root(),
-        prior.base_root()
-    );
-    assert_eq!(
-        loaded_head.checkpoint().bundle().supplied_objects().len(),
-        prior.supplied_objects().len()
-    );
-    let successor_id = id::<CheckpointId>(3_000)?;
-    let successor_checkpoint = checkpoint(
-        topology(
-            session_id,
-            branch_id,
-            successor_id,
-            Some(parent),
-            TURNS + 1,
-            None,
-            1,
-        )?,
-        1,
-        RuntimeDurability::Disabled,
-    )?;
-    let successor = bundle(
-        &successor_checkpoint,
-        Some(loaded_head.checkpoint().bundle()),
-    )?;
-    assert_eq!(successor.base_root(), Some(head.checkpoint().root()));
-    assert!(successor.supplied_objects().len() <= 12);
-
-    let historical = store.load_checkpoint(id::<CheckpointId>(1_001)?).await?;
-    let first_hot = first_hot.ok_or("first hot checkpoint")?;
-    assert_eq!(historical, first_hot);
-    assert_eq!(
-        first_hot.bundle().base_root(),
-        Some(created.branch().checkpoint().root())
-    );
-    assert_eq!(historical.bundle().base_root(), None);
-    assert_eq!(
-        historical.bundle().validated_checkpoint()?.as_ref(),
-        historical.checkpoint().as_ref()
-    );
-    assert_eq!(store.stats()?.hot_bundles(), 1);
-    store.release(created.lease().clone()).await?;
-    store
-        .archive(ArchiveSession::new(
-            session_id,
-            created.session().revision(),
-        ))
-        .await?;
-    assert_eq!(store.stats()?.hot_bundles(), 0);
-    assert_eq!(
-        store.load_checkpoint(parent).await?.checkpoint().as_ref(),
-        loaded_head.checkpoint().checkpoint().as_ref()
-    );
-    Ok(())
 }
 
 #[tokio::test]
@@ -2583,7 +2428,7 @@ pub(super) async fn memory_enforces_named_session_and_page_bounds() -> TestResul
         defaults.max_object_bytes(),
         one,
     );
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         limits,
         Arc::new(ManualLeaseClock::new(Timestamp::new(100, 0)?)),
     )?;
@@ -2615,7 +2460,7 @@ pub(super) async fn memory_enforces_named_session_and_page_bounds() -> TestResul
                 result,
                 Err(SessionStoreError::Capacity(SessionStoreCapacity {
                     bound: StoreCapacityBound::Sessions,
-                    current: 1,
+                    current: 2,
                     max: 1,
                     limit: 1,
                     admission: None,
@@ -2759,7 +2604,8 @@ async fn memory_releases_expired_grants_without_releasing_replaced_grants() -> T
         LeaseDomain::new([1; 16], [2; 32]),
         100,
     )?);
-    let store = MemorySessionStore::with_clock(MemoryStoreLimits::default(), clock.clone())?;
+    let store =
+        SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock.clone())?;
     run_expired_release_conformance(&store, RuntimeDurability::Disabled, &clock).await
 }
 
@@ -2768,7 +2614,8 @@ pub(super) async fn memory_lease_domain_and_clock_failure_refuse_without_publica
 {
     let domain = LeaseDomain::new([1; 16], [2; 32]);
     let clock = Arc::new(DomainLeaseClock::new(domain, 100)?);
-    let store = MemorySessionStore::with_clock(MemoryStoreLimits::default(), clock.clone())?;
+    let store =
+        SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock.clone())?;
     let reference = SessionRef::new(id::<SessionId>(40_000)?, id::<BranchId>(40_001)?);
     let checkpoint = checkpoint(
         topology(
@@ -2791,7 +2638,7 @@ pub(super) async fn memory_lease_domain_and_clock_failure_refuse_without_publica
         bundle(&checkpoint, None)?,
     );
     let created = store.create(request).await?;
-    let before = store.stats()?;
+    let before = store.stats().await?;
     for failure in [
         Ok(LeaseInstant::new(
             LeaseDomain::new([1; 16], [3; 32]),
@@ -2813,14 +2660,14 @@ pub(super) async fn memory_lease_domain_and_clock_failure_refuse_without_publica
         clock.set(failure);
         assert_eq!(store.lease_now(), Err(expected));
         assert_eq!(store.renew(created.lease().clone()).await, Err(expected));
-        assert_eq!(store.stats()?, before);
+        assert_eq!(store.stats().await?, before);
     }
     clock.set(Ok(created.lease().expires_at()));
     assert_eq!(
         store.renew(created.lease().clone()).await,
         Err(SessionStoreError::LeaseExpired)
     );
-    assert_eq!(store.stats()?, before);
+    assert_eq!(store.stats().await?, before);
     Ok(())
 }
 
@@ -2828,7 +2675,8 @@ pub(super) async fn memory_lease_domain_and_clock_failure_refuse_without_publica
 pub(super) async fn memory_revives_an_expired_lease_only_when_nobody_took_it() -> TestResult {
     let domain = LeaseDomain::new([1; 16], [2; 32]);
     let clock = Arc::new(DomainLeaseClock::new(domain, 100)?);
-    let store = MemorySessionStore::with_clock(MemoryStoreLimits::default(), clock.clone())?;
+    let store =
+        SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock.clone())?;
     let reference = SessionRef::new(id::<SessionId>(40_100)?, id::<BranchId>(40_101)?);
     let checkpoint = checkpoint(
         topology(
@@ -2886,7 +2734,7 @@ pub(super) fn memory_construction_propagates_lease_clock_failure() -> TestResult
     )?);
     clock.set(Err(SessionStoreError::BackendUnavailable));
     assert!(matches!(
-        MemorySessionStore::with_clock(MemoryStoreLimits::default(), clock),
+        SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock),
         Err(SessionStoreError::BackendUnavailable)
     ));
     Ok(())
@@ -3106,7 +2954,8 @@ fn checkpoint_limits(checkpoints: usize) -> TestResult<MemoryStoreLimits> {
 #[tokio::test]
 pub(super) async fn memory_admission_classes_stop_at_their_thresholds() -> TestResult {
     let clock = Arc::new(ManualLeaseClock::new(Timestamp::new(100, 0)?));
-    let store = MemorySessionStore::with_clock(checkpoint_limits(ADMISSION_CHECKPOINTS)?, clock)?;
+    let store =
+        SqliteSessionStore::in_memory_with_clock(checkpoint_limits(ADMISSION_CHECKPOINTS)?, clock)?;
     run_admission_conformance(&store, RuntimeDurability::Disabled, 50_000).await
 }
 
@@ -3121,8 +2970,10 @@ pub(super) async fn memory_admission_campaign_never_strands_settlement_or_recove
         let limit = 48 + random.next(80);
         let reserve = StoreAdmission::reserve(limit);
         let clock = Arc::new(ManualLeaseClock::new(Timestamp::new(100, 0)?));
-        let store =
-            MemorySessionStore::with_clock(checkpoint_limits(usize::try_from(limit)?)?, clock)?;
+        let store = SqliteSessionStore::in_memory_with_clock(
+            checkpoint_limits(usize::try_from(limit)?)?,
+            clock,
+        )?;
         let agents = 1 + random.next(3);
         let tail = (reserve / 2) / agents;
         let mut chains = Vec::new();

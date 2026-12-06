@@ -11,7 +11,8 @@ use super::{
     map_sqlite, nonnegative, parse, receipt_integrity, require_bound_domain, require_writer_epoch,
     sql, text_bytes, u64n,
 };
-use crate::sessions::store::memory_feed::{self, MemoryFeedLimits};
+use crate::sessions::store::MemoryFeedLimits;
+use crate::sessions::store::limits::encode_feed_record;
 use plakous_agent::internal::{
     BranchHead, CheckpointId, FeedChange, FeedCodecError, FeedFact, FeedHeadKind, FeedHeader,
     FeedPage, FeedRecord, FeedSeq, FeedTail, MAX_FEED_PAGE_BYTES, RuntimeCheckpointKind, SessionId,
@@ -141,7 +142,7 @@ pub(super) fn append(
         },
         facts.to_vec(),
     );
-    let bytes = memory_feed::encode(&record)?;
+    let bytes = encode_feed_record(&record)?;
     let tag = change_tag(&change).ok_or(SessionStoreError::UnsupportedCodec)?;
     let checkpoint = published_checkpoint(&change);
     let integrity = seal(session, seq.get(), tag, checkpoint, &bytes)?;

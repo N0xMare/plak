@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use plakous::sessions::test_support::{MemoryFeedLimits, MemorySessionStore, MemoryStoreLimits};
+use plakous::sessions::test_support::{MemoryStoreLimits, SqliteSessionStore};
 use plakous_agent::internal::{
     AcquireBranch, ArchiveSession, CommitCheckpoint, DeleteSession, FeedChange, FeedFact,
     FeedHeadKind, FeedPage, FeedRecord, FeedSeq, FeedTail, FeedWorkflowKind, PruneBranch,
@@ -325,76 +325,6 @@ pub(crate) async fn run_feed_conformance(
 
 #[tokio::test]
 async fn memory_feed_conformance() -> TestResult {
-    let store = MemorySessionStore::new(MemoryStoreLimits::default())?;
+    let store = SqliteSessionStore::in_memory(MemoryStoreLimits::default())?;
     run_feed_conformance(&store, DURABILITY).await
-}
-
-/// Retention trims a prefix by the record bound, in bounded batches after the
-/// publishing commit, and reads below it as behind retention.
-#[tokio::test]
-async fn memory_feed_trims_the_oldest_records_in_batches() -> TestResult {
-    let limits = MemoryStoreLimits::default().with_feed_limits(MemoryFeedLimits::new(
-        16,
-        u64::MAX,
-        page(2)?,
-    ));
-    let store = MemorySessionStore::new(limits)?;
-    // Create plus 15 commits fills the bound without trimming.
-    let chain = prune_chain(&store, DURABILITY, 800, 15, 8).await?;
-    let session_id = chain.created.branch().session().session_id();
-    let window = store.feed_tail(session_id).await?;
-    assert_eq!((window.retained_from().get(), window.tail().get()), (1, 16));
-    assert_eq!(store.stats()?.feed_trims(), 0);
-
-    // The 17th record exceeds it: trim to 7/8 (14) in batches of two.
-    let mut chain = chain;
-    chain.ids.push(id(800 + 100 + 16)?);
-    let chain = crate::conformance::extend_chain(&store, DURABILITY, chain, 16, 8).await?;
-    let window = store.feed_tail(session_id).await?;
-    assert_eq!((window.retained_from().get(), window.tail().get()), (4, 17));
-    assert_eq!(store.stats()?.feed_trims(), 2);
-
-    // A cursor below the window is behind retention and gets the heads.
-    match store
-        .read_feed(session_id, FeedSeq::new(2), page(8)?)
-        .await?
-    {
-        FeedPage::BehindRetention { window, heads } => {
-            assert_eq!(window.retained_from(), FeedSeq::new(4));
-            assert_eq!(heads, [chain.head]);
-        }
-        FeedPage::Records { .. } => return Err("a trimmed cursor read records".into()),
-    }
-    let (retained, _) = records(&store, session_id, 3).await?;
-    assert_eq!(
-        retained
-            .iter()
-            .map(|record| record.header().seq.get())
-            .collect::<Vec<_>>(),
-        (4..=17).collect::<Vec<_>>()
-    );
-    Ok(())
-}
-
-/// The byte bound trims independently of the record bound.
-#[tokio::test]
-async fn memory_feed_trims_by_encoded_bytes() -> TestResult {
-    let limits = MemoryStoreLimits::default().with_feed_limits(MemoryFeedLimits::new(
-        u64::MAX,
-        2_048,
-        page(4_096)?,
-    ));
-    let store = MemorySessionStore::new(limits)?;
-    let chain = prune_chain(&store, DURABILITY, 900, 12, 8).await?;
-    let session_id = chain.created.branch().session().session_id();
-    let window = store.feed_tail(session_id).await?;
-    assert_eq!(window.tail().get(), 13);
-    assert!(window.retained_from().get() > 1);
-    let (retained, _) = records(&store, session_id, window.retained_from().get() - 1).await?;
-    let bytes: usize = retained
-        .iter()
-        .map(|record| record.encode().map(|bytes| bytes.len()))
-        .sum::<Result<_, _>>()?;
-    assert!(bytes <= 2_048, "{bytes} retained bytes");
-    Ok(())
 }

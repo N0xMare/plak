@@ -223,7 +223,6 @@ REPOSITORY_ONLY_PACKAGES = (
 MCP_SERVER_FIXTURE_DEPS = ("rmcp", "sse-stream")
 EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ()): ("plakous-runner",),
-    ("plakous", ("store",)): ("rusqlite", "libsqlite3-sys"),
     ("plakd", ("default",)): (
         "micro-monty",
         "plakous-js-runtime",

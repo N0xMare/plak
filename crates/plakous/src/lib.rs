@@ -73,7 +73,11 @@ pub enum EvaluatorArtifactFault {
     Unavailable,
 }
 
-#[cfg(all(feature = "sessions-sqlite", feature = "composition"))]
+#[cfg(all(
+    feature = "store",
+    not(target_arch = "wasm32"),
+    feature = "composition"
+))]
 fn verify_saved_evaluator(
     stored: &plakous_agent::internal::facade_support::StoredCompositionArtifact,
 ) -> Result<(), sessions::rehearsal::ChildBindingInspectionError> {
@@ -94,7 +98,11 @@ fn verify_saved_evaluator(
         })
 }
 
-#[cfg(all(feature = "sessions-sqlite", not(feature = "composition")))]
+#[cfg(all(
+    feature = "store",
+    not(target_arch = "wasm32"),
+    not(feature = "composition")
+))]
 fn verify_saved_evaluator(
     _stored: &plakous_agent::internal::facade_support::StoredCompositionArtifact,
 ) -> Result<(), sessions::rehearsal::ChildBindingInspectionError> {

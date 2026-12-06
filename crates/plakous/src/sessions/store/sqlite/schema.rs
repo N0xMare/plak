@@ -85,6 +85,7 @@ pub(super) fn verify_sqlite_runtime(c: &Connection) -> Result<(), SessionStoreEr
 pub(super) fn initialize_schema(
     c: &Connection,
     domain: LeaseDomain,
+    ephemeral: bool,
 ) -> Result<(), SessionStoreError> {
     let app: i64 = c
         .pragma_query_value(None, "application_id", |r| r.get(0))
@@ -100,7 +101,13 @@ pub(super) fn initialize_schema(
         )
         .map_err(map_sqlite)?;
     if app == 0 && version == 0 && tables == 0 {
-        c.batch(SCHEMA).map_err(map_sqlite)?;
+        if ephemeral {
+            // Only a private `:memory:` store may hold sessions without durability.
+            c.batch(&SCHEMA.replace(DURABLE_SESSIONS_DDL, EPHEMERAL_SESSIONS_DDL))
+                .map_err(map_sqlite)?;
+        } else {
+            c.batch(SCHEMA).map_err(map_sqlite)?;
+        }
         c.batch(ADMISSION_REVISION).map_err(map_sqlite)?;
         initialize_writer_epoch(c)?;
         c.run(
@@ -122,6 +129,11 @@ pub(super) fn initialize_schema(
     }
     Ok(())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+const DURABLE_SESSIONS_DDL: &str = "CHECK(durability IN(1,2))";
+#[cfg(not(target_arch = "wasm32"))]
+const EPHEMERAL_SESSIONS_DDL: &str = "CHECK(durability IN(1,2,3))";
 
 pub(super) const SCHEMA: &str = r"
 CREATE TABLE store_meta (
@@ -878,8 +890,8 @@ pub(super) fn checkpoint_wal_shutdown(c: &Connection) -> Result<(), SessionStore
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn report() -> DurabilityReport {
-    DurabilityReport::from_store(RuntimeDurability::Required, 0, None)
+pub(super) fn report(durability: RuntimeDurability) -> DurabilityReport {
+    DurabilityReport::from_store(durability, 0, None)
 }
 
 pub(super) fn enforce(

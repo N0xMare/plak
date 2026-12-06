@@ -9,7 +9,7 @@ use super::{
     runtime_error, validate_compaction_operation_id, validate_compaction_publication,
     validate_compaction_source,
 };
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 use {
     super::{RecoveryRequiredReport, reads::check_head_locator, store_error},
     crate::sessions::store::SqliteSessionStore,
@@ -25,7 +25,7 @@ impl AgentSessions {
     /// # Errors
     ///
     /// Returns typed lookup, stale-locator, integrity, schema, or storage failure.
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect_recovery_sqlite(
         path: impl AsRef<Path>,
         locator: SessionLocator,

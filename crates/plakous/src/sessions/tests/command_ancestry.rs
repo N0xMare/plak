@@ -4,7 +4,7 @@ use super::*;
 async fn command_admission_sequences_follow_fork_ancestry_not_sibling_branches() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -174,7 +174,7 @@ async fn command_admission_sequences_follow_rebind_ancestry_not_the_rebound_sour
     use crate::agent::CommandAckDisposition::{Accepted, Duplicate};
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;

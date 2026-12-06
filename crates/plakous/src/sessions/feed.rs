@@ -35,7 +35,7 @@ pub use plakous_agent::internal::{
     FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord, FeedSeq, FeedTurnOutcome,
     FeedWorkflowKind, FeedWorkflowOutcome, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORDS_PER_SESSION,
 };
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
 /// Most records one [`AgentSessions::feed_page`] read returns.
@@ -939,7 +939,7 @@ impl AgentSessions {
     /// # Errors
     ///
     /// Returns the same typed refusals as [`Self::feed_page`].
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect_feed_sqlite(
         path: impl AsRef<Path>,
         request: FeedPageRequest,
@@ -961,7 +961,7 @@ impl AgentSessions {
     /// # Errors
     ///
     /// Returns the same typed refusals as [`Self::feed_items`].
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect_feed_items_sqlite(
         path: impl AsRef<Path>,
         request: &FeedItemsRequest,
@@ -980,7 +980,7 @@ impl AgentSessions {
     /// # Errors
     ///
     /// Returns the same typed refusals as [`Self::feed_call`].
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect_feed_call_sqlite(
         path: impl AsRef<Path>,
         request: &FeedCallRequest,
@@ -1001,7 +1001,7 @@ impl AgentSessions {
     /// # Errors
     ///
     /// Returns the same typed refusals as [`Self::feed_terminal`].
-    #[cfg(feature = "sessions-sqlite")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect_feed_terminal_sqlite(
         path: impl AsRef<Path>,
         request: &FeedTerminalRequest,
@@ -1026,7 +1026,7 @@ impl AgentSessions {
 }
 
 /// Reads one feed page from a read-only snapshot of the SQLite store.
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 fn inspect_sqlite_feed(
     path: &Path,
     session: SessionId,
@@ -1036,7 +1036,7 @@ fn inspect_sqlite_feed(
     SqliteSessionStore::inspect_feed(path, session, after, max_records)
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 fn inspect_feed_source(
     path: &Path,
     session: SessionId,

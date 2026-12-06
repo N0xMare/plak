@@ -852,7 +852,7 @@ async fn deletion_ends_the_line(
 async fn memory_backend_satisfies_line_conformance() -> TestResult {
     run_line_conformance(RuntimeDurability::Disabled, |clock| {
         Ok(Arc::new(
-            plakous::sessions::test_support::MemorySessionStore::with_clock(
+            plakous::sessions::test_support::SqliteSessionStore::in_memory_with_clock(
                 plakous::sessions::test_support::MemoryStoreLimits::default(),
                 clock,
             )?,
@@ -861,7 +861,6 @@ async fn memory_backend_satisfies_line_conformance() -> TestResult {
     .await
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_backend_satisfies_line_conformance() -> TestResult {
     let db = super::sqlite::Database::new();

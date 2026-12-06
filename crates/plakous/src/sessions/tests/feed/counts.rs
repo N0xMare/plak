@@ -4,7 +4,7 @@ use crate::sessions::feed::FeedTerminalOrigin;
 use plakous_agent::internal as store_api;
 
 struct CountingReads {
-    inner: MemorySessionStore,
+    inner: SqliteSessionStore,
     branches: AtomicUsize,
     last_branch_operation: Mutex<Option<&'static str>>,
     last_metadata_operation: Mutex<Option<&'static str>>,
@@ -17,7 +17,7 @@ struct CountingReads {
 impl CountingReads {
     fn new() -> TestResult<Self> {
         Ok(Self {
-            inner: MemorySessionStore::new(MemoryStoreLimits::default())?,
+            inner: SqliteSessionStore::in_memory(MemoryStoreLimits::default())?,
             branches: AtomicUsize::new(0),
             last_branch_operation: Mutex::new(None),
             last_metadata_operation: Mutex::new(None),

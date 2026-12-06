@@ -6,7 +6,7 @@
 )]
 
 use super::super::*;
-use crate::sessions::store::memory::receipts::commit_matches;
+use crate::sessions::store::receipts::commit_matches;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn commit(

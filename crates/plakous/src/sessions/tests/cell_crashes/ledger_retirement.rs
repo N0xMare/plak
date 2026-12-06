@@ -243,7 +243,7 @@ async fn closed_cells_case(sqlite: bool, cells: usize) -> TestResult {
             directory.path().join("session.sqlite3"),
         )?)
     } else {
-        Arc::new(MemorySessionStore::with_clock(
+        Arc::new(SqliteSessionStore::in_memory_with_clock(
             MemoryStoreLimits::default(),
             Arc::new(FixedLeaseClock::new(timestamp()?)),
         )?)

@@ -171,8 +171,8 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` �
 | `gateway` | The credential gateway (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, and as they land the remote custodian and the relay server core. Implies `auth`; enables no provider and no JWT crypto. plakd always enables it |
 | `runner` | The native runner link, service and retention, and the wire protocol (chapter 01 §8.4), through the doc-hidden, unsupported `plakous::runner` module. plakd always enables it |
 | `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for hosts without the native link; the hosted host enables it |
-| `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the process-memory `SessionStore` |
-| `sessions-sqlite` | The SQLite `SessionStore` backend; implies `store` |
+| `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the SQLite `SessionStore`, file-backed or `:memory:` on native targets |
+| `sessions-sqlite` | Alias of `store` |
 | `sessions-wasm-sql` | The Durable Object SQLite `SessionStore` on wasm32 (`SessionBackend::open_wasm_sql`); implies `store`. Not in `full` |
 | `full` | All of the supported features above, plus the unsupported `gateway` and `runner` integrations |
 

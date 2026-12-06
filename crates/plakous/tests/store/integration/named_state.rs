@@ -1,5 +1,3 @@
-#![cfg(feature = "sessions-sqlite")]
-
 use std::num::NonZeroU64;
 
 use plakous::sessions::test_support::SqliteSessionStore;

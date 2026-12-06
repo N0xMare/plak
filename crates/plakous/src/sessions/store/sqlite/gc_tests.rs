@@ -14,7 +14,7 @@ impl LeaseClock for FixedClock {
 pub(super) fn backend(path: &Path) -> TestResult<Backend> {
     let clock = Arc::new(FixedClock(SystemLeaseClock::new()?.now()?));
     Ok(Backend::open(
-        path,
+        Some(path),
         clock.clone(),
         clock.now()?.domain(),
         SqliteStoreOptions::default(),

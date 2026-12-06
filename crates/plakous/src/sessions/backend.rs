@@ -1,13 +1,15 @@
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 use super::error::store_path_error;
 use super::registry::DriverRegistry;
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
 use super::{AgentSessionsError, error::store_error};
-use crate::sessions::store::{MemorySessionStore, MemoryStoreLimits};
-#[cfg(feature = "sessions-sqlite")]
-use crate::sessions::store::{SqliteFeedUsage, SqliteFileUsage, SqliteSessionStore};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::sessions::store::{
+    MemoryStoreLimits, SqliteFeedUsage, SqliteFileUsage, SqliteSessionStore,
+};
 use plakous_agent::internal::{RuntimeDurability, SessionStore};
 use plakous_agent::internal::{StoreBoundUsage, StoreUsage};
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::{fmt, sync::Arc};
 
@@ -109,77 +111,20 @@ impl SessionBackend {
         (self.store, self.durability, self.drivers)
     }
 
-    /// Creates a bounded heap-only backend using a construction-bound lease
-    /// timeline and the supplied UTC clock. Its lease domain dies with the store.
-    ///
-    /// # Errors
-    /// Returns a typed storage failure if secure domain entropy is unavailable.
-    #[cfg(target_arch = "wasm32")]
-    pub fn memory_with_clocks(
-        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
-        clock: Arc<dyn plakous_model::Clock>,
-    ) -> Result<Self, AgentSessionsError> {
-        use plakous_agent::internal::{LeaseClock, LeaseDomain, LeaseInstant, SessionStoreError};
-        struct MemoryClock {
-            runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
-            domain: LeaseDomain,
-        }
-        impl LeaseClock for MemoryClock {
-            fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
-                let now = self.runtime.now();
-                LeaseInstant::new(self.domain, now.as_secs(), now.subsec_nanos())
-            }
-        }
-        let mut epoch = [0; 16];
-        getrandom::fill(&mut epoch)
-            .map_err(|_| store_error(SessionStoreError::BackendUnavailable))?;
-        let lease_clock = Arc::new(MemoryClock {
-            runtime,
-            domain: LeaseDomain::new(epoch, [0; 32]),
-        });
-        use std::num::NonZeroUsize;
-        const fn bound(value: usize) -> NonZeroUsize {
-            match NonZeroUsize::new(value) {
-                Some(value) => value,
-                None => unreachable!(),
-            }
-        }
-        let limits = MemoryStoreLimits::new(
-            bound(1),
-            bound(4),
-            bound(256),
-            bound(4096),
-            bound(8 * 1024 * 1024),
-            bound(32),
-        )
-        .with_feed_limits(crate::sessions::store::MemoryFeedLimits::new(
-            256,
-            256 * 1024,
-            bound(32),
-        ));
-        let store = MemorySessionStore::with_clocks(limits, lease_clock, move || {
-            let now = clock.now();
-            now.seconds()
-                .saturating_mul(1000)
-                .saturating_add(u64::from(now.nanoseconds() / 1_000_000))
-        })
-        .map_err(store_error)?;
-        Ok(Self::from_store(
-            Arc::new(store),
-            RuntimeDurability::Disabled,
-        ))
-    }
-
-    /// Creates one bounded process-memory backend.
+    /// Creates one bounded process-memory backend: the SQLite engine on a
+    /// private `:memory:` database.
     ///
     /// Its exact session semantics match the durable backend, but its
-    /// process-memory checkpoints cannot survive process exit.
+    /// checkpoints cannot survive the backend, and it admits only sessions
+    /// without local durability.
     ///
     /// # Errors
     ///
     /// Returns a storage failure when the host lease clock cannot be established.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn memory() -> Result<Self, AgentSessionsError> {
-        let store = MemorySessionStore::new(MemoryStoreLimits::default()).map_err(store_error)?;
+        let store =
+            SqliteSessionStore::in_memory(MemoryStoreLimits::default()).map_err(store_error)?;
         Ok(Self::from_store(
             Arc::new(store),
             RuntimeDurability::Disabled,
@@ -187,7 +132,7 @@ impl SessionBackend {
     }
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionBackend {
     /// Reads, for every session of one SQLite store, its retained checkpoints
     /// and the object bytes they reach, largest first, without opening the
@@ -411,6 +356,7 @@ impl SessionBackend {
     }
 }
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
 impl SessionBackend {
     pub(super) fn from_store(store: Arc<dyn SessionStore>, durability: RuntimeDurability) -> Self {
         Self {
@@ -423,12 +369,12 @@ impl SessionBackend {
     }
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 fn bound64(limit: std::num::NonZeroUsize) -> u64 {
     u64::try_from(limit.get()).unwrap_or(u64::MAX)
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 fn sqlite_limits(
     [checkpoints, objects, bytes, sessions]: [std::num::NonZeroUsize; 4],
 ) -> MemoryStoreLimits {
@@ -444,7 +390,7 @@ fn sqlite_limits(
 }
 
 /// Non-authoritative bounded SQLite persistence-shape classification.
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionPersistenceShape {
@@ -576,7 +522,7 @@ impl SessionStoreBoundUsage {
 }
 
 /// One session's retained checkpoints and the object bytes they reach
-/// (`SessionBackend::inspect_sqlite_session_retention`, with `sessions-sqlite`).
+/// (`SessionBackend::inspect_sqlite_session_retention`, on native targets).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionRetention {
     session_id: plakous_model::SessionId,
@@ -605,7 +551,7 @@ impl SessionRetention {
     }
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 /// Aggregate retention usage of one whole session store.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionStoreUsage {
@@ -617,7 +563,7 @@ pub struct SessionStoreUsage {
     feed_bytes: u64,
 }
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionStoreUsage {
     fn from_store(
         usage: StoreUsage,

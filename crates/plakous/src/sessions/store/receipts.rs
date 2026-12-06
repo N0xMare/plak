@@ -1,103 +1,21 @@
-use super::{
-    BranchRevision, BranchTransitionMode, Candidate, CheckpointObjectRef, CommitCheckpoint,
-    CommittedCheckpoint, CreateReceipt, CreateSession, DigestDomain, ForkBranch, ForkLineage,
-    ForkReceipt, NonZeroU64, RecoverFork, RuntimeCheckpoint, RuntimeCheckpointKind,
-    RuntimeContextTransitionKind, RuntimeDurability, RuntimeLifecycle, SessionRef,
+//! Receipt checks shared by the SQLite engine's native and Durable Object
+//! stores, and the fork-transition checks of the native store.
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::num::NonZeroU64;
+
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_agent::internal::{
+    BranchRevision, BranchTransitionMode, DigestDomain, ForkBranch, ForkLineage, ForkReceipt,
+    RuntimeCheckpoint, RuntimeCheckpointKind, RuntimeContextTransitionKind, RuntimeLifecycle,
     SessionStoreError, StoreInvalidReason, StoredCheckpoint,
 };
-use plakous_agent::internal::Digest;
+use plakous_agent::internal::{
+    CheckpointObjectRef, CommitCheckpoint, CommittedCheckpoint, CreateReceipt, CreateSession,
+    Digest,
+};
 
-pub(super) fn validate_genesis(
-    checkpoint: &RuntimeCheckpoint,
-    request: &CreateSession,
-) -> Result<(), SessionStoreError> {
-    let manifest = checkpoint.manifest();
-    let topology = manifest.topology();
-    if checkpoint.kind() != RuntimeCheckpointKind::Quiescent
-        || request.initial().base_root().is_some()
-        || topology.session_id != request.session().session_id()
-        || topology.branch_id != request.session().branch_id()
-        || topology.checkpoint_id != request.initial().checkpoint_id()
-        || topology.parent_checkpoint_id.is_some()
-        || topology.branch_revision != BranchRevision::INITIAL.get()
-        || topology.fork.is_some()
-        || topology.lease_fence != 1
-        || manifest.durability() != RuntimeDurability::Disabled
-    {
-        return Err(SessionStoreError::Invalid(
-            StoreInvalidReason::GenesisCheckpointTopology,
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_commit(
-    candidate: &Candidate,
-    request: &CommitCheckpoint,
-    expected: &RuntimeCheckpoint,
-) -> Result<(), SessionStoreError> {
-    let checkpoint = &candidate.checkpoint;
-    let manifest = checkpoint.manifest();
-    let topology = manifest.topology();
-    let next = request
-        .expected()
-        .revision()
-        .checked_next()
-        .ok_or(SessionStoreError::Invalid(
-            StoreInvalidReason::BranchRevisionExhausted,
-        ))?;
-    if topology.session_id != request.expected().session().session_id()
-        || request.checkpoint().base_root() != Some(request.expected().checkpoint().root())
-        || topology.branch_id != request.expected().session().branch_id()
-        || topology.checkpoint_id != candidate.reference.checkpoint_id()
-        || topology.parent_checkpoint_id != Some(request.expected().checkpoint().checkpoint_id())
-        || topology.branch_revision != next.get()
-        || topology.fork != expected.manifest().topology().fork
-        || topology.line != expected.manifest().topology().line
-        || topology.line_generation != expected.manifest().topology().line_generation
-        || topology.lease_fence != request.lease().fence().get()
-        || manifest.durability() != RuntimeDurability::Disabled
-    {
-        return Err(SessionStoreError::Invalid(
-            StoreInvalidReason::CheckpointCommitTopology,
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_fork(
-    candidate: &Candidate,
-    source: &RuntimeCheckpoint,
-    request: &ForkBranch,
-    target: SessionRef,
-) -> Result<(), SessionStoreError> {
-    let checkpoint = &candidate.checkpoint;
-    let manifest = checkpoint.manifest();
-    let topology = manifest.topology();
-    let expected_lineage = ForkLineage {
-        session_id: request.source().session().session_id(),
-        branch_id: request.source().session().branch_id(),
-        checkpoint_id: request.source().checkpoint().checkpoint_id(),
-        branch_revision: request.source().revision().get(),
-    };
-    if checkpoint.kind() != RuntimeCheckpointKind::Quiescent
-        || request.target().base_root() != Some(request.source().checkpoint().root())
-        || topology.session_id != target.session_id()
-        || topology.branch_id != target.branch_id()
-        || topology.checkpoint_id != candidate.reference.checkpoint_id()
-        || topology.parent_checkpoint_id != Some(expected_lineage.checkpoint_id)
-        || topology.branch_revision != BranchRevision::INITIAL.get()
-        || topology.fork != Some(expected_lineage)
-        || topology.lease_fence != 1
-        || manifest.durability() != source.manifest().durability()
-    {
-        return Err(SessionStoreError::Invalid(
-            StoreInvalidReason::ForkCheckpointSemantics,
-        ));
-    }
-    validate_branch_manifest_transition(source, checkpoint, request.transition())
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn validate_fork_semantic_request(
     request: &ForkBranch,
 ) -> Result<(), SessionStoreError> {
@@ -110,6 +28,7 @@ pub(crate) fn validate_fork_semantic_request(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn validate_branch_manifest_transition(
     source: &RuntimeCheckpoint,
     target: &RuntimeCheckpoint,
@@ -169,6 +88,7 @@ pub(crate) fn validate_branch_manifest_transition(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn validate_materialized_fork_receipt(
     receipt: &ForkReceipt,
     source: &StoredCheckpoint,
@@ -256,47 +176,4 @@ pub(crate) fn commit_matches(
         && committed.operation().expected() == request.expected()
         && committed.operation().checkpoint() == reference
         && committed.operation().checkpoint_commit_identity() == checkpoint_commit_identity
-}
-
-pub(super) fn fork_matches(
-    receipt: &ForkReceipt,
-    request: &ForkBranch,
-    candidate: &Candidate,
-) -> bool {
-    let operation = receipt.operation();
-    operation.workflow_id() == request.workflow_id()
-        && operation.semantic_request() == request.semantic_request()
-        && operation.expected_session_revision() == request.expected_session_revision()
-        && operation.source() == request.source()
-        && operation.target().branch_id() == request.target_branch()
-        && operation.transition() == request.transition()
-        && operation.checkpoint() == candidate.reference
-        && operation.checkpoint_commit_identity()
-            == candidate.checkpoint.checkpoint_commit_identity()
-        && candidate.base_root == Some(operation.source().checkpoint().root())
-}
-
-pub(super) fn recover_fork_matches(receipt: &ForkReceipt, request: &RecoverFork) -> bool {
-    let operation = receipt.operation();
-    operation.workflow_id() == request.workflow_id()
-        && operation.source() == request.source()
-        && operation.target().branch_id() == request.target_branch()
-        && operation.transition() == request.transition()
-        && operation.semantic_request() == request.semantic_request()
-}
-pub(super) fn recover_create(
-    state: &super::StoreState,
-    request: &CreateSession,
-    reference: CheckpointObjectRef,
-    identity: Digest,
-) -> Result<CreateReceipt, SessionStoreError> {
-    let receipt = state
-        .creates
-        .get(&request.session().session_id())
-        .ok_or(SessionStoreError::NotFound)?;
-    if create_matches(receipt, request, reference, identity) {
-        Ok(receipt.clone())
-    } else {
-        Err(SessionStoreError::IdentityConflict)
-    }
 }

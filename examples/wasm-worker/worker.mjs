@@ -27,6 +27,9 @@ export default {
         if (env.OFFLINE_PROOF !== "enabled") {
             return new Response(null, { status: 404 });
         }
+        if (url.pathname === "/proof") {
+            return env.SESSIONS.get(env.SESSIONS.idFromName("proof")).fetch(request);
+        }
         if (url.pathname === "/durable" && env.SESSIONS) {
             const stage = url.searchParams.get("stage");
             const name = stage?.startsWith("line-") ? "line:" + url.searchParams.get("line") :
@@ -38,26 +41,23 @@ export default {
             return env.TREES.get(env.TREES.idFromName("tree")).fetch(request);
         }
         const path = url.pathname;
-        if (!["/proof", "/gateway-proof", "/provider-proof"].includes(path)) {
+        if (!["/gateway-proof", "/provider-proof"].includes(path)) {
             return new Response(null, { status: 404 });
         }
         try {
             initSync({module: wasm});
-            if (path !== "/proof") {
-                useGateway(env.GATEWAY);
-                if (path === "/provider-proof") {
-                    const before = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
-                    await run_provider_proof(gatewayKey, true);
-                    const after = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
-                    if (before !== after) throw new Error("raw credential reached the gateway relay");
-                    await run_provider_proof(gatewayKey, false);
-                    return gatewayCounts(env.GATEWAY);
-                }
-                const version = await gateway_version(gatewayKey);
-                await run_gateway_proof(gatewayKey);
-                return Response.json({ version, relayed: true });
+            useGateway(env.GATEWAY);
+            if (path === "/provider-proof") {
+                const before = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
+                await run_provider_proof(gatewayKey, true);
+                const after = await (await gatewayCounts(env.GATEWAY, "/fixture-relay-count")).json();
+                if (before !== after) throw new Error("raw credential reached the gateway relay");
+                await run_provider_proof(gatewayKey, false);
+                return gatewayCounts(env.GATEWAY);
             }
-            return new Response(await run_proof(), { headers: { "content-type": "application/json" } });
+            const version = await gateway_version(gatewayKey);
+            await run_gateway_proof(gatewayKey);
+            return Response.json({ version, relayed: true });
         } catch (error) {
             return new Response(String(error), { status: typeof error === "string" ? 500 : 503 });
         }
@@ -103,6 +103,14 @@ export class DurableSessionProof {
     }
 
     async fetch(request) {
+        if (new URL(request.url).pathname === "/proof") {
+            try {
+                initSync({module: wasm});
+                return new Response(await run_proof(this.host), { headers: { "content-type": "application/json" } });
+            } catch (error) {
+                return new Response(String(error), { status: typeof error === "string" ? 500 : 503 });
+            }
+        }
         const query = new URL(request.url).searchParams;
         const stage = query.get("stage");
         const {sql} = this.storage;

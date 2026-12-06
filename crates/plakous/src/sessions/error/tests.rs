@@ -2,7 +2,6 @@ use super::*;
 
 /// A store refused for a permanent property of its path names the path and
 /// a remedy instead of reading as a store that is busy.
-#[cfg(feature = "sessions-sqlite")]
 #[test]
 #[allow(
     clippy::expect_used,

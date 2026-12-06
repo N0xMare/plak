@@ -24,14 +24,14 @@ refuses unsupported combinations without switching routes or interpreters.
 
 Defaults are empty. Agent, application, construction, model, tools, profiles
 and prompts are always available. Session workflows (including the feed)
-need `store`, which `sessions-sqlite` implies.
+need `store`, which includes the SQLite engine on native targets.
 
 | Feature | Adds |
 | --- | --- |
 | `composition` | Code Mode and JavaScript PTC over the cell client; no credentials, HTTP or interpreter dependencies |
 | `composition-python` | Python PTC and the typed Python SDK; implies `composition` |
-| `store` | `plakous::sessions` with `SessionBackend::memory` |
-| `sessions-sqlite` | `SessionBackend::sqlite`; implies `store` |
+| `store` | `plakous::sessions` with `SessionBackend::memory` (`:memory:` SQLite) and `SessionBackend::sqlite` |
+| `sessions-sqlite` | Alias of `store` |
 | `sessions-wasm-sql` | wasm32 only: `SessionBackend::open_wasm_sql` over a Durable Object's SQL storage; implies `store` |
 | `anthropic`, `openrouter` | Provider integrations and explicit credential/model inputs |
 | `openai`, `xai` | Provider integration exports; the native `OpenAiLanguageModel`/`XaiLanguageModel` additionally require `codex`/`grok`, respectively |
@@ -273,7 +273,8 @@ and evidence. Conflicting inputs are refused, not repaired.
 ## Durability and lifecycle
 
 Mutating tools need `LocalDurabilityDisposition::DurableRequired` **and** a
-session store. Select `sessions-sqlite` and construct through `AgentSessions`.
+session store. Select `store` (alias `sessions-sqlite`) and construct a file
+backend through `AgentSessions`.
 Store and workspace paths must not pass through a symlink; the store refuses
 them as storage unavailable. On macOS, `/tmp` and `/var` (and so the default
 temporary directory) are symlinks: canonicalize such a path first, as the

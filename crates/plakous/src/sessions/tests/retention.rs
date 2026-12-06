@@ -32,10 +32,10 @@ async fn automatic_retention_keeps_hundreds_of_rounds_bounded_with_flat_growth()
     const ROUNDS: u64 = 144;
     // Head, its parent, the create checkpoint, the retained terminal results
     // and less than one automatic prune's worth of superseded checkpoints.
-    const CHECKPOINT_BOUND: usize = 128;
+    const CHECKPOINT_BOUND: u64 = 128;
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -55,7 +55,7 @@ async fn automatic_retention_keeps_hundreds_of_rounds_bounded_with_flat_growth()
             .0,
         ))
         .await?;
-    let start_bytes = store.stats()?.unique_object_bytes();
+    let start_bytes = store.stats().await?.object_bytes();
     let mut peak = 0;
     let mut half_bytes = 0;
     for round in 1..=ROUNDS {
@@ -66,10 +66,10 @@ async fn automatic_retention_keeps_hundreds_of_rounds_bounded_with_flat_growth()
             .result()
             .await?;
         assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-        let stats = store.stats()?;
+        let stats = store.stats().await?;
         peak = peak.max(stats.checkpoints());
         if round == ROUNDS / 2 {
-            half_bytes = stats.unique_object_bytes();
+            half_bytes = stats.object_bytes();
         }
     }
     assert!(
@@ -79,7 +79,7 @@ async fn automatic_retention_keeps_hundreds_of_rounds_bounded_with_flat_growth()
     // Retained bytes grow only with the conversation itself: the second half
     // of the rounds adds no more than the first half did, with slack for one
     // automatic prune's worth of not yet reclaimed history.
-    let end_bytes = store.stats()?.unique_object_bytes();
+    let end_bytes = store.stats().await?.object_bytes();
     let first_half = half_bytes.saturating_sub(start_bytes);
     let second_half = end_bytes.saturating_sub(half_bytes);
     assert!(

@@ -1,39 +1,37 @@
-//! Backends for the semantic session store.
+//! The SQLite engine behind every semantic session store: bundled SQLite on
+//! native targets, file-backed or `:memory:`, and the Durable Object SQL port
+//! on wasm32 with `sessions-wasm-sql`.
 
 /// Repository-only, process-wide durable SQLite commit tracing.
-#[cfg(all(feature = "sessions-sqlite", feature = "test-support"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub mod commit_trace;
 
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 mod holder;
+#[cfg(not(target_arch = "wasm32"))]
 mod lease_clock;
-mod memory_feed;
-#[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
-pub use memory_feed::MemoryFeedLimits;
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+mod limits;
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+pub use limits::{MemoryFeedLimits, MemoryStoreLimits};
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+mod receipts;
 
-#[cfg(any(
-    feature = "sessions-sqlite",
-    all(target_arch = "wasm32", feature = "sessions-wasm-sql")
-))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
 mod sqlite;
 #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
 pub(super) use sqlite::open_wasm_sql_backend;
-#[cfg(all(feature = "sessions-sqlite", feature = "test-support"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[doc(hidden)]
 pub use sqlite::{
     BUNDLED_SQLITE_REQUIRED_COMPILE_OPTIONS, BUNDLED_SQLITE_SOURCE_ID, BUNDLED_SQLITE_VERSION,
     SqliteCommitTrace, SqliteStoreStats, SqliteTraceCollector,
 };
-#[cfg(feature = "sessions-sqlite")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use sqlite::{
     BranchHolder, SQLITE_SCHEMA_VERSION, SqliteFeedUsage, SqliteFileUsage, SqlitePersistenceShape,
     SqliteSessionStore, SqliteStoreOptions, branch_holder,
 };
-
-mod memory;
-#[cfg(feature = "test-support")]
-pub use memory::MemoryStoreStats;
-pub use memory::{MemorySessionStore, MemoryStoreLimits};
 
 #[cfg(test)]
 #[path = "../../../tests/store/fixture.rs"]

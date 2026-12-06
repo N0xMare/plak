@@ -624,7 +624,7 @@ async fn vacuum_backlog_is_scheduled_again_on_open() -> TestResult {
     let clock: Arc<dyn LeaseClock> = Arc::new(SystemLeaseClock::new()?);
     let progress = StartupProgress(Mutex::new(StartupStage::Connection));
     let mut backend = Backend::open(
-        &path,
+        Some(&path),
         Arc::clone(&clock),
         clock.now()?.domain(),
         SqliteStoreOptions::default(),

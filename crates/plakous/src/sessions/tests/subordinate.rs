@@ -3,13 +3,11 @@
 //! creates, forks and replays meet the mark exactly as the class rules say.
 
 use super::*;
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use crate::sessions::store::SqliteStoreOptions;
 use plakous_agent::internal::{
     self as store_api, CommitReceipt, StoreAdmission, StoreFuture, StoreReclaimMode,
     StoreReclaimReport, StoreUsage,
 };
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU64;
 
@@ -123,7 +121,7 @@ async fn subordinate_writes_stop_at_the_mark_after_one_reclaim_and_replays_still
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(Metered {
-        inner: MemorySessionStore::with_clock(
+        inner: SqliteSessionStore::in_memory_with_clock(
             MemoryStoreLimits::default(),
             Arc::new(FixedLeaseClock::new(timestamp()?)),
         )?,
@@ -195,7 +193,6 @@ async fn subordinate_writes_stop_at_the_mark_after_one_reclaim_and_replays_still
 /// A durable store whose reported checkpoint usage the test sets. The memory
 /// backend refuses a required-durability genesis, and both the Start pre-check
 /// and a cell's nested call read usage only on a durable session.
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 pub(super) fn durable_metered_store(path: &Path) -> TestResult<Arc<Metered<SqliteSessionStore>>> {
     let nonzero = |value| NonZeroUsize::new(value).ok_or("nonzero SQLite fixture limit");
     let options = SqliteStoreOptions::new(
@@ -235,7 +232,6 @@ fn contains_evaluation(request: &CommitCheckpoint) -> bool {
 /// A Start between the mark and the store's ordinary threshold is the runtime's
 /// pressure check, not the commit guard: it is refused and the store is not
 /// asked to commit.
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[tokio::test]
 async fn a_start_between_the_mark_and_the_ordinary_threshold_is_refused_before_commit() -> TestResult
 {

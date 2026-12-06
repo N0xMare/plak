@@ -626,7 +626,7 @@ working-prune minimum or margin; parity tests use the default margin.
 
 Before prune dispatch, even if acknowledgement is later lost, reduce the cache
 to the current root closure; failed reconstruction refuses. Recreating a
-reclaimed address supplies its bytes again. Memory invalidates hot bundles.
+reclaimed address supplies its bytes again.
 Explicit prune requires the exact released Quiescent head and a minimum of
 one checkpoint. A Working head returns `PruneHistoryOutcome::RecoveryRequired`.
 Explicit prune refuses owned
@@ -797,8 +797,6 @@ the minimum, return checkpoint counts, and retain sealed parent ids, prune
 horizon and per-id evidence. Loads/replay of deleted ids and commit recovery
 at or below horizon return `Pruned`; repeated or lower horizon does nothing.
 Capacity cannot bar reclaim; the default backend may retain all history.
-Memory validates reclamation from surviving roots and accounting before
-changing state; its cache is not authority.
 
 The materialized graph and record counts are bounded independently of store
 retention; publication enforces cold-open bounds and segment pressure fences
@@ -819,6 +817,10 @@ is `r28.e39.p40`, derived from schema, format cut and product generation in
 `bin/plakd/src/home/state.rs`; an in-place encoding bump does not move it.
 
 Native runtime uses one blocking actor/connection, never async-worker SQLite.
+`SessionBackend::memory` runs the same engine on a private `:memory:`
+database: no file, header, WAL or holder records, and the only store whose
+schema and create admit `Disabled` durability; a file or Durable Object store
+refuses it as `DisabledDurabilityRequiresMemoryStore`.
 WAL transactions use FULL except renewal/revival, which use NORMAL and append no
 feed fact. Restore FULL before replying; restoration failure poisons the actor
 until reopen. Cleanup retries only definite busy release/flush within original
@@ -1477,7 +1479,7 @@ Every backend publishes one read-only ordered session feed of accepted authority
 mutations. Consumers derive durable state from records and named checkpoints,
 not live events, transcripts or own writes. Plakous never stores, reads or
 interprets embedder state, calls embedder code inside a commit or waits for
-consumers. Memory retains its feed for its lifetime. Leased branches serve their
+consumers. A `:memory:` store's feed ends with the store. Leased branches serve their
 recent publications from cache and others from the store. Release and shutdown
 evict; pruning evicts possibly removed ancestors before dispatch without
 dropping head, parent or explicitly retained checkpoints.
@@ -7753,15 +7755,17 @@ permits, root identity or refund proof. Frozen MCP data decodes without
 auth/HTTP; independent MCP enables its client OAuth without exposing auth.
 Product owns parsing, named secrets, credential location and views.
 
-Store gates session workflows, feeds, portability and memory backend. Native
-memory leases use OS time; example wasm injects monotonic lease and UTC feed
-clocks into a fresh store-local domain. sessions-sqlite adds SQLite; the
-manifest defines the combined `full` closure. Hidden Unix child seal/reap is
+Store gates session workflows, feeds, portability and the SQLite engine;
+`sessions-sqlite` is an alias. Native builds bundle SQLite, file-backed or
+`:memory:`, on OS lease time. On wasm32, `sessions-wasm-sql` (alias
+`wasm-sql-test`) adds the Durable Object store, whose leases use the host's
+monotonic clock in a store-local domain. The manifest defines the combined
+`full` closure. Hidden Unix child seal/reap is
 feature-independent; worker shutdown requires composition. Neither is supported
 API.
 
-The Durable Object store of `sessions-wasm-sql` (alias `wasm-sql-test`)
-requires durability and fences predecessors by durable generation (§5.2). It does not perform
+The Durable Object store requires durability and
+fences predecessors by durable generation (§5.2). It does not perform
 same-store fork or rebind, child retirement, line job terminal recording or
 store shutdown. It reclaims released objects only under pressure or on
 explicit reclaim; the Line object schedules reclaim after prune or delete.

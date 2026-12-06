@@ -52,18 +52,24 @@ extern "C" {
     fn report_panic(message: &str);
 }
 
+/// Runs the transport proof over a fresh Durable Object session store behind
+/// `host`, the object's SQL function.
 #[wasm_bindgen]
-pub async fn run_proof() -> std::result::Result<JsValue, JsValue> {
+pub async fn run_proof(host: js_sys::Function) -> std::result::Result<JsValue, JsValue> {
     std::panic::set_hook(Box::new(|error| report_panic(&error.to_string())));
     let runtime = Arc::new(WorkerRuntime::new());
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
-    plakous::runtime::scope(runtime.clone(), utc.clone(), proof(runtime, utc))
+    plakous::runtime::scope(runtime.clone(), utc.clone(), proof(runtime, utc, host))
         .await
         .map(|json| JsValue::from_str(&json.to_string()))
         .map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
-async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde_json::Value> {
+async fn proof(
+    runtime: Arc<WorkerRuntime>,
+    utc: Arc<dyn Clock>,
+    host: js_sys::Function,
+) -> Result<serde_json::Value> {
     let start = runtime.now();
     runtime::sleep(Duration::from_millis(12)).await;
     require(
@@ -78,10 +84,10 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
     let builder = configured_builder(
         runtime.clone(),
         utc.clone(),
-        LocalDurabilityDisposition::Ephemeral,
+        LocalDurabilityDisposition::DurableRequired,
     )
     .await?;
-    let sessions = AgentSessions::new(SessionBackend::memory_with_clocks(runtime, utc)?)?;
+    let sessions = AgentSessions::new(SessionBackend::open_wasm_sql(runtime, host)?)?;
     let CreateSessionOutcome::Created { session, .. } = builder
         .create_session(&sessions, SessionOperationId::new("worker-create")?)
         .await?

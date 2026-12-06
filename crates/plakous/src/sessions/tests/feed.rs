@@ -259,10 +259,6 @@ async fn acks_results_and_events_name_the_records_that_made_them_durable() -> Te
         .ok_or("an accepted root names its admission record")?;
     let mut turn = submission.into_turn().ok_or("root turn")?;
     let turn_id = turn.id();
-    assert_eq!(
-        sessions.head_running_turn(session.locator()).await?,
-        Some(turn_id)
-    );
     let mut events = turn.take_events()?;
     loop {
         if matches!(
@@ -272,6 +268,11 @@ async fn acks_results_and_events_name_the_records_that_made_them_durable() -> Te
             break;
         }
     }
+    // The head is stable once the blocked model has been dispatched.
+    assert_eq!(
+        sessions.head_running_turn(session.locator()).await?,
+        Some(turn_id)
+    );
     let steer = CommandId::new("steer:feed-seq")?;
     let steer_ack = turn
         .control()
@@ -375,7 +376,7 @@ async fn fork_outcome_names_its_branched_record() -> TestResult {
 async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -400,14 +401,14 @@ async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() 
     let result = session.agent().prompt("work").await?.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let source = session.release().await?;
-    let before = store.stats()?;
+    let before = store.stats().await?;
     assert!(
         read_all(&sessions, source.session_id())
             .await?
             .iter()
             .all(|record| !matches!(record.header().change, FeedChange::Branched { .. }))
     );
-    assert_eq!(store.stats()?, before);
+    assert_eq!(store.stats().await?, before);
 
     for (operation, instructions, transition) in [
         (
@@ -431,7 +432,7 @@ async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() 
         let ForkSessionOutcome::Forked { target, .. } = &outcome else {
             return Err("the fork did not publish".into());
         };
-        let before = store.stats()?;
+        let before = store.stats().await?;
         let records = read_all(&sessions, source.session_id()).await?;
         let record = record_at(&records, outcome.feed_seq().ok_or("fork feed sequence")?)?;
         assert!(matches!(
@@ -440,7 +441,11 @@ async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() 
                 if published == target.checkpoint_id() && kind == transition
         ));
         assert_eq!(record.header().branch_id, target.branch_id());
-        assert_eq!(store.stats()?, before, "feed inspection writes nothing");
+        assert_eq!(
+            store.stats().await?,
+            before,
+            "feed inspection writes nothing"
+        );
     }
     Ok(())
 }

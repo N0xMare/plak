@@ -6,7 +6,7 @@
 )]
 
 use super::super::*;
-use crate::sessions::store::memory::receipts::create_matches;
+use crate::sessions::store::receipts::create_matches;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn create(
@@ -14,7 +14,7 @@ pub(in super::super) fn create(
     r: &CreateSession,
 ) -> Result<CreateReceipt, SessionStoreError> {
     b.require_open()?;
-    let x = prepare_create(r)?;
+    let x = prepare_create(r, b.durability)?;
     let mut claimed = false;
     let result = b.connection.write(|tx| {
         let write = create_in(tx, r, &x, b.limits, b.clock.as_ref(), b.domain)?;
@@ -53,9 +53,22 @@ impl CreateWrite {
     }
 }
 
-pub(in super::super) fn prepare_create(r: &CreateSession) -> Result<Candidate, SessionStoreError> {
+/// Validates a create's genesis. Only a store that itself provides
+/// `Disabled` durability, a private `:memory:` one, admits a session without
+/// durability.
+pub(in super::super) fn prepare_create(
+    r: &CreateSession,
+    store: RuntimeDurability,
+) -> Result<Candidate, SessionStoreError> {
     let x = candidate(r.initial())?;
     validate_genesis(&x, r)?;
+    if store != RuntimeDurability::Disabled
+        && x.checkpoint.manifest().durability() == RuntimeDurability::Disabled
+    {
+        return Err(SessionStoreError::Invalid(
+            StoreInvalidReason::DisabledDurabilityRequiresMemoryStore,
+        ));
+    }
     Ok(x)
 }
 
@@ -119,7 +132,7 @@ pub(in super::super) fn create_in(
             u64b(0),
             u64b(session.created_at().seconds()),
             i64::from(session.created_at().nanoseconds()),
-            durability_tag(d)?
+            durability_tag(d)
         ],
     )
     .map_err(map_sqlite)?;
@@ -203,7 +216,7 @@ pub(in super::super) fn create_in(
                 id(r.session().branch_id()),
                 u64b(r.created_at().seconds()),
                 i64::from(r.created_at().nanoseconds()),
-                durability_tag(d)?,
+                durability_tag(d),
                 id(r.owner()),
                 u64b(r.lease_seconds().get()),
                 id(reference.checkpoint_id()),
@@ -232,7 +245,6 @@ fn validate_genesis(x: &Candidate, r: &CreateSession) -> Result<(), SessionStore
         || t.branch_revision != 0
         || t.fork.is_some()
         || t.lease_fence != 1
-        || matches!(m.durability(), RuntimeDurability::Disabled)
     {
         return Err(SessionStoreError::Invalid(
             StoreInvalidReason::GenesisCheckpointTopology,

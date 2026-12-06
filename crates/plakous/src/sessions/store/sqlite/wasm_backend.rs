@@ -248,7 +248,7 @@ impl SessionStore for DurableObjectSqlStore {
             if request.continuation().is_some() {
                 return Err(SessionStoreError::BackendUnavailable);
             }
-            let candidate = ops::prepare_create(&request)?;
+            let candidate = ops::prepare_create(&request, RuntimeDurability::Required)?;
             let receipt = self
                 .connection
                 .clone()

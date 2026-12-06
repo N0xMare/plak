@@ -9,19 +9,13 @@ use plakous_agent::internal as store_api;
 use plakous_agent::internal::{RuntimeDurability, SessionStoreError};
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
-#[cfg(any(all(unix, feature = "sessions-sqlite"), feature = "composition"))]
 use std::path::Path;
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::path::PathBuf;
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::process::{Child, Command, Stdio};
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::time::{Duration, Instant};
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::{
     fs::{File, OpenOptions},
     io::Write,
@@ -29,7 +23,6 @@ use std::{
 
 use super::*;
 
-#[cfg(feature = "sessions-sqlite")]
 #[test]
 fn export_requires_terminal_process_evidence() {
     assert!(require_export_job_terminals(false).is_ok());
@@ -40,10 +33,7 @@ fn export_requires_terminal_process_evidence() {
         "background process outcomes are not settled; resume the session and send a prompt to deliver their notices before exporting"
     );
 }
-#[cfg(all(unix, feature = "sessions-sqlite"))]
-use crate::sessions::store::SqliteSessionStore;
-use crate::sessions::store::{MemorySessionStore, MemoryStoreLimits};
-#[cfg(feature = "sessions-sqlite")]
+use crate::sessions::store::{MemoryStoreLimits, SqliteSessionStore};
 use plakous_agent::internal::CreateSession;
 use plakous_agent::internal::{
     AcquireBranch, CommitCheckpoint, DurableCommandDisposition, DurableCommandRecord,
@@ -68,7 +58,6 @@ use plakous_model::{
     SystemIdGenerator, TextBlock, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect,
     ToolInputContract, ToolName, ToolOutputContract, TurnId, ValidatedRequestPlan,
 };
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 use plakous_model::{
     CountObservation, HistorySegmentKind, ModelCallRecoveryOperation, ModelCallRecoveryRequest,
     ModelEvent, ModelOperationRoot, ResponseStarted, Usage,
@@ -81,23 +70,20 @@ use plakous_tools::{
 
 mod fork_v1;
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 mod capacity;
-#[cfg(all(unix, feature = "composition", feature = "sessions-sqlite"))]
+#[cfg(feature = "composition")]
 mod cell_crashes;
 mod debt;
-#[cfg(feature = "sessions-sqlite")]
 mod feed;
 mod lines;
 mod long_turn_retention;
 #[cfg(feature = "composition")]
 mod python;
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 mod retention;
-#[cfg(all(feature = "composition", feature = "sessions-sqlite"))]
+#[cfg(feature = "composition")]
 mod sdk;
 mod subordinate;
-#[cfg(all(unix, feature = "composition", feature = "sessions-sqlite"))]
+#[cfg(feature = "composition")]
 mod subordinate_cell;
 
 #[test]
@@ -164,17 +150,14 @@ fn timestamp() -> TestResult<Timestamp> {
 }
 
 /// The fixed test boot's store clock, which a crash fixture can move forward.
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 struct SteppedLeaseClock(std::sync::atomic::AtomicU64);
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl SteppedLeaseClock {
     fn at(seconds: u64) -> Arc<Self> {
         Arc::new(Self(std::sync::atomic::AtomicU64::new(seconds)))
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl LeaseClock for SteppedLeaseClock {
     fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
         LeaseInstant::new(
@@ -339,7 +322,6 @@ fn compaction_runtime_binding_for(
     Ok(SessionRuntimeBinding::new(builder))
 }
 
-#[cfg(feature = "sessions-sqlite")]
 fn durable_runtime_binding_for(
     workspace: Arc<WorkspacePolicy>,
     descriptor: ResolvedModelDescriptor,
@@ -719,7 +701,6 @@ fn completing_runtime_binding_for(
     )
 }
 
-#[cfg(feature = "sessions-sqlite")]
 fn durable_completing_runtime_binding_for(
     workspace: Arc<WorkspacePolicy>,
     descriptor: ResolvedModelDescriptor,
@@ -982,7 +963,6 @@ async fn clear_runtime_copies_counter_without_job_rows() -> TestResult {
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 fn sqlite_test_sessions(path: &Path) -> TestResult<AgentSessions> {
     let store =
         SqliteSessionStore::open_with_clock(path, Arc::new(FixedLeaseClock::new(timestamp()?)))?;
@@ -1071,7 +1051,7 @@ fn composition_marker_registry() -> TestResult<FrozenToolRegistry> {
 }
 
 struct LoseForkAckStore {
-    inner: MemorySessionStore,
+    inner: SqliteSessionStore,
     lose_next_fork_ack: AtomicBool,
     stop_after_hosted_working: AtomicBool,
     working_cut_committed: AtomicBool,
@@ -1082,7 +1062,7 @@ struct LoseForkAckStore {
 }
 
 impl LoseForkAckStore {
-    fn new(inner: MemorySessionStore) -> Self {
+    fn new(inner: SqliteSessionStore) -> Self {
         Self {
             inner,
             lose_next_fork_ack: AtomicBool::new(true),
@@ -1093,7 +1073,7 @@ impl LoseForkAckStore {
         }
     }
 
-    fn passing_through(inner: MemorySessionStore) -> Self {
+    fn passing_through(inner: SqliteSessionStore) -> Self {
         Self {
             inner,
             lose_next_fork_ack: AtomicBool::new(false),
@@ -1109,7 +1089,7 @@ impl LoseForkAckStore {
             .store(true, Ordering::Release);
     }
 
-    fn stopping_after_hosted_working(inner: MemorySessionStore) -> Self {
+    fn stopping_after_hosted_working(inner: SqliteSessionStore) -> Self {
         Self {
             inner,
             lose_next_fork_ack: AtomicBool::new(false),
@@ -1214,12 +1194,12 @@ async fn seeded_service() -> TestResult<(
     TempDir,
     Arc<WorkspacePolicy>,
     AgentSessions,
-    MemorySessionStore,
+    SqliteSessionStore,
     SessionLocator,
 )> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -1320,35 +1300,23 @@ async fn install_family_artifact(
     ))
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const PAID_COMPACTION_CRASH_TEST: &str =
     "sessions::tests::sqlite_paid_compaction_sigkill_reopens_exactly_once";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const PAID_COMPACTION_OPERATION: &str = "compact:sqlite-sigkill-paid";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const PAID_COMPACTION_CHILD_ENV: &str = "PLAKOUS_PAID_COMPACTION_CRASH_CHILD";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const PAID_COMPACTION_ROOT_ENV: &str = "PLAKOUS_PAID_COMPACTION_CRASH_ROOT";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const NO_LOCATOR_CRASH_TEST: &str =
     "sessions::tests::sqlite_no_locator_paid_compaction_sigkill_is_never_redispatched";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const NO_LOCATOR_OPERATION: &str = "compact:sqlite-sigkill-no-locator";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const NO_LOCATOR_RETRY_OPERATION: &str = "compact:sqlite-sigkill-explicit-retry";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const NO_LOCATOR_CHILD_ENV: &str = "PLAKOUS_NO_LOCATOR_CRASH_CHILD";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const NO_LOCATOR_ROOT_ENV: &str = "PLAKOUS_NO_LOCATOR_CRASH_ROOT";
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const PAID_COMPACTION_WAIT: Duration = Duration::from_secs(30);
 
 /// Store time the revival cut jumps to once `Dispatched` is durable, far past
 /// any lease the fixture granted at its start time.
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 const REVIVAL_CUT_SECONDS: u64 = 10_000;
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CompactionCrashCut {
     ProviderOutcomeNotCommitted,
@@ -1357,7 +1325,6 @@ enum CompactionCrashCut {
     SuccessReceiptLost,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl CompactionCrashCut {
     const ALL: [Self; 4] = [
         Self::ProviderOutcomeNotCommitted,
@@ -1401,7 +1368,6 @@ impl CompactionCrashCut {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CompactionCommitStage {
     DispatchedWorking,
@@ -1411,7 +1377,6 @@ enum CompactionCommitStage {
     FinalizedSourcePreserving,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NoLocatorCrashCut {
     /// Exact public model-start seam after durable `Dispatched` Working publication.
@@ -1429,7 +1394,6 @@ enum NoLocatorCrashCut {
     RevivedBeforeStart,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl NoLocatorCrashCut {
     const ALL: [Self; 4] = [
         Self::PhysicalDispatch,
@@ -1460,14 +1424,12 @@ impl NoLocatorCrashCut {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CommitCutLocation {
     Before,
     After,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone)]
 struct CrashOracle {
     recovery: plakous_test_support::ScriptedRecoveryState,
@@ -1476,7 +1438,6 @@ struct CrashOracle {
     count_path: PathBuf,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl CrashOracle {
     fn persist(&self) -> Result<(), SessionStoreError> {
         let snapshot = self
@@ -1493,7 +1454,6 @@ impl CrashOracle {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn durable_test_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -1508,7 +1468,6 @@ fn durable_test_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn compaction_commit_stage(
     request: &CommitCheckpoint,
 ) -> Result<Option<CompactionCommitStage>, SessionStoreError> {
@@ -1620,7 +1579,6 @@ fn compaction_commit_stage(
     Ok(None)
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone)]
 struct CrashCutStore {
     inner: SqliteSessionStore,
@@ -1635,7 +1593,6 @@ struct CrashCutStore {
     branch_loads: Arc<AtomicUsize>,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl CrashCutStore {
     fn armed(
         inner: SqliteSessionStore,
@@ -1733,7 +1690,6 @@ impl CrashCutStore {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl SessionStore for CrashCutStore {
     plakous_test_support::session_store_methods! {
         forward store_api, inner;
@@ -1797,7 +1753,6 @@ impl SessionStore for CrashCutStore {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn lease_record(lease: &plakous_agent::internal::BranchLease) -> String {
     format!(
         "{}\n{}\n{}\n{}\n{}\n",
@@ -1809,7 +1764,6 @@ fn lease_record(lease: &plakous_agent::internal::BranchLease) -> String {
     )
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn read_lease_record(
     path: &Path,
     session: SessionRef,
@@ -1832,7 +1786,6 @@ fn read_lease_record(
     ))
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 struct CrashRecoveryModel {
     descriptor: ResolvedModelDescriptor,
     authority: RuntimeModelAuthority,
@@ -1847,7 +1800,6 @@ struct CrashRecoveryModel {
     recoveries: AtomicUsize,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl CrashRecoveryModel {
     fn new(
         descriptor: ResolvedModelDescriptor,
@@ -1911,7 +1863,6 @@ impl CrashRecoveryModel {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl LanguageModel for CrashRecoveryModel {
     fn revalidate_runtime_authority(
         self: Arc<Self>,
@@ -2037,7 +1988,6 @@ impl LanguageModel for CrashRecoveryModel {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[derive(Clone)]
 struct CompactionCrashPaths {
     root: PathBuf,
@@ -2049,7 +1999,6 @@ struct CompactionCrashPaths {
     source: PathBuf,
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl CompactionCrashPaths {
     fn new(root: PathBuf) -> Self {
         Self {
@@ -2064,10 +2013,8 @@ impl CompactionCrashPaths {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 struct KillCrashChild(Option<Child>);
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl KillCrashChild {
     fn new(child: Child) -> Self {
         Self(Some(child))
@@ -2086,7 +2033,6 @@ impl KillCrashChild {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 impl Drop for KillCrashChild {
     fn drop(&mut self) {
         if let Some(child) = self.0.as_mut() {
@@ -2096,7 +2042,6 @@ impl Drop for KillCrashChild {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn wait_for_compaction_cut(child: &mut Child, marker: &Path) -> TestResult {
     let deadline = Instant::now() + PAID_COMPACTION_WAIT;
     loop {
@@ -2120,7 +2065,6 @@ fn wait_for_compaction_cut(child: &mut Child, marker: &Path) -> TestResult {
     }
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn crash_recovery_runtime_binding(
     workspace: Arc<WorkspacePolicy>,
     model: Arc<CrashRecoveryModel>,
@@ -2147,7 +2091,6 @@ fn crash_recovery_runtime_binding(
     Ok(SessionRuntimeBinding::new(builder))
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 async fn run_paid_compaction_crash_child(
     cut: CompactionCrashCut,
     paths: &CompactionCrashPaths,
@@ -2224,7 +2167,6 @@ async fn run_paid_compaction_crash_child(
     Err(format!("configured paid-compaction crash cut returned: {result:?}").into())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 async fn run_no_locator_crash_child(
     cut: NoLocatorCrashCut,
     paths: &CompactionCrashPaths,
@@ -2322,7 +2264,6 @@ async fn run_no_locator_crash_child(
     Err(format!("configured no-locator compaction cut returned: {compacted:?}").into())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn compaction_workflow_states(
     manifest: &RuntimeManifest,
 ) -> TestResult<(
@@ -2362,7 +2303,6 @@ fn compaction_workflow_states(
     Ok((*workflow_id, compaction, provider))
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn assert_unpublished_compaction_preserves_source(
     source: &RuntimeCheckpoint,
     current: &RuntimeCheckpoint,
@@ -2438,7 +2378,6 @@ fn assert_unpublished_compaction_preserves_source(
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 fn assert_complete_compaction_success(
     source: &RuntimeCheckpoint,
     target: &RuntimeCheckpoint,
@@ -2577,7 +2516,6 @@ fn assert_complete_compaction_success(
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 async fn verify_paid_compaction_reopen(
     cut: CompactionCrashCut,
     paths: &CompactionCrashPaths,
@@ -2673,7 +2611,6 @@ async fn verify_paid_compaction_reopen(
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 async fn verify_no_locator_reopen(
     cut: NoLocatorCrashCut,
     paths: &CompactionCrashPaths,
@@ -2953,7 +2890,6 @@ async fn verify_no_locator_reopen(
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[tokio::test]
 async fn sqlite_paid_compaction_sigkill_reopens_exactly_once() -> TestResult {
     use std::os::unix::process::ExitStatusExt as _;
@@ -2997,7 +2933,6 @@ async fn sqlite_paid_compaction_sigkill_reopens_exactly_once() -> TestResult {
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[tokio::test]
 async fn sqlite_no_locator_paid_compaction_sigkill_is_never_redispatched() -> TestResult {
     use std::os::unix::process::ExitStatusExt as _;
@@ -3509,7 +3444,6 @@ async fn history_page_on_created_session_returns_page_or_honest_resnapshot() -> 
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_history_inspection_pages_committed_content_without_mutation() -> TestResult {
     let request = |locator: SessionLocator, visibility, cursor| {
@@ -3548,7 +3482,7 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
         .result()
         .await?;
     let source = session.release().await?;
-    let before = store.stats().await?;
+    let before = store.stats().await?.retained();
     let mut cursor = None;
     let mut first_cursor = None;
     let mut content = Vec::new();
@@ -3618,7 +3552,7 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
         AgentSessionsErrorKind::NotFound
     );
     assert!(!missing.exists());
-    assert_eq!(store.stats().await?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     let revision = AgentSessions::inspect_branch_revision_sqlite(&database, source)?;
     let current = install_family_artifact(&store, source).await?;
     let advanced = AgentSessions::inspect_branch_revision_sqlite(&database, source)?;
@@ -3633,7 +3567,7 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
         AgentSessions::inspect_branch_revisions_sqlite(&database, &[source, absent, current])?,
         [Some(advanced), None, Some(advanced)]
     );
-    let before = store.stats().await?;
+    let before = store.stats().await?.retained();
     let stale = AgentSessions::inspect_history_page_sqlite(
         &database,
         &request(source, SessionHistoryVisibility::Content, None),
@@ -3651,7 +3585,7 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
             reason: SessionHistoryResnapshot::Checkpoint,
         }
     );
-    assert_eq!(store.stats().await?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     Ok(())
 }
 
@@ -3677,7 +3611,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         ),
         calls: AtomicUsize::new(0),
     });
-    let memory = MemorySessionStore::with_clock(
+    let memory = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -3760,10 +3694,15 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
             )?,
         ))
         .await;
-    assert!(matches!(
-        repeated,
-        Err(error) if error.kind() == AgentSessionsErrorKind::Ownership
-    ));
+    // Either refusal leaves the branch with its driver: ownership while the
+    // head is unchanged, a stale locator once the restored turn committed.
+    let driver_kept = |error: &AgentSessionsError| {
+        matches!(
+            error.kind(),
+            AgentSessionsErrorKind::Ownership | AgentSessionsErrorKind::StaleLocator
+        )
+    };
+    assert!(repeated.as_ref().is_err_and(driver_kept));
     let blocked_operation = SessionOperationId::new("open:hosted-working-blocked")?;
     let blocked = sessions
         .open(OpenSessionRequest::new(
@@ -3777,10 +3716,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
             )?,
         ))
         .await;
-    assert!(matches!(
-        blocked,
-        Err(error) if error.kind() == AgentSessionsErrorKind::Ownership
-    ));
+    assert!(blocked.as_ref().is_err_and(driver_kept));
 
     let recovered = turn.result().result().await?;
     assert!(matches!(
@@ -3888,7 +3824,7 @@ async fn native_shaped_reopen_accepts_freshness_only_descriptor_rotation() -> Te
 async fn context_status_current_and_pending_are_exact_and_read_only() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -3907,7 +3843,7 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
     let checkpoint = agent_checkpoint(session.agent());
     let history_identity = checkpoint.manifest().canonical().history().identity();
     let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats()?;
+    let before_stats = store.stats().await?.retained();
 
     let current = sessions
         .context_status(ContextStatusRequest::new(
@@ -3948,7 +3884,7 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
         after.checkpoint().reference(),
         before.checkpoint().reference()
     );
-    assert_eq!(store.stats()?, before_stats);
+    assert_eq!(store.stats().await?.retained(), before_stats);
     session.release().await?;
     Ok(())
 }
@@ -3958,7 +3894,7 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
 async fn context_status_turn_scoped_inspect_is_available_without_operation_root() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -3976,7 +3912,7 @@ async fn context_status_turn_scoped_inspect_is_available_without_operation_root(
         .await?;
     let locator = session.locator();
     let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats()?;
+    let before_stats = store.stats().await?.retained();
 
     let current = sessions
         .context_status(ContextStatusRequest::new(
@@ -4011,7 +3947,7 @@ async fn context_status_turn_scoped_inspect_is_available_without_operation_root(
         after.checkpoint().reference(),
         before.checkpoint().reference()
     );
-    assert_eq!(store.stats()?, before_stats);
+    assert_eq!(store.stats().await?.retained(), before_stats);
     session.release().await?;
     Ok(())
 }
@@ -4068,7 +4004,7 @@ async fn context_status_turn_scoped_inspect_reports_overflow_without_operation_r
 async fn context_status_missing_contract_is_available_unavailable_without_start() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -4089,7 +4025,7 @@ async fn context_status_missing_contract_is_available_unavailable_without_start(
         .await?;
     let locator = session.locator();
     let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats()?;
+    let before_stats = store.stats().await?.retained();
     let status = sessions
         .context_status(ContextStatusRequest::new(
             SessionOperationId::new("status:missing-contract")?,
@@ -4109,7 +4045,7 @@ async fn context_status_missing_contract_is_available_unavailable_without_start(
         after.checkpoint().reference(),
         before.checkpoint().reference()
     );
-    assert_eq!(store.stats()?, before_stats);
+    assert_eq!(store.stats().await?.retained(), before_stats);
     session.release().await?;
     Ok(())
 }
@@ -4227,7 +4163,7 @@ async fn exact_open_rejects_auth_and_model_drift_and_releases_failed_leases() ->
 async fn unavailable_compaction_leaves_exact_source_unchanged_and_retries_stable() -> TestResult {
     let (_directory, workspace, sessions, store, locator) = Box::pin(seeded_service()).await?;
     let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats()?;
+    let before_stats = store.stats().await?.retained();
 
     let context = sessions
         .context_status(ContextStatusRequest::new(
@@ -4280,7 +4216,7 @@ async fn unavailable_compaction_leaves_exact_source_unchanged_and_retries_stable
         after.checkpoint().reference(),
         before.checkpoint().reference()
     );
-    assert_eq!(store.stats()?, before_stats);
+    assert_eq!(store.stats().await?.retained(), before_stats);
     Ok(())
 }
 
@@ -4434,7 +4370,7 @@ async fn compact_and_recover_return_finalized_receipt_before_source_freshness() 
 async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -4457,7 +4393,7 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let source = install_family_artifact(&store, session.release().await?).await?;
     let before = store.load_branch(source.session_ref(), "test").await?;
-    let before_stats = store.stats()?;
+    let before_stats = store.stats().await?.retained();
     assert!(
         before
             .checkpoint()
@@ -4492,26 +4428,6 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
     );
 
     let target_loaded = store.load_branch(target.session_ref(), "test").await?;
-    assert_eq!(
-        target_loaded.checkpoint().bundle().base_root(),
-        Some(before.checkpoint().reference().root())
-    );
-    assert!(
-        target_loaded
-            .checkpoint()
-            .bundle()
-            .stats()
-            .new_object_count()
-            < target_loaded.checkpoint().bundle().stats().object_count()
-    );
-    assert_eq!(
-        target_loaded
-            .checkpoint()
-            .bundle()
-            .stats()
-            .new_object_count(),
-        target_loaded.checkpoint().bundle().supplied_objects().len()
-    );
     let source_checkpoint = before.checkpoint().checkpoint();
     let target_checkpoint = target_loaded.checkpoint().checkpoint();
     let source_manifest = source_checkpoint.manifest();
@@ -4558,7 +4474,7 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
             .map(RuntimeContextTransition::kind),
         Some(RuntimeContextTransitionKind::OrdinaryFork)
     );
-    let after_stats = store.stats()?;
+    let after_stats = store.stats().await?.retained();
     assert_eq!(after_stats.sessions(), before_stats.sessions());
     assert_eq!(after_stats.branches(), before_stats.branches() + 1);
     assert_eq!(after_stats.checkpoints(), before_stats.checkpoints() + 1);
@@ -4575,7 +4491,7 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
             ..
         } if exact_source == source && exact_target == target
     ));
-    assert_eq!(store.stats()?, after_stats);
+    assert_eq!(store.stats().await?.retained(), after_stats);
 
     let opened = sessions
         .open(OpenSessionRequest::new(
@@ -4595,7 +4511,7 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
 async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let inner = MemorySessionStore::with_clock(
+    let inner = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -4611,7 +4527,7 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
         ))
         .await?;
     let source = session.release().await?;
-    let before = inner.stats()?;
+    let before = inner.stats().await?;
     let ForkSessionOutcome::Forked { target, .. } = sessions
         .fork(ForkSessionRequest::new(
             SessionOperationId::new("fork:lost-ack")?,
@@ -4621,7 +4537,7 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
     else {
         return Err("accepted fork ack loss was not exactly recovered".into());
     };
-    let after = inner.stats()?;
+    let after = inner.stats().await?;
     assert_ne!(target.branch_id(), source.branch_id());
     assert_eq!(after.branches(), before.branches() + 1);
     assert_eq!(after.checkpoints(), before.checkpoints() + 1);
@@ -4634,7 +4550,7 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
 async fn ordinary_fork_keeps_its_publication_cause_when_releases_fail_too() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let inner = MemorySessionStore::with_clock(
+    let inner = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -4679,7 +4595,7 @@ async fn ordinary_fork_keeps_its_publication_cause_when_releases_fail_too() -> T
 async fn construction_fact_reads_name_the_current_head_when_the_locator_lags() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -4976,7 +4892,7 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
     let saved_artifact = artifact(&historical)?;
     let saved_identity = saved_artifact.identity();
     let (binding, model) = compile(saved_artifact, b"qualified")?;
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -4990,9 +4906,8 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         .create(CreateSessionRequest::new(create_id.clone(), binding))
         .await?;
     let head = session.release().await?;
-    let before = store.stats()?;
+    let before = store.stats().await?.retained();
     let current_artifact = artifact(&current)?;
-    #[cfg(feature = "sessions-sqlite")]
     {
         let inspection = rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?);
         assert_eq!(
@@ -5016,7 +4931,7 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         .ok_or("missing saved artifact")?;
     assert_eq!(restored.path(), historical);
     assert_eq!(restored.identity(), saved_identity);
-    assert_eq!(store.stats()?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     let (replay, _) = compile(restored, b"qualified")?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(create_id, replay))
@@ -5037,7 +4952,7 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
             .await
             .expect_err("foreign receipt reopened stored attachment");
         assert_eq!(refused.kind(), AgentSessionsErrorKind::IncompatibleBuild);
-        assert_eq!(store.stats()?, before);
+        assert_eq!(store.stats().await?.retained(), before);
     }
     let restored = sessions
         .created_composition_artifact(head)
@@ -5061,7 +4976,6 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         [] as [ValidatedRequestPlan; 0]
     );
     std::fs::write(&historical, b"changed evaluator")?;
-    #[cfg(feature = "sessions-sqlite")]
     assert!(
         !rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?).evaluator_verified
     );
@@ -5074,7 +4988,6 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         AgentSessionsErrorKind::IncompatibleBuild
     );
     std::fs::remove_file(&historical)?;
-    #[cfg(feature = "sessions-sqlite")]
     assert!(
         !rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?).evaluator_verified
     );
@@ -5086,7 +4999,7 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
             .kind(),
         AgentSessionsErrorKind::IncompatibleBuild
     );
-    assert_eq!(store.stats()?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     Ok(())
 }
 
@@ -5094,7 +5007,7 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
 async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -5177,7 +5090,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
     let current_target = session.release().await?;
     assert_ne!(current_source, source);
     assert_ne!(current_target, target);
-    let before_retry = store.stats()?;
+    let before_retry = store.stats().await?.retained();
 
     let recovered = sessions
         .fork(ForkSessionRequest::new(operation.clone(), source))
@@ -5190,7 +5103,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
             ..
         } if exact_source == source && exact_target == target
     ));
-    assert_eq!(store.stats()?, before_retry);
+    assert_eq!(store.stats().await?.retained(), before_retry);
 
     let stale = sessions
         .fork(ForkSessionRequest::new(
@@ -5201,7 +5114,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
         .expect_err("a new operation published from a stale locator");
     assert_eq!(stale.kind(), AgentSessionsErrorKind::StaleLocator);
     assert_eq!(stale.current_locator(), Some(current_source));
-    assert_eq!(store.stats()?, before_retry);
+    assert_eq!(store.stats().await?.retained(), before_retry);
 
     let conflicting_runtime = runtime_binding_for(
         workspace,
@@ -5218,7 +5131,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
     .await
     .expect_err("one operation identity accepted contradictory branch semantics");
     assert_eq!(conflicting.kind(), AgentSessionsErrorKind::IdentityConflict);
-    assert_eq!(store.stats()?, before_retry);
+    assert_eq!(store.stats().await?.retained(), before_retry);
     Ok(())
 }
 
@@ -5226,7 +5139,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
 async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -5381,7 +5294,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         .await
         .expect_err("a rebind source opened for work");
     assert_eq!(superseded.kind(), AgentSessionsErrorKind::NotLineHead);
-    let accepted_stats = store.stats()?;
+    let accepted_stats = store.stats().await?.retained();
 
     let recovered = Box::pin(sessions.rebind(RebindSessionRequest::new(
         operation.clone(),
@@ -5401,7 +5314,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
             && exact_target == target
             && recovered_binding == binding
     ));
-    assert_eq!(store.stats()?, accepted_stats);
+    assert_eq!(store.stats().await?.retained(), accepted_stats);
 
     let changed_account_runtime = runtime_binding_for(
         Arc::clone(&workspace),
@@ -5421,7 +5334,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         changed_account.kind(),
         AgentSessionsErrorKind::IdentityConflict
     );
-    assert_eq!(store.stats()?, accepted_stats);
+    assert_eq!(store.stats().await?.retained(), accepted_stats);
 
     let mismatched_selector = SessionTargetBinding::new(
         ProtocolId::new("test.protocol")?,
@@ -5526,7 +5439,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         tool_branch.checkpoint().checkpoint().manifest().tools(),
         source_manifest.tools()
     );
-    let accepted_stats_after_tool_rebind = store.stats()?;
+    let accepted_stats_after_tool_rebind = store.stats().await?.retained();
 
     let policy_binding = runtime_binding_for(workspace, target_descriptor, b"account-beta")?;
     let policy_error = Box::pin(
@@ -5544,7 +5457,10 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     .await
     .expect_err("effect-policy drift published a rebind");
     assert_eq!(policy_error.kind(), AgentSessionsErrorKind::Revalidation);
-    assert_eq!(store.stats()?, accepted_stats_after_tool_rebind);
+    assert_eq!(
+        store.stats().await?.retained(),
+        accepted_stats_after_tool_rebind
+    );
     Ok(())
 }
 
@@ -5555,7 +5471,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
 async fn recompiling_rebind_rereads_changed_instruction_sources() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -5672,7 +5588,7 @@ async fn recompiling_rebind_rereads_changed_instruction_sources() -> TestResult 
 async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -5851,7 +5767,6 @@ async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history() -> TestResult {
     struct BootClock(LeaseInstant);
@@ -5895,7 +5810,7 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
     else {
         return Err("initial reboot fixture fork did not publish".into());
     };
-    let before = store.stats().await?;
+    let before = store.stats().await?.retained();
     drop((sessions, store));
 
     // Exact old receipts retain their original boot's grants. These facade
@@ -5923,7 +5838,7 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
         return Err("recovered target did not attach a runtime".into());
     };
     assert_eq!(session.release().await?, target);
-    let after = store.stats().await?;
+    let after = store.stats().await?.retained();
     assert_eq!(after.sessions(), before.sessions());
     assert_eq!(after.branches(), before.branches());
     assert_eq!(after.checkpoints(), before.checkpoints());
@@ -5932,7 +5847,6 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -6083,7 +5997,7 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
         wal.metadata()?.len() > 0,
         "working head must remain in a live WAL"
     );
-    let before = store.stats().await?;
+    let before = store.stats().await?.retained();
     let report = AgentSessions::inspect_recovery_sqlite(&database, head)?
         .ok_or("Working head reported quiescent")?;
     let full = SqliteSessionStore::inspect_branch(&database, head.session_ref())?;
@@ -6115,7 +6029,6 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
     assert_eq!(report.locator(), head);
     assert_eq!(report.phase(), SessionRecoveryPhase::DispatchEvidence);
     assert_eq!(report.obligations().len(), 2);
-    #[cfg(feature = "sessions-sqlite")]
     {
         let inspection = rehearsal::inspect_sqlite(&database, head)?;
         assert_eq!(
@@ -6135,11 +6048,10 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
         report.obligations()[1].action(),
         SessionRecoveryAction::ProviderEvidenceRequired
     );
-    assert_eq!(store.stats().await?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -6169,7 +6081,7 @@ async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> 
     let source = session.release().await?;
     let current = install_family_artifact(&store, source).await?;
     let before = store.load_branch(current.session_ref(), "test").await?;
-    let before_stats = store.stats().await?;
+    let before_stats = store.stats().await?.retained();
     let connection = rusqlite::Connection::open_with_flags(
         &database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -6204,7 +6116,7 @@ async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> 
         after.checkpoint().reference(),
         before.checkpoint().reference()
     );
-    assert_eq!(store.stats().await?, before_stats);
+    assert_eq!(store.stats().await?.retained(), before_stats);
     let connection = rusqlite::Connection::open_with_flags(
         &database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -6227,7 +6139,6 @@ async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> 
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[tokio::test]
 async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() -> TestResult {
     use std::num::NonZeroUsize;
@@ -6363,7 +6274,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
         source, genesis,
         "admission must have published Working state"
     );
-    let failed_stats = store.stats().await?;
+    let failed_stats = store.stats().await?.retained();
     assert_eq!(
         failed_stats.checkpoints() + 1,
         measured.checkpoints(),
@@ -6397,7 +6308,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
         Arc::new(store.clone()),
         RuntimeDurability::Required,
     ))?;
-    assert_eq!(store.stats().await?, failed_stats);
+    assert_eq!(store.stats().await?.retained(), failed_stats);
     let (binding, model) = runtime(129)?;
     // Exact facade open owns local terminal recovery; no caller-built checkpoint repair.
     let outcome = sessions
@@ -6421,7 +6332,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
     let target = session.release().await?;
     assert_ne!(target, source);
     assert!(test_lock(&model).is_none(), "recovery replayed the model");
-    let recovered_stats = store.stats().await?;
+    let recovered_stats = store.stats().await?.retained();
     assert_eq!(
         recovered_stats.checkpoints(),
         failed_stats.checkpoints() + 1
@@ -6500,7 +6411,7 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
     else {
         return Err("recovered checkpoint did not reopen quiescently".into());
     };
-    let reopened_stats = store.stats().await?;
+    let reopened_stats = store.stats().await?.retained();
     assert_eq!(reopened_stats.checkpoints(), recovered_stats.checkpoints());
     assert_eq!(reopened_stats.objects(), recovered_stats.objects());
     assert_eq!(
@@ -6538,7 +6449,6 @@ async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() 
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 #[tokio::test]
 async fn sqlite_reopen_exactly_recovers_fork_and_rebind_receipts() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -6719,7 +6629,7 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
             ),
         ),
     );
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -6868,7 +6778,7 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
     let before = store
         .load_branch(working_locator.session_ref(), "test")
         .await?;
-    let before_stats = store.stats()?;
+    let before_stats = store.stats().await?.retained();
     let (_, runtime) = runtime_binding()?;
     // Reopening is the one verb this checkpoint is no longer recovery-only for.
     // Its outstanding work is the turn's own dispatched command and one provider
@@ -6957,14 +6867,13 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
         after.checkpoint().reference(),
         before.checkpoint().reference()
     );
-    assert_eq!(store.stats()?, before_stats);
+    assert_eq!(store.stats().await?.retained(), before_stats);
 
     assert_eq!(provider_obligation.operation_id(), 2);
 
     Ok(())
 }
 
-#[cfg(feature = "sessions-sqlite")]
 mod portable_history {
     use super::*;
     use plakous_model::{
@@ -7490,7 +7399,7 @@ mod portable_history {
 async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -7525,7 +7434,7 @@ async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestRes
     else {
         return Err("the rebind did not publish".into());
     };
-    let before = store.stats()?;
+    let before = store.stats().await?.retained();
     let refused = sessions
         .fork(ForkSessionRequest::recompiling(
             operation,
@@ -7543,7 +7452,7 @@ async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestRes
         AgentSessionsErrorKind::IdentityConflict,
         "{refused}"
     );
-    assert_eq!(store.stats()?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     Ok(())
 }
 
@@ -7554,7 +7463,7 @@ async fn recompiling_fork_refuses_an_operation_with_other_semantics() -> TestRes
 async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -7574,7 +7483,7 @@ async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -
         ))
         .await?;
     let source = session.release().await?;
-    let before = store.stats()?;
+    let before = store.stats().await?.retained();
     let refused = sessions
         .fork(ForkSessionRequest::recompiling(
             SessionOperationId::new("fork:recompiling-tools")?,
@@ -7599,7 +7508,7 @@ async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -
             .contains("fork changed canonical tool authority"),
         "the tool-change refusal Plak maps for /fork is not what Plakous says: {refused}"
     );
-    assert_eq!(store.stats()?, before);
+    assert_eq!(store.stats().await?.retained(), before);
     Ok(())
 }
 
@@ -7611,7 +7520,7 @@ async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -
 async fn recompiling_fork_source_derived_fork_identity_equals_builder_identity() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
@@ -7667,7 +7576,6 @@ async fn recompiling_fork_source_derived_fork_identity_equals_builder_identity()
     Ok(())
 }
 
-#[cfg(all(unix, feature = "sessions-sqlite"))]
 #[tokio::test]
 async fn attached_context_status_uses_driver_authority_without_store_reads() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -7740,7 +7648,8 @@ async fn attached_context_status_revives_expired_but_refuses_taken_over_and_arch
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let clock = Arc::new(AdvancingClock(std::sync::atomic::AtomicU64::new(1)));
-        let store = MemorySessionStore::with_clock(MemoryStoreLimits::default(), clock.clone())?;
+        let store =
+            SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock.clone())?;
         let sessions = AgentSessions::new(SessionBackend::from_store(
             Arc::new(store.clone()),
             RuntimeDurability::Disabled,

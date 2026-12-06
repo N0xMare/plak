@@ -48,13 +48,13 @@ pub(super) fn lineage(
     }
 }
 
-pub(super) fn durability_tag(d: RuntimeDurability) -> Result<u8, SessionStoreError> {
+/// `Disabled` (3) only enters through an ephemeral store's create; the
+/// durable schemas refuse it in DDL.
+pub(super) const fn durability_tag(d: RuntimeDurability) -> u8 {
     match d {
-        RuntimeDurability::Required => Ok(1),
-        RuntimeDurability::BestEffort => Ok(2),
-        RuntimeDurability::Disabled => Err(SessionStoreError::Invalid(
-            StoreInvalidReason::DisabledDurabilityRequiresMemoryStore,
-        )),
+        RuntimeDurability::Required => 1,
+        RuntimeDurability::BestEffort => 2,
+        RuntimeDurability::Disabled => 3,
     }
 }
 
@@ -62,6 +62,7 @@ pub(super) fn decode_durability(v: i64) -> Result<RuntimeDurability, SessionStor
     match v {
         1 => Ok(RuntimeDurability::Required),
         2 => Ok(RuntimeDurability::BestEffort),
+        3 => Ok(RuntimeDurability::Disabled),
         _ => Err(SessionStoreError::corrupt()),
     }
 }
@@ -279,7 +280,7 @@ pub(super) fn create_receipt_integrity(
             operation.lease_seconds().get().to_be_bytes().to_vec(),
             checkpoint_ref_bytes(operation.initial()),
             operation.checkpoint_commit_identity().identity_bytes(),
-            session_head_bytes(receipt.session())?,
+            session_head_bytes(receipt.session()),
             branch_head_bytes(receipt.branch()),
             lease_bytes(receipt.lease()),
             receipt.feed_seq().get().to_be_bytes().to_vec(),
@@ -327,8 +328,8 @@ pub(super) fn fork_receipt_integrity(receipt: &ForkReceipt) -> Result<Vec<u8>, S
                 .to_vec(),
             checkpoint_ref_bytes(operation.checkpoint()),
             operation.checkpoint_commit_identity().identity_bytes(),
-            session_head_bytes(receipt.previous_session())?,
-            session_head_bytes(receipt.session())?,
+            session_head_bytes(receipt.previous_session()),
+            session_head_bytes(receipt.session()),
             branch_head_bytes(receipt.source()),
             branch_head_bytes(receipt.target()),
             lease_bytes(receipt.lease()),
@@ -350,8 +351,8 @@ pub(super) fn archive_receipt_integrity(
                 .get()
                 .to_be_bytes()
                 .to_vec(),
-            session_head_bytes(receipt.previous())?,
-            session_head_bytes(receipt.session())?,
+            session_head_bytes(receipt.previous()),
+            session_head_bytes(receipt.session()),
         ],
     )
 }
@@ -369,7 +370,7 @@ pub(super) fn delete_receipt_integrity(
                 .get()
                 .to_be_bytes()
                 .to_vec(),
-            session_head_bytes(receipt.archived())?,
+            session_head_bytes(receipt.archived()),
             receipt.reclaimed_checkpoints().to_be_bytes().to_vec(),
         ],
     )
@@ -431,18 +432,18 @@ fn branch_head_bytes(value: BranchHead) -> Vec<u8> {
     )
 }
 
-fn session_head_bytes(value: SessionHead) -> Result<Vec<u8>, SessionStoreError> {
-    Ok(framed(
+fn session_head_bytes(value: SessionHead) -> Vec<u8> {
+    framed(
         b"session-head",
         &[
             text_bytes(value.session_id()),
             text_bytes(value.initial_branch()),
             value.revision().get().to_be_bytes().to_vec(),
             timestamp_bytes(value.created_at()),
-            vec![durability_tag(value.durability())?],
+            vec![durability_tag(value.durability())],
             vec![u8::from(value.is_archived())],
         ],
-    ))
+    )
 }
 
 fn lease_bytes(value: &BranchLease) -> Vec<u8> {

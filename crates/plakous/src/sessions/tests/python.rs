@@ -276,7 +276,7 @@ async fn real_monty_driver_yields_steers_and_waits_for_the_result() -> TestResul
             Arc::new(SystemIdGenerator),
         );
     let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(MemorySessionStore::new(MemoryStoreLimits::default())?),
+        Arc::new(SqliteSessionStore::in_memory(MemoryStoreLimits::default())?),
         RuntimeDurability::Disabled,
     ))?;
     let CreateSessionOutcome::Created { session, .. } = sessions

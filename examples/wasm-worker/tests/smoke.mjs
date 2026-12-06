@@ -32,14 +32,15 @@ const modules = [
 ].map(([name, type]) => '(' + type + ' = embed "' + name + '", name = "' + name + '")').join(", ");
 
 async function run(mode, checkDurable) {
-    const storage = checkDurable
-        ? 'durableObjectStorage = (localDisk = "disk"), durableObjectNamespaces = [' +
-            '(className = "DurableSessionProof", uniqueKey = "offline-durable-session", enableSql = true), ' +
-            '(className = "DurableTreeProof", uniqueKey = "offline-durable-tree", enableSql = true)], '
-        : "";
-    const binding = checkDurable ? ', (name = "SESSIONS", durableObjectNamespace = "DurableSessionProof"), ' +
-        '(name = "TREES", durableObjectNamespace = "DurableTreeProof")' : "";
-    const disk = checkDurable ? '(name = "disk", disk = (path = "durable", writable = true)), ' : "";
+    // Each transport proof runs in a fresh session object on its own disk.
+    const directory = checkDurable ? "durable" : "proof-" + mode;
+    if (!checkDurable) await mkdir(join(bundle, directory));
+    const storage = 'durableObjectStorage = (localDisk = "disk"), durableObjectNamespaces = [' +
+        '(className = "DurableSessionProof", uniqueKey = "offline-durable-session", enableSql = true), ' +
+        '(className = "DurableTreeProof", uniqueKey = "offline-durable-tree", enableSql = true)], ';
+    const binding = ', (name = "SESSIONS", durableObjectNamespace = "DurableSessionProof"), ' +
+        '(name = "TREES", durableObjectNamespace = "DurableTreeProof")';
+    const disk = '(name = "disk", disk = (path = "' + directory + '", writable = true)), ';
     const config = 'using Workerd = import "/workerd/workerd.capnp";\n' +
         "const config :Workerd.Config = (" +
         "services = [" + disk +

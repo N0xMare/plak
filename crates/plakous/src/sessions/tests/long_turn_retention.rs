@@ -22,7 +22,7 @@ struct Sample {
 /// Calls `probe` for `ROUNDS` rounds, then answers.
 struct ToolLoopModel {
     scripted: Arc<plakous_test_support::ScriptedModel>,
-    store: MemorySessionStore,
+    store: SqliteSessionStore,
     calls: AtomicUsize,
     samples: Mutex<Vec<Sample>>,
 }
@@ -48,10 +48,10 @@ impl LanguageModel for ToolLoopModel {
                         ModelError::new(ModelErrorKind::InvalidEvent, "tool loop fixture failed")
                     };
                     let ordinal = self.calls.fetch_add(1, Ordering::AcqRel);
-                    let stats = self.store.stats().map_err(|_| failure())?;
+                    let stats = self.store.stats().await.map_err(|_| failure())?;
                     test_lock(&self.samples).push(Sample {
-                        checkpoints: u64::try_from(stats.checkpoints()).unwrap_or(u64::MAX),
-                        bytes: u64::try_from(stats.unique_object_bytes()).unwrap_or(u64::MAX),
+                        checkpoints: stats.checkpoints(),
+                        bytes: stats.object_bytes(),
                     });
                     let id = Uuid::from_bytes(
                         plan.digest().bytes()[..16]
@@ -152,7 +152,7 @@ fn mean(samples: &[Sample], pick: fn(&Sample) -> u64) -> u64 {
 async fn a_long_working_turn_prunes_superseded_checkpoints_between_rounds() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = MemorySessionStore::with_clock(
+    let store = SqliteSessionStore::in_memory_with_clock(
         MemoryStoreLimits::default(),
         Arc::new(FixedLeaseClock::new(timestamp()?)),
     )?;
