@@ -122,9 +122,10 @@ epoch together, inject a storage-full refusal after the mail write, verify
 rollback of a chunked command, and reject stale revision and generation writes. The
 fixture reads back runner placement and counters above JavaScript's safe
 integer range; workerd also reads them after a process restart. Large tree
-values round-trip through chunks committed with the tree rows. The isolated
-`DoDatabase` callback adapter can move to `plakd-cloudflare` when W1 lands;
-the tree codec also runs against the native conformance adapter.
+values round-trip through chunks committed with the tree rows. The proof
+compiles the `plakd-cloudflare` `DoDatabase` callback adapter from
+`deploy/cloudflare/host/src/database.rs`; the tree codec also runs against
+the native conformance adapter.
 
 The next product-store slice must compose its intent, receipt, cursor and
 projection changes with tree CAS in one coordinator transaction and admit

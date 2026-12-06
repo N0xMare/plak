@@ -122,7 +122,7 @@ paperwork or source-size quota. Canonical groups:
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
-| cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: object admission and reset, protocol and store revisions, outbox redelivery, socket hibernation, fake gateway and runner, size and startup budgets; required tools are pinned and a missing tool fails the group |
+| cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: home, tree and line object admission across restarts and a refused newer stored revision, and Worker ingress (Access assertions, origin, assets and headers, admin routes and the private Home upgrade) under Node and workerd; compatibility dates match the workerd pin; required tools are pinned and a missing tool fails the group |
 
 The `just wasm-worker` smoke runs the same Node SQL harness and exercises
 fixture-backed Responses API-key memory and durable sessions under local workerd.

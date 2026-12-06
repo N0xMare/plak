@@ -164,8 +164,20 @@ def batch_filter(touched: list[str], packages: list[dict]) -> str:
     return " | ".join(terms) or "none()"
 
 
+# Gate files that build, pin or run the hosted gate outside any package.
+CLOUDFLARE_GATE_INPUTS = {
+    "tools/gate/changed_packages.py",
+    "tools/gate/dev-check.sh",
+    "tools/gate/dev-tools-prefix.sh",
+    "tools/gate/dev-tools.sh",
+    "tools/gate/install_cloudflare_tools.py",
+}
+
+
 def batch_cloudflare(paths: list[str] | None) -> bool:
-    if paths is None or any(path.startswith("deploy/cloudflare/") for path in paths):
+    if paths is None or any(
+        path.startswith("deploy/cloudflare/") or path in CLOUDFLARE_GATE_INPUTS for path in paths
+    ):
         return True
     touched = touched_packages(paths, package_dirs())
     if touched == [WORKSPACE]:

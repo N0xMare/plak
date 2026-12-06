@@ -148,7 +148,7 @@ class DevCheckWorkerTests(unittest.TestCase):
             "deploy/cloudflare/host/tests/smoke.sh",
         ):
             smoke = self.root / path
-            smoke.parent.mkdir(parents=True)
+            smoke.parent.mkdir(parents=True, exist_ok=True)
             smoke.write_text("exit 0\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
@@ -1607,6 +1607,18 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         result, _, _ = self.run_gate('--steps', 'cloudflare')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('== failed groups: cloudflare ==', result.stdout)
+
+    def test_full_in_the_qualification_image_names_the_dropped_cloudflare_group(self):
+        result, _, _ = self.run_gate('--qual-container', '--full')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('== group: cloudflare ==', result.stdout)
+        self.assertEqual(
+            result.stdout.splitlines()[-2:],
+            [
+                '== skipped: cloudflare group (native-only qualification image) ==',
+                '== ok: full gate passed ==',
+            ],
+        )
 
     def test_bad_step_groups_fail_before_builds(self):
         for groups in ('', 'static,typo', ',static', 'static,', 'package'):

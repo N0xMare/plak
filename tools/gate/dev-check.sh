@@ -20,6 +20,7 @@ fast_test_match=package
 # The musl qualification image lacks the wasm target; only that container may
 # skip the wasm check.
 qual_container=false
+dropped_checks=''
 if [[ "${1:-}" == --qual-container ]]; then qual_container=true; shift; fi
 case "${1:-}" in
   --fast)
@@ -33,7 +34,10 @@ case "${1:-}" in
   --full)
     tier=full; selection="$(IFS=,; echo "${all_groups[*]}")"; shift
     # The native-only musl qualification image does not contain hosted tools.
-    if [[ "$qual_container" == true ]]; then selection=${selection%,cloudflare}; fi ;;
+    if [[ "$qual_container" == true ]]; then
+      selection=${selection%,cloudflare}
+      dropped_checks='cloudflare group (native-only qualification image)'
+    fi ;;
   --soak) tier=soak; selection=tests-serial,tests-durability; shift ;;
   --steps)
     tier=steps; selection="${2:-}"; shift
@@ -867,7 +871,7 @@ gate_status=0
 # A group appends one line per skipped check to skip_record; the run keeps
 # them in skipped_checks for the summary.
 skip_record=''
-skipped_checks=''
+skipped_checks="$dropped_checks"
 group_spool="$(mktemp -d "$TMPDIR/plakd-groups.XXXXXX")"
 trap 'rm -rf -- "$group_spool"' EXIT
 record_group_result() {
