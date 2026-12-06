@@ -646,10 +646,13 @@ impl ProductAgentTree {
 }
 
 pub(crate) fn line_create_id(tree: &str, node: &str) -> String {
-    format!(
-        "plak:hosted-create:{}",
-        crate::hosted::sessions::digest_parts(&[tree, node])
-    )
+    let hash = plakous::model::sha256_hex(&[
+        &(tree.len() as u64).to_be_bytes(),
+        tree.as_bytes(),
+        &(node.len() as u64).to_be_bytes(),
+        node.as_bytes(),
+    ]);
+    format!("plak:hosted-create:{hash}")
 }
 
 pub(crate) fn line_for_node(tree: &str, node: &str) -> Result<NodeLineId> {
