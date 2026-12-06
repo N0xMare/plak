@@ -1011,7 +1011,6 @@ mod lifecycle;
 mod lineage;
 #[cfg(not(target_arch = "wasm32"))]
 mod loss_continuation;
-#[cfg(not(target_arch = "wasm32"))]
 mod loss_notice;
 #[cfg(not(target_arch = "wasm32"))]
 mod mail;
@@ -1098,7 +1097,8 @@ pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpoc
 #[cfg(not(target_arch = "wasm32"))]
 pub use loss_continuation::{LossContinuation, LossContinuationState};
 #[cfg(not(target_arch = "wasm32"))]
-pub use loss_notice::{LossNoticeKey, split_loss_notice};
+pub use loss_notice::LossNoticeKey;
+pub use loss_notice::{LossNoticeSummary, split_loss_notice};
 #[cfg(not(target_arch = "wasm32"))]
 pub use observer::{NodeDetach, TopologyObserver};
 #[cfg(not(target_arch = "wasm32"))]

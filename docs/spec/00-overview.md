@@ -118,8 +118,8 @@ classes and directory policy.
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
-| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence |
-| `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, the product and telemetry stores, and the composition root |
+| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence, product session rows, intents and projections |
+| `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, native product store files and admission, the telemetry store, and the composition root |
 | `plakous-codex-code-mode-protocol` | `crates/plakous/vendor/codex-code-mode-protocol` | `vendor` | Pinned Codex prompt and schema renderer |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
 | `plakous-offline-crash-harness` | `tests/harnesses/offline-crash` | `test` | Offline crash and recovery driver |

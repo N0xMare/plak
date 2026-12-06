@@ -8,7 +8,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::hosted::cloud::sql::{Admission, Bind, Database, SchemaStep, Sql as HostedSql, admit};
+use crate::hosted::cloud::sql::{
+    Admission, Bind, Database, SchemaStep, Sql as HostedSql, admit_in,
+};
 use crate::orchestration::tree::{
     CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyRecord, HolderGone,
     HostInstance, PersistedTree, ProductAgentTree, Revision, TreeCustody, TreeStore,
@@ -17,15 +19,14 @@ use crate::orchestration::tree::{
 
 use super::image::TreeImage;
 use super::rows::{delete_tree, insert_tree, load_tree, swap_agent_tree_header};
-use super::schema::SCHEMA_OBJECTS;
+use super::schema::{COORDINATOR_PRODUCT_OBJECTS, SCHEMA_OBJECTS};
 use super::sql::{self, CHUNK_SCHEMA, HostedRows, integer_projection, projection};
 
 const APP: &str = "plakd.tree";
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
 const IDENTITY: &str = "CREATE TABLE coordinator_tree(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tree_id TEXT NOT NULL,deleted TEXT NOT NULL CHECK(deleted IN('no','yes')))";
 
-// Keep product intents, projections, and native process custody out of the
-// tree-only schema until the coordinator composes their admissions.
+// Native file custody is not part of the coordinator's schema.
 const OBJECTS: &[&str] = &[
     "agent_trees",
     "agent_nodes",
@@ -66,13 +67,29 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     /// Opens one tree and advances its durable generation. Call once on
     /// activation, with the SQL database from that exact object.
     pub fn open(tree_id: String, database: D, admitted_at_ms: u64) -> Result<Self, TreeStoreError> {
+        Self::open_with(tree_id, database, admitted_at_ms, &[], |_| Ok(())).map(|(store, ())| store)
+    }
+
+    /// Opens the tree and its coordinator-local transport in one transaction.
+    /// The transport owns admission of its named objects; the tree still
+    /// refuses any unclaimed objects or a different tree identity.
+    pub fn open_with<T>(
+        tree_id: String,
+        database: D,
+        admitted_at_ms: u64,
+        transport_objects: &[&str],
+        transport: impl FnOnce(&D::Tx<'_>) -> Result<T, TreeStoreError>,
+    ) -> Result<(Self, T), TreeStoreError> {
         if !crate::orchestration::tree::valid_id(&tree_id) {
             return Err(TreeStoreError::unavailable(
                 "invalid coordinator tree identity",
             ));
         }
-        let admission = admit::<_, TreeStoreError>(&database, APP, FORMAT, FORMAT, |tx, step| {
-            admit_tree(tx, step, &tree_id)
+        let (admission, component) = database.transaction(|tx| {
+            let admission = admit_in::<_, TreeStoreError>(tx, APP, FORMAT, FORMAT, |tx, step| {
+                admit_tree(tx, step, &tree_id, transport_objects)
+            })?;
+            Ok::<_, TreeStoreError>((admission, transport(tx)?))
         })?;
         let fence = admission.generation();
         // The TreeStore protocol also carries native custody claims. This
@@ -84,7 +101,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             binary: None,
             host_name: "tree coordinator".to_owned(),
         };
-        Ok(Self {
+        let store = Self {
             database,
             admission,
             claim: CustodyClaim {
@@ -95,7 +112,8 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             admitted_at_ms,
             baseline: Mutex::new(None),
             invalidate: AtomicBool::new(false),
-        })
+        };
+        Ok((store, component))
     }
 
     /// This activation's exact generation. Do not route it through a JS Number.
@@ -146,6 +164,13 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         }
         Ok(())
     }
+
+    pub(crate) fn read_with<T>(
+        &self,
+        read: impl FnOnce(&D::Tx<'_>) -> Result<T, TreeStoreError>,
+    ) -> Result<T, TreeStoreError> {
+        self.transaction(&self.claim.tree_id, |tx, _| read(tx))
+    }
     /// Publishes a tree and additional coordinator-local SQL in one fenced
     /// transaction. The callback sees the proposed tree rows and must not
     /// mutate the tree tables or dispatch effects; any refusal rolls the
@@ -192,6 +217,11 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
                 TreeImage::hosted(tree)
             };
             let extra = alongside(tx)?;
+            super::conversations::discard_hosted_settled_views(&rows, tree_id).map_err(
+                |error| {
+                    super::write_error(error, "could not discard settled child views".to_owned())
+                },
+            )?;
             *cached = Some(Baseline {
                 generation,
                 revision: tree.revision,
@@ -243,6 +273,10 @@ impl<D: Database + Send + Sync> TreeStore for DoTreeStore<D> {
             self.require_claim(claim)?;
             if let Some(stored) = revision(tx, tree_id)? {
                 fence_revision(Some(stored), expected_revision, expected_revision)?;
+                // All product conversations belong to this coordinator.
+                tx.run("DELETE FROM sessions", &[])?;
+                tx.run("DELETE FROM conversation_ids", &[])?;
+                tx.run("DELETE FROM identity_bindings", &[])?;
                 delete_tree(&HostedRows(tx), tree_id)?;
                 tx.run("DELETE FROM tree_cell_chunks", &[])?;
                 if tx.run(
@@ -329,16 +363,49 @@ fn object_custody() -> TreeStoreError {
     TreeStoreError::unavailable("tree custody changes only on coordinator activation")
 }
 
-fn admit_tree(tx: &impl HostedSql, step: SchemaStep, tree_id: &str) -> Result<(), TreeStoreError> {
+fn admit_tree(
+    tx: &impl HostedSql,
+    step: SchemaStep,
+    tree_id: &str,
+    transport_objects: &[&str],
+) -> Result<(), TreeStoreError> {
+    if transport_objects.iter().any(|name| {
+        OBJECTS.contains(name)
+            || COORDINATOR_PRODUCT_OBJECTS.contains(name)
+            || matches!(
+                *name,
+                "cloud_admission" | "coordinator_tree" | "tree_cell_chunks"
+            )
+    }) {
+        return Err(bad_schema());
+    }
+    let product_objects = SCHEMA_OBJECTS
+        .iter()
+        .copied()
+        .filter(|(name, _)| COORDINATOR_PRODUCT_OBJECTS.contains(name));
+    if step == SchemaStep::MigrateTo(FORMAT) {
+        for (_, ddl) in product_objects {
+            tx.run(&hosted_ddl(ddl), &[])?;
+        }
+        tx.run(
+            "INSERT INTO conversation_ids SELECT id,'child' FROM child_conversations",
+            &[],
+        )?;
+        return Ok(());
+    }
+
     let mut catalog = Vec::new();
     tx.visit(
-        "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' AND name<>'cloud_admission' LIMIT 64",
+        "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' AND name<>'cloud_admission' LIMIT 128",
         &[],
         |row| {
             catalog.push((row.text(0)?.to_owned(), row.text(1)?.to_owned()));
             Ok(())
         },
     )?;
+    if catalog.len() == 128 {
+        return Err(bad_schema());
+    }
     let objects = [
         ("coordinator_tree", IDENTITY),
         ("tree_cell_chunks", CHUNK_SCHEMA),
@@ -350,6 +417,7 @@ fn admit_tree(tx: &impl HostedSql, step: SchemaStep, tree_id: &str) -> Result<()
             .copied()
             .filter(|(name, _)| OBJECTS.contains(name)),
     )
+    .chain(product_objects.filter(|_| step != SchemaStep::Validate(1)))
     .map(|(name, ddl)| (name, hosted_ddl(ddl)));
     match step {
         SchemaStep::Create(FORMAT) if catalog.is_empty() => {
@@ -364,15 +432,18 @@ fn admit_tree(tx: &impl HostedSql, step: SchemaStep, tree_id: &str) -> Result<()
                 return Err(bad_schema());
             }
         }
-        SchemaStep::Validate(FORMAT) => {
-            let mut objects = objects;
-            if catalog.len() != OBJECTS.len() + 2
-                || !objects.all(|(name, ddl)| {
-                    catalog
-                        .iter()
-                        .any(|(found_name, found_ddl)| found_name == name && found_ddl == &ddl)
-                })
-            {
+        SchemaStep::Validate(1 | FORMAT) => {
+            catalog.retain(|(name, _)| !transport_objects.contains(&name.as_str()));
+            for (name, ddl) in objects {
+                let Some(index) = catalog
+                    .iter()
+                    .position(|(found, actual)| found == name && actual == &ddl)
+                else {
+                    return Err(bad_schema());
+                };
+                catalog.swap_remove(index);
+            }
+            if !catalog.is_empty() {
                 return Err(bad_schema());
             }
             if identity(tx)?.0 != tree_id {
@@ -402,6 +473,9 @@ fn hosted_ddl(ddl: &str) -> String {
         ("applied_terminal_read_seqs", "json_valid(applied_terminal_read_seqs) AND json_type(applied_terminal_read_seqs)='array'"),
         ("commits", "json_valid(commits) AND json_type(commits)='array'"),
         ("summary", "json_valid(summary) AND length(CAST(summary AS BLOB))<=2097152"),
+        ("state", "json_valid(state) AND json_type(state,'$.calls') IS NULL AND json_type(state,'$.open_turns') IS NULL AND json_type(state,'$.processes') IS NULL"),
+        ("row", "json_valid(row) AND json_type(row,'$.kind')='text'"),
+        ("value", "json_valid(value)"),
     ]
     .into_iter()
     .find(|(_, check)| ddl.contains(check))

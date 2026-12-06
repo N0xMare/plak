@@ -7,12 +7,17 @@
 //! that open `product.sqlite3` live in `bin/plakd`, and
 //! nothing here names a path.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::{BTreeMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 #[cfg(any(test, feature = "test-support"))]
 use std::{fs, path::Path};
 
-use plakous::model::{now_unix_secs, sha256_hex};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous::model::now_unix_secs;
+use plakous::model::sha256_hex;
+#[cfg(not(target_arch = "wasm32"))]
 use plakous::sessions::SessionLocator;
 
 use crate::hosted::binding::{
@@ -22,7 +27,9 @@ use crate::hosted::binding::{
 mod journal;
 mod node;
 pub mod projector;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod queue;
+#[cfg(not(target_arch = "wasm32"))]
 mod successor;
 mod transcript;
 pub use journal::{
@@ -32,12 +39,16 @@ pub use node::{RootProfile, RunnerDisplay, SessionNode};
 pub use plakous_host_protocol::views::transcript::{
     AutoContinue, NoticePlacement, NoticeScope, NoticeTone, ThinkingRow, ToolItem, TranscriptRow,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use queue::{QueueCommands, QueueDrainState, QueueItem};
 pub(crate) use transcript::bound_row;
+pub(crate) use transcript::image_chip;
 pub use transcript::named_image_chip;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use transcript::provisional_key;
 pub use transcript::{ProductTranscript, TRANSCRIPT_TRUNCATION_MARKER};
-pub(crate) use transcript::{draft_image_chip, image_chip, with_image_chips};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use transcript::{draft_image_chip, with_image_chips};
 
 /// Product transcript is a bounded UI/read-model projection, never canonical
 /// conversation or recovery authority.
@@ -91,7 +102,7 @@ pub fn redact_directory_text(text: &str) -> String {
 /// import runs the same function rather than a second copy.
 pub(crate) fn live_tool_subject(value: &str) -> String {
     redaction_fixed_point(
-        bound_subject(&crate::hosted::session_log::redact_text_preview(value)),
+        bound_subject(&super::projection_text::redact_text_preview(value)),
         "…",
     )
 }
@@ -173,6 +184,7 @@ pub const CARRY_FORWARD_OPERATION_PREFIX: &str = "plak:carry-forward:";
 /// Canonical conversation and execution authority belong to the exact Plakous
 /// locator; copying this record never acquires its runtime lease.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SessionRecord {
     /// Product-store CAS token: the revision this record was loaded at or last
     /// committed with, `0` before its first commit. Plain data the store reads
@@ -268,6 +280,7 @@ pub struct SessionRecord {
 /// The write-ahead marker of a same-store carry (spec 02 §2.5.1, §2.6):
 /// enough to finish, replay or withdraw the carry after a crash.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct CarryIntent {
     /// The source branch the carry continues, as its record named it.
     pub source: SessionLocator,
@@ -281,6 +294,7 @@ pub struct CarryIntent {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(not(target_arch = "wasm32"))]
 struct CarryIntentWire {
     source: String,
     continues_line: bool,
@@ -288,6 +302,7 @@ struct CarryIntentWire {
     orchestration: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl CarryIntent {
     /// The stored encoding.
     ///
@@ -337,6 +352,7 @@ pub struct ContextCounters {
 /// store keeps one per record it has seen and diffs against it on commit, so
 /// a collection that did not change is not rewritten.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct StoreBaseline {
     /// Composer-history collection observed at the last load or successful commit.
     pub prompt_history: Vec<String>,
@@ -344,6 +360,7 @@ pub struct StoreBaseline {
     pub pending_queue: Vec<QueueItem>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl StoreBaseline {
     /// Snapshot only the collections the store diffs; no read or commit occurs.
     #[must_use]
@@ -355,6 +372,7 @@ impl StoreBaseline {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionRecord {
     /// The exact selected account; a target never supplies an absent account.
     ///
@@ -762,6 +780,7 @@ impl SessionRecord {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn validate_prompt_history(history: &[String]) -> Result<(), String> {
     if history.len() > MAX_PROMPT_HISTORY {
         return Err("prompt history exceeds the product count bound".to_owned());
@@ -786,6 +805,7 @@ pub fn workspace_identity(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn new_uuid_v4_string() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -805,6 +825,7 @@ pub fn canonical_product_session_id(value: &str) -> Result<&str, String> {
     Ok(value)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn validate_pending_queue(pending_queue: &[QueueItem]) -> Result<(), String> {
     if pending_queue.len() > MAX_PENDING_PROMPTS {
         return Err("pending queue exceeds the product count bound".to_owned());

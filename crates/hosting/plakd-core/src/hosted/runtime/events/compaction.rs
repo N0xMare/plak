@@ -20,19 +20,6 @@ use plakous::agent::{
     CompactionSummary,
 };
 
-/// Occupancy figures on a Compact row (`199.7k`, `400`).
-///
-/// Same quantity as the composer meter and Context header: the Plakous
-/// context measure. Prepared-input stays on the Context tab as its own
-/// labelled fact.
-fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000 {
-        let tenths = tokens.saturating_add(50) / 100;
-        format!("{}.{}k", tenths / 10, tenths % 10)
-    } else {
-        tokens.to_string()
-    }
-}
 
 /// Occupancy for Compact chrome when both sides exist. Prepared-input only
 /// when the byte split was not measured (offline loopback).
@@ -50,30 +37,9 @@ pub(in crate::hosted::runtime) fn compact_row_token_pair(
     }
 }
 
-pub(crate) fn compact_terminal_subject(
-    before: Option<u64>,
-    after: Option<u64>,
-    compacted: bool,
-    successor_fits: bool,
-) -> Option<String> {
-    let sizes = match (before, after) {
-        (Some(before), Some(after)) => Some(format!(
-            "{} → {}",
-            format_compact_tokens(before),
-            format_compact_tokens(after),
-        )),
-        _ => None,
-    };
-    match (sizes, compacted && !successor_fits) {
-        (Some(mut sizes), true) => {
-            sizes.push_str(" · still over capacity");
-            Some(sizes)
-        }
-        (Some(sizes), false) => Some(sizes),
-        (None, true) => Some("still over capacity".to_owned()),
-        (None, false) => None,
-    }
-}
+pub(crate) use crate::hosted::projection_text::compact_terminal_subject;
+#[cfg(test)]
+use crate::hosted::projection_text::format_compact_tokens;
 
 pub(in crate::hosted::runtime) const fn compact_terminal_state(
     compacted: bool,

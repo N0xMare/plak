@@ -265,40 +265,8 @@ pub(in crate::hosted::runtime) fn settled_process_wait_subject(
     crate::hosted::runtime::tools::process_action_subject("process_session_wait", &subject, true)
 }
 
-/// A completed call's state label: `failed` when the call failed, and for a
-/// process call that succeeded, how the command it ran ended (C8).
-pub(crate) fn completed_tool_state(name: &str, result: Option<(bool, &str)>) -> String {
-    match result {
-        Some((false, _)) => "failed".to_owned(),
-        Some((true, preview))
-            if crate::hosted::activity::tool_activity_kind(name)
-                == plakous_host_protocol::views::presentation::ActivityKind::Process =>
-        {
-            crate::hosted::activity::process_failure(preview)
-                .map_or_else(|| "succeeded".to_owned(), |how| format!("failed:{how}"))
-        }
-        _ => "succeeded".to_owned(),
-    }
-}
-
-/// A completed call's detail: its start detail joined with its redacted
-/// result preview. Spec 02 §5.4: readable text, never `Arguments:` / `Result:`
-/// JSON dumps.
-pub(crate) fn completed_tool_detail(
-    name: &str,
-    exposed_name: Option<&str>,
-    started_detail: Option<&str>,
-    preview: Option<&str>,
-) -> Option<String> {
-    preview.and_then(|preview| {
-        crate::hosted::activity::tool_detail_text_for(
-            name,
-            exposed_name,
-            started_detail,
-            Some(&redact_text_preview(preview)),
-        )
-    })
-}
+use crate::hosted::projection_text::completed_tool_detail;
+pub(crate) use crate::hosted::projection_text::completed_tool_state;
 
 /// §5.2: a completed header carries the host's own result-derived counts
 /// after its start subject. Only the host parses tool output for them.

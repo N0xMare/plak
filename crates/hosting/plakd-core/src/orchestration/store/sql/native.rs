@@ -1,6 +1,6 @@
 use super::{Bind, Bindings, Error, Parameter, Result, Row, Sql};
 use rusqlite::{
-    ToSql, Transaction, params_from_iter,
+    Connection, ToSql, Transaction, params_from_iter,
     types::{ToSqlOutput, ValueRef},
 };
 
@@ -17,6 +17,30 @@ impl ToSql for dyn Bind + '_ {
 }
 
 impl Sql for Transaction<'_> {
+    fn run(&self, sql: &str, bindings: Bindings<'_>) -> Result<usize> {
+        (**self).run(sql, bindings)
+    }
+
+    fn one<T>(
+        &self,
+        sql: &str,
+        bindings: Bindings<'_>,
+        decode: impl FnOnce(&Row<'_>) -> Result<T>,
+    ) -> Result<T> {
+        (**self).one(sql, bindings, decode)
+    }
+
+    fn scan<T>(
+        &self,
+        sql: &str,
+        bindings: Bindings<'_>,
+        decode: impl FnMut(&Row<'_>) -> Result<T>,
+    ) -> Result<Vec<Result<T>>> {
+        (**self).scan(sql, bindings, decode)
+    }
+}
+
+impl Sql for Connection {
     fn run(&self, sql: &str, bindings: Bindings<'_>) -> Result<usize> {
         self.execute(sql, params_from_iter(bindings.iter().copied()))
             .map_err(Error::Native)

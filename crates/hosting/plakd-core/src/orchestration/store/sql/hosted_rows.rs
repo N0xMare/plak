@@ -84,15 +84,15 @@ impl<T: HostedSql> Sql for HostedRows<'_, T> {
         Ok(self.0.run(statement, &binds(bindings))?)
     }
 
-    fn write_cell_row(
+    fn write_owned_row(
         &self,
         table: &str,
+        key: Bind<'_>,
         keys: usize,
         statement: &str,
         bindings: Bindings<'_>,
     ) -> Result<usize> {
         let mut values = binds(bindings);
-        let key = values[keys - 1];
         let owner = owner(table, key)?;
         let mut chunks = Vec::new();
         for (slot, value) in values.iter().copied().enumerate().skip(keys) {

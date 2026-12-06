@@ -3,23 +3,9 @@
 pub(super) const COMPACT_NOT_NEEDED_DETAIL: &str =
     "compaction not needed: the selected prefix already fits";
 
-pub(crate) const COMPACT_NO_ELIGIBLE_RANGE_DETAIL: &str =
-    "nothing in this conversation can be compacted yet";
-
-pub(crate) const COMPACT_FAILED_DETAIL: &str =
-    "compact workflow finished without a compacted checkpoint";
-
-/// The one notice of an admitted compaction a closure abandoned with exact
-/// evidence that its summary request was never sent.
-pub(crate) const COMPACT_ABANDONED_UNSENT_NOTE: &str = "plakd: interrupted compaction was not \
-     applied; its summary was not sent and will not be dispatched again; the conversation history \
-     is unchanged";
-
-/// The one notice of an admitted compaction a closure abandoned without that
-/// evidence.
-pub(crate) const COMPACT_ABANDONED_BILLED_NOTE: &str = "plakd: interrupted compaction was not \
-     applied, may have been billed, and will not be dispatched again; the conversation history is \
-     unchanged";
+pub(crate) use crate::hosted::projection_text::{
+    COMPACT_FAILED_DETAIL, COMPACT_NO_ELIGIBLE_RANGE_DETAIL,
+};
 
 pub(super) const COMPACT_PROVIDER_QUIET_NOTE: &str = "compact didn't finish (the provider went quiet). Context is unchanged. Another explicit compaction may retry";
 

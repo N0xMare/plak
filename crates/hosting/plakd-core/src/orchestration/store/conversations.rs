@@ -128,11 +128,18 @@ fn write_child(
             "child conversation identity conflicts with retained history",
         ));
     }
+    if tx.hosted() {
+        tx.run(
+            "INSERT INTO conversation_ids VALUES(?1,'child') ON CONFLICT(id) DO UPDATE SET role=excluded.role WHERE role='child'",
+            params![id],
+        ).and_then(|changed| {
+            if changed == 1 { Ok(()) } else { Err(sql::Error::Shape) }
+        })?;
+    }
     Ok(id)
 }
 
 /// The view tables of one projected conversation, cursor last.
-#[cfg(not(target_arch = "wasm32"))]
 const VIEW_TABLES: [&str; 6] = [
     "transcript_rows",
     "session_call_views",
@@ -144,8 +151,36 @@ const VIEW_TABLES: [&str; 6] = [
 
 /// A child conversation's node is settled: it has no active turn and is not
 /// sealing, or retirement removed it.
-#[cfg(not(target_arch = "wasm32"))]
 const SETTLED_NODE: &str = "(n.agent_id IS NULL OR (n.active_turn=0 AND n.status<>'sealing'))";
+
+pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> sql::Result<()> {
+    let ids = tx.scan(
+        &format!(
+            "SELECT DISTINCT c.id FROM session_open_turn_views o
+             JOIN child_conversations c ON c.id=o.session_id
+             LEFT JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
+             WHERE c.tree_id=?1 AND {SETTLED_NODE}"
+        ),
+        params![tree],
+        |row| row.get::<String>(0),
+    )?;
+    for id in ids {
+        let id = id?;
+        for table in VIEW_TABLES {
+            tx.run(
+                &format!("DELETE FROM {table} WHERE session_id=?1"),
+                params![id],
+            )?;
+            let owner = format!("{table}:{id}");
+            let prefix = format!("{owner}:");
+            tx.run(
+                "DELETE FROM tree_cell_chunks WHERE owner=?1 OR substr(owner,1,length(?2))=?2",
+                params![owner, prefix],
+            )?;
+        }
+    }
+    Ok(())
+}
 
 /// The settled child conversations whose saved views still hold an open
 /// turn, optionally of one tree.

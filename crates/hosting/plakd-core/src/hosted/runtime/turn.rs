@@ -5,7 +5,6 @@ use crate::hosted::session_log::{SessionEvent, SessionLog};
 use crate::hosted::session_store::SessionRecordStore;
 use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{CancelUnsettled, HostPhase, HostStatusDetail};
-use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use plakous::agent::{AgentError, TurnControl, TurnResult, TurnResultOutcome};
@@ -109,13 +108,7 @@ fn safe_finish_detail(detail: &str) -> String {
     plakous::model::SafeDiagnostic::new(printable).to_string()
 }
 
-pub(crate) fn truncation_note(bound: Option<std::num::NonZeroU32>) -> String {
-    let limit = bound.map_or_else(
-        || "output limit".to_owned(),
-        |bound| format!("{bound}-token output limit"),
-    );
-    format!("answer truncated at its {limit}; ask to continue")
-}
+pub(crate) use crate::hosted::projection_text::truncation_note;
 
 pub(super) fn terminal_turn_outcome(result: &TurnResult) -> TurnHostOutcome {
     match result.outcome() {
@@ -290,39 +283,9 @@ pub(super) fn admitted_turn_lifecycle(turn_id: plakous::model::TurnId) -> TurnLi
     }
 }
 
-pub(super) fn operator_facing_model_context_suffix(
-    context: &plakous::model::ModelErrorContext,
-) -> String {
-    let mut suffix = String::new();
-    if let Some(status) = context.http_status() {
-        let _ = write!(suffix, " · HTTP {}", status.get());
-    }
-    if let Some(code) = context.provider_code() {
-        suffix.push_str(" · provider code: ");
-        suffix.push_str(code);
-    }
-    suffix
-}
-
-pub(crate) fn operator_facing_agent_error(prefix: &str, error: &AgentError) -> String {
-    let mut raw = format!("{prefix}: {}", error.message());
-    if error.is_storage_full() {
-        return crate::hosted::storage_pressure::storage_full_message(&raw);
-    }
-    if let Some(pressure) = plakous::sessions::SessionStorePressure::from_agent_error(error) {
-        return crate::hosted::storage_pressure::storage_pressure_message(Some(pressure), &raw);
-    }
-    let retry_after = error.model_context().and_then(|context| {
-        raw.push_str(&operator_facing_model_context_suffix(context));
-        match context.retryability() {
-            plakous::model::ModelRetryability::Eligible { retry_after } => {
-                retry_after.map(u64::from)
-            }
-            _ => None,
-        }
-    });
-    operator_facing_render(raw, error.model_kind(), retry_after)
-}
+pub(crate) use crate::hosted::projection_text::operator_facing_agent_error;
+#[cfg(test)]
+use crate::hosted::projection_text::operator_facing_model_context_suffix;
 
 pub(crate) fn agent_error_remedy(
     error: &AgentError,
@@ -355,51 +318,8 @@ pub(crate) fn agent_error_remedy(
     })
 }
 
-/// The operator text for a failure: the typed model kind is the only
-/// classifier. A diagnostic without a kind, or with a kind outside this table,
-/// renders raw; its words are never read for a category.
-fn operator_facing_render(
-    raw: String,
-    kind: Option<plakous::model::ModelErrorKind>,
-    retry_after_millis: Option<u64>,
-) -> String {
-    use plakous::model::ModelErrorKind;
-    // Retained advice saturates at 24 h (spec 01 §13.1), so that value is a
-    // floor, never an exact delay.
-    const SATURATED_RETRY_ADVICE_MILLIS: u64 = 24 * 60 * 60 * 1000;
-    let retry_hint = retry_after_millis.map_or_else(String::new, |millis| {
-        if millis >= SATURATED_RETRY_ADVICE_MILLIS {
-            " · retry after 24 h or more".to_owned()
-        } else {
-            format!(" · retry after {}s", millis.div_ceil(1000))
-        }
-    });
-    let headline = match kind {
-        Some(ModelErrorKind::RateLimited) => format!(
-            "the provider returned a rate-limit response; the exact cause is unavailable{retry_hint}"
-        ),
-        Some(ModelErrorKind::QuotaExceeded) => {
-            format!("the provider reported that quota is exhausted{retry_hint}")
-        }
-        Some(ModelErrorKind::Unavailable) => format!(
-            "the selected provider/model is temporarily unavailable — retry shortly or select another model{retry_hint}"
-        ),
-        Some(ModelErrorKind::UnsupportedCapability) => "request uses a capability not admitted by the selected model; inspect its supported options".to_owned(),
-        Some(ModelErrorKind::Authentication) => {
-            "provider authentication failed — the account credential was refused".to_owned()
-        }
-        Some(ModelErrorKind::ReauthenticationRequired) => {
-            "the selected subscription requires interactive reauthentication".to_owned()
-        }
-        Some(ModelErrorKind::ProtectedHistory) => "protected history cannot be replayed under the selected binding; start a new session or fork from a checkpoint without incompatible native history, or switch back to the model and account that produced it".to_owned(),
-        Some(ModelErrorKind::ContextLimit) => {
-            "the request exceeded the model or route context limit".to_owned()
-        }
-        Some(ModelErrorKind::Policy) => "the provider refused this request under its usage policy; this is not a credential failure".to_owned(),
-        _ => return raw,
-    };
-    format!("{headline}\n{raw}")
-}
+#[cfg(test)]
+use crate::hosted::projection_text::operator_facing_render;
 
 /// Observes one in-flight cancel request against its settle deadline.
 ///

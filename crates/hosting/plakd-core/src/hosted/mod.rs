@@ -42,10 +42,22 @@ product, outside the host loop's authority.
 
 /// How the host classifies and renders one tool call's activity.
 pub mod activity;
+/// Portable session-binding vocabulary.
+pub mod binding;
 /// Shared storage and coordination for hosted objects.
 pub mod cloud;
 /// The closed reasoning-effort vocabulary.
 pub mod effort;
+/// Portable product rows and a tree coordinator's product transactions.
+pub mod product;
+mod projection_rows;
+mod projection_text;
+mod projection_tool_rows;
+mod projection_tools;
+mod projection_wait;
+/// Product session records, intent and view codecs.
+pub mod sessions;
+pub(crate) mod storage_pressure;
 
 macro_rules! native_only {
     ($($item:item)*) => {
@@ -58,9 +70,7 @@ native_only! {
     pub mod account;
     /// Image files attached to a prompt: reading, sniffing, bounds and chips.
     pub mod attachments;
-    /// The session-binding vocabulary: composition, wire, target, and the
-    /// `[root] agent` fact a session compares its bound tuple against.
-    pub mod binding;
+
     /// The route identity and catalog capability registry.
     pub mod capabilities;
     /// The provider-grounded context projection a turn reports against.
@@ -72,8 +82,7 @@ native_only! {
     pub mod session_log;
     /// The port a hosted session persists its record through.
     pub mod session_store;
-    /// The product session record and the rules it is committed under.
-    pub mod sessions;
+
     /// The inert subscription-allowance projection.
     pub mod subscription_usage;
     mod visual_read;
@@ -117,7 +126,6 @@ native_only! {
     pub(crate) mod role_table;
     pub mod runtime;
     pub mod skills;
-    pub(crate) mod storage_pressure;
     pub(crate) mod surface_protocol;
     pub mod tool_plan;
     pub(crate) mod tools;

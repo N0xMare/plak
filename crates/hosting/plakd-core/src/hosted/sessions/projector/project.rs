@@ -23,11 +23,12 @@ use super::views::{
     SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
 use super::{compaction_call_id, intents};
-use crate::hosted::runtime::events::{
+use crate::hosted::projection_rows::{Derived, item_rows};
+use crate::hosted::projection_text::{
     abandoned_turn_operator_detail, abandoned_turn_operator_line, compact_terminal_subject,
     completed_tool_state, compose_counts_subject, host_owns_subject, projected_tool_subject,
 };
-use crate::hosted::runtime::{Derived, item_rows, projected_tool_row as tool_row, settle_tool_row};
+use crate::hosted::projection_tool_rows::{projected_tool_row as tool_row, settle_tool_row};
 use crate::hosted::sessions::{
     MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, NoticeScope, ProductCompactReason, ToolItem,
     TranscriptRow, bound_row,
@@ -40,8 +41,9 @@ mod turns;
 mod workflows;
 mod writes;
 
-pub use writes::ViewWrites;
-use writes::{bound_transcript, changed_entries, counted_notices, put_row};
+use super::view_writes::changed_entries;
+use super::{Successor, ViewWrites};
+use writes::{bound_transcript, counted_notices, put_row};
 
 /// The first ordinal of a model round's prose, keyed at the record of the
 /// round's provider decision: after any row that record derives itself.
@@ -73,24 +75,6 @@ impl std::fmt::Display for ProjectError {
 }
 
 impl std::error::Error for ProjectError {}
-
-/// A fork or rebind successor published by a `Branched` record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Successor {
-    /// The fork or rebind request's operation id, from the record's
-    /// `WorkflowSettled`.
-    pub operation_id: Option<String>,
-    /// Fork or rebind.
-    pub transition: FeedBranchTransition,
-    /// The published branch and checkpoint.
-    pub target: FeedLocator,
-    /// The sequence anchoring inherited notices.
-    pub published_seq: FeedSeq,
-    /// The branch commit's timestamp, not the projector's clock.
-    pub created_at_unix: u64,
-    /// Exact target views at the branch record, for atomic publication.
-    pub seed: Option<SessionViews>,
-}
 
 /// One projector run's result.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -196,31 +196,7 @@ fn result_text(output_json: &str) -> Option<String> {
     bounded_text(output_json, RESULT_TEXT_BYTES)
 }
 
-/// `text` trimmed, or its head within `bound` bytes and a last line that
-/// says it was cut and from how much.
-pub(crate) fn bounded_text(text: &str, bound: usize) -> Option<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if text.len() <= bound {
-        return Some(text.to_owned());
-    }
-    let cut = format!(
-        "\n… cut at {} KiB of {} KiB",
-        bound / 1024,
-        text.len().div_ceil(1024)
-    );
-    let mut end = bound.saturating_sub(cut.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    // Multi-line text is cut at a line end, so no line is half shown.
-    if let Some(line_end) = text[..end].rfind('\n') {
-        end = line_end;
-    }
-    Some(format!("{}{cut}", text[..end].trim_end()))
-}
+pub(crate) use crate::hosted::projection_text::bounded_text;
 
 /// Derive every retained attempt's milestones, even if it finished before
 /// the host first observed it. The notice id, not a process-local status

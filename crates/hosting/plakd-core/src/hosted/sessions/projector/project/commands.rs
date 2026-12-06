@@ -27,7 +27,7 @@ impl Applier<'_> {
                 NoticeScope::Queue,
                 format!(
                     "{}: {}",
-                    crate::hosted::runtime::PROMPT_NOT_ADMITTED,
+                    crate::hosted::projection_text::PROMPT_NOT_ADMITTED,
                     error.replace('_', " ")
                 ),
             ));

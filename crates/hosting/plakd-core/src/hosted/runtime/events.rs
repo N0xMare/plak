@@ -14,9 +14,7 @@ use super::admission::commit_session_update;
 use super::logging::log_event;
 use crate::hosted::surface_protocol::ContentEvent;
 // Row derivations the feed projector shares with the live path.
-pub(crate) use super::tool_facts::{wait_settled, wait_started};
 use super::turn::flush_assistant_delta;
-pub(crate) use super::turn::operator_facing_agent_error;
 use super::{Sender, ToolSubjectStash, TopologyRows, TreeSnapshotPush, TurnProjection};
 use crate::hosted::session_home::SessionHome;
 use crate::hosted::session_log::{SessionEvent, SessionLog};
@@ -31,12 +29,12 @@ pub(super) use compaction::{
     compact_row_token_pair, compact_terminal_state, compaction_summary_clause,
     publish_compact_activity,
 };
-pub(crate) use compose::{compose_counts_subject, host_owns_subject, projected_tool_subject};
+pub(crate) use compose::compose_counts_subject;
 pub(super) use decisions::{
     decide_on_child, resolution_label, resolve_approval_intent, submit_decision,
 };
 pub(crate) use notes::{
-    abandoned_turn_operator_detail, abandoned_turn_operator_line, output_bound_rederived_note,
+    abandoned_turn_operator_line, output_bound_rederived_note,
 };
 pub(super) use reasoning::{
     reasoning_location_key, reasoning_visibility_admits, settle_live_thinking,
@@ -46,7 +44,7 @@ pub(super) use tools::{
     observe_terminal_tool_activity, presented_later_name, presented_start_name,
     settled_process_wait_subject, started_tool_text,
 };
-pub(crate) use tools::{completed_tool_detail, completed_tool_state};
+pub(crate) use tools::completed_tool_state;
 
 pub(super) fn timestamp_ms(timestamp: plakous::model::Timestamp) -> u64 {
     timestamp

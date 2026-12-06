@@ -1,10 +1,9 @@
+use crate::hosted::sessions::projector::Submission;
+use rusqlite::{Connection, Params, TransactionState};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::hosted::sessions::projector::{Submission, SubmissionKind};
-use rusqlite::{Connection, Params, TransactionState};
-
-use super::{from_i64, invalid, unavailable};
+use super::{invalid, unavailable};
 
 /// Verified immutable fields, by owner and command id. The rowid index only
 /// names fields already verified in a committed snapshot on this connection.
@@ -91,16 +90,7 @@ fn read_rows(
             Ok((
                 row.get(0)?,
                 row.get(1)?,
-                Submission {
-                    command_id: row.get(2)?,
-                    kind: SubmissionKind::parse(&row.get::<_, String>(3)?)
-                        .ok_or(rusqlite::Error::InvalidQuery)?,
-                    queue_item_id: row.get(4)?,
-                    queue_item_revision: from_i64(row.get(5)?)?,
-                    target_turn_id: row.get(6)?,
-                    canonical_command: row.get(7)?,
-                    submitted_at_ms: from_i64(row.get(8)?)?,
-                },
+                super::super::product_rows::decode_submission(row, 2)?,
             ))
         })
         .map_err(unavailable)?

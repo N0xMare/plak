@@ -508,11 +508,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     }
 }
 
-/// What the operator is told when a turn's outcome could not be observed. The
-/// session is not lost: the next action reopens it and records the uncertainty
-/// once, and nothing the turn started is retried.
-pub(crate) const RECOVERY_PENDING_NOTE: &str =
-    "the turn's outcome is uncertain; reopening the session records that and continues";
+pub(crate) use crate::hosted::projection_text::RECOVERY_PENDING_NOTE;
 
 #[cfg(test)]
 mod tests;

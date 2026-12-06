@@ -77,64 +77,9 @@ pub(super) fn observation_replaced_record(
         .u64("bytes_after", bytes_after)
 }
 
-/// The one line the operator reads when an unfinished turn is closed. Exactly
-/// one of these is true of a cut, and each says only its own thing: a
-/// workspace warning over a command that provably never started would teach
-/// the operator to skip the warning that matters.
-pub(crate) const fn abandoned_turn_operator_line(
-    report: &plakous::agent::AbandonedTurnReport,
-) -> &'static str {
-    abandoned_turn_operator_detail(
-        report.claim(),
-        report.cause(),
-        report.tool_round_completed(),
-        report.model_round_completed(),
-    )
-}
-
-pub(crate) const fn abandoned_turn_operator_detail(
-    claim: plakous::agent::AbandonedTurnClaim,
-    cause: plakous::agent::AbandonmentCause,
-    tool_round_completed: bool,
-    model_round_completed: bool,
-) -> &'static str {
-    if tool_round_completed && matches!(claim, plakous::agent::AbandonedTurnClaim::RunningTool) {
-        return "plakd: recovered an interrupted turn; its tool round completed before the next \
-                model request, but a process it started has an unknown outcome; completed tool \
-                results were kept; check the workspace before carrying on";
-    }
-    match (claim, cause) {
-        (plakous::agent::AbandonedTurnClaim::ToolRoundCompleted, _) if !model_round_completed => {
-            "plakd: recovered an interrupted turn; its tool round completed, but the turn was \
-             interrupted before the next model request; completed tool results were kept"
-        }
-        (plakous::agent::AbandonedTurnClaim::ToolRoundCompleted, _) => {
-            "plakd: recovered an interrupted turn; its last round completed, but the turn was \
-             interrupted before the next model request; completed work was kept"
-        }
-        (plakous::agent::AbandonedTurnClaim::RunningTool, _) => {
-            "plakd: recovered an interrupted turn; a tool may have changed this workspace; \
-             its result was not added to the conversation and it is not retried - check \
-             the workspace before carrying on"
-        }
-        (plakous::agent::AbandonedTurnClaim::ModelRequest, _) => {
-            "plakd: recovered an interrupted turn; its model request may have been processed \
-             and billed; nothing from it was kept"
-        }
-        (plakous::agent::AbandonedTurnClaim::CompactionNotApplied, _) => {
-            "plakd: recovered an interrupted turn; compaction was not applied (it may have been \
-             billed) and the conversation is unchanged"
-        }
-        (_, plakous::agent::AbandonmentCause::ProcessLost) => {
-            "plakd: recovered an interrupted turn; exact evidence proves its pending work \
-             never started, so nothing after that boundary ran"
-        }
-        _ => {
-            "plakd: recovered an interrupted turn; nothing it asked for had started, so nothing \
-             ran and nothing was changed"
-        }
-    }
-}
+#[cfg(test)]
+use crate::hosted::projection_text::abandoned_turn_operator_detail;
+pub(crate) use crate::hosted::projection_text::abandoned_turn_operator_line;
 
 #[cfg(test)]
 mod tests;

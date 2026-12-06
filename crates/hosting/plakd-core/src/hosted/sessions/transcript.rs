@@ -49,6 +49,7 @@ pub(crate) fn image_chip(
 /// [`image_chip`] of attached image bytes, as history will show it, plus
 /// the dimensions it was attached at when it was downscaled:
 /// `[image: png 2048x1324 1.9 MB, downscaled from 3456x2234]`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn draft_image_chip(image: &plakous_host_protocol::DraftImage) -> String {
     labelled_chip(
         image
@@ -80,6 +81,7 @@ fn sniffed_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// A user or steer row's text: the prompt, then one chip line per image.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_image_chips(text: &str, chips: impl IntoIterator<Item = String>) -> String {
     let mut row = text.to_owned();
     for chip in chips {
@@ -293,6 +295,7 @@ impl ProductTranscript {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn record_named_notice(&mut self, id: String, row: TranscriptRow) {
         self.record_notice_item(
             TranscriptItem {
@@ -312,10 +315,12 @@ impl ProductTranscript {
             .map(|(key, row)| (self.notice_ids.get(key).map(String::as_str), row))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pending_notice_keys(&self) -> impl Iterator<Item = (RowKey, &str)> {
         self.notice_ids.iter().map(|(&key, id)| (key, id.as_str()))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn pending_notice_items(&self) -> Vec<(TranscriptItem, Option<String>)> {
         self.notice_keys
             .iter()
@@ -356,6 +361,7 @@ impl ProductTranscript {
     /// just rebuilt from the store, after its committed rows in key order. A
     /// named notice `intents` already holds is shown once, at its committed
     /// key, and is no longer pending.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn restore_pending_notices(
         &mut self,
         mut pending: Vec<(TranscriptItem, Option<String>)>,
@@ -429,6 +435,7 @@ impl ProductTranscript {
         transcript
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn applied(&self) -> Option<FeedSeq> {
         self.applied
     }
@@ -623,7 +630,7 @@ pub(crate) fn bound_row(mut row: TranscriptRow) -> TranscriptRow {
         // redacted with the escapes undone, then bounded as a subject.
         TranscriptRow::Process(process) => {
             process.subject = process.subject.take().map(|value| {
-                super::live_tool_subject(&crate::hosted::jobs::display::redacted_job_command(
+                super::live_tool_subject(&crate::hosted::projection_text::redacted_job_command(
                     &value,
                 ))
             });

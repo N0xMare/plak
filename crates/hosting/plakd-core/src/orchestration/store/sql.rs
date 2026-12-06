@@ -6,7 +6,7 @@ use crate::hosted::cloud::sql::{self as hosted, Bind as Parameter};
 mod hosted_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
-pub(super) use hosted_rows::{CHUNK_SCHEMA, HostedRows};
+pub(crate) use hosted_rows::{CHUNK_SCHEMA, HostedRows};
 
 #[derive(Debug)]
 pub enum Error {
@@ -117,6 +117,18 @@ impl Bind for i64 {
     }
 }
 
+impl Bind for u32 {
+    fn bind(&self) -> Parameter<'_> {
+        Parameter::I64(i64::from(*self))
+    }
+}
+
+impl Bind for bool {
+    fn bind(&self) -> Parameter<'_> {
+        Parameter::I64(i64::from(*self))
+    }
+}
+
 impl Bind for Value {
     fn bind(&self) -> Parameter<'_> {
         match self {
@@ -194,6 +206,19 @@ impl<T: Decode> Decode for Option<T> {
     }
 }
 
+impl Decode for u32 {
+    fn decode(row: &Row<'_>, index: usize) -> Result<Self> {
+        u32::try_from(i64::decode(row, index)?)
+            .map_err(|_| invalid_column(index, "u32", Type::Integer))
+    }
+}
+
+impl Decode for bool {
+    fn decode(row: &Row<'_>, index: usize) -> Result<Self> {
+        Ok(i64::decode(row, index)? != 0)
+    }
+}
+
 pub(crate) fn from_i64(value: i64) -> Result<u64> {
     u64::try_from(value).map_err(|_| invalid_column(0, "u64", Type::Integer))
 }
@@ -207,7 +232,18 @@ pub(crate) trait Sql {
         sql: &str,
         bindings: Bindings<'_>,
     ) -> Result<usize> {
-        let _ = (table, keys);
+        self.write_owned_row(table, bindings[keys - 1].bind(), keys, sql, bindings)
+    }
+
+    fn write_owned_row(
+        &self,
+        table: &str,
+        owner: Parameter<'_>,
+        keys: usize,
+        sql: &str,
+        bindings: Bindings<'_>,
+    ) -> Result<usize> {
+        let _ = (table, owner, keys);
         self.run(sql, bindings)
     }
 
@@ -249,7 +285,7 @@ macro_rules! integer_projection {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) use crate::hosted::cloud::sql::sql_i64 as integer_projection;
+pub(crate) use crate::hosted::cloud::sql::sql_i64 as integer_projection;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use integer_projection;
-pub(super) use projection;
+pub(crate) use integer_projection;
+pub(crate) use projection;

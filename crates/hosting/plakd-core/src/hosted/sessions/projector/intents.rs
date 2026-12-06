@@ -246,6 +246,7 @@ impl HostPauseCause {
     // diagnostic for a command, not a new pause or continuation record kind.
     const ROOT_PREPARATION_REFUSAL: &str = "root continuation could not be prepared: ";
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn root_preparation_refusal(command: &str) -> Self {
         Self::UnrecordedRefusal {
             reason: format!("{}{command}", Self::ROOT_PREPARATION_REFUSAL),
@@ -258,7 +259,7 @@ impl HostPauseCause {
         match self {
             Self::UnrecordedRefusal { reason } => reason
                 .strip_prefix(Self::ROOT_PREPARATION_REFUSAL)
-                .filter(|command| crate::hosted::runtime::is_root_loss_command(command)),
+                .filter(|command| super::is_root_loss_command(command)),
             Self::WakePreflightFailed { .. } => None,
         }
     }

@@ -4,13 +4,17 @@
 //! stored: which children this process already named is held by the tree's
 //! driver, so the next host generation names them again.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{ContinuationCause, LossContinuationState, ProductAgentTree};
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;
 
 /// One child a parent's loss notice named: `(agent id, attempt id)`.
+#[cfg(not(target_arch = "wasm32"))]
 pub type LossNoticeKey = (String, String);
 
 /// How many children one notice names before it counts the rest.
+#[cfg(not(target_arch = "wasm32"))]
 const NOTICE_NAMED: usize = 16;
 
 /// Opens a loss notice after the command's text and mail.
@@ -63,7 +67,7 @@ impl LossNoticeSummary {
 
 /// Splits a command whose text ends with a loss notice into the text before
 /// it and what it named. Only a block that is exactly what
-/// [`ProductAgentTree::loss_notice`] writes, through to the end, counts.
+/// the tree's parent loss notice writes, through to the end, counts.
 /// `None` for text that carries none.
 #[must_use]
 pub fn split_loss_notice(text: &str) -> Option<(&str, LossNoticeSummary)> {
@@ -95,6 +99,7 @@ fn parse_notice(mut rest: &str) -> Option<LossNoticeSummary> {
         .then_some(LossNoticeSummary { more, ..summary })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ProductAgentTree {
     /// `parent`'s loss notice: each child of `parent` a lost host interrupted
     /// (cause `owner_lost`) whose continuation still stands and which

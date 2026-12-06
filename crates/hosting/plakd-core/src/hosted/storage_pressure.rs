@@ -1,9 +1,10 @@
 //! Operator presentation of a session-store storage-pressure refusal.
 
-use plakous::sessions::{
-    AgentSessionsError, AgentSessionsErrorKind, SessionStoreAdmission, SessionStorePressure,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous::sessions::{AgentSessionsError, AgentSessionsErrorKind};
+use plakous::sessions::{SessionStoreAdmission, SessionStorePressure};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn sessions_remedy(
     error: &AgentSessionsError,
 ) -> Option<plakous_host_protocol::notice_remedy::NoticeRemedy> {
@@ -46,6 +47,7 @@ pub(crate) fn storage_pressure_message(
 }
 
 /// The storage-pressure framing of a session workflow failure, if it is one.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn sessions_storage_pressure(error: &AgentSessionsError, raw: &str) -> Option<String> {
     if error.kind() == AgentSessionsErrorKind::StorageFull {
         return Some(storage_full_message(raw));
@@ -62,11 +64,13 @@ pub(crate) fn storage_full_message(raw: &str) -> String {
 
 /// Fill levels of the shared session store at which the operator is warned,
 /// as percentages of where new work stops.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const FILL_WARNING_STEPS: [u8; 3] = [70, 85, 95];
 
 /// How full the shared session store is: its most filled aggregate bound,
 /// relative to where new work stops.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct StoreFill {
     bound: plakous::sessions::SessionStoreBound,
     used: u64,
@@ -77,6 +81,7 @@ pub(crate) struct StoreFill {
     limit: u64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl StoreFill {
     /// The most filled of `bounds`.
     pub(crate) fn of(bounds: &[plakous::sessions::SessionStoreBoundUsage]) -> Option<Self> {
@@ -170,10 +175,12 @@ pub(crate) fn test_fill(used: u64) -> StoreFill {
 /// Warns once per fill step as the store fills; a step warns again only
 /// after the fill fell below it.
 #[derive(Debug, Default)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct FillWarnings {
     warned: Option<u8>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FillWarnings {
     /// The step to warn about now, if this reading crossed a new one.
     pub(crate) fn observe(&mut self, fill: Option<&StoreFill>) -> Option<u8> {

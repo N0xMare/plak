@@ -21,7 +21,7 @@ mod image;
 pub mod rows;
 #[cfg(target_arch = "wasm32")]
 mod rows;
-mod sql;
+pub(crate) mod sql;
 pub use durable_object::DoTreeStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schema;
@@ -70,7 +70,10 @@ pub(crate) fn from_i64(value: i64) -> rusqlite::Result<u64> {
     })
 }
 
-fn write_error(error: sql::Error, phase: String) -> crate::orchestration::tree::TreeStoreError {
+pub(crate) fn write_error(
+    error: sql::Error,
+    phase: String,
+) -> crate::orchestration::tree::TreeStoreError {
     use crate::hosted::cloud::sql::Error;
     use crate::orchestration::tree::TreeStoreError;
     match error {
