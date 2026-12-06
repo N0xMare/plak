@@ -19,7 +19,6 @@ neutral = false
 
 [dependencies]
 plakd-wire-types.workspace = true
-plakous.workspace = true
 plakous-host-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
