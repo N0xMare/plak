@@ -47,7 +47,6 @@ cargo build --locked --manifest-path "$example/Cargo.toml" --target-dir "$target
 bundle=$(mktemp -d)
 trap 'rm -rf -- "$bundle"' EXIT
 "$bindgen" --target web --out-dir "$bundle" "$target_dir/wasm32-unknown-unknown/release/plakous_wasm_worker.wasm"
-cp "$example/../../deploy/cloudflare/host/gateway.mjs" "$bundle/gateway.mjs"
 printf '%s\n' '{"type":"module"}' > "$bundle/package.json"
 # The gateway-binding build imports the deployment adapter beside its glue.
 cp "$example/../../deploy/cloudflare/host/gateway.mjs" "$bundle/gateway.mjs"
