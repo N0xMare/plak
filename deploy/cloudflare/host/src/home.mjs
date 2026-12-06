@@ -301,30 +301,24 @@ export class Home extends DurableObject {
             response = { kind: "retry_later" };
         }
         const reply = Array.isArray(response) ? response[0] : response;
-        switch (reply?.kind) {
-            case "receipt":
-                try {
-                    const receipt = reply.body;
-                    if (receipt?.settlement?.kind === "applied" && !Object.hasOwn(receipt.settlement, "body")) {
-                        receipt.settlement.body = null;
-                    }
-                    if (this.#activation.settle_delivery(JSON.stringify(receipt), now())) {
-                        console.warn("home.tree_delivery.invalid_applied_body");
-                    }
-                } catch {
-                    // An invalid receipt envelope cannot acknowledge the outbox head.
-                    console.warn("home.tree_delivery.receipt_settlement_failed");
+        if (reply?.kind === "receipt") {
+            try {
+                const receipt = reply.body;
+                if (receipt?.settlement?.kind === "applied" && !Object.hasOwn(receipt.settlement, "body")) {
+                    receipt.settlement.body = null;
                 }
-                break;
-            case "gap":
-            case "retry_later": {
-                const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
-                this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
-                break;
+                const result = JSON.parse(this.#activation.settle_delivery(JSON.stringify(receipt), now()));
+                if (result.invalid_applied) console.warn("home.tree_delivery.invalid_applied_body");
+                if (result.settled) return;
+            } catch {
+                // An invalid receipt envelope cannot acknowledge the outbox head.
+                console.warn("home.tree_delivery.receipt_settlement_failed");
             }
-            default:
-                console.warn("home.tree_delivery.unexpected_reply");
+        } else if (reply?.kind !== "gap" && reply?.kind !== "retry_later") {
+            console.warn("home.tree_delivery.unexpected_reply");
         }
+        const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
+        this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
     }
 
     async #arm(deadline) {

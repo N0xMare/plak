@@ -292,6 +292,7 @@ pub struct TreeProfile {
 }
 
 /// Applied receipt for Home's create intent.
+/// New variants must follow the read-before-write object protocol revision rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CreateTreeReceipt {

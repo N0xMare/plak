@@ -53,6 +53,8 @@ export class Home extends inspectable(WorkerHome) {
     pendingDeliveries() {
         return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM object_protocol_outbox").one().count;
     }
+
+    alarmDeadline() { return this.ctx.storage.getAlarm(); }
 }
 
 export class Tree extends inspectable(WorkerTree) {
@@ -69,6 +71,11 @@ export class Tree extends inspectable(WorkerTree) {
             return replies;
         }
         const replies = await super.deliver(stream, batch, ack);
+        if (batch[0]?.msg_id === mismatchedRequestId && !await this.ctx.storage.get("mismatched-receipt")) {
+            await this.ctx.storage.put("mismatched-receipt", true);
+            replies[0].body.msg_id = "not-the-request";
+            return replies;
+        }
         if (batch[0]?.msg_id !== request.request_id) return replies;
         // The real Tree and its inbox commit before the fixture loses the reply.
         const [frame] = batch;
@@ -182,6 +189,7 @@ const identity = principal => ({ principal, exp: Math.floor(Date.now() / 1000) +
 const browser = () => identity("test-browser");
 const refusedRequestId = "de68993b-29f6-4b8f-9d26-bfc5d5775b27";
 const malformedRequestId = "bb02163a-3b08-4239-af97-b7769bd2fedd";
+const mismatchedRequestId = "9b27caee-7b0d-43f7-a51e-d5acfdbed503";
 const owner = () => identity("test-owner");
 const pin = { machine: "test-machine", runner_key: "runner-public", host_key: "host-public" };
 const request = {
@@ -345,6 +353,16 @@ export const reopen = {
             "the same request replays its refusal");
         check((await stub.stopSession(browser(), { ...stop, turn: "another-turn" })).kind === "refused",
             "a retry cannot retarget the stop");
+
+        const mismatched = { ...request, request_id: mismatchedRequestId };
+        const before = Date.now();
+        const pending = await stub.newSession(browser(), mismatched);
+        const deadline = await stub.alarmDeadline();
+        check(pending.kind === "pending" && deadline !== null && deadline >= before + 2_000,
+            "mismatched receipt leaves the request pending and moves its alarm forward");
+        const retried = await stub.newSession(browser(), mismatched);
+        check(retried.kind === "created" && retried.tree_id === pending.tree_id,
+            "a matching replay settles the same creation after the bad receipt");
     },
 };
 

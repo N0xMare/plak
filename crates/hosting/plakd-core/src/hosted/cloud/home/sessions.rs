@@ -8,7 +8,7 @@ use super::super::sql::Sql;
 use super::super::tree::{
     ControlReply, CreateTree, CreateTreeReceipt, TopologyReply, TreeProfile, TreeRequest,
 };
-use super::super::{Error, Expectations, Receipt, Result, Settlement};
+use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
 use crate::{hosted::sessions::RunnerDisplay, orchestration::protocol::TopologyErrorCode};
 
@@ -322,10 +322,10 @@ impl<S: Sql> HomeTransaction<'_, S> {
     }
 
     /// Commit a typed Tree receipt and remove its outbox row atomically.
-    /// Returns whether an invalid applied reply was settled as a refusal.
-    pub fn settle_delivery(&self, receipt: &Receipt, now: i64) -> Result<bool> {
+    /// Also reports whether an invalid applied reply was settled as a refusal.
+    pub fn settle_delivery(&self, receipt: &Receipt, now: i64) -> Result<(Acknowledgement, bool)> {
         let mut invalid_applied = false;
-        self.object
+        let acknowledgement = self.object
             .acknowledge(receipt, now, |operation, envelope, receipt| {
                 let (statement, result) = match serde_json::from_value(envelope.body.clone())? {
                     TreeRequest::CreateTree(seed) => {
@@ -385,6 +385,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 }
                 Ok(())
             })?;
-        Ok(invalid_applied)
+        Ok((acknowledgement, invalid_applied))
     }
 }

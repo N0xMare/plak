@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use super::super::sql::{Database, NativeDatabase, NativeTransaction};
-use super::super::{Envelope, Receipt, Settlement};
+use super::super::{Acknowledgement, Envelope, Receipt, Settlement};
 use super::*;
 
 const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
@@ -330,7 +330,7 @@ fn terminal_creation_refusals_settle_and_replay() {
                     },
                     1
                 )?,
-                invalid
+                (Acknowledgement::Settled, invalid)
             );
             assert_eq!(tx.protocol().pending(&dst, 1)?, Vec::<Envelope>::new());
             assert!(tx.protocol().next_alarm()?.is_none());
