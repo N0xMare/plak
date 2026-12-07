@@ -436,3 +436,144 @@ fn suspended_bytes_of_one_engine_do_not_restore_as_another() {
     ));
     assert!(SuspendedCell::from_bytes(b"garbage").is_err());
 }
+
+/// The bounds of a cell in a hosted line: a small heap, a fuel budget and
+/// a 256 KiB output bound.
+const HOSTED: Limits = Limits {
+    memory_bytes: 16 * 1024 * 1024,
+    fuel: Some(20_000_000),
+    slice_fuel: 50_000,
+    recursion_depth: 400,
+    output_bytes: 256 * 1024,
+};
+
+/// Drives `cell` as a host does, taking output after every slice; the
+/// completion, the bytes taken and the slices run.
+fn drive_taking(cell: &mut Cell) -> (Completion, usize, usize) {
+    let (mut taken, mut slices) = (0, 0);
+    loop {
+        let status = cell.run();
+        slices += 1;
+        for item in cell.take_output() {
+            let (OutputItem::Text { text } | OutputItem::Notify { text }) = item else {
+                panic!("media output");
+            };
+            taken += text.len();
+        }
+        for request in cell.take_requests() {
+            cell.resolve(request.call(), Ok(CellValue::Null))
+                .expect("answer");
+        }
+        match status {
+            Status::Done(completion) => return (completion, taken, slices),
+            Status::Yielded => {
+                if let Cell::JavaScript(cell) = cell {
+                    cell.resume_yield();
+                }
+            }
+            Status::Running | Status::Waiting => {}
+        }
+    }
+}
+
+#[test]
+fn javascript_output_is_bounded_across_slices_not_per_take() {
+    // Megabytes of text, a chunk per slice: taking output must not reset
+    // the bound, or the host buffers all of it.
+    let mut cell = js_with(
+        "for (;;) { text('x'.repeat(65536)); for (let i = 0; i < 20000; i++) {} }",
+        HOSTED,
+    );
+    let (completion, taken, slices) = drive_taking(&mut cell);
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell output exceeds 256 KiB"),
+        "{completion:?}"
+    );
+    assert!(taken <= 256 * 1024, "{taken}");
+    assert!(slices > 4, "the output spanned {slices} slices");
+}
+
+#[test]
+fn javascript_output_bound_survives_suspension() {
+    let limits = Limits {
+        output_bytes: 64 * 1024,
+        ..Limits::JAVASCRIPT
+    };
+    let mut cell = js_with(
+        "text('a'.repeat(40000)); await tools.add({ a: 1, b: 2 }); text('b'.repeat(40000));",
+        limits,
+    );
+    let requests = run_until_waiting(&mut cell);
+    assert_eq!(cell.take_output().len(), 1);
+    let (mut cell, _) = round_trip(cell, limits);
+    cell.resolve(requests[0].call(), Ok(CellValue::Int(3)))
+        .expect("answer");
+    let (completion, output) = run(&mut cell);
+    assert!(output.is_empty(), "{}", output.len());
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell output exceeds 64 KiB")
+    );
+}
+
+#[test]
+fn a_python_print_loop_stops_at_the_output_bound_at_once() {
+    // No fuel cap: before the bound stopped the cell, this never ended.
+    let started = std::time::Instant::now();
+    let (session, completion, output) = py(
+        python(Limits::PYTHON),
+        "while True:\n    print(\"x\" * 100_000)\n",
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell output exceeds 1 MiB")
+    );
+    assert!(output.len() <= 1024 * 1024, "{}", output.len());
+    assert!(output.ends_with("\n[Python output truncated at 1 MiB]\n"));
+    // The session runs its next cell with a fresh bound.
+    let (_, completion, output) = py(session, "print('again')\n7");
+    assert_eq!(
+        (completion.value.as_deref(), output.as_str()),
+        (Some("7"), "again\n")
+    );
+
+    // Under a hosted line's bounds the cell stops within its first slices.
+    let mut cell = Cell::Python(Box::new(python(HOSTED)));
+    let Cell::Python(session) = &mut cell else {
+        unreachable!()
+    };
+    session
+        .start("while True:\n    print(\"x\" * 100_000)\n")
+        .expect("start");
+    let (completion, taken, slices) = drive_taking(&mut cell);
+    assert_eq!(
+        completion.error.as_deref(),
+        Some("resource limit: cell output exceeds 256 KiB")
+    );
+    assert!(taken <= 256 * 1024, "{taken}");
+    assert!(slices <= 2, "{slices}");
+}
+
+#[test]
+fn python_output_bound_survives_suspension() {
+    let limits = Limits {
+        output_bytes: 64 * 1024,
+        ..Limits::PYTHON
+    };
+    let mut session = python(limits);
+    session
+        .start("print('a' * 40000)\ncall_tool('tool_add', {'a': 1, 'b': 2})\nprint('b' * 40000)\n")
+        .expect("start");
+    let mut cell = Cell::Python(Box::new(session));
+    let requests = run_until_waiting(&mut cell);
+    assert_eq!(cell.take_output().len(), 1);
+    let (mut cell, _) = round_trip(cell, limits);
+    cell.resolve(requests[0].call(), Ok(CellValue::Int(3)))
+        .expect("answer");
+    let (_, output) = run(&mut cell);
+    assert!(output.len() < 64 * 1024 - 40_000, "{}", output.len());
+    assert!(output.ends_with("\n[Python output truncated at 64 KiB]\n"));
+}

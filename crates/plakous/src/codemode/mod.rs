@@ -78,24 +78,42 @@ pub struct Limits {
     /// Python frame depth (`RecursionError` beyond). JavaScript bounds its
     /// value stack instead and raises `RangeError`.
     pub recursion_depth: u32,
+    /// Output bytes per cell, across every [`Cell::take_output`] and
+    /// suspension. Output past it stops the cell with a resource-limit
+    /// error at once, so a printing loop cannot buffer or spin past it.
+    pub output_bytes: u64,
 }
 
 impl Limits {
-    /// The product JavaScript bounds: a 64 MiB heap and no fuel cap.
+    /// The product JavaScript bounds: a 64 MiB heap, 8 MiB of output and no
+    /// fuel cap.
     pub const JAVASCRIPT: Self = Self {
         memory_bytes: 64 * 1024 * 1024,
         fuel: None,
         slice_fuel: 200_000,
         recursion_depth: 1000,
+        output_bytes: 8 * 1024 * 1024,
     };
 
-    /// The product Python bounds: a 256 MiB heap and no fuel cap.
+    /// The product Python bounds: a 256 MiB heap, 1 MiB of printed output
+    /// and no fuel cap.
     pub const PYTHON: Self = Self {
         memory_bytes: 256 * 1024 * 1024,
         fuel: None,
         slice_fuel: 100_000,
         recursion_depth: 1000,
+        output_bytes: 1024 * 1024,
     };
+}
+
+/// `bytes` as people read a bound: whole MiB or KiB where exact.
+fn byte_size(bytes: u64) -> String {
+    match bytes {
+        0 => "0 bytes".to_owned(),
+        _ if bytes.is_multiple_of(1024 * 1024) => format!("{} MiB", bytes >> 20),
+        _ if bytes.is_multiple_of(1024) => format!("{} KiB", bytes >> 10),
+        _ => format!("{bytes} bytes"),
+    }
 }
 
 /// The wall clock a cell reads, in milliseconds since the Unix epoch.
@@ -251,6 +269,14 @@ impl Completion {
             error: Some(error.into()),
             ..Self::default()
         }
+    }
+
+    /// The cell's output passed [`Limits::output_bytes`].
+    fn output_limit(limits: &Limits) -> Self {
+        Self::failed(format!(
+            "resource limit: cell output exceeds {}",
+            byte_size(limits.output_bytes)
+        ))
     }
 
     fn stopped(reason: StopReason) -> Self {

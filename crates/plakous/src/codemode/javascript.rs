@@ -44,9 +44,6 @@ const HOST_FUNCTIONS: [(u32, &str, bool); 6] = [
     (STORED, "plakous.stored", false),
 ];
 
-/// Most output one cell buffers between takes.
-const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-
 /// How a tool takes its input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum JavaScriptToolKind {
@@ -97,7 +94,8 @@ pub struct JavaScriptCell {
     open: BTreeMap<u64, Open>,
     requests: Vec<Request>,
     output: Vec<OutputItem>,
-    output_bytes: usize,
+    /// Every output byte the cell produced, taken or not.
+    output_bytes: u64,
     next_call: u64,
     fuel_used: u64,
     yielded: Option<u32>,
@@ -312,7 +310,7 @@ impl JavaScriptCell {
                 VmStatus::HostCall { call_id, fn_id } => match self.sync_call(call_id, fn_id) {
                     Ok(true) => {}
                     Ok(false) => return Status::Yielded,
-                    Err(error) => return self.finish(Completion::failed(error.to_string())),
+                    Err(completion) => return self.finish(completion),
                 },
                 VmStatus::HostOutOfMemory => {
                     return self.finish(Completion::stopped(StopReason::Memory));
@@ -342,8 +340,10 @@ impl JavaScriptCell {
         }
     }
 
-    /// Answers a sync host call: `Ok(false)` for a yield the cell parks on.
-    fn sync_call(&mut self, call_id: u32, fn_id: u32) -> Result<bool, Error> {
+    /// Answers a sync host call: `Ok(false)` for a yield the cell parks on,
+    /// `Err` for the end of a cell that cannot go on.
+    fn sync_call(&mut self, call_id: u32, fn_id: u32) -> Result<bool, Completion> {
+        let failed = |error: Error| Completion::failed(error.to_string());
         let args = self
             .vm
             .host_call(call_id)
@@ -355,36 +355,43 @@ impl JavaScriptCell {
         match fn_id {
             CONTENT => {
                 let item = serde_json::from_str(&text)
-                    .map_err(|error| Error::Engine(format!("djs content: {error}")))?;
+                    .map_err(|error| failed(Error::Engine(format!("djs content: {error}"))))?;
                 self.push_output(item)?;
             }
             NOTIFY => self.push_output(OutputItem::Notify { text })?,
             STORED => {
-                self.stored = serde_json::from_str(&text)
-                    .map_err(|error| Error::Engine(format!("djs stored values: {error}")))?;
+                self.stored = serde_json::from_str(&text).map_err(|error| {
+                    failed(Error::Engine(format!("djs stored values: {error}")))
+                })?;
             }
             YIELD => {
                 self.yielded = Some(call_id);
                 return Ok(false);
             }
-            _ => return Err(Error::Engine(format!("unknown djs host function {fn_id}"))),
+            _ => {
+                return Err(failed(Error::Engine(format!(
+                    "unknown djs host function {fn_id}"
+                ))));
+            }
         }
         self.vm
             .resolve_host_call(call_id, Ok(Raw::UNDEFINED))
-            .map_err(heap_error)?;
+            .map_err(|error| failed(heap_error(error)))?;
         Ok(true)
     }
 
-    fn push_output(&mut self, item: OutputItem) -> Result<(), Error> {
+    /// Buffers `item`, or refuses it once the cell's output, taken or not,
+    /// would pass [`super::Limits::output_bytes`].
+    fn push_output(&mut self, item: OutputItem) -> Result<(), Completion> {
         let bytes = match &item {
             OutputItem::Text { text } | OutputItem::Notify { text } => text.len(),
             OutputItem::Image { url, .. } | OutputItem::Audio { url } => url.len(),
         };
-        self.output_bytes = self.output_bytes.saturating_add(bytes);
-        if self.output_bytes > MAX_OUTPUT_BYTES {
-            return Err(Error::Engine(
-                "resource limit: cell output exceeds 8 MiB".into(),
-            ));
+        self.output_bytes = self
+            .output_bytes
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        if self.output_bytes > self.settings.limits.output_bytes {
+            return Err(Completion::output_limit(&self.settings.limits));
         }
         self.output.push(item);
         Ok(())
@@ -506,7 +513,6 @@ impl JavaScriptCell {
 
     /// Output produced since the last call.
     pub fn take_output(&mut self) -> Vec<OutputItem> {
-        self.output_bytes = 0;
         std::mem::take(&mut self.output)
     }
 
@@ -628,6 +634,7 @@ impl JavaScriptCell {
                 output: self.output.clone(),
                 next_call: self.next_call,
                 fuel_used: self.fuel_used,
+                output_bytes: self.output_bytes,
                 bindings: Vec::new(),
                 prepared: true,
             },
@@ -699,7 +706,7 @@ impl JavaScriptCell {
             open,
             requests: Vec::new(),
             output: suspended.header.output.clone(),
-            output_bytes: 0,
+            output_bytes: suspended.header.output_bytes,
             next_call: suspended.header.next_call,
             fuel_used: suspended.header.fuel_used,
             yielded: None,

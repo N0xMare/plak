@@ -183,6 +183,40 @@ impl Drop for Timer {
     }
 }
 
+/// Resolves once the object's event loop ran a turn (a zero timer), so the
+/// I/O and calls queued behind synchronous work, a stop among them, are
+/// delivered. Unlike [`sleep`] it is `Send`: only a shared flag crosses.
+pub fn yield_now() -> impl Future<Output = ()> + Send {
+    #[derive(Default)]
+    struct Turn {
+        done: bool,
+        waker: Option<Waker>,
+    }
+    let turn = Arc::new(std::sync::Mutex::new(Turn::default()));
+    let signal = Arc::clone(&turn);
+    fn lock(turn: &std::sync::Mutex<Turn>) -> std::sync::MutexGuard<'_, Turn> {
+        turn.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        sleep(Duration::ZERO).await;
+        let mut turn = lock(&signal);
+        turn.done = true;
+        if let Some(waker) = turn.waker.take() {
+            waker.wake();
+        }
+    });
+    std::future::poll_fn(move |context| {
+        let mut turn = lock(&turn);
+        if turn.done {
+            Poll::Ready(())
+        } else {
+            turn.waker = Some(context.waker().clone());
+            Poll::Pending
+        }
+    })
+}
+
 pub struct UtcClock;
 
 impl Clock for UtcClock {

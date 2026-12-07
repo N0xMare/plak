@@ -28,6 +28,10 @@ pub(super) struct Header {
     pub(super) output: Vec<OutputItem>,
     pub(super) next_call: u64,
     pub(super) fuel_used: u64,
+    /// The output bytes the cell produced, taken or not, which its output
+    /// bound counts.
+    #[serde(default)]
+    pub(super) output_bytes: u64,
     /// Python: the bound host functions by name.
     #[serde(default)]
     pub(super) bindings: Vec<(String, String, bool)>,

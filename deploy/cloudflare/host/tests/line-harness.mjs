@@ -567,6 +567,24 @@ export const codemode_mcp = {
             "len(found[\"hits\"]) * 21",
         ].join("\n"), ["py hold-py-a,hold-py-b", "42"]);
 
+        // Output is bounded across the cell, not per slice: a printing loop
+        // stops at the bound at once instead of buffering or spinning.
+        for (const [command, tool, code] of [
+            ["loud_js", "code_js", "for (;;) { text('x'.repeat(65536)); for (let i = 0; i < 20000; i++) {} }"],
+            ["loud_py", "code_py", "while True:\n    print('x' * 100_000)\n"],
+        ]) {
+            const started = Date.now();
+            await turn(command, `call:${tool} ` + JSON.stringify({ code }));
+            const result = await finished(command);
+            // The fixture model's small window may withhold the 256 KiB
+            // result; the exact bound and error are the engine tests'.
+            const bounded = result.includes("resource limit: cell output exceeds 256 KiB")
+                || result.includes("withheld for context capacity");
+            check(bounded && result.length < 300_000 && Date.now() - started < 15_000,
+                command + " bounded output", { length: result.length, ms: Date.now() - started,
+                    tail: result.slice(-200) });
+        }
+
         // Every exchange kept the contract: bearer, configured header, session.
         const { seen } = await lebop("/fixture/state");
         check(seen.every(entry => entry.method === "POST" && entry.bearer && entry.workspace === "ws-1"),

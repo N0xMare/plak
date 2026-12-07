@@ -268,8 +268,11 @@ missing server or secret refuses the activation.
 
 With `code_mode`, the line also registers `code_js` (JavaScript or
 TypeScript on djs) and `code_py` (Python on micro-monty). Cells run inside
-the object's Wasm with a 16 MiB heap, a bounded fuel budget, the line's UTC
-clock and a `WebCrypto` seed, and call the line's MCP and topology tools.
+the object's Wasm with a 16 MiB heap, a bounded fuel budget, 256 KiB of
+output across the whole cell, the line's UTC clock and a `WebCrypto` seed,
+and call the line's MCP and topology tools. Output past the bound stops the
+cell at once. Between fuel slices a cell yields to the object's event loop
+and checks for a stop, and it is stopped after 30 s of running time.
 While a cell waits on its nested calls it exists only as suspended bytes in
 the object's `line_code_cells` table; it is restored from them once the
 calls answer, and the rows are removed when the call ends. The runner's

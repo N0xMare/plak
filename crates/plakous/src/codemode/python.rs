@@ -14,6 +14,7 @@
 //! `wasm32-unknown-unknown`.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use micro_monty::{
@@ -25,13 +26,15 @@ use serde_json::Value;
 
 use super::suspend::{Header, OpenRequest};
 use super::{
-    CellValue, Completion, Error, Language, MAX_CELL_VALUE_DEPTH, OutputItem, Request, Settings,
-    Status, StopReason, SuspendedCell, json_depth,
+    CellValue, Completion, Error, Language, Limits, MAX_CELL_VALUE_DEPTH, OutputItem, Request,
+    Settings, Status, StopReason, SuspendedCell, byte_size, json_depth,
 };
 
+/// Room the host keeps for its status line and separators, within both the
+/// output bound and the result bound.
+const HEADER_BYTES: usize = 64;
 /// Leave room for the host's status line and a truncation notice.
-const MAX_PRINT_BYTES: usize = 1_048_576 - 64;
-const PRINT_NOTICE: &str = "\n[Python output truncated at 1 MiB]\n";
+const MAX_RESULT_BYTES: usize = 1_048_576 - HEADER_BYTES;
 const RESULT_NOTICE: &str = "\n[Python result truncated at 1 MiB]";
 const EXCEPTION_REPORT_BYTES: usize = 32 * 1024;
 const MAX_ARGUMENT_BYTES: usize = 1024 * 1024;
@@ -81,25 +84,61 @@ pub struct PythonBootstrap {
     pub bindings: Vec<PythonBinding>,
 }
 
-#[derive(Default)]
+/// A cell's printed output, bounded across every take and suspension by
+/// [`Limits::output_bytes`]. A print past the bound keeps the prefix that
+/// fits and a notice, and sets `truncated`, which parks the interpreter at
+/// its next check so the host stops the cell: a printing loop never spins
+/// on output it cannot keep.
 struct OutputBuffer {
     items: Vec<OutputItem>,
     bytes: usize,
-    truncated: bool,
+    /// Printed bytes a cell keeps, the notice included.
+    cap: usize,
+    notice: String,
+    truncated: Arc<AtomicBool>,
 }
 
 impl OutputBuffer {
+    fn new(limits: &Limits) -> Self {
+        Self {
+            items: Vec::new(),
+            bytes: 0,
+            cap: usize::try_from(limits.output_bytes)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(HEADER_BYTES),
+            notice: format!(
+                "\n[Python output truncated at {}]\n",
+                byte_size(limits.output_bytes)
+            ),
+            truncated: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Empties the buffer for a new cell.
+    fn restart(&mut self) {
+        self.items.clear();
+        self.bytes = 0;
+        self.truncated.store(false, Ordering::Release);
+    }
+
+    fn truncated(&self) -> bool {
+        self.truncated.load(Ordering::Acquire)
+    }
+
     fn print(&mut self, text: &str) {
-        if self.truncated {
+        if self.truncated() {
             return;
         }
-        let room = (MAX_PRINT_BYTES - PRINT_NOTICE.len()).saturating_sub(self.bytes);
+        let room = self
+            .cap
+            .saturating_sub(self.notice.len())
+            .saturating_sub(self.bytes);
         let end = text.floor_char_boundary(text.len().min(room));
         self.bytes += end;
         let mut out = text[..end].to_owned();
         if end < text.len() {
-            out.push_str(PRINT_NOTICE);
-            self.truncated = true;
+            out.push_str(&self.notice);
+            self.truncated.store(true, Ordering::Release);
         }
         if out.is_empty() {
             return;
@@ -160,6 +199,9 @@ fn session_settings(settings: &Settings, output: &Arc<Mutex<OutputBuffer>>) -> S
     session.output = Some(Box::new(move |_stream: Stream, text: &str| {
         lock(&sink).print(text);
     }));
+    // Read at the interpreter's periodic checks, not per instruction.
+    let truncated = Arc::clone(&lock(output).truncated);
+    session.park_poll = Some(Box::new(move || truncated.load(Ordering::Acquire)));
     session.wall_clock = settings.clock.clone().map(|clock| {
         let clock: Box<dyn Fn() -> f64 + Send> = Box::new(move || clock() / 1000.0);
         clock
@@ -188,7 +230,7 @@ fn configure(session: &mut Session) {
         max_depth: u32::try_from(MAX_CELL_VALUE_DEPTH).unwrap_or(u32::MAX),
         lenient: true,
     });
-    session.set_text_limit((MAX_PRINT_BYTES - RESULT_NOTICE.len()) as u64);
+    session.set_text_limit((MAX_RESULT_BYTES - RESULT_NOTICE.len()) as u64);
 }
 
 impl PythonSession {
@@ -206,7 +248,7 @@ impl PythonSession {
                 "Python tool bootstrap exceeds its bound".into(),
             ));
         }
-        let output = Arc::new(Mutex::new(OutputBuffer::default()));
+        let output = Arc::new(Mutex::new(OutputBuffer::new(&settings.limits)));
         let engine = engine_of(&settings);
         let mut session = Session::new_with(&engine, session_settings(&settings, &output))
             .map_err(|error| Error::Engine(error.to_string()))?;
@@ -268,7 +310,7 @@ impl PythonSession {
         if self.is_running() {
             return Err(Error::Busy("a cell is already running"));
         }
-        *lock(&self.output) = OutputBuffer::default();
+        lock(&self.output).restart();
         self.open.clear();
         self.answers.clear();
         self.requests.clear();
@@ -442,6 +484,13 @@ impl PythonSession {
             if self.session.is_poisoned() {
                 self.poisoned = true;
                 return self.finish(Completion::failed("micro-monty session is poisoned"));
+            }
+            // Output past its bound stops the cell at the park it caused; a
+            // cell that ended first keeps its end and the truncated output.
+            if lock(&self.output).truncated()
+                && !matches!(progress, Progress::Complete(_) | Progress::Error(_))
+            {
+                return self.finish(Completion::output_limit(&self.settings.limits));
             }
             progress = match progress {
                 Progress::HostCall {
@@ -675,6 +724,13 @@ impl PythonSession {
                 )
             })
             .collect();
+        let (output, output_bytes) = {
+            let buffer = lock(&self.output);
+            (
+                buffer.items.clone(),
+                u64::try_from(buffer.bytes).unwrap_or(u64::MAX),
+            )
+        };
         Ok(SuspendedCell {
             language: Language::Python,
             header: Header {
@@ -689,9 +745,10 @@ impl PythonSession {
                         delay_ms: 0,
                     })
                     .collect(),
-                output: lock(&self.output).items.clone(),
+                output,
                 next_call: self.ordinal,
                 fuel_used: self.fuel_used,
+                output_bytes,
                 bindings,
                 prepared: self.bindings.is_some(),
             },
@@ -708,8 +765,12 @@ impl PythonSession {
         if suspended.language != Language::Python {
             return Err(Error::Snapshot("not a Python cell".into()));
         }
-        let output = Arc::new(Mutex::new(OutputBuffer::default()));
-        lock(&output).items.clone_from(&suspended.header.output);
+        let output = Arc::new(Mutex::new(OutputBuffer::new(&settings.limits)));
+        {
+            let mut buffer = lock(&output);
+            buffer.items.clone_from(&suspended.header.output);
+            buffer.bytes = usize::try_from(suspended.header.output_bytes).unwrap_or(usize::MAX);
+        }
         let engine = engine_of(settings);
         let mut session = engine
             .restore_with(&suspended.snapshot, session_settings(settings, &output))

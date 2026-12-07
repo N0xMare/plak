@@ -3,7 +3,8 @@
 //! object's Wasm. A cell calls the line's MCP and topology tools as nested
 //! tools. Whenever it waits on them, its suspended bytes are written to the
 //! object's SQLite and the cell is dropped; once the calls answer, the cell
-//! is restored from those stored bytes and resumes.
+//! is restored from those stored bytes and resumes. Between fuel slices the
+//! cell yields to the object's event loop, so a stop reaches it.
 //!
 //! The runner's shell tool is not nested: each of its calls is a durably
 //! claimed effect of the session, which a nested call has no claim for.
@@ -35,14 +36,17 @@ use serde_json::{Map, Value, json};
 use crate::database::DoDatabase;
 
 /// The bounds of one cell in a 128 MiB isolate shared with the session:
-/// a 16 MiB interpreter heap and a bounded fuel budget, returning control to
-/// the object between slices.
+/// a 16 MiB interpreter heap, a bounded fuel budget in short slices that
+/// return control to the object, and output no larger than its result.
 const LIMITS: Limits = Limits {
     memory_bytes: 16 * 1024 * 1024,
     fuel: Some(20_000_000),
-    slice_fuel: 200_000,
+    slice_fuel: 50_000,
     recursion_depth: 400,
+    output_bytes: MAX_RESULT_BYTES as u64,
 };
+/// Most wall-clock time one cell spends running slices, waits excluded.
+const MAX_RUNNING: Duration = Duration::from_secs(30);
 /// Most nested tools one cell is offered (the Python binding bound).
 const MAX_NESTED: usize = 64;
 /// Most suspensions of one cell.
@@ -169,7 +173,9 @@ impl NestedTool {
     }
 
     /// Calls the tool for a cell. Its result is JSON when the tool returned
-    /// JSON text, else that text; a failed call is the cell's error.
+    /// JSON text, else that text; a failed call is the cell's error. An MCP
+    /// call makes the checks of the line's own MCP tool: its definition is
+    /// current, cancellation reaches it, and its result is bounded.
     async fn call(
         &self,
         input: Value,
@@ -361,28 +367,19 @@ impl Executor {
         let settings = self.settings(seed()?);
         let mut answers: Vec<(u64, Result<CellValue, String>)> = Vec::new();
         let mut nested_calls = 0_u64;
+        let mut running = Duration::ZERO;
         for suspension in 0..=MAX_SUSPENSIONS {
             context
                 .check_cancelled()
                 .map_err(|error| error.to_string())?;
-            // The cell lives only inside this step; it never spans a wait.
-            let stop = if suspension == 0 {
-                self.start(code, &settings)
-                    .and_then(|mut cell| self.drive(&mut cell, key, output))
+            // The cell lives only inside this step; it never spans a nested
+            // call, only the drive's own yields between slices.
+            let cell = if suspension == 0 {
+                self.start(code, &settings)?
             } else {
-                let bytes = self.journal.load(key)?;
-                SuspendedCell::from_bytes(&bytes)
-                    .and_then(|suspended| Cell::restore(&suspended, &settings))
-                    .map_err(|error| error.to_string())
-                    .and_then(|mut cell| {
-                        for (call, answer) in answers.drain(..) {
-                            cell.resolve(call, answer)
-                                .map_err(|error| error.to_string())?;
-                        }
-                        self.drive(&mut cell, key, output)
-                    })
-            }?;
-            let requests = match stop {
+                self.restore(key, &settings, answers.drain(..))?
+            };
+            let requests = match self.drive(cell, key, context, output, &mut running).await? {
                 Stop::Done(completion) => return Ok(completion),
                 Stop::Waiting(requests) => requests,
             };
@@ -402,6 +399,24 @@ impl Executor {
             }
         }
         Err(format!("the cell waited more than {MAX_SUSPENSIONS} times"))
+    }
+
+    /// The stored cell, given its nested calls' answers.
+    fn restore(
+        &self,
+        key: &str,
+        settings: &Settings,
+        answers: impl Iterator<Item = (u64, Result<CellValue, String>)>,
+    ) -> Result<Cell, String> {
+        let bytes = self.journal.load(key)?;
+        let mut cell = SuspendedCell::from_bytes(&bytes)
+            .and_then(|suspended| Cell::restore(&suspended, settings))
+            .map_err(|error| error.to_string())?;
+        for (call, answer) in answers {
+            cell.resolve(call, answer)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(cell)
     }
 
     fn start(&self, code: &str, settings: &Settings) -> Result<Cell, String> {
@@ -455,16 +470,22 @@ impl Executor {
     }
 
     /// Runs `cell` until it ends, or until it waits only on tool calls; then
-    /// writes it to storage.
-    fn drive(
+    /// writes it to storage. Between slices it yields to the object's event
+    /// loop and stops once cancelled or past [`MAX_RUNNING`], so neither a
+    /// stop nor the object's other events wait on a busy cell.
+    async fn drive(
         &self,
-        cell: &mut Cell,
+        mut cell: Cell,
         key: &str,
+        context: &ToolContext,
         output: &mut Vec<OutputItem>,
+        running: &mut Duration,
     ) -> Result<Stop, String> {
         let mut waiting = Vec::new();
         loop {
+            let started = self.now();
             let status = cell.run();
+            *running += self.now().saturating_sub(started);
             output.extend(cell.take_output());
             let mut answered = false;
             for request in cell.take_requests() {
@@ -478,7 +499,7 @@ impl Executor {
             match status {
                 Status::Done(completion) => return Ok(Stop::Done(completion)),
                 Status::Yielded => {
-                    if let Cell::JavaScript(cell) = cell {
+                    if let Cell::JavaScript(cell) = &mut cell {
                         cell.resume_yield();
                     }
                 }
@@ -493,7 +514,23 @@ impl Executor {
                     return Ok(Stop::Waiting(waiting));
                 }
             }
+            if *running > MAX_RUNNING {
+                return Err(format!(
+                    "cell stopped: it ran longer than {} s",
+                    MAX_RUNNING.as_secs()
+                ));
+            }
+            crate::runtime::yield_now().await;
+            context
+                .check_cancelled()
+                .map_err(|error| error.to_string())?;
         }
+    }
+
+    /// The line's wall clock as time since the epoch.
+    fn now(&self) -> Duration {
+        let now = self.clock.now();
+        Duration::new(now.seconds(), now.nanoseconds())
     }
 }
 
