@@ -275,16 +275,20 @@ cell at once. Between fuel slices a cell yields to the object's event loop
 and checks for a stop, and it is stopped after 30 s of running time. A
 nested MCP call makes the line's own MCP tool checks: the tool's definition
 is still current, a stop reaches the call, and its result is at most
-1 MiB. While a cell waits on its nested calls it exists only as suspended bytes in
-the object's `line_code_cells` table; it is restored from them once the
-calls answer, and the rows are removed when the call ends or is dropped,
-and any left by an evicted activation are removed at the next admission.
-The runner's
-`shell` tool is not offered to cells: each of its calls is a durably
-claimed session effect, which a nested call has no claim for.
+1 MiB. While a cell waits on its nested calls it exists only as suspended
+bytes in the object's `line_code_cells` table; it is restored from them
+once the calls answer, and the rows are removed when the call ends or is
+dropped, and any left by an evicted activation are removed at the next
+admission. The runner's `shell` tool is not offered to cells: each of its
+calls is a durably claimed session effect, which a nested call has no claim
+for.
 
-Each MCP request after `initialize` is bounded to 30 s, and an event-stream
-reply is read only until its response arrives.
+A server's `binding` and `bearer_secret` may not name the Worker's own
+bindings, secrets or variables (`GATEWAY`, `GATEWAY_KEY`, `HOME`, `TREE`,
+`LINE`, `RUNNER_LINK`, `ASSETS`, the Access settings, `WEB_ORIGIN`,
+`LINE_TOOLS` and the test hooks). Each MCP request after `initialize` is
+bounded to 30 s, and an event-stream reply is read only until its response
+arrives.
 
 The `host:codemode_mcp` workerd stage proves both against an in-workerd
 server that keeps lebop's `POST /mcp` contract, inspecting each cell's

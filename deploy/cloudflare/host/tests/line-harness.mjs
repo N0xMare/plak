@@ -3,7 +3,7 @@
 // with receipts. `SettingsHome` stands in for Home: it serves the settings
 // and records the live deltas Lines send it. A fake gateway counts dispatches.
 import { DurableObject } from "cloudflare:workers";
-import { initSync, line_for_operation, line_seed_fixture_digest } from "./plakd_cloudflare.js";
+import { LineTools, initSync, line_for_operation, line_seed_fixture_digest } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 
 import { Line, lineHooks } from "./worker.mjs";
@@ -599,6 +599,18 @@ export const codemode_mcp = {
         await waitFor("orphan swept", async () => {
             try { return (await stub().testCells()).length === 0; } catch { return false; }
         });
+
+        // A server may not name the platform's own bindings or secrets.
+        for (const [field, name] of [["bearer_secret", "GATEWAY_KEY"], ["binding", "GATEWAY"], ["binding", "HOME"]]) {
+            let refused = "";
+            try {
+                new LineTools(JSON.stringify({ mcp: { x: { url: "https://x.example/mcp", [field]: name } } }), env)
+                    .free();
+            } catch (error) {
+                refused = String(error?.message ?? error);
+            }
+            check(refused.includes(`names the platform's ${name}`), `reserved ${field} ${name}`, refused);
+        }
 
         // Every exchange kept the contract: bearer, configured header, session.
         const { seen } = await lebop("/fixture/state");

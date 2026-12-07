@@ -11,6 +11,7 @@
 //!
 //! `binding` names a service binding; without one the object fetches the URL.
 //! `bearer_secret` names a deployment secret; `tools` is an allowlist.
+//! Neither may name one of the platform's own bindings, secrets or variables.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,6 +30,27 @@ use crate::gateway::McpFetchTransport;
 const STARTUP: Duration = Duration::from_secs(15);
 /// Bound on each later request, a listing or a tool call.
 const CALL: Duration = Duration::from_secs(30);
+/// The Worker's own bindings, secrets and variables, which a server's
+/// `binding` or `bearer_secret` may not name: a bearer secret is sent to
+/// the server, and a binding is called with the server's requests.
+const RESERVED: [&str; 16] = [
+    "GATEWAY",
+    "GATEWAY_KEY",
+    "HOME",
+    "TREE",
+    "LINE",
+    "RUNNER_LINK",
+    "ASSETS",
+    "ACCESS_ADMIN_CLIENT_ID",
+    "ACCESS_ISSUER",
+    "ACCESS_BROWSER_AUD",
+    "ACCESS_ADMIN_AUD",
+    "WEB_ORIGIN",
+    "HOME_TEST_HOOKS",
+    "LINE_TEST_HOOKS",
+    "LINE_TOOLS",
+    "ACCESS_BROWSER_SERVICE_CLIENT_ID",
+];
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +116,15 @@ impl LineTools {
         };
         let mut servers = BTreeMap::new();
         for (name, server) in document.mcp {
+            if let Some(reserved) = [Some(&server.binding), server.bearer_secret.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|named| RESERVED.contains(&named.as_str()))
+            {
+                return Err(invalid(format!(
+                    "mcp server {name} names the platform's {reserved}"
+                )));
+            }
             let mut endpoint = McpHttpEndpoint::new(&server.url).map_err(invalid)?;
             for (header, value) in &server.headers {
                 endpoint = endpoint.with_header(header, value).map_err(invalid)?;
