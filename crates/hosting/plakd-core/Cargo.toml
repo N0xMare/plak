@@ -41,6 +41,7 @@ plakous = { workspace = true, features = [
 ] }
 plakous-image = { workspace = true, features = ["normalize"] }
 plakd-runner.workspace = true
+plakd-gateway.workspace = true
 nix = { workspace = true, features = ["signal"] }
 rusqlite = { workspace = true, features = ["backup", "hooks"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "system", "termios", "time"] }

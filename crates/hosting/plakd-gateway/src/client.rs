@@ -10,17 +10,17 @@ use plakous::gateway::protocol::refusal::RefusalBody;
 use plakous::gateway::protocol::{Endpoint, KEY_HEADER, SUPPORTED_VERSIONS};
 
 use super::{GatewayAddress, GatewayUnavailable};
-use crate::CliResult;
+use crate::Result as CliResult;
 
-pub(crate) const VERSIONS_PATH: &str = plakous::gateway::protocol::VERSIONS_PATH;
+pub const VERSIONS_PATH: &str = plakous::gateway::protocol::VERSIONS_PATH;
 
-pub(crate) struct Call {
+pub struct Call {
     pub status: u16,
     pub error: Option<String>,
     pub body: Vec<u8>,
 }
 
-pub(crate) fn exchange(
+pub fn exchange(
     address: &GatewayAddress,
     key: Option<&str>,
     method: &str,
@@ -56,7 +56,7 @@ fn exchange_with_timeout(
     }
 }
 
-pub(crate) fn admin<T: serde::de::DeserializeOwned>(
+pub fn admin<T: serde::de::DeserializeOwned>(
     address: &GatewayAddress,
     key: Option<&str>,
     value: &impl serde::Serialize,
@@ -64,7 +64,7 @@ pub(crate) fn admin<T: serde::de::DeserializeOwned>(
     request(address, key, Endpoint::Admin, value)
 }
 
-pub(crate) fn request<T: serde::de::DeserializeOwned>(
+pub fn request<T: serde::de::DeserializeOwned>(
     address: &GatewayAddress,
     key: Option<&str>,
     endpoint: Endpoint,
@@ -76,15 +76,13 @@ pub(crate) fn request<T: serde::de::DeserializeOwned>(
     Ok(decode_call(call)?)
 }
 
-pub(crate) fn supported_version(
-    reply: &plakous::gateway::protocol::VersionsReply,
-) -> Result<u16, String> {
+pub fn supported_version(reply: &plakous::gateway::protocol::VersionsReply) -> Result<u16, String> {
     let served = &reply.versions;
     plakous::gateway::protocol::negotiate(SUPPORTED_VERSIONS, served)
         .ok_or_else(|| format!("credential gateway protocol mismatch: serves {served:?}"))
 }
 
-pub(crate) fn versions(
+pub fn versions(
     address: &GatewayAddress,
     key: Option<&str>,
 ) -> CliResult<plakous::gateway::protocol::VersionsReply> {
@@ -99,7 +97,7 @@ pub(crate) fn versions(
     Ok(decode_call(call)?)
 }
 
-pub(crate) fn decode_call<T: serde::de::DeserializeOwned>(call: Call) -> Result<T, String> {
+pub fn decode_call<T: serde::de::DeserializeOwned>(call: Call) -> Result<T, String> {
     if let Some(code) = call.error.as_deref() {
         let detail = serde_json::from_slice::<RefusalBody>(&call.body)
             .map(|body| body.gateway_error.code().to_owned())
@@ -144,7 +142,7 @@ fn write_and_read<S: Read + Write>(
     Ok(parse_response(&raw)?)
 }
 
-pub(crate) fn request_head(
+pub fn request_head(
     key: Option<&str>,
     method: &str,
     path: &str,
@@ -166,7 +164,7 @@ pub(crate) fn request_head(
     Ok(head)
 }
 
-pub(crate) fn parse_response(raw: &[u8]) -> Result<Call, String> {
+pub fn parse_response(raw: &[u8]) -> Result<Call, String> {
     let split = raw
         .windows(4)
         .position(|mark| mark == b"\r\n\r\n")

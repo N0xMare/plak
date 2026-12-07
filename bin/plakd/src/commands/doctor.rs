@@ -97,13 +97,13 @@ pub(crate) fn run_doctor(
         },
     };
     let spawn_templates = doctor_spawn_templates(paths, custody.as_ref(), &selected);
-    let accounts = crate::gateway::AdminLink::for_cli(paths);
+    let accounts = crate::gateway::admin_link_for_cli(paths);
     let credential = |provider| {
         let name = crate::commands::support::cli_provider_name(provider);
         accounts
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|link| link.credential_status(name))
+            .and_then(|link| crate::gateway::credential_status(link, name))
     };
     let path = env::var_os("PATH");
     let report = product_doctor::diagnose(product_doctor::DoctorInputs {

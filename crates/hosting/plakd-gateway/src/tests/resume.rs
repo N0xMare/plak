@@ -1,5 +1,5 @@
 use super::*;
-use crate::gateway::product::ProductGateway;
+use crate::product::ProductGateway;
 use plakous::gateway::protocol::HexDigest;
 use plakous::gateway::protocol::resume::{Attach, Cancelled, Reserve, Transmission};
 use plakous::gateway::server::{
@@ -76,7 +76,7 @@ async fn rotation_and_local_admin_do_not_inherit_keyed_journals() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
     let key = mint(&state, "caller", "relay:*", "127.0.0.1");
-    let gateway = Arc::new(ProductGateway::new(&paths, state.clone()));
+    let gateway = Arc::new(ProductGateway::new(&paths, state.clone(), None));
     let server = RelayServer::new(gateway, http1_upstream().unwrap(), state.instance.clone());
     let old = client(&server, peer(), Some(&key));
     let local_client = client(&server, LOCAL, None);
@@ -110,12 +110,8 @@ async fn rotation_and_local_admin_do_not_inherit_keyed_journals() {
         call::decode::<Cancelled>(&reply),
         Ok(Cancelled::NotStarted)
     ));
-    let lines = super::super::audit::read_lines(
-        &super::super::server_config::audit_dir(&paths),
-        None,
-        None,
-    )
-    .unwrap();
+    let lines =
+        crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
     assert!(lines.iter().any(|line| line.contains("relay_cancel")));
     assert!(
         lines
@@ -129,7 +125,7 @@ async fn rotation_and_local_admin_do_not_inherit_keyed_journals() {
 async fn disable_cuts_a_reservation_and_rechecks_after_cut_registration() {
     let (_dir, paths) = home();
     let state = state_for(&paths);
-    let gateway = Arc::new(ProductGateway::new(&paths, state.clone()));
+    let gateway = Arc::new(ProductGateway::new(&paths, state.clone(), None));
     let server = RelayServer::new(
         gateway.clone(),
         http1_upstream().unwrap(),
@@ -196,12 +192,12 @@ mod active {
     }
 
     async fn start(
-        paths: &PlakPaths,
+        paths: &AccountHome,
         state: &Arc<GatewayState>,
         account: &GatewayAccount,
         tail_bytes: usize,
     ) -> Active {
-        crate::home::secrets::set_api_key(
+        plakd_accounts::secrets::set_api_key(
             paths,
             account.as_str(),
             zeroize::Zeroizing::new("not-a-real-key".to_owned()),
@@ -209,7 +205,7 @@ mod active {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let gateway = Arc::new(ProductGateway::new(paths, state.clone()));
+        let gateway = Arc::new(ProductGateway::new(paths, state.clone(), None));
         let server = RelayServer::new(gateway, http1_upstream().unwrap(), state.instance.clone());
         let server = plakous_offline_crash_harness::with_gateway_loopback(
             server,
@@ -364,15 +360,11 @@ mod active {
         server.drain();
         caller.read_to_end(&mut Vec::new()).await.unwrap();
         connection.await.unwrap().unwrap();
-        super::super::super::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
+        crate::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
         drop(release);
         upstream.await.unwrap();
-        let lines = super::super::super::audit::read_lines(
-            &super::super::super::server_config::audit_dir(&paths),
-            None,
-            None,
-        )
-        .unwrap();
+        let lines =
+            crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
         assert!(
             lines
                 .iter()
@@ -402,7 +394,7 @@ mod active {
         let _ = connection.await.unwrap();
         release.send(()).unwrap();
         upstream.await.unwrap();
-        super::super::super::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
+        crate::service::finish_connections(tokio::task::JoinSet::new(), &state).await;
         let body = call::encode(&Attach {
             transmission: ticket.clone(),
             cursor: 0,
@@ -418,12 +410,8 @@ mod active {
                 .any(|window| window == PAYLOAD.as_bytes())
         );
 
-        let lines = super::super::super::audit::read_lines(
-            &super::super::super::server_config::audit_dir(&paths),
-            None,
-            None,
-        )
-        .unwrap();
+        let lines =
+            crate::audit::read_lines(&crate::server_config::audit_dir(&paths), None, None).unwrap();
         assert!(lines.iter().all(|line| !line.contains(ticket.id.as_str())
             && !line.contains(PAYLOAD)
             && !line.contains(std::str::from_utf8(REQUEST).unwrap())));
@@ -461,8 +449,7 @@ mod active {
         // its connection. The producer must remain active either way.
         let _ = connection.await.unwrap();
         server.drain();
-        let finish =
-            super::super::super::service::finish_connections(tokio::task::JoinSet::new(), &state);
+        let finish = crate::service::finish_connections(tokio::task::JoinSet::new(), &state);
         tokio::pin!(finish);
         std::future::poll_fn(|cx| {
             assert!(finish.as_mut().poll(cx).is_pending());

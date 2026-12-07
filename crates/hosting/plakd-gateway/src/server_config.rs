@@ -9,14 +9,14 @@ use serde::Deserialize;
 
 use super::address::{self, AddressError};
 use super::io_file::write_private;
-use crate::home::paths::{self, PlakPaths};
+use plakd_accounts::home::SecretHome;
 
 // Separate caps preserve Unix local-admin capacity under TCP load.
 pub(super) const MAX_UNIX_CONNECTIONS: u32 = 256;
 pub(super) const MAX_TCP_CONNECTIONS: u32 = 256;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ServerConfig {
+pub struct ServerConfig {
     pub socket: PathBuf,
     pub listen_tcp: Option<SocketAddr>,
     pub state_root: PathBuf,
@@ -41,19 +41,19 @@ struct File {
 }
 
 impl ServerConfig {
-    pub(crate) fn path(home: &PlakPaths) -> PathBuf {
+    pub fn path(home: &dyn SecretHome) -> PathBuf {
         home.home().join("gateway.toml")
     }
 
-    pub(crate) fn gateway_dir(home: &PlakPaths) -> PathBuf {
+    pub fn gateway_dir(home: &dyn SecretHome) -> PathBuf {
         home.home().join("gateway")
     }
 
-    pub(crate) fn load(home: &PlakPaths) -> Result<Self, String> {
+    pub fn load(home: &dyn SecretHome) -> Result<Self, String> {
         Self::load_with_socket(home, default_socket(home))
     }
 
-    pub(crate) fn load_with_socket(home: &PlakPaths, default: PathBuf) -> Result<Self, String> {
+    pub fn load_with_socket(home: &dyn SecretHome, default: PathBuf) -> Result<Self, String> {
         let path = Self::path(home);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -63,8 +63,8 @@ impl ServerConfig {
         Self::parse_with_socket(&text, default)
     }
 
-    #[cfg(test)]
-    pub(crate) fn parse(home: &PlakPaths, text: &str) -> Result<Self, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn parse(home: &dyn SecretHome, text: &str) -> Result<Self, String> {
         Self::parse_with_socket(text, default_socket(home))
     }
 
@@ -100,7 +100,7 @@ impl ServerConfig {
         };
         let state_root = match file.state_root {
             Some(value) => absolute("state_root", &value)?,
-            None => paths::application_state_home()?,
+            None => plakd_accounts::application_state_home()?,
         };
         let audit_retention_days = file.audit_retention_days.unwrap_or(30);
         if !(1..=365).contains(&audit_retention_days) {
@@ -142,8 +142,8 @@ impl ServerConfig {
     /// The store the host opens. A configured root must be those exact bytes:
     /// Codex and SuperGrok hash the slot path, so canonicalization, a symlink
     /// spelling or a trailing slash is a different credential.
-    pub(crate) fn require_host_state_root(state_root: &Path) -> Result<(), String> {
-        let host = paths::application_state_home()?;
+    pub fn require_host_state_root(state_root: &Path) -> Result<(), String> {
+        let host = plakd_accounts::application_state_home()?;
         if state_root.as_os_str().as_encoded_bytes() != host.as_os_str().as_encoded_bytes() {
             return Err(format!(
                 "gateway state_root {} is not the host state home {}; the gateway adopts that path exactly, with no canonicalization",
@@ -155,7 +155,7 @@ impl ServerConfig {
     }
 
     /// Writes a fresh file. Refuses to replace one that already exists.
-    pub(crate) fn init(home: &PlakPaths, listen_tcp: Option<SocketAddr>) -> Result<Self, String> {
+    pub fn init(home: &dyn SecretHome, listen_tcp: Option<SocketAddr>) -> Result<Self, String> {
         let path = Self::path(home);
         if path.exists() {
             return Err(format!(
@@ -194,8 +194,8 @@ fn render(config: &ServerConfig) -> String {
     body
 }
 
-pub(crate) fn default_socket(home: &PlakPaths) -> PathBuf {
-    if let Some(runtime) = crate::environment::xdg_runtime_dir() {
+pub fn default_socket(home: &dyn SecretHome) -> PathBuf {
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
         if runtime.is_absolute() {
             return runtime.join("plak/gateway.sock");
         }
@@ -213,20 +213,20 @@ fn address_message(error: AddressError) -> String {
     error.0.to_owned()
 }
 
-pub(crate) fn callers_path(home: &PlakPaths) -> PathBuf {
+pub fn callers_path(home: &dyn SecretHome) -> PathBuf {
     ServerConfig::gateway_dir(home).join("callers.json")
 }
 
-pub(crate) fn flags_path(home: &PlakPaths) -> PathBuf {
+pub fn flags_path(home: &dyn SecretHome) -> PathBuf {
     ServerConfig::gateway_dir(home).join("flags.json")
 }
 
-pub(crate) fn audit_dir(home: &PlakPaths) -> PathBuf {
+pub fn audit_dir(home: &dyn SecretHome) -> PathBuf {
     ServerConfig::gateway_dir(home).join("audit")
 }
 
 /// The running service's audit-failure count, for `plakd gateway status`.
-pub(crate) fn audit_failures_path(home: &PlakPaths) -> PathBuf {
+pub fn audit_failures_path(home: &dyn SecretHome) -> PathBuf {
     ServerConfig::gateway_dir(home).join("audit-failures")
 }
 

@@ -582,7 +582,9 @@ pub fn native_subscription_failure(
         E::GatewayCustody => auth(format!(
             "the {name} login is held by the credential gateway; login, logout, consent and account changes go through its admin verbs"
         )),
-        E::GatewayUnavailable => crate::gateway::GatewayUnavailable::CustodyCall.failure(),
+        E::GatewayUnavailable => crate::gateway::GatewayUnavailable::CustodyCall
+            .failure()
+            .into(),
         E::ProcessingTierNotAdvertised(_) => CliFailure::classified(
             CliFailureKind::Usage,
             format!("{error}; run `plakd models {name}` to see the available tiers"),

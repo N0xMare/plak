@@ -6,19 +6,26 @@
 //! that one value. A config that does not read or parse is an error: it
 //! never falls back to local custody. Changing `[gateway]` needs a restart.
 
-use std::path::{Path, PathBuf};
+#[cfg(all(test, feature = "test-support", feature = "web"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use plakous::gateway::{GatewayCustody, GatewayEndpoint, SensitiveBytes};
 
-use super::address::GatewayAddress;
+use super::{AdminLink, GatewayAddress, GatewayUnavailable};
+use crate::CliFailure;
 use crate::home::paths::PlakPaths;
 use crate::product_config::ProductConfig;
 
 /// This process's credential custody.
 #[derive(Clone)]
 pub(crate) enum HostCustody {
-    /// Reserved for the gateway service's account worker and local unit fixtures.
+    /// Local unit fixtures only; a shipped host always names a gateway.
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(dead_code, reason = "only test fixtures hold local custody")
+    )]
     Local,
     /// Every route and account verb goes to this gateway.
     Gateway(Arc<GatewayLink>),
@@ -30,111 +37,45 @@ pub(crate) struct GatewayLink {
     custody: GatewayCustody,
 }
 
-/// Where admin verbs go. This does not connect.
-pub(crate) struct AdminLink {
-    pub(crate) address: GatewayAddress,
-    key: Option<zeroize::Zeroizing<String>>,
+/// Where `plakd`'s admin verbs go: the gateway `[gateway]` names, or this
+/// home's own service on a gateway-only machine with no host config.
+pub(crate) fn admin_link_for_cli(home: &PlakPaths) -> Result<AdminLink, String> {
+    let config = ProductConfig::load_home_file(home)?;
+    match config.gateway_address {
+        Some(_) => configured_link(home, &config).map_err(|failure| failure.to_string()),
+        None => AdminLink::local(home),
+    }
 }
 
-impl AdminLink {
-    pub(super) fn local_service(address: GatewayAddress) -> Self {
-        Self { address, key: None }
-    }
-
-    /// Gateway-only machines need no host config to administer their own service.
-    pub(crate) fn for_cli(home: &PlakPaths) -> Result<Self, String> {
-        let config = ProductConfig::load_home_file(home)?;
-        match config.gateway_address {
-            Some(_) => configured_link(home, &config).map_err(|failure| failure.to_string()),
-            None => Self::local(home),
-        }
-    }
-
-    pub(super) fn local(home: &PlakPaths) -> Result<Self, String> {
-        let config = super::ServerConfig::load(home)?;
-        super::ServerConfig::require_host_state_root(&config.state_root)?;
-        Ok(Self::local_service(GatewayAddress::Unix(config.socket)))
-    }
-
-    pub(crate) fn accounts(&self) -> Result<Vec<String>, String> {
-        use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
-        match self.call(&AdminRequest::List {})? {
-            AdminResponse::Accounts { accounts } => Ok(accounts
-                .into_iter()
-                .map(|account| account.as_str().to_owned())
-                .collect()),
-            AdminResponse::Refused { refusal } => Err(format!(
-                "the gateway refused the account roster: {refusal:?}"
-            )),
-            _ => Err("the gateway answered the account roster read unexpectedly".to_owned()),
-        }
-    }
-
-    pub(crate) fn call(
-        &self,
-        request: &impl serde::Serialize,
-    ) -> Result<plakous::gateway::protocol::admin::AdminResponse, String> {
-        super::client::admin(&self.address, self.key(), request)
-            .map_err(|failure| failure.to_string())
-    }
-
-    pub(crate) fn key(&self) -> Option<&str> {
-        self.key.as_deref().map(String::as_str)
-    }
-
-    /// One subscription account's credential posture from the gateway's
-    /// admin status, in the shape an offline read has.
-    pub(crate) fn credential_status(
-        &self,
-        account: &str,
-    ) -> Result<crate::presentation::CliStatus, String> {
-        use crate::presentation::{CompatibilityState, CredentialState};
-        use plakous::gateway::protocol::facts::CredentialStatus;
-        let facts = self
-            .status(account)
-            .map_err(|error| format!("gateway: {error}"))?
-            .ok_or_else(|| format!("gateway: {account} is not a gateway account"))?;
-        let credential = match facts.credential.status {
-            CredentialStatus::SignedOut => CredentialState::SignedOut,
-            CredentialStatus::Ready => CredentialState::Ready,
-            CredentialStatus::RefreshRequired => CredentialState::RefreshRequired,
-            CredentialStatus::Refreshing => CredentialState::Refreshing,
-            CredentialStatus::Quarantined => CredentialState::Quarantined,
-            CredentialStatus::LoginRequired => CredentialState::LoginRequired,
-            CredentialStatus::ProfileChanged => CredentialState::ProfileChanged,
-            CredentialStatus::WrittenByNewerBuild => CredentialState::WrittenByNewerBuild,
-            CredentialStatus::Revoked => CredentialState::Revoked,
-        };
-        // The gateway's status rows carry no consent; the gateway refuses a
-        // dispatch that needs one, so this row reports the credential only.
-        Ok(crate::presentation::CliStatus {
-            compatibility: CompatibilityState::Current,
-            credential,
-        })
-    }
-
-    /// One account's facts from the gateway's admin status; `None` when the
-    /// gateway does not know the account.
-    pub(crate) fn status(
-        &self,
-        account: &str,
-    ) -> Result<Option<plakous::gateway::protocol::facts::AccountFacts>, String> {
-        use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
-        let gateway_account = plakous::gateway::protocol::GatewayAccount::new(account.to_owned())
-            .map_err(|error| error.to_string())?;
-        match self.call(&AdminRequest::Status {
-            accounts: vec![gateway_account],
-        })? {
-            AdminResponse::Status { rows } => Ok(rows
-                .into_iter()
-                .map(|row| row.facts)
-                .find(|facts| facts.account.as_str() == account)),
-            AdminResponse::Refused { refusal } => {
-                Err(format!("the gateway refused status: {refusal:?}"))
-            }
-            _ => Err("the gateway returned an unexpected status response".to_owned()),
-        }
-    }
+/// One subscription account's credential posture from the gateway's admin
+/// status, in the shape an offline read has.
+pub(crate) fn credential_status(
+    link: &AdminLink,
+    account: &str,
+) -> Result<crate::presentation::CliStatus, String> {
+    use crate::presentation::{CompatibilityState, CredentialState};
+    use plakous::gateway::protocol::facts::CredentialStatus;
+    let facts = link
+        .status(account)
+        .map_err(|error| format!("gateway: {error}"))?
+        .ok_or_else(|| format!("gateway: {account} is not a gateway account"))?;
+    let credential = match facts.credential.status {
+        CredentialStatus::SignedOut => CredentialState::SignedOut,
+        CredentialStatus::Ready => CredentialState::Ready,
+        CredentialStatus::RefreshRequired => CredentialState::RefreshRequired,
+        CredentialStatus::Refreshing => CredentialState::Refreshing,
+        CredentialStatus::Quarantined => CredentialState::Quarantined,
+        CredentialStatus::LoginRequired => CredentialState::LoginRequired,
+        CredentialStatus::ProfileChanged => CredentialState::ProfileChanged,
+        CredentialStatus::WrittenByNewerBuild => CredentialState::WrittenByNewerBuild,
+        CredentialStatus::Revoked => CredentialState::Revoked,
+    };
+    // The gateway's status rows carry no consent; the gateway refuses a
+    // dispatch that needs one, so this row reports the credential only.
+    Ok(crate::presentation::CliStatus {
+        compatibility: CompatibilityState::Current,
+        credential,
+    })
 }
 
 impl std::fmt::Debug for HostCustody {
@@ -177,8 +118,7 @@ impl HostCustody {
             GatewayAddress::Tcp(addr) => GatewayEndpoint::Tcp(*addr),
         };
         let relay_key = admin
-            .key
-            .as_ref()
+            .key()
             .map(|text| SensitiveBytes::new(text.as_bytes().to_vec()));
         let custody = GatewayCustody::connect(endpoint, relay_key, credential_headers)
             .map_err(|error| format!("credential gateway: {error}"))?;
@@ -188,7 +128,7 @@ impl HostCustody {
     pub(crate) fn require_reachable(&self) -> crate::CliResult<()> {
         let link = self
             .admin()
-            .ok_or_else(|| GatewayUnavailable::MissingAddress.failure())?;
+            .ok_or_else(|| CliFailure::from(GatewayUnavailable::MissingAddress.failure()))?;
         let reply = super::client::versions(&link.address, link.key())?;
         super::client::supported_version(&reply)?;
         Ok(())
@@ -235,7 +175,7 @@ impl HostCustody {
             .await
             .map_err(|error| match error {
                 CustodyError::Unavailable => {
-                    GatewayUnavailable::Unreachable(&link.admin.address).failure()
+                    CliFailure::from(GatewayUnavailable::Unreachable(&link.admin.address).failure())
                 }
                 error => CliFailure::classified(
                     CliFailureKind::Auth,
@@ -308,70 +248,11 @@ fn configured_link(home: &PlakPaths, config: &ProductConfig) -> crate::CliResult
     let text = config
         .gateway_address
         .as_deref()
-        .ok_or_else(|| GatewayUnavailable::MissingAddress.failure())?;
+        .ok_or_else(|| CliFailure::from(GatewayUnavailable::MissingAddress.failure()))?;
     let address = super::address::parse(text, config.gateway_allow_non_tailnet)
         .map_err(|error| format!("gateway.address: {error}"))?;
     let key = caller_key(home, &address, config.gateway_key_file.as_deref())?;
-    Ok(AdminLink { address, key })
-}
-
-pub(crate) enum GatewayUnavailable<'a> {
-    MissingAddress,
-    Unreachable(&'a GatewayAddress),
-    CustodyCall,
-}
-
-impl GatewayUnavailable<'_> {
-    pub(crate) fn failure(&self) -> crate::CliFailure {
-        crate::CliFailure::classified(crate::CliFailureKind::GatewayUnavailable, self.to_string())
-    }
-}
-
-impl std::fmt::Display for GatewayUnavailable<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("gateway_unavailable: ")?;
-        match self {
-            Self::MissingAddress => formatter.write_str(
-                "set [gateway] address and start the service; run `plakd gateway install` for a local gateway",
-            ),
-            Self::CustodyCall => formatter.write_str(
-                "the configured gateway did not answer; start its service (run `plakd gateway install` if the local service is absent)",
-            ),
-            Self::Unreachable(address @ GatewayAddress::Unix(_)) => write!(
-                formatter,
-                "cannot reach {}; start the gateway service (install it with `plakd gateway install` if absent)",
-                address.label(),
-            ),
-            Self::Unreachable(address @ GatewayAddress::Tcp(_)) => write!(
-                formatter,
-                "cannot reach {}; start the gateway service on that machine",
-                address.label(),
-            ),
-        }
-    }
-}
-
-/// False means a Unix listener is not yet advertised; a different socket is a refusal.
-pub(crate) fn verify_holder(address: &GatewayAddress, state_home: &Path) -> Result<bool, String> {
-    let GatewayAddress::Unix(socket) = address else {
-        return Ok(true);
-    };
-    let lock = super::holder::lock_path(state_home);
-    match super::holder::advertised_socket(&lock) {
-        Ok(Some(found)) if &found == socket => Ok(true),
-        Ok(Some(found)) => Err(format!(
-            "the gateway holding {} serves {}, not the configured {}; point [gateway] address at that socket or set gateway.toml socket and state_root for this home",
-            lock.display(),
-            found.display(),
-            socket.display(),
-        )),
-        Ok(None) => Ok(false),
-        Err(error) if super::holder::is_busy(&error) => Ok(false),
-        Err(error) => Err(format!(
-            "cannot read the credential holder at {}: {error}",
-            lock.display()
-        )),
-    }
+    Ok(AdminLink::new(address, key))
 }
 
 /// The caller key a gateway call presents. A unix gateway gets a key only
@@ -388,7 +269,7 @@ fn caller_key(
         (GatewayAddress::Tcp(_), None) => home.secrets_dir().join("gateway.key"),
         (GatewayAddress::Unix(_), None) => return Ok(None),
     };
-    super::read_key_file(&path)
+    plakd_gateway::read_key_file(&path)
         .map(Some)
         .map_err(|error| format!("gateway caller key {}: {error}", path.display()))
 }

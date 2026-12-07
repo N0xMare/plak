@@ -5,14 +5,26 @@ use std::sync::Arc;
 use plakous::api_key::{ApiKey, CredentialProviderTag};
 use plakous::gateway::custody::CustodySlot;
 use plakous::gateway::custody::{
-    CustodyError, IdentityDigest, KeyHeaderForm, KeyInjection, KeySource as CustodyKeySource,
-    LocalKey, LocalKeyCustodian, LocalKeyStore, UpstreamPin,
+    CustodyError, KeyHeaderForm, KeyInjection, KeySource as CustodyKeySource, LocalKey,
+    LocalKeyCustodian, LocalKeyStore, UpstreamPin,
 };
 use plakous::gateway::server::LocalCustody;
 use plakous::subscriptions::{NativeSubscriptions, SubscriptionPaths};
 
-use crate::home::paths::PlakPaths;
-use crate::home::secrets::{self, KeySource};
+use plakd_accounts::home::AccountHome;
+use plakd_accounts::secrets::{self, KeySource};
+use plakous::gateway::protocol::GatewayAccount;
+
+/// Custody a host adds beside the home's API keys and subscription logins,
+/// such as a configured compatible endpoint whose binding lives in the
+/// host's own configuration.
+pub trait CustodyExtension: Send + Sync {
+    /// Registers this custody on the service's.
+    fn register(&self, custody: LocalCustody) -> LocalCustody;
+
+    /// Whether relay and facts for `account` come from this custody.
+    fn custodies(&self, account: &GatewayAccount) -> bool;
+}
 
 /// One API-key kind the gateway relays, with its pin table.
 struct CustodiedKeyKind {
@@ -26,9 +38,10 @@ struct CustodiedKeyKind {
 /// API-key custody over `home`'s key files and environment, for gateway
 /// process `instance`.
 pub(crate) fn local_custody(
-    home: &PlakPaths,
+    home: &AccountHome,
     instance: plakous::gateway::protocol::UuidText,
     state_root: &std::path::Path,
+    extension: Option<&dyn CustodyExtension>,
 ) -> LocalCustody {
     let store = Arc::new(HomeKeyStore { home: home.clone() });
     let custodian: Arc<dyn plakous::gateway::custody::CredentialCustodian> =
@@ -37,39 +50,25 @@ pub(crate) fn local_custody(
     for kind in custodied_key_kinds() {
         custody = custody.with_kind(kind.name, Arc::clone(&custodian), kind.pins);
     }
-    if let Ok(config) = crate::product_config::ProductConfig::load_home_file(home)
-        && let Some((url, binding, secret)) = config.openai_compat.pin()
-    {
-        let store = Arc::new(ConfiguredChatKey {
-            home: home.clone(),
-            secret: secret.to_owned(),
-            binding: binding.clone(),
-        });
-        let scope = IdentityDigest::derive(b"plak.configured-chat-key.v1", &[binding.as_bytes()]);
-        let custodian = Arc::new(
-            LocalKeyCustodian::new(store, configured_chat_injection).with_key_binding_scope(scope),
-        );
-        custody = custody.with_exact_post(
-            crate::openai_compat_product::ACCOUNT,
-            custodian,
-            url,
-            binding,
-            crate::openai_compat_product::HEADERS,
-        );
+    if let Some(extension) = extension {
+        custody = extension.register(custody);
     }
     register_subscriptions(custody, state_root)
 }
 
 /// Whether relay and facts for `account` come from [`local_custody`] rather
 /// than the account bridge.
-pub(crate) fn custodied(account: &plakous::gateway::protocol::GatewayAccount) -> bool {
-    account.kind() == crate::openai_compat_product::ACCOUNT
+pub(crate) fn custodied(
+    account: &GatewayAccount,
+    extension: Option<&dyn CustodyExtension>,
+) -> bool {
+    extension.is_some_and(|extension| extension.custodies(account))
         || custodied_api_key(account)
         || subscription_enabled(account.kind())
 }
 
 /// Whether `account` is an API-key kind this process relays.
-pub(crate) fn custodied_api_key(account: &plakous::gateway::protocol::GatewayAccount) -> bool {
+pub(crate) fn custodied_api_key(account: &GatewayAccount) -> bool {
     custodied_key_kinds()
         .iter()
         .any(|kind| kind.name == account.kind())
@@ -167,48 +166,7 @@ mod openrouter_kind {
 }
 
 struct HomeKeyStore {
-    home: PlakPaths,
-}
-
-struct ConfiguredChatKey {
-    home: PlakPaths,
-    secret: String,
-    binding: String,
-}
-
-fn configured_chat_injection(kind: &str) -> Option<KeyInjection> {
-    (kind == crate::openai_compat_product::ACCOUNT).then_some(KeyInjection {
-        provider: CredentialProviderTag::OpenAiCompat,
-        header: "authorization",
-        form: KeyHeaderForm::Bearer,
-    })
-}
-
-impl LocalKeyStore for ConfiguredChatKey {
-    fn key(&self, slot: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
-        if slot.as_str() != crate::openai_compat_product::ACCOUNT {
-            return Err(CustodyError::UnknownAccount);
-        }
-        let config = crate::product_config::ProductConfig::load_home_file(&self.home)
-            .map_err(|_| CustodyError::Store)?;
-        if config
-            .openai_compat
-            .pin()
-            .is_none_or(|(_, binding, _)| binding != self.binding)
-        {
-            return Ok(None);
-        }
-        secrets::read_named_secret(&self.home, &self.secret)
-            .map_err(|_| CustodyError::Store)?
-            .map(|secret| {
-                Ok(LocalKey {
-                    key: ApiKey::new(secret.expose_secret()).map_err(|_| CustodyError::Store)?,
-                    source: CustodyKeySource::File,
-                    env_var: None,
-                })
-            })
-            .transpose()
-    }
+    home: AccountHome,
 }
 
 impl LocalKeyStore for HomeKeyStore {

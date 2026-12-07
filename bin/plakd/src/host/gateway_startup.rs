@@ -5,9 +5,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{self, Instant};
 
-use crate::CliResult;
 use crate::gateway::client;
 use crate::gateway::{GatewayAddress, GatewayUnavailable, HostCustody, verify_holder};
+use crate::{CliFailure, CliResult};
 
 const STARTUP_WAIT: Duration = Duration::from_secs(3);
 const STARTUP_RETRY: Duration = Duration::from_millis(25);
@@ -16,7 +16,7 @@ const STARTUP_RETRY: Duration = Duration::from_millis(25);
 pub(super) async fn verify(custody: &HostCustody, state_home: &Path) -> CliResult<()> {
     let admin = custody
         .admin()
-        .ok_or_else(|| GatewayUnavailable::MissingAddress.failure())?;
+        .ok_or_else(|| CliFailure::from(GatewayUnavailable::MissingAddress.failure()))?;
     let address = &admin.address;
     if let GatewayAddress::Unix(socket) = address {
         wait_for_listener(socket, || verify_holder(address, state_home)).await?;
@@ -36,7 +36,7 @@ pub(super) async fn verify(custody: &HostCustody, state_home: &Path) -> CliResul
     .ok()
     .and_then(Result::ok)
     .filter(|reply| !reply.is_empty())
-    .ok_or_else(|| GatewayUnavailable::Unreachable(address).failure())?;
+    .ok_or_else(|| CliFailure::from(GatewayUnavailable::Unreachable(address).failure()))?;
     client::supported_version(&client::decode_call(client::parse_response(&reply)?)?)?;
     Ok(())
 }
@@ -77,7 +77,11 @@ async fn wait_for_listener(
         }
         time::sleep_until((now + STARTUP_RETRY).min(deadline)).await;
     }
-    Err(GatewayUnavailable::Unreachable(&GatewayAddress::Unix(socket.to_path_buf())).failure())
+    Err(
+        GatewayUnavailable::Unreachable(&GatewayAddress::Unix(socket.to_path_buf()))
+            .failure()
+            .into(),
+    )
 }
 
 #[cfg(test)]

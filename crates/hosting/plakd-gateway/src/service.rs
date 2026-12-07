@@ -24,7 +24,7 @@ use super::holder::{self, HolderLock};
 use super::io_file::ensure_private_dir;
 use super::product::ProductGateway;
 use super::server_config::{self, MAX_TCP_CONNECTIONS, MAX_UNIX_CONNECTIONS, ServerConfig};
-use crate::home::paths::PlakPaths;
+use plakd_accounts::home::AccountHome;
 
 pub(crate) struct Gateway {
     state: Arc<GatewayState>,
@@ -36,9 +36,10 @@ pub(crate) struct Gateway {
 impl Gateway {
     /// Opens the service files and takes the exclusive holder.
     pub(crate) fn open_with(
-        home: &PlakPaths,
+        home: &AccountHome,
         config: ServerConfig,
         bridge: Box<dyn AccountBridge>,
+        extension: Option<Arc<dyn super::custody::CustodyExtension>>,
     ) -> Result<Self, String> {
         let _ = ensure_private_dir(&ServerConfig::gateway_dir(home));
         let lock_path = holder::lock_path(&config.state_root);
@@ -78,7 +79,7 @@ impl Gateway {
             next_relay_id: std::sync::atomic::AtomicU64::new(1),
             relays: Mutex::new(std::collections::HashMap::new()),
         });
-        let product = Arc::new(ProductGateway::new(home, Arc::clone(&state)));
+        let product = Arc::new(ProductGateway::new(home, Arc::clone(&state), extension));
         let bound = usize::try_from(state.config.max_request_body_bytes).unwrap_or(usize::MAX);
         let server = RelayServer::new(product, upstream, state.instance.clone())
             .with_max_request_body_bytes(bound);
@@ -346,7 +347,7 @@ mod tests {
     impl AccountBridge for HeldCall {
         fn call(
             &mut self,
-            _caller: &super::super::auth::Principal,
+            _caller: &crate::auth::Principal,
             _scopes: Option<&plakous::gateway::protocol::scope::ScopeSet>,
             _request: AdminRequest,
         ) -> AdminResponse {
@@ -390,12 +391,12 @@ mod tests {
             assert!(response.contains(r#""code":"busy""#), "{response}");
         }
         tokio::time::timeout(Duration::from_secs(10), async {
-            let (_temp, home) = PlakPaths::isolated_test_home();
-            let mut state = super::super::tests::state_for(&home);
+            let (_temp, home) = crate::tests::home();
+            let mut state = crate::tests::state_for(&home);
             Arc::get_mut(&mut state).unwrap().config.listen_tcp =
                 Some("127.0.0.1:0".parse().unwrap());
             let server = RelayServer::new(
-                Arc::new(ProductGateway::new(&home, Arc::clone(&state))),
+                Arc::new(ProductGateway::new(&home, Arc::clone(&state), None)),
                 plakous::gateway::server::http1_upstream().unwrap(),
                 state.instance.clone(),
             );
@@ -447,8 +448,8 @@ mod tests {
 
         use tokio::io::AsyncWriteExt as _;
 
-        let (_temp, home) = PlakPaths::isolated_test_home();
-        let mut state = super::super::tests::state_for(&home);
+        let (_temp, home) = crate::tests::home();
+        let mut state = crate::tests::state_for(&home);
         Arc::get_mut(&mut state).unwrap().config.listen_tcp = Some("127.0.0.1:0".parse().unwrap());
         let (started, entered) = tokio::sync::oneshot::channel();
         let (started_sync, entered_sync) = mpsc::channel();
@@ -462,7 +463,7 @@ mod tests {
             started.send(()).unwrap();
         });
         let server = RelayServer::new(
-            Arc::new(ProductGateway::new(&home, Arc::clone(&state))),
+            Arc::new(ProductGateway::new(&home, Arc::clone(&state), None)),
             plakous::gateway::server::http1_upstream().unwrap(),
             state.instance.clone(),
         );
@@ -597,7 +598,7 @@ mod tests {
         .unwrap();
         let call = std::thread::spawn(move || {
             worker.call(
-                &crate::gateway::auth::Principal::LocalAdmin,
+                &crate::auth::Principal::LocalAdmin,
                 None,
                 AdminRequest::List {},
             )

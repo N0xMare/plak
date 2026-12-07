@@ -1618,6 +1618,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plak-gateway"
+version = "0.0.5"
+dependencies = [
+ "clap",
+ "plakd-accounts",
+ "plakd-gateway",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "plak-runner"
 version = "0.0.5"
 dependencies = [
@@ -1645,6 +1656,7 @@ dependencies = [
  "nix",
  "plakd-accounts",
  "plakd-core",
+ "plakd-gateway",
  "plakd-runner",
  "plakd-wire-types",
  "plakous",
@@ -1723,6 +1735,7 @@ dependencies = [
  "image",
  "nix",
  "plakd-accounts",
+ "plakd-gateway",
  "plakd-runner",
  "plakd-wire-types",
  "plakous",
@@ -1752,6 +1765,29 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "plakd-gateway"
+version = "0.0.5"
+dependencies = [
+ "getrandom 0.4.3",
+ "jiff",
+ "plakd-accounts",
+ "plakous",
+ "plakous-host-protocol",
+ "plakous-offline-crash-harness",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
  "uuid",
  "zeroize",
 ]

@@ -40,8 +40,9 @@ no product handlers, configuration, persistence or runtime authority.
 The `plakd` binary package owns product policy and composition. Its
 repository-only `plakd-core` dependency owns hosted execution, the agent
 tree and its store; its `plakd-runner` dependency owns the runner machine and
-the `git`/`jj` workspaces it serves; `plakd-accounts` owns account identity
-and the home's secret files, shared by all three. The core consumes the facade, host protocol and
+the `git`/`jj` workspaces it serves; its `plakd-gateway` dependency owns the
+credential gateway service; `plakd-accounts` owns account identity and the
+home's secret files, shared by all of them. The core consumes the facade, host protocol and
 `plakd-wire-types` (the hosted settings document), selects image normalization
 directly (chapter 06 §3), and never depends on the binary package. Neither
 product library supplies a supported Rust API.
@@ -126,11 +127,13 @@ classes and directory policy.
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
-| `plakd-accounts` | `crates/hosting/plakd-accounts` | `host` | Account identity (`AccountRef`, `Vertical`) and its admission errors, the product and state homes, no-follow private secret reads and, under `api-keys`, the home's API-key store and named secret shelves; portable identity, native files; no provider, subscription login, Code Mode or agent tree |
+| `plakd-accounts` | `crates/hosting/plakd-accounts` | `host` | Account identity (`AccountRef`, `Vertical`) and its admission errors, the product and state homes, no-follow private secret reads and, under `api-keys`, the home's API-key store and named secret shelves, and under `usage`, the Usage projection of one native subscription allowance read; portable identity, native files; no provider, subscription login, Code Mode or agent tree |
 | `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native daemon serve and ssh bridge, edge uplink, operator-terminal admission and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
+| `plakd-gateway` | `crates/hosting/plakd-gateway` | `host` | The credential gateway service: holder lock, Unix and TCP listeners, caller keys and scopes, the kill switch, audit, local API-key and subscription custody with an optional host custody extension, the account worker, the service verbs and the account admin verbs; no runner, Code Mode, agent tree or product configuration |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator over `plakd-runner`'s workspace operations, agent tree and its persistence, product session rows, intents and projections, hosted settings admission, wire v14 session handlers and the session directory |
 | `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, native product store files and admission, the telemetry store, and the composition root |
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `edge-key`, `ps`, `status`; links no provider or Code Mode crate |
+| `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts `plakd gateway`'s group word; links no runner or Code Mode crate |
 | `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
 | `plakous-codex-code-mode-protocol` | `crates/plakous/vendor/codex-code-mode-protocol` | `vendor` | Pinned Codex prompt and schema renderer |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
@@ -140,7 +143,8 @@ classes and directory policy.
 Code Mode evaluators are not workspace crates: the facade links the pinned
 djs (JavaScript and TypeScript) and micro-monty (Python) git dependencies
 in process under `codemode`. The product ships `plakd`; runner machines may
-run the standalone `plak-runner` instead.
+run the standalone `plak-runner`, and credential gateway machines the
+standalone `plak-gateway`, instead.
 
 The facade's private `composition::cell::codex_exec` consumes the reviewed vendor snapshot at
 `crates/plakous/vendor/codex-code-mode-protocol`, packaged as

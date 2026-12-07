@@ -207,6 +207,8 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "runner", "plakous-runner/native"),
     ("plakd", "test-support", "plakous-host-protocol/test-support"),
     ("plakd", "test-support", "plakd-core/test-support"),
+    ("plakd", "test-support", "plakd-gateway/test-support"),
+    ("plakd-gateway", "test-support", "plakous/test-support"),
     ("plakd", "maintainer", "plakd-core/maintainer"),
     ("plakd-core", "test-support", "plakd-runner/test-support"),
     ("plakd-core", "test-support", "plakous/test-support"),

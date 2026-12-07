@@ -1,15 +1,13 @@
 //! Allowance reads return the held account's usage observation. API-key kinds
 //! other than OpenRouter have no provider allowance endpoint.
 
-use crate::hosted::subscription_usage::{VerticalObservation, project_limits};
+use plakd_accounts::AccountRef;
+use plakd_accounts::home::AccountHome;
 use plakous::gateway::protocol::admin::AdminResponse;
 use plakous::gateway::protocol::{BoundedText, GatewayAccount};
 use plakous::model::{SubscriptionUsageRead, SubscriptionUsageUnavailable, Timestamp};
-use plakous_host_protocol::views::presentation::SessionLedgerView;
 
-use crate::home::paths::PlakPaths;
-
-pub(super) async fn read(home: &PlakPaths, account: &GatewayAccount) -> AdminResponse {
+pub(super) async fn read(home: &AccountHome, account: &GatewayAccount) -> AdminResponse {
     if account.kind() == "openrouter" {
         return openrouter::read(home, account).await;
     }
@@ -29,19 +27,16 @@ pub(super) fn subscription(account: &GatewayAccount, read: SubscriptionUsageRead
     let (observed_at, view, unavailable) = match read {
         SubscriptionUsageRead::Snapshot(ref snapshot) => {
             let observed_at = unix_ms(snapshot.observed_at());
-            let Some(vertical) =
-                crate::commands::usage::usage_vertical_for_account(account.as_str())
+            let Some(vertical) = account
+                .as_str()
+                .parse::<AccountRef>()
+                .ok()
+                .and_then(|parsed| plakd_accounts::usage::usage_vertical(&parsed))
             else {
                 return not_observed(account);
             };
-            let view = project_limits(
-                [(vertical, VerticalObservation::Native(read))],
-                SessionLedgerView::default(),
-            )
-            .verticals
-            .into_iter()
-            .find(|view| view.vertical.account() == account.as_str())
-            .and_then(|view| serde_json::to_value(view).ok());
+            let view =
+                serde_json::to_value(plakd_accounts::usage::project_native(vertical, &read)).ok();
             let unavailable = view.is_none().then(|| bounded("unavailable")).flatten();
             (observed_at, view, unavailable)
         }
@@ -100,20 +95,20 @@ fn bounded(text: &str) -> Option<BoundedText<64>> {
 mod openrouter {
     use std::sync::Arc;
 
-    use super::{GatewayAccount, PlakPaths, bounded, not_observed, unix_ms};
+    use super::{AccountHome, AccountRef, GatewayAccount, bounded, not_observed, unix_ms};
     use plakous::gateway::protocol::admin::AdminResponse;
     use plakous::openrouter::{OpenRouterChatClient, OpenRouterRetentionPolicy};
 
-    pub(super) async fn read(home: &PlakPaths, account: &GatewayAccount) -> AdminResponse {
+    pub(super) async fn read(home: &AccountHome, account: &GatewayAccount) -> AdminResponse {
         let Some(parsed) = account
             .as_str()
-            .parse::<crate::hosted::account::AccountRef>()
+            .parse::<AccountRef>()
             .ok()
-            .filter(|parsed| parsed.vertical() == crate::hosted::account::Vertical::OpenRouter)
+            .filter(|parsed| parsed.vertical() == plakd_accounts::Vertical::OpenRouter)
         else {
             return not_observed(account);
         };
-        let Some(value) = crate::home::secrets::resolve_api_key(home, account.as_str())
+        let Some(value) = plakd_accounts::secrets::resolve_api_key(home, account.as_str())
             .ok()
             .flatten()
         else {

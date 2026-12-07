@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 
-pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
+pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700);
     builder.create(path)?;
@@ -23,7 +23,7 @@ pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+pub fn private_file(path: &Path) -> io::Result<File> {
     let fd = open(
         path,
         OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -52,7 +52,7 @@ pub(crate) fn private_file(path: &Path) -> io::Result<File> {
 /// Atomically replaces `path` with `bytes` at mode 0600 via a randomized
 /// exclusive temporary file (`O_CREAT | O_EXCL | O_NOFOLLOW`), syncing both
 /// the file and its parent directory.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());

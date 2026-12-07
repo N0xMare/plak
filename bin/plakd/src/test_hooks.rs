@@ -56,30 +56,6 @@ fn soak_enqueue() -> bool {
     requested() && std::env::var_os("PLAK_TEST_SOAK_ENQUEUE").is_some_and(|value| value == "1")
 }
 
-pub(crate) fn gateway_loopback_anthropic<S: plakous::gateway::server::GatewayService>(
-    server: plakous::gateway::server::RelayServer<S>,
-) -> Result<plakous::gateway::server::RelayServer<S>, String> {
-    let Some(port) = hook_environment("PLAK_TEST_GATEWAY_ANTHROPIC_PORT") else {
-        return Ok(server);
-    };
-    let port = port
-        .to_str()
-        .and_then(|value| value.parse().ok())
-        .ok_or("invalid test gateway Anthropic port")?;
-    plakous_offline_crash_harness::with_gateway_loopback(server, "https://api.anthropic.com", port)
-        .map_err(|error| error.to_string())
-}
-
-pub(crate) fn gateway_bound_port(port: u16) -> Result<(), String> {
-    use std::io::Write as _;
-
-    if let Some(path) = hook_environment("PLAK_TEST_GATEWAY_BOUND_PORT_FILE") {
-        let mut file = std::fs::File::create_new(path).map_err(|error| error.to_string())?;
-        writeln!(file, "{port}").map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
 #[cfg(feature = "web")]
 pub(crate) mod host_lifecycle;
 

@@ -14,13 +14,13 @@ const TAILNET_V6_SHIFT: u32 = 80;
 
 /// Where a gateway client connects, or where the service listens.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum GatewayAddress {
+pub enum GatewayAddress {
     Unix(PathBuf),
     Tcp(SocketAddr),
 }
 
 impl GatewayAddress {
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         match self {
             Self::Unix(path) => format!("unix:{}", path.display()),
             Self::Tcp(addr) => format!("tcp:{addr}"),
@@ -30,7 +30,7 @@ impl GatewayAddress {
 
 /// Why an address was refused. The text names the rule, never a credential.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AddressError(pub(crate) &'static str);
+pub struct AddressError(pub &'static str);
 
 impl std::fmt::Display for AddressError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -39,7 +39,7 @@ impl std::fmt::Display for AddressError {
 }
 
 /// Parses `unix:<absolute path>` or `tcp:<ip>:<port>`.
-pub(crate) fn parse(text: &str, allow_non_tailnet: bool) -> Result<GatewayAddress, AddressError> {
+pub fn parse(text: &str, allow_non_tailnet: bool) -> Result<GatewayAddress, AddressError> {
     if let Some(path) = text.strip_prefix("unix:") {
         return unix_path(path).map(GatewayAddress::Unix);
     }
@@ -71,7 +71,7 @@ fn unix_path(path: &str) -> Result<PathBuf, AddressError> {
 
 /// Loopback and the tailnet are always admitted. Any other unicast address
 /// needs `allow_non_tailnet`. The unspecified addresses are refused either way.
-pub(crate) fn admit_ip(ip: IpAddr, allow_non_tailnet: bool) -> Result<(), AddressError> {
+pub fn admit_ip(ip: IpAddr, allow_non_tailnet: bool) -> Result<(), AddressError> {
     if ip.is_unspecified() {
         return Err(AddressError(
             "a gateway tcp address cannot be a wildcard bind",
@@ -85,7 +85,7 @@ pub(crate) fn admit_ip(ip: IpAddr, allow_non_tailnet: bool) -> Result<(), Addres
     ))
 }
 
-pub(crate) fn is_tailnet(ip: IpAddr) -> bool {
+pub fn is_tailnet(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => u32::from(v4) & TAILNET_V4_MASK == TAILNET_V4,
         IpAddr::V6(v6) => u128::from(v6) >> TAILNET_V6_SHIFT == TAILNET_V6,
@@ -94,11 +94,11 @@ pub(crate) fn is_tailnet(ip: IpAddr) -> bool {
 
 /// The address is assigned on this machine. Binding a UDP socket to it is the
 /// interface check: an address in range that this host does not own fails.
-pub(crate) fn interface_has(ip: IpAddr) -> bool {
+pub fn interface_has(ip: IpAddr) -> bool {
     std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok()
 }
 
-pub(crate) fn absolute_file(path: &Path) -> Result<(), AddressError> {
+pub fn absolute_file(path: &Path) -> Result<(), AddressError> {
     if path.is_absolute() && path.to_str().is_some() {
         Ok(())
     } else {

@@ -124,51 +124,7 @@ impl Command {
 }
 
 /// `plakd gateway`.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum GatewayCommand {
-    Init {
-        tcp: Option<String>,
-    },
-    Serve,
-    Install {
-        dry_run: bool,
-    },
-    Uninstall,
-    Status {
-        dry_run: bool,
-    },
-    CallerAdd {
-        id: String,
-        sources: Vec<String>,
-        relay: Vec<String>,
-        admin: Vec<String>,
-        key_out: Option<PathBuf>,
-    },
-    CallerList,
-    CallerRemove {
-        id: String,
-    },
-    CallerRotate {
-        id: String,
-    },
-    Disable {
-        account: Option<String>,
-        caller: Option<String>,
-        cut: bool,
-    },
-    Enable {
-        account: Option<String>,
-        caller: Option<String>,
-    },
-    Drain,
-    Audit {
-        since: Option<String>,
-        caller: Option<String>,
-    },
-    Check {
-        json: bool,
-    },
-}
+pub(crate) use plakd_gateway::cli::GatewayCommand;
 
 /// Which retained heads `session check-binding` decodes (spec 02 §4.5).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

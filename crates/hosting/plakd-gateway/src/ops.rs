@@ -1,9 +1,10 @@
-//! Account verbs against today's `PlakousApplication`. Caller keys, flags and
+//! Account verbs against the gateway's [`NativeAccounts`]. Caller keys, flags and
 //! drain never come through here. Login completion for a device code is polled:
 //! the provider wait runs on the application executor, and each poll only
 //! observes it.
 
-use crate::hosted::account::AccountRef;
+use plakd_accounts::AccountRef;
+use plakd_accounts::home::AccountHome;
 use plakous::gateway::protocol::admin::{
     AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase,
     LogoutMode,
@@ -21,20 +22,13 @@ use plakous::subscriptions::{
 };
 use tokio::sync::oneshot;
 
+use super::accounts::{AccountError, LoginPrepError, LogoutError, NativeAccounts, RemoveError};
 use super::auth::Principal;
 use super::bridge::{AccountBridge, AttemptBook};
-use crate::commands::application::host::{
-    HostAccountError, logout_host_account, prepare_host_login,
-};
-use crate::commands::application::{
-    AccountOps as _, LoginOutcome, LoginResponse, PlakousApplication,
-};
-use crate::home::paths::PlakPaths;
-use crate::presentation::CredentialState;
 
 struct LiveLogin {
     method: LoginMethod,
-    pending: Option<(AccountRef, plakous::subscriptions::PendingNativeLogin)>,
+    pending: Option<plakous::subscriptions::PendingNativeLogin>,
     device: Option<DeviceLogin>,
 }
 
@@ -64,17 +58,15 @@ impl DeviceLogin {
 }
 
 pub(crate) struct OpsBridge {
-    app: PlakousApplication,
-    home: PlakPaths,
+    app: NativeAccounts,
     attempts: AttemptBook<LiveLogin>,
     instance: UuidText,
 }
 
 impl OpsBridge {
-    pub(crate) fn new(app: PlakousApplication, home: PlakPaths, instance: UuidText) -> Self {
+    pub(crate) fn new(app: NativeAccounts, instance: UuidText) -> Self {
         Self {
             app,
-            home,
             attempts: AttemptBook::new(),
             instance,
         }
@@ -91,7 +83,7 @@ impl OpsBridge {
         // An API-key account has no login state: it is ready exactly when a
         // key resolves.
         let (status, key) = if parsed.vertical().is_api() {
-            let key = key_facts(account.as_str(), &self.home)?;
+            let key = key_facts(account.as_str(), self.app.home())?;
             let status = match key.source {
                 KeySource::Environment | KeySource::File => CredentialStatus::Ready,
                 KeySource::Missing => CredentialStatus::SignedOut,
@@ -251,50 +243,43 @@ impl OpsBridge {
     /// Whether the slot holds a login: anything but signed out or revoked.
     /// A record this build cannot read counts as signed in.
     fn signed_in(&mut self, account: &AccountRef) -> bool {
-        self.app.offline_status(account).map_or(true, |status| {
-            !matches!(
-                status.credential,
-                CredentialState::SignedOut | CredentialState::Revoked
-            )
-        })
+        self.app
+            .offline_status(account)
+            .map_or(true, super::accounts::OfflineStatus::signed_in)
     }
 
     fn key_set(&mut self, account: &GatewayAccount, secret: &str) -> AdminResponse {
-        if let Some(variable) = crate::home::secrets::overriding_env_var(account.as_str()) {
+        if let Some(variable) = plakd_accounts::secrets::overriding_env_var(account.as_str()) {
             return match BoundedText::new(variable.to_owned()) {
                 Ok(variable) => refused(AdminRefusal::EnvironmentOverride { variable }),
                 Err(_) => refused(AdminRefusal::Unavailable {}),
             };
         }
-        match crate::home::secrets::set_api_key(
-            &self.home,
+        if !plakd_accounts::secrets::is_api_key_account(account.as_str()) {
+            return refused(AdminRefusal::WrongAccountClass {});
+        }
+        match plakd_accounts::secrets::set_api_key(
+            self.app.home(),
             account.as_str(),
             zeroize::Zeroizing::new(secret.to_owned()),
         ) {
             Ok(()) => changed(account.clone(), None),
-            Err(error) => {
-                let text = error.to_string();
-                if text.contains("not an API-key account") {
-                    refused(AdminRefusal::WrongAccountClass {})
-                } else {
-                    refused(AdminRefusal::ProviderRejected {})
-                }
-            }
+            Err(_) => refused(AdminRefusal::ProviderRejected {}),
         }
     }
 
     fn key_clear(&mut self, account: &GatewayAccount) -> AdminResponse {
-        if let Some(variable) = crate::home::secrets::overriding_env_var(account.as_str()) {
+        if let Some(variable) = plakd_accounts::secrets::overriding_env_var(account.as_str()) {
             return match BoundedText::new(variable.to_owned()) {
                 Ok(variable) => refused(AdminRefusal::EnvironmentOverride { variable }),
                 Err(_) => refused(AdminRefusal::Unavailable {}),
             };
         }
-        match crate::home::secrets::clear_api_key(&self.home, account.as_str()) {
+        if !plakd_accounts::secrets::is_api_key_account(account.as_str()) {
+            return refused(AdminRefusal::WrongAccountClass {});
+        }
+        match plakd_accounts::secrets::clear_api_key(self.app.home(), account.as_str()) {
             Ok(_) => changed(account.clone(), None),
-            Err(error) if error.to_string().contains("not an API-key account") => {
-                refused(AdminRefusal::WrongAccountClass {})
-            }
             Err(_) => refused(AdminRefusal::Unavailable {}),
         }
     }
@@ -306,12 +291,10 @@ impl OpsBridge {
         if parsed.vertical().is_api() {
             return refused(AdminRefusal::WrongAccountClass {});
         }
-        match logout_host_account(&mut self.app, &parsed, mode == LogoutMode::Local) {
+        match self.app.logout(&parsed, mode == LogoutMode::Local) {
             Ok(remain) => changed(account.clone(), remain),
-            Err(HostAccountError::Refused(_cause)) => refused(AdminRefusal::Unavailable {}),
-            Err(HostAccountError::OutcomeUnknown(_cause)) => {
-                refused(AdminRefusal::OutcomeUnknown {})
-            }
+            Err(LogoutError::Refused(_)) => refused(AdminRefusal::Unavailable {}),
+            Err(LogoutError::OutcomeUnknown) => refused(AdminRefusal::OutcomeUnknown {}),
         }
     }
 
@@ -334,18 +317,11 @@ impl OpsBridge {
         let Ok(parsed) = Self::account(account) else {
             return refused(AdminRefusal::WrongAccountClass {});
         };
-        match self.app.remove_account(&parsed) {
+        match self.app.remove(&parsed) {
             Ok(()) => changed(account.clone(), None),
-            Err(error) => {
-                let text = error.to_string();
-                if text.contains("signed") {
-                    refused(AdminRefusal::AccountSignedIn {})
-                } else if text.contains("default") {
-                    refused(AdminRefusal::DefaultNotRemovable {})
-                } else {
-                    refused(AdminRefusal::Unavailable {})
-                }
-            }
+            Err(RemoveError::SignedIn) => refused(AdminRefusal::AccountSignedIn {}),
+            Err(RemoveError::DefaultAccount) => refused(AdminRefusal::DefaultNotRemovable {}),
+            Err(RemoveError::Account(_)) => refused(AdminRefusal::Unavailable {}),
         }
     }
 
@@ -365,43 +341,51 @@ impl OpsBridge {
         // Captured before the login can retire an unusable record: a remote
         // admin may only re-login the account this slot held (spec 04 §2.11).
         let keep_account = !caller.is_local_admin() && self.signed_in(&parsed);
-        if let Err(error) =
-            prepare_host_login(&mut self.app, &parsed, notice_revision, replace_newer)
+        if let Err(error) = self
+            .app
+            .prepare_login(&parsed, notice_revision, replace_newer)
         {
             self.app.end_login_attempt(&parsed);
-            return refused(login_prep(error.message()));
+            return refused(login_prep(&error));
         }
-        let challenge = self.app.begin_login(&parsed, NativeLoginMode::Remote);
+        let pending = self.app.begin_login(&parsed, NativeLoginMode::Remote);
         self.app.end_login_attempt(&parsed);
-        let Ok(mut challenge) = challenge else {
+        let Ok(mut pending) = pending else {
             return refused(AdminRefusal::ProviderRejected {});
         };
         if keep_account {
-            challenge.pending.1.keep_signed_in_account();
+            pending.keep_signed_in_account();
         }
-        let method = match challenge.completion {
+        let instructions = pending.instructions();
+        let completion = instructions.completion();
+        let authorize_url = zeroize::Zeroizing::new(instructions.verification_uri().to_owned());
+        let device_code = instructions.device_code().map(|code| {
+            (
+                zeroize::Zeroizing::new(code.user_code().to_owned()),
+                code.expires_in(),
+            )
+        });
+        let method = match completion {
             NativeLoginCompletion::DeviceCode => LoginMethod::DeviceCode,
             NativeLoginCompletion::AuthorizationCodeOrRedirectUrl => LoginMethod::Paste,
             NativeLoginCompletion::Automatic => {
                 return refused(AdminRefusal::DeviceLoginUnavailable {});
             }
         };
-        let Ok(authorize_url) = SecretText::new(zeroize::Zeroizing::new(challenge.authorize_url))
-        else {
+        let Ok(authorize_url) = SecretText::new(authorize_url) else {
             return refused(AdminRefusal::Unavailable {});
         };
-        let user_code = challenge.device_code.as_ref().and_then(|code| {
-            SecretText::new(zeroize::Zeroizing::new(code.user_code.as_str().to_owned())).ok()
-        });
-        let expires_in_ms = challenge
-            .device_code
+        let user_code = device_code
             .as_ref()
-            .map(|code| u64::try_from(code.expires_in.as_millis()).unwrap_or(0))
-            .unwrap_or(15 * 60 * 1000);
+            .and_then(|(code, _)| SecretText::new(code.clone()).ok());
+        let expires_in_ms = device_code
+            .as_ref()
+            .map_or(15 * 60 * 1000, |(_, expires_in)| {
+                u64::try_from(expires_in.as_millis()).unwrap_or(0)
+            });
         let (stored_pending, device) = if method == LoginMethod::DeviceCode {
-            let (_account, pending) = challenge.pending;
             let (tx, result) = oneshot::channel();
-            let Ok(task) = self.app.executor.block_on(async move {
+            let Ok(task) = self.app.executor().block_on(async move {
                 let task = tokio::spawn(async move {
                     let _ = tx.send(pending.complete().await);
                 });
@@ -411,7 +395,7 @@ impl OpsBridge {
             };
             (None, Some(DeviceLogin { result, task }))
         } else {
-            (Some(challenge.pending), None)
+            (Some(pending), None)
         };
         let id = match self.attempts.begin(
             caller.clone(),
@@ -447,7 +431,7 @@ impl OpsBridge {
         if found.payload.method != LoginMethod::Paste {
             return refused(AdminRefusal::PasteInvalid {});
         }
-        let Some((_, pending)) = &found.payload.pending else {
+        let Some(pending) = &found.payload.pending else {
             return refused(AdminRefusal::AttemptUnknown {});
         };
         if pending.validate_remote_input(pasted).is_err() {
@@ -459,15 +443,9 @@ impl OpsBridge {
         let Some(pending) = found.payload.pending else {
             return refused(AdminRefusal::AttemptUnknown {});
         };
-        match self
-            .app
-            .finish_login(pending, LoginResponse::Pasted(pasted))
-        {
-            Ok(LoginOutcome::Completed(_)) => progress(found.id, LoginPhase::Succeeded),
-            Ok(LoginOutcome::Cancelled) | Ok(LoginOutcome::TimedOut) => {
-                refused(AdminRefusal::PasteInvalid {})
-            }
-            Err(error) if replacement_refused(error.message()) => {
+        match self.app.finish_pasted(pending, pasted) {
+            Ok(_) => progress(found.id, LoginPhase::Succeeded),
+            Err(AccountError::Subscription(NativeSubscriptionError::AccountReplacementRefused)) => {
                 refused(AdminRefusal::LocalAdminRequired {})
             }
             Err(_) => refused(AdminRefusal::ProviderRejected {}),
@@ -522,28 +500,28 @@ impl OpsBridge {
     }
 }
 
-fn credential_status(state: CredentialState) -> CredentialStatus {
+/// `None` is a record this build refuses as another profile's.
+const fn credential_status(state: Option<NativeAuthStatus>) -> CredentialStatus {
     match state {
-        CredentialState::SignedOut => CredentialStatus::SignedOut,
-        CredentialState::Ready => CredentialStatus::Ready,
-        CredentialState::RefreshRequired => CredentialStatus::RefreshRequired,
-        CredentialState::Refreshing => CredentialStatus::Refreshing,
-        CredentialState::Quarantined => CredentialStatus::Quarantined,
-        CredentialState::LoginRequired => CredentialStatus::LoginRequired,
-        CredentialState::ProfileChanged => CredentialStatus::ProfileChanged,
-        CredentialState::WrittenByNewerBuild => CredentialStatus::WrittenByNewerBuild,
-        CredentialState::Revoked => CredentialStatus::Revoked,
-        CredentialState::Unsupported => CredentialStatus::LoginRequired,
+        None => CredentialStatus::ProfileChanged,
+        Some(NativeAuthStatus::SignedOut) => CredentialStatus::SignedOut,
+        Some(NativeAuthStatus::Ready) => CredentialStatus::Ready,
+        Some(NativeAuthStatus::RefreshRequired) => CredentialStatus::RefreshRequired,
+        Some(NativeAuthStatus::Refreshing) => CredentialStatus::Refreshing,
+        Some(NativeAuthStatus::Quarantined) => CredentialStatus::Quarantined,
+        Some(NativeAuthStatus::WrittenByNewerBuild) => CredentialStatus::WrittenByNewerBuild,
+        Some(NativeAuthStatus::Revoked) => CredentialStatus::Revoked,
+        Some(_) => CredentialStatus::LoginRequired,
     }
 }
 
-fn key_facts(account: &str, home: &PlakPaths) -> Result<KeyFacts, GatewayRefusal> {
-    let status =
-        crate::home::secrets::key_status(home, account).map_err(|_| GatewayRefusal::Internal {})?;
+fn key_facts(account: &str, home: &AccountHome) -> Result<KeyFacts, GatewayRefusal> {
+    use plakd_accounts::secrets::{self, KeySource as HomeKeySource};
+    let status = secrets::key_status(home, account).map_err(|_| GatewayRefusal::Internal {})?;
     let source = match status.source {
-        crate::home::secrets::KeySource::Env => KeySource::Environment,
-        crate::home::secrets::KeySource::File => KeySource::File,
-        crate::home::secrets::KeySource::Missing => KeySource::Missing,
+        HomeKeySource::Env => KeySource::Environment,
+        HomeKeySource::File => KeySource::File,
+        HomeKeySource::Missing => KeySource::Missing,
     };
     Ok(KeyFacts {
         source,
@@ -556,20 +534,12 @@ fn key_facts(account: &str, home: &PlakPaths) -> Result<KeyFacts, GatewayRefusal
     })
 }
 
-/// The store refused a login that would replace the slot's account.
-fn replacement_refused(message: &str) -> bool {
-    message.contains("account_replacement_refused")
-}
-
-fn login_prep(message: &str) -> AdminRefusal {
-    if message.contains("notice") {
-        AdminRefusal::NoticeMismatch {}
-    } else if message.contains("newer-build") {
-        AdminRefusal::WrittenByNewerBuild {}
-    } else if message.contains("inactive") {
-        AdminRefusal::Unavailable {}
-    } else {
-        AdminRefusal::ProviderRejected {}
+const fn login_prep(error: &LoginPrepError) -> AdminRefusal {
+    match error {
+        LoginPrepError::NoticeMismatch => AdminRefusal::NoticeMismatch {},
+        LoginPrepError::NewerBuild => AdminRefusal::WrittenByNewerBuild {},
+        LoginPrepError::Inactive => AdminRefusal::Unavailable {},
+        LoginPrepError::Account(_) => AdminRefusal::ProviderRejected {},
     }
 }
 
@@ -597,34 +567,10 @@ mod tests {
     use super::*;
 
     fn bridge(directory: &tempfile::TempDir) -> OpsBridge {
-        let home = PlakPaths::explicit(directory.path().join("home"));
-        let app = PlakousApplication::for_test_accounts(directory.path().join("state")).unwrap();
+        let home = AccountHome::new(directory.path().join("home"));
+        let app = NativeAccounts::open(directory.path().join("state"), home).unwrap();
         let instance = UuidText::new(uuid::Uuid::new_v4().to_string()).unwrap();
-        OpsBridge::new(app, home, instance)
-    }
-
-    /// The store's refusal reaches the admin caller as `local_admin_required`
-    /// for the default and for a named slot.
-    #[test]
-    fn a_refused_replacement_is_recognised_for_default_and_named_slots() {
-        let directory = tempfile::tempdir().unwrap();
-        let bridge = bridge(&directory);
-        for account in ["claude", "claude/work", "codex", "grok/work"] {
-            let failure = bridge.app.account_failure(
-                NativeSubscriptionError::AccountReplacementRefused,
-                &account.parse().unwrap(),
-            );
-            assert!(
-                replacement_refused(failure.message()),
-                "{account}: {}",
-                failure.message()
-            );
-        }
-        let other = bridge.app.account_failure(
-            NativeSubscriptionError::Authentication,
-            &"claude".parse().unwrap(),
-        );
-        assert!(!replacement_refused(other.message()));
+        OpsBridge::new(app, instance)
     }
 
     #[test]
@@ -634,7 +580,7 @@ mod tests {
         let (send, result) = oneshot::channel();
         let task = bridge
             .app
-            .executor
+            .executor()
             .block_on(async { tokio::spawn(std::future::pending::<()>()).abort_handle() })
             .unwrap();
         let attempt = bridge
@@ -663,5 +609,19 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut bridge = bridge(&directory);
         assert!(!bridge.signed_in(&"claude".parse().unwrap()));
+    }
+
+    /// A default account is never removed, and a removal reaches the admin
+    /// caller as its typed refusal rather than a matched message.
+    #[test]
+    fn removing_a_default_account_is_refused_as_such() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut bridge = bridge(&directory);
+        for account in ["claude", "openai"] {
+            assert_eq!(
+                bridge.remove(&GatewayAccount::new(account.to_owned()).unwrap()),
+                refused(AdminRefusal::DefaultNotRemovable {})
+            );
+        }
     }
 }

@@ -3866,6 +3866,10 @@ command, deployment protocol or inventory format.
 
 ### 4.7 `plakd gateway`
 
+The standalone `plak-gateway` runs these service verbs, with or without
+the `gateway` group word, and sends the account verbs to its own home's
+service; it installs no unit.
+
 Gateway init writes gateway.toml and creates gateway/ without opening
 credential state; the file names no key directory. Serve takes exclusive
 holder lock before listeners and publishes the Unix address only after
@@ -3882,7 +3886,7 @@ already-serving hosts to renegotiate; a serving host keeps its custody
 and negotiated version for its lifetime.
 
 The closed gateway configuration and defaults are owned by
-`bin/plakd/src/gateway/`. Unknown keys refuse; only serve, init and
+`crates/hosting/plakd-gateway/src/server_config.rs`. Unknown keys refuse; only serve, init and
 status --dry-run read it; dry run prints paths without taking the
 holder lock. Exceeding max_inflight or max_inflight_per_caller is busy.
 Buffered bodies share a separate fixed budget

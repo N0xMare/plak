@@ -20,8 +20,12 @@ orchestration modules, including the tree store, with no supported Rust API.
 The repository-only `plakd-runner` host crate owns the runner machine: its
 home, daemon, edge uplink and `git`/`jj` workspaces. `bin/plak-runner` is the
 standalone runner binary over it, with no provider or Code Mode crate.
-`plakd-accounts` owns account identity and the home's secret files, shared
-by the host, the runner and the gateway.
+`plakd-gateway` owns the credential gateway service: its listeners, caller
+keys, kill switch, audit, account worker and operator verbs.
+`bin/plak-gateway` is the standalone gateway binary over it, with no runner,
+Code Mode, agent tree or product configuration crate. `plakd-accounts` owns
+account identity and the home's secret files, shared by the host, the runner
+and the gateway.
 
 ## Dev
 

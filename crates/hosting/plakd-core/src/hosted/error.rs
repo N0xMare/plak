@@ -194,6 +194,18 @@ impl From<ReadFailure> for CliFailure {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl From<plakd_gateway::Failure> for CliFailure {
+    fn from(failure: plakd_gateway::Failure) -> Self {
+        let kind = match failure.kind() {
+            plakd_gateway::FailureKind::Other => return Self::new(failure.message()),
+            plakd_gateway::FailureKind::Auth => CliFailureKind::Auth,
+            plakd_gateway::FailureKind::GatewayUnavailable => CliFailureKind::GatewayUnavailable,
+        };
+        Self::classified(kind, failure.message())
+    }
+}
+
 impl From<plakd_runner::Failure> for CliFailure {
     fn from(failure: plakd_runner::Failure) -> Self {
         Self::new(failure.message())

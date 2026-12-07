@@ -1,0 +1,58 @@
+[package]
+name = "plakd-gateway"
+publish = false
+description = "Internal credential gateway service of plakd: listeners, caller keys, the kill switch, audit and the account worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["agent", "gateway", "credentials"]
+categories = ["development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "host"
+class = "repository-only"
+neutral = false
+
+[dependencies]
+# The custody the service holds: API-key relays, subscription logins and the
+# relay server core. No runner, Code Mode engine, session store or agent tree.
+plakous = { workspace = true, features = [
+    "anthropic", "auth", "claude", "codex", "gateway", "grok", "openai", "openrouter", "xai",
+] }
+# The allowance answer serializes the host's Usage view.
+plakous-host-protocol.workspace = true
+plakd-accounts = { workspace = true, features = ["api-keys", "usage"] }
+getrandom.workspace = true
+jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "termios"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+zeroize.workspace = true
+# The repository gate's loopback upstream for the spawned service, under
+# `test-support` only.
+plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash", optional = true }
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
+rustix = { workspace = true, features = ["pty"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+# Test hooks a spawned service reads: the gateway's loopback Anthropic
+# upstream and its bound TCP port. Never in a release build.
+test-support = ["plakous/test-support", "dep:plakous-offline-crash-harness", "dep:tempfile"]
+
+[lints]
+workspace = true

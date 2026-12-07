@@ -24,12 +24,13 @@ use super::auth::{self, Peer, Principal};
 use super::custody::{self, local_custody};
 use super::dispatch::{self, GatewayState};
 use super::http::Request;
-use crate::home::paths::PlakPaths;
+use plakd_accounts::home::AccountHome;
 
 pub(crate) struct ProductGateway {
     state: Arc<GatewayState>,
-    home: PlakPaths,
+    home: AccountHome,
     custody: Arc<plakous::gateway::server::LocalCustody>,
+    extension: Option<Arc<dyn custody::CustodyExtension>>,
 }
 
 #[derive(Clone)]
@@ -55,17 +56,27 @@ struct CallHold {
 }
 
 impl ProductGateway {
-    pub(crate) fn new(home: &PlakPaths, state: Arc<GatewayState>) -> Self {
+    pub(crate) fn new(
+        home: &AccountHome,
+        state: Arc<GatewayState>,
+        extension: Option<Arc<dyn custody::CustodyExtension>>,
+    ) -> Self {
         let custody = Arc::new(local_custody(
             home,
             state.instance.clone(),
             &state.config.state_root,
+            extension.as_deref(),
         ));
         Self {
             state,
             home: home.clone(),
             custody,
+            extension,
         }
+    }
+
+    fn custodied(&self, account: &GatewayAccount) -> bool {
+        custody::custodied(account, self.extension.as_deref())
     }
 }
 
@@ -315,7 +326,7 @@ impl ProductGateway {
             Ok(request) => request,
             Err(refusal) => return Err(refusal),
         };
-        if !accounts.iter().any(custody::custodied) {
+        if !accounts.iter().any(|account| self.custodied(account)) {
             return self
                 .forward(principal, version, Endpoint::Facts, body)
                 .await;
@@ -343,7 +354,7 @@ impl ProductGateway {
         version: u16,
         account: &GatewayAccount,
     ) -> Result<Vec<plakous::gateway::protocol::facts::AccountFacts>, GatewayRefusal> {
-        if custody::custodied(account) {
+        if self.custodied(account) {
             let reply = self
                 .custody
                 .facts(
@@ -372,7 +383,7 @@ impl ProductGateway {
             Ok(request) => request,
             Err(refusal) => return Err(refusal),
         };
-        if !custody::custodied(&request.account) {
+        if !self.custodied(&request.account) {
             return self
                 .forward(principal, version, Endpoint::Refresh, body)
                 .await;
@@ -419,7 +430,7 @@ impl ProductGateway {
                 .forward(principal, version, Endpoint::Admin, body)
                 .await;
         };
-        if !custody::custodied(account) {
+        if !self.custodied(account) {
             return self
                 .forward(principal, version, Endpoint::Admin, body)
                 .await;

@@ -25,6 +25,7 @@ doc = false
 [dependencies]
 plakd-core.workspace = true
 plakd-accounts = { workspace = true, features = ["api-keys"] }
+plakd-gateway.workspace = true
 plakd-runner.workspace = true
 plakd-wire-types.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
@@ -87,6 +88,7 @@ plakous = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true, features = ["pty", "termios", "net"] }
 plakous-offline-crash-harness = { path = "../../tests/harnesses/offline-crash" }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
+plakd-gateway = { workspace = true, features = ["test-support"] }
 portable-pty.workspace = true
 proptest = { workspace = true, features = ["std"] }
 rusqlite.workspace = true
@@ -123,6 +125,7 @@ test-support = [
     "dep:plakous-offline-crash-harness",
     "plakous-host-protocol/test-support",
     "plakd-core/test-support",
+    "plakd-gateway/test-support",
 ]
 
 [lints]

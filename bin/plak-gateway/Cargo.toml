@@ -1,0 +1,36 @@
+[package]
+name = "plak-gateway"
+publish = false
+description = "Standalone Plak credential gateway: the service holding a machine's provider logins and API keys, and its operator verbs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["agent", "gateway", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "bin"
+class = "repository-only"
+
+[[bin]]
+name = "plak-gateway"
+path = "src/main.rs"
+doc = false
+
+# Only the credential gateway: no runner, Code Mode engine, session store,
+# agent tree, product configuration or web server is in this build.
+[dependencies]
+plakd-gateway.workspace = true
+plakd-accounts.workspace = true
+clap = { workspace = true, features = ["derive"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

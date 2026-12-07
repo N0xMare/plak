@@ -12,12 +12,12 @@ use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
 use super::io_file::{ensure_private_dir, private_file};
 
 /// One held lock. Dropping it releases the kernel lock.
-pub(crate) struct HolderLock {
+pub struct HolderLock {
     file: Option<File>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HolderMode {
+pub enum HolderMode {
     Exclusive,
     #[cfg(test)]
     Shared,
@@ -40,7 +40,7 @@ impl HolderLock {
     }
 
     /// Takes the lock without waiting. `Busy` means the other mode holds it.
-    pub(crate) fn try_acquire(path: &Path, mode: HolderMode) -> io::Result<Self> {
+    pub fn try_acquire(path: &Path, mode: HolderMode) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
             ensure_private_dir(parent)?;
         }
@@ -59,12 +59,12 @@ impl HolderLock {
     }
 
     #[cfg(test)]
-    pub(crate) fn vacant() -> Self {
+    pub fn vacant() -> Self {
         Self { file: None }
     }
 
     /// Records the service socket. Only the exclusive holder writes it.
-    pub(crate) fn advertise(&self, socket: &Path) -> io::Result<()> {
+    pub fn advertise(&self, socket: &Path) -> io::Result<()> {
         let Some(file) = self.file.as_ref() else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no holder file"));
         };
@@ -84,7 +84,7 @@ impl HolderLock {
 
 /// The socket a live exclusive holder advertised, if this process cannot take
 /// the shared lock.
-pub(crate) fn advertised_socket(path: &Path) -> io::Result<Option<PathBuf>> {
+pub fn advertised_socket(path: &Path) -> io::Result<Option<PathBuf>> {
     let file = match open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -124,12 +124,12 @@ pub(crate) fn advertised_socket(path: &Path) -> io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-pub(crate) fn lock_path(state_root: &Path) -> PathBuf {
+pub fn lock_path(state_root: &Path) -> PathBuf {
     state_root.join("plak/subscriptions/.custody-holder.lock")
 }
 
 /// rustix reports a contended non-blocking flock as `WouldBlock`.
-pub(crate) fn is_busy(error: &io::Error) -> bool {
+pub fn is_busy(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::WouldBlock
         || error.raw_os_error() == Some(rustix::io::Errno::WOULDBLOCK.raw_os_error())
 }

@@ -317,6 +317,8 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd-core", "src/hosted/test_support_runner.rs"),
     ("plakd-accounts", "src/home.rs"),
     ("plakd-accounts", "src/secrets.rs"),
+    ("plakd-gateway", "src/server_config.rs"),
+    ("plakd-gateway", "src/test_hooks.rs"),
     ("plakd-runner", "src/environment.rs"),
     ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
@@ -344,6 +346,7 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/product_doctor/jj_cli.rs"),
     ("plakd", "src/product_doctor/runner_ssh.rs"),
     ("plakd", "src/terminal_application.rs"),
+    ("plakd-gateway", "src/secret_line.rs"),
     ("plakd-runner", "src/machine.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/jj.rs"),
@@ -351,6 +354,7 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
+    ("plak-gateway", "src/main.rs"),
     ("plak-runner", "src/main.rs"),
     ("plakd", "src/lib.rs"),
     ("plakd", "src/main.rs"),
@@ -363,7 +367,9 @@ INCLUDED_FILE = re.compile(
 PRODUCT_EXECUTABLES = ("plakd",)
 # Each standalone deployment binary and the crates its normal closure, under
 # its own feature resolution, must never reach: the runner machine holds no
-# provider, credential store, Code Mode engine, session store or agent tree.
+# provider, credential store, Code Mode engine, session store or agent tree;
+# the credential gateway runs no runner, Code Mode engine, session store,
+# agent tree or web host.
 CODE_MODE_ENGINE_CRATES = ("djs-core", "djs-prelude", "micro-monty")
 STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
     "plak-runner": (
@@ -372,6 +378,14 @@ STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
         "plakd-core",
         "plakd-wire-types",
         "hyper",
+        "rusqlite",
+    ),
+    "plak-gateway": (
+        *CODE_MODE_ENGINE_CRATES,
+        "plakous-runner",
+        "plakd-runner",
+        "plakd-core",
+        "plakd-wire-types",
         "rusqlite",
     ),
 }

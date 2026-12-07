@@ -1,4 +1,5 @@
 use super::*;
+use crate::gateway::verify_holder;
 use crate::shell::services::Services;
 
 fn home(directory: &tempfile::TempDir) -> PlakPaths {
@@ -53,7 +54,7 @@ fn a_unix_key_is_sent_only_from_an_explicit_owner_only_key_file() {
     let directory = tempfile::tempdir().unwrap();
     let paths = home(&directory);
     // The default key file is never sent to a unix gateway.
-    super::super::io_file::write_private(
+    plakd_gateway::io_file::write_private(
         &paths.secrets_dir().join("gateway.key"),
         b"plakgw1.host.default",
     )
@@ -188,19 +189,19 @@ fn a_unix_gateway_must_advertise_this_homes_store_at_the_configured_socket() {
     assert!(!verify_holder(address, &host_state).unwrap());
     assert!(!host_state.join("plak/subscriptions").exists());
     // A gateway holds another state root at the configured socket.
-    let other = super::super::holder::lock_path(&other_state);
-    let held = super::super::holder::HolderLock::try_acquire(
+    let other = plakd_gateway::holder::lock_path(&other_state);
+    let held = plakd_gateway::holder::HolderLock::try_acquire(
         &other,
-        super::super::holder::HolderMode::Exclusive,
+        plakd_gateway::holder::HolderMode::Exclusive,
     )
     .unwrap();
     held.advertise(&configured).unwrap();
     assert!(!verify_holder(address, &host_state).unwrap());
     // A gateway holds the host's store but serves another socket.
-    let mine = super::super::holder::lock_path(&host_state);
-    let elsewhere = super::super::holder::HolderLock::try_acquire(
+    let mine = plakd_gateway::holder::lock_path(&host_state);
+    let elsewhere = plakd_gateway::holder::HolderLock::try_acquire(
         &mine,
-        super::super::holder::HolderMode::Exclusive,
+        plakd_gateway::holder::HolderMode::Exclusive,
     )
     .unwrap();
     assert!(!verify_holder(address, &host_state).unwrap());
