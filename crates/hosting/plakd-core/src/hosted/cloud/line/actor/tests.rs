@@ -11,7 +11,7 @@ use plakous::sessions::SessionBackend;
 
 use super::*;
 use crate::hosted::cloud::line::tests::{OPERATION, TREE, create, line_id};
-use crate::hosted::cloud::sql::NativeDatabase;
+use crate::hosted::cloud::sql::{NativeDatabase, Sql as _};
 use crate::hosted::cloud::tree::TopologyTool;
 use crate::hosted::cloud::{Expectations, Receipt, Settlement};
 use crate::hosted::product::line_object;
@@ -24,6 +24,9 @@ struct FakeHost {
     flush_wakes: Cell<u32>,
     now: Cell<i64>,
     configures: Cell<u32>,
+    /// Deliveries left to fail.
+    failing: Cell<u32>,
+    delivery_failures: Cell<u32>,
 }
 
 impl LineHost for FakeHost {
@@ -66,9 +69,14 @@ impl LineHost for FakeHost {
         _: i64,
     ) -> LocalFuture<'a, std::result::Result<Vec<Delivery>, HostError>> {
         let gate = self.gate.borrow_mut().take();
+        let failing = self.failing.get();
+        self.failing.set(failing.saturating_sub(1));
         Box::pin(async move {
             if let Some(gate) = gate {
                 let _ = gate.await;
+            }
+            if failing > 0 {
+                return Err("tree unreachable".into());
             }
             self.delivered
                 .borrow_mut()
@@ -102,6 +110,15 @@ impl LineHost for FakeHost {
     fn wake_flush(&self) {
         self.flush_wakes.set(self.flush_wakes.get() + 1);
     }
+
+    fn delivery_failed(&self) -> u32 {
+        self.delivery_failures.set(self.delivery_failures.get() + 1);
+        self.delivery_failures.get()
+    }
+
+    fn delivery_settled(&self) {
+        self.delivery_failures.set(0);
+    }
 }
 
 fn actor(gate: oneshot::Receiver<()>) -> LineActor<FakeHost> {
@@ -116,6 +133,8 @@ fn actor(gate: oneshot::Receiver<()>) -> LineActor<FakeHost> {
         flush_wakes: Cell::new(0),
         now: Cell::new(100),
         configures: Cell::new(0),
+        failing: Cell::new(0),
+        delivery_failures: Cell::new(0),
     };
     let sessions = SessionBackend::memory()
         .and_then(AgentSessions::new)
@@ -151,6 +170,56 @@ fn a_dropped_flush_leaves_the_outbox_deliverable() {
     // Without the gate, delivery completes on the first poll.
     assert!(actor.flush().now_or_never().is_some());
     assert_eq!(*actor.host().delivered.borrow(), ["topology:x"]);
+}
+
+/// The head's armed redelivery delay from the host's clock.
+fn redelivery_delay(actor: &LineActor<FakeHost>) -> i64 {
+    let deadline = actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                "SELECT deadline FROM object_protocol_timer WHERE kind='redelivery'",
+                &[],
+                |row| row.i64(0),
+            )?)
+        })
+        .unwrap()
+        .unwrap();
+    deadline - actor.host().now.get()
+}
+
+#[test]
+fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let actor = actor(gate);
+    actor
+        .transaction(|protocol| {
+            super::super::topology_call(protocol, "topology:x", &TopologyTool::ListAgents, 100)
+        })
+        .unwrap();
+    actor.host().failing.set(10);
+    let mut delays = Vec::new();
+    for _ in 0..10 {
+        assert!(actor.flush().now_or_never().is_some());
+        delays.push(redelivery_delay(&actor));
+    }
+    assert_eq!(
+        delays,
+        [
+            2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000
+        ]
+    );
+    // A settled delivery resets the backoff: the next failure is fast again.
+    assert!(actor.flush().now_or_never().is_some());
+    assert!(!actor.host().delivered.borrow().is_empty());
+    actor
+        .transaction(|protocol| {
+            super::super::topology_call(protocol, "topology:y", &TopologyTool::ListAgents, 100)
+        })
+        .unwrap();
+    actor.host().failing.set(1);
+    assert!(actor.flush().now_or_never().is_some());
+    assert_eq!(redelivery_delay(&actor), 2_000);
 }
 
 #[test]

@@ -126,7 +126,11 @@ reopens without a retry hint the line settles `refused` and reports
 transient configure failure (settings read, gateway custody, discovery)
 backs off up to five minutes without counting toward that bound, and a
 wake before its retry time does not configure again; a deterministic
-configure refusal refuses the line at once. A
+configure refusal refuses the line at once. Outbox redelivery between
+objects (Line to Tree, Tree to Line, Home to Tree) retries first after 1 to
+2 s as before, then doubles per consecutive failure up to five minutes, and
+a settled delivery resets it. The count is kept in the sender's storage, so
+an object released or evicted while it waits keeps backing off. A
 reset after dispatch reopens the session, which reattaches to the gateway
 v3 response journal (spec 01 §5.5); without journal evidence the round
 settles as an abandoned model request. It is never redispatched.

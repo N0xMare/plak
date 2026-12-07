@@ -25,6 +25,61 @@ export function sqlHost(storage) {
     };
 }
 
+/** Most milliseconds between redeliveries to one destination. */
+export const REDELIVERY_CAP_MS = 300_000;
+
+/**
+ * The delay before redelivery after `failures` consecutive failures: the
+ * first retry stays as fast as before (`base` plus up to `base` of jitter),
+ * then each doubles up to five minutes, so an unreachable or refusing peer
+ * costs a few alarms an hour rather than one a second.
+ */
+export function redeliveryDelay(base, failures, random = Math.random) {
+    const doubled = base * 2 ** Math.min(Math.max(failures, 1) - 1, 16);
+    return Math.min(doubled + Math.floor(random() * base), REDELIVERY_CAP_MS);
+}
+
+const REDELIVERY_FAILURES = "plak.redelivery_failures";
+
+/**
+ * Consecutive failed deliveries per destination, in the object's key-value
+ * storage so the backoff survives eviction; a settled delivery clears its
+ * destination. Read once per activation and written only on a change.
+ */
+export class RedeliveryFailures {
+    #storage;
+    #counts;
+
+    constructor(storage) {
+        this.#storage = storage;
+    }
+
+    async #load() {
+        this.#counts ??= new Map(Object.entries(await this.#storage.get(REDELIVERY_FAILURES) ?? {}));
+        return this.#counts;
+    }
+
+    #save(counts) {
+        return counts.size ? this.#storage.put(REDELIVERY_FAILURES, Object.fromEntries(counts))
+            : this.#storage.delete(REDELIVERY_FAILURES);
+    }
+
+    /** Counts one failure for `dst`; the consecutive failures so far. */
+    async failed(dst) {
+        const counts = await this.#load();
+        const failures = (counts.get(dst) ?? 0) + 1;
+        counts.set(dst, failures);
+        await this.#save(counts);
+        return failures;
+    }
+
+    /** Clears `dst` after a settled delivery. */
+    async settled(dst) {
+        const counts = await this.#load();
+        if (counts.delete(dst)) await this.#save(counts);
+    }
+}
+
 export function alarmHost(storage) {
     return {
         get: () => storage.getAlarm(),

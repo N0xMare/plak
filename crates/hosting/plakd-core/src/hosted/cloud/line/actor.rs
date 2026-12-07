@@ -155,6 +155,24 @@ pub trait LineHost {
     /// A caller that may be dropped records its work and asks for this
     /// instead of awaiting delivery.
     fn wake_flush(&self);
+
+    /// Counts one failed outbox delivery and returns the consecutive
+    /// failures so far. The count outlives the activation: a line waiting on
+    /// its redelivery alarm is released, and the next one must back off
+    /// further, not start again.
+    fn delivery_failed(&self) -> u32;
+
+    /// Clears the failure count once a delivery settled.
+    fn delivery_settled(&self);
+}
+
+/// The delay before redelivery after `failures` consecutive failures: the
+/// first retry is as fast as before, then each doubles up to the cap.
+fn redelivery_delay_ms(failures: u32) -> i64 {
+    let (first, cap) = REDELIVERY_MS;
+    first
+        .saturating_mul(1_i64 << failures.saturating_sub(1).min(16))
+        .min(cap)
 }
 
 /// Why the line's agent could not be configured.
@@ -177,6 +195,8 @@ const OUTBOX_BATCH: u32 = 32;
 const FEED_PAGE: usize = super::FACTS_RECORDS;
 /// Bounds for the backoff after a transient seed failure.
 const SEED_RETRY_MS: (i64, i64) = (2_000, 300_000);
+/// Bounds for the backoff after consecutive failed outbox deliveries.
+const REDELIVERY_MS: (i64, i64) = (FIRST_RETRY_MS, 300_000);
 /// Session reopens one drive pass makes before waiting for the timer.
 const MAX_REOPENS: u32 = 3;
 
@@ -1006,11 +1026,14 @@ impl<H: LineHost> LineActor<H> {
                 self.retry(&tree, first)?;
                 return Ok(());
             }
+            self.host.delivery_settled();
         }
     }
 
+    /// Moves the head's redelivery back by the consecutive failures.
     fn retry(&self, tree: &str, seq: i64) -> Result<()> {
-        let deadline = self.host.now_ms() + FIRST_RETRY_MS;
+        let failures = self.host.delivery_failed();
+        let deadline = self.host.now_ms() + redelivery_delay_ms(failures);
         self.transaction(|protocol| protocol.retry_at(tree, seq, deadline).map(|_| ()))
     }
 }

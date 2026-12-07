@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { LineGate, LineObject, LineTools, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
-import { alarmHost, installMcpBindings, objectStub, openRunnerLeg, sqlHost } from "./adapters.mjs";
+import {
+    RedeliveryFailures, alarmHost, installMcpBindings, objectStub, openRunnerLeg, redeliveryDelay, sqlHost,
+} from "./adapters.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
 import { serveIngress } from "./src/ingress.mjs";
 export { Home } from "./src/home.mjs";
@@ -26,10 +28,12 @@ function admissionReply(result) {
 export class Tree extends DurableObject {
     #ready;
     #alarm;
+    #failures;
 
     constructor(ctx, env) {
         super(ctx, env);
         this.#alarm = alarmHost(ctx.storage);
+        this.#failures = new RedeliveryFailures(ctx.storage);
         this.#ready = ctx.blockConcurrencyWhile(async () => {
             const key = ctx.id.name;
             let id;
@@ -129,12 +133,14 @@ export class Tree extends DurableObject {
                     const replies = await objectStub(this.env.LINE, stream.dst).deliver(stream, [envelope], ack);
                     const delivery = Array.isArray(replies) ? replies[0] : undefined;
                     if (delivery?.kind === "receipt" && tree.acknowledge(JSON.stringify(delivery.body), BigInt(Date.now()))) {
+                        await this.#failures.settled(stream.dst);
                         continue;
                     }
                 } catch {
                     // Transport and refused local publication both keep the exact envelope.
                 }
-                tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + 1000 + Math.floor(Math.random() * 1000)));
+                const failures = await this.#failures.failed(stream.dst);
+                tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + redeliveryDelay(1000, failures)));
             }
         } finally {
             await this.#schedule(tree);

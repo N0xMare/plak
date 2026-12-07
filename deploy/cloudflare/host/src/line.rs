@@ -19,7 +19,7 @@ use plakd_core::hosted::cloud::line::{
     self, ExportReply, LineBinding, LineExport, LineHistory, construct,
 };
 use plakd_core::hosted::cloud::runner::RunnerRoute;
-use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
+use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_wire_types::HostedSettings;
@@ -117,7 +117,14 @@ struct Host {
     subscription_gate: Arc<dyn SubscriptionRequestGate>,
     /// The deployment's MCP servers and Code Mode, by template.
     tools: LineTools,
+    /// No delivery failure is stored, as far as this activation knows.
+    deliveries_settled: std::cell::Cell<bool>,
 }
+
+/// Consecutive failed outbox deliveries, beside the line store: the
+/// redelivery backoff outlives an activation released on its alarm.
+const DELIVERY_RETRY: &str = "CREATE TABLE IF NOT EXISTS line_delivery_retry(\
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT";
 
 /// A configuration no retry can change.
 fn refused(reason: impl std::fmt::Display) -> ConfigureFailure {
@@ -309,6 +316,45 @@ impl LineHost for Host {
                 work.flush().await;
             });
         }
+    }
+
+    fn delivery_failed(&self) -> u32 {
+        self.deliveries_settled.set(false);
+        self.database
+            .transaction(|tx| {
+                tx.run(DELIVERY_RETRY, &[])?;
+                tx.run(
+                    "INSERT INTO line_delivery_retry VALUES(1,1) \
+                     ON CONFLICT(singleton) DO UPDATE SET failures=failures+1",
+                    &[],
+                )?;
+                tx.optional(
+                    "SELECT CAST(failures AS TEXT) FROM line_delivery_retry",
+                    &[],
+                    |row| Ok(row.text(0)?.parse::<u32>().ok()),
+                )
+            })
+            .ok()
+            .flatten()
+            .flatten()
+            .unwrap_or(1)
+    }
+
+    fn delivery_settled(&self) {
+        if self.deliveries_settled.replace(true) {
+            return;
+        }
+        let _ = self.database.transaction(|tx| {
+            let stored = tx.optional(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_delivery_retry'",
+                &[],
+                |_| Ok(()),
+            )?;
+            if stored.is_some() {
+                tx.run("DELETE FROM line_delivery_retry", &[])?;
+            }
+            Ok::<_, SqlError>(())
+        });
     }
 
     fn cut(&self, cut: LineCut) -> LocalFuture<'_, ()> {
@@ -1114,6 +1160,7 @@ impl LineObject {
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
             subscription_gate: gate.0.clone(),
             tools,
+            deliveries_settled: std::cell::Cell::new(false),
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));

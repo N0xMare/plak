@@ -19,6 +19,7 @@ if command -v "$node" >/dev/null &&
     "$node" -e 'if (!globalThis.crypto?.subtle || !Response.json || !globalThis.AbortController) process.exit(1)' >/dev/null 2>&1; then
     "$node" --input-type=module -e 'await (await import("./ingress.mjs")).testIngress()'
     printf '%s\n' 'PASS cloudflare-host ingress (Node)'
+    "$node" backoff.mjs
 else
     skip "Node with global Web Crypto, Response.json and AbortController is required"
 fi

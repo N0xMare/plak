@@ -277,6 +277,12 @@ impl LineHost for Host {
     }
 
     fn wake_flush(&self) {}
+
+    fn delivery_failed(&self) -> u32 {
+        1
+    }
+
+    fn delivery_settled(&self) {}
 }
 
 struct Fixture {

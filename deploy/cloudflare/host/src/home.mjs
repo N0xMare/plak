@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { HomeActivation, HomeTreeRequest, initSync } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
-import { objectStub, socketHost, sqlHost } from "../adapters.mjs";
+import { RedeliveryFailures, objectStub, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayStatus } from "../gateway.mjs";
 import { WireSockets } from "./wire.mjs";
 
@@ -59,9 +59,11 @@ export class Home extends DurableObject {
     #wire;
     #liveDeltas = new Map();
     #lineOwners = new Map();
+    #failures;
 
     constructor(ctx, env) {
         super(ctx, env);
+        this.#failures = new RedeliveryFailures(ctx.storage);
         this.#ready = ctx.blockConcurrencyWhile(async () => {
             initSync({ module: wasm });
             this.#activation = new HomeActivation(sqlHost(ctx.storage), crypto.randomUUID(), now());
@@ -431,7 +433,10 @@ export class Home extends DurableObject {
                 }
                 const result = JSON.parse(this.#activation.settle_delivery(JSON.stringify(receipt), now()));
                 if (result.invalid_applied) console.warn("home.tree_delivery.invalid_applied_body");
-                if (result.settled) return;
+                if (result.settled) {
+                    await this.#failures.settled(dst);
+                    return;
+                }
             } catch {
                 // An invalid receipt envelope cannot acknowledge the outbox head.
                 console.warn("home.tree_delivery.receipt_settlement_failed");
@@ -439,7 +444,7 @@ export class Home extends DurableObject {
         } else if (reply?.kind !== "gap" && reply?.kind !== "retry_later") {
             console.warn("home.tree_delivery.unexpected_reply");
         }
-        const delay = RETRY_MS + Math.floor(Math.random() * RETRY_MS);
+        const delay = redeliveryDelay(RETRY_MS, await this.#failures.failed(dst));
         this.#activation.retry_delivery(dst, BigInt(frame.seq), now() + BigInt(delay));
     }
 
