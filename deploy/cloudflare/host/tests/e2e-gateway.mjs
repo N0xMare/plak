@@ -185,6 +185,29 @@ export default {
             return Response.json({ ...counts, open: stalls.size });
         }
         if (request.method !== "POST") return invalid("method");
+        // The read-only status call Home makes: one row per account the
+        // caller key may relay, with fields Home must not pass on.
+        if (url.pathname === "/v3/admin") {
+            const call = await request.text();
+            if (call !== JSON.stringify({ request: "status", accounts: [] })) return invalid("admin call");
+            counts.statusReads = (counts.statusReads ?? 0) + 1;
+            const subscription = {
+                ...facts(), account: "claude/work", key: null,
+                identity: { account_binding: "55".repeat(32), credential_authority: "66".repeat(32),
+                    email: "owner@example.invalid", plan: "max" },
+                wire_identity: { claude_device_id: "77".repeat(32) },
+                profile: { id: "fixture.profile", contract_revision: "r1", consent: "required",
+                    review_expires_at_unix_ms: null },
+                credential: { status: "ready", generation: 4, access_expires_at_unix_ms: 1,
+                    selection_epoch_digest: "88".repeat(32) },
+                token: "fixture-not-a-token",
+            };
+            return Response.json({ response: "status", rows: [
+                { facts: facts(), last_refresh: null },
+                { facts: subscription, last_refresh: { outcome: "completed", observed_at_unix_ms: 1, failure_class: null } },
+                { facts: { ...facts(), account: "Not An Account" }, last_refresh: null },
+            ] });
+        }
         if (url.pathname === "/v3/facts") {
             const { accounts } = await request.json();
             counts.facts++;

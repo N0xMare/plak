@@ -98,6 +98,12 @@ export async function testIngress() {
                         calls.push(["admin", identity, operation, body && await new Response(body).text()]);
                         return { kind: "unsupported" };
                     },
+                    gatewayStatus(identity, ...rest) {
+                        calls.push(["gatewayStatus", identity, rest.length]);
+                        return Response.json({ gateway: "reachable", accounts: [] }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
                 };
             },
         },
@@ -193,6 +199,38 @@ export async function testIngress() {
     check(calls.length === 0, "refusals never reached Home");
     await expect(route("/wire", browser, wire(origin)), 501, "verified upgrade reached Home");
     check(JSON.stringify(calls.shift()) === JSON.stringify(["wire", { principal: email, exp }]), "only signed wire identity");
+
+    // Gateway status: a browser principal reaches Home with its verified identity only.
+    const status = "/api/gateway/status";
+    await expect(route(status, null), 403, "gateway status without JWT");
+    await expect(route(status, admin), 403, "admin token on gateway status");
+    await expect(route(status, browser, { headers: { origin: "https://other.example.test" } }), 403,
+        "gateway status from wrong Origin");
+    await expect(route(status, browser, { method: "POST" }), 405, "gateway status is read-only");
+    check(calls.length === 0, "refused gateway status never reached Home");
+    const assetCount = requests;
+    const report = await expect(route(status, browser), 200, "authenticated gateway status");
+    check(JSON.stringify(calls.shift()) === JSON.stringify(["gatewayStatus", { principal: email, exp }, 0]),
+        "only the signed identity reaches gateway status");
+    check(requests === assetCount, "gateway status never falls back to assets");
+    check((await report.json()).gateway === "reachable" && report.headers.get("content-type") === "application/json"
+        && report.headers.get("cache-control") === "private, no-store" && !report.headers.has("set-cookie")
+        && !report.headers.has("x-test-extra"), "secured JSON status");
+    const statusHead = await expect(route(status, browser, { method: "HEAD" }), 200, "gateway status HEAD");
+    check(await statusHead.text() === "" && calls.shift()[0] === "gatewayStatus", "HEAD has no body");
+    const degraded = await expect(send(status, browser, {}, {
+        HOME: { getByName: () => ({ gatewayStatus: () => Response.json({ gateway: "unreachable" }, { status: 503 }) }) },
+    }), 503, "degraded gateway status");
+    check((await degraded.json()).gateway === "unreachable", "degraded status body is kept");
+    await expect(send(status, browser, {}, {
+        HOME: { getByName: () => ({ gatewayStatus: () => ({ kind: "refused" }) }) },
+    }), 403, "principal outside the Home allowlist");
+    await expect(send(status, browser, {}, {
+        HOME: { getByName: () => ({ gatewayStatus: () => new Response("leak", { status: 500 }) }) },
+    }), 503, "Home failure body is not relayed");
+    await expect(send(status, browser, {}, {
+        HOME: { getByName: () => ({ gatewayStatus: () => { throw new Error("fixture"); } }) },
+    }), 503, "gateway status RPC failure");
 
     await expect(route("/admin/settings", browser), 403, "browser token on admin route");
     await expect(route("/admin/settings", await jwt({ ...service, aud: [service.aud, human.aud] })), 403, "admin both audiences");

@@ -99,3 +99,113 @@ export function abortGateway(exchange) {
     exchange.reader = null;
     if (reader) void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
 }
+
+const STATUS_TIMEOUT_MS = 5000;
+const STATUS_BODY_BYTES = 64 * 1024;
+const STATUS_ROWS = 64;
+const ACCOUNT = /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})?$/u;
+const CODE = /^[a-z][a-z0-9_]{0,63}$/u;
+const CREDENTIAL_STATES = new Set(["signed_out", "ready", "refresh_required", "refreshing", "quarantined",
+    "login_required", "profile_changed", "written_by_newer_build", "revoked"]);
+const CONSENT_STATES = new Set(["current", "required", "inactive"]);
+
+// One bounded JSON call to the gateway with the deployment key.
+async function statusCall(binding, key, method, path, body) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+    try {
+        const headers = new Headers({ [KEY]: key });
+        if (body !== undefined) headers.set("content-type", "application/json");
+        const response = await binding.fetch(new Request(ORIGIN + path, {
+            method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+            redirect: "manual", cache: "no-store", signal: controller.signal,
+        }));
+        const reader = response.body?.getReader();
+        const chunks = [];
+        let size = 0;
+        for (;;) {
+            const { done, value } = reader ? await reader.read() : { done: true };
+            if (done) break;
+            size += value.byteLength;
+            if (size > STATUS_BODY_BYTES) {
+                await reader.cancel();
+                return { status: response.status, value: null };
+            }
+            chunks.push(value);
+        }
+        let value = null;
+        try {
+            value = JSON.parse(await new Blob(chunks).text());
+        } catch { /* Not JSON: only the status is kept. */ }
+        return { status: response.status, value };
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+const refusalCode = value => {
+    const code = value?.gateway_error?.code;
+    return typeof code === "string" && CODE.test(code) ? code : "refused";
+};
+
+// The non-secret view of one status row. Only these enumerated fields leave:
+// never identity digests, email, plan, wire identity, key fingerprints or
+// environment names, and never anything the gateway adds later.
+function accountStatus(row) {
+    const facts = row?.facts;
+    const account = facts?.account;
+    if (typeof account !== "string" || !ACCOUNT.test(account)) return null;
+    const status = CREDENTIAL_STATES.has(facts.credential?.status) ? facts.credential.status : "unknown";
+    const consent = CONSENT_STATES.has(facts.profile?.consent) ? facts.profile.consent : null;
+    const credential = facts.key ? "api_key" : facts.profile ? "subscription" : null;
+    return {
+        account, provider: account.split("/")[0], credential, status, consent,
+        ready: status === "ready" && (credential !== "subscription" || consent === "current"),
+    };
+}
+
+/**
+ * Read-only gateway status for Home: reachability, latency and each
+ * custodied account's readiness, as the deployment's caller key sees them.
+ * It sends only `GET /versions` and a v3 admin `status` read. Without both
+ * the binding and the key it sends nothing.
+ * @returns {Promise<{ok: boolean, body: object}>}
+ */
+export async function readGatewayStatus(binding, key, now = Date.now) {
+    if (typeof binding?.fetch !== "function" || typeof key !== "string" || !key) {
+        return { ok: false, body: { gateway: "unconfigured" } };
+    }
+    const started = now();
+    let versions;
+    try {
+        versions = await statusCall(binding, key, "GET", "/versions");
+    } catch {
+        return { ok: false, body: { gateway: "unreachable" } };
+    }
+    const latency = Math.max(0, now() - started);
+    if (versions.status !== 200) {
+        return { ok: false, body: { gateway: "refused", latency_ms: latency, error: refusalCode(versions.value) } };
+    }
+    const supported = Array.isArray(versions.value?.versions)
+        ? versions.value.versions.filter(version => Number.isSafeInteger(version)).slice(0, 8) : [];
+    if (!supported.includes(3)) {
+        return { ok: false, body: { gateway: "incompatible", latency_ms: latency, versions: supported } };
+    }
+    const body = { gateway: "reachable", latency_ms: latency, versions: supported, accounts: null };
+    let status;
+    try {
+        status = await statusCall(binding, key, "POST", "/v3/admin", { request: "status", accounts: [] });
+    } catch {
+        return { ok: false, body: { ...body, gateway: "unreachable" } };
+    }
+    const reply = status.value;
+    if (status.status !== 200) {
+        body.accounts_error = refusalCode(reply);
+    } else if (reply?.response === "status" && Array.isArray(reply.rows)) {
+        body.accounts = reply.rows.slice(0, STATUS_ROWS).map(accountStatus).filter(row => row !== null);
+    } else {
+        const reason = reply?.response === "refused" ? reply.refusal?.reason : undefined;
+        body.accounts_error = typeof reason === "string" && CODE.test(reason) ? reason : "invalid_reply";
+    }
+    return { ok: true, body };
+}

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { HomeActivation, HomeTreeRequest, initSync } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { objectStub, socketHost, sqlHost } from "../adapters.mjs";
+import { readGatewayStatus } from "../gateway.mjs";
 import { WireSockets } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -309,6 +310,19 @@ export class Home extends DurableObject {
             return { kind: "snapshot_required", revision: latest.revision, prefix: latest.prefix };
         }
         return { kind: "deltas", revision: latest.revision, deltas: latest.deltas, prefix: latest.prefix };
+    }
+
+    /**
+     * Read-only gateway reachability and account readiness for an
+     * allowlisted browser principal. The deployment's gateway key stays here;
+     * the reply carries only enumerated, non-secret status fields.
+     */
+    async gatewayStatus(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const { ok, body } = await readGatewayStatus(this.env.GATEWAY, this.env.GATEWAY_KEY);
+        return Response.json({ ...body, checked_at: Date.now() }, { status: ok ? 200 : 503 });
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */

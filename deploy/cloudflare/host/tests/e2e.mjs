@@ -4,6 +4,7 @@
 // spawns a child that submits, mails it, and waits for it.
 import { Home, Tree, Line } from "./worker.mjs";
 import { objectStub } from "./adapters.mjs";
+import { readGatewayStatus } from "./gateway.mjs";
 
 export { Home, Tree, Line };
 
@@ -81,6 +82,59 @@ async function counts(env) {
     })).json();
 }
 
+// Home's read-only gateway status: allowlist, the non-secret projection and
+// the degraded answers when the gateway is missing, unreachable or refuses.
+async function gatewayStatus(env, home) {
+    check((await home.gatewayStatus({ principal: "stranger@example.invalid", exp: browser().exp })).kind
+        === "refused", "gateway status needs the Home allowlist");
+    const reply = await home.gatewayStatus(browser());
+    const text = await reply.text();
+    const status = JSON.parse(text);
+    check(reply.status === 200 && status.gateway === "reachable" && Number.isSafeInteger(status.latency_ms)
+        && status.versions.includes(3) && Number.isSafeInteger(status.checked_at), "gateway reachable", status);
+    check(JSON.stringify(status.accounts) === JSON.stringify([
+        { account: "openai", provider: "openai", credential: "api_key", status: "ready", consent: null, ready: true },
+        { account: "claude/work", provider: "claude", credential: "subscription", status: "ready",
+            consent: "required", ready: false },
+    ]), "account readiness projection", status.accounts);
+    for (const secret of ["offline-e2e-gateway", "plak-gateway-key", "owner@example.invalid", "fixture-not-a-token",
+        "max", "fixture.profile", "11".repeat(8), "22".repeat(8), "33".repeat(8), "44".repeat(8), "55".repeat(8),
+        "66".repeat(8), "77".repeat(8), "88".repeat(8), "instance", "Not An Account"]) {
+        check(!text.includes(secret), "gateway status leaks nothing: " + secret);
+    }
+    check((await counts(env)).statusReads === 1, "one read-only status call");
+
+    const key = "fixture-status-key";
+    const fake = respond => ({ fetch: async request => {
+        check(request.headers.get("plak-gateway-key") === key && request.redirect === "manual", "keyed request");
+        return respond(new URL(request.url).pathname);
+    } });
+    const sent = [];
+    const counted = { fetch: request => { sent.push(request.url); return Response.json({}); } };
+    for (const [binding, secret] of [[undefined, key], [counted, ""], [counted, undefined], [{}, key]]) {
+        const { ok, body } = await readGatewayStatus(binding, secret);
+        check(!ok && JSON.stringify(body) === '{"gateway":"unconfigured"}', "fails closed unconfigured", body);
+    }
+    check(sent.length === 0, "an unconfigured status sends nothing");
+    const down = await readGatewayStatus(fake(() => { throw new Error("connect ECONNREFUSED 10.0.0.1"); }), key);
+    check(!down.ok && JSON.stringify(down.body) === '{"gateway":"unreachable"}', "unreachable gateway", down);
+    const refused = await readGatewayStatus(fake(() => Response.json(
+        { gateway_error: { code: "unauthenticated" }, detail: key }, { status: 401 })), key);
+    check(!refused.ok && refused.body.gateway === "refused" && refused.body.error === "unauthenticated"
+        && !JSON.stringify(refused.body).includes(key), "refused key", refused);
+    const old = await readGatewayStatus(fake(() => Response.json({ versions: [2] })), key);
+    check(!old.ok && old.body.gateway === "incompatible", "gateway without v3", old);
+    const scoped = await readGatewayStatus(fake(path => path === "/versions" ? Response.json({ versions: [2, 3] })
+        : Response.json({ gateway_error: { code: "scope_denied" } }, { status: 403 })), key);
+    check(scoped.ok && scoped.body.accounts === null && scoped.body.accounts_error === "scope_denied",
+        "reachable gateway that refuses the status read", scoped);
+    const huge = await readGatewayStatus(fake(path => path === "/versions" ? Response.json({ versions: [3] })
+        : new Response("x".repeat(70 * 1024), { status: 200 })), key);
+    check(huge.ok && huge.body.accounts === null && huge.body.accounts_error === "invalid_reply",
+        "oversized status reply", huge);
+    console.log("e2e: gateway status " + JSON.stringify(status));
+}
+
 export const e2e = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
@@ -90,6 +144,8 @@ export const e2e = {
         const staged = await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
             new Response(JSON.stringify(pin)).body);
         check(staged.status === 204, "preview runner pin staged", staged.status);
+
+        await gatewayStatus(env, home);
 
         const client = wireClient(await openSocket(home));
         client.hello();

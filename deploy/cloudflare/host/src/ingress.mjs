@@ -11,6 +11,7 @@ const ticketId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const issuerUrl = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/;
 const clockLeeway = 30;
 const serviceWorkerPath = "/service-worker.js";
+const gatewayStatusPath = "/api/gateway/status";
 const killSwitch = `self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.registration.unregister()
@@ -207,6 +208,15 @@ async function serveAdmin(request, env, identity, url) {
     return secureResponse(reply);
 }
 
+// Home answers 200 or a degraded 503, both with a JSON status body.
+async function serveGatewayStatus(env, identity, head) {
+    const reply = await home(env).gatewayStatus(identity);
+    if (!(reply instanceof Response)) return stubStatus(reply);
+    if (reply.status !== 200 && reply.status !== 503) return refuse("home", 503);
+    const headers = new Headers({ "content-type": "application/json" });
+    return secureResponse(reply, head, headers);
+}
+
 async function serveWire(env, identity) {
     const stub = home(env);
     const reply = await stub.openWire(identity);
@@ -250,6 +260,10 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
         if (admin || upgrade !== null) {
             category = "home";
             return admin ? await serveAdmin(request, env, identity, url) : await serveWire(env, identity);
+        }
+        if (path === gatewayStatusPath) {
+            category = "home";
+            return await serveGatewayStatus(env, identity, method === "HEAD");
         }
         category = "config";
         return await serveAssets(request, env.ASSETS, url);

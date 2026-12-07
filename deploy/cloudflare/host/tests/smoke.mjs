@@ -274,6 +274,12 @@ async function homeInitial(env) {
     check((await home.admin({ principal: owner().principal, exp: 0 }, get, null)).kind === "refused",
         "expired owner refused");
     check((await home.openWire(browser())).kind === "upgrade", "allowlisted principal can open wire");
+    // This deployment has a gateway key but no GATEWAY binding: fail closed.
+    const unconfigured = await home.gatewayStatus(browser());
+    const status = await unconfigured.json();
+    check(unconfigured.status === 503 && status.gateway === "unconfigured" && Object.keys(status).length === 2
+        && !JSON.stringify(status).includes("offline-smoke-placeholder"), "gateway status fails closed", status);
+    check((await home.gatewayStatus(owner())).kind === "refused", "gateway status needs the Home allowlist");
     check((await home.admin(owner(), { kind: "pair", runner: "remote" }, null)).kind === "unsupported", "pair proof stub");
     await home.primeRunner();
     check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).kind === "unsupported", "unpair proof stub");

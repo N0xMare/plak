@@ -27,6 +27,10 @@ export class TestHome extends DurableObject {
         return Response.json({ identity, operation, body: await new Response(body).text() });
     }
 
+    gatewayStatus(identity) {
+        return Response.json({ gateway: "reachable", principal: identity.principal });
+    }
+
     webSocketClose(socket, code, reason) {
         socket.close(code, reason);
     }
@@ -46,6 +50,10 @@ export const ingress = {
         const closed = new Promise(resolve => socket.addEventListener("close", resolve));
         socket.close(1000);
         check((await closed).code === 1000, "WebSocket close handshake completed");
+        const status = await send("/api/gateway/status", browser, {}, env);
+        check(status.status === 200 && (await status.json()).principal === human.email,
+            "gateway status Response crossed RPC");
+        check((await send("/api/gateway/status", null, {}, env)).status === 403, "gateway status needs Access");
         const reply = await send("/admin/settings", admin, { method: "PUT", body: "{}", headers: { "if-match": '"7"' } }, env);
         check(reply.status === 200, "admin stream and response crossed RPC");
         const data = await reply.json();

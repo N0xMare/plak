@@ -37,6 +37,18 @@ and check that same file with `python3 deploy/cloudflare/host/check-config.py
 including environment overrides. For a deployment without the web build,
 remove the entire assets block.
 
+`GET /api/gateway/status` (browser Access and the Home allowlist) is a
+read-only view of the credential gateway. Home sends only `GET /versions`
+and a v3 admin `status` read over `GATEWAY` with `GATEWAY_KEY`, and answers
+`200` with `gateway: "reachable"`, the latency, the versions and one row per
+account the key may relay (`account`, `provider`, `credential`, `status`,
+`consent`, `ready`). Nothing else from the gateway is passed on: no key,
+digest, email, plan, wire identity or fingerprint. Without the binding or
+the key it sends nothing and answers `503` `unconfigured`. It also answers
+`503` with `unreachable`, `refused` (with the gateway's error code) or
+`incompatible` when it gets no usable reply. A refused status read leaves
+`accounts` null with `accounts_error`.
+
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
 ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private
@@ -157,7 +169,9 @@ The reset controls live only in the harness's `TestLine` subclass;
 `tests/e2e.mjs` runs the real Home, Tree and Line with a scripted OpenAI
 gateway and a v14 wire client: create, a streamed prompt, a stop mid-turn,
 a reconnect, and a root that spawns a child, mails it and waits while the
-child submits its result.
+child submits its result. It also reads Home's gateway status and checks
+the readiness projection, that no gateway field outside it leaks, and the
+degraded answers.
 
 ## Deploying
 
