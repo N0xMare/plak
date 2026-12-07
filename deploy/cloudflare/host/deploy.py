@@ -19,7 +19,10 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
 
     NAME                 Worker script name (required)
     WORKERS_DEV          true to serve on workers.dev, else false
-    ROUTE                optional custom-domain pattern, e.g. host.example.com
+    ROUTE                optional hostname, e.g. host.example.com
+    ROUTE_ZONE           optional zone name for a Workers Route (<ROUTE>/*)
+                         under the zone's wildcard cert instead of a
+                         per-hostname Custom Domain (avoids CT log entries)
     ACCESS_ISSUER        https://<team>.cloudflareaccess.com
     ACCESS_BROWSER_AUD   browser Access application audience
     ACCESS_ADMIN_AUD     admin Access application audience
@@ -27,8 +30,11 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
     GATEWAY_SERVICE_ID   Workers VPC service of the credential gateway
     ASSETS_DIR           optional absolute path to an operator web build
     RUNNER_LINK_SCRIPT   optional runner-link Worker script name
+    HOME_ID              optional hosted home UUID for paired edge runners
+    RUNNERS              optional JSON object of proven edge runner pairings
     GATEWAY_KEY_FILE     file holding the gateway caller key (secret)
     ADMIN_CLIENT_ID_FILE file holding the owner's admin service-token client ID
+    RUNNER_EDGE_KEY_FILE optional file holding the hosted runner edge key (secret)
     LINE_TOOLS           optional one-line JSON: MCP servers and Code Mode per
                          settings template (README); its bearer secrets are
                          Worker secrets put by hand
@@ -54,11 +60,17 @@ VARS = (
     "ACCESS_BROWSER_AUD",
     "ACCESS_ADMIN_AUD",
     "WEB_ORIGIN",
+    "HOME_ID",
+    "RUNNERS",
     "HOME_TEST_HOOKS",
     "ACCESS_BROWSER_SERVICE_CLIENT_ID",
     "LINE_TOOLS",
 )
-SECRETS = {"GATEWAY_KEY": "GATEWAY_KEY_FILE", "ACCESS_ADMIN_CLIENT_ID": "ADMIN_CLIENT_ID_FILE"}
+SECRETS = {
+    "GATEWAY_KEY": "GATEWAY_KEY_FILE",
+    "ACCESS_ADMIN_CLIENT_ID": "ADMIN_CLIENT_ID_FILE",
+    "RUNNER_EDGE_KEY": "RUNNER_EDGE_KEY_FILE",
+}
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -100,7 +112,15 @@ def block(found: dict[str, str], table: str) -> list[str]:
         "preview_urls = false",
     ]
     if found.get("ROUTE"):
-        lines.append(f"routes = [{{ pattern = {quote(found['ROUTE'])}, custom_domain = true }}]")
+        if found.get("ROUTE_ZONE"):
+            pattern = found["ROUTE"].rstrip("/") + "/*"
+            lines.append(
+                f"routes = [{{ pattern = {quote(pattern)}, zone_name = {quote(found['ROUTE_ZONE'])} }}]"
+            )
+        else:
+            lines.append(f"routes = [{{ pattern = {quote(found['ROUTE'])}, custom_domain = true }}]")
+    elif found.get("ROUTE_ZONE"):
+        sys.exit("ROUTE_ZONE requires ROUTE")
     lines += ["", f"[{dot}vars]"]
     lines += [f"{name} = {quote(found[name])}" for name in VARS if found.get(name)]
     if found.get("ASSETS_DIR"):

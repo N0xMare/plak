@@ -89,6 +89,9 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
         ));
     }
     for (name, template) in &settings.templates {
+        if let Err(error) = TemplateName::parse(name) {
+            return Err(InvalidInput(format!("template `{name}`: {error}")));
+        }
         if template.max_turns == Some(0) {
             return Err(InvalidInput(format!(
                 "template `{name}` max_turns must be positive"

@@ -130,7 +130,7 @@ fn admission_refuses_invalid_hosted_settings() {
     type InvalidCase = (&'static str, fn(&mut HostedSettings));
     let valid = settings();
     assert!(admit_hosted_settings(&valid).is_ok());
-    let cases: [InvalidCase; 11] = [
+    let cases: [InvalidCase; 12] = [
         ("allowed_domains", |s| {
             s.tools
                 .web_search_allowed_domains
@@ -157,6 +157,10 @@ fn admission_refuses_invalid_hosted_settings() {
         ("max_model_rounds", |s| s.max_model_rounds = u16::MAX),
         ("max_turns", |s| {
             s.templates.get_mut("lead").unwrap().max_turns = Some(0);
+        }),
+        ("template", |s| {
+            let lead = s.templates.get("lead").unwrap().clone();
+            s.templates.insert("root".into(), lead);
         }),
         ("principal", |s| s.principals.push("operator name".into())),
         ("principal", |s| {
