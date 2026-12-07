@@ -280,6 +280,10 @@ async function homeInitial(env) {
     check(unconfigured.status === 503 && status.gateway === "unconfigured" && Object.keys(status).length === 2
         && !JSON.stringify(status).includes("offline-smoke-placeholder"), "gateway status fails closed", status);
     check((await home.gatewayStatus(owner())).kind === "refused", "gateway status needs the Home allowlist");
+    const adminGateway = await home.admin(owner(), { kind: "gatewayStatus" }, null);
+    const adminGatewayBody = await adminGateway.json();
+    check(adminGateway.status === 503 && adminGatewayBody.gateway === "unconfigured",
+        "admin gateway status fails closed", adminGatewayBody);
     check((await home.admin(owner(), { kind: "pair", runner: "remote" }, null)).kind === "unsupported", "pair proof stub");
     await home.primeRunner();
     check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).kind === "unsupported", "unpair proof stub");

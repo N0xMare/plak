@@ -2,7 +2,7 @@ use js_sys::Function;
 use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
     CloseNode, DirectoryProjection, Home, HomeTransaction, IngressIdentity, NewSession,
-    SettingsUpdate, StopSession, SubmitSession,
+    PairingChange, PairingProof, RunnerPin, SettingsUpdate, StopSession, SubmitSession,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
@@ -156,6 +156,27 @@ impl HomeActivation {
             Err(Error::Operation(_)) => encode(&json!({"kind":"invalid"})),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub fn runner_pin(&self, name: &str) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.runner_pin(name))?)
+    }
+
+    pub fn apply_pair_proof(
+        &self,
+        name: &str,
+        expected: &str,
+        pin: &str,
+    ) -> std::result::Result<bool, JsError> {
+        let expected: Option<RunnerPin> = serde_json::from_str(expected)?;
+        let pin: RunnerPin = serde_json::from_str(pin)?;
+        Ok(self.run(|home| {
+            home.apply_pairing_proof(
+                PairingChange::Pair(name),
+                expected.as_ref(),
+                &PairingProof::Bound(pin),
+            )
+        })?)
     }
 
     pub fn directory(&self) -> std::result::Result<String, JsError> {

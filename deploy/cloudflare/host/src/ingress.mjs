@@ -174,6 +174,9 @@ function adminOperation(path, method) {
         if (method === "PUT") return { kind: "putSettings" };
         return { allow: "GET, PUT" };
     }
+    if (path === "/admin/gateway/status") {
+        return method === "GET" ? { kind: "gatewayStatus" } : { allow: "GET" };
+    }
     if (path === "/admin/import") return method === "POST" ? { kind: "import" } : { allow: "POST" };
     const runner = adminRunner.exec(path);
     if (runner) return method === "POST" ? { kind: runner[2], runner: runner[1] } : { allow: "POST" };
@@ -203,6 +206,10 @@ async function serveAdmin(request, env, identity, url) {
     }
     const reply = await home(env).admin(identity, operation, request.body);
     if (!(reply instanceof Response)) return stubStatus(reply);
+    if (operation.kind === "gatewayStatus") {
+        if (reply.status !== 200 && reply.status !== 503) return refuse("home", 503);
+        return secureResponse(reply, false, new Headers({ "content-type": "application/json" }));
+    }
     if (reply.status >= 500) return refuse("home", 503);
     if (reply.status === 401 || reply.status === 403) return refuse("home");
     return secureResponse(reply);

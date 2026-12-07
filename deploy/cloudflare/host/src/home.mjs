@@ -1,12 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
-import { HomeActivation, HomeTreeRequest, initSync } from "../plakd_cloudflare.js";
+import { HomeActivation, HomeTreeRequest, initSync, prove_runner_pairing } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
-import { RedeliveryFailures, objectStub, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
+import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayStatus } from "../gateway.mjs";
 import { WireSockets } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
+const PAIR_BYTES = 4_096;
 const LIVE_BATCH_BYTES = 64 * 1024;
 const LIVE_STREAM_LIMIT = 64;
 const LINE_OWNER_LIMIT = 256;
@@ -17,7 +18,7 @@ const etag = revision => ({ etag: '"' + revision + '"' });
 const response = (status, headers) => new Response(null, { status, headers });
 const liveKey = (tree, line) => JSON.stringify([tree, line]);
 
-async function readSettings(body) {
+async function readBody(body, limit) {
     if (!body) return null;
     const reader = body.getReader();
     try {
@@ -27,7 +28,7 @@ async function readSettings(body) {
             const { value, done } = await reader.read();
             if (done) break;
             size += value.byteLength;
-            if (size > SETTINGS_BYTES) {
+            if (size > limit) {
                 await reader.cancel();
                 return null;
             }
@@ -45,12 +46,6 @@ async function readSettings(body) {
     } finally {
         reader.releaseLock();
     }
-}
-
-// W18 supplies an edge bind / terminal-job proof hook here. This route has
-// no way to manufacture such evidence from a request or mutate a pin yet.
-function beginPairing(_operation, _body) {
-    return { kind: "unsupported" };
 }
 
 export class Home extends DurableObject {
@@ -160,7 +155,7 @@ export class Home extends DurableObject {
             case "putSettings": {
                 if (typeof operation.expectedRevision !== "string"
                     || !/^(0|[1-9][0-9]{0,19})$/.test(operation.expectedRevision)) return response(428);
-                const document = await readSettings(body);
+                const document = await readBody(body, SETTINGS_BYTES);
                 if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
                 if (document === null) return response(400);
                 const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document));
@@ -169,9 +164,12 @@ export class Home extends DurableObject {
                 for (const principal of result.removed) this.closePrincipal(principal);
                 return response(204, etag(result.revision));
             }
+            case "gatewayStatus":
+                return this.#gatewayStatusResponse();
             case "pair":
+                return this.#pairRunner(operation.runner, body, admission, verified, owner);
             case "unpair":
-                return beginPairing(operation, body);
+                return { kind: "unsupported" };
             case "import": // The settled-session import transition belongs to W21.
                 return { kind: "unsupported" };
             case "testRunnerPin":
@@ -179,6 +177,50 @@ export class Home extends DurableObject {
             default:
                 return response(404);
         }
+    }
+
+    /**
+     * Proves a candidate runner pairing over the live runner-link relay and
+     * records the pin atomically if the pin has not changed since proof start.
+     */
+    async #pairRunner(runner, body, admission, verified, owner) {
+        if (!this.env.RUNNER_LINK || !this.env.HOME_ID || !this.env.RUNNER_EDGE_KEY) {
+            return { kind: "unsupported" };
+        }
+        const raw = await readBody(body, PAIR_BYTES);
+        if (raw === null) return response(400);
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            return response(400);
+        }
+        if (typeof parsed?.relay !== "string" || !parsed.relay
+            || typeof parsed?.runner_key !== "string" || !parsed.runner_key) {
+            return response(400);
+        }
+        const expected = this.#activation.runner_pin(runner);
+        const opener = {
+            openRunner: (deployment, machine, route) =>
+                openRunnerLeg(this.env.RUNNER_LINK, deployment, machine, route),
+        };
+        let proved;
+        try {
+            proved = JSON.parse(await prove_runner_pairing(
+                opener,
+                this.env.HOME_ID,
+                admission.homeId,
+                this.env.RUNNER_EDGE_KEY,
+                parsed.relay,
+                parsed.runner_key,
+            ));
+        } catch (error) {
+            return Response.json({ error: String(error?.message ?? error) }, { status: 422 });
+        }
+        if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
+        const applied = this.#activation.apply_pair_proof(runner, expected, JSON.stringify(proved.pin));
+        if (!applied) return response(409);
+        return Response.json(proved, { status: 200 });
     }
 
     /**
@@ -314,6 +356,11 @@ export class Home extends DurableObject {
         return { kind: "deltas", revision: latest.revision, deltas: latest.deltas, prefix: latest.prefix };
     }
 
+    async #gatewayStatusResponse() {
+        const { ok, body } = await readGatewayStatus(this.env.GATEWAY, this.env.GATEWAY_KEY);
+        return Response.json({ ...body, checked_at: Date.now() }, { status: ok ? 200 : 503 });
+    }
+
     /**
      * Read-only gateway reachability and account readiness for an
      * allowlisted browser principal. The deployment's gateway key stays here;
@@ -323,8 +370,7 @@ export class Home extends DurableObject {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
-        const { ok, body } = await readGatewayStatus(this.env.GATEWAY, this.env.GATEWAY_KEY);
-        return Response.json({ ...body, checked_at: Date.now() }, { status: ok ? 200 : 503 });
+        return this.#gatewayStatusResponse();
     }
 
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */

@@ -249,6 +249,7 @@ export async function testIngress() {
     for (const [path, method, operation] of [
         ["/admin/settings", "GET", { kind: "getSettings" }],
         ["/admin/settings", "PUT", { kind: "putSettings", expectedRevision: revision }],
+        ["/admin/gateway/status", "GET", { kind: "gatewayStatus" }],
         ["/admin/runners/local-runner/pair", "POST", { kind: "pair", runner: "local-runner" }],
         ["/admin/runners/local-runner/unpair", "POST", { kind: "unpair", runner: "local-runner" }],
         ["/admin/import", "POST", { kind: "import" }],
