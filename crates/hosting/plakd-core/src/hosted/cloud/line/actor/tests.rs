@@ -171,8 +171,8 @@ fn a_served_topology_call_asks_for_a_detached_flush() {
     assert!(actor.host().delivered.borrow().is_empty());
 }
 
-#[test]
-fn transient_configure_failures_back_off_and_never_refuse() {
+#[tokio::test(flavor = "current_thread")]
+async fn transient_configure_failures_back_off_and_never_refuse() {
     let (_open, gate) = oneshot::channel();
     let actor = actor(gate);
     let mut previous = None;
@@ -183,14 +183,14 @@ fn transient_configure_failures_back_off_and_never_refuse() {
         // A wake before the durable retry time does not configure.
         if let Some(not_before) = not_before {
             actor.host().now.set(not_before - 1);
-            assert!(actor.drive().now_or_never().is_some());
+            actor.drive().await;
             assert_eq!(actor.host().configures.get(), attempt - 1);
             actor.host().now.set(not_before);
             let delay = not_before - previous.unwrap_or(0);
             assert!(delay <= super::super::LINE_RETRY_MS.1, "{delay}");
         }
         previous = Some(actor.host().now.get());
-        assert!(actor.drive().now_or_never().is_some());
+        actor.drive().await;
         assert_eq!(actor.host().configures.get(), attempt);
     }
     let state = actor.state().unwrap().unwrap();

@@ -456,8 +456,6 @@ class ReleaseClosureTests(unittest.TestCase):
     def test_both_targets_match_cargo_tree_without_jj_or_gix(self) -> None:
         for triple in (DARWIN, LINUX):
             with self.subTest(triple=triple):
-                # Native JJ is a product opt-in, so request it explicitly
-                # in metadata to exercise filtering back to the shipping closure.
                 metadata = json.loads(
                     subprocess.check_output(
                         [
@@ -468,8 +466,6 @@ class ReleaseClosureTests(unittest.TestCase):
                             "--format-version=1",
                             "--filter-platform",
                             triple,
-                            "--features",
-                            "plakd/jj",
                         ],
                         cwd=ROOT,
                     )
@@ -482,9 +478,8 @@ class ReleaseClosureTests(unittest.TestCase):
                 self.assertEqual(forbidden, [])
                 unified = release_tarball.third_party(metadata)
                 unified_names = {package["name"] for package in unified}
-                self.assertIn("jj-lib", unified_names)
-                self.assertIn("gix", unified_names)
-                self.assertLess(
+                self.assertEqual([name for name in unified_names if _jj_or_gix(name)], [])
+                self.assertLessEqual(
                     {(package["name"], package["version"]) for package in listed},
                     {(package["name"], package["version"]) for package in unified},
                 )
