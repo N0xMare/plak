@@ -22,10 +22,7 @@ mod conformance {
 
     #[tokio::test]
     async fn exact_lease_and_moved_fence() -> TestResult {
-        let _serial = AUTH_TEST_GATE.lock().await;
-        let temp = tempdir()?;
-        let peer = mock_peer().await?;
-        let manager = manager(&temp, &peer)?;
+        let (_serial, _temp, peer, manager) = managed_peer().await?;
         let account = "conformance-fields";
         seed(&manager, account)?;
         let slot = CustodySlot::new("grok")?;
@@ -65,10 +62,7 @@ mod conformance {
     #[tokio::test]
     async fn rejection_refresh_returns_busy_while_an_exchange_holds_the_ready_lease() -> TestResult
     {
-        let _serial = AUTH_TEST_GATE.lock().await;
-        let temp = tempdir()?;
-        let peer = mock_peer().await?;
-        let manager = manager(&temp, &peer)?;
+        let (_serial, _temp, peer, manager) = managed_peer().await?;
         seed(&manager, "conformance-busy")?;
         suite::rejected_while_leased_is_busy(&manager, &CustodySlot::new("grok")?).await?;
         peer.shutdown().await
@@ -112,10 +106,7 @@ mod conformance {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn custody_facts_carry_the_exact_route_binding() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "custody-subject",

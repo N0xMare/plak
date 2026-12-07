@@ -480,6 +480,20 @@ fn gated_sse(body: String) -> (MockResponse, oneshot::Sender<()>, oneshot::Sende
     )
 }
 
+/// Takes the auth gate, then opens a manager over a fresh store and mock peer.
+async fn managed_peer() -> TestResult<(
+    tokio::sync::MutexGuard<'static, ()>,
+    TempDir,
+    MockPeer,
+    XaiNativeAuthManager,
+)> {
+    let serial = AUTH_TEST_GATE.lock().await;
+    let temp = tempdir()?;
+    let peer = mock_peer().await?;
+    let manager = manager(&temp, &peer)?;
+    Ok((serial, temp, peer, manager))
+}
+
 fn private_store(temp: &TempDir) -> TestResult<PathBuf> {
     let directory = temp.path().join("credentials");
     fs::create_dir(&directory)?;
@@ -1395,10 +1409,7 @@ async fn browser_and_device_login_failures_report_only_the_narrow_stage() -> Tes
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_login_validates_es256_jwks_userinfo_and_exact_wire() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     peer.responses
         .send(response(&json!({
             "device_code":"device-secret", "user_code":"ABCD-1234",
@@ -1448,10 +1459,7 @@ async fn device_login_validates_es256_jwks_userinfo_and_exact_wire() -> TestResu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_pending_and_slow_down_are_bounded_before_success() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     peer.responses
         .send(response(&json!({
             "device_code":"device-slow", "user_code":"SLOW-1234",
@@ -1532,10 +1540,7 @@ async fn device_login_rejects_missing_and_zero_expiry_without_poll_or_persistenc
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_device_poll_at_deadline_never_validates_or_persists() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     peer.responses
         .send(response(&json!({
             "device_code":"device-deadline", "user_code":"LATE-1234",
@@ -1566,10 +1571,7 @@ async fn successful_device_poll_at_deadline_never_validates_or_persists() -> Tes
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browser_login_correlates_pkce_state_and_signed_nonce() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     let login = manager.begin_browser_login().await?;
     let port = login.listener.local_addr()?.port();
     assert_ne!(port, XAI_OAUTH.primary_loopback_port());
@@ -1768,10 +1770,7 @@ async fn remote_browser_wrong_state_is_invalid_callback_without_dispatch() -> Te
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_browser_rejects_wrong_host_without_dispatch_and_returns_no_store() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     let login = manager.begin_browser_login().await?;
     let port = login.listener.local_addr()?.port();
     let parsed = Url::parse(login.authorization_url())?;
@@ -1804,10 +1803,7 @@ async fn local_browser_rejects_wrong_host_without_dispatch_and_returns_no_store(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browser_callback_silent_after_fragment_is_bounded_by_one_deadline() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     let mut login = manager.begin_browser_login().await?;
     let port = login.listener.local_addr()?.port();
     login.flow.deadline = Instant::now() + Duration::from_millis(100);
@@ -1831,10 +1827,7 @@ async fn browser_callback_silent_after_fragment_is_bounded_by_one_deadline() -> 
     reason = "test joins two refresh futures; size is not a production concern"
 )]
 async fn refresh_is_same_account_single_flight_and_rotates_durably() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "refresh-subject",
@@ -2004,10 +1997,7 @@ async fn provider_optional_token_metadata_id_token_and_azp_are_compatible() -> T
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ambiguous_refresh_restores_ready_and_retries() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "quarantine-subject",
@@ -2136,10 +2126,7 @@ async fn cancelling_refresh_waiting_on_a_peer_claim_leaves_the_peer_claim_alone(
 /// fence, so the peer's Unknown claim survives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn post_start_failure_restore_leaves_a_peer_reclaimed_unknown_alone() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "peer-reclaim-subject",
@@ -2203,10 +2190,7 @@ async fn cancel_guard_drop_offloads_store_restore_off_tokio_worker() -> TestResu
         }
     }
 
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "offload-drop-subject",
@@ -2440,10 +2424,7 @@ async fn claimed_refresh_body_parse_and_account_failures_consume_quarantine_term
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_accepts_id_token_within_clock_leeway_not_refresh_lead() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "leeway-subject",
@@ -2473,10 +2454,7 @@ async fn refresh_accepts_id_token_within_clock_leeway_not_refresh_lead() -> Test
 /// does not, and a token without `exp` is refused for its expiry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn id_token_expiry_edges_use_the_subscription_clock_and_leeway() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     peer.responses.send(response(&jwks(TEST_KID))).await?;
     let now = system_unix_seconds()?;
     let at_leeway = id_token_with_exp("edge-subject", None, now - TOKEN_CLOCK_LEEWAY_SECONDS)?;
@@ -2608,10 +2586,7 @@ async fn refresh_failure_names_the_rejecting_check_and_response_timing() -> Test
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_http_400_stays_durably_quarantined() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "bad-request-subject",
@@ -2640,10 +2615,7 @@ async fn refresh_http_400_stays_durably_quarantined() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_http_503_restores_ready() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "server-error-subject",
@@ -2676,10 +2648,7 @@ async fn concurrent_refresh_losing_the_execution_lock_restores_ready() -> TestRe
     // refresh execution lock. Losing that lock is a local fact: nothing is
     // written, no request reaches the provider, and when the peer's refresh
     // completes the new Ready generation is adopted as fresh.
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "peer-subject",
@@ -2728,10 +2697,7 @@ async fn child_spawn_gate_refreshes_a_quarantined_xai_record() -> TestResult {
     // The spawn gate refreshes before it reads status. A durable Unknown
     // (for example a crash mid-refresh) is reclaimed on the stored refresh
     // token and ends Ready, so the child is admitted instead of refused.
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "gate-subject",
@@ -2769,10 +2735,7 @@ async fn a_rejected_grant_still_ends_not_ready() -> TestResult {
     // The negative: only local and transport facts are retryable. A
     // provider rejection of the grant is terminal and the durable record
     // must not be painted Ready by any restore path.
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "rejected-subject",
@@ -2934,10 +2897,7 @@ async fn revoke_is_fixed_remote_then_tombstone_and_logout_is_local() -> TestResu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_kid_forced_refresh_is_single_flight() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, _temp, peer, manager) = managed_peer().await?;
     peer.responses.send(response(&jwks(TEST_KID))).await?;
     // A liveness bound only: generous, so load never trips it.
     let (first, second) = tokio::time::timeout(Duration::from_secs(30), async {
@@ -2961,10 +2921,7 @@ async fn unknown_kid_forced_refresh_is_single_flight() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resolver_rejects_requested_alias_or_bogus_id_before_credentials_and_wire() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "resolver-subject",
@@ -3244,10 +3201,7 @@ async fn resolver_rejects_catalog_receipt_mutation_before_return() -> TestResult
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resolution_evidence_debug_and_serde_redact_credentials_account_and_paths() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "redaction-account-label",
@@ -3299,10 +3253,7 @@ async fn resolution_evidence_debug_and_serde_redact_credentials_account_and_path
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_authority_binds_exact_model_route_catalog_selection_and_profile_without_secrets()
 -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     let credential_expires_at = system_unix_seconds()? + CATALOG_TTL_SECONDS;
     install_stored(
         &manager,
@@ -3433,10 +3384,7 @@ async fn runtime_authority_binds_exact_model_route_catalog_selection_and_profile
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_authority_revalidation_rejects_catalog_receipt_and_generation_drift() -> TestResult
 {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "runtime-drift-account",
@@ -3768,10 +3716,7 @@ fn catalog_subject_must_be_a_validated_auth_identity() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_rejects_alias_selection_and_admits_only_exact_conservative_tuple() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "catalog-subject",
@@ -3905,10 +3850,7 @@ fn enrolled_same_served_models_are_never_enrolled_labels() {
 /// unadmitted and no other enrolled model gains a served-model variant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grok_47_descriptor_declares_its_served_build_id_for_anchoring() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "served-model-subject",
@@ -3971,10 +3913,7 @@ async fn grok_47_descriptor_declares_its_served_build_id_for_anchoring() -> Test
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authenticated_catalog_receipt_authorizes_only_reference_client_envelope_input()
 -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "context-unavailable-subject",
@@ -4032,10 +3971,7 @@ async fn authenticated_catalog_receipt_authorizes_only_reference_client_envelope
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_account_relogin_wait_renews_captured_route_without_inference() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "epoch-subject",
@@ -4170,10 +4106,7 @@ async fn same_account_relogin_wait_renews_captured_route_without_inference() -> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn different_account_login_ends_native_credential_wait_without_catalog_or_inference()
 -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "wait-account",
@@ -4218,10 +4151,7 @@ async fn different_account_login_ends_native_credential_wait_without_catalog_or_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn peer_generation_renews_running_model_like_a_fresh_resolution() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "peer-resolve-subject",
@@ -4295,10 +4225,7 @@ async fn peer_generation_renews_running_model_like_a_fresh_resolution() -> TestR
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_rotation_before_dispatch_keeps_prepared_wire_and_uses_renewed_target()
 -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "pre-dispatch-rotation-subject",
@@ -4382,10 +4309,7 @@ async fn generation_rotation_before_dispatch_keeps_prepared_wire_and_uses_renewe
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_rotation_between_tool_rounds_renews_before_later_dispatch() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "later-round-rotation-subject",
@@ -4495,10 +4419,7 @@ async fn generation_rotation_between_tool_rounds_renews_before_later_dispatch() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refresh_lead_mid_turn_renews_receipt_once_and_dispatches_the_new_grant() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "lead-subject",
@@ -4603,10 +4524,7 @@ async fn refresh_lead_mid_turn_renews_receipt_once_and_dispatches_the_new_grant(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renewal_fails_closed_on_changed_model_semantics_or_account_without_dispatch() -> TestResult
 {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "changed-subject",
@@ -4741,10 +4659,7 @@ fn token_post_count(requests: &[Vec<u8>]) -> usize {
 /// waiter queued behind the renewal checked earlier still.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renewal_answers_checks_read_before_a_slow_round_trip() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "latency-subject",
@@ -4824,10 +4739,7 @@ async fn renewal_answers_checks_read_before_a_slow_round_trip() -> TestResult {
 /// neither a claimed refresh nor an authenticated catalog request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn past_admitted_window_renews_nothing_and_fetches_no_catalog() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "window-subject",
@@ -4991,10 +4903,7 @@ async fn concurrent_renewals_over_one_slot(rotate_after_peer_read: bool) -> Test
 /// the next dispatch carries that grant and nothing refreshes twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renewal_racing_the_rejected_grant_refresh_adopts_its_generation() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "rejected-subject",
@@ -5056,10 +4965,7 @@ async fn renewal_racing_the_rejected_grant_refresh_adopts_its_generation() -> Te
 /// claim and installs nothing; the next revalidation renews from scratch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_renewal_restores_the_claim_and_installs_nothing() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "cancel-renew-subject",
@@ -5172,10 +5078,7 @@ async fn offline_explicit_slot_status_and_tombstone_need_no_network() -> TestRes
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_subscription_uses_direct_responses_and_retains_grant_to_head() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "inference-subject",
@@ -5281,10 +5184,7 @@ async fn native_subscription_uses_direct_responses_and_retains_grant_to_head() -
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supergrok_not_started_refunds_inference_permit_and_input() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "inference-subject",
@@ -5359,10 +5259,7 @@ async fn supergrok_not_started_refunds_inference_permit_and_input() -> TestResul
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn final_native_grant_rechecks_exact_catalog_expiry() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "grant-expiry-subject",
@@ -5791,10 +5688,7 @@ async fn native_ready_lease_is_held_through_head_and_released_before_stream_body
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_subscription_completes_two_round_local_tool_protocol() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "tool-subject",
@@ -5922,10 +5816,7 @@ async fn native_subscription_completes_two_round_local_tool_protocol() -> TestRe
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_second_turn_replays_exact_encrypted_reasoning() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "reasoning-subject",
@@ -6039,10 +5930,7 @@ async fn native_second_turn_replays_exact_encrypted_reasoning() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grok_stream_reset_does_not_poison_the_next_request_on_the_same_model() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "reset-subject",
@@ -6097,10 +5985,7 @@ async fn grok_stream_reset_does_not_poison_the_next_request_on_the_same_model() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_missing_encrypted_reasoning_fails_without_second_inference_write() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "strict-reasoning-subject",
@@ -6149,10 +6034,7 @@ async fn native_missing_encrypted_reasoning_fails_without_second_inference_write
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_subscription_never_follows_cross_origin_redirects() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "redirect-subject",
@@ -6218,10 +6100,7 @@ async fn native_subscription_never_follows_cross_origin_redirects() -> TestResul
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepare_and_unpolled_start_have_no_credential_or_network_effect() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "admission-subject",
@@ -6313,10 +6192,7 @@ async fn prepare_and_unpolled_start_have_no_credential_or_network_effect() -> Te
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prepared_call_dispatches_exact_wire_once_and_shared_host_accepts_xai_terminals()
 -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "prepared-wire-subject",
@@ -6400,10 +6276,7 @@ async fn prepared_call_dispatches_exact_wire_once_and_shared_host_accepts_xai_te
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_custom_reasoning_drop_and_foreign_attempt_have_zero_provider_effect() -> TestResult
 {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "zero-effect-subject",
@@ -7452,10 +7325,7 @@ mod wrap_up;
 /// although the failed renewer cleared the floor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiter_behind_a_failed_renewal_keeps_its_floor() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let auth = mock_peer().await?;
-    let manager = manager(&temp, &auth)?;
+    let (_serial, _temp, auth, manager) = managed_peer().await?;
     install_stored(
         &manager,
         "probe-floor-subject",
@@ -7545,10 +7415,7 @@ async fn a_waiter_behind_a_failed_renewal_keeps_its_floor() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retired_hex_epoch_record_needs_a_new_login_without_network() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
+    let (_serial, temp, peer, manager) = managed_peer().await?;
     let retired = StoredTokens {
         version: 2,
         issuer: XAI_ISSUER.to_owned(),
