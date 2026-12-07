@@ -579,6 +579,36 @@ fn a_restarted_runner_cannot_prove_a_claim_and_it_stops_being_work() {
 }
 
 #[test]
+fn a_failed_owner_adoption_closes_its_link() {
+    local(async {
+        let fixture = Fixture::new();
+        let (holder, _) = fixture.activate();
+        let (first, _) = fixture.job(2, "call-1");
+        holder.effect(&first).await.unwrap();
+        // Another activation on the older owner cannot adopt the line; its
+        // unowned channel must not stay open until the relay times it out.
+        let (stale, _) = fixture.activate();
+        let (job, _) = fixture.job(1, "call-2");
+        let outcome = stale.effect(&job).await;
+        assert!(
+            text(&outcome).contains("no_effect=true"),
+            "{}",
+            text(&outcome)
+        );
+        assert!(stale.link.borrow().is_none());
+        stale.reconcile_runner(&owner(1)).await;
+        assert!(stale.link.borrow().is_none());
+        let channels = fixture.runner.channels.borrow();
+        let closed: Vec<bool> = channels
+            .iter()
+            .map(|channel| channel.closed.get())
+            .collect();
+        assert_eq!(closed, [false, true], "only the holder's channel is open");
+        assert_eq!(fixture.runs(), 1);
+    });
+}
+
+#[test]
 fn connections_never_reuse_request_ids() {
     local(async {
         let fixture = Fixture::new();

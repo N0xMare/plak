@@ -164,6 +164,8 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Makes this instance the runner's holder of `owner` (spec 01 §8.4):
+    /// on failure the caller drops the link, which holds no owner, so no
+    /// unowned channel stays open with nothing to close it.
     /// the accepted owner again only while this instance holds the line,
     /// otherwise a newer owner transferred from the accepted one. A stale
     /// answer names the accepted owner, from which a newer owner retries
@@ -265,9 +267,10 @@ impl<H: LineHost> LineActor<H> {
                 .runner_link()
                 .await
                 .map_err(|error| no_effect(error.to_string()))?;
-            self.adopt(&link, &job.owner)
-                .await
-                .map_err(|error| no_effect(error.to_string()))?;
+            if let Err(error) = self.adopt(&link, &job.owner).await {
+                self.drop_link();
+                return Err(no_effect(error.to_string()));
+            }
             let request = Request {
                 request_id: link.next_id(),
                 class: RequestClass::EffectCall {
@@ -335,6 +338,7 @@ impl<H: LineHost> LineActor<H> {
             return Ok(None);
         };
         if self.adopt(&link, owner).await.is_err() {
+            self.drop_link();
             return Err(self.settle_if_superseded(&record, owner));
         }
         let Some(request) = self.replay(&link, &record)? else {
@@ -453,6 +457,7 @@ impl<H: LineHost> LineActor<H> {
                     .await
                     .map_err(|error| unknown(error.to_string()))?;
                 if self.adopt(&link, owner).await.is_err() {
+                    self.drop_link();
                     return Err(self.settle_if_superseded(&record, owner));
                 }
                 let Some(request) = self.replay(&link, &record)? else {
