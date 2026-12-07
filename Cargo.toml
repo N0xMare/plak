@@ -53,6 +53,10 @@ base64 = "0.22"
 bytes = "1"
 clap = "4"
 diffy = { version = "0.5.1", default-features = false }
+# In-process Code Mode engines: pure Rust, `wasm32-unknown-unknown`-compatible,
+# with durable suspend and resume (`plakous::codemode`).
+djs-core = { git = "https://github.com/earendil-works/djs", rev = "21eda41a0258f8a9501971e0ecf0936f5e5fecdc", default-features = false, features = ["embed", "snapshot", "unicode"] }
+djs-prelude = { git = "https://github.com/earendil-works/djs", rev = "21eda41a0258f8a9501971e0ecf0936f5e5fecdc", default-features = false, features = ["raw", "embed", "unicode"] }
 filedescriptor = "=0.8.3"
 futures = { version = "0.3", default-features = false }
 futures-channel = "0.3"
@@ -70,6 +74,7 @@ hyper-util = "0.1"
 ignore = "0.4"
 jsonwebtoken = { version = "=11.1.0", default-features = false }
 libsqlite3-sys = { version = "=0.39.0", default-features = false }
+micro-monty = { git = "https://github.com/N0xMare/micro-monty", rev = "87327a6eab7e99d0912b1bdfa0441bb9af6953ff", default-features = false, features = ["codemode", "mod-time", "mod-datetime"] }
 ring = { version = "0.17.14", default-features = false, features = ["alloc", "std"] }
 proptest = { version = "1", default-features = false }
 regex = "1"
@@ -220,6 +225,14 @@ debug = false
 # SHA-256's compression loop fast without optimizing workspace debug code.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The Code Mode JavaScript engine runs cells in debug tests; opt-level 1 keeps
+# its debug assertions and makes those runs an order of magnitude faster.
+[profile.dev.package.djs-core]
+opt-level = 1
+
+[profile.dev.package.djs-libm]
+opt-level = 1
 
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3

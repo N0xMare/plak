@@ -38,6 +38,10 @@ gateway-client = ["auth", "dep:futures-util", "dep:thiserror", "plakous-provider
 anthropic = ["plakous-providers/anthropic", "dep:futures-util"]
 auth = ["dep:plakous-providers", "plakous-providers/auth"]
 web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-util"]
+# The in-process Code Mode engines (`plakous::codemode`): djs for JavaScript and
+# TypeScript, micro-monty for Python. Pure Rust, `wasm32-unknown-unknown`
+# compatible, with durable suspend and resume of a cell waiting on tool calls.
+codemode = ["dep:djs-core", "dep:djs-prelude", "dep:micro-monty", "dep:thiserror"]
 # Code Mode and JavaScript through the engine-free cell client; Python is
 # selected explicitly by composition-python. Neither carries credential,
 # subscription, or HTTP machinery.
@@ -109,6 +113,9 @@ uuid = { workspace = true, features = ["v4"], optional = true }
 plakous-providers = { workspace = true, optional = true }
 plakous-agent.workspace = true
 plakous-cell = { workspace = true, optional = true }
+djs-core = { workspace = true, optional = true }
+djs-prelude = { workspace = true, optional = true }
+micro-monty = { workspace = true, optional = true }
 plakous-model.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

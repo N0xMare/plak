@@ -52,6 +52,8 @@ pub mod exchange_observation {
     };
 }
 
+#[cfg(feature = "codemode")]
+pub mod codemode;
 #[cfg(feature = "composition")]
 mod local_composition;
 

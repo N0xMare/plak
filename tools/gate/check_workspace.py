@@ -50,6 +50,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
     {
         "anthropic",
         "auth",
+        "codemode",
         "composition",
         "composition-python",
         "default",

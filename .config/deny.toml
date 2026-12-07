@@ -16,7 +16,8 @@ deny = [
     { name = "rquickjs", wrappers = ["plakous-js-runtime"] },
     { name = "rquickjs-core", wrappers = ["rquickjs"] },
     { name = "rquickjs-sys", wrappers = ["rquickjs-core"] },
-    { name = "micro-monty", wrappers = ["plakous-py-worker"] },
+    { name = "micro-monty", wrappers = ["plakous-py-worker", "plakous"] },
+    { name = "djs-core", wrappers = ["plakous", "djs-prelude"] },
     { name = "ratatui" },
     { name = "crossterm" },
     { name = "pulldown-cmark" },
@@ -44,6 +45,11 @@ allow = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# No git sources: the pinned Codex 0.153.3 Code Mode grammar is the reviewed
-# vendor snapshot at `crates/plakous/vendor/codex-code-mode-protocol`.
-allow-git = []
+# The pinned Codex 0.153.3 Code Mode grammar is the reviewed vendor snapshot at
+# `crates/plakous/vendor/codex-code-mode-protocol`. The only git sources are the
+# in-process Code Mode engines, each pinned to one reviewed revision in the
+# root manifest.
+allow-git = [
+    "https://github.com/earendil-works/djs",
+    "https://github.com/N0xMare/micro-monty",
+]
