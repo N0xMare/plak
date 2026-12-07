@@ -17,7 +17,7 @@ pub static OPENAI: RouteCapability = RouteCapability {
     native_ptc_refusal: "this OpenAI API model has no native programmatic tool calling (native-ptc) enrolled; \
                  Codex Code Mode is enrolled only on its CodeModeOnly models; use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: true,
-    usage_label: None,
+    usage_label: crate::hosted::account::Vertical::OpenAi.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: None,
 };

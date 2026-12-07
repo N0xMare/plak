@@ -33,6 +33,7 @@ sha2.workspace = true
 uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+plakd-accounts = { workspace = true, features = ["usage"] }
 plakous = { workspace = true, features = [
     "anthropic", "auth", "claude", "codex", "composition", "composition-python",
     "gateway", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner", "sessions-sqlite",

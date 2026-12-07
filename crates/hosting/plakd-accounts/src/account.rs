@@ -52,6 +52,19 @@ impl Vertical {
         }
     }
 
+    /// The Usage surfaces' label for this route's default account, absent on
+    /// routes that report no allowance.
+    #[must_use]
+    pub const fn usage_label(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("Claude"),
+            Self::Codex => Some("Codex"),
+            Self::Grok => Some("SuperGrok"),
+            Self::OpenRouter => Some("OpenRouter"),
+            Self::Anthropic | Self::OpenAi | Self::XaiApi | Self::OpenAiCompat => None,
+        }
+    }
+
     /// Whether this identity uses an API key rather than subscription OAuth.
     #[must_use]
     pub const fn is_api(self) -> bool {

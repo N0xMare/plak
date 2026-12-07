@@ -15,7 +15,7 @@ pub static OPENROUTER: RouteCapability = RouteCapability {
     native_ptc_refusal: "OpenRouter has no native programmatic tool calling (native-ptc) enrolled; \
      use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: false,
-    usage_label: Some("OpenRouter"),
+    usage_label: crate::hosted::account::Vertical::OpenRouter.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: None,
 };

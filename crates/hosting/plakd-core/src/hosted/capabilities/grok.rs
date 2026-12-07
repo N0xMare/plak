@@ -19,7 +19,7 @@ pub static GROK: RouteCapability = RouteCapability {
     native_ptc_refusal: "Grok has no native programmatic tool calling (native-ptc) enrolled; \
              use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: true,
-    usage_label: Some("SuperGrok"),
+    usage_label: crate::hosted::account::Vertical::Grok.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: Some("Grok Subscription"),
 };

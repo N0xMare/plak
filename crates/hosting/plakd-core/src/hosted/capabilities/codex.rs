@@ -19,7 +19,7 @@ pub static CODEX: RouteCapability = RouteCapability {
     native_ptc_refusal: "this Codex model has no native programmatic tool calling (native-ptc) enrolled; \
              Codex Code Mode is enrolled only on CodeModeOnly rows; use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: true,
-    usage_label: Some("Codex"),
+    usage_label: crate::hosted::account::Vertical::Codex.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: Some("Codex Subscription"),
 };

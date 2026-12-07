@@ -46,7 +46,7 @@ pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
     catalog_label: "OpenAI-compatible Chat",
     native_ptc_refusal: "openai-compat supports only direct tools",
     native_protocol_vocabulary: false,
-    usage_label: None,
+    usage_label: crate::hosted::account::Vertical::OpenAiCompat.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: None,
 };

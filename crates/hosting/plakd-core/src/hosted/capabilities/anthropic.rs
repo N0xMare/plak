@@ -17,7 +17,7 @@ pub static ANTHROPIC: RouteCapability = RouteCapability {
     native_ptc_refusal: "the Anthropic API has no native programmatic tool calling (native-ptc) enrolled; \
                  use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: false,
-    usage_label: None,
+    usage_label: crate::hosted::account::Vertical::Anthropic.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: None,
 };

@@ -164,6 +164,8 @@ plakd-wire-types = ["plakous-host-protocol"]
 plakd-core = ["plakd-wire-types", "plakous-host-protocol", "plakous-image"]
 # The runner machine's VCS workspaces name the canonical copy-shape vocabulary.
 plakd-runner = ["plakous-host-protocol"]
+# The `usage` projection builds the host's Usage view of one allowance read.
+plakd-accounts = ["plakous-host-protocol"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]

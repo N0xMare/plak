@@ -1685,10 +1685,12 @@ version = "0.0.5"
 dependencies = [
  "getrandom 0.4.3",
  "plakous",
+ "plakous-host-protocol",
  "proptest",
  "rustix",
  "sha2",
  "tempfile",
+ "time",
  "zeroize",
 ]
 

@@ -19,7 +19,7 @@ pub static CLAUDE: RouteCapability = RouteCapability {
     native_ptc_refusal: "Claude has no native programmatic tool calling (native-ptc) enrolled; \
              use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: true,
-    usage_label: Some("Claude"),
+    usage_label: crate::hosted::account::Vertical::Claude.usage_label(),
     #[cfg(not(target_arch = "wasm32"))]
     subscription_label: Some("Claude Subscription"),
 };
