@@ -410,11 +410,15 @@ pub fn draft_accepted(
     seq: u64,
     client_id: ClientDraftId,
     draft: &str,
+    mode: super::SubmitMode,
 ) -> Result<String, WireError> {
-    let observation = v14::Observation::unchanged(SessionObservation::DraftAccepted(
-        SessionIntent::Prompt(draft.into()),
-    ))
-    .ok_or_else(invalid)?;
+    let intent = match mode {
+        super::SubmitMode::Prompt => SessionIntent::Prompt(draft.into()),
+        super::SubmitMode::FollowUp => SessionIntent::FollowUp(draft.into()),
+        super::SubmitMode::Steer => SessionIntent::Steer(draft.into()),
+    };
+    let observation = v14::Observation::unchanged(SessionObservation::DraftAccepted(intent))
+        .ok_or_else(invalid)?;
     text(&v14::HostFrameV14::Event {
         attachment,
         seq,

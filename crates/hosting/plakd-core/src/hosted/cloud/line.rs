@@ -48,8 +48,13 @@ use plakous::model::TextBlock;
 /// Revision of the line's message bodies.
 pub const LINE_REVISION: u32 = 1;
 /// Revision of the line's storage. Revision 2 adds the runner placement and
-/// effect-call journal; revision-1 stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 2;
+/// effect-call journal; revision 3 adds the mid-turn steer table. Earlier
+/// stores migrate in place at admission.
+pub const LINE_STORE_REVISION: u64 = 3;
+/// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups).
+const MAX_QUEUED_TURNS: i64 = 16;
+/// Maximum unapplied steers queued in `line_steer`.
+const MAX_QUEUED_STEERS: i64 = 16;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -335,10 +340,23 @@ const RUNNER_SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
-fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
+/// Tables revision 3 adds.
+const STEER_SCHEMA: &[(&str, &str)] = &[(
+    "line_steer",
+    "CREATE TABLE line_steer(
+        command TEXT PRIMARY KEY, ord INTEGER NOT NULL UNIQUE, target_turn TEXT NOT NULL,
+        text TEXT NOT NULL, applied INTEGER NOT NULL) WITHOUT ROWID",
+)];
+
+fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
     match revision {
-        1 => Ok(SCHEMA.iter().chain(&RUNNER_SCHEMA[..0])),
-        2 => Ok(SCHEMA.iter().chain(RUNNER_SCHEMA)),
+        1 => Ok(SCHEMA.iter().collect()),
+        2 => Ok(SCHEMA.iter().chain(RUNNER_SCHEMA).collect()),
+        3 => Ok(SCHEMA
+            .iter()
+            .chain(RUNNER_SCHEMA)
+            .chain(STEER_SCHEMA)
+            .collect()),
         _ => Err(Error::Protocol("unknown line store revision")),
     }
 }
@@ -352,6 +370,11 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
         }
         SchemaStep::MigrateTo(2) => {
             for (_, ddl) in RUNNER_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+        }
+        SchemaStep::MigrateTo(3) => {
+            for (_, ddl) in STEER_SCHEMA {
                 tx.run(ddl, &[])?;
             }
         }
@@ -493,7 +516,7 @@ fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
         concat!(
             "SELECT command,text,turn,",
             sql_i64!("interrupt"),
-            ",fact FROM line_turn WHERE settled=0"
+            ",fact FROM line_turn WHERE settled=0 ORDER BY ord ASC LIMIT 1"
         ),
         &[],
         |row| {
@@ -594,13 +617,7 @@ fn apply<S: Sql>(
     let Some(state) = state(protocol)? else {
         return rejected();
     };
-    if envelope.stream.src != state.tree
-        || effect.line_id != state.line
-        || effect
-            .root
-            .as_ref()
-            .is_some_and(|root| root.kind == SubmissionKind::SendNowSteer)
-    {
+    if envelope.stream.src != state.tree || effect.line_id != state.line {
         return rejected();
     }
     let tx = protocol.sql();
@@ -625,7 +642,73 @@ fn apply<S: Sql>(
             EffectOutcome::Rejected
         });
     }
-    if state.phase != Phase::Open || state.turn.is_some() {
+    if state.phase != Phase::Open {
+        return rejected();
+    }
+    if let Some(root) = effect.root.as_ref()
+        && root.kind == SubmissionKind::SendNowSteer
+    {
+        let Some(active) = state.turn.as_ref() else {
+            return rejected();
+        };
+        if active.fact.is_some() {
+            return rejected();
+        }
+        let Some(target) = root
+            .target_turn_id
+            .as_deref()
+            .filter(|turn| !turn.is_empty())
+        else {
+            return rejected();
+        };
+        if active.turn.as_deref() != Some(target) {
+            return rejected();
+        }
+        let queued = tx
+            .optional(
+                concat!(
+                    "SELECT ",
+                    sql_i64!("count(*)"),
+                    " FROM line_steer WHERE applied=0"
+                ),
+                &[],
+                |row| row.i64(0),
+            )?
+            .unwrap_or(0);
+        if queued >= MAX_QUEUED_STEERS {
+            return rejected();
+        }
+        tx.run(
+            "INSERT INTO line_steer
+             SELECT ?1,coalesce(max(ord),0)+1,?2,?3,0 FROM line_steer",
+            &[Text(&command.command_id), Text(target), Text(&command.text)],
+        )?;
+        tx.run(
+            "INSERT INTO line_command VALUES(?1,?2)",
+            &[Text(&command.command_id), Text(&text_sha)],
+        )?;
+        arm_drive(protocol, now)?;
+        return reply(EffectOutcome::Accepted);
+    }
+    let is_followup = effect.root.as_ref().is_some_and(|root| {
+        root.kind == SubmissionKind::RootStart && root.target_turn_id.is_some()
+    });
+    if is_followup {
+        let queued = tx
+            .optional(
+                concat!(
+                    "SELECT ",
+                    sql_i64!("count(*)"),
+                    " FROM line_turn WHERE settled=0"
+                ),
+                &[],
+                |row| row.i64(0),
+            )?
+            .unwrap_or(0);
+        if queued >= MAX_QUEUED_TURNS {
+            return rejected();
+        }
+    } else if state.turn.is_some() {
         return rejected();
     }
     tx.run(
@@ -725,7 +808,10 @@ fn control_line<S: Sql>(
                 .as_ref()
                 .is_some_and(|active| active.turn.as_deref() == Some(turn.as_str()));
             if active {
-                tx.run("UPDATE line_turn SET interrupt=1 WHERE settled=0", &[])?;
+                tx.run(
+                    "UPDATE line_turn SET interrupt=1 WHERE settled=0 AND turn=?1",
+                    &[Text(&turn)],
+                )?;
                 return reply(EffectOutcome::Accepted);
             }
             let settled = tx.optional(
@@ -751,7 +837,15 @@ fn control_line<S: Sql>(
             if let Some(next) = next {
                 set_phase(protocol, next)?;
                 if next == Phase::Closing {
-                    tx.run("UPDATE line_turn SET interrupt=1 WHERE settled=0", &[])?;
+                    tx.run(
+                        "UPDATE line_turn SET interrupt=1 WHERE settled=0 AND turn IS NOT NULL",
+                        &[],
+                    )?;
+                    tx.run(
+                        "UPDATE line_turn SET settled=1 WHERE settled=0 AND turn IS NULL",
+                        &[],
+                    )?;
+                    tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
                     arm_drive(protocol, now)?;
                 } else {
                     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
@@ -1481,7 +1575,81 @@ pub fn settle_turn<S: Sql>(
          (SELECT max(ord) FROM line_turn) - ?1",
         &[I64(SETTLED_TURNS_KEPT)],
     )?;
+    if let Some(turn_id) = turn {
+        // Any steer admitted for this turn that was not dispatched before the turn ended
+        // is promoted into a queued follow-up turn so the user's message is never dropped.
+        let mut undispatched = Vec::new();
+        tx.visit(
+            "SELECT command,text FROM line_steer
+             WHERE applied=0 AND (target_turn='' OR target_turn=?1)
+             ORDER BY ord ASC",
+            &[Text(turn_id)],
+            |row| {
+                undispatched.push((row.text(0)?.to_owned(), row.text(1)?.to_owned()));
+                Ok(())
+            },
+        )?;
+        for (steer_cmd, steer_text) in undispatched {
+            tx.run(
+                "INSERT OR IGNORE INTO line_turn
+                 SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
+                &[Text(&steer_cmd), Text(&steer_text)],
+            )?;
+        }
+        tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+    }
+    tx.run(
+        "DELETE FROM line_steer WHERE applied=1 AND ord <=
+         (SELECT max(ord) FROM line_steer) - ?1",
+        &[I64(SETTLED_TURNS_KEPT)],
+    )?;
     Ok(changed == 1)
+}
+
+/// One queued mid-turn steer waiting to be injected into the active turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingSteer {
+    /// Stable command id.
+    pub command: String,
+    /// Targeted turn id (or empty if submitted before turn_id was recorded).
+    pub target_turn: String,
+    /// Operator text.
+    pub text: String,
+}
+
+/// Returns unapplied steers targeting `turn_id` (or the active turn), in FIFO order.
+pub fn pending_steers<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    turn_id: &str,
+) -> Result<Vec<PendingSteer>> {
+    let mut rows = Vec::new();
+    protocol.sql().visit(
+        "SELECT command,target_turn,text FROM line_steer
+         WHERE applied=0 AND (target_turn='' OR target_turn=?1)
+         ORDER BY ord ASC",
+        &[Text(turn_id)],
+        |row| {
+            rows.push(PendingSteer {
+                command: row.text(0)?.to_owned(),
+                target_turn: row.text(1)?.to_owned(),
+                text: row.text(2)?.to_owned(),
+            });
+            Ok(())
+        },
+    )?;
+    Ok(rows)
+}
+
+/// Marks one mid-turn steer as dispatched to the agent runtime.
+pub fn mark_steer_applied<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    command: &str,
+) -> Result<()> {
+    protocol.sql().run(
+        "UPDATE line_steer SET applied=1 WHERE command=?1",
+        &[Text(command)],
+    )?;
+    Ok(())
 }
 
 /// Marks a closing line released. Returns false unless it was closing.

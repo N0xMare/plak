@@ -207,8 +207,8 @@ function check(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-// The line store is one revision ahead: revision 2 added its runner tables.
-const storeOffset = name => (name === "LINE" ? 1n : 0n);
+// Home is at revision 2 (lifecycle/usage/blobs); Line is at revision 3 (runner + steer tables).
+const storeOffset = name => (name === "LINE" ? 2n : name === "HOME" ? 1n : 0n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
@@ -860,6 +860,69 @@ export const wire = {
 
         client.req(23, { op: "stop_session", session: id });
         check((await client.read(frame => frame.id === 23)).outcome.ok?.answer === "stopped", "idle session stop");
+
+        // Pass 1 + Pass 2: verify rename, archive, unarchive, follow-up, image blob staging, usage rollup, and delete.
+        client.req(25, { op: "rename_session", session: id, title: "Renamed in workerd" });
+        const renamed = (await client.read(frame => frame.id === 25)).outcome.ok;
+        check(renamed?.answer === "renamed" && renamed.title === "Renamed in workerd", "rename_session works");
+        client.req(26, { op: "archive_session", session: id, archived: true });
+        check((await client.read(frame => frame.id === 26)).outcome.ok?.archived === true, "archive_session works");
+        client.req(27, { op: "list_sessions", include_archived: false });
+        check(!(await client.read(frame => frame.id === 27)).outcome.ok.rows.some(r => r.session === id), "archived hidden from default list");
+        client.req(28, { op: "archive_session", session: id, archived: false });
+        check((await client.read(frame => frame.id === 28)).outcome.ok?.archived === false, "unarchive_session works");
+
+        // Blob upload + image-bearing prompt staging.
+        const pngHeader = btoa("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+        const blobId = crypto.randomUUID();
+        const imgDraft = crypto.randomUUID();
+        client.socket.send(JSON.stringify({ frame: "blob", id: blobId, offset: 0, data: pngHeader, last: true }));
+        client.req(29, {
+            op: "intent",
+            attachment,
+            client_id: imgDraft,
+            blobs: [blobId],
+            intent: {
+                kind: "follow_up",
+                body: {
+                    text: "look at this screenshot",
+                    images: [{ name: "shot.png", media_type: "image/png", bytes: "", source_dimensions: null }],
+                },
+            },
+        });
+        const imgResp = await client.read(frame => frame.id === 29);
+        check(imgResp.outcome.ok?.answer === "accepted", "image-bearing follow_up accepted");
+        const stagedImages = JSON.parse(await home.commandImages(imgDraft));
+        check(
+            stagedImages.length === 1
+                && stagedImages[0].media_type === "image/png"
+                && typeof stagedImages[0].bytes === "string"
+                && atob(stagedImages[0].bytes).length === 16,
+            "Home staged and reassembled base64 image bytes for Line",
+        );
+        await home.deleteCommandImages(imgDraft);
+        check(JSON.parse(await home.commandImages(imgDraft)).length === 0, "deleteCommandImages reclaims staged blobs");
+
+        // Usage recording & rollup aggregation.
+        const recorded = await home.recordUsage({
+            id: "line-smoke:turn-1",
+            account: "openai",
+            recorded_at: Date.now() - 1000,
+            input_tokens: 1200,
+            output_tokens: 340,
+            reasoning_tokens: 50,
+            cached_input_tokens: 600,
+            cache_write_tokens: 0,
+            model_calls: 2,
+            cost_micros: 12345,
+        });
+        check(recorded.kind === "applied" && recorded.inserted === true, "usage event recorded");
+        const gwRes = await home.gatewayStatus(browser());
+        const gwBody = await gwRes.json();
+        check(gwBody.usage?.["24h"]?.openai?.input_tokens === 1200 && gwBody.usage?.["24h"]?.openai?.cost_micros === 12345,
+            "gatewayStatus includes 24h usage rollups");
+
+        // Delete session removes it from directory (run after exerciseWireBounds, which attaches to `node`).
         client.req(24, { op: "release_session", session: id });
         check((await client.read(frame => frame.id === 24)).outcome.ok?.answer === "released", "release only unloads");
         await client.read(frame => frame.frame === "detached" && frame.attachment === attachment);
@@ -875,6 +938,47 @@ export const wire = {
         check(closed.code === 1008, "idle socket closed at Access expiry");
 
         await exerciseWireBounds(connect, node);
+
+        const cleanup = wireClient(await connect());
+        cleanup.hello();
+        await cleanup.read(frame => frame.frame === "welcome");
+        cleanup.req(29, { op: "delete_session", session: id });
+        const busyDelete = await cleanup.read(frame => frame.id === 29);
+        check(
+            busyDelete.outcome.refused?.refusal === "session_lifecycle_refused"
+                && busyDelete.outcome.refused?.reason?.reason === "busy",
+            "delete_session refuses while unresolved follow-up command exists",
+        );
+        const imgTurn = crypto.randomUUID();
+        await tree.tick();
+        await fact(5, [{
+            command_accepted: {
+                command_id: imgDraft,
+                kind: { root: { origin: "user_prompt" } },
+                turn_id: imgTurn,
+                sequence: 2,
+                operation_id: null,
+            },
+        }], advanced(5, "working"));
+        const imgOutcome = {
+            turn_terminal: {
+                turn_id: imgTurn,
+                command_id: imgDraft,
+                outcome: { cancelled: { cause: "requested" } },
+                closed_exchange: true,
+                steering_settled_unapplied: false,
+                usage: {
+                    model: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0 },
+                    model_operations: 0, model_operations_reporting_usage: 0, local_tool_attempts: 0, usage_reports_missing_cost: 0,
+                },
+            },
+        };
+        await fact(6, [imgOutcome], advanced(6, "quiescent"));
+        cleanup.req(30, { op: "delete_session", session: id });
+        check((await cleanup.read(frame => frame.id === 30)).outcome.ok?.answer === "deleted", "delete_session works once quiescent");
+        cleanup.req(31, { op: "list_sessions", include_archived: true });
+        check(!(await cleanup.read(frame => frame.id === 31)).outcome.ok.rows.some(r => r.session === id), "deleted omitted from directory");
+        cleanup.socket.close(1000);
     },
 };
 

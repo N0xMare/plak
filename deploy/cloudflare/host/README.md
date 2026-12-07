@@ -71,11 +71,12 @@ and checks retained attach, gap repair, and draft replay.
 
 `Line` admits through one storage admission (app `line`) that covers the line
 tables and the object protocol kernel, then takes its session store over.
-Its storage is revision 2, which adds the runner tables; a revision-1 store
-migrates in place at admission. Revision 2 is a rollback barrier: a build
-that reads only revision 1 answers `retry_later`, so rolling back means
-discarding line state. Make it two-phase (read 2, write 1, then flip)
-before any non-staging deploy; the store keeps its own lease admission. Admission fails closed without the
+Its storage is revision 3, which adds the runner tables (rev 2) and mid-turn
+steer queue (`line_steer`, rev 3); revision-1 and revision-2 stores migrate in
+place at admission. Revision 3 is a rollback barrier for builds that read only
+revision 2 or earlier; Home storage is revision 2 (adding `home_session_override`,
+`home_usage_event`, and `home_blob` in place from rev 1). The session store keeps
+its own lease admission. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch
 of the tree's create `operation_id`. It accepts `deliver(stream, batch, ack)`

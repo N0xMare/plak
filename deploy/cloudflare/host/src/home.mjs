@@ -358,7 +358,49 @@ export class Home extends DurableObject {
 
     async #gatewayStatusResponse() {
         const { ok, body } = await readGatewayStatus(this.env.GATEWAY, this.env.GATEWAY_KEY);
-        return Response.json({ ...body, checked_at: Date.now() }, { status: ok ? 200 : 503 });
+        let usage = null;
+        try {
+            usage = JSON.parse(this.#activation.usage_rollups(now()));
+        } catch { /* degrade cleanly if usage query fails */ }
+        const hasUsage = usage && Object.keys(usage["30d"] ?? {}).length > 0;
+        const payload = usage && (ok || hasUsage)
+            ? { ...body, usage, checked_at: Date.now() }
+            : { ...body, checked_at: Date.now() };
+        return Response.json(payload, { status: ok ? 200 : 503 });
+    }
+
+    /** Internal Line RPC: idempotently record one settled turn's usage rollup. */
+    async recordUsage(event) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!event || typeof event !== "object") return { kind: "refused" };
+        try {
+            return { kind: "applied", inserted: this.#activation.record_usage(JSON.stringify(event), now()) };
+        } catch {
+            return { kind: "refused" };
+        }
+    }
+
+    /** Internal Line RPC: read staged image attachments for a submitted command. */
+    async commandImages(commandId) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("home is not admitted");
+        if (typeof commandId !== "string" || !commandId) return "[]";
+        return this.#activation.read_command_images(commandId);
+    }
+
+    /** Internal Line RPC: reclaim staged image blobs after a command settles. */
+    async deleteCommandImages(commandId) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted" || typeof commandId !== "string" || !commandId) return;
+        try {
+            this.#activation.delete_command_images(commandId);
+        } catch { /* best-effort cleanup */ }
+    }
+
+    /** Broadcast a directory refresh after a Home-local session rename/archive/delete. */
+    notifyDirectory(treeId) {
+        this.#wire.refresh(treeId, true);
     }
 
     /**
@@ -401,9 +443,10 @@ export class Home extends DurableObject {
         return this.#sendTreeRequest(identity, request, (verified, input) => HomeTreeRequest.stop(verified, input));
     }
 
-    submitSession(identity, request) {
+    submitSession(identity, request, images = null) {
+        const encodedImages = Array.isArray(images) && images.length > 0 ? JSON.stringify(images) : null;
         return this.#sendTreeRequest(identity, request, (verified, input) =>
-            HomeTreeRequest.submit(verified, input), true);
+            HomeTreeRequest.submit(verified, input, encodedImages), true);
     }
 
     closeNode(identity, request) {

@@ -479,6 +479,49 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         })
     }
 
+    /// Atomically checks that every node and root command is quiescent and, if so,
+    /// enqueues `LineControl::Close` for every non-closed node line so Home can delete
+    /// the session without leaving active turns or runner leases behind.
+    pub fn close_for_delete(&self, now: i64) -> Result<bool> {
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(true);
+            };
+            let busy = tree.nodes().values().any(|node| node.active_turn)
+                || tree
+                    .commands()
+                    .values()
+                    .any(|cmd| cmd.fact.is_none() && !cmd.withdrawn);
+            if busy {
+                return Ok(false);
+            }
+            for node in tree.nodes().values() {
+                if node.status == crate::orchestration::protocol::NodeStatus::Closed {
+                    continue;
+                }
+                let Some(line) = node.line_id.as_ref() else {
+                    continue;
+                };
+                let msg_id = format!("delete-close:{}", node.agent_id);
+                match self.enqueue_control(
+                    tx,
+                    line,
+                    &msg_id,
+                    Expectations::default(),
+                    &LineControl::Close,
+                    now,
+                ) {
+                    Ok(()) => {}
+                    Err(error)
+                        if error.kind
+                            == crate::orchestration::tree::TreeStoreErrorKind::MessageIdInUse => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(true)
+        })
+    }
+
     fn enqueue_control(
         &self,
         tx: &D::Tx<'_>,

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt as _;
-use futures_util::future::{Either, join, select};
+use futures_util::future::{Either, select};
 use plakous::agent::{
     Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, ControlErrorKind,
     TurnCommand, TurnControl, TurnEvents,
@@ -164,6 +164,20 @@ pub trait LineHost {
 
     /// Clears the failure count once a delivery settled.
     fn delivery_settled(&self);
+
+    /// Reads staged image attachments for a submitted command from Home.
+    fn command_images<'a>(
+        &'a self,
+        _command_id: &'a str,
+    ) -> LocalFuture<'a, std::result::Result<Vec<super::super::home::StoredImage>, HostError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Reclaims staged image blobs in Home once a command has settled or been applied.
+    fn delete_command_images(&self, _command_id: &str) {}
+
+    /// Reports one settled turn's token and cost usage to Home (idempotent, best-effort).
+    fn record_usage(&self, _event: &super::super::home::UsageEvent) {}
 }
 
 /// The delay before redelivery after `failures` consecutive failures: the
@@ -226,6 +240,8 @@ pub struct LineActor<H: LineHost> {
     owner: RefCell<Option<LineOwner>>,
     accepted: RefCell<Option<LineOwner>>,
     lease_ms: Cell<u64>,
+    steer_pending: Cell<bool>,
+    steer_waker: RefCell<Option<std::task::Waker>>,
 }
 
 enum Step {
@@ -293,6 +309,8 @@ impl<H: LineHost> LineActor<H> {
             owner: RefCell::new(None),
             accepted: RefCell::new(None),
             lease_ms: Cell::new(0),
+            steer_pending: Cell::new(false),
+            steer_waker: RefCell::new(None),
         }
     }
 
@@ -342,7 +360,16 @@ impl<H: LineHost> LineActor<H> {
         let delivery = self.transaction(|protocol| super::receive(protocol, envelope, ack, now))?;
         // A wait result may complete a parked topology call.
         self.answer_topology();
+        // A mid-turn steer may be waiting for the active turn loop.
+        self.wake_steers();
         Ok(delivery)
+    }
+
+    fn wake_steers(&self) {
+        self.steer_pending.set(true);
+        if let Some(waker) = self.steer_waker.borrow_mut().take() {
+            waker.wake();
+        }
     }
 
     /// Takes the receiving half of the line's topology port. Calls are
@@ -728,6 +755,114 @@ impl<H: LineHost> LineActor<H> {
             .map_err(failure)?;
             let now = self.host.now_ms();
             self.transaction(|protocol| super::publish_feed(protocol, &records, &reads, now))?;
+            for record in &records {
+                let recorded_at = i64::try_from(record.header().committed_at_ms).unwrap_or(now);
+                for fact in record.facts() {
+                    if let plakous::sessions::feed::FeedFact::TurnTerminal {
+                        turn_id, usage, ..
+                    } = fact
+                    {
+                        let model = usage.model();
+                        self.host.record_usage(&super::super::home::UsageEvent {
+                            id: format!("{}:{}", state.line.as_str(), turn_id),
+                            account: state.binding.account.clone(),
+                            recorded_at,
+                            input_tokens: model.input_tokens(),
+                            output_tokens: model.output_tokens(),
+                            reasoning_tokens: model.reasoning_tokens(),
+                            cached_input_tokens: model.cached_input_tokens(),
+                            cache_write_tokens: model.cache_write_tokens(),
+                            model_calls: usage.model_operations(),
+                            cost_micros: model.cost_micros(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    async fn build_user_input(
+        &self,
+        command_id: &str,
+        text: &str,
+    ) -> std::result::Result<plakous::agent::UserInput, HostError> {
+        let images = self.host.command_images(command_id).await?;
+        if images.is_empty() {
+            return Ok(text.into());
+        }
+        let mut parts = Vec::with_capacity(1 + images.len());
+        if !text.trim().is_empty() {
+            parts.push(plakous::agent::UserPart::Text(text.to_owned()));
+        }
+        for image in images {
+            parts.push(plakous::agent::UserPart::Image {
+                media_type: image.media_type,
+                bytes: image.bytes,
+            });
+        }
+        Ok(plakous::agent::UserInput::new(parts))
+    }
+
+    async fn serve_steers(&self, agent: &Agent, turn_id: TurnId) {
+        let turn_text = turn_id.to_string();
+        loop {
+            let pending =
+                match self.transaction(|protocol| super::pending_steers(protocol, &turn_text)) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        self.host.report(&format!("line pending steers: {error}"));
+                        Vec::new()
+                    }
+                };
+            for steer in pending {
+                let Ok(command_id) = CommandId::new(steer.command.as_str()) else {
+                    let _ = self.transaction(|protocol| {
+                        super::mark_steer_applied(protocol, &steer.command)
+                    });
+                    continue;
+                };
+                let input = match self.build_user_input(&steer.command, &steer.text).await {
+                    Ok(input) => input,
+                    Err(error) => {
+                        self.host.report(&format!("line steer images: {error}"));
+                        continue;
+                    }
+                };
+                match agent
+                    .command(TurnCommand::Steer {
+                        command_id,
+                        turn_id,
+                        input,
+                    })
+                    .await
+                {
+                    Ok(_) => {
+                        if let Err(error) = self.transaction(|protocol| {
+                            super::mark_steer_applied(protocol, &steer.command)
+                        }) {
+                            self.host.report(&format!("line mark steer: {error}"));
+                        } else {
+                            self.host.delete_command_images(&steer.command);
+                        }
+                        let _ = self.publish_feed().await;
+                        self.host.wake_flush();
+                    }
+                    Err(error) => {
+                        // Leave applied=0 so a subsequent wake or settle_turn promotes it
+                        // cleanly without dropping the user's message.
+                        self.host.report(&format!("line steer: {error}"));
+                    }
+                }
+            }
+            std::future::poll_fn(|cx| {
+                if self.steer_pending.replace(false) {
+                    std::task::Poll::Ready(())
+                } else {
+                    *self.steer_waker.borrow_mut() = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
         }
     }
 
@@ -738,11 +873,15 @@ impl<H: LineHost> LineActor<H> {
         }
         self.host.cut(LineCut::BeforeStart).await;
         let command_id = CommandId::new(turn.command.as_str()).map_err(failure)?;
+        let input = match self.build_user_input(&turn.command, &turn.text).await {
+            Ok(input) => input,
+            Err(error) => {
+                self.host.report(&format!("line command images: {error}"));
+                return Err(failure(error));
+            }
+        };
         let submission = match agent
-            .command(TurnCommand::Start {
-                command_id,
-                input: turn.text.as_str().into(),
-            })
+            .command(TurnCommand::Start { command_id, input })
             .await
         {
             Ok(submission) => submission,
@@ -778,13 +917,14 @@ impl<H: LineHost> LineActor<H> {
             if let Some(mut live_turn) = submission.into_turn() {
                 let events = live_turn.take_events().ok();
                 let result = pin!(live_turn.result());
-                let live = futures_util::future::join3(
+                let live = futures_util::future::join4(
                     self.forward_live(events, &state.tree, turn_id),
                     self.serve_topology(),
                     self.serve_tools(),
+                    self.serve_steers(agent, turn_id),
                 );
                 let live = pin!(live);
-                if let Either::Right((((), (), ()), result)) = select(result, live).await {
+                if let Either::Right((((), (), (), ()), result)) = select(result, live).await {
                     let _ = result.await;
                 }
             }
@@ -792,7 +932,11 @@ impl<H: LineHost> LineActor<H> {
             // A duplicate start observes the original turn, whose tool calls
             // still reach this activation's topology port and runner.
             let result = pin!(handle.result());
-            let serve = pin!(join(self.serve_topology(), self.serve_tools()));
+            let serve = pin!(futures_util::future::join3(
+                self.serve_topology(),
+                self.serve_tools(),
+                self.serve_steers(agent, turn_id),
+            ));
             let _ = select(result, serve).await;
         }
         self.running.borrow_mut().take();
@@ -882,6 +1026,7 @@ impl<H: LineHost> LineActor<H> {
     async fn settle(&self, command: &str, turn: Option<&str>) -> Result<Step> {
         self.publish_feed().await?;
         self.transaction(|protocol| super::settle_turn(protocol, command, turn))?;
+        self.host.delete_command_images(command);
         self.reclaim().await;
         Ok(Step::Progress)
     }

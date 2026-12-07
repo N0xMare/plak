@@ -77,6 +77,12 @@ extern "C" {
     fn cut(this: &LinePlatform, cut: &str) -> bool;
     #[wasm_bindgen(method, catch, js_name = settingsAt)]
     fn settings_at(this: &LinePlatform, revision: f64) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = commandImages)]
+    fn command_images(this: &LinePlatform, command_id: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, js_name = deleteCommandImages)]
+    fn delete_command_images(this: &LinePlatform, command_id: &str);
+    #[wasm_bindgen(method, js_name = recordUsage)]
+    fn record_usage(this: &LinePlatform, event: &str);
     /// Background work ended and nothing else holds the actor; the object
     /// checks `idle` before it releases this activation.
     #[wasm_bindgen(method)]
@@ -371,6 +377,36 @@ impl LineHost for Host {
                 std::future::pending::<()>().await;
             }
         })
+    }
+
+    fn command_images<'a>(
+        &'a self,
+        command_id: &'a str,
+    ) -> LocalFuture<'a, Result<Vec<plakd_core::hosted::cloud::home::StoredImage>, HostError>> {
+        Box::pin(async move {
+            let promise = self
+                .platform
+                .command_images(command_id)
+                .map_err(|_| host_error("command images read refused"))?;
+            let value = JsFuture::from(promise)
+                .await
+                .map_err(|_| host_error("command images read failed"))?;
+            let Some(json) = value.as_string() else {
+                return Ok(Vec::new());
+            };
+            serde_json::from_str(&json)
+                .map_err(|error| host_error(format!("command images decode failed: {error}")))
+        })
+    }
+
+    fn delete_command_images(&self, command_id: &str) {
+        self.platform.delete_command_images(command_id);
+    }
+
+    fn record_usage(&self, event: &plakd_core::hosted::cloud::home::UsageEvent) {
+        if let Ok(json) = serde_json::to_string(event) {
+            self.platform.record_usage(&json);
+        }
     }
 }
 

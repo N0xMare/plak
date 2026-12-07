@@ -120,6 +120,16 @@ export class SettingsHome extends DurableObject {
     deltas() {
         return this.#deltas;
     }
+
+    commandImages() {
+        return "[]";
+    }
+
+    deleteCommandImages() {}
+
+    recordUsage() {
+        return { kind: "applied", inserted: false };
+    }
 }
 
 export class TreeDriver extends DurableObject {

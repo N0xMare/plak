@@ -18,6 +18,7 @@ class = "repository-only"
 neutral = false
 
 [dependencies]
+base64 = { workspace = true }
 futures-channel.workspace = true
 plakd-accounts.workspace = true
 plakd-wire-types.workspace = true
@@ -45,7 +46,6 @@ plakd-gateway.workspace = true
 nix = { workspace = true, features = ["signal"] }
 rusqlite = { workspace = true, features = ["backup", "hooks"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "system", "termios", "time"] }
-base64 = { workspace = true }
 url.workspace = true
 tracing = { workspace = true }
 sha2.workspace = true

@@ -9,28 +9,49 @@ use plakous_host_protocol::{SessionIntent, wire};
 use serde::{Deserialize, Serialize};
 use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
 
-use super::{Home, NewSession, SessionCreation, SessionStop, SubmitSession};
+use super::{
+    Home, MAX_IMAGES_PER_SUBMIT, NewSession, SessionCreation, SessionStop, SubmitMode,
+    SubmitSession,
+};
 
 pub use directory::{DirectoryRead, DirectoryWatch, list, options, watch};
-pub use wire::WorkspaceProbe;
 pub(in crate::hosted::cloud) use viewport::Viewport;
 pub use viewport::{
     AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut, draft_accepted, live, live_text,
 };
+pub use wire::WorkspaceProbe;
 
 type Answer = wire::Answer<PlakExtension>;
 type Frame = wire::HostFrame<PlakExtension>;
+
+/// Non-byte metadata for an attached image paired with a staged blob id.
+#[derive(Serialize)]
+struct ImageMeta {
+    name: String,
+    media_type: String,
+}
 
 /// Transport action after decoding a protocol-14 frame.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
     /// Reply immediately (for example Pong or an unsupported request).
-    Reply { text: String },
+    Reply {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        discard_blobs: Vec<String>,
+    },
     /// End the socket after the reply, if any.
     Close { text: String, code: u16 },
     /// Successful first-frame admission.
     Welcome { text: String },
+    /// One uploaded binary chunk belonging to a forthcoming intent.
+    Blob {
+        blob_id: String,
+        offset: u64,
+        data: String,
+        last: bool,
+    },
     /// Begin or resume an attachment against the owning Tree.
     Attach {
         node: NodeAddress,
@@ -50,7 +71,20 @@ enum Action {
     Submit {
         attachment: AttachmentId,
         request: SubmitSession,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blobs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImageMeta>,
     },
+    /// Rename or clear a session's user title override.
+    Rename {
+        session: String,
+        title: Option<String>,
+    },
+    /// Archive or unarchive a session.
+    Archive { session: String, archived: bool },
+    /// Guarded deletion of an idle session.
+    Delete { session: String },
     /// Interrupt the exact observed root turn.
     Interrupt { attachment: AttachmentId },
     /// Close a node allowed by the attached node's topology grant.
@@ -80,9 +114,7 @@ enum Action {
     /// Request current delivery counters.
     Status { attachment: AttachmentId },
     /// Read paired runners, profiles and optional workspace validation.
-    Options {
-        workspace: Option<WorkspaceProbe>,
-    },
+    Options { workspace: Option<WorkspaceProbe> },
 }
 
 /// Preserve the full u64 request identity across the JS boundary.
@@ -140,11 +172,11 @@ pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
                     text: text(&Frame::Bye)?,
                     code: 1000,
                 },
-                wire::ClientFrame::Blob(blob) => Action::Reply {
-                    text: text(&v14::HostFrameV14::BlobRefused {
-                        id: blob.id,
-                        reason: v14::BlobRefusal::Discarded,
-                    })?,
+                wire::ClientFrame::Blob(blob) => Action::Blob {
+                    blob_id: blob.id,
+                    offset: blob.offset,
+                    data: blob.data,
+                    last: blob.last,
                 },
                 _ => return Err(WireError::Malformed("expected request".into())),
             };
@@ -156,6 +188,7 @@ pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
             if crate::hosted::sessions::SessionNode::parse(&node.tree_id, &node.agent_id).is_err() {
                 Action::Reply {
                     text: refused(id, RequestRefusal::UnknownNode)?,
+                    discard_blobs: Vec::new(),
                 }
             } else {
                 Action::Attach { node, retained }
@@ -188,6 +221,7 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
     Ok(match op {
         Op::Ping => Action::Reply {
             text: ok(id, Answer::Pong)?,
+            discard_blobs: Vec::new(),
         },
         Op::Detach { attachment } => Action::Detach { attachment },
         Op::ListSessions {
@@ -216,6 +250,9 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
             profile,
         }),
         Op::SessionOptions { workspace } => Action::Options { workspace },
+        Op::RenameSession { session, title } => Action::Rename { session, title },
+        Op::ArchiveSession { session, archived } => Action::Archive { session, archived },
+        Op::DeleteSession { session, .. } => Action::Delete { session },
         Op::StopSession { session } => Action::Stop { session },
         Op::ReleaseSession { session } => Action::Release { session },
         Op::Intent {
@@ -224,25 +261,19 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
             client_id,
             blobs,
         } => match intent {
-            SessionIntent::Prompt(draft) if draft.images.is_empty() && blobs.is_empty() => {
-                let Some(client_id) = client_id else {
-                    return Ok(Action::Reply {
-                        text: refused(
-                            id,
-                            RequestRefusal::Malformed {
-                                detail: "prompt requires client_id".into(),
-                            },
-                        )?,
-                    });
-                };
-                Action::Submit {
-                    attachment,
-                    request: SubmitSession {
-                        request_id: client_id.to_string(),
-                        tree_id: String::new(),
-                        text: draft.text,
-                    },
-                }
+            SessionIntent::Prompt(draft) => {
+                submit_action(id, attachment, client_id, SubmitMode::Prompt, draft, blobs)?
+            }
+            SessionIntent::FollowUp(draft) => submit_action(
+                id,
+                attachment,
+                client_id,
+                SubmitMode::FollowUp,
+                draft,
+                blobs,
+            )?,
+            SessionIntent::Steer(draft) => {
+                submit_action(id, attachment, client_id, SubmitMode::Steer, draft, blobs)?
             }
             SessionIntent::Interrupt => Action::Interrupt { attachment },
             SessionIntent::CloseTopologyNode { agent_id } => Action::CloseNode {
@@ -251,10 +282,100 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
             },
             SessionIntent::Quit => Action::Quit { attachment },
             SessionIntent::ResyncTranscript { .. } => Action::Resync { attachment },
-            _ => unsupported(id)?,
+            _ => Action::Reply {
+                text: refused(
+                    id,
+                    RequestRefusal::Unsupported {
+                        detail: "not supported by the hosted home".into(),
+                    },
+                )?,
+                discard_blobs: blobs,
+            },
         },
         _ => unsupported(id)?,
     })
+}
+
+fn submit_action(
+    id: RequestId,
+    attachment: AttachmentId,
+    client_id: Option<wire::ClientDraftId>,
+    mode: SubmitMode,
+    draft: plakous_host_protocol::Draft,
+    blobs: Vec<String>,
+) -> Result<Action, WireError> {
+    let Some(client_id) = client_id else {
+        return Ok(Action::Reply {
+            text: refused(
+                id,
+                RequestRefusal::Malformed {
+                    detail: "submission requires client_id".into(),
+                },
+            )?,
+            discard_blobs: blobs,
+        });
+    };
+    if draft.images.len() != blobs.len() || blobs.len() > MAX_IMAGES_PER_SUBMIT {
+        return Ok(Action::Reply {
+            text: refused(
+                id,
+                RequestRefusal::Malformed {
+                    detail: "invalid image attachment count".into(),
+                },
+            )?,
+            discard_blobs: blobs,
+        });
+    }
+    let images: Vec<ImageMeta> = draft
+        .images
+        .iter()
+        .map(|image| ImageMeta {
+            name: image.name.clone(),
+            media_type: image.media_type.clone(),
+        })
+        .collect();
+    let has_images = !images.is_empty();
+    let text_body = if draft.text.trim().is_empty() && has_images {
+        images
+            .iter()
+            .map(|img| {
+                let label = if img.name.trim().is_empty() {
+                    img.media_type.as_str()
+                } else {
+                    img.name.trim()
+                };
+                format!("[image: {label}]")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        draft.text
+    };
+    Ok(Action::Submit {
+        attachment,
+        request: SubmitSession {
+            request_id: client_id.to_string(),
+            tree_id: String::new(),
+            text: text_body,
+            mode,
+            target_turn_id: None,
+            has_images,
+            images_digest: None,
+        },
+        blobs,
+        images,
+    })
+}
+
+/// Encode a `blob_refused` host frame when a staged upload chunk fails validation or bounds.
+pub fn blob_refused(id: String, reason: &str) -> Result<String, WireError> {
+    let reason = match reason {
+        "malformed" => v14::BlobRefusal::Malformed,
+        "too_large" => v14::BlobRefusal::TooLarge,
+        "pending_limit" => v14::BlobRefusal::PendingLimit,
+        _ => v14::BlobRefusal::Discarded,
+    };
+    text(&v14::HostFrameV14::BlobRefused { id, reason })
 }
 
 fn unsupported(id: RequestId) -> Result<Action, WireError> {
@@ -265,6 +386,7 @@ fn unsupported(id: RequestId) -> Result<Action, WireError> {
                 detail: "not supported by the hosted home".into(),
             },
         )?,
+        discard_blobs: Vec::new(),
     })
 }
 
@@ -280,6 +402,24 @@ enum Reply {
     Resident,
     Accepted,
     Stopped,
+    Renamed {
+        session: String,
+        title: Option<String>,
+    },
+    ArchiveUpdated {
+        session: String,
+        archived: bool,
+    },
+    Deleted {
+        session: String,
+    },
+    BusySession {
+        session: String,
+    },
+    InvalidTitle {
+        session: String,
+        reason: wire::InvalidTitleKind,
+    },
     NotAttached,
     OneInFlight,
     UnknownNode,
@@ -320,6 +460,32 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
             id,
             Answer::Stopped {
                 runner_pending: false,
+            },
+        ),
+        Reply::Renamed { session, title } => ok(id, Answer::Renamed { session, title }),
+        Reply::ArchiveUpdated { session, archived } => {
+            ok(id, Answer::ArchiveUpdated { session, archived })
+        }
+        Reply::Deleted { session } => ok(id, Answer::Deleted { session }),
+        Reply::BusySession { session } => refused(
+            id,
+            RequestRefusal::SessionLifecycleRefused {
+                session,
+                reason: wire::LifecycleReason::Busy {
+                    turn: true,
+                    children: Vec::new(),
+                    children_truncated: false,
+                    processes: Vec::new(),
+                    processes_truncated: false,
+                    state_unknown: false,
+                },
+            },
+        ),
+        Reply::InvalidTitle { session, reason } => refused(
+            id,
+            RequestRefusal::SessionLifecycleRefused {
+                session,
+                reason: wire::LifecycleReason::InvalidTitle { kind: reason },
             },
         ),
         Reply::NotAttached => refused(id, RequestRefusal::NotAttached),

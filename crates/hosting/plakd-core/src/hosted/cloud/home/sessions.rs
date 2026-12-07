@@ -133,7 +133,28 @@ pub enum SessionStop {
 
 pub(super) const CONTROL_LIMIT: usize = 100_000;
 
-/// A text submission to the hosted root, keyed by the client's draft UUID.
+/// Submission delivery mode from the browser composer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmitMode {
+    /// Idle submit — start a new root turn.
+    #[default]
+    Prompt,
+    /// Busy submit — queue for FIFO delivery when the active turn ends.
+    FollowUp,
+    /// Busy send-now — steer the exact running root turn.
+    Steer,
+}
+
+fn is_default_submit_mode(mode: &SubmitMode) -> bool {
+    *mode == SubmitMode::Prompt
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A prompt, follow-up, or steer submission to the hosted root, keyed by the client's draft UUID.
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitSession {
@@ -141,15 +162,54 @@ pub struct SubmitSession {
     pub request_id: String,
     /// Owning tree.
     pub tree_id: String,
-    /// The original operator text.
+    /// The original operator text (or image summary chip when image-only).
     pub text: String,
+    /// Delivery mode: idle prompt, queued follow-up, or mid-turn steer.
+    #[serde(default, skip_serializing_if = "is_default_submit_mode")]
+    pub mode: SubmitMode,
+    /// Active turn observed by the caller when steering or queueing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_turn_id: Option<String>,
+    /// True when validated image attachments were staged in Home under `request_id`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_images: bool,
+    /// Optional content digest over attached images, folded into the replay fence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images_digest: Option<String>,
+}
+
+/// Replay-fence projection of `SubmitSession` excluding server-derived `target_turn_id`,
+/// keeping pre-deploy prompt digests byte-identical.
+#[derive(Serialize)]
+struct SubmitFence<'a> {
+    request_id: &'a str,
+    tree_id: &'a str,
+    text: &'a str,
+    #[serde(skip_serializing_if = "is_default_submit_mode")]
+    mode: SubmitMode,
+    #[serde(skip_serializing_if = "is_false")]
+    has_images: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    images_digest: Option<&'a str>,
 }
 
 impl SubmitSession {
     /// Validate the identity, target and supported text payload.
     pub fn valid(&self) -> bool {
+        let target_ok = match self.mode {
+            SubmitMode::Prompt => self.target_turn_id.is_none(),
+            SubmitMode::FollowUp => self
+                .target_turn_id
+                .as_deref()
+                .is_none_or(|turn| !turn.trim().is_empty() && turn.len() <= 128),
+            SubmitMode::Steer => self
+                .target_turn_id
+                .as_deref()
+                .is_some_and(|turn| !turn.trim().is_empty() && turn.len() <= 128),
+        };
         request_uuid(&self.request_id)
             && request_uuid(&self.tree_id)
+            && target_ok
             && !self.text.trim().is_empty()
             && self.text.len() <= 256 * 1024
     }
@@ -329,24 +389,72 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &SubmitSession,
         now: i64,
     ) -> Result<SessionStop> {
+        self.submit_session_with_images(identity, request, &[], now)
+    }
+
+    /// Submit a prompt, follow-up, or mid-turn steer with image payloads staged inside the
+    /// same reservation transaction (never before replay-fence or ownership checks).
+    pub fn submit_session_with_images(
+        &self,
+        identity: &IngressIdentity,
+        request: &SubmitSession,
+        images: &[super::StagedImageInput],
+        now: i64,
+    ) -> Result<SessionStop> {
         use crate::hosted::sessions::projector::{Submission, SubmissionKind};
         if !request.valid() {
             return Ok(SessionStop::Refused);
         }
-        self.control(
+        if self
+            .session_override(&request.tree_id)?
+            .is_some_and(|ov| ov.archived || ov.deleted)
+        {
+            return Ok(SessionStop::Refused);
+        }
+        let computed_digest = super::lifecycle::images_digest(images);
+        let fence_digest = computed_digest
+            .as_deref()
+            .or(request.images_digest.as_deref());
+        let fence = SubmitFence {
+            request_id: &request.request_id,
+            tree_id: &request.tree_id,
+            text: &request.text,
+            mode: request.mode,
+            has_images: request.has_images || !images.is_empty(),
+            images_digest: fence_digest,
+        };
+        let (kind, target_turn_id) = match request.mode {
+            SubmitMode::Prompt => (SubmissionKind::RootStart, None),
+            SubmitMode::FollowUp => (
+                SubmissionKind::RootStart,
+                Some(
+                    request
+                        .target_turn_id
+                        .clone()
+                        .unwrap_or_else(|| "queue".to_owned()),
+                ),
+            ),
+            SubmitMode::Steer => (SubmissionKind::SendNowSteer, request.target_turn_id.clone()),
+        };
+        self.control_with_images(
             identity,
             &request.request_id,
             &request.tree_id,
-            request,
+            &fence,
             now,
             true,
+            if images.is_empty() {
+                None
+            } else {
+                Some(images)
+            },
             || TreeRequest::Submit {
                 submission: Submission {
                     command_id: request.request_id.clone(),
-                    kind: SubmissionKind::RootStart,
+                    kind,
                     queue_item_id: request.request_id.clone(),
                     queue_item_revision: 1,
-                    target_turn_id: None,
+                    target_turn_id,
                     canonical_command: request.text.clone(),
                     submitted_at_ms: now.max(0).unsigned_abs(),
                 },
@@ -362,6 +470,21 @@ impl<S: Sql> HomeTransaction<'_, S> {
         request: &impl Serialize,
         now: i64,
         draft: bool,
+        effect: impl FnOnce() -> TreeRequest,
+    ) -> Result<SessionStop> {
+        self.control_with_images(identity, msg_id, tree_id, request, now, draft, None, effect)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn control_with_images(
+        &self,
+        identity: &IngressIdentity,
+        msg_id: &str,
+        tree_id: &str,
+        request: &impl Serialize,
+        now: i64,
+        draft: bool,
+        images: Option<&[super::StagedImageInput]>,
         effect: impl FnOnce() -> TreeRequest,
     ) -> Result<SessionStop> {
         if !self.allows(identity, now)? {
@@ -420,6 +543,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
         {
             return Ok(SessionStop::Full);
         }
+        if let Some(images) = images
+            && !self.stage_command_images(msg_id, images, now)?
+        {
+            return Ok(SessionStop::Refused);
+        }
         tx.run(
             "INSERT INTO home_stop_session(request_id,request) VALUES(?1,?2)",
             &[Text(msg_id), Text(&input)],
@@ -462,8 +590,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )
     }
 
-    /// Only route browser operations to a tree already registered in Home.
+    /// Only route browser operations to a non-deleted tree already registered in Home.
     pub fn owns_tree(&self, tree_id: &str) -> Result<bool> {
+        if self.session_override(tree_id)?.is_some_and(|ov| ov.deleted) {
+            return Ok(false);
+        }
         let tx = self.object.sql();
         let known = tx.optional(
             "SELECT result FROM home_new_session WHERE tree_id=?1 AND result IS NOT NULL",
@@ -533,6 +664,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             },
                             _ => SessionStop::Refused,
                         };
+                        if !matches!(
+                            result,
+                            SessionStop::Settled {
+                                outcome: ControlReply::Accepted
+                            }
+                        ) {
+                            let _ = self.delete_command_images(&submission.command_id);
+                        }
                         (
                             "UPDATE home_stop_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
                             serde_json::to_string(&result)?,

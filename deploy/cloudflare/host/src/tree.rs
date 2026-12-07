@@ -80,6 +80,10 @@ impl TreeBinding {
         Ok(self.current()?.root_turn()?)
     }
 
+    pub fn close_for_delete(&self, now: i64) -> Result<bool, JsError> {
+        Ok(self.current()?.close_for_delete(now)?)
+    }
+
     pub fn has_line(&self, source: &str) -> Result<bool, JsError> {
         Ok(self.current()?.has_line(source)?)
     }

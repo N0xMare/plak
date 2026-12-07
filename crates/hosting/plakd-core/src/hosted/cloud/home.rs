@@ -7,6 +7,7 @@
 // directory revision history to refuse a delayed projection without
 // resurrecting a deleted row.
 
+mod lifecycle;
 mod sessions;
 mod settings;
 /// Portable v14 session dispatch for the hosted browser transport.
@@ -20,16 +21,20 @@ use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
+pub use lifecycle::{
+    AccountUsageTotals, BLOB_CHUNK_BYTES, LifecycleResult, MAX_IMAGE_BYTES, MAX_IMAGES_PER_SUBMIT,
+    StagedImageInput, StoredImage, UsageEvent, UsageRollups, valid_image_bytes,
+};
 pub use sessions::{
-    CloseNode, NewSession, SessionCreation, SessionStop, StopSession, SubmitSession,
+    CloseNode, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode, SubmitSession,
 };
 pub use settings::{
     PairingChange, PairingProof, RunnerPin, SettingsSnapshot, SettingsUpdate, SocketRegistry,
 };
 
 const KEY: &str = "home";
-const WRITE_REVISION: u64 = 1;
-const READABLE_REVISION: u64 = 1;
+const WRITE_REVISION: u64 = 2;
+const READABLE_REVISION: u64 = 2;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -114,17 +119,32 @@ impl Home {
             let admission = admit_in(tx, KEY, WRITE_REVISION, READABLE_REVISION, |tx, step| {
                 Object::schema(tx, step)?;
                 match step {
-                    SchemaStep::Create(1) => {
-                        for (_, ddl) in SCHEMA {
+                    SchemaStep::Create(revision) => {
+                        for (_, ddl) in tables(revision)? {
                             tx.run(ddl, &[])?;
+                        }
+                        if revision >= 2 {
+                            for ddl in lifecycle::V2_INDEXES {
+                                tx.run(ddl, &[])?;
+                            }
                         }
                         tx.run(
                             "INSERT INTO home_identity VALUES(1,?1)",
                             &[Text(candidate_id)],
                         )?;
                     }
-                    SchemaStep::Validate(1) => validate_schema(tx)?,
-                    _ => return Err(Error::Protocol("unsupported home schema")),
+                    SchemaStep::MigrateTo(2) => {
+                        for (_, ddl) in lifecycle::V2_SCHEMA {
+                            tx.run(ddl, &[])?;
+                        }
+                        for ddl in lifecycle::V2_INDEXES {
+                            tx.run(ddl, &[])?;
+                        }
+                    }
+                    SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
+                    SchemaStep::MigrateTo(_) => {
+                        return Err(Error::Protocol("unsupported home schema migration"));
+                    }
                 }
                 Ok(())
             })?;
@@ -172,8 +192,17 @@ impl Home {
     }
 }
 
-fn validate_schema(tx: &impl Sql) -> Result<()> {
-    for (name, ddl) in SCHEMA {
+fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
+    match revision {
+        1 => Ok(SCHEMA.iter().chain(&lifecycle::V2_SCHEMA[..0])),
+        2 => Ok(SCHEMA.iter().chain(lifecycle::V2_SCHEMA)),
+        _ => Err(Error::Protocol("unsupported home schema")),
+    }
+}
+
+fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
+    let expected: Vec<_> = tables(revision)?.collect();
+    for (name, ddl) in &expected {
         if tx.optional(
             "SELECT sql FROM sqlite_schema WHERE name=?1",
             &[Text(name)],
@@ -189,7 +218,7 @@ fn validate_schema(tx: &impl Sql) -> Result<()> {
         &[],
         |row| {
             let name = row.text(0)?;
-            if SCHEMA.iter().any(|(table, _)| *table == name)
+            if expected.iter().any(|(table, _)| *table == name)
                 || Object::tables().any(|table| table == name)
             {
                 Ok(())
@@ -264,8 +293,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
         })
     }
 
-    /// Current rows for W15 directory reads. Tombstones are not visible.
+    /// Current rows for W15 directory reads. Tombstones and deleted sessions are not visible.
     pub fn directory(&self) -> Result<Vec<DirectoryProjection>> {
+        let overrides = self.load_overrides()?;
         let mut rows = Vec::new();
         self.object.sql().visit(
             "SELECT tree,revision,row FROM home_directory WHERE row IS NOT NULL ORDER BY tree",
@@ -279,19 +309,37 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 Ok(())
             },
         )?;
-        rows.into_iter()
-            .map(|(src, revision, row)| {
-                Ok(DirectoryProjection {
-                    proto: CODEC.writes(),
-                    stream: Stream {
-                        src,
-                        dst: KEY.to_owned(),
-                    },
-                    revision,
-                    body: Some(serde_json::from_str(&row)?),
-                })
-            })
-            .collect()
+        let mut out = Vec::with_capacity(rows.len());
+        for (src, revision, row) in rows {
+            let ov = overrides.get(&src);
+            if ov.is_some_and(|ov| ov.deleted) {
+                continue;
+            }
+            let mut body: Value = serde_json::from_str(&row)?;
+            if let (Some(ov), Some(object)) = (ov, body.as_object_mut()) {
+                if ov.title_set {
+                    object.insert(
+                        "title".to_owned(),
+                        ov.title
+                            .as_ref()
+                            .map_or(Value::Null, |title| Value::String(title.clone())),
+                    );
+                }
+                if ov.archived {
+                    object.insert("archived".to_owned(), Value::Bool(true));
+                }
+            }
+            out.push(DirectoryProjection {
+                proto: CODEC.writes(),
+                stream: Stream {
+                    src,
+                    dst: KEY.to_owned(),
+                },
+                revision,
+                body: Some(body),
+            });
+        }
+        Ok(out)
     }
 }
 

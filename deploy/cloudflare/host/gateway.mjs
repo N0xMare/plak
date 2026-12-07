@@ -157,18 +157,135 @@ function accountStatus(row) {
     if (typeof account !== "string" || !ACCOUNT.test(account)) return null;
     const status = CREDENTIAL_STATES.has(facts.credential?.status) ? facts.credential.status : "unknown";
     const consent = CONSENT_STATES.has(facts.profile?.consent) ? facts.profile.consent : null;
-    const credential = facts.key ? "api_key" : facts.profile ? "subscription" : null;
+    // Real plakd-gateway emits `key: Some(...)` for API-key accounts and `key: None, profile: None`
+    // for subscription accounts (`claude`, `codex`, `grok`). Treat any non-key account with a known
+    // credential status as a subscription so live allowance meters are requested in production.
+    const credential = facts.key
+        ? "api_key"
+        : facts.profile || status !== "unknown"
+            ? "subscription"
+            : null;
     return {
         account, provider: account.split("/")[0], credential, status, consent,
-        ready: status === "ready" && (credential !== "subscription" || consent === "current"),
+        ready: status === "ready" && (consent === null || consent === "current"),
     };
 }
 
+const ALLOWANCE_ACCOUNTS = 16;
+const ALLOWANCE_METERS = 16;
+const ALLOWANCE_BALANCES = 8;
+const ALLOWANCE_AMOUNTS = 8;
+const SAFE_TEXT = /^[^\x00-\x1f\x7f]{1,128}$/u;
+const UNAVAILABLE_CODE = /^[a-z][a-z0-9_-]{0,63}$/u;
+
+const boundedText = value =>
+    typeof value === "string" && SAFE_TEXT.test(value.trim()) ? value.trim() : null;
+const nonNegNumber = value =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+const pctInt = value =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 100 ? value : null;
+const unixMs = value =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+const unavailableCode = value =>
+    typeof value === "string" && UNAVAILABLE_CODE.test(value) ? value : null;
+
+// Strictly enumerated, non-secret projection of a subscription VerticalUsageView.
+// Never copies account_email, plan_label, repair URLs, or unknown keys.
+function sanitizeSubscriptionAllowance(observedAt, view, unavailable) {
+    const out = { kind: "meters", observed_at: unixMs(observedAt), meters: [], balances: [], unavailable };
+    if (!view || typeof view !== "object" || Array.isArray(view)) return out;
+    const state = view.state;
+    const rawMeters = Array.isArray(state?.ready?.meters) ? state.ready.meters : [];
+    for (const meter of rawMeters.slice(0, ALLOWANCE_METERS)) {
+        if (!meter || typeof meter !== "object") continue;
+        const label = boundedText(meter.label);
+        if (!label) continue;
+        const group = boundedText(meter.group);
+        const resets_at = boundedText(meter.resets_at);
+        const reading = meter.reading;
+        let percent_used = null;
+        let percent_left = null;
+        let exact_percent = null;
+        let amounts = null;
+        if (reading && typeof reading === "object") {
+            if (reading.percent && typeof reading.percent === "object") {
+                percent_used = pctInt(reading.percent.floored_percent);
+                percent_left = pctInt(reading.percent.percent_left);
+                if (percent_left === null && percent_used !== null) percent_left = 100 - percent_used;
+                exact_percent = boundedText(reading.percent.exact_percent);
+            } else if (Array.isArray(reading.amounts?.entries)) {
+                const pairs = [];
+                for (const entry of reading.amounts.entries.slice(0, ALLOWANCE_AMOUNTS)) {
+                    const k = boundedText(entry?.label);
+                    const v = boundedText(entry?.value);
+                    if (k && v) pairs.push({ label: k, value: v });
+                }
+                if (pairs.length) amounts = pairs;
+            }
+        }
+        out.meters.push({ label, group, percent_used, percent_left, exact_percent, amounts, resets_at });
+    }
+    const rawBalances = Array.isArray(view.balances) ? view.balances : [];
+    for (const bal of rawBalances.slice(0, ALLOWANCE_BALANCES)) {
+        const label = boundedText(bal?.label);
+        const value = boundedText(bal?.value);
+        if (label && value) out.balances.push({ label, value });
+    }
+    if (!out.meters.length && !out.balances.length && !out.unavailable) {
+        const reason = boundedText(state?.unavailable?.reason);
+        if (reason) out.unavailable = "unavailable";
+    }
+    return out;
+}
+
+// Strictly enumerated, non-secret projection of OpenRouter key usage.
+function sanitizeOpenRouterAllowance(observedAt, view, unavailable) {
+    const v = view && typeof view === "object" && !Array.isArray(view) ? view : {};
+    return {
+        kind: "openrouter",
+        observed_at: unixMs(observedAt),
+        limit_usd: nonNegNumber(v.limit),
+        remaining_usd: nonNegNumber(v.limit_remaining),
+        limit_reset: boundedText(v.limit_reset),
+        usage_usd: nonNegNumber(v.usage),
+        usage_daily_usd: nonNegNumber(v.usage_daily),
+        usage_weekly_usd: nonNegNumber(v.usage_weekly),
+        usage_monthly_usd: nonNegNumber(v.usage_monthly),
+        is_free_tier: typeof v.is_free_tier === "boolean" ? v.is_free_tier : null,
+        unavailable,
+    };
+}
+
+async function readAccountAllowance(binding, key, row) {
+    const isOpenRouter = row.provider === "openrouter";
+    if (!row.ready || (!isOpenRouter && row.credential !== "subscription")) return null;
+    let reply;
+    try {
+        reply = await statusCall(binding, key, "POST", "/v3/admin", {
+            request: "allowance",
+            account: row.account,
+        });
+    } catch {
+        return { kind: isOpenRouter ? "openrouter" : "meters", observed_at: null, unavailable: "unreachable" };
+    }
+    if (reply.status !== 200 || reply.value?.response !== "allowance") {
+        const code = reply.value?.response === "refused"
+            ? unavailableCode(reply.value?.refusal?.reason) ?? "refused"
+            : refusalCode(reply.value);
+        return { kind: isOpenRouter ? "openrouter" : "meters", observed_at: null, unavailable: code };
+    }
+    const observedAt = reply.value.observed_at_unix_ms ?? null;
+    const unavail = unavailableCode(reply.value.unavailable);
+    return isOpenRouter
+        ? sanitizeOpenRouterAllowance(observedAt, reply.value.view, unavail)
+        : sanitizeSubscriptionAllowance(observedAt, reply.value.view, unavail);
+}
+
 /**
- * Read-only gateway status for Home: reachability, latency and each
- * custodied account's readiness, as the deployment's caller key sees them.
- * It sends only `GET /versions` and a v3 admin `status` read. Without both
- * the binding and the key it sends nothing.
+ * Read-only gateway status for Home: reachability, latency, each custodied
+ * account's readiness, and live provider allowance meters/limits where supported.
+ * It sends only `GET /versions` and v3 admin `status` / `allowance` reads.
+ * Without both the binding and the key it sends nothing.
  * @returns {Promise<{ok: boolean, body: object}>}
  */
 export async function readGatewayStatus(binding, key, now = Date.now) {
@@ -202,7 +319,16 @@ export async function readGatewayStatus(binding, key, now = Date.now) {
     if (status.status !== 200) {
         body.accounts_error = refusalCode(reply);
     } else if (reply?.response === "status" && Array.isArray(reply.rows)) {
-        body.accounts = reply.rows.slice(0, STATUS_ROWS).map(accountStatus).filter(row => row !== null);
+        const accounts = reply.rows.slice(0, STATUS_ROWS).map(accountStatus).filter(row => row !== null);
+        let budget = ALLOWANCE_ACCOUNTS;
+        const allowances = await Promise.all(accounts.map(row => {
+            if (budget <= 0) return Promise.resolve(null);
+            const eligible = row.ready && (row.credential === "subscription" || row.provider === "openrouter");
+            if (!eligible) return Promise.resolve(null);
+            budget--;
+            return readAccountAllowance(binding, key, row);
+        }));
+        body.accounts = accounts.map((row, i) => (allowances[i] ? { ...row, allowance: allowances[i] } : row));
     } else {
         const reason = reply?.response === "refused" ? reply.refusal?.reason : undefined;
         body.accounts_error = typeof reason === "string" && CODE.test(reason) ? reason : "invalid_reply";

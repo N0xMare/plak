@@ -987,6 +987,7 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
     line.create();
     // Model a store written by the revision-1 build.
     line.tx(|p| {
+        p.sql().run("DROP TABLE line_steer", &[])?;
         p.sql().run("DROP TABLE line_runner_call", &[])?;
         p.sql().run("DROP TABLE line_runner", &[])?;
         p.sql()
@@ -1006,4 +1007,181 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
         line.tx(|p| state(p)).is_some(),
         "line state survives migration"
     );
+}
+
+#[test]
+fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
+    use crate::hosted::product::RootCommandSubmission;
+
+    let mut line = Line::new();
+    line.create();
+    let make_effect = |id: &str, text: &str, kind: SubmissionKind, target: Option<&str>| {
+        serde_json::to_value(CommandEffect {
+            line_id: line_id(),
+            expected_locator: None,
+            expected_attempt: None,
+            command: AgentCommand::intent(
+                id,
+                "root",
+                None,
+                AgentCommandKind::RootBatch,
+                text,
+                vec![],
+            ),
+            root: Some(RootCommandSubmission {
+                session_id: "sess".into(),
+                kind,
+                target_turn_id: target.map(str::to_owned),
+            }),
+        })
+        .unwrap()
+    };
+    // Steer while idle is rejected.
+    let idle_steer = line.send(
+        "m1",
+        Expectations::default(),
+        make_effect(
+            "steer-idle",
+            "nope",
+            SubmissionKind::SendNowSteer,
+            Some("turn-1"),
+        ),
+    );
+    assert_eq!(
+        idle_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Rejected).unwrap())
+    );
+    // Start first turn.
+    let first = line.send(
+        "m2",
+        Expectations::default(),
+        make_effect("cmd-1", "first", SubmissionKind::RootStart, None),
+    );
+    assert_eq!(
+        first,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    line.tx(|p| record_turn(p, "cmd-1", "turn-1"));
+    // Follow-up queues cleanly behind active turn.
+    let queued = line.send(
+        "m3",
+        Expectations::default(),
+        make_effect("cmd-2", "second", SubmissionKind::RootStart, Some("turn-1")),
+    );
+    assert_eq!(
+        queued,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    // Active turn is still cmd-1 (FIFO head).
+    assert_eq!(
+        line.tx(|p| state(p)).unwrap().turn.unwrap().command,
+        "cmd-1"
+    );
+    // Steer targeting the wrong turn is rejected; matching turn is accepted.
+    let wrong_steer = line.send(
+        "m4",
+        Expectations::default(),
+        make_effect(
+            "steer-wrong",
+            "wrong",
+            SubmissionKind::SendNowSteer,
+            Some("turn-99"),
+        ),
+    );
+    assert_eq!(
+        wrong_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Rejected).unwrap())
+    );
+    let ok_steer = line.send(
+        "m5",
+        Expectations::default(),
+        make_effect(
+            "steer-ok",
+            "pivot now",
+            SubmissionKind::SendNowSteer,
+            Some("turn-1"),
+        ),
+    );
+    assert_eq!(
+        ok_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    let steers = line.tx(|p| pending_steers(p, "turn-1"));
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0].command, "steer-ok");
+    assert_eq!(steers[0].text, "pivot now");
+    line.tx(|p| mark_steer_applied(p, "steer-ok"));
+    assert!(line.tx(|p| pending_steers(p, "turn-1")).is_empty());
+
+    // Interrupting turn-1 must NOT mark queued follow-up cmd-2 as interrupted.
+    let interrupted = line.send("m6", Expectations::default(), interrupt("turn-1"));
+    assert_eq!(
+        interrupted,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    assert!(line.tx(|p| state(p)).unwrap().turn.unwrap().interrupt);
+
+    // An undispatched steer admitted just before turn-1 settles is promoted into line_turn.
+    let late_steer = line.send(
+        "m7",
+        Expectations::default(),
+        make_effect(
+            "steer-late",
+            "late pivot",
+            SubmissionKind::SendNowSteer,
+            Some("turn-1"),
+        ),
+    );
+    assert_eq!(
+        late_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Accepted).unwrap())
+    );
+    publish(&line, 2, terminal_fact("cmd-1"));
+    // Once turn-1 has a terminal fact, further steers targeting turn-1 are rejected.
+    let post_terminal_steer = line.send(
+        "m7b",
+        Expectations::default(),
+        make_effect(
+            "steer-post-terminal",
+            "too late",
+            SubmissionKind::SendNowSteer,
+            Some("turn-1"),
+        ),
+    );
+    assert_eq!(
+        post_terminal_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Rejected).unwrap())
+    );
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
+
+    // Next FIFO head is cmd-2, un-interrupted and with turn == None.
+    let next = line.tx(|p| state(p)).unwrap().turn.unwrap();
+    assert_eq!(next.command, "cmd-2");
+    assert!(!next.interrupt);
+    assert!(next.turn.is_none());
+
+    // A stale steer targeting finished turn-1 while cmd-2 has turn == None is rejected.
+    let stale_steer = line.send(
+        "m8",
+        Expectations::default(),
+        make_effect(
+            "steer-stale",
+            "stale",
+            SubmissionKind::SendNowSteer,
+            Some("turn-1"),
+        ),
+    );
+    assert_eq!(
+        stale_steer,
+        Settlement::Applied(serde_json::to_value(EffectOutcome::Rejected).unwrap())
+    );
+    assert!(line.tx(|p| pending_steers(p, "turn-1")).is_empty());
+
+    // Settle cmd-2 and confirm promoted steer-late becomes the next FIFO head.
+    line.tx(|p| record_turn(p, "cmd-2", "turn-2"));
+    publish(&line, 3, terminal_fact("cmd-2"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-2", Some("turn-2"))));
+    let promoted = line.tx(|p| state(p)).unwrap().turn.unwrap();
+    assert_eq!(promoted.command, "steer-late");
+    assert_eq!(promoted.text, "late pivot");
 }

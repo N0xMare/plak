@@ -132,6 +132,48 @@ async function gatewayStatus(env, home) {
         : new Response("x".repeat(70 * 1024), { status: 200 })), key);
     check(huge.ok && huge.body.accounts === null && huge.body.accounts_error === "invalid_reply",
         "oversized status reply", huge);
+    const allowanceBinding = { fetch: async request => {
+        const path = new URL(request.url).pathname;
+        if (path === "/versions") return Response.json({ versions: [3] });
+        const body = await request.json();
+        if (body.request === "status") {
+            return Response.json({
+                response: "status",
+                rows: [
+                    { facts: { account: "claude", credential: { status: "ready" }, profile: null, key: null } },
+                    { facts: { account: "openrouter", credential: { status: "ready" }, key: { fingerprint: "sha256:secret" } } },
+                ],
+            });
+        }
+        if (body.request === "allowance" && body.account === "claude") {
+            return Response.json({
+                response: "allowance",
+                account: "claude",
+                observed_at_unix_ms: 1796667000000,
+                view: {
+                    account_email: "private-email@example.com",
+                    plan_label: "Secret Max Plan",
+                    state: { ready: { meters: [{ label: "5-hour limit", reading: { percent: { floored_percent: 25, exact_percent: "25%", percent_left: 75 } }, resets_at: "2026-12-08T00:00:00Z" }] } },
+                    balances: [{ label: "Extra usage", value: "$1.25 / $50.00" }],
+                },
+            });
+        }
+        if (body.request === "allowance" && body.account === "openrouter") {
+            return Response.json({
+                response: "allowance",
+                account: "openrouter",
+                observed_at_unix_ms: 1796667000000,
+                view: { limit: 50, limit_remaining: 42.5, limit_reset: "monthly", usage: 7.5, usage_daily: 0.5, usage_weekly: 2.0, usage_monthly: 7.5, is_free_tier: false },
+            });
+        }
+        return Response.json({ response: "refused", refusal: { reason: "unknown" } }, { status: 400 });
+    } };
+    const withAllowance = await readGatewayStatus(allowanceBinding, key);
+    const serialized = JSON.stringify(withAllowance.body);
+    check(withAllowance.ok && !serialized.includes("private-email") && !serialized.includes("Secret Max Plan")
+        && withAllowance.body.accounts[0].allowance?.meters?.[0]?.percent_left === 75
+        && withAllowance.body.accounts[1].allowance?.remaining_usd === 42.5,
+    "allowance meters and openrouter limits are projected without leaking account_email/plan_label", withAllowance.body);
     console.log("e2e: gateway status " + JSON.stringify(status));
 }
 

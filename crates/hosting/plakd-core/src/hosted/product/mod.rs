@@ -159,11 +159,21 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                             "root command does not match its product submission",
                         )
                     })?;
-                let head = views::view_cursor_and_state(&self.sql, root)
-                    .map_err(views::ReadError::into_tree_error)?
-                    .map_or(session.locator, |(_, views)| {
-                        views.projected_locator(session.locator)
-                    });
+                let head = if submission.kind
+                    == crate::hosted::sessions::projector::SubmissionKind::SendNowSteer
+                    || submission.target_turn_id.is_some()
+                {
+                    // Mid-turn steers and queued follow-ups are fenced by turn/queue
+                    // admission in Line, not by a stale checkpoint locator that moves
+                    // while the active turn streams.
+                    None
+                } else {
+                    views::view_cursor_and_state(&self.sql, root)
+                        .map_err(views::ReadError::into_tree_error)?
+                        .map_or(session.locator, |(_, views)| {
+                            views.projected_locator(session.locator)
+                        })
+                };
                 (
                     head.map(|locator| locator.to_string()),
                     Some(RootCommandSubmission {

@@ -110,6 +110,14 @@ export class Tree extends DurableObject {
         return tree.root_turn() ?? null;
     }
 
+    async closeForDelete() {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const closed = Boolean(tree.close_for_delete(BigInt(Date.now())));
+        if (closed) await this.#armFallback();
+        return closed;
+    }
+
     /**
      * Whether `line` is a bound, open line of this tree. Home asks once per
      * line before it buffers that line's live deltas, which Lines send to
@@ -291,6 +299,27 @@ export class Line extends DurableObject {
             },
             settingsAt: async revision => JSON.stringify(
                 await objectStub(env.HOME, "home").settingsAt(revision) ?? null),
+            commandImages: async commandId => {
+                if (!env.HOME) return "[]";
+                const reply = await objectStub(env.HOME, "home").commandImages(commandId);
+                if (typeof reply !== "string") throw new Error("invalid commandImages reply");
+                return reply;
+            },
+            deleteCommandImages: commandId => {
+                if (!env.HOME || !commandId) return;
+                this.ctx.waitUntil(
+                    objectStub(env.HOME, "home").deleteCommandImages(commandId).catch(() => {}),
+                );
+            },
+            recordUsage: event => {
+                if (!env.HOME) return;
+                try {
+                    const parsed = JSON.parse(event);
+                    this.ctx.waitUntil(
+                        objectStub(env.HOME, "home").recordUsage(parsed).catch(() => {}),
+                    );
+                } catch { /* ignore */ }
+            },
             exportHistory: async (line, head) => {
                 const reply = await objectStub(env.LINE, "line:" + line).exportHistory(head);
                 if (typeof reply !== "string") throw new Error("source line did not export");

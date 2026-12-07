@@ -1,8 +1,10 @@
+use base64::Engine as _;
 use js_sys::Function;
 use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
     CloseNode, DirectoryProjection, Home, HomeTransaction, IngressIdentity, NewSession,
-    PairingChange, PairingProof, RunnerPin, SettingsUpdate, StopSession, SubmitSession,
+    PairingChange, PairingProof, RunnerPin, SettingsUpdate, StagedImageInput, StopSession,
+    SubmitMode, SubmitSession, UsageEvent,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
@@ -17,7 +19,7 @@ use crate::database::{DoDatabase, DoTransaction};
 enum Request {
     New(NewSession, String, String),
     Stop(StopSession),
-    Submit(SubmitSession),
+    Submit(SubmitSession, Vec<StagedImageInput>),
     Close(CloseNode),
 }
 
@@ -57,14 +59,22 @@ impl HomeTreeRequest {
         })
     }
 
-    pub fn submit(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
+    pub fn submit(
+        identity: &str,
+        request: &str,
+        images_json: Option<String>,
+    ) -> std::result::Result<Self, JsError> {
         let request: SubmitSession = serde_json::from_str(request)?;
         if !request.valid() {
             return Err(JsError::new("invalid submit request"));
         }
+        let images = match images_json.as_deref() {
+            Some(raw) if !raw.is_empty() => decode_staged_images(raw)?,
+            _ => Vec::new(),
+        };
         Ok(Self {
             identity: serde_json::from_str(identity)?,
-            request: Request::Submit(request),
+            request: Request::Submit(request, images),
         })
     }
 
@@ -274,13 +284,83 @@ impl HomeActivation {
         seq: u64,
         client_id: &str,
         draft: &str,
+        mode: &str,
     ) -> std::result::Result<String, JsError> {
+        let mode = match mode {
+            "follow_up" => SubmitMode::FollowUp,
+            "steer" => SubmitMode::Steer,
+            _ => SubmitMode::Prompt,
+        };
         Ok(wire::draft_accepted(
             attachment,
             seq,
             client_id.parse()?,
             draft,
+            mode,
         )?)
+    }
+
+    pub fn wire_blob_refused(id: String, reason: &str) -> std::result::Result<String, JsError> {
+        Ok(wire::blob_refused(id, reason)?)
+    }
+
+    pub fn rename_session(
+        &self,
+        session: &str,
+        title: Option<String>,
+        now: i64,
+    ) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.rename_session(session, title.as_deref(), now))?)
+    }
+
+    pub fn archive_session(
+        &self,
+        session: &str,
+        archived: bool,
+        now: i64,
+    ) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.archive_session(session, archived, now))?)
+    }
+
+    pub fn delete_session(&self, session: &str, now: i64) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.delete_session(session, now))?)
+    }
+
+    pub fn find_session_tree(&self, session: &str) -> std::result::Result<Option<String>, JsError> {
+        Ok(self.run(|home| Ok(home.find_session(session)?.map(|(_, tree_id, _)| tree_id)))?)
+    }
+
+    pub fn has_pending_tree_outbox(&self, tree_id: &str) -> std::result::Result<bool, JsError> {
+        Ok(self.run(|home| home.has_pending_tree_outbox(tree_id))?)
+    }
+
+    pub fn record_usage(&self, event: &str, now: i64) -> std::result::Result<bool, JsError> {
+        let event: UsageEvent = serde_json::from_str(event)?;
+        Ok(self.run(|home| home.record_usage(&event, now))?)
+    }
+
+    pub fn usage_rollups(&self, now: i64) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.usage_rollups(now))?)
+    }
+
+    pub fn stage_command_images(
+        &self,
+        command_id: &str,
+        images_json: &str,
+        now: i64,
+    ) -> std::result::Result<bool, JsError> {
+        let Ok(staged) = decode_staged_images(images_json) else {
+            return Ok(false);
+        };
+        Ok(self.run(|home| home.stage_command_images(command_id, &staged, now))?)
+    }
+
+    pub fn delete_command_images(&self, command_id: &str) -> std::result::Result<(), JsError> {
+        Ok(self.run(|home| home.delete_command_images(command_id))?)
+    }
+
+    pub fn read_command_images(&self, command_id: &str) -> std::result::Result<String, JsError> {
+        encode(&self.run(|home| home.read_command_images(command_id))?)
     }
 
     pub fn wire_status(
@@ -312,9 +392,9 @@ impl HomeActivation {
             Request::Stop(request) => {
                 encode(&self.run(|home| home.stop_session(&input.identity, request, now))?)
             }
-            Request::Submit(request) => {
-                encode(&self.run(|home| home.submit_session(&input.identity, request, now))?)
-            }
+            Request::Submit(request, images) => encode(&self.run(|home| {
+                home.submit_session_with_images(&input.identity, request, images, now)
+            })?),
             Request::Close(request) => {
                 encode(&self.run(|home| home.close_node(&input.identity, request, now))?)
             }
@@ -380,6 +460,31 @@ impl HomeActivation {
             .map_err(|_| Error::Protocol("home is not admitted"))?;
         self.database.transaction(|tx| operation(home.bind(tx)?))
     }
+}
+
+fn decode_staged_images(images_json: &str) -> std::result::Result<Vec<StagedImageInput>, JsError> {
+    #[derive(serde::Deserialize)]
+    struct Input {
+        name: String,
+        media_type: String,
+        data_base64: String,
+    }
+    let raw: Vec<Input> = serde_json::from_str(images_json)?;
+    let mut staged = Vec::with_capacity(raw.len());
+    for item in raw {
+        let bytes = base64_decode(&item.data_base64)
+            .map_err(|_| JsError::new("invalid staged image base64"))?;
+        staged.push(StagedImageInput {
+            name: item.name,
+            media_type: item.media_type,
+            bytes,
+        });
+    }
+    Ok(staged)
+}
+
+fn base64_decode(input: &str) -> std::result::Result<Vec<u8>, base64::DecodeError> {
+    base64::engine::general_purpose::STANDARD.decode(input)
 }
 
 fn encode(value: &impl Serialize) -> std::result::Result<String, JsError> {

@@ -451,3 +451,207 @@ fn an_allowlisted_browser_is_not_the_admin_owner() {
     assert!(!identity("owner").is_owner("owner", 3_000));
     assert!(identity("owner").is_owner("owner", 2_999));
 }
+
+#[test]
+fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
+    let db = database();
+    let home = Home::open(&db, "prod-home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        tx.project_directory(&DirectoryProjection {
+            proto: 1,
+            stream: Stream {
+                src: "tree:00000000-0000-4000-8000-000000000010".into(),
+                dst: "home".into(),
+            },
+            revision: 1,
+            body: Some(serde_json::json!({
+                "session": "sess-1",
+                "title": "initial",
+                "archived": false
+            })),
+        })?;
+        // Simulate a live rev-1 store before this deploy.
+        tx.protocol().sql().run("DROP TABLE home_blob", &[])?;
+        tx.protocol()
+            .sql()
+            .run("DROP TABLE home_usage_event", &[])?;
+        tx.protocol()
+            .sql()
+            .run("DROP TABLE home_session_override", &[])?;
+        tx.protocol()
+            .sql()
+            .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
+        Ok(())
+    });
+    let migrated = Home::open(&db, "ignored-id", 10).unwrap();
+    assert_eq!(migrated.id(), "prod-home-id");
+    assert_eq!(migrated.schema_revision(), 2);
+    operation(&db, &migrated, |tx| {
+        let rows = tx.directory()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].body.as_ref().unwrap()["session"].as_str(),
+            Some("sess-1")
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work() {
+    let db = database();
+    let home = Home::open(&db, "home-1", 0).unwrap();
+    let tree_id = "00000000-0000-4000-8000-000000000020";
+    let projection = |rev: u64, title: &str| DirectoryProjection {
+        proto: 1,
+        stream: Stream {
+            src: format!("tree:{tree_id}"),
+            dst: "home".into(),
+        },
+        revision: rev,
+        body: Some(serde_json::json!({
+            "session": "sess-life",
+            "title": title,
+            "archived": false
+        })),
+    };
+    operation(&db, &home, |tx| {
+        tx.project_directory(&projection(1, "auto title"))?;
+        assert_eq!(
+            tx.rename_session("sess-life", Some("   "), 99)?,
+            LifecycleResult::InvalidTitle {
+                reason: plakous_host_protocol::wire::InvalidTitleKind::Empty,
+            }
+        );
+        assert_eq!(
+            tx.rename_session("sess-life", Some("My custom title"), 100)?,
+            LifecycleResult::Renamed {
+                tree_id: tree_id.into(),
+                session: "sess-life".into(),
+                title: Some("My custom title".into()),
+            }
+        );
+        assert_eq!(
+            tx.archive_session("sess-life", true, 101)?,
+            LifecycleResult::ArchiveUpdated {
+                tree_id: tree_id.into(),
+                session: "sess-life".into(),
+                archived: true,
+            }
+        );
+        // Later Tree projection with a newer revision must NOT clobber user rename or archive.
+        tx.project_directory(&projection(2, "generated again"))?;
+        let rows = tx.directory()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].body.as_ref().unwrap()["title"].as_str(),
+            Some("My custom title")
+        );
+        assert_eq!(
+            rows[0].body.as_ref().unwrap()["archived"].as_bool(),
+            Some(true)
+        );
+        // Clearing title reveals Tree's generated title again.
+        assert_eq!(
+            tx.rename_session("sess-life", None, 102)?,
+            LifecycleResult::Renamed {
+                tree_id: tree_id.into(),
+                session: "sess-life".into(),
+                title: Some("generated again".into()),
+            }
+        );
+        // Deleting hides from directory and revokes owns_tree.
+        assert_eq!(
+            tx.delete_session("sess-life", 103)?,
+            LifecycleResult::Deleted {
+                tree_id: tree_id.into(),
+                session: "sess-life".into(),
+            }
+        );
+        assert!(tx.directory()?.is_empty());
+        assert!(!tx.owns_tree(tree_id)?);
+
+        // Usage rollups aggregate idempotently across 24h, 7d, 30d windows.
+        let now = 40 * 86_400_000_i64;
+        let ev1 = UsageEvent {
+            id: "line1:turn1".into(),
+            account: "openai".into(),
+            recorded_at: now - 3_600_000, // 1h ago -> in 24h, 7d, 30d
+            input_tokens: 100,
+            output_tokens: 50,
+            reasoning_tokens: 10,
+            cached_input_tokens: 20,
+            cache_write_tokens: 0,
+            model_calls: 2,
+            cost_micros: Some(1_500),
+        };
+        let ev2 = UsageEvent {
+            id: "line1:turn2".into(),
+            account: "openai".into(),
+            recorded_at: now - 3 * 86_400_000, // 3d ago -> in 7d, 30d only
+            input_tokens: 200,
+            output_tokens: 100,
+            reasoning_tokens: 0,
+            cached_input_tokens: 0,
+            cache_write_tokens: 5,
+            model_calls: 1,
+            cost_micros: Some(2_500),
+        };
+        assert!(tx.record_usage(&ev1, now)?);
+        assert!(!tx.record_usage(&ev1, now)?); // idempotent duplicate
+        assert!(tx.record_usage(&ev2, now)?);
+        let rollups = tx.usage_rollups(now)?;
+        assert_eq!(rollups.h24["openai"].turns, 1);
+        assert_eq!(rollups.h24["openai"].input_tokens, 100);
+        assert_eq!(rollups.h24["openai"].cost_micros, Some(1_500));
+        assert_eq!(rollups.d7["openai"].turns, 2);
+        assert_eq!(rollups.d7["openai"].input_tokens, 300);
+        assert_eq!(rollups.d7["openai"].cost_micros, Some(4_000));
+        assert_eq!(rollups.d30["openai"].turns, 2);
+
+        // Multi-chunk image staging & reassembly.
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend(std::iter::repeat_n(0x42u8, BLOB_CHUNK_BYTES + 123));
+        assert!(tx.stage_command_images(
+            "cmd-img",
+            &[StagedImageInput {
+                name: "shot.png".into(),
+                media_type: "image/png".into(),
+                bytes: png.clone(),
+            }],
+            now,
+        )?);
+        let read = tx.read_command_images("cmd-img")?;
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].name, "shot.png");
+        assert_eq!(read[0].media_type, "image/png");
+        assert_eq!(read[0].bytes, png);
+        // StoredImage serializes bytes as compact base64, not a JSON integer array.
+        let encoded = serde_json::to_string(&read).unwrap();
+        assert!(encoded.len() < png.len() * 2);
+        // Re-staging under the same command_id is refused so chunks cannot mix.
+        assert!(!tx.stage_command_images(
+            "cmd-img",
+            &[StagedImageInput {
+                name: "other.png".into(),
+                media_type: "image/png".into(),
+                bytes: png.clone(),
+            }],
+            now,
+        )?);
+        // Deleting staged images reclaims storage cleanly.
+        tx.delete_command_images("cmd-img")?;
+        assert!(tx.read_command_images("cmd-img")?.is_empty());
+        // Invalid magic bytes refused.
+        assert!(!tx.stage_command_images(
+            "cmd-bad",
+            &[StagedImageInput {
+                name: "fake.png".into(),
+                media_type: "image/png".into(),
+                bytes: b"not-a-png".to_vec(),
+            }],
+            now,
+        )?);
+        Ok(())
+    });
+}

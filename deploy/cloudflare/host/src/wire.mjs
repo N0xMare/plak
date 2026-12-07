@@ -10,11 +10,92 @@ const MAX_OUTPUT = 2 * 1024 * 1024;
 const MAX_OUTPUT_RATE = 4 * MAX_OUTPUT;
 const MAX_ID_RANGES = 9;
 const REFRESH_RETRY_MS = 500;
+const MAX_PENDING_BLOBS = 8;
+const MAX_BLOB_BYTES = 3_932_160;
+const MAX_PENDING_BLOB_BYTES = 16 * 1024 * 1024;
+const MAX_GLOBAL_PENDING_BLOB_BYTES = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const revoked = socket => socket.close(1008, "access revoked");
 const identity = ({ principal, exp }) => ({ principal, exp });
 const encode = JSON.stringify;
+
+class IncomingUploadBlobs {
+    #held = new Map();
+    #totalBytes = 0;
+
+    get totalBytes() {
+        return this.#totalBytes;
+    }
+
+    push({ blob_id: id, offset, data, last }, otherSocketBytes = 0) {
+        if (typeof id !== "string" || !id || id.length > 128 || !Number.isSafeInteger(offset) || offset < 0) {
+            return [{ id: String(id ?? ""), reason: "malformed" }];
+        }
+        let part;
+        try {
+            part = atob(data);
+            if (btoa(part) !== data) return [{ id, reason: "malformed" }];
+        } catch {
+            return [{ id, reason: "malformed" }];
+        }
+        const existing = this.#held.get(id);
+        if (existing?.complete || offset !== (existing?.bytes.length ?? 0)) {
+            if (existing) {
+                this.#totalBytes -= existing.bytes.length;
+                this.#held.delete(id);
+            }
+            return [{ id, reason: "malformed" }];
+        }
+        const nextLen = (existing?.bytes.length ?? 0) + part.length;
+        if (nextLen > MAX_BLOB_BYTES) {
+            if (existing) {
+                this.#totalBytes -= existing.bytes.length;
+                this.#held.delete(id);
+            }
+            return [{ id, reason: "too_large" }];
+        }
+        if (
+            (!existing && this.#held.size >= MAX_PENDING_BLOBS)
+            || this.#totalBytes + part.length > MAX_PENDING_BLOB_BYTES
+            || otherSocketBytes + this.#totalBytes + part.length > MAX_GLOBAL_PENDING_BLOB_BYTES
+        ) {
+            const rejected = [{ id, reason: "pending_limit" }];
+            for (const key of this.#held.keys()) {
+                if (key !== id) rejected.push({ id: key, reason: "pending_limit" });
+            }
+            this.#held.clear();
+            this.#totalBytes = 0;
+            return rejected;
+        }
+        this.#held.set(id, { bytes: (existing?.bytes ?? "") + part, complete: Boolean(last) });
+        this.#totalBytes += part.length;
+        return [];
+    }
+
+    discard(ids) {
+        if (!Array.isArray(ids) || !ids.length) return;
+        for (const id of ids) {
+            const entry = this.#held.get(id);
+            if (entry) {
+                this.#totalBytes -= entry.bytes.length;
+                this.#held.delete(id);
+            }
+        }
+    }
+
+    take(ids) {
+        if (new Set(ids).size !== ids.length) return null;
+        const out = [];
+        for (const id of ids) {
+            const entry = this.#held.get(id);
+            if (!entry?.complete) return null;
+            out.push(btoa(entry.bytes));
+        }
+        this.discard(ids);
+        return out;
+    }
+}
 
 // Retained revisions and row keys cross JS unchanged, even above 2^53.
 function decode(json) {
@@ -61,6 +142,7 @@ async function operationId(conn, id) {
 export class WireSockets {
     #tickets = new Map();
     #work = new WeakMap();
+    #blobs = new WeakMap();
 
     constructor(ctx, env, home, activation, generation, Binding, arm) {
         this.ctx = ctx;
@@ -420,8 +502,89 @@ export class WireSockets {
                     delete state.helloBy;
                 }
                 return;
-            case "reply": send(op.text); return;
+            case "blob": {
+                let blobs = this.#blobs.get(socket);
+                if (!blobs) {
+                    blobs = new IncomingUploadBlobs();
+                    this.#blobs.set(socket, blobs);
+                }
+                let otherBytes = 0;
+                for (const peer of this.ctx.getWebSockets()) {
+                    if (peer !== socket) otherBytes += this.#blobs.get(peer)?.totalBytes ?? 0;
+                }
+                const rejected = blobs.push(op, otherBytes);
+                if (rejected.length) {
+                    send(...rejected.map(({ id, reason }) => this.Binding.wire_blob_refused(id, reason)));
+                }
+                return;
+            }
+            case "reply":
+                if (Array.isArray(op.discard_blobs) && op.discard_blobs.length > 0) {
+                    this.#blobs.get(socket)?.discard(op.discard_blobs);
+                    send(...op.discard_blobs.map(id => this.Binding.wire_blob_refused(id, "discarded")));
+                }
+                send(op.text);
+                return;
             case "list": send(this.activation.wire_list(BigInt(op.id), encode(op))); return;
+            case "rename": {
+                const res = JSON.parse(this.activation.rename_session(
+                    op.session,
+                    op.title ?? undefined,
+                    BigInt(Date.now()),
+                ));
+                if (res.kind === "renamed") {
+                    this.home.notifyDirectory(res.tree_id);
+                    reply("renamed", { session: res.session, title: res.title });
+                } else if (res.kind === "unknown_session") {
+                    reply("unknown_session");
+                } else if (res.kind === "invalid_title") {
+                    reply("invalid_title", { session: op.session, reason: res.reason });
+                } else {
+                    reply("malformed");
+                }
+                return;
+            }
+            case "archive": {
+                const res = JSON.parse(this.activation.archive_session(
+                    op.session,
+                    Boolean(op.archived),
+                    BigInt(Date.now()),
+                ));
+                if (res.kind === "archive_updated") {
+                    this.home.notifyDirectory(res.tree_id);
+                    reply("archive_updated", { session: res.session, archived: res.archived });
+                } else {
+                    reply("unknown_session");
+                }
+                return;
+            }
+            case "delete": {
+                const tree_id = this.activation.find_session_tree(op.session);
+                if (!tree_id) { reply("unknown_session"); return; }
+                if (this.activation.has_pending_tree_outbox(tree_id)) {
+                    reply("busy_session", { session: op.session });
+                    return;
+                }
+                const tree = this.#tree(tree_id);
+                const closed = typeof tree.closeForDelete === "function"
+                    ? await tree.closeForDelete()
+                    : (await tree.rootTurn()) === null;
+                if (!closed) {
+                    reply("busy_session", { session: op.session });
+                    return;
+                }
+                const res = JSON.parse(this.activation.delete_session(op.session, BigInt(Date.now())));
+                if (res.kind === "deleted") {
+                    this.#release(socket, state, tree_id);
+                    this.home.notifyDirectory(res.tree_id);
+                    reply("deleted", { session: res.session });
+                } else if (res.kind === "busy") {
+                    reply("busy_session", { session: op.session });
+                } else {
+                    reply("unknown_session");
+                }
+                return;
+            }
             case "options":
                 send(this.activation.wire_options(
                     BigInt(op.id),
@@ -475,19 +638,69 @@ export class WireSockets {
             }
             default: break;
         }
-        if (!attached || attached.attachment !== op.attachment) { reply("not_attached"); return; }
+        if (!attached || attached.attachment !== op.attachment) {
+            if (Array.isArray(op.blobs) && op.blobs.length > 0) {
+                this.#blobs.get(socket)?.discard(op.blobs);
+                send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, "discarded")));
+            }
+            reply("not_attached");
+            return;
+        }
         switch (op.kind) {
             case "detach": state.node = null; reply("detached"); break;
             case "quit": reply("accepted"); this.#detach(socket, state); break;
             case "submit": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                const result = await this.home.submitSession(identity(state), { ...op.request, tree_id: attached.tree_id });
+                const discardBlobs = (reason = "discarded") => {
+                    if (Array.isArray(op.blobs) && op.blobs.length > 0) {
+                        this.#blobs.get(socket)?.discard(op.blobs);
+                        send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, reason)));
+                    }
+                };
+                if (attached.tree_id !== attached.agent_id) {
+                    discardBlobs();
+                    reply("unsupported");
+                    break;
+                }
+                const mode = op.request.mode ?? "prompt";
+                let target_turn_id = op.request.target_turn_id ?? null;
+                if (mode === "steer") {
+                    target_turn_id = attached.turn ?? await this.#tree(attached.tree_id).rootTurn();
+                    if (!target_turn_id) {
+                        discardBlobs();
+                        reply("refused");
+                        break;
+                    }
+                } else if (mode === "follow_up") {
+                    target_turn_id = attached.turn ?? "queue";
+                }
+                let staged = null;
+                if (Array.isArray(op.blobs) && op.blobs.length > 0) {
+                    const blobs = this.#blobs.get(socket);
+                    const taken = blobs?.take(op.blobs) ?? null;
+                    if (!taken || taken.length !== (op.images?.length ?? 0)) {
+                        discardBlobs("discarded");
+                        reply("malformed");
+                        break;
+                    }
+                    staged = op.images.map((meta, idx) => ({
+                        name: meta.name,
+                        media_type: meta.media_type,
+                        data_base64: taken[idx],
+                    }));
+                }
+                const payload = {
+                    ...op.request,
+                    tree_id: attached.tree_id,
+                    mode,
+                    ...(target_turn_id ? { target_turn_id } : {}),
+                };
+                const result = await this.home.submitSession(identity(state), payload, staged);
                 const { duplicate = false, ...receipt } = result;
                 const client_id = op.request.request_id;
                 if (reply("control", { result: receipt, stop: false, client_id, duplicate }) &&
                     result.kind === "settled" && result.outcome === "accepted" && !duplicate) {
                     const seq = attached.seq + 1;
-                    if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text))) {
+                    if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text, mode))) {
                         attached.seq = seq;
                     }
                 }
