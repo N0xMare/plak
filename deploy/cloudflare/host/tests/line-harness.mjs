@@ -16,10 +16,24 @@ export class TestLine extends Line {
         this.#cuts.add(name);
     }
 
-    async testState() {
-        const { object } = await this[lineHooks.ready]();
-        return { state: JSON.parse(object.state()), hostInstance: object.host_instance,
-            runner: JSON.parse(object.runner_state()) };
+    testState() {
+        return this[lineHooks.ready](({ object }) => ({ state: JSON.parse(object.state()),
+            hostInstance: object.host_instance, runner: JSON.parse(object.runner_state()) }));
+    }
+
+    /** Whether the object can hibernate: no activation, or one without timers. */
+    testQuiet() {
+        const object = this[lineHooks.held]();
+        return object === undefined || object.timers === 0;
+    }
+
+    testAlarm() {
+        return this.ctx.storage.getAlarm();
+    }
+
+    /** Evicts the object as the platform would; the next call recreates it. */
+    testEvict() {
+        this.ctx.abort("line test eviction");
     }
 
     [lineHooks.cut](name) {
@@ -64,9 +78,18 @@ const SETTINGS = {
 
 export class SettingsHome extends DurableObject {
     #deltas = [];
+    #failures = 0;
 
     settingsAt(revision) {
+        if (this.#failures > 0) {
+            this.#failures--;
+            throw new Error("settings fixture outage");
+        }
         return revision === 1 ? SETTINGS : null;
+    }
+
+    failSettings(count) {
+        this.#failures = count;
     }
 
     projectDeltas(projection) {
@@ -386,5 +409,80 @@ export const providers = {
         const final = await counts();
         check(final.dispatches === routes.length && final.invalid === 0, "one dispatch per provider turn", final);
         console.log("provider lines passed: " + JSON.stringify(final.routes));
+    },
+};
+
+// Hibernation: a settled line, and one parked on its durable alarm, hold no
+// activation (no session, lease heartbeat or timers) and arm no keepalive;
+// both recover across an eviction from their durable state alone.
+export const hibernation = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:hibernate:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName(TREE);
+        const home = env.HOME.getByName("home");
+        const stub = () => env.LINE.getByName(key);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const state = async () => (await stub().testState()).state;
+        const quiet = what => waitFor(what + " quiet", async () => await stub().testQuiet());
+        const evict = async () => {
+            try { await stub().testEvict(); } catch { /* The eviction breaks this call. */ }
+        };
+        const generation = instance => BigInt(instance.slice(instance.lastIndexOf(":") + 1));
+
+        check(applied(await tree.send(key, "create", {}, create(id, operation)))?.line === id, "create");
+        await waitFor("created", async () => (await state()).created);
+        check(applied(await tree.send(key, "a", { attempt: ATTEMPT }, submit(id, "cmd-a", "first prompt")))
+            === "accepted", "a");
+        await waitFor("terminal a", async () => terminals(await tree.facts(), "cmd-a").length === 1, 30_000);
+        await waitFor("settled a", async () => (await state()).turn === null);
+
+        // Settled: the session's activation, with its lease heartbeat, is
+        // released, and nothing is armed.
+        await quiet("settled line");
+        check(await stub().testAlarm() === null, "a settled line arms no alarm");
+        const before = await stub().testState();
+        await quiet("probed line");
+        await evict();
+        const after = await stub().testState();
+        check(after.state.head === before.state.head && after.state.feed_seq === before.state.feed_seq
+            && after.state.created && after.state.turn === null, "settled state survives eviction", { before, after });
+        check(generation(after.hostInstance) > generation(before.hostInstance), "eviction admits a new generation");
+        await quiet("recreated line");
+        check(await stub().testAlarm() === null, "a recreated settled line arms no alarm");
+
+        // Parked: a transient settings outage defers configure to the drive
+        // timer. The parked line is released and evicted; the alarm resumes it.
+        await home.failSettings(1);
+        check(applied(await tree.send(key, "p", { attempt: ATTEMPT }, submit(id, "cmd-p", "parked prompt")))
+            === "accepted", "p");
+        await waitFor("parked", async () => (await state()).turn !== null);
+        await quiet("parked line");
+        const alarm = await stub().testAlarm();
+        check(alarm !== null, "the parked turn waits on the durable alarm");
+        check((await counts()).dispatches === 1, "nothing dispatched while parked");
+        await evict();
+        const parked = await stub().testState();
+        check(parked.state.turn?.command === "cmd-p", "the parked turn survives eviction", parked);
+        const p = await waitFor("terminal p", async () => terminals(await tree.facts(), "cmd-p")[0], 30_000);
+        check(JSON.stringify(p.outcome).includes("complet"), "the resumed turn completed", p);
+        await waitFor("settled p", async () => (await state()).turn === null);
+        await quiet("resumed line");
+        check(await stub().testAlarm() === null, "the resumed line disarms once settled");
+
+        // The next turn continues the same history after the releases.
+        check(applied(await tree.send(key, "c", { attempt: ATTEMPT }, submit(id, "cmd-c", "after the wake")))
+            === "accepted", "c");
+        await waitFor("terminal c", async () => terminals(await tree.facts(), "cmd-c").length === 1, 30_000);
+        const final = await counts();
+        check(final.dispatches === 3 && final.invalid === 0 && final.prompts.at(-1) === "after the wake",
+            "one dispatch per turn across releases and evictions", final);
+        const all = factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
+        check(all.length === 3, "one terminal per admitted turn", all.length);
+        console.log("line hibernation passed: " + JSON.stringify({ dispatches: final.dispatches,
+            generation: String(generation((await stub().testState()).hostInstance)) }));
     },
 };

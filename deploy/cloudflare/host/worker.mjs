@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { LineObject, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
+import { LineGate, LineObject, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 import { alarmHost, objectStub, openRunnerLeg, sqlHost } from "./adapters.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
@@ -199,31 +199,48 @@ function lineKey(ctx) {
 
 // Symbol-keyed members are not RPC methods. Only the offline harness's
 // subclass overrides them.
-export const lineHooks = { cut: Symbol("line cut"), ready: Symbol("line ready") };
+export const lineHooks = { cut: Symbol("line cut"), ready: Symbol("line ready"), held: Symbol("line held") };
 
 // A Line holds one agent line's session store and drives its turns. The tree
 // reaches it only through `deliver`; every reply is a stored receipt.
+//
+// An open session keeps facade timers (its lease heartbeat) and a runner
+// owner keeps its channel, and either holds the object in memory, billed.
+// Once background work ends, an activation holding only such timers is
+// released: committed state is durable and unsettled work is on the durable
+// alarm, so the object can hibernate. The next call or alarm admits a new
+// activation, as after an eviction.
 export class Line extends DurableObject {
-    #ready;
+    #active;
+    #object;
     #id;
+    #gate;
+    #calls = 0;
 
     constructor(ctx, env) {
         super(ctx, env);
-        this.#ready = ctx.blockConcurrencyWhile(async () => {
-            this.#id = lineKey(ctx);
+        this.#active = this.#admit();
+    }
+
+    #admit() {
+        const { ctx, env } = this;
+        return ctx.blockConcurrencyWhile(async () => {
+            this.#id ??= lineKey(ctx);
             initSync({ module: wasm });
             useGateway(env.GATEWAY);
+            this.#gate ??= new LineGate();
             // Runner pairings and the hosted endpoint key come from deployment
             // configuration and secrets, never from RPC or wire input.
             const runners = new RunnerOptions(env.HOME_ID ?? "", env.RUNNER_EDGE_KEY ?? "", env.RUNNERS ?? "");
             const reply = LineObject.admit(sqlHost(ctx.storage), this.#platform(), this.#id,
-                env.GATEWAY_KEY ?? "", runners);
+                env.GATEWAY_KEY ?? "", runners, this.#gate);
             try {
                 if (reply.revision !== undefined) {
                     return { admission: { kind: "retry_later", revision: reply.revision,
                         supportedRevision: reply.supported_revision } };
                 }
                 const object = reply.take();
+                this.#object = object;
                 object.wake();
                 return { object, admission: { kind: "admitted", revision: object.revision,
                     generation: object.generation } };
@@ -231,6 +248,26 @@ export class Line extends DurableObject {
                 reply.free();
             }
         });
+    }
+
+    // Runs one call over the current activation, admitting one after a
+    // release. No activation is released while a call is in flight.
+    async #call(work) {
+        this.#calls++;
+        try {
+            return await work(await (this.#active ??= this.#admit()));
+        } finally {
+            this.#calls--;
+            queueMicrotask(() => this.#release());
+        }
+    }
+
+    #release() {
+        const object = this.#object;
+        if (this.#calls !== 0 || !object?.idle()) return;
+        this.#object = undefined;
+        this.#active = undefined;
+        object.free();
     }
 
     #platform() {
@@ -263,12 +300,14 @@ export class Line extends DurableObject {
             report: message => console.error(message),
             openRunner: (deployment, machine, route) => openRunnerLeg(env.RUNNER_LINK, deployment, machine, route),
             cut: name => this[lineHooks.cut](name),
+            // Rust still holds the actor while it reports; release after.
+            quiet: () => queueMicrotask(() => this.#release()),
         };
     }
 
     /** @returns {Promise<Admission>} */
-    async admission() {
-        return (await this.#ready).admission;
+    admission() {
+        return this.#call(({ admission }) => admission);
     }
 
     /**
@@ -277,39 +316,40 @@ export class Line extends DurableObject {
      * @param {number} ack The sender's committed acknowledgement watermark.
      * @returns {Promise<object[] | RetryLater>} One delivery per envelope.
      */
-    async deliver(stream, batch, ack = 0) {
-        const { object, admission } = await this.#ready;
-        if (!object) return admission;
-        if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
-            throw new Error("misrouted line stream");
-        }
-        const deliveries = [];
-        for (const envelope of batch) {
-            if (envelope.stream?.src !== stream.src || envelope.stream?.dst !== stream.dst) {
-                throw new Error("envelope does not match its stream");
+    deliver(stream, batch, ack = 0) {
+        return this.#call(({ object, admission }) => {
+            if (!object) return admission;
+            if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
+                throw new Error("misrouted line stream");
             }
-            this[lineHooks.cut]("before_receive");
-            deliveries.push(JSON.parse(object.receive(JSON.stringify(envelope), ack)));
-            this[lineHooks.cut]("after_receive");
-        }
-        object.wake();
-        return deliveries;
+            const deliveries = [];
+            for (const envelope of batch) {
+                if (envelope.stream?.src !== stream.src || envelope.stream?.dst !== stream.dst) {
+                    throw new Error("envelope does not match its stream");
+                }
+                this[lineHooks.cut]("before_receive");
+                deliveries.push(JSON.parse(object.receive(JSON.stringify(envelope), ack)));
+                this[lineHooks.cut]("after_receive");
+            }
+            object.wake();
+            return deliveries;
+        });
     }
 
     /** @param {Stream} stream @param {number} ack */
-    async prune(stream, ack) {
-        const { object, admission } = await this.#ready;
-        if (!object) return admission;
-        if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
-            throw new Error("misrouted line stream");
-        }
-        object.prune(stream.src, ack);
-        return { kind: "pruned" };
+    prune(stream, ack) {
+        return this.#call(({ object, admission }) => {
+            if (!object) return admission;
+            if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
+                throw new Error("misrouted line stream");
+            }
+            object.prune(stream.src, ack);
+            return { kind: "pruned" };
+        });
     }
 
     async alarm() {
-        const { object } = await this.#ready;
-        object?.alarm();
+        await this.#call(({ object }) => object?.alarm());
     }
 
     /**
@@ -318,10 +358,8 @@ export class Line extends DurableObject {
      * its recorded seed.
      * @param {string} head
      */
-    async exportHistory(head) {
-        const { object, admission } = await this.#ready;
-        if (!object) return admission;
-        return object.export_history(head);
+    exportHistory(head) {
+        return this.#call(({ object, admission }) => object ? object.export_history(head) : admission);
     }
 
     /** A reset point; production never resets. @param {string} _name */
@@ -329,8 +367,14 @@ export class Line extends DurableObject {
         return false;
     }
 
-    [lineHooks.ready]() {
-        return this.#ready;
+    /** Runs `work` over the current activation, admitting one if it was released. */
+    [lineHooks.ready](work) {
+        return this.#call(work);
+    }
+
+    /** The held activation's object, without admitting one. */
+    [lineHooks.held]() {
+        return this.#object;
     }
 }
 

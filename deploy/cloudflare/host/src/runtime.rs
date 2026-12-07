@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -26,6 +27,8 @@ extern "C" {
 pub struct WorkerRuntime {
     origin: f64,
     last_micros: AtomicU64,
+    /// Sleeps this runtime has pending. Any one keeps the object in memory.
+    timers: Arc<AtomicUsize>,
 }
 
 impl WorkerRuntime {
@@ -33,7 +36,29 @@ impl WorkerRuntime {
         Self {
             origin: monotonic_millis(),
             last_micros: AtomicU64::new(0),
+            timers: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// The sleeps pending on this runtime, such as a session's lease heartbeat.
+    pub fn pending_timers(&self) -> usize {
+        self.timers.load(Ordering::Relaxed)
+    }
+}
+
+/// Counts one pending runtime sleep until it is dropped.
+struct Pending(Arc<AtomicUsize>);
+
+impl Pending {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -50,7 +75,12 @@ impl Runtime for WorkerRuntime {
     }
 
     fn sleep(&self, duration: Duration) -> RuntimeSleep {
-        Box::pin(sleep(duration))
+        let pending = Pending::new(&self.timers);
+        let timer = sleep(duration);
+        Box::pin(async move {
+            timer.await;
+            drop(pending);
+        })
     }
 
     fn now(&self) -> Duration {

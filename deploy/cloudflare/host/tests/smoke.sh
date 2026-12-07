@@ -35,6 +35,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:l
 # Anthropic, xAI, Claude, Codex and SuperGrok lines over the same fake gateway.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:providers"
+# Settled and parked lines release their activation and survive eviction.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:hibernation"
 
 # Home, Tree and Line end to end with a v14 wire client and a scripted gateway.
 cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "$line/"

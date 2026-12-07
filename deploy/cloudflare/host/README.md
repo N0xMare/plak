@@ -91,7 +91,8 @@ do not show current consent to the pinned notice. Claude takes an enrolled
 model; Codex and SuperGrok read their catalogs through the gateway. Every
 subscription catalog read, refresh and inference dispatch takes a permit
 from one request gate per Line object, so its
-allowances span the object's turns until workerd evicts it.
+allowances span the object's turns and released activations until workerd
+evicts it.
 
 The line builds its agent from Home's settings revision recorded at tree
 create (`Home.settingsAt`): the node's template supplies effort, the
@@ -125,6 +126,17 @@ only if its seed commitment equals the recorded `history_digest` (spec 03
 `seed_refused` and reports `TreeRequest::SeedRefused`; a transient export
 failure backs off.
 
+An open session keeps facade timers (its lease heartbeat) and a bound
+runner owner keeps its channel, and either keeps the object in memory and
+billed. So once an activation holds such timers but no call, background
+task or runner owner holds its actor, the object releases that activation:
+the session, its timers and buffers are dropped without a graceful release,
+and the next activation reopens under a newer generation. A settled line then has no
+alarm and can hibernate. A line parked on a backoff or retry waits on its
+durable alarm. The next call or alarm admits a new activation, as after an
+eviction. A turn waiting on a tool call, such as a child `wait`, stays in
+memory until the call is answered.
+
 Each line object keeps its sessions in the facade's `sessions-wasm-sql`
 store over its own SQLite storage (spec 01 §5.2): one session and branch,
 fenced by a durable generation on every open, with object bytes chunked
@@ -135,6 +147,10 @@ gateway: it resets the object before and after admission, before the start,
 while streaming, and before the line settles a committed terminal, then
 checks one dispatch per round and one terminal per admitted turn, the
 stored receipt for a duplicate submit, interrupt, close and seeded forks.
+Its `hibernation` stage checks that a settled line, and one parked on a
+settings outage, release their activation and arm no keepalive, then evicts
+each and checks that its durable state and the alarm resume it with one
+dispatch per turn.
 The reset controls live only in the harness's `TestLine` subclass;
 `check-config.py` refuses a `LINE_TEST_HOOKS` variable.
 

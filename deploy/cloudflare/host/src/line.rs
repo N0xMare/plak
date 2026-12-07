@@ -75,6 +75,30 @@ extern "C" {
     fn cut(this: &LinePlatform, cut: &str) -> bool;
     #[wasm_bindgen(method, catch, js_name = settingsAt)]
     fn settings_at(this: &LinePlatform, revision: f64) -> Result<Promise, JsValue>;
+    /// Background work ended and nothing else holds the actor; the object
+    /// checks `idle` before it releases this activation.
+    #[wasm_bindgen(method)]
+    fn quiet(this: &LinePlatform);
+}
+
+/// Runs `work` in the background over `actor`, then reports `quiet` when no
+/// other task or call holds the actor.
+fn background(
+    actor: Rc<LineActor<Host>>,
+    runtime: Arc<WorkerRuntime>,
+    work: impl Future<Output = ()> + 'static,
+) {
+    wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+        runtime,
+        Arc::new(UtcClock),
+        async move {
+            work.await;
+            // This task's handle and the object's own.
+            if Rc::strong_count(&actor) == 2 {
+                actor.host().platform.quiet();
+            }
+        },
+    ));
 }
 
 struct Host {
@@ -87,8 +111,7 @@ struct Host {
     /// The actor this host serves, for detached outbox flushes.
     actor: std::cell::OnceCell<std::rc::Weak<LineActor<Host>>>,
     runners: RunnerConfig,
-    /// This activation's subscription request gate: every catalog read,
-    /// refresh and inference dispatch of a subscription route, across turns.
+    /// The object's subscription request gate, across activations.
     subscription_gate: Arc<dyn SubscriptionRequestGate>,
 }
 
@@ -275,11 +298,10 @@ impl LineHost for Host {
 
     fn wake_flush(&self) {
         if let Some(actor) = self.actor.get().and_then(std::rc::Weak::upgrade) {
-            wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-                self.runtime.clone(),
-                Arc::new(UtcClock),
-                async move { actor.flush().await },
-            ));
+            let work = actor.clone();
+            background(actor, self.runtime.clone(), async move {
+                work.flush().await;
+            });
         }
     }
 
@@ -975,6 +997,23 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
     )?)
 }
 
+/// The object's subscription request gate: every catalog read, refresh and
+/// inference dispatch of a subscription route. The object keeps one for its
+/// in-memory lifetime, so its allowances span released activations.
+#[wasm_bindgen]
+pub struct LineGate(Arc<dyn SubscriptionRequestGate>);
+
+#[wasm_bindgen]
+impl LineGate {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Result<LineGate, JsError> {
+        Ok(Self(Arc::new(InMemorySubscriptionRequestGate::new(
+            subscription_limits()?,
+            Arc::new(WorkerRuntime::new()),
+        ))))
+    }
+}
+
 /// One admitted Line object activation.
 #[wasm_bindgen]
 pub struct LineObject {
@@ -1015,6 +1054,7 @@ impl LineObject {
         id: String,
         gateway_key: String,
         runners: RunnerOptions,
+        gate: &LineGate,
     ) -> Result<LineAdmission, JsError> {
         crate::install_panic_hook();
         // Fail closed: a line without its gateway caller key cannot run.
@@ -1049,10 +1089,7 @@ impl LineObject {
             topology,
             actor: std::cell::OnceCell::new(),
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
-            subscription_gate: Arc::new(InMemorySubscriptionRequestGate::new(
-                subscription_limits()?,
-                runtime.clone(),
-            )),
+            subscription_gate: gate.0.clone(),
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));
@@ -1103,11 +1140,9 @@ impl LineObject {
     pub fn prune(&self, src: &str, ack: f64) -> Result<(), JsError> {
         self.actor.prune(src, ack as i64).map_err(js_error)?;
         let actor = self.actor.clone();
-        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-            self.runtime.clone(),
-            Arc::new(UtcClock),
-            async move { actor.reclaim().await },
-        ));
+        background(self.actor.clone(), self.runtime.clone(), async move {
+            actor.reclaim().await;
+        });
         Ok(())
     }
 
@@ -1125,13 +1160,9 @@ impl LineObject {
             ));
         }
         let actor = self.actor.clone();
-        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-            self.runtime.clone(),
-            Arc::new(UtcClock),
-            async move {
-                actor.drive().await;
-            },
-        ));
+        background(self.actor.clone(), self.runtime.clone(), async move {
+            actor.drive().await;
+        });
         Ok(())
     }
 
@@ -1139,20 +1170,33 @@ impl LineObject {
     pub fn alarm(&self) -> Result<(), JsError> {
         let work = self.actor.take_alarm().map_err(js_error)?;
         let actor = self.actor.clone();
-        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-            self.runtime.clone(),
-            Arc::new(UtcClock),
-            async move {
-                if work.renew {
-                    actor.renew().await;
-                }
-                if work.drive {
-                    actor.drive().await;
-                }
-                actor.flush().await;
-            },
-        ));
+        background(self.actor.clone(), self.runtime.clone(), async move {
+            if work.renew {
+                actor.renew().await;
+            }
+            if work.drive {
+                actor.drive().await;
+            }
+            actor.flush().await;
+        });
         Ok(())
+    }
+
+    /// Whether releasing this activation lets the object hibernate: it
+    /// holds runtime timers (an open session's lease heartbeat), while no
+    /// background task or call holds the actor and no runner owner is
+    /// bound. Releasing drops the session and its timers; pending work is
+    /// on the durable alarm.
+    pub fn idle(&self) -> bool {
+        Rc::strong_count(&self.actor) == 1
+            && self.actor.runner_owner().is_none()
+            && self.runtime.pending_timers() > 0
+    }
+
+    /// The runtime timers this activation holds, for the test driver.
+    #[wasm_bindgen(getter)]
+    pub fn timers(&self) -> u32 {
+        u32::try_from(self.runtime.pending_timers()).unwrap_or(u32::MAX)
     }
 
     /// Exports this line's portable history at one exact quiescent head for
