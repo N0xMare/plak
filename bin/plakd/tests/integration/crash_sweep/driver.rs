@@ -69,7 +69,7 @@ fn unexpected_pilot_terminal<'a>(
 #[test]
 fn a_success_pilot_refuses_failed_terminals_without_waiting_for_more_progress() {
     for terminal in [
-        json!({"kind": "error", "message": "reinstall the matching plakous-js-host"}),
+        json!({"kind": "error", "message": "agent turn failed"}),
         json!({"kind": "turn_lifecycle", "phase": "failed"}),
     ] {
         let records = [terminal];

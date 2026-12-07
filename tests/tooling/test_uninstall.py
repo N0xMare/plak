@@ -25,6 +25,7 @@ class UninstallTests(unittest.TestCase):
         for name in ("release", "maintainer", "sidecars"):
             (self.lib / name / "fixture").mkdir(parents=True)
             (self.lib / name / "fixture/artifact").write_text("installed")
+        # monty and the two former Code Mode hosts are links older installs left.
         for name in ("plakd", "plakous-js-host", "plakous-py-host", "monty"):
             (self.bin / name).symlink_to(self.lib / "release/fixture" / name)
         (self.home / ".plak").mkdir()

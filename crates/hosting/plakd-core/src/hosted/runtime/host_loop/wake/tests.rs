@@ -1677,7 +1677,6 @@ fn with_scripted_mail_fixture(
                             controller.clone(),
                             &script,
                             None,
-                            None,
                             Vec::new(),
                         )
                     } else {

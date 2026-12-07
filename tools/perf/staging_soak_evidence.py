@@ -10,7 +10,7 @@ from pathlib import Path
 
 from staging_soak_stream import CHECKPOINT_MISSING, LATE_PREFIX
 
-NAMES = ("plakd", "plakous-js-host", "plakous-py-host")
+NAMES = ("plakd",)
 METRICS = ("attach_fast_ms_p95", "cpu_total_ms_per_s", "rss_mib_per_min", "rss_end_mib")
 FAST_SEND_P50_MS = 1.0
 FAST_SEND_P99_MS = 40.0

@@ -12,7 +12,6 @@ fn chat_review_clock() -> Arc<dyn plakous::model::Clock> {
 use super::*;
 #[path = "tests/binding_matrix.rs"]
 pub(super) mod binding_matrix;
-use std::path::PathBuf;
 
 #[test]
 fn key_usage_rejection_names_status_source_and_remedy_only() {
@@ -1613,16 +1612,6 @@ impl OpenRouterCredentials for PiHubOpenRouterCredentials {
     }
 }
 
-struct PiHubWorkers(PathBuf);
-impl plakous::tools::SidecarLocator for PiHubWorkers {
-    fn javascript_host(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
-    }
-    fn python_host(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
-    }
-}
-
 fn pi_hub_extensions(
     directory: &Path,
     vocabulary: crate::hosted::agent_tree_tools::TopologyVocabulary,
@@ -1942,8 +1931,6 @@ async fn pi_hub_local(
     )
     .await;
     let directory = tempfile::tempdir().expect("tempdir");
-    let worker = directory.path().join("uninvoked-worker");
-    std::fs::write(&worker, b"offline artifact identity fixture").expect("worker");
     let spec = |opening: bool, vocabulary| ProductOpenRouterSpec {
         runner_services: None,
         account: "openrouter".parse().unwrap(),
@@ -1951,7 +1938,6 @@ async fn pi_hub_local(
         created_output_bound: None,
         exchange_observer: None,
         credentials: Arc::new(PiHubOpenRouterCredentials),
-        sidecars: Arc::new(PiHubWorkers(worker.clone())),
         product_home: None,
         literal_model: "vendor/admission-test".to_owned(),
         effort: None,

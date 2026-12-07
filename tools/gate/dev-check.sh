@@ -105,7 +105,7 @@ unset PLAK_HOME
 supported_packages=(plakous plakous-agent plakous-model plakous-tools plakd)
 
 # Fast lints reverse dependencies but defaults to the changed packages' own
-# tests. Keep the main test build shared with batch and the real workers.
+# tests. Keep the main test build shared with batch and the real fixtures.
 scope=''
 mac_scope=''
 mac_serial_scope=''
@@ -212,30 +212,24 @@ check_predecessor() {
 }
 jobs="${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}"
 if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=1; fi
-py_host=''
-js_host=''
 mcp_server=''
 plak_host=''
 prepare_tests() {
-  # Validate explicit workers before a tooling-only build as well.
-  if [[ "${1:-}" == tooling && -z "$py_host" && "${PLAK_PY_HOST+x}" == x && "${PLAK_JS_HOST+x}" == x ]]; then
-    prepare_tests
-  fi
-  if [[ -n "$py_host" && ( "${1:-}" != tooling || -n "$plak_host" ) ]]; then return; fi
-  worker_manifest="$(mktemp "$TMPDIR/plakd-worker-build.XXXXXX")"
-  trap 'rm -f "$worker_manifest"' EXIT
-  if [[ "${PLAK_PY_HOST+x}" == x && "${PLAK_JS_HOST+x}" == x && "${PLAK_MCP_SERVER+x}" == x && "${PLAK_TEST_BINARY+x}" == x && "${1:-}" != tooling ]]; then
-    worker_mode=explicit
-    worker_input=''
+  if [[ -n "$plak_host" ]]; then return; fi
+  fixture_manifest="$(mktemp "$TMPDIR/plakd-fixture-build.XXXXXX")"
+  trap 'rm -f "$fixture_manifest"' EXIT
+  if [[ "${PLAK_MCP_SERVER+x}" == x && "${PLAK_TEST_BINARY+x}" == x ]]; then
+    fixture_mode=explicit
+    fixture_input=''
   else
-    worker_mode=built
-    # The worker comes out of the test build itself. A `cargo build` would leave
-    # dev-dependency features off and compile a second variant of the graph;
-    # this way nextest finds everything built and the tests run this worker.
-    cargo test --no-run --locked --workspace --all-features --message-format=json ${target_args[@]+"${target_args[@]}"} >"$worker_manifest"
-    worker_input="$worker_manifest"
+    fixture_mode=built
+    # The fixtures come out of the test build itself. A `cargo build` would
+    # leave dev-dependency features off and compile a second variant of the
+    # graph; this way nextest finds everything built and the tests run these.
+    cargo test --no-run --locked --workspace --all-features --message-format=json ${target_args[@]+"${target_args[@]}"} >"$fixture_manifest"
+    fixture_input="$fixture_manifest"
   fi
-  worker_paths="$(python3 - "$worker_mode" "$worker_input" <<'PY_WORKER'
+  fixture_paths="$(python3 - "$fixture_mode" "$fixture_input" <<'PY_FIXTURES'
 import json
 import os
 from pathlib import Path
@@ -244,8 +238,7 @@ import sys
 mode, manifest = sys.argv[1:]
 records = ([json.loads(line) for line in Path(manifest).read_text().splitlines() if line.strip()]
            if mode == "built" else [])
-executables = [("PLAK_PY_HOST", "plakous-py-host"), ("PLAK_JS_HOST", "plakous-js-host"),
-               ("PLAK_MCP_SERVER", "mcp-fake-server"), ("PLAK_TEST_BINARY", "plakd")]
+executables = [("PLAK_MCP_SERVER", "mcp-fake-server"), ("PLAK_TEST_BINARY", "plakd")]
 for variable, binary in executables:
     if variable in os.environ:
         value = os.environ[variable]
@@ -267,13 +260,11 @@ for variable, binary in executables:
     if not path.is_file() or not os.access(path, os.X_OK):
         raise SystemExit(f"{variable} must name an executable")
     print(path)
-PY_WORKER
+PY_FIXTURES
   )"
-  py_host="$(printf '%s\n' "$worker_paths" | sed -n '1p')"
-  js_host="$(printf '%s\n' "$worker_paths" | sed -n '2p')"
-  mcp_server="$(printf '%s\n' "$worker_paths" | sed -n '3p')"
-  plak_host="$(printf '%s\n' "$worker_paths" | sed -n '4p')"
-  rm -f "$worker_manifest"
+  mcp_server="$(printf '%s\n' "$fixture_paths" | sed -n '1p')"
+  plak_host="$(printf '%s\n' "$fixture_paths" | sed -n '2p')"
+  rm -f "$fixture_manifest"
   trap - EXIT
 }
 
@@ -561,7 +552,7 @@ run_lane() {
   case "$profile" in
     offline|durability) set -- ${nextest_partition[@]+"${nextest_partition[@]}"} "$@" ;;
   esac
-  PLAK_HOME="$isolated_home" PLAK_PY_HOST="$py_host" PLAK_JS_HOST="$js_host" PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" python3 tools/gate/test-processes.py -- cargo nextest run --locked --workspace --all-features \
+  PLAK_HOME="$isolated_home" PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" python3 tools/gate/test-processes.py -- cargo nextest run --locked --workspace --all-features \
     --profile "$profile" ${target_args[@]+"${target_args[@]}"} "$@"
 }
 
@@ -729,8 +720,6 @@ run_group() {
         standalone_features=()
         if [[ "$package" == plakd-core || " ${supported_packages[*]} " == *" $package "* ]]; then
           targets=(--all-targets)
-        elif [[ "$package" == plakous-py-worker ]]; then
-          targets=(--bins)
         fi
         if [[ "$package" == plakous-runner ]]; then standalone_features=(--features native); fi
         nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${standalone_features[@]+"${standalone_features[@]}"} ${target_args[@]+"${target_args[@]}"} -- -D warnings \
@@ -745,8 +734,6 @@ run_group() {
       run_build_denying_warnings cargo build --locked -p plakd --bins ${target_args[@]+"${target_args[@]}"}
       echo "== maintainer features =="
       run_build_denying_warnings cargo build --locked -p plakd --features maintainer --bins ${target_args[@]+"${target_args[@]}"}
-      echo "== release sidecars =="
-      run_build_denying_warnings cargo build --locked -p plakous-py-worker -p plakous-js-runtime --bins ${target_args[@]+"${target_args[@]}"}
       python3 tools/build/check-artifact-linkage.py "$target_dir/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug" ;;
     rustdoc)
       echo "== rustdoc =="
@@ -826,15 +813,14 @@ run_group() {
     tooling)
       local tooling_status=0 binding_status=0
       echo "== structure: checker tests and real-host reference client =="
-      PLAK_TOOLING_BINARY="$plak_host" PLAK_PY_HOST="$py_host" PLAK_JS_HOST="$js_host" \
-        PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
+      PLAK_TOOLING_BINARY="$plak_host" PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
         python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" || tooling_status=$?
       PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
       return "$((tooling_status ? tooling_status : binding_status))" ;;
     cloudflare)
       PLAK_WASM_SKIP_RECORD="$skip_record" nice -n 5 sh deploy/cloudflare/host/tests/smoke.sh ;;
     test-build)
-      prepare_tests "$test_build_mode" ;;
+      prepare_tests ;;
     *) echo "unimplemented step group: $1" >&2; exit 2 ;;
   esac
 }
@@ -856,33 +842,29 @@ record_group_result() {
   fi
 }
 run_timed() {
-  local group=$1 state=${2:-} started status worker_state skips
+  local group=$1 state=${2:-} started status fixture_state skips
   echo "== group: $group =="
   started=$SECONDS
   skip_record="$(mktemp)"
   # A subshell keeps set -e fail-fast inside the group; the parent records the
-  # status and goes on to the next group. Prepared worker paths survive a
+  # status and goes on to the next group. Prepared fixture paths survive a
   # failed lane so later lanes reuse the same build.
-  worker_state="$(mktemp)"
-  printf '%s\n' "$py_host" "$js_host" "$mcp_server" "$plak_host" >"$worker_state"
+  fixture_state="$(mktemp)"
+  printf '%s\n' "$mcp_server" "$plak_host" >"$fixture_state"
   set +e
   (
     set -Ee
-    py_host="$(sed -n '1p' "$worker_state")"
-    js_host="$(sed -n '2p' "$worker_state")"
-    mcp_server="$(sed -n '3p' "$worker_state")"
-    plak_host="$(sed -n '4p' "$worker_state")"
-    trap 'printf "%s\n" "$py_host" "$js_host" "$mcp_server" "$plak_host" >"$worker_state"' ERR
+    mcp_server="$(sed -n '1p' "$fixture_state")"
+    plak_host="$(sed -n '2p' "$fixture_state")"
+    trap 'printf "%s\n" "$mcp_server" "$plak_host" >"$fixture_state"' ERR
     run_group "$group"
-    printf '%s\n' "$py_host" "$js_host" "$mcp_server" "$plak_host" >"$worker_state"
+    printf '%s\n' "$mcp_server" "$plak_host" >"$fixture_state"
   )
   status=$?
   set -e
-  py_host="$(sed -n '1p' "$worker_state")"
-  js_host="$(sed -n '2p' "$worker_state")"
-  mcp_server="$(sed -n '3p' "$worker_state")"
-  plak_host="$(sed -n '4p' "$worker_state")"
-  rm -f "$worker_state"
+  mcp_server="$(sed -n '1p' "$fixture_state")"
+  plak_host="$(sed -n '2p' "$fixture_state")"
+  rm -f "$fixture_state"
   skips="$(cat "$skip_record")"
   rm -f "$skip_record"
   echo "== time: $group $((SECONDS - started)) s =="
@@ -914,9 +896,7 @@ replay_group() {
 selected() { [[ ",$selection," == *",$1,"* ]]; }
 
 test_build_needed=false
-test_build_mode=''
 if [[ ",$selection," == *",tests-"* ]] || selected tooling; then test_build_needed=true; fi
-if selected tooling; then test_build_mode=tooling; fi
 
 test_jobs=$jobs
 defer_static=false
@@ -993,7 +973,7 @@ if [[ "$test_build_needed" == true ]]; then
   else
     CARGO_BUILD_JOBS=$test_jobs run_timed test-build
   fi
-  if [[ -z "$py_host" ]]; then test_build_ok=false; fi
+  if [[ -z "$plak_host" ]]; then test_build_ok=false; fi
 fi
 
 if [[ "$standalone_started" == true ]]; then replay_group standalone; fi

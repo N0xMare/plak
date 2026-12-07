@@ -66,11 +66,7 @@ pub(crate) async fn production_predecessor_runtime_for(
     .unwrap();
     let store = Arc::new(MemoryTreeStore::new());
     let _revision = store.save_in_custody(&tree).map_err(|error| error.detail)?;
-    let roots = roots
-        .with_tree_store_factory(Arc::new(Trees(store)))
-        .with_test_sidecars(Arc::new(
-            crate::hosted::platform::tests::StableFixtureWorkers,
-        ));
+    let roots = roots.with_tree_store_factory(Arc::new(Trees(store)));
     let spec = ProductAgentSpec {
         root_profile: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),

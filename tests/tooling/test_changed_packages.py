@@ -25,7 +25,7 @@ from run_tooling_tests import TREE_READERS, selected_modules  # noqa: E402
 DIRS = {
     "bin/plakd": "plakd",
     "crates/core/model": "plakous-model",
-    "crates/runtimes/py-worker": "plakous-py-worker",
+    "crates/runtimes/runner": "plakous-runner",
 }
 
 
@@ -129,9 +129,7 @@ class TouchedPackagesTests(unittest.TestCase):
         )
 
     def test_sibling_directory_prefixes_do_not_match(self):
-        self.assertEqual(
-            self.touched("crates/runtimes/py-worker/src/cell.rs"), ["plakous-py-worker"]
-        )
+        self.assertEqual(self.touched("crates/runtimes/runner/src/lib.rs"), ["plakous-runner"])
         self.assertEqual(self.touched("crates/core/model-extra/src/lib.rs"), [])
 
     def test_files_outside_every_package_touch_nothing(self):
@@ -208,38 +206,25 @@ class TouchedPackagesTests(unittest.TestCase):
         packages = [
             {"name": "dependency", "dependencies": []},
             {
-                "name": "plakous-js-runtime",
+                "name": "plakous-mcp-fake-server",
                 "dependencies": [{"name": "dependency"}],
             },
-            *(
-                {"name": name, "dependencies": []}
-                for name in (
-                    "plakous-py-worker",
-                    "plakous-cell",
-                    "plakd",
-                    "plakous-mcp-fake-server",
-                )
-            ),
+            *({"name": name, "dependencies": []} for name in ("plakd", "plakous-model")),
         ]
         crash_harness = "package(=plakous-offline-crash-harness)"
-        cell_consumers = (
+        fixture_consumers = (
             f"package(=plakd) | package(=plakd-core) | package(=plakous) | {crash_harness}"
         )
         for producer, consumers in (
-            ("dependency", cell_consumers),
-            ("plakous-js-runtime", cell_consumers),
-            ("plakous-py-worker", cell_consumers),
-            ("plakous-cell", cell_consumers),
+            ("dependency", fixture_consumers),
             ("plakd", crash_harness),
-            (
-                "plakous-mcp-fake-server",
-                f"package(=plakd) | package(=plakd-core) | package(=plakous) | {crash_harness}",
-            ),
+            ("plakous-mcp-fake-server", fixture_consumers),
         ):
             with self.subTest(producer=producer):
                 self.assertEqual(
                     CHANGED.batch_filter([producer], packages), f"rdeps(={producer}) | {consumers}"
                 )
+        self.assertEqual(CHANGED.batch_filter(["plakous-model"], packages), "rdeps(=plakous-model)")
         self.assertEqual(CHANGED.batch_filter(["--workspace"], packages), "all()")
         self.assertEqual(CHANGED.batch_filter([], packages), "none()")
 

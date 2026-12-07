@@ -752,10 +752,10 @@ class FeatureGateTests(unittest.TestCase):
         )
         self.assertIn("['messages'], expected []", errors[3])
 
-    def test_default_product_closure_rejects_planted_terminal_and_js_engine_edges(self) -> None:
+    def test_default_product_closure_rejects_planted_terminal_and_fixture_edges(self) -> None:
         def planted(package, selected):
             return (
-                {"ratatui", "rquickjs", "plakous-js-runtime"}
+                {"ratatui", "syntect", "plakous-mcp-fake-server"}
                 if (package, selected) == ("plakd", ("default",))
                 else set()
             )
@@ -764,8 +764,8 @@ class FeatureGateTests(unittest.TestCase):
             self.assertEqual(
                 feature_gate.validate_excluded_closures(),
                 [
-                    "plakd [default]: closure reaches ['plakous-js-runtime', 'ratatui', "
-                    "'rquickjs'], which this profile must not link"
+                    "plakd [default]: closure reaches ['plakous-mcp-fake-server', 'ratatui', "
+                    "'syntect'], which this profile must not link"
                 ],
             )
 
@@ -872,7 +872,7 @@ class FeatureGateTests(unittest.TestCase):
             "test-hooks",
             feature_gate.optional_features(
                 {
-                    "package": {"name": "plakous-cell"},
+                    "package": {"name": "plakous-agent"},
                     "features": {"test-hooks": []},
                 }
             ),
@@ -937,7 +937,6 @@ class FeatureGateTests(unittest.TestCase):
             manifests,
         )
         self.assertIn("plakous-codex-code-mode-protocol", closure)
-        self.assertNotIn("plakous-cell", closure)
         self.assertNotIn("plakd-compose-protocol", closure)
 
     def test_feature_profiles_are_per_package_and_capped(self) -> None:

@@ -41,7 +41,6 @@ fn compacting_config(
                     controller.clone(),
                     &script,
                     None,
-                    None,
                     Vec::new(),
                 )
             } else {

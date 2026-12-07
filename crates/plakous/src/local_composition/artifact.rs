@@ -1,4 +1,5 @@
-//! Engine artifacts: identities, restore from a record and pre-spawn checks.
+//! Engine artifacts: the in-process engine a binding runs on, its identities,
+//! and restore from a saved record.
 
 #![allow(
     clippy::wildcard_imports,
@@ -6,13 +7,9 @@
 )]
 
 use super::*;
-use crate::EvaluatorArtifactFault;
+use crate::codemode::Language;
 
-/// One verified out-of-process evaluator artifact.
-///
-/// The value carries only exact artifact facts and a held verified executable.
-/// Process launch, bridge supervision, nested dispatch, and cleanup remain in Plakous.
-/// Truthful containment facts for one verified evaluator artifact.
+/// Truthful containment facts for one evaluator artifact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LocalCompositionContainment {
     identity: Digest,
@@ -26,129 +23,80 @@ impl LocalCompositionContainment {
     }
 }
 
-/// One verified out-of-process evaluator artifact.
+/// One in-process evaluator: djs for JavaScript, micro-monty for Python.
 ///
 /// It carries no provider credential, executor, store, or dispatch authority.
+/// The engine is linked into this build; its identity names the engine, its
+/// pinned source revision and the adapter that binds it to cells.
 pub struct LocalCompositionEngineArtifact {
-    pub(super) worker: CellWorkerArtifact,
+    pub(super) language: Language,
     pub(super) artifact_identity: Digest,
     pub(super) engine_contract_identity: Digest,
     host_identity: Digest,
     containment: LocalCompositionContainment,
 }
 
-pub(super) struct CellWorkerArtifact {
-    engine: CellEngine,
-    pub(super) path: PathBuf,
-    sha256: [u8; 32],
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum CellEngine {
-    Quickjs,
-    Monty,
-}
-
-impl CellEngine {
-    pub(super) const fn worker(self) -> plakous_cell::WorkerIdentity {
-        match self {
-            Self::Quickjs => plakous_cell::QUICKJS_WORKER,
-            Self::Monty => plakous_cell::MONTY_WORKER,
-        }
-    }
-
-    const fn host_prefix(self) -> &'static [u8] {
-        match self {
-            Self::Quickjs => b"rquickjs-host",
-            Self::Monty => b"monty-host",
-        }
+/// The adapter revision that binds an engine to the cell contract.
+const fn adapter(language: Language) -> &'static str {
+    match language {
+        Language::JavaScript => "plakous.djs-codemode-adapter.v1",
+        Language::Python => "plakous.micro-monty-codemode-adapter.v1",
     }
 }
 
-impl CellWorkerArtifact {
-    pub(super) fn environment_identity(&self) -> Vec<u8> {
-        [
-            self.engine.host_prefix(),
-            self.path.as_os_str().as_encoded_bytes(),
-            &self.sha256,
-        ]
-        .concat()
+/// The environment bytes of an in-process engine: what attachment records
+/// and what the environment identity carries.
+pub(super) fn environment_identity(language: Language) -> Vec<u8> {
+    [
+        b"plakous.in-process-engine.v1\0".as_slice(),
+        language.engine().as_bytes(),
+        b"\0",
+        language.revision().as_bytes(),
+    ]
+    .concat()
+}
+
+const fn language_name(language: Language) -> &'static str {
+    match language {
+        Language::JavaScript => "JavaScript",
+        Language::Python => "Python",
     }
 }
 
 impl LocalCompositionEngineArtifact {
-    /// Records the canonical path and SHA-256 of a caller-supplied `plakous-py-host`.
-    ///
-    /// The absolute path must already be canonical, with no symlink components.
-    /// This records the regular file at attachment, not proof of worker provenance.
-    /// The path and hash are re-checked immediately before each worker spawn.
+    /// The in-process djs engine for JavaScript and TypeScript cells.
     ///
     /// # Errors
-    ///
-    /// Fails when the path is not canonical or is not a readable regular file.
-    pub fn monty_worker_v1(worker_path: impl Into<PathBuf>) -> Result<Self, AgentError> {
-        Self::cell_worker(CellEngine::Monty, &worker_path.into())
+    /// Returns an identity error if the engine identities cannot be computed.
+    pub fn javascript_v1() -> Result<Self, AgentError> {
+        Self::in_process(Language::JavaScript)
     }
 
-    /// Records the canonical path and SHA-256 of a caller-supplied `plakous-js-host`.
-    ///
-    /// The absolute path must already be canonical, with no symlink components.
-    /// This records the regular file at attachment, not proof of worker provenance.
-    /// The path and hash are re-checked immediately before each worker spawn.
+    /// The in-process micro-monty engine for Python cells.
     ///
     /// # Errors
-    ///
-    /// Fails when the path is not canonical or is not a readable regular file.
-    pub fn quickjs_worker_v1(host_path: impl Into<PathBuf>) -> Result<Self, AgentError> {
-        Self::cell_worker(CellEngine::Quickjs, &host_path.into())
+    /// Returns an identity error if the engine identities cannot be computed.
+    pub fn python_v1() -> Result<Self, AgentError> {
+        Self::in_process(Language::Python)
     }
 
-    fn cell_worker(engine: CellEngine, path: &Path) -> Result<Self, AgentError> {
-        let (path, _dev, _ino, sha256) = file_identity(path)?;
-        Self::from_verified_file(engine, path, sha256)
-    }
-
-    fn from_verified_file(
-        engine: CellEngine,
-        path: PathBuf,
-        sha256: [u8; 32],
-    ) -> Result<Self, AgentError> {
-        let worker = CellWorkerArtifact {
-            engine,
-            path,
-            sha256,
-        };
-        let environment_identity = worker.environment_identity();
-        // These deployment labels remain identity-bearing even though both
-        // engines now share construction and supervision.
-        let (artifact_label, host_label, containment_label, deployment): (
-            &[u8],
-            &[u8],
-            &[u8],
-            &[u8],
-        ) = match engine {
-            CellEngine::Quickjs => (
-                b"plakous.local-composition.engine-artifact.v1",
-                b"plakous.local-composition.verified-host.v1",
-                b"plakous.local-composition.containment.v1",
-                b"sidecar-rquickjs",
-            ),
-            CellEngine::Monty => (
-                b"plakous.monty-engine-artifact.v1",
-                b"plakous.monty-verified-host.v1",
-                b"plakous.monty-containment.v1",
-                b"cell-monty-worker",
-            ),
-        };
-        let artifact_identity = digest_environment(artifact_label, &environment_identity)?;
-        let host_identity = digest_environment(host_label, &environment_identity)?;
+    pub(super) fn in_process(language: Language) -> Result<Self, AgentError> {
+        let environment = environment_identity(language);
+        let artifact_identity = digest_environment(
+            b"plakous.local-composition.in-process-artifact.v1",
+            &environment,
+        )?;
+        let host_identity = digest_environment(
+            b"plakous.local-composition.in-process-host.v1",
+            &environment,
+        )?;
         let containment = LocalCompositionContainment {
             identity: Digest::sha256(
                 DigestDomain::ExecutionEnvironment,
                 1,
                 &[
-                    containment_label,
-                    deployment,
+                    b"plakous.local-composition.containment.v2",
+                    b"in-process-interpreter",
                     b"no-os-sandbox-claim",
                     &host_identity.identity_bytes(),
                 ],
@@ -156,15 +104,15 @@ impl LocalCompositionEngineArtifact {
             .map_err(identity_error)?,
         };
         Ok(Self {
-            worker,
+            language,
             artifact_identity,
-            engine_contract_identity: cell_engine_contract_identity(&engine.worker())?,
+            engine_contract_identity: engine_contract_identity(language)?,
             host_identity,
             containment,
         })
     }
 
-    /// Returns the exact verified artifact identity, including the executable path and hash.
+    /// Returns the exact artifact identity: engine and pinned revision.
     #[must_use]
     pub const fn identity(&self) -> Digest {
         self.artifact_identity
@@ -176,22 +124,25 @@ impl LocalCompositionEngineArtifact {
         self.engine_contract_identity
     }
 
-    /// Returns the verified executable host identity bound separately by extension evidence.
+    /// Returns the host identity bound separately by extension evidence.
     #[must_use]
     pub const fn host_identity(&self) -> Digest {
         self.host_identity
     }
 
-    /// Returns truthful process-isolation facts without claiming an OS sandbox.
+    /// Returns truthful isolation facts without claiming an OS sandbox.
     #[must_use]
     pub const fn containment(&self) -> LocalCompositionContainment {
         self.containment
     }
 
-    /// Returns the verified canonical executable path.
+    /// Returns the source language this engine runs.
     #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.worker.path
+    pub const fn language(&self) -> LocalCompositionLanguage {
+        match self.language {
+            Language::JavaScript => LocalCompositionLanguage::JavaScript,
+            Language::Python => LocalCompositionLanguage::Python,
+        }
     }
 }
 
@@ -201,7 +152,7 @@ impl fmt::Debug for LocalCompositionEngineArtifact {
             .debug_struct("LocalCompositionEngineArtifact")
             .field("identity", &self.artifact_identity)
             .field("engine_contract_identity", &self.engine_contract_identity)
-            .field("path", &self.path())
+            .field("engine", &self.language.engine())
             .finish_non_exhaustive()
     }
 }
@@ -219,23 +170,20 @@ pub(super) fn validate_engine_contract_binding(
     Ok(())
 }
 
-/// The engine contract a cell worker build carries: its engine, engine
-/// version, cell protocol revision and adapter revision.
-pub(super) fn cell_engine_contract_identity(
-    worker: &plakous_cell::WorkerIdentity,
-) -> Result<Digest, AgentError> {
+/// The engine contract an in-process engine carries: its engine, pinned
+/// source revision and adapter revision.
+pub(super) fn engine_contract_identity(language: Language) -> Result<Digest, AgentError> {
     Digest::sha256(
         DigestDomain::ExecutionEnvironment,
         1,
         &[
-            b"plakous.cell-engine-contract.v1",
-            worker.engine.as_bytes(),
-            worker.version.as_bytes(),
-            plakous_cell::CELL_PROTOCOL_REVISION.as_bytes(),
-            worker.adapter.as_bytes(),
+            b"plakous.in-process-engine-contract.v1",
+            language.engine().as_bytes(),
+            language.revision().as_bytes(),
+            adapter(language).as_bytes(),
         ],
     )
-    .map_err(|error| AgentError::new(AgentErrorKind::Identity, error.to_string()))
+    .map_err(identity_error)
 }
 
 #[cfg_attr(
@@ -247,23 +195,14 @@ pub(crate) fn restore_stored_artifact(
 ) -> Result<LocalCompositionEngineArtifact, AgentError> {
     inspect_stored_artifact(stored).map_err(|error| match error {
         StoredArtifactError::Binding(error) | StoredArtifactError::Record(error) => error,
-        StoredArtifactError::Environment(fault) => AgentError::new(
-            AgentErrorKind::IncompatibleSession,
-            match fault {
-                EvaluatorArtifactFault::Missing => "recorded evaluator artifact is missing",
-                EvaluatorArtifactFault::BytesMismatch => {
-                    "recorded evaluator artifact bytes changed"
-                }
-                EvaluatorArtifactFault::Unavailable => "recorded evaluator artifact is unavailable",
-            },
-        ),
     })
 }
 
 pub(crate) enum StoredArtifactError {
+    /// This build does not implement the recorded engine contract.
     Binding(AgentError),
+    /// The record is not self-consistent.
     Record(AgentError),
-    Environment(EvaluatorArtifactFault),
 }
 
 impl From<AgentError> for StoredArtifactError {
@@ -275,63 +214,64 @@ impl From<AgentError> for StoredArtifactError {
 fn inconsistent_evaluator() -> AgentError {
     AgentError::new(
         AgentErrorKind::IncompatibleSession,
-        "recorded evaluator path, bytes or contract is unavailable or inconsistent; no inference was dispatched",
+        "recorded evaluator identity or contract is inconsistent; no inference was dispatched",
     )
+}
+
+fn contract_changed(evaluator: &str) -> AgentError {
+    AgentError::new(
+        AgentErrorKind::IncompatibleSession,
+        format!(
+            "recorded {evaluator} evaluator engine contract changed; no inference was dispatched"
+        ),
+    )
+}
+
+/// The engine a saved record names. Records of the retired sidecar workers
+/// name their language by host prefix and are refused as a contract change.
+fn recorded_engine(host: &[u8]) -> Result<Language, StoredArtifactError> {
+    for language in [Language::JavaScript, Language::Python] {
+        if host.starts_with(&environment_identity(language)) {
+            return Ok(language);
+        }
+    }
+    let retired = if host.starts_with(b"rquickjs-host") {
+        "JavaScript"
+    } else if host.starts_with(b"monty-host") {
+        "Python"
+    } else {
+        return Err(StoredArtifactError::Binding(inconsistent_evaluator()));
+    };
+    Err(StoredArtifactError::Binding(contract_changed(retired)))
 }
 
 pub(crate) fn inspect_stored_artifact(
     stored: &plakous_agent::internal::facade_support::StoredCompositionArtifact,
 ) -> Result<LocalCompositionEngineArtifact, StoredArtifactError> {
     let refused = || StoredArtifactError::Record(inconsistent_evaluator());
-    let (engine, prefix, label) = if stored.host.starts_with(b"rquickjs-host") {
-        (
-            CellEngine::Quickjs,
-            b"rquickjs-host".as_slice(),
-            b"plakous.local-composition.engine-artifact.v1".as_slice(),
-        )
-    } else if stored.host.starts_with(b"monty-host") {
-        (
-            CellEngine::Monty,
-            b"monty-host".as_slice(),
-            b"plakous.monty-engine-artifact.v1".as_slice(),
-        )
-    } else {
-        return Err(StoredArtifactError::Binding(inconsistent_evaluator()));
-    };
-    // Product PTC appends one evidence digest; Code Mode does not. Select the
-    // framing by the recorded artifact digest, never by probing candidate files.
-    let evidence_len = cell_engine_contract_identity(&plakous_cell::QUICKJS_WORKER)?
-        .identity_bytes()
-        .len();
-    let host = [
-        Some(stored.host.as_slice()),
-        stored
-            .host
-            .len()
-            .checked_sub(evidence_len)
-            .map(|len| &stored.host[..len]),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|host| {
-        digest_environment(label, host)
-            .is_ok_and(|digest| digest.identity_bytes() == stored.artifact_identity)
-    })
-    .ok_or_else(refused)?;
+    let language = recorded_engine(&stored.host)?;
+    let artifact = LocalCompositionEngineArtifact::in_process(language)?;
+    // Product PTC appends one evidence digest; Code Mode does not.
+    let receipt = &stored.host[environment_identity(language).len()..];
+    if artifact.identity().identity_bytes() != stored.artifact_identity {
+        return Err(refused());
+    }
     let mut binding_parts = vec![
         b"plakous.local-composition.attachment.v1".as_slice(),
         stored.profile_identity.as_slice(),
         stored.artifact_identity.as_slice(),
         stored.engine_contract_identity.as_slice(),
     ];
-    if host.len() != stored.host.len() {
-        let receipt = &stored.host[host.len()..];
+    if !receipt.is_empty() {
+        let sha256 = receipt
+            .len()
+            .checked_sub(32)
+            .map(|start| &receipt[start..])
+            .ok_or_else(refused)?;
         let digest = Digest::from_sha256_bytes(
             DigestDomain::ExecutionEnvironment,
             1,
-            receipt[receipt.len() - 32..]
-                .try_into()
-                .map_err(|_| refused())?,
+            sha256.try_into().map_err(|_| refused())?,
         )
         .map_err(|_| refused())?;
         if digest.identity_bytes() != receipt {
@@ -346,294 +286,13 @@ pub(crate) fn inspect_stored_artifact(
     {
         return Err(refused());
     }
-    let path_end = host
-        .len()
-        .checked_sub(32)
-        .filter(|end| *end > prefix.len())
-        .ok_or_else(refused)?;
-    let path = PathBuf::from(std::ffi::OsString::from_vec(
-        host[prefix.len()..path_end].to_vec(),
-    ));
-    if !path.is_absolute() {
-        return Err(refused());
-    }
-    if cell_engine_contract_identity(&engine.worker())?.identity_bytes()
-        != stored.engine_contract_identity
-    {
-        let evaluator = match engine {
-            CellEngine::Quickjs => "JavaScript",
-            CellEngine::Monty => "Python",
-        };
-        return Err(AgentError::new(
-            AgentErrorKind::IncompatibleSession,
-            format!(
-                "recorded {evaluator} evaluator engine contract changed; no inference was dispatched"
-            ),
-        )
-        .into());
-    }
-    let (path, _, _, sha256) = file_identity(&path)
-        .map_err(|error| StoredArtifactError::Environment(error.artifact_fault()))?;
-    if sha256 != host[path_end..] {
-        return Err(StoredArtifactError::Environment(
-            EvaluatorArtifactFault::BytesMismatch,
-        ));
-    }
-    let artifact = LocalCompositionEngineArtifact::from_verified_file(engine, path, sha256)?;
-    if artifact.identity().identity_bytes() != stored.artifact_identity {
-        return Err(StoredArtifactError::Binding(inconsistent_evaluator()));
+    if artifact.engine_contract_identity().identity_bytes() != stored.engine_contract_identity {
+        return Err(StoredArtifactError::Binding(contract_changed(
+            language_name(language),
+        )));
     }
     Ok(artifact)
 }
 
-/// Refuses a cell worker whose bytes changed after attachment.
-pub(super) fn verify_cell_worker_before_spawn(
-    engine: CellEngine,
-    path: &Path,
-    expected: &[u8],
-) -> Result<(), LocalCompositionError> {
-    let artifact = LocalCompositionEngineArtifact::cell_worker(engine, path)
-        .map_err(LocalCompositionError::from_source)?;
-    if artifact.worker.environment_identity() == expected {
-        Ok(())
-    } else {
-        Err(match engine {
-            CellEngine::Quickjs => "JavaScript sidecar identity changed after attachment",
-            CellEngine::Monty => "Python worker identity changed after attachment",
-        }
-        .into())
-    }
-}
-
-enum FileIdentityError {
-    Io(std::io::Error),
-    NotCanonical,
-    NotRegular,
-}
-
-impl FileIdentityError {
-    fn artifact_fault(&self) -> EvaluatorArtifactFault {
-        if matches!(self, Self::Io(error) if error.kind() == std::io::ErrorKind::NotFound) {
-            EvaluatorArtifactFault::Missing
-        } else {
-            EvaluatorArtifactFault::Unavailable
-        }
-    }
-}
-
-impl From<FileIdentityError> for AgentError {
-    fn from(error: FileIdentityError) -> Self {
-        match error {
-            FileIdentityError::Io(error) => invalid(error.to_string()),
-            FileIdentityError::NotCanonical => {
-                invalid("composition executable path must already be canonical")
-            }
-            FileIdentityError::NotRegular => {
-                invalid("composition executable must be a regular file")
-            }
-        }
-    }
-}
-
-fn file_identity(path: &Path) -> Result<(PathBuf, u64, u64, [u8; 32]), FileIdentityError> {
-    use sha2::Digest as _;
-    let canonical = path.canonicalize().map_err(FileIdentityError::Io)?;
-    if canonical != path {
-        return Err(FileIdentityError::NotCanonical);
-    }
-    let mut file = File::open(&canonical).map_err(FileIdentityError::Io)?;
-    let metadata = file.metadata().map_err(FileIdentityError::Io)?;
-    if !metadata.is_file() {
-        return Err(FileIdentityError::NotRegular);
-    }
-    let mut hasher = sha2::Sha256::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let count = file.read(&mut buffer).map_err(FileIdentityError::Io)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    Ok((
-        canonical,
-        metadata.dev(),
-        metadata.ino(),
-        hasher.finalize().into(),
-    ))
-}
-
 #[cfg(test)]
 mod artifact_recovery_tests;
-
-#[cfg(test)]
-mod quickjs_upgrade_tests {
-    use super::*;
-
-    /// The engine contract the previous build recorded for the `QuickJS`
-    /// sidecar: the JSONL bootstrap v5, before the cell protocol.
-    fn previous_quickjs_contract() -> Result<Digest, AgentError> {
-        Digest::sha256(
-            DigestDomain::ExecutionEnvironment,
-            1,
-            &[
-                b"plakous.local-composition.product-javascript.v1",
-                b"rquickjs-host",
-                b"plakous-js-eval-bootstrap.v5",
-            ],
-        )
-        .map_err(identity_error)
-    }
-
-    #[test]
-    fn the_contract_names_engine_version_protocol_and_adapter() -> Result<(), AgentError> {
-        let expected = Digest::sha256(
-            DigestDomain::ExecutionEnvironment,
-            1,
-            &[
-                b"plakous.cell-engine-contract.v1",
-                b"quickjs",
-                b"rquickjs-0.12",
-                b"plakous-cell-protocol.v2",
-                b"plakous-js-host-bootstrap.v7",
-            ],
-        )
-        .map_err(identity_error)?;
-        assert_eq!(
-            cell_engine_contract_identity(&plakous_cell::QUICKJS_WORKER)?,
-            expected
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_javascript_record_under_the_previous_contract_is_a_typed_refusal()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("plakous-js-host");
-        std::fs::write(&path, b"offline worker")?;
-        let artifact = LocalCompositionEngineArtifact::quickjs_worker_v1(path.canonicalize()?)?;
-        let environment_identity = artifact.worker.environment_identity();
-        let previous = previous_quickjs_contract()?;
-        assert_ne!(previous, artifact.engine_contract_identity());
-        // A self-consistent record of the same worker bytes, bound under the
-        // previous contract: only the contract disagrees with this build.
-        let stored = plakous_agent::internal::facade_support::StoredCompositionArtifact {
-            profile_identity: previous.identity_bytes(),
-            artifact_identity: artifact.identity().identity_bytes(),
-            binding_identity: attachment_binding_identity(
-                previous,
-                artifact.identity(),
-                previous,
-                None,
-            )?
-            .identity_bytes(),
-            engine_contract_identity: previous.identity_bytes(),
-            host: environment_identity.clone(),
-        };
-        let Err(StoredArtifactError::Binding(refusal)) = inspect_stored_artifact(&stored) else {
-            return Err("a previous-contract record must not reopen".into());
-        };
-        assert_eq!(refusal.kind(), AgentErrorKind::IncompatibleSession);
-        assert!(
-            refusal
-                .message()
-                .contains("JavaScript evaluator engine contract changed"),
-            "{}",
-            refusal.message()
-        );
-        std::fs::remove_file(path)?;
-        assert!(matches!(
-            inspect_stored_artifact(&stored),
-            Err(StoredArtifactError::Binding(refusal))
-                if refusal.message().contains("JavaScript evaluator engine contract changed")
-        ));
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod monty_upgrade_tests {
-    use super::*;
-
-    /// The engine contract recorded by the previous Python worker.
-    fn previous_python_contract() -> Result<Digest, AgentError> {
-        Digest::sha256(
-            DigestDomain::ExecutionEnvironment,
-            1,
-            &[
-                b"plakous.cell-engine-contract.v1",
-                b"micro-monty",
-                b"0.0.2+06717fdeb70bb48b5e5461b21b1816428052fc4f71846c8b79cefbb14713231d",
-                b"plakous-cell-protocol.v2",
-                b"plakous.micro-monty-python-adapter.v1",
-            ],
-        )
-        .map_err(identity_error)
-    }
-
-    #[test]
-    fn the_contract_names_the_micro_monty_release_build_protocol_and_adapter()
-    -> Result<(), AgentError> {
-        let expected = Digest::sha256(
-            DigestDomain::ExecutionEnvironment,
-            1,
-            &[
-                b"plakous.cell-engine-contract.v1",
-                b"micro-monty",
-                b"0.0.3+744d12b78e3af171ec94f1b6d70d45f8d9f168d2820a378a70a1db5977ebd69a",
-                b"plakous-cell-protocol.v2",
-                b"plakous.micro-monty-python-adapter.v2",
-            ],
-        )
-        .map_err(identity_error)?;
-        assert_eq!(
-            cell_engine_contract_identity(&plakous_cell::MONTY_WORKER)?,
-            expected
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_py_ptc_record_under_the_previous_contract_is_a_typed_refusal()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("monty");
-        std::fs::write(&path, b"offline worker")?;
-        let artifact = LocalCompositionEngineArtifact::monty_worker_v1(path.canonicalize()?)?;
-        let environment_identity = artifact.worker.environment_identity();
-        let previous = previous_python_contract()?;
-        assert_ne!(previous, artifact.engine_contract_identity());
-        // A self-consistent record of the same worker bytes, bound under the
-        // previous contract: only the contract disagrees with this build.
-        let stored = plakous_agent::internal::facade_support::StoredCompositionArtifact {
-            profile_identity: previous.identity_bytes(),
-            artifact_identity: artifact.identity().identity_bytes(),
-            binding_identity: attachment_binding_identity(
-                previous,
-                artifact.identity(),
-                previous,
-                None,
-            )?
-            .identity_bytes(),
-            engine_contract_identity: previous.identity_bytes(),
-            host: environment_identity.clone(),
-        };
-        let Err(refusal) = restore_stored_artifact(&stored) else {
-            return Err("a previous-contract record must not reopen".into());
-        };
-        assert_eq!(refusal.kind(), AgentErrorKind::IncompatibleSession);
-        assert!(!refusal.message().contains("plak session"));
-        assert!(
-            refusal
-                .message()
-                .contains("Python evaluator engine contract changed")
-        );
-        assert!(
-            refusal.message().contains("no inference was dispatched"),
-            "{}",
-            refusal.message()
-        );
-        Ok(())
-    }
-}

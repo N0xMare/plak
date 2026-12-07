@@ -9,14 +9,10 @@ pub(crate) async fn binding_matrix_facts(
     extensions: &crate::hosted::tools::ProductToolExtensions,
     workspace: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let worker = workspace.join("uninvoked-worker");
-    std::fs::write(&worker, b"offline binding fixture artifact")?;
-    let workers = FixtureWorkers(worker);
     let spec = ApiRuntimeSpec {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse()?,
-        sidecars: &workers,
         product_home: None,
         literal_model: route.model,
         effort: Some(ReasoningEffort::Medium),

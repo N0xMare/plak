@@ -15,9 +15,6 @@ members = [
     "crates/core/agent",
     "crates/providers/plakous-providers",
     "crates/common/image",
-    "crates/runtimes/cell",
-    "crates/runtimes/js-runtime",
-    "crates/runtimes/py-worker",
     "crates/runtimes/runner",
     "crates/core/model",
     "tests/support/plakous-test-support",
@@ -82,7 +79,6 @@ portable-pty = { version = "=0.9.0", default-features = false }
 rustix = "1"
 nix = { version = "=0.28.0", default-features = false, features = ["resource"] }
 rustls = { version = "0.23.45", default-features = false }
-rquickjs = "0.12.1"
 rusqlite = { version = "=0.41.0", default-features = false, features = ["bundled"] }
 schemars = { version = "=1.2.2", default-features = false, features = ["derive", "std", "uuid1"] }
 secrecy = "0.10"
@@ -115,7 +111,6 @@ zeroize = "1"
 # edge takes default features only when enabled by the member.
 plakous = { version = "0.0.5", path = "crates/plakous", default-features = false }
 plakous-agent = { version = "0.0.5", path = "crates/core/agent", default-features = false }
-plakous-cell = { version = "0.0.5", path = "crates/runtimes/cell", default-features = false }
 plakous-host-protocol = { version = "0.0.5", path = "crates/hosting/host-protocol", default-features = false }
 plakd-core = { version = "0.0.5", path = "crates/hosting/plakd-core", default-features = false }
 plakd-wire-types = { version = "0.0.5", path = "crates/hosting/plakd-wire-types", default-features = false }

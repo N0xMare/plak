@@ -1,17 +1,16 @@
-//! `plakd doctor`: gathers the product, state, credential and sidecar checks into one report.
+//! `plakd doctor`: gathers the product, state and credential checks into one report.
 
 use std::env;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use plakous::subscriptions::NativeProvider;
 
 use crate::presentation::{cli_human_output, title_case_token};
 use crate::shell::services::Services;
 use crate::{
-    CliFailure, CliFailureKind, CliResult, ProcessOutcome, cli_output, home, platform_catalog,
-    presentation, product_config, product_doctor, roster_input, sidecars, store, telemetry_sink,
-    telemetry_store,
+    CliFailure, CliFailureKind, CliResult, ProcessOutcome, cli_output, home, presentation,
+    product_config, product_doctor, roster_input, store, telemetry_sink, telemetry_store,
 };
 
 pub(crate) fn run_doctor(
@@ -44,48 +43,7 @@ pub(crate) fn run_doctor(
         }
         Err(error) => product_doctor::RuntimeStoreStatus::Unavailable(error.to_string()),
     };
-    let selected_composition = platform_catalog::root_composition(&selected);
     let telemetry = telemetry_sink::inspect_product_telemetry(paths);
-    let local_composition_required = selected_composition.requires_python_worker()
-        || matches!(
-            selected_composition,
-            product_config::ProductCompositionSelection::JsPtc
-                | product_config::ProductCompositionSelection::NativePtc
-        )
-        || (selected_composition == product_config::ProductCompositionSelection::FollowCatalog
-            && selected.default_account() == Some("codex"));
-    let composition_host = match selected_composition {
-        composition if composition.requires_python_worker() => {
-            match sidecars::python_bundle::locate() {
-                Ok(path) => product_doctor::CompositionHostStatus::Included {
-                    identity: path.display().to_string(),
-                },
-                Err(error) => product_doctor::CompositionHostStatus::Unavailable(error),
-            }
-        }
-        product_config::ProductCompositionSelection::JsPtc
-        | product_config::ProductCompositionSelection::NativePtc => {
-            match sidecars::js_host::locate() {
-                Ok(path) => product_doctor::CompositionHostStatus::Included {
-                    identity: path.display().to_string(),
-                },
-                Err(error) => product_doctor::CompositionHostStatus::Unavailable(error),
-            }
-        }
-        product_config::ProductCompositionSelection::FollowCatalog
-            if selected.default_account() == Some("codex") =>
-        {
-            match sidecars::js_host::locate() {
-                Ok(path) => product_doctor::CompositionHostStatus::Included {
-                    identity: path.display().to_string(),
-                },
-                Err(error) => product_doctor::CompositionHostStatus::Unavailable(error),
-            }
-        }
-        _ => product_doctor::CompositionHostStatus::Included {
-            identity: "not required by the selected composition".to_owned(),
-        },
-    };
     // Under a gateway this process reads no store and no key file: credential
     // rows come from the gateway's admin status, and a custody that does not
     // resolve fails those rows instead of reading local state.
@@ -168,14 +126,6 @@ pub(crate) fn run_doctor(
         telemetry,
         working_directory: paths.workspace().map(Path::to_path_buf),
         terminals: product_doctor::TerminalFacts::capture(),
-        composition_requirement: if local_composition_required {
-            product_doctor::Requirement::Required
-        } else {
-            product_doctor::Requirement::Optional
-        },
-        composition_host,
-        python_containment_required: selected_composition.requires_python_worker(),
-        runtime_directory: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         root_template,
         spawn_templates,
         runner_ssh: product_doctor::runner_ssh::probe(

@@ -1,6 +1,5 @@
 //! Shared local-tool runtime construction for separately billed API routes.
 
-use plakous_host_protocol::status::AttachFailure;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,7 +31,6 @@ pub(crate) struct ApiRuntimeSpec<'a> {
     pub runner_services: Option<plakous::runner::RunnerServices>,
     pub job_config: plakous::tools::JobConfig,
     pub account: crate::hosted::account::AccountRef,
-    pub sidecars: &'a dyn plakous::tools::SidecarLocator,
     pub product_home: Option<&'a Path>,
     pub literal_model: &'a str,
     pub effort: Option<ReasoningEffort>,
@@ -208,16 +206,8 @@ pub(crate) fn runtime_binding(
                     )
                 },
             )?;
-            let host_path = spec.sidecars.javascript_host().map_err(|error| {
-                CliFailure::new(format!("JavaScript host is unavailable: {error}"))
-                    .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)
-                    .with_remedy(
-                        plakous_host_protocol::notice_remedy::NoticeRemedy::RepairJavaScriptHost {},
-                    )
-            })?;
             let attachment = product_javascript_candidate_attachment(
                 &descriptor,
-                &host_path,
                 &configuration,
                 presentation,
             )
@@ -252,15 +242,7 @@ pub(crate) fn runtime_binding(
                     )
                 },
             )?;
-            let host = spec.sidecars.python_host().map_err(|error| {
-                CliFailure::new(format!("Python host is unavailable: {error}"))
-                    .with_attach_failure(AttachFailure::PythonHostUnavailable)
-                    .with_remedy(
-                        plakous_host_protocol::notice_remedy::NoticeRemedy::RepairPythonHost {},
-                    )
-            })?;
-            let attachment =
-                product_python_attachment(&descriptor, &host, &configuration, presentation)?;
+            let attachment = product_python_attachment(&descriptor, &configuration, presentation)?;
             builder = super::policy::attach_local_composition(builder, Some(attachment)).map_err(
                 |error| CliFailure::new(format!("Python attachment is invalid: {error}")),
             )?;
@@ -274,13 +256,7 @@ pub(crate) fn runtime_binding(
             .map_err(|error| {
                 CliFailure::new(format!("Python SDK composition is invalid: {error}"))
             })?;
-            let host = spec.sidecars.python_host().map_err(|error| {
-                CliFailure::new(format!(
-                    "Python SDK host is unavailable: {error}; no inference was dispatched"
-                ))
-            })?;
-            let attachment =
-                super::policy::product_sdk_attachment(&descriptor, &host, &configuration)?;
+            let attachment = super::policy::product_sdk_attachment(&descriptor, &configuration)?;
             builder = super::policy::attach_local_composition(builder, Some(attachment)).map_err(
                 |error| CliFailure::new(format!("Python SDK attachment is invalid: {error}")),
             )?;
@@ -310,14 +286,7 @@ pub(crate) fn runtime_binding(
                     )
                 },
             )?;
-            let host_path = spec.sidecars.javascript_host().map_err(|error| {
-                CliFailure::new(format!("Codex Code Mode sidecar is unavailable: {error}"))
-                    .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)
-                    .with_remedy(
-                        plakous_host_protocol::notice_remedy::NoticeRemedy::RepairJavaScriptHost {},
-                    )
-            })?;
-            builder = attach_codex_minimal(builder, &descriptor, &host_path).map_err(|error| {
+            builder = attach_codex_minimal(builder, &descriptor).map_err(|error| {
                 CliFailure::new(format!("Codex Code Mode could not attach: {error}"))
             })?;
         }

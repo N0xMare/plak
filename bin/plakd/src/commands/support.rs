@@ -80,7 +80,6 @@ pub(crate) fn product_state_roots_from(
             Some(paths_for_roster),
             custody.clone(),
         )),
-        Arc::new(crate::sidecars::ProductSidecarLocator),
         credentials,
         platform_credentials,
         session_records,

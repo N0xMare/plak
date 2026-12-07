@@ -37,7 +37,7 @@ import release_tarball  # noqa: E402
 VERSION = "0.0.2"
 LINUX = "x86_64-unknown-linux-musl"
 DARWIN = "aarch64-apple-darwin"
-EXECUTABLES = ("plakd", "plakous-js-host", "plakous-py-host")
+EXECUTABLES = ("plakd",)
 
 
 def sha(data: bytes) -> str:
@@ -104,8 +104,6 @@ def fake_metadata(base: pathlib.Path) -> dict:
                 "vendor/codex-prompt/PROVENANCE.md": "prompt provenance",
             },
         ),
-        package("plakous-js-runtime", base / "ws/crates/js", None, "MIT", {"LICENSE": "ours"}),
-        package("plakous-py-worker", base / "ws/crates/py", None, "MIT", {"LICENSE": "ours"}),
         package(
             "vendored-protocol",
             base / "ws/crates/plakous/vendor/protocol",
@@ -140,8 +138,6 @@ def fake_metadata(base: pathlib.Path) -> dict:
             ("buildonly-id", [{"kind": "build", "target": None}]),
         ),
         node("plakous-id"),
-        node("plakous-js-runtime-id"),
-        node("plakous-py-worker-id", ("left-id", normal)),
         node("vendored-protocol-id"),
         node("left-id", ("deep-id", normal)),
         node("deep-id"),
@@ -151,8 +147,6 @@ def fake_metadata(base: pathlib.Path) -> dict:
     members = [
         "plakd-id",
         "plakous-id",
-        "plakous-js-runtime-id",
-        "plakous-py-worker-id",
         "vendored-protocol-id",
     ]
     return {
@@ -228,9 +222,7 @@ class ReleaseTarballTests(unittest.TestCase):
                         stem,
                         f"{stem}/LICENSE",
                         f"{stem}/THIRD-PARTY",
-                        f"{stem}/plakous-py-host",
                         f"{stem}/plakd",
-                        f"{stem}/plakous-js-host",
                         f"{stem}/manifest.json",
                         f"{stem}/licenses",
                         f"{stem}/licenses/deep-1.0.0",
@@ -308,12 +300,10 @@ class ReleaseTarballTests(unittest.TestCase):
         artifacts = self.base / "artifacts"
         write_executables(artifacts)
         metadata = fake_metadata(self.base / "meta")
-        (artifacts / "plakous-py-host").write_bytes(elf(False))
+        (artifacts / "plakd").write_bytes(elf(False))
         release_tarball.pack(VERSION, LINUX, artifacts, self.base / "ok", 0, metadata, static=True)
-        (artifacts / "plakous-py-host").write_bytes(elf(True))
-        with self.assertRaisesRegex(
-            release_tarball.ReleaseError, "plakous-py-host: dynamically linked"
-        ):
+        (artifacts / "plakd").write_bytes(elf(True))
+        with self.assertRaisesRegex(release_tarball.ReleaseError, "plakd: dynamically linked"):
             release_tarball.pack(
                 VERSION, LINUX, artifacts, self.base / "no", 0, metadata, static=True
             )
@@ -374,8 +364,6 @@ class ReleaseTarballTests(unittest.TestCase):
         linked = {
             ("plakd", "1.0.0"),
             ("plakous", "1.0.0"),
-            ("plakous-js-runtime", "1.0.0"),
-            ("plakous-py-worker", "1.0.0"),
             ("vendored-protocol", "1.0.0"),
             ("left", "1.0.0"),
             ("deep", "1.0.0"),
@@ -413,26 +401,6 @@ class ReleaseTarballTests(unittest.TestCase):
                     "{p}",
                     "-p",
                     "plakd",
-                ],
-                [
-                    "cargo",
-                    "tree",
-                    "--locked",
-                    "--offline",
-                    "-e",
-                    "normal",
-                    "--target",
-                    DARWIN,
-                    "--prefix",
-                    "none",
-                    "--charset",
-                    "ascii",
-                    "-f",
-                    "{p}",
-                    "-p",
-                    "plakous-js-runtime",
-                    "-p",
-                    "plakous-py-worker",
                 ],
             ],
         )
@@ -539,11 +507,14 @@ class ReleaseClosureTests(unittest.TestCase):
                 )
                 self.assertIn("plakous-codex-code-mode-protocol", names)
                 self.assertIn("micro-monty", names)
-                worker = next(package for package in listed if package["name"] == "micro-monty")
-                self.assertEqual(worker["license"], "MIT AND PSF-2.0 AND Unicode-3.0")
+                python = next(package for package in listed if package["name"] == "micro-monty")
+                self.assertEqual(python["license"], "MIT AND PSF-2.0 AND Unicode-3.0")
                 self.assertIn(
-                    "THIRD_PARTY.md", {path.name for path in release_tarball.license_files(worker)}
+                    "THIRD_PARTY.md", {path.name for path in release_tarball.license_files(python)}
                 )
+                # pack() adds these full license texts beside micro-monty's own.
+                for name in ("NOTICE", "LICENSE-PSF-2.0", "LICENSE-Unicode-3.0"):
+                    self.assertTrue((release_tarball.PYTHON_NOTICE_DIR / name).is_file(), name)
 
 
 class InstallScriptTests(unittest.TestCase):
@@ -772,8 +743,8 @@ case "$1" in
     case "$*" in *--no-deps*) echo '{{"packages":[{{"name":"plakd","version":"{VERSION}"}}]}}' ;;
       *) cat {self.metadata} ;; esac ;;
   tree)
-    printf '%s\\n' 'plakd v1.0.0' 'plakous-js-runtime v1.0.0' 'plakous-py-worker v1.0.0' \\
-      'plakous v1.0.0' 'vendored-protocol v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
+    printf '%s\\n' 'plakd v1.0.0' 'plakous v1.0.0' 'vendored-protocol v1.0.0' \\
+      'left v1.0.0' 'deep v1.0.0' ;;
   build) out="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release"; mkdir -p "$out"; {writer};;
 esac""",
         )
@@ -854,7 +825,7 @@ esac""",
                     for line in self.log.read_text().splitlines()
                     if line.startswith("cargo build")
                 ]
-                self.assertEqual(len(builds), 2)
+                self.assertEqual(len(builds), 1)
                 maps = (f"{self.base}=/cargo", f"{self.repo}=/plakd", f"{self.base}/target=/target")
                 maps = sorted(maps, key=lambda mapping: len(mapping.split("=")[0]))
                 rust = " ".join(f"--remap-path-prefix={m}" for m in maps)

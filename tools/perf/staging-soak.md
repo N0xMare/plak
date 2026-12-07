@@ -17,11 +17,10 @@ cycle and cleanup before either period.
 
 Build each measured image with `tools/build/build-plakd.sh --maintainer
 --features plakd/maintainer,plakd/test-support` from the clean corresponding
-release revision and retain both evaluator sidecars. The recorded build
-profile is supplied by the caller; the executable must report maintainer
-release flavor. The probe checks each release manifest against the executable
-and sidecars, and checks the actual ELF interpreter and machine against the
-manifest triple. ELF ABIs without an identifiable interpreter are not
+release revision. The recorded build profile is supplied by the caller; the
+executable must report maintainer release flavor. The probe checks each
+release manifest against the executable, and checks the actual ELF
+interpreter and machine against the manifest triple. ELF ABIs without an identifiable interpreter are not
 accepted. Measured images must agree with the accompanying release on source
 revision, wire, state key and runner/gateway protocols. This measures
 same-revision test-support variants, not the shipping executables themselves.

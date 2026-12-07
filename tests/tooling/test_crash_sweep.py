@@ -1,4 +1,4 @@
-"""The standalone sweep prepares the same workers as the offline test gate."""
+"""The standalone sweep prepares the same fixtures as the offline test gate."""
 
 import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
@@ -46,7 +46,7 @@ class CrashSweepTests(unittest.TestCase):
             if command[:3] == ["cargo", "test", "--no-run"]:
                 build_calls.append(unittest.mock.call(command, **kwargs))
                 rows = []
-                for binary in ("plakous-py-host", "plakous-js-host", "mcp-fake-server", "plakd"):
+                for binary in ("mcp-fake-server", "plakd"):
                     if binary == missing_binary:
                         continue
                     executable = scratch / "custom target" / binary
@@ -91,11 +91,8 @@ class CrashSweepTests(unittest.TestCase):
                     "CARGO_BUILD_TARGET": "host-triple",
                     "PLAK_CRASH_SWEEP_SHAPES": "final_only",
                     "PLAK_TEST_SESSION_LEASE_SECONDS": "1",
-                    "PLAK_TEST_CELL_HELLO_MS": "1",
                     "PLAK_TEST_HOST_IDLE_EXIT_SECONDS": "1",
                     "OPENAI_API_KEY": "leaked",
-                    "PLAK_PY_HOST": "stale-worker",
-                    "PLAK_JS_HOST": "stale-worker",
                     "PLAK_MCP_SERVER": "stale-server",
                     "PLAK_TEST_BINARY": "stale-product",
                 },
@@ -103,7 +100,7 @@ class CrashSweepTests(unittest.TestCase):
         ):
             return SWEEP.main(), build_calls + calls.call_args_list
 
-    def test_builds_workers_and_product_before_running_sweep_with_the_same_environment(self):
+    def test_builds_fixtures_and_product_before_running_sweep_with_the_same_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             code, calls = self.run_sweep(Path(directory), [0, 0])
             self.assertEqual(code, 0)
@@ -139,8 +136,6 @@ class CrashSweepTests(unittest.TestCase):
             env = calls[0].kwargs["env"]
             self.assertEqual(env, calls[1].kwargs["env"])
             for variable, binary in (
-                ("PLAK_PY_HOST", "plakous-py-host"),
-                ("PLAK_JS_HOST", "plakous-js-host"),
                 ("PLAK_MCP_SERVER", "mcp-fake-server"),
                 ("PLAK_TEST_BINARY", "plakd"),
             ):
@@ -151,7 +146,6 @@ class CrashSweepTests(unittest.TestCase):
             self.assertEqual(env["CARGO_BUILD_TARGET"], "host-triple")
             self.assertEqual(env["PLAK_CRASH_SWEEP_STRICT"], "1")
             self.assertNotIn("PLAK_TEST_SESSION_LEASE_SECONDS", env)
-            self.assertNotIn("PLAK_TEST_CELL_HELLO_MS", env)
             self.assertNotIn("PLAK_TEST_HOST_IDLE_EXIT_SECONDS", env)
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertEqual(env["PLAK_CRASH_SWEEP_JOBS"], "8")
@@ -243,14 +237,14 @@ class CrashSweepTests(unittest.TestCase):
                     "tree_refresh,code_mode_cell_final",
                 )
 
-    def test_build_failure_never_runs_sweep_against_leftover_workers(self):
+    def test_build_failure_never_runs_sweep_against_leftover_fixtures(self):
         with tempfile.TemporaryDirectory() as directory:
             code, calls = self.run_sweep(Path(directory), [37])
             self.assertEqual(code, 37)
             self.assertEqual(len(calls), 1)
 
     def test_missing_fixture_record_never_starts_a_sweep(self):
-        for binary in ('plakous-py-host', 'plakous-js-host', 'mcp-fake-server', 'plakd'):
+        for binary in ('mcp-fake-server', 'plakd'):
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as directory:
                 with self.assertRaisesRegex(SystemExit, f'built {binary} executable'):
                     self.run_sweep(Path(directory), [0], missing_binary=binary)

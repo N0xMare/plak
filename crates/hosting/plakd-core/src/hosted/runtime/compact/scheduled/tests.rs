@@ -68,7 +68,6 @@ fn scheduled_length_failure_uses_live_paid_flag_after_a_real_placeholder_commit(
                     controller.clone(),
                     &script,
                     None,
-                    None,
                     Vec::new(),
                     FinishReason::Length,
                 )
@@ -606,7 +605,6 @@ fn scheduled_compaction_admits_a_fitting_successor_above_the_occupancy_trigger()
                     &workspace,
                     controller.clone(),
                     &script,
-                    None,
                     None,
                     Vec::new(),
                 )

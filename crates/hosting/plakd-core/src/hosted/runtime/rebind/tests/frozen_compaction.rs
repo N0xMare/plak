@@ -54,7 +54,6 @@ fn production_host_compact_build_keeps_a_previous_presentation_on_native_and_api
                 runner_services: None,
                 job_config: config.state_roots.job_config(),
                 account: "openai".parse().unwrap(),
-                sidecars: &crate::hosted::agent::roots::doubles::NoSidecars,
                 product_home: Some(&config.product_home),
                 literal_model: &config.model_id,
                 effort: config.effort,

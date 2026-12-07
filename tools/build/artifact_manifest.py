@@ -11,7 +11,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-NAMES = ("plakd", "plakous-js-host", "plakous-py-host")
+NAMES = ("plakd",)
 HEX = r"[0-9a-f]"
 REVISION = rf"(?:{HEX}{{40}}|{HEX}{{64}})"
 SHA256 = rf"{HEX}{{64}}"

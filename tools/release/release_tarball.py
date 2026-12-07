@@ -2,16 +2,14 @@
 """Pack built release executables into `plakd-<version>-<triple>.tar.gz`.
 
 The tarball holds one top-level directory `plakd-<version>-<triple>/` with the
-three executables (`plakd`, `plakous-js-host`, `plakous-py-host`), the shipping manifest, the repository
-`LICENSE`, `THIRD-PARTY` (third-party material that the three
-executables reach through normal dependency edges for the target), and
-`licenses/<name>-<version>/` with the license and NOTICE files those packages
-ship, vendored code included. The closure is the release build's, not the
-workspace-unified resolve: the same two Cargo resolutions as
-`tools/build/build-plakd.sh --artifacts` (`plakd` at its default features, then
-`plakous-js-runtime` and `plakous-py-worker` together), from `cargo tree
--e normal`, with each package's license and repository taken from `cargo
-metadata`. One workspace `cargo metadata` unifies member defaults and
+`plakd` executable, the shipping manifest, the repository `LICENSE`,
+`THIRD-PARTY` (third-party material that `plakd` reaches through normal
+dependency edges for the target), and `licenses/<name>-<version>/` with the
+license and NOTICE files those packages ship, vendored code included. The
+closure is the release build's, not the workspace-unified resolve: the same
+Cargo resolution as `tools/build/build-plakd.sh --artifacts` (`plakd` at its
+default features), from `cargo tree -e normal`, with each package's license
+and repository taken from `cargo metadata`. One workspace `cargo metadata` unifies member defaults and
 dev-dependencies into those edges, which pulls in jj-lib (and the gix family)
 and test-support that the git-only release does not link. The archive is
 deterministic: sorted entries, fixed owner and modes, and one modification
@@ -39,18 +37,15 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-EXECUTABLES = ("plakd", "plakous-js-host", "plakous-py-host")
-ROOT_PACKAGES = ("plakd", "plakous-js-runtime", "plakous-py-worker")
-# Two resolutions, matching `build-plakd.sh --artifacts`: sidecar features are
-# not unified into plakd, and neither resolution is the whole workspace.
-RELEASE_RESOLUTIONS = (
-    ("plakd",),
-    ("plakous-js-runtime", "plakous-py-worker"),
-)
+EXECUTABLES = ("plakd",)
+ROOT_PACKAGES = ("plakd",)
+# One resolution, matching `build-plakd.sh --artifacts`; never the whole workspace.
+RELEASE_RESOLUTIONS = (ROOT_PACKAGES,)
 LICENSE_FILE = re.compile(
     r"(^|[-_.])(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE|THIRD[-_]PARTY)", re.I
 )
-PYTHON_NOTICE_DIR = ROOT / "crates/runtimes/py-worker"
+# The full PSF and Unicode license texts that micro-monty's upstream notices cite.
+PYTHON_NOTICE_DIR = ROOT / "tools/release/micro-monty"
 
 
 class ReleaseError(Exception):
@@ -60,8 +55,8 @@ class ReleaseError(Exception):
 def load_metadata(triple: str, path: Path | None) -> dict:
     if path is not None:
         return json.loads(path.read_text())
-    # Online: a fresh release runner's cache holds only what the two release
-    # builds fetched, and workspace metadata needs every member's graph.
+    # Online: a fresh release runner's cache holds only what the release
+    # build fetched, and workspace metadata needs every member's graph.
     command = [
         "cargo",
         "metadata",
@@ -214,7 +209,7 @@ def license_files(package: dict) -> list[Path]:
 
 def third_party_text(triple: str, packages: list[dict]) -> str:
     lines = [
-        f"Packages carrying third-party material linked into plakd, plakous-js-host and plakous-py-host for {triple}.",
+        f"Packages carrying third-party material linked into plakd for {triple}.",
         "License and NOTICE files each package ships are under licenses/<name>-<version>/.",
         "",
     ]

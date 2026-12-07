@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Native Linux/macOS build and install of plakd and its rquickjs and pinned
-# micro-monty sidecars.
+# Native Linux/macOS build and install of plakd, the single product
+# executable. Code Mode runs in process, so there are no worker binaries.
 #
 # Build modes check linkage and stop. They do not write a snapshot or change PATH,
 # and a linked worktree is allowed:
@@ -13,8 +13,8 @@
 #   --install-maintainer  maintainer profile, under the maintainer snapshot root
 #   --artifacts           verified stripped release files and manifest; prints the directory
 # The modes are exclusive. Additive flags, not with install, artifacts or profiling:
-#   --features LIST  replace the parent feature set (workers stay unfeatured)
-#   --plakd-only      parent only; no workers and no linkage check
+#   --features LIST  replace the plakd feature set
+#   --plakd-only     no linkage check
 #   --offline        pass Cargo --offline (any mode)
 set -euo pipefail
 
@@ -112,7 +112,6 @@ if [[ "$profile" != debug ]]; then
   profile_flag=(--profile "$profile")
 fi
 
-# Build the host and its out-of-process evaluators separately.
 if [[ "$profile" == release ]]; then
   # Linkage proof needs raw symbols; strip only the staged shipping copies.
   export CARGO_PROFILE_RELEASE_STRIP=debuginfo
@@ -181,31 +180,16 @@ fi
 cargo build --locked ${offline[@]+"${offline[@]}"} -p plakd ${plak_features[@]+"${plak_features[@]}"} ${profile_flag[@]+"${profile_flag[@]}"}
 output_dir="$target_dir/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}${profile}"
 bin="$output_dir/plakd"
-js_host="$output_dir/plakous-js-host"
-py_host="$output_dir/plakous-py-host"
-# Profiling and a parent-only rebuild do not build workers or check linkage.
-if [[ "$plak_only" == 1 ]]; then
-  if [[ ! -x "$bin" ]]; then
-    echo "build-plakd: cargo did not write $bin" >&2
-    exit 2
-  fi
-  exit 0
-fi
-cargo build --locked ${offline[@]+"${offline[@]}"} -p plakous-js-runtime -p plakous-py-worker ${profile_flag[@]+"${profile_flag[@]}"}
 if [[ ! -x "$bin" ]]; then
   echo "build-plakd: cargo did not write $bin" >&2
   exit 2
 fi
-if [[ ! -x "$py_host" ]]; then
-  echo "build-plakd: cargo did not write $py_host" >&2
-  exit 2
-fi
-if [[ ! -x "$js_host" ]]; then
-  echo "build-plakd: cargo did not write $js_host" >&2
-  exit 2
+# Profiling and a --plakd-only rebuild do not check linkage.
+if [[ "$plak_only" == 1 ]]; then
+  exit 0
 fi
 
-# Inspect raw symbols on both ELF and Mach-O; require worker positive controls.
+# Inspect raw symbols on both ELF and Mach-O for the retired QuickJS engine.
 # Report on stderr: --artifacts prints only the output directory on stdout.
 python3 tools/build/check-artifact-linkage.py "$output_dir" >&2
 if [[ "$profile" == debug ]]; then
@@ -218,13 +202,9 @@ if [[ "$profile" == release ]]; then
   output_dir="$output_dir/stripped"
   mkdir -p "$output_dir"
   rm -f "$output_dir/manifest.json"
-  for artifact in "$bin" "$js_host" "$py_host"; do
-    cp "$artifact" "$output_dir/$(basename "$artifact")"
-    strip "$output_dir/$(basename "$artifact")"
-  done
+  cp "$bin" "$output_dir/plakd"
+  strip "$output_dir/plakd"
   bin="$output_dir/plakd"
-  js_host="$output_dir/plakous-js-host"
-  py_host="$output_dir/plakous-py-host"
 fi
 if [[ -n "$shipping" ]]; then
   revision="$(clean_revision)"

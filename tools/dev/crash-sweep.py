@@ -393,8 +393,8 @@ def main() -> int:
 
 
 def build(env):
-    # Use the gate's test build, including both cell workers. Building only
-    # plakd can silently run stale sibling executables from another tree.
+    # Use the gate's test build, including the MCP fixture server. Building
+    # only plakd can silently run a stale fixture executable from another tree.
     built = subprocess.run(
         [
             "cargo",

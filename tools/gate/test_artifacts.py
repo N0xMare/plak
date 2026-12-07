@@ -9,8 +9,6 @@ def fixture_paths(manifest: str) -> dict[str, str]:
     records = [json.loads(line) for line in manifest.splitlines() if line.strip()]
     found = {}
     for variable, binary in (
-        ("PLAK_PY_HOST", "plakous-py-host"),
-        ("PLAK_JS_HOST", "plakous-js-host"),
         ("PLAK_MCP_SERVER", "mcp-fake-server"),
         ("PLAK_TEST_BINARY", "plakd"),
     ):

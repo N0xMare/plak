@@ -334,7 +334,7 @@ def parser():
     commands = argparse.ArgumentParser(description=__doc__)
     sub = commands.add_subparsers(dest="command", required=True)
     work = sub.add_parser("run", help="generate and measure a new scratch host")
-    work.add_argument("binary", type=Path, help="path to the test-support binary and its sidecars")
+    work.add_argument("binary", type=Path, help="path to the test-support binary")
     work.add_argument("scratch", type=Path, help="short, nonexistent scratch directory")
     work.add_argument("--roots", type=int, default=74)
     work.add_argument("--children", type=int, default=60)

@@ -1,4 +1,4 @@
-//! The Python PTC presentation on the Monty cell worker.
+//! The Python PTC presentation on the in-process micro-monty evaluator.
 
 #![allow(
     clippy::wildcard_imports,
@@ -9,15 +9,18 @@ use super::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::cell::{CellPrelude, ObservationMode, WaitOutcome};
 use super::integration::Presentation;
-use super::session::{SessionCore, SessionEngine, SessionFuture, child_exit, response};
+use super::session::{SessionCore, SessionEngine, SessionFuture, response};
+use crate::codemode::{
+    PythonBinding, PythonBootstrap as EngineBootstrap, PythonInput as EngineInput,
+};
 use crate::composition::{PythonBootstrap, PythonInput, python_bootstrap};
 use plakous_agent::internal::{
-    ChildProcessExit, ChildProcessKind, LocalCompositionExecuteRequest, LocalCompositionResponse,
-    LocalCompositionSessionFuture, LocalCompositionSessionLoss, LocalCompositionStartedCell,
-    LocalCompositionTerminateResult, LocalCompositionWaitOutcome,
+    LocalCompositionExecuteRequest, LocalCompositionResponse, LocalCompositionSessionFuture,
+    LocalCompositionSessionLoss, LocalCompositionStartedCell, LocalCompositionTerminateResult,
+    LocalCompositionWaitOutcome,
 };
-use plakous_cell::{CellPrelude, MontyBootstrap, ObservationMode, WaitOutcome};
 
 /// Bound on one uninterrupted stretch of Python computation: from a start, a
 /// nested call or an accepted result to the next nested call, wait or
@@ -49,18 +52,18 @@ pub(super) fn python_presentation(
     })
 }
 
-pub(super) fn worker_bootstrap(bootstrap: PythonBootstrap) -> MontyBootstrap {
-    MontyBootstrap {
+pub(super) fn worker_bootstrap(bootstrap: PythonBootstrap) -> EngineBootstrap {
+    EngineBootstrap {
         source: bootstrap.source,
         bindings: bootstrap
             .bindings
             .into_iter()
-            .map(|binding| plakous_cell::MontyBinding {
+            .map(|binding| PythonBinding {
                 function: binding.function,
                 tool: binding.tool,
                 input: match binding.input {
-                    PythonInput::Dictionary => plakous_cell::BindingInput::Dictionary,
-                    PythonInput::String => plakous_cell::BindingInput::String,
+                    PythonInput::Dictionary => EngineInput::Dictionary,
+                    PythonInput::String => EngineInput::String,
                 },
             })
             .collect(),
@@ -78,7 +81,7 @@ const PLAKOUS_PY_PTC_ERROR_CONCURRENT_CELL_SUFFIX: &str =
 /// the evidence its configuration is validated against.
 pub(super) struct PythonPresentation {
     pub(super) nested_names: Arc<[ToolName]>,
-    pub(super) bootstrap: Option<MontyBootstrap>,
+    pub(super) bootstrap: Option<EngineBootstrap>,
     pub(super) presentation: crate::composition::PythonPtcPresentationV1,
     pub(super) presentation_kind: plakous_tools::CodingPresentation,
     pub(super) sealed: bool,
@@ -200,19 +203,12 @@ impl Presentation for PythonPresentation {
         PythonPtcLimitsV1::EXACT.concurrent_nested_calls as usize
     }
 
-    fn worker(&self) -> (plakous_cell::WorkerIdentity, plakous_cell::EngineConfig) {
-        (
-            plakous_cell::MONTY_WORKER,
-            plakous_cell::EngineConfig::MONTY,
-        )
-    }
-
-    fn verify_worker(&self, path: &Path, identity: &[u8]) -> Result<(), LocalCompositionError> {
-        verify_cell_worker_before_spawn(CellEngine::Monty, path, identity)
+    fn language(&self) -> crate::codemode::Language {
+        crate::codemode::Language::Python
     }
 
     fn session_engine(&self) -> Box<dyn SessionEngine> {
-        Box::new(Monty::new(
+        Box::new(Python::new(
             self.bootstrap.clone(),
             PYTHON_WORKER_REQUEST_BOUND,
         ))
@@ -345,27 +341,26 @@ pub(super) fn neutral_python_descriptor(
     })
 }
 
-/// Monty: host-window yields; one interpreter per agent incarnation. Its
+/// Python: host-window yields; one interpreter per agent incarnation. Its
 /// first cell carries the tool bootstrap.
-pub(super) struct Monty {
-    bootstrap: Option<MontyBootstrap>,
+pub(super) struct Python {
+    bootstrap: Option<EngineBootstrap>,
     request_bound: std::time::Duration,
     bootstrapped: AtomicBool,
-    /// The receipt of a worker a terminate already stopped, reported by the
-    /// next shutdown.
-    stopped: tokio::sync::Mutex<Option<ChildProcessExit>>,
+    /// Whether a terminate already stopped the evaluator.
+    stopped: AtomicBool,
 }
 
-impl Monty {
+impl Python {
     pub(super) fn new(
-        bootstrap: Option<MontyBootstrap>,
+        bootstrap: Option<EngineBootstrap>,
         request_bound: std::time::Duration,
     ) -> Self {
         Self {
             bootstrap,
             request_bound,
             bootstrapped: AtomicBool::new(false),
-            stopped: tokio::sync::Mutex::new(None),
+            stopped: AtomicBool::new(false),
         }
     }
 
@@ -396,15 +391,15 @@ impl Monty {
             self.bootstrap.clone()
         };
         let started = core
-            .start(request, CellPrelude::Monty { bootstrap })
+            .start(request, CellPrelude::Python { bootstrap })
             .await?;
         self.bootstrapped.store(true, Ordering::Release);
         Ok(started)
     }
 
     /// Ends a Python cell. A buffered terminal is returned as it is and keeps
-    /// the interpreter; a running cell costs the interpreter, whose worker is
-    /// stopped; any other id leaves everything as it was.
+    /// the interpreter; a running cell costs the interpreter, whose evaluator
+    /// is stopped; any other id leaves everything as it was.
     async fn terminate_cell(
         &self,
         core: &SessionCore,
@@ -427,7 +422,9 @@ impl Monty {
                 WaitOutcome::Live(live) => LocalCompositionTerminateResult::Joined(
                     LocalCompositionWaitOutcome::Live(response(live)),
                 ),
-                WaitOutcome::Lost(loss) => LocalCompositionTerminateResult::Lost(core.loss(loss)),
+                WaitOutcome::Lost(loss) => LocalCompositionTerminateResult::Lost(
+                    LocalCompositionSessionLoss::HostLost(loss),
+                ),
                 WaitOutcome::Missing { error } => missing(cell_id, error),
             };
         }
@@ -435,13 +432,9 @@ impl Monty {
             return missing(cell_id, None);
         }
         core.session.lose_generation();
-        match core.session.stop().await {
-            Ok(stop) => {
-                *self.stopped.lock().await = Some(child_exit(
-                    ChildProcessKind::PythonWorker,
-                    stop.usage,
-                    stop.forced,
-                ));
+        match core.stop().await {
+            Ok(()) => {
+                self.stopped.store(true, Ordering::Release);
                 LocalCompositionTerminateResult::Joined(LocalCompositionWaitOutcome::Live(
                     LocalCompositionResponse::Terminated {
                         cell_id,
@@ -449,33 +442,24 @@ impl Monty {
                     },
                 ))
             }
-            Err(loss) => LocalCompositionTerminateResult::Lost(core.loss(loss)),
+            Err(loss) => LocalCompositionTerminateResult::Lost(loss),
         }
     }
 
-    /// Stops the worker. A worker killed after the voluntary bound is a
-    /// forced but joined stop; only one left unreaped, or already lost, is a
-    /// loss.
+    /// Stops the evaluator. Only a thread that does not join, or one already
+    /// lost, is a loss.
     async fn shutdown_worker(&self, core: &SessionCore) -> LocalCompositionShutdownResult {
-        if let Some(exit) = self.stopped.lock().await.take() {
-            return LocalCompositionShutdownResult::Joined {
-                child_exit: Some(exit),
-            };
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return LocalCompositionShutdownResult::Joined { child_exit: None };
         }
-        match core.session.stop().await {
-            Ok(stop) => LocalCompositionShutdownResult::Joined {
-                child_exit: Some(child_exit(
-                    ChildProcessKind::PythonWorker,
-                    stop.usage,
-                    stop.forced,
-                )),
-            },
-            Err(loss) => LocalCompositionShutdownResult::Lost(core.loss(loss)),
+        match core.stop().await {
+            Ok(()) => LocalCompositionShutdownResult::Joined { child_exit: None },
+            Err(loss) => LocalCompositionShutdownResult::Lost(loss),
         }
     }
 }
 
-impl SessionEngine for Monty {
+impl SessionEngine for Python {
     fn mode(&self) -> ObservationMode {
         ObservationMode::HostWindow {
             request_bound: self.request_bound,
@@ -537,8 +521,7 @@ mod prompt_tests {
 
     #[test]
     fn host_prompts_digest_is_stable() {
-        // The worker's own messages are pinned in `plakous-py-worker`; with
-        // the invalid-cell-id text the session answers, these were 353 bytes.
+        // With the invalid-cell-id text the session answers.
         let combined = [
             PLAKOUS_PY_PTC_ERROR_CONCURRENT_CELL_PREFIX,
             PLAKOUS_PY_PTC_ERROR_CONCURRENT_CELL_SUFFIX,

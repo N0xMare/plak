@@ -28,8 +28,8 @@ use super::{
 ///
 /// # Errors
 ///
-/// Returns an error when the registry, projection target, profile, sidecar
-/// artifact or workspace fixture is invalid, or an extension is not
+/// Returns an error when the registry, projection target, profile
+/// or workspace fixture is invalid, or an extension is not
 /// nested-eligible or collides with a core tool.
 #[allow(
     clippy::needless_pass_by_value,
@@ -40,7 +40,6 @@ pub fn scripted_code_mode_runtime_binding_with_extensions(
     controller: BoundaryController,
     script: Arc<ScriptPlan>,
     cursor: Arc<AtomicU64>,
-    sidecar: &Path,
     telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
     extensions: Vec<ToolRegistration>,
 ) -> HarnessResult<SessionRuntimeBinding> {
@@ -49,7 +48,6 @@ pub fn scripted_code_mode_runtime_binding_with_extensions(
         controller,
         &script,
         ScriptedOperation::Turn(cursor),
-        sidecar,
         telemetry,
         extensions,
     )
@@ -60,7 +58,6 @@ fn scripted_code_mode_runtime_binding_inner(
     controller: BoundaryController,
     script: &Arc<ScriptPlan>,
     operation: ScriptedOperation,
-    sidecar: &Path,
     telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
     extensions: Vec<ToolRegistration>,
 ) -> HarnessResult<SessionRuntimeBinding> {
@@ -144,7 +141,6 @@ fn scripted_code_mode_runtime_binding_inner(
         script.profile_effort,
     )?;
     let attachment = scripted_local_composition_attachment(
-        sidecar,
         script.js_ptc,
         &registry,
         &configured,
@@ -208,7 +204,6 @@ fn code_mode_profile(
 }
 
 fn scripted_local_composition_attachment(
-    sidecar: &Path,
     js_ptc: bool,
     registry: &plakous::tools::FrozenToolRegistry,
     configured: &ConfiguredLanguageModel,
@@ -230,9 +225,7 @@ fn scripted_local_composition_attachment(
         configured.configuration().effective_identity(),
         plakous::tools::PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let artifact = plakous::agent::LocalCompositionEngineArtifact::quickjs_worker_v1(
-        std::fs::canonicalize(sidecar)?,
-    )?;
+    let artifact = plakous::agent::LocalCompositionEngineArtifact::javascript_v1()?;
     let attachment = if js_ptc {
         let compiled = plakous::tools::ProductJavaScriptCompositionV1::compile_for_kind(
             plakous::tools::JobConfig::default(),
@@ -325,13 +318,12 @@ impl ScriptedOperation {
 /// # Errors
 ///
 /// Returns an error when the source configuration, topology registrations,
-/// Code Mode sidecar or compaction output policy cannot be built.
+/// Code Mode attachment or compaction output policy cannot be built.
 pub fn scripted_compaction_runtime_binding(
     workspace: &Path,
     controller: BoundaryController,
     script: &Arc<ScriptPlan>,
     tree_tools: Option<Vec<ToolRegistration>>,
-    sidecar: Option<&Path>,
     extensions: Vec<ToolRegistration>,
 ) -> HarnessResult<SessionRuntimeBinding> {
     scripted_compaction_runtime_binding_with_finish(
@@ -339,7 +331,6 @@ pub fn scripted_compaction_runtime_binding(
         controller,
         script,
         tree_tools,
-        sidecar,
         extensions,
         FinishReason::Stop,
     )
@@ -355,7 +346,6 @@ pub fn scripted_compaction_runtime_binding_with_finish(
     controller: BoundaryController,
     script: &Arc<ScriptPlan>,
     tree_tools: Option<Vec<ToolRegistration>>,
-    sidecar: Option<&Path>,
     extensions: Vec<ToolRegistration>,
     finish: FinishReason,
 ) -> HarnessResult<SessionRuntimeBinding> {
@@ -375,7 +365,6 @@ pub fn scripted_compaction_runtime_binding_with_finish(
             controller,
             script,
             ScriptedOperation::Compact(finish),
-            sidecar.ok_or("scripted Code Mode compaction needs its source sidecar")?,
             None,
             extensions,
         )?

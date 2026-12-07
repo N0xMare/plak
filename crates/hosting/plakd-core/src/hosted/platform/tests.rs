@@ -19,7 +19,7 @@ mod default_bindings;
 mod previous_fixture;
 pub(crate) use binding_matrix::binding_matrix_facts;
 #[cfg(target_os = "linux")]
-pub(crate) use previous_fixture::{StableFixtureWorkers, fixture_artifact};
+pub(crate) use previous_fixture::fixture_artifact;
 pub(crate) use previous_fixture::{configured_fixture_runtime, previous_fixture_runtime};
 
 struct Credentials(&'static str);
@@ -72,15 +72,6 @@ impl XaiCredentials for Credentials {
         )))
     }
 }
-struct NoWorkers;
-impl plakous::tools::SidecarLocator for NoWorkers {
-    fn javascript_host(&self) -> Result<std::path::PathBuf, String> {
-        Err("no test worker".into())
-    }
-    fn python_host(&self) -> Result<std::path::PathBuf, String> {
-        Err("no test worker".into())
-    }
-}
 
 #[tokio::test]
 async fn product_api_bindings_compile_exact_tools_and_reconstruct_same_credential_only() {
@@ -99,7 +90,6 @@ async fn product_api_bindings_compile_exact_tools_and_reconstruct_same_credentia
                 runner_services: None,
                 job_config: plakous::tools::JobConfig::default(),
                 account: provider.account().parse().unwrap(),
-                sidecars: &NoWorkers,
                 product_home: None,
                 literal_model: model,
                 effort: Some(effort),
@@ -156,24 +146,12 @@ async fn product_api_bindings_compile_exact_tools_and_reconstruct_same_credentia
     }
 }
 
-struct FixtureWorkers(std::path::PathBuf);
-impl plakous::tools::SidecarLocator for FixtureWorkers {
-    fn javascript_host(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.0.clone())
-    }
-    fn python_host(&self) -> Result<std::path::PathBuf, String> {
-        Ok(self.0.clone())
-    }
-}
-
 #[tokio::test]
 async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
     use crate::hosted::agent::roots::doubles;
     use crate::hosted::agent::{ApiTopologyParent, ProductStateRoots};
 
     let directory = tempfile::tempdir().unwrap();
-    let worker = directory.path().join("uninvoked-worker");
-    std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
     let roots = ProductStateRoots::new(
         directory.path().to_path_buf(),
         directory.path().join("runtime.sqlite3"),
@@ -181,7 +159,6 @@ async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
         Arc::new(doubles::NoTelemetry),
         Arc::new(doubles::MemoryTreeStoreFactory),
         Arc::new(doubles::UnpinnedRosterSource),
-        Arc::new(FixtureWorkers(worker)),
         Arc::new(doubles::NoOpenRouterCredential),
         Arc::new(Credentials("fixture-key-one")),
         Arc::new(crate::hosted::session_store::MemoryStore::new()),
@@ -280,16 +257,11 @@ async fn api_compositions_create_and_reopen_required_durable_sessions_without_di
             CompositionSelection::PyPtc,
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let worker = directory.path().join("uninvoked-worker");
-            // Construction binds artifact bytes; worker execution is covered by runtime tests.
-            std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-            let workers = FixtureWorkers(worker);
             let extensions = crate::hosted::tools::ProductToolExtensions::default();
             let mut spec = ApiRuntimeSpec {
                 runner_services: None,
                 job_config: plakous::tools::JobConfig::default(),
                 account: provider.account().parse().unwrap(),
-                sidecars: &workers,
                 product_home: None,
                 literal_model: model,
                 effort: Some(ReasoningEffort::Low),
@@ -482,50 +454,6 @@ fn api_routes_configure_their_oauth_pack_tools() {
     }
 }
 
-/// Code Mode on the `OpenAI` API needs the JavaScript host: with no sidecar the
-/// construction fails naming it, before any session exists.
-#[tokio::test]
-async fn openai_api_native_ptc_without_the_javascript_host_names_the_sidecar() {
-    let directory = tempfile::tempdir().unwrap();
-    let extensions = crate::hosted::tools::ProductToolExtensions::default();
-    let provider = PlatformProvider::OpenAi;
-    let spec = ApiRuntimeSpec {
-        runner_services: None,
-        job_config: plakous::tools::JobConfig::default(),
-        account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
-        product_home: None,
-        literal_model: "gpt-5.6-sol",
-        effort: Some(ReasoningEffort::Low),
-        composition: CompositionSelection::FollowCatalog,
-        wire: provider.protocol(),
-        workspace_root: directory.path(),
-        cwd: directory.path(),
-        plan_state_authority: "fixture-session",
-        opening_durable_session: false,
-        tool_fence: crate::hosted::agent::SessionToolFence::Full,
-        scheduled_compaction: false,
-        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
-        topology_extensions: &extensions,
-        telemetry: None,
-        spawned_child: false,
-    };
-    let Err(error) =
-        construct_platform_runtime(provider, &Credentials("fixture-key-one"), &spec, None).await
-    else {
-        panic!("Code Mode constructed without its JavaScript host");
-    };
-    let message = error.message();
-    assert!(
-        message.contains("Codex Code Mode sidecar is unavailable"),
-        "{message}"
-    );
-    assert_eq!(
-        error.remedy(),
-        Some(&plakous_host_protocol::notice_remedy::NoticeRemedy::RepairJavaScriptHost {})
-    );
-}
-
 #[tokio::test]
 async fn openai_api_native_ptc_creates_and_reopens_from_the_enrolled_table() {
     use plakous::sessions::{
@@ -571,15 +499,11 @@ async fn openai_api_native_ptc_creates_and_reopens_from_the_enrolled_table() {
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let worker = directory.path().join("uninvoked-worker");
-        std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-        let workers = FixtureWorkers(worker);
         let extensions = crate::hosted::tools::ProductToolExtensions::default();
         let mut spec = ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
             account: provider.account().parse().unwrap(),
-            sidecars: &workers,
             product_home: None,
             literal_model: model,
             effort: Some(ReasoningEffort::Low),
@@ -683,7 +607,6 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
         product_home: None,
         literal_model: model,
         effort: Some(ReasoningEffort::Low),
@@ -983,7 +906,6 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
         product_home: None,
         literal_model: model,
         effort: Some(ReasoningEffort::Low),
@@ -1304,9 +1226,6 @@ async fn grok_api_hub_creates_and_reopens(
     };
     let provider = PlatformProvider::Xai;
     let directory = tempfile::tempdir().unwrap();
-    let worker = directory.path().join("uninvoked-worker");
-    std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-    let workers = FixtureWorkers(worker);
     let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-grok-hub",
         "root",
@@ -1329,7 +1248,6 @@ async fn grok_api_hub_creates_and_reopens(
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &workers,
         product_home: None,
         literal_model: "grok-4.6",
         effort: Some(ReasoningEffort::Low),
@@ -1506,9 +1424,6 @@ async fn pre_w3_b_grok_ptc_session_reopen_fails_closed() {
     let provider = PlatformProvider::Xai;
     for composition in [CompositionSelection::JsPtc, CompositionSelection::PyPtc] {
         let directory = tempfile::tempdir().unwrap();
-        let worker = directory.path().join("uninvoked-worker");
-        std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-        let workers = FixtureWorkers(worker);
         let extensions_for = |vocabulary| {
             let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
                 "tree-pre-w3b-ptc",
@@ -1532,7 +1447,6 @@ async fn pre_w3_b_grok_ptc_session_reopen_fails_closed() {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
             account: provider.account().parse().unwrap(),
-            sidecars: &workers,
             product_home: None,
             literal_model: "grok-4.6",
             effort: Some(ReasoningEffort::Low),

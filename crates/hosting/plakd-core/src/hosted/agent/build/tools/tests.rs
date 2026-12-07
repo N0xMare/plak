@@ -39,7 +39,6 @@ fn slow_mcp_startup_during_node_binding_leaves_the_async_worker_free() {
         Arc::new(doubles::NoTelemetry),
         Arc::new(doubles::MemoryTreeStoreFactory),
         Arc::new(doubles::UnpinnedRosterSource),
-        Arc::new(doubles::NoSidecars),
         Arc::new(doubles::NoOpenRouterCredential),
         Arc::new(crate::hosted::platform::UnavailableCredentials),
         Arc::new(crate::hosted::session_store::MemoryStore::new()),

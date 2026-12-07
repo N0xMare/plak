@@ -701,12 +701,6 @@ pub enum CompositionSelection {
 }
 
 impl CompositionSelection {
-    /// Whether this selection needs the Python evaluator worker.
-    #[must_use]
-    pub const fn requires_python_worker(self) -> bool {
-        matches!(self, Self::PyPtc | Self::PySdk)
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn admit_role(self, spawned_child: bool) -> crate::hosted::CliResult<()> {
         if self == Self::PySdk && spawned_child {

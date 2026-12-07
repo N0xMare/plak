@@ -16,7 +16,7 @@ use plakous_model::{
 use plakous_test_support::{
     ExpectedRequest, ModelScenario, ScenarioStart, ScenarioStep, ScriptedModel,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Default)]
 struct Probe(AtomicUsize);
@@ -124,11 +124,7 @@ fn registry(probe: Arc<Probe>) -> TestResult<FrozenToolRegistry> {
     Ok(registry.freeze())
 }
 
-fn binding(
-    root: &Path,
-    worker: &Path,
-    registry: FrozenToolRegistry,
-) -> TestResult<SessionRuntimeBinding> {
+fn binding(root: &Path, registry: FrozenToolRegistry) -> TestResult<SessionRuntimeBinding> {
     let facts = descriptor()?;
     let authority = RuntimeModelAuthority::new(
         &facts,
@@ -174,7 +170,7 @@ fn binding(
         )?)
             .into(),
     )?;
-    let artifact = LocalCompositionEngineArtifact::quickjs_worker_v1(worker)?;
+    let artifact = LocalCompositionEngineArtifact::javascript_v1()?;
     let identity = Digest::sha256(
         DigestDomain::ExecutionEnvironment,
         1,
@@ -252,9 +248,6 @@ fn history_text(agent: &Agent) -> String {
 #[tokio::test]
 async fn a_cell_nested_call_between_the_mark_and_the_ordinary_threshold_is_backpressure()
 -> TestResult {
-    let worker = std::env::var_os("PLAK_JS_HOST")
-        .map(PathBuf::from)
-        .ok_or("set PLAK_JS_HOST to the test build's plakous-js-host")?;
     let directory = tempfile::tempdir()?;
     let probe = Arc::new(Probe::default());
     let registry = registry(Arc::clone(&probe))?;
@@ -267,7 +260,7 @@ async fn a_cell_nested_call_between_the_mark_and_the_ordinary_threshold_is_backp
     let CreateSessionOutcome::Created { session, .. } = children
         .create(CreateSessionRequest::new(
             SessionOperationId::new("subordinate:cell")?,
-            binding(directory.path(), &worker, registry)?,
+            binding(directory.path(), registry)?,
         ))
         .await?;
     store.raise_between.store(true, Ordering::SeqCst);

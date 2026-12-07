@@ -1,8 +1,8 @@
 //! The one integration for every cell presentation. A presentation decides
 //! what the model sees (parsing, limits, descriptor, evidence) and which
-//! worker runs it; the integration, the cell client and the session seam are
+//! engine runs it; the integration, the cell client and the session seam are
 //! the same for all of them: Codex Code Mode (exact and minimal) and product
-//! JavaScript on the `QuickJS` worker, and Python PTC on the Monty worker.
+//! JavaScript on djs, and Python PTC on micro-monty, all in process.
 
 #![allow(
     clippy::wildcard_imports,
@@ -11,21 +11,21 @@
 
 use super::*;
 
-use super::session::{Quickjs, SessionEngine, session_bundle};
+use super::cell::CellClient;
+use super::session::{JavaScript, SessionEngine, session_bundle};
+use crate::codemode::Language;
 use crate::composition::{
     CodexMinimalLocalCodeModeV1, CodexNativeLocalCodeModeV1,
     validate_codex_minimal_local_code_mode_candidate_v1,
     validate_codex_native_local_code_mode_candidate_v1,
 };
-use plakous_cell::{CellClient, EngineConfig, QUICKJS_WORKER, WorkerIdentity};
 
 pub(super) struct CellIntegration {
-    pub(super) worker: PathBuf,
     pub(super) identity: Vec<u8>,
     pub(super) presentation: Box<dyn Presentation>,
 }
 
-/// One cell presentation: its model-visible contract and its worker.
+/// One cell presentation: its model-visible contract and its engine.
 pub(super) trait Presentation: Send + Sync {
     fn foreground_budget(&self) -> Option<std::time::Duration> {
         None
@@ -70,10 +70,8 @@ pub(super) trait Presentation: Send + Sync {
     fn max_outstanding_nested_calls(&self) -> usize {
         16
     }
-    /// The worker build and limits this presentation runs on.
-    fn worker(&self) -> (WorkerIdentity, EngineConfig);
-    /// Refuses a worker whose bytes changed since attachment.
-    fn verify_worker(&self, path: &Path, identity: &[u8]) -> Result<(), LocalCompositionError>;
+    /// The engine this presentation runs on.
+    fn language(&self) -> Language;
     /// The engine state of a fresh session.
     fn session_engine(&self) -> Box<dyn SessionEngine>;
 }
@@ -126,16 +124,8 @@ impl LocalCompositionIntegration for CellIntegration {
         _max_output_tokens: usize,
     ) -> LocalCompositionFuture<'_, LocalCompositionSessionBundle> {
         Box::pin(async move {
-            self.presentation
-                .verify_worker(&self.worker, &self.identity)?;
-            let (expected, config) = self.presentation.worker();
-            let client = CellClient::spawn(&self.worker, expected, config)
-                .await
-                .map_err(LocalCompositionError::from_source)?;
-            Ok(session_bundle(
-                Arc::new(client),
-                self.presentation.session_engine(),
-            ))
+            let client = CellClient::spawn(self.presentation.language())?;
+            Ok(session_bundle(client, self.presentation.session_engine()))
         })
     }
 
@@ -193,7 +183,7 @@ impl LocalCompositionIntegration for CellIntegration {
     }
 }
 
-/// The JavaScript presentations on the `QuickJS` worker.
+/// The JavaScript presentations on djs.
 pub(super) enum JavaScriptPresentation {
     CodexExact,
     CodexMinimal {
@@ -292,16 +282,12 @@ impl Presentation for JavaScriptPresentation {
         }
     }
 
-    fn worker(&self) -> (WorkerIdentity, EngineConfig) {
-        (QUICKJS_WORKER, EngineConfig::QUICKJS)
-    }
-
-    fn verify_worker(&self, path: &Path, identity: &[u8]) -> Result<(), LocalCompositionError> {
-        verify_cell_worker_before_spawn(CellEngine::Quickjs, path, identity)
+    fn language(&self) -> Language {
+        Language::JavaScript
     }
 
     fn session_engine(&self) -> Box<dyn SessionEngine> {
-        Box::new(Quickjs)
+        Box::new(JavaScript)
     }
 
     fn rebuild_descriptor(

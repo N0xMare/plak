@@ -1,15 +1,15 @@
 //! Read-only product health diagnostics.
 //!
-//! Probes in this module inspect existing state only. Database and composition
-//! host owners can supply statuses where opening the owned resource would
-//! create, migrate, publish, or extract state.
+//! Probes in this module inspect existing state only. Database owners can
+//! supply statuses where opening the owned resource would create, migrate,
+//! publish, or extract state.
 
 mod composition;
 pub mod jj_cli;
 mod refresh;
 pub mod runner_ssh;
 mod storage_space;
-use composition::composition_checks;
+use composition::composition_check;
 pub(crate) use refresh::last_failed_refresh;
 #[cfg(test)]
 use refresh::refresh_row_is_current;
@@ -200,20 +200,6 @@ pub enum RuntimeStoreStatus {
     Unavailable(String),
 }
 
-/// Whether an optional composition dependency is needed by current config.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Requirement {
-    Optional,
-    Required,
-}
-
-/// Status supplied by the bundled-host owner; probing/extracting it here would mutate state.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CompositionHostStatus {
-    Included { identity: String },
-    Unavailable(String),
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DoctorPaths {
     pub home: PathBuf,
@@ -273,10 +259,6 @@ pub struct DoctorInputs {
     pub telemetry: TelemetryHealth,
     pub working_directory: Result<PathBuf, String>,
     pub terminals: TerminalFacts,
-    pub composition_requirement: Requirement,
-    pub composition_host: CompositionHostStatus,
-    pub python_containment_required: bool,
-    pub runtime_directory: Option<PathBuf>,
     pub root_template: RootTemplateStatus,
     pub spawn_templates: SpawnTemplatesStatus,
     /// One `ssh -G` row per `[runners.<name>]`, collected by the caller.
@@ -1019,12 +1001,7 @@ pub fn diagnose(input: DoctorInputs) -> DoctorReport {
         CheckKind::StdoutTerminal,
         input.terminals.stdout,
     ));
-    checks.extend(composition_checks(
-        input.composition_requirement,
-        input.composition_host,
-        input.python_containment_required,
-        input.runtime_directory.as_deref(),
-    ));
+    checks.push(composition_check());
     if crate::capabilities::ROUTES.iter().any(|capability| {
         matches!(
             capability.doctor,

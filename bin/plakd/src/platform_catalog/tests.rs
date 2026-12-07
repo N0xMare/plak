@@ -268,54 +268,6 @@ fn seeded_openai_api_root_binds_the_api_composition_decision() {
     );
 }
 
-#[test]
-fn root_composition_resolves_an_api_template_as_its_session_would() {
-    for (provider, model, composition, expected) in [
-        (
-            PlatformProvider::OpenAi,
-            "gpt-5.6-sol",
-            None,
-            ProductCompositionSelection::NativePtc,
-        ),
-        (
-            PlatformProvider::OpenAi,
-            "gpt-5.6-sol",
-            Some(ProductCompositionSelection::Direct),
-            ProductCompositionSelection::Direct,
-        ),
-        (
-            PlatformProvider::Xai,
-            "grok-4.6",
-            None,
-            ProductCompositionSelection::Direct,
-        ),
-        (
-            PlatformProvider::Anthropic,
-            "claude-sonnet-5",
-            Some(ProductCompositionSelection::JsPtc),
-            ProductCompositionSelection::JsPtc,
-        ),
-    ] {
-        let mut config = crate::product_config::ProductConfig::default_product();
-        config.root_agent = Some("primary".into());
-        config.templates.insert(
-            "primary".into(),
-            crate::product_config::AgentTemplate {
-                account: provider.account().into(),
-                model: model.into(),
-                effort: Some("low".into()),
-                composition,
-                ..Default::default()
-            },
-        );
-        assert_eq!(root_composition(&config), expected, "{provider:?}/{model}");
-    }
-    assert_eq!(
-        root_composition(&crate::product_config::ProductConfig::default_product()),
-        ProductCompositionSelection::FollowCatalog
-    );
-}
-
 /// `plakd run` and `plakd agent` save the same API binding for the same
 /// arguments, and both refuse what `platform::api_composition` refuses.
 #[test]

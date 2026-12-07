@@ -112,7 +112,6 @@ fn uncancelled_stored_only_root_batch_full_keeps_run_loop_alive_and_retries_once
         Arc::new(crate::hosted::agent::roots::doubles::NoTelemetry),
         Arc::new(TreeFactory(trees.clone())),
         original.roster_source().clone(),
-        original.sidecars().clone(),
         original.openrouter_credentials(),
         Arc::new(crate::hosted::platform::UnavailableCredentials),
         records.clone(),

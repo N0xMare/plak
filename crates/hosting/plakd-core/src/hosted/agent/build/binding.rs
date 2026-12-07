@@ -3,7 +3,6 @@
 use crate::hosted::process_environment::probe_unavailable;
 use crate::hosted::tools::ProductToolExtensions;
 use crate::hosted::{CliFailure, CliResult};
-use plakous_host_protocol::status::AttachFailure;
 
 use super::policy::{
     NATIVE_RUN_MODEL_CLEANUP_TIMEOUT, NATIVE_RUN_MODEL_OPERATION_TIMEOUT, RESPONSE_OUTPUT_CEILING,
@@ -404,7 +403,6 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
                         job_config: parent.state_roots.job_config(),
                         exchange_observer: parent.state_roots.exchange_observer(),
                         credentials: parent.state_roots.openrouter_credentials(),
-                        sidecars: Arc::clone(parent.state_roots.sidecars()),
                         product_home: parent.product_home.clone(),
                         literal_model: parent.model.clone(),
                         effort: parent.effort,
@@ -906,13 +904,8 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
                 "Python SDK descriptor is invalid: {error}; no inference was dispatched"
             ))
         })?;
-        let host = state_roots.sidecars().python_host().map_err(|error| {
-            CliFailure::new(format!(
-                "Python SDK host is unavailable: {error}; no inference was dispatched"
-            ))
-        })?;
         let attachment =
-            super::policy::product_sdk_attachment(&descriptor, &host, resolved.configuration())?;
+            super::policy::product_sdk_attachment(&descriptor, resolved.configuration())?;
         builder = crate::hosted::agent::build::policy::attach_local_composition(builder, Some(attachment))
             .map_err(|error| {
                 CliFailure::new(format!("Python SDK attachment is invalid: {error}"))
@@ -944,18 +937,8 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
                 )
             },
         )?;
-        let host_path = state_roots.sidecars().javascript_host().map_err(|error| {
-            CliFailure::new(format!(
-                "product JavaScript host is unavailable: {error}; no inference was dispatched"
-            ))
-            .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)
-            .with_remedy(
-                plakous_host_protocol::notice_remedy::NoticeRemedy::RepairJavaScriptHost {},
-            )
-        })?;
         let attachment = product_javascript_candidate_attachment(
             &descriptor,
-            &host_path,
             resolved.configuration(),
             presentation_kind,
         )
@@ -1002,16 +985,8 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
                 )
             },
         )?;
-        let host_path = state_roots.sidecars().python_host().map_err(|error| {
-            CliFailure::new(format!(
-                "product Python host is unavailable: {error}; no inference was dispatched"
-            ))
-            .with_attach_failure(AttachFailure::PythonHostUnavailable)
-            .with_remedy(plakous_host_protocol::notice_remedy::NoticeRemedy::RepairPythonHost {})
-        })?;
         let attachment = product_python_attachment(
             &descriptor,
-            &host_path,
             resolved.configuration(),
             presentation_kind,
         )?;
@@ -1055,17 +1030,8 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
                 )
             },
         )?;
-        let host_path = state_roots.sidecars().javascript_host().map_err(|error| {
-            CliFailure::new(format!("Codex Code Mode sidecar is unavailable: {error}"))
-                .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)
-                .with_remedy(
-                    plakous_host_protocol::notice_remedy::NoticeRemedy::RepairJavaScriptHost {},
-                )
-        })?;
-        builder = attach_codex_minimal(builder, &descriptor, &host_path).map_err(|error| {
-            CliFailure::new(format!(
-                "Codex Code Mode (rquickjs sidecar) could not attach: {error}"
-            ))
+        builder = attach_codex_minimal(builder, &descriptor).map_err(|error| {
+            CliFailure::new(format!("Codex Code Mode could not attach: {error}"))
         })?;
     } else if !opening_durable_session && legacy_tools.is_none() {
         let projection = if let Some(frozen) =

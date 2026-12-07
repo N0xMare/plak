@@ -3,7 +3,6 @@
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
-use plakous::agent::host_worker_shutdown as workers;
 use plakous::tools::host_child_shutdown as groups;
 
 use crate::commands::runner::dial::children::shutdown as runner;
@@ -11,7 +10,6 @@ use crate::commands::runner::dial::children::shutdown as runner;
 pub(super) fn close() {
     let deadline = Instant::now() + Duration::from_secs(2);
     let runner = start("runner", deadline, runner::seal, runner::poll_reap);
-    let evaluators = start("evaluator", deadline, workers::seal, workers::poll_reap);
     let grouped = start(
         "service and Changes",
         deadline,
@@ -35,11 +33,7 @@ pub(super) fn close() {
 
     // A pending spawn or group scan can hold a lock. Wait on the workers'
     // reports instead of contending for that lock on the exec thread.
-    for (kind, report) in [
-        ("runner", runner),
-        ("evaluator", evaluators),
-        ("service and Changes", grouped),
-    ] {
+    for (kind, report) in [("runner", runner), ("service and Changes", grouped)] {
         match report.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(0) => {}
             Ok(unreaped) => {

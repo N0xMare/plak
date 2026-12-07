@@ -4671,7 +4671,7 @@ async fn construction_fact_reads_name_the_current_head_when_the_locator_lags() -
 
 #[cfg(feature = "composition")]
 #[tokio::test]
-async fn stored_head_uses_exact_historical_evaluator_not_byte_identical_sibling() -> TestResult {
+async fn stored_head_restores_its_recorded_code_mode_evaluator() -> TestResult {
     historical_evaluator_round_trip(0).await
 }
 
@@ -4696,12 +4696,6 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         ProductExtensionEvidence,
     };
     let directory = tempfile::tempdir()?;
-    let historical = directory.path().join("historical-host");
-    let current = directory.path().join("current-host");
-    std::fs::write(&historical, b"offline evaluator fixture")?;
-    std::fs::copy(&historical, &current)?;
-    let historical = historical.canonicalize()?;
-    let current = current.canonicalize()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let mut registry = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
@@ -4827,9 +4821,9 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
             let issuer = Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[b"product"])?;
             let candidate = Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[candidate])?;
             let foreign_artifact = if kind == 2 {
-                LocalCompositionEngineArtifact::quickjs_worker_v1(&historical)?
+                LocalCompositionEngineArtifact::javascript_v1()?
             } else {
-                LocalCompositionEngineArtifact::monty_worker_v1(&historical)?
+                LocalCompositionEngineArtifact::python_v1()?
             };
             assert!(
                 ProductExtensionEvidence::cell(
@@ -4883,13 +4877,13 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
             model,
         ))
     };
-    let artifact = |path: &Path| {
+    let artifact = || {
         if kind == 2 {
-            return LocalCompositionEngineArtifact::monty_worker_v1(path);
+            return LocalCompositionEngineArtifact::python_v1();
         }
-        LocalCompositionEngineArtifact::quickjs_worker_v1(path)
+        LocalCompositionEngineArtifact::javascript_v1()
     };
-    let saved_artifact = artifact(&historical)?;
+    let saved_artifact = artifact()?;
     let saved_identity = saved_artifact.identity();
     let (binding, model) = compile(saved_artifact, b"qualified")?;
     let store = SqliteSessionStore::in_memory_with_clock(
@@ -4907,7 +4901,6 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         .await?;
     let head = session.release().await?;
     let before = store.stats().await?.retained();
-    let current_artifact = artifact(&current)?;
     {
         let inspection = rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?);
         assert_eq!(
@@ -4916,9 +4909,8 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         );
         assert!(inspection.evaluator_verified);
     }
-    assert_ne!(saved_identity, current_artifact.identity());
     // The runtime create was accepted, but the host never published its locator.
-    // Recover it before compiling, even with a different current sidecar.
+    // Recover it before compiling.
     assert_eq!(sessions.accepted_create(&create_id).await?, Some(head));
     let restored = sessions
         .created_composition_artifact(
@@ -4929,7 +4921,6 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         )
         .await?
         .ok_or("missing saved artifact")?;
-    assert_eq!(restored.path(), historical);
     assert_eq!(restored.identity(), saved_identity);
     assert_eq!(store.stats().await?.retained(), before);
     let (replay, _) = compile(restored, b"qualified")?;
@@ -4974,30 +4965,6 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
     assert_eq!(
         reopened_model.captured_plans(),
         [] as [ValidatedRequestPlan; 0]
-    );
-    std::fs::write(&historical, b"changed evaluator")?;
-    assert!(
-        !rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?).evaluator_verified
-    );
-    assert_eq!(
-        sessions
-            .created_composition_artifact(head)
-            .await
-            .expect_err("changed bytes accepted")
-            .kind(),
-        AgentSessionsErrorKind::IncompatibleBuild
-    );
-    std::fs::remove_file(&historical)?;
-    assert!(
-        !rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?).evaluator_verified
-    );
-    assert_eq!(
-        sessions
-            .created_composition_artifact(head)
-            .await
-            .expect_err("missing artifact accepted")
-            .kind(),
-        AgentSessionsErrorKind::IncompatibleBuild
     );
     assert_eq!(store.stats().await?.retained(), before);
     Ok(())

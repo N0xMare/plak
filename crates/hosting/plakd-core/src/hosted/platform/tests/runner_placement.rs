@@ -88,7 +88,6 @@ async fn first_request(
         runner_services,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
         product_home: None,
         literal_model: "gpt-5.6-luna",
         effort: Some(ReasoningEffort::Low),

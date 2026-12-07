@@ -827,9 +827,8 @@ def rehearse(home, options):
             raise ValueError("disposable_home")
         stage = temporary / "stage"
         stage.mkdir(mode=0o700)
-        for name in ("plakd", "plakous-js-host", "plakous-py-host"):
-            shutil.copyfile(output / name, stage / name)
-            (stage / name).chmod(0o755)
+        shutil.copyfile(output / "plakd", stage / "plakd")
+        (stage / "plakd").chmod(0o755)
         empty = temporary / "empty"
         empty.mkdir(mode=0o700)
         version = subprocess.run(

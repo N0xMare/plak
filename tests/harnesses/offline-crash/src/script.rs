@@ -169,7 +169,7 @@ pub struct ScriptPlan {
     /// is admitted; without it the runtime refuses one naming the route.
     #[serde(default)]
     pub image_input: bool,
-    /// Select the product JavaScript markers for the real sidecar fixture.
+    /// Select the product JavaScript markers for the real in-process engine.
     #[serde(default)]
     pub js_ptc: bool,
     /// Register the standard coding packs over a real POSIX shell instead of

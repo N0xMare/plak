@@ -85,11 +85,12 @@ clippy:
     tools/gate/clippy.sh
 
 # cargo nextest with the isolated test environment (spec 05 §1).
-# Auto-exports built debug workers from CARGO_TARGET_DIR/target when unset so
-# ad-hoc targeted runs work in one command without hunting for env vars.
+# Auto-exports built debug fixture executables from CARGO_TARGET_DIR/target
+# when unset so ad-hoc targeted runs work in one command without hunting for
+# env vars.
 # Positional arguments: an unquoted {{ARGS}} splice breaks on `-E 'package(x)'`.
 [positional-arguments]
-[doc("isolated cargo nextest; auto-exports built debug workers when present")]
+[doc("isolated cargo nextest; auto-exports built debug fixture executables when present")]
 nextest *ARGS:
     root="$(pwd -P)"; \
     source tools/gate/dev-tools-prefix.sh; \
@@ -97,15 +98,13 @@ nextest *ARGS:
     tools/gate/dev-tools.sh check-nextest; \
     td="${CARGO_TARGET_DIR:-$root/target}"; \
     bin_dir="$td/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug"; \
-    [[ -n "${PLAK_PY_HOST:-}" || ! -x "$bin_dir/plakous-py-host" ]] || export PLAK_PY_HOST="$bin_dir/plakous-py-host"; \
-    [[ -n "${PLAK_JS_HOST:-}" || ! -x "$bin_dir/plakous-js-host" ]] || export PLAK_JS_HOST="$bin_dir/plakous-js-host"; \
     [[ -n "${PLAK_MCP_SERVER:-}" || ! -x "$bin_dir/mcp-fake-server" ]] || export PLAK_MCP_SERVER="$bin_dir/mcp-fake-server"; \
     [[ -n "${PLAK_TEST_BINARY:-}" || ! -x "$bin_dir/plakd" ]] || export PLAK_TEST_BINARY="$bin_dir/plakd"; \
     tools/gate/test-env.sh -- python3 tools/gate/test-processes.py -- cargo nextest "$@"
 
-# Build plakd and its workers without installing a snapshot or touching PATH.
+# Build plakd without installing a snapshot or touching PATH.
 # profile: debug, release, maintainer, or profiling.
-# profiling builds only target/profiling/plakd (no workers, no linkage check).
+# profiling builds only target/profiling/plakd (no linkage check).
 [doc("debug, release, maintainer or profiling; no snapshot and no PATH change")]
 build profile:
     tools/build/recipe-build.sh {{quote(profile)}}

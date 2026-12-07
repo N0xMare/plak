@@ -67,15 +67,11 @@ pub(crate) fn binding_matrix_facts(
         ResolvedProtocol::Responses => plakous_providers::openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
         ResolvedProtocol::Messages => plakous_providers::openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
     };
-    let worker = workspace.join("uninvoked-gateway-worker");
-    std::fs::write(&worker, b"offline binding fixture artifact")?;
-    let workers = PiHubWorkers(worker);
     let runtime = crate::hosted::agent::build::api::runtime_binding(
         &crate::hosted::agent::build::api::ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
             account,
-            sidecars: &workers,
             product_home: None,
             literal_model: spec.model,
             effort,

@@ -101,8 +101,6 @@ class ReferenceClientTests(unittest.TestCase):
             "PLAK_TEST_SCRIPT": str(script),
             "PLAK_TEST_EVIDENCE": str(self.root / "evidence.jsonl"),
         }
-        for name in ("PLAK_PY_HOST", "PLAK_JS_HOST"):
-            self.env[name] = os.environ[name]
         gateway = self.enterContext(running_gateway(self.binary, home, self.workspace, self.env))
         (home / "config.toml").write_text(
             '[root]\nagent="lead"\n[orchestration]\nsubagents=false\n' + gateway

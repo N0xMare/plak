@@ -16,7 +16,7 @@ Named exclusion profiles independently pin complete external closures.
 `EXCLUDED_CLOSURE_PACKAGES` additionally pins, over the complete external
 closure Cargo reports, the packages a named feature profile must not reach.
 This is what makes the facade's evaluator decoupling provable: `composition`
-buys Code Mode and the JavaScript sidecar and nothing else.
+buys in-process Code Mode and nothing else.
 
 Named `cargo check --lib` profiles prove feature-conditioned code for the
 facade and hosted library, including their minimal and full selections.
@@ -187,7 +187,6 @@ def cached_workspace(root: Path = ROOT) -> Workspace:
 REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "test-support", "plakous-providers?/openai-test-support"),
     ("plakous", "test-support", "plakous-providers?/openrouter-test-clock"),
-    ("plakous", "test-support", "plakous-cell?/test-hooks"),
     ("plakous", "test-support", "plakous-agent/test-hooks"),
     ("plakous", "test-support", "plakous-tools/test-support"),
     ("plakd", "test-support", "plakous/test-support"),
@@ -213,8 +212,8 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
 }
 # Named feature profiles and the packages their complete closure must exclude.
-# `composition` is the cell client on its own: no credential, HTTP,
-# subscription or interpreter machinery for either source language.
+# `composition` is in-process Code Mode on its own: no credential, HTTP or
+# subscription machinery.
 REPOSITORY_ONLY_PACKAGES = (
     "plakous-offline-crash-harness",
     "plakous-test-support",
@@ -224,9 +223,6 @@ MCP_SERVER_FIXTURE_DEPS = ("rmcp", "sse-stream")
 EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ()): ("plakous-runner",),
     ("plakd", ("default",)): (
-        "micro-monty",
-        "plakous-js-runtime",
-        "rquickjs",
         "jj-lib",
         "jj-core",
         "jj-git-backend",
@@ -256,7 +252,6 @@ EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ("full",)): (
         "aws-lc-rs",
         "aws-lc-sys",
-        "micro-monty",
         "rsa",
         *MCP_SERVER_FIXTURE_DEPS,
     ),
@@ -271,18 +266,8 @@ EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ("claude",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous-providers", ("openai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous-providers", ("xai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
-    ("plakous", ("composition",)): (
-        "htmd",
-        "micro-monty",
-        "plakous-providers",
-        "plakous-js-runtime",
-        "plakous-py-worker",
-        "rquickjs",
-    ),
-    ("plakous", ("composition", "sessions-sqlite")): (
-        "plakous-providers",
-        "micro-monty",
-    ),
+    ("plakous", ("composition",)): ("htmd", "plakous-providers"),
+    ("plakous", ("composition", "sessions-sqlite")): ("plakous-providers",),
     # Credential-store, MCP and Claude closures never acquire JWT crypto.
     ("plakous", ("auth",)): ("jsonwebtoken",),
     ("plakous", ("openai",)): ("htmd", "jsonwebtoken"),
@@ -396,9 +381,8 @@ def validate_test_only_dependency_features() -> list[str]:
             enabled = resolved_dependency_features(package, profile, package)
             for seam in sorted(enabled & {"test-support"}):
                 errors.append(f"{package} [{','.join(profile) or 'default'}]: {seam} is test-only")
-    for package in ("plakous-cell", "plakous-agent"):
-        if "test-hooks" in resolved_dependency_features(package, (), package):
-            errors.append(f"{package} [default]: test-hooks is test-only")
+    if "test-hooks" in resolved_dependency_features("plakous-agent", (), "plakous-agent"):
+        errors.append("plakous-agent [default]: test-hooks is test-only")
     # Anthropic's binding fixtures use an explicit clock, never a shipping
     # profile (including the test-support live smoke build).
     for profile in PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK:
@@ -634,15 +618,15 @@ def optional_features(manifest: dict[str, object]) -> list[str]:
     if not isinstance(features, dict):
         return []
     hidden = {"default", "full", "test-clock"}
-    # Test-only library seams are hidden like test-clock. Product and worker
-    # fixtures keep their witnesses.
+    # Test-only library seams are hidden like test-clock. Product fixtures
+    # keep their witnesses.
     package = manifest.get("package")
     name = package.get("name") if isinstance(package, dict) else None
     if name in {"plakous", "plakous-tools"}:
         hidden.add("test-support")
     if name == "plakd-cloudflare":
         hidden.add("runner-fixture")
-    if name in {"plakous-cell", "plakous-agent"}:
+    if name == "plakous-agent":
         hidden.add("test-hooks")
     if name == "plakous-providers":
         hidden.update(PROVIDER_TEST_SEAMS)

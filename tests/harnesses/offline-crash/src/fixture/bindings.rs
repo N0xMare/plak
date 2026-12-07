@@ -1239,15 +1239,15 @@ pub(super) fn scripted_request_policy(script: &ScriptPlan) -> plakous::agent::Ag
 /// binding still exposes the bare tools and the turn takes the ordinary direct
 /// path. This is what actually puts the model behind the `exec` and `wait`
 /// markers over the Codex minimal nested catalog, so a scripted cell runs a
-/// JavaScript program in the sidecar and its nested calls are real.
+/// JavaScript program in the in-process engine and its nested calls are real.
 ///
 /// Built the way the `tests/fixtures/facade-consumer` inventory builds it, over
 /// the public surface only.
 ///
 /// # Errors
 ///
-/// Returns an error when the registry, projection target, profile, sidecar
-/// artifact or workspace fixture is invalid.
+/// Returns an error when the registry, projection target, profile
+/// or workspace fixture is invalid.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "the caller hands the script's ownership to the binding it builds"
@@ -1257,7 +1257,6 @@ pub fn scripted_code_mode_runtime_binding(
     controller: BoundaryController,
     script: Arc<ScriptPlan>,
     cursor: Arc<AtomicU64>,
-    sidecar: &Path,
     telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
 ) -> HarnessResult<SessionRuntimeBinding> {
     scripted_code_mode_runtime_binding_with_extensions(
@@ -1265,7 +1264,6 @@ pub fn scripted_code_mode_runtime_binding(
         controller,
         script,
         cursor,
-        sidecar,
         telemetry,
         Vec::new(),
     )

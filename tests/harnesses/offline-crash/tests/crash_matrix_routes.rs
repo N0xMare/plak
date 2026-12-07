@@ -132,7 +132,7 @@ enum Scenario {
     Decision,
     /// Two quiescent turns and then a manual fold through the summary binding.
     Fold,
-    /// A real Code Mode attachment: the model emits a cell, the sidecar runs it.
+    /// A real Code Mode attachment: the model emits a cell, the in-process engine runs it.
     CodeMode,
 }
 
@@ -172,7 +172,6 @@ struct ChildCommand {
     state: PathBuf,
     reply: PathBuf,
     marker: PathBuf,
-    sidecar: Option<PathBuf>,
 }
 
 /// What a child writes back, fsynced, as its last act.
@@ -445,20 +444,13 @@ fn main_binding(
     let controller = BoundaryController::quiet_from_evidence_path(boundary, &command.evidence)?;
     let script = script_for(command.scenario, &command.workspace)?;
     match command.scenario {
-        Scenario::CodeMode => {
-            let sidecar = command
-                .sidecar
-                .as_ref()
-                .ok_or("the Code Mode scenario needs a sidecar path")?;
-            scripted_code_mode_runtime_binding(
-                &command.workspace,
-                controller,
-                script,
-                Arc::clone(cursor),
-                sidecar,
-                None,
-            )
-        }
+        Scenario::CodeMode => scripted_code_mode_runtime_binding(
+            &command.workspace,
+            controller,
+            script,
+            Arc::clone(cursor),
+            None,
+        ),
         Scenario::ParallelEffects => scripted_runtime_binding_with_extensions(
             &command.workspace,
             controller.clone(),
@@ -919,14 +911,6 @@ impl Fixture {
         let root = tempfile::tempdir()?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
-        let sidecar = (scenario == Scenario::CodeMode)
-            .then(sidecar_path)
-            .flatten();
-        if scenario == Scenario::CodeMode && sidecar.is_none() {
-            return Err("PLAK_JS_HOST must name the built plakous-js-host \
-                        for code-mode crash fixtures"
-                .into());
-        }
         Ok(Self {
             command: ChildCommand {
                 mode: Mode::Run,
@@ -939,7 +923,6 @@ impl Fixture {
                 fold_evidence: root.path().join("fold-evidence.jsonl"),
                 state: root.path().join("locator.json"),
                 reply: root.path().join("reply.jsonl"),
-                sidecar,
             },
             root,
         })
@@ -951,11 +934,6 @@ impl Fixture {
             read_evidence(&self.command.fold_evidence)?,
         ))
     }
-}
-
-/// The JavaScript sidecar selected by the test invocation.
-fn sidecar_path() -> Option<PathBuf> {
-    std::env::var_os("PLAK_JS_HOST").map(PathBuf::from)
 }
 
 struct CrashChild {
@@ -2367,9 +2345,8 @@ fn pi_edit_and_write_in_one_turn_commit_canonical_apply_patch_and_lower_by_expos
 //
 // These cells drive `plakd agent` through the scripted offline model (the
 // `test-support` feature). The durability gate's workspace/all-features test
-// build prepares that binary and both sidecars and passes their artifact paths.
-// Standalone invocations must set `PLAK_TEST_BINARY` to a matching build
-// with both sidecars beside it. Cut points on this face are reached
+// build prepares that binary and passes its artifact path. Standalone
+// invocations must set `PLAK_TEST_BINARY` to a matching build. Cut points on this face are reached
 // through fsynced evidence rows, stream records and script stalls; the fold
 // and the effect-outcome interval have no deterministic hook on this face and
 // are covered in-process only.
@@ -2413,7 +2390,7 @@ impl FaceFixture {
         use std::os::unix::fs::PermissionsExt;
         let binary = plak_binary().ok_or(
             "no plakd binary with test hooks; run the gate or set PLAK_TEST_BINARY \
-             to a matching workspace test build with both sidecars",
+             to a matching workspace test build",
         )?;
         let root = tempfile::tempdir()?;
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;

@@ -2816,7 +2816,6 @@ async fn a_pilot_feed_projects_identically_at_every_page_boundary() -> TestResul
         controller,
         &plan,
         None,
-        None,
         Vec::new(),
     )?;
     let CompactSessionOutcome::Compacted { .. } = sessions

@@ -53,7 +53,6 @@ pub struct ProductOpenRouterSpec {
     /// Where the evaluator workers a local composition dispatches into are
     /// installed. The binder asks through the composition's locator port;
     /// the product supplies installation paths.
-    pub sidecars: Arc<dyn plakous::tools::SidecarLocator>,
     /// The product home whose instructions the profile enrolls, when there is
     /// one. The binder reads nothing else out of it.
     pub product_home: Option<PathBuf>,
@@ -737,7 +736,6 @@ fn openrouter_runtime_binding(
             runner_services: spec.runner_services.clone(),
             job_config: spec.job_config,
             account: spec.account.clone(),
-            sidecars: spec.sidecars.as_ref(),
             product_home: spec.product_home.as_deref(),
             literal_model: &spec.literal_model,
             effort: spec.effort,

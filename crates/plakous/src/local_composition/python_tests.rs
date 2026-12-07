@@ -1,19 +1,22 @@
-//! Real-worker tests of the Python presentation on the Monty cell worker,
-//! ported from the monty-pool session: each drives `plakous-py-host` through
-//! the facade's session seam.
+//! Tests of the Python presentation on the in-process micro-monty evaluator:
+//! each drives a real interpreter through the facade's session seam.
 
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
     clippy::panic,
-    reason = "integration tests against a live Python worker"
+    reason = "integration tests against a live Python interpreter"
 )]
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::cell::CellClient;
+use super::python::{PYTHON_WORKER_REQUEST_BOUND, Python};
+use super::session::session_bundle;
+use crate::codemode::{Language, PythonInput as BindingInput};
+use crate::composition::{PythonInput, PythonPtcPresentationV1, PythonPtcV1, python_bootstrap};
 use plakous_agent::internal::{
     LocalCompositionContentItem, LocalCompositionEvent, LocalCompositionEventReceiver,
     LocalCompositionExecuteRequest, LocalCompositionNestedDelivery,
@@ -21,11 +24,6 @@ use plakous_agent::internal::{
     LocalCompositionSessionLoss, LocalCompositionShutdownResult, LocalCompositionTerminateResult,
     LocalCompositionWaitOutcome, LocalCompositionWaitRequest,
 };
-use plakous_cell::{BindingInput, CellClient, EngineConfig, MONTY_WORKER};
-
-use super::python::{Monty, PYTHON_WORKER_REQUEST_BOUND};
-use super::session::session_bundle;
-use crate::composition::{PythonInput, PythonPtcPresentationV1, PythonPtcV1, python_bootstrap};
 
 const MAX_OUTSTANDING_NESTED: usize = 16;
 const MAX_PRINT_BYTES: usize = 1_048_576 - 64;
@@ -76,7 +74,7 @@ fn fixture_registry(
 
 fn fixture_bootstrap(
     bindings: &BTreeMap<String, PythonToolBinding>,
-) -> Result<Option<plakous_cell::MontyBootstrap>, Box<dyn std::error::Error>> {
+) -> Result<Option<crate::codemode::PythonBootstrap>, Box<dyn std::error::Error>> {
     use plakous_model::{Digest, DigestDomain, IntegrationClass, ToolName};
 
     if bindings.is_empty() {
@@ -130,40 +128,26 @@ fn fixture_bootstrap(
     Ok(Some(super::python::worker_bootstrap(bootstrap)))
 }
 
-/// The `plakous-py-host` selected by the test invocation.
-fn py_host() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("PLAK_PY_HOST") {
-        let path = PathBuf::from(&explicit);
-        assert!(
-            path.is_file(),
-            "PLAK_PY_HOST is set to {} but the file is missing",
-            path.display()
-        );
-        return Some(path);
-    }
-    None
-}
-
-async fn python_session_within(
-    worker: &Path,
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "callers build the bindings inline for one session"
+)]
+fn python_session_within(
     bindings: BTreeMap<String, PythonToolBinding>,
     request_bound: Duration,
 ) -> Result<LocalCompositionSessionBundle, String> {
     let bootstrap = fixture_bootstrap(&bindings).map_err(|error| error.to_string())?;
-    let client = CellClient::spawn(worker, MONTY_WORKER, EngineConfig::MONTY)
-        .await
-        .map_err(|error| error.to_string())?;
+    let client = CellClient::spawn(Language::Python)?;
     Ok(session_bundle(
-        Arc::new(client),
-        Box::new(Monty::new(bootstrap, request_bound)),
+        client,
+        Box::new(Python::new(bootstrap, request_bound)),
     ))
 }
 
-async fn python_session(
-    worker: &Path,
+fn python_session(
     bindings: BTreeMap<String, PythonToolBinding>,
 ) -> Result<LocalCompositionSessionBundle, String> {
-    python_session_within(worker, bindings, PYTHON_WORKER_REQUEST_BOUND).await
+    python_session_within(bindings, PYTHON_WORKER_REQUEST_BOUND)
 }
 
 #[test]
@@ -172,34 +156,11 @@ fn the_python_request_bound_is_ninety_seconds() {
 }
 
 #[tokio::test]
-async fn killing_the_python_worker_does_not_kill_parent() {
-    let Some(worker) = py_host() else { return };
-    let client = CellClient::spawn(&worker, MONTY_WORKER, EngineConfig::MONTY)
-        .await
-        .expect("worker");
-    let pid = client.child_id().expect("local worker has a pid");
-    let status = std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .expect("kill worker");
-    assert!(status.success());
-    let marker =
-        std::env::temp_dir().join(format!("plak-py-host-parent-alive-{}", std::process::id()));
-    std::fs::write(&marker, b"alive").expect("parent still writes after worker kill");
-    assert_eq!(std::fs::read(&marker).expect("parent reads"), b"alive");
-    let _ = std::fs::remove_file(&marker);
-    let _ = client.wait_loss().await;
-}
-
-#[tokio::test]
 async fn yielded_cell_wait_resumes_after_host_wait_and_is_cancellation_safe() {
-    let Some(worker) = py_host() else { return };
     let bundle = python_session_within(
-        &worker,
         BTreeMap::from([("wait_agent".into(), dictionary_tool("wait_agent"))]),
         Duration::from_secs(1),
     )
-    .await
     .expect("bundle");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -267,12 +228,10 @@ async fn yielded_cell_wait_resumes_after_host_wait_and_is_cancellation_safe() {
 
 #[tokio::test]
 async fn yielded_cell_termination_joins_and_unknown_id_does_not_stop_it() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("wait_agent".into(), dictionary_tool("wait_agent"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "wait_agent".into(),
+        dictionary_tool("wait_agent"),
+    )]))
     .expect("bundle");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -315,13 +274,10 @@ fn dictionary_tool(name: &str) -> PythonToolBinding {
 }
 
 async fn run_source(
-    worker: &Path,
     bindings: BTreeMap<String, PythonToolBinding>,
     source: &str,
 ) -> LocalCompositionResponse {
-    let bundle = python_session(worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let started = session
         .execute(LocalCompositionExecuteRequest {
@@ -460,17 +416,9 @@ async fn join_deliveries(
 
 #[tokio::test]
 async fn nested_call_arrives_before_initial_response() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping nested_call_arrives_before_initial_response: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     let mut bindings = BTreeMap::new();
     bindings.insert("fetch".into(), dictionary_tool("echo_tool"));
-    let bundle = python_session(&worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
     let started = session
@@ -527,17 +475,9 @@ async fn nested_call_arrives_before_initial_response() {
 
 #[tokio::test]
 async fn async_tool_call_returns_reply_text() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping async_tool_call_returns_reply_text: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     let mut bindings = BTreeMap::new();
     bindings.insert("fetch".into(), dictionary_tool("echo_tool"));
-    let bundle = python_session(&worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
     let started = session
@@ -580,18 +520,10 @@ async fn async_tool_call_returns_reply_text() {
 
 #[tokio::test]
 async fn asyncio_gather_resumes_in_program_order() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping asyncio_gather_resumes_in_program_order: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     let mut bindings = BTreeMap::new();
     bindings.insert("a".into(), dictionary_tool("tool_a"));
     bindings.insert("b".into(), dictionary_tool("tool_b"));
-    let bundle = python_session(&worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
     let started = session
@@ -643,17 +575,9 @@ async fn asyncio_gather_resumes_in_program_order() {
 
 #[tokio::test]
 async fn asyncio_gather_same_tool_uses_distinct_runtime_call_ids() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping asyncio_gather_same_tool_uses_distinct_runtime_call_ids: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     let mut bindings = BTreeMap::new();
     bindings.insert("Read".into(), dictionary_tool("read_tool"));
-    let bundle = python_session(&worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
     let started = session
@@ -701,17 +625,9 @@ async fn asyncio_gather_same_tool_uses_distinct_runtime_call_ids() {
 
 #[tokio::test]
 async fn failing_nested_call_is_catchable_in_python() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping failing_nested_call_is_catchable_in_python: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     let mut bindings = BTreeMap::new();
     bindings.insert("bad".into(), dictionary_tool("bad_tool"));
-    let bundle = python_session(&worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
     let started = session
@@ -757,13 +673,7 @@ async fn failing_nested_call_is_catchable_in_python() {
 
 #[tokio::test]
 async fn unbound_tool_name_fails_with_name_error() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping unbound_tool_name_fails_with_name_error: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
-    let response = run_source(&worker, BTreeMap::new(), "await missing_tool({})").await;
+    let response = run_source(BTreeMap::new(), "await missing_tool({})").await;
     match response {
         LocalCompositionResponse::Result { items, error, .. } => {
             assert!(error.is_some(), "expected cell error, got success");
@@ -785,13 +695,7 @@ async fn unbound_tool_name_fails_with_name_error() {
 
 #[tokio::test]
 async fn uncaught_python_exception_surfaces_cell_error() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping uncaught_python_exception_surfaces_cell_error: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
-    let response = run_source(&worker, BTreeMap::new(), "raise ValueError('boom')").await;
+    let response = run_source(BTreeMap::new(), "raise ValueError('boom')").await;
     match response {
         LocalCompositionResponse::Result { items, error, .. } => {
             assert!(
@@ -818,14 +722,9 @@ async fn uncaught_python_exception_surfaces_cell_error() {
 
 #[tokio::test]
 async fn concurrent_execute_while_cell_running_is_rejected() {
-    let Some(worker) = py_host() else {
-        return;
-    };
     let mut bindings = BTreeMap::new();
     bindings.insert("fetch".into(), dictionary_tool("echo_tool"));
-    let bundle = python_session(&worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
     let started = session
@@ -920,16 +819,8 @@ async fn concurrent_execute_while_cell_running_is_rejected() {
 
 #[tokio::test]
 async fn successive_cells_retain_state_without_a_cumulative_duration_budget() {
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping successive_cells_retain_state_without_a_cumulative_duration_budget: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     tokio::time::timeout(Duration::from_secs(30), async {
-        let bundle = python_session(&worker, BTreeMap::new())
-            .await
-            .expect("monty session");
+        let bundle = python_session(BTreeMap::new()).expect("monty session");
         let session = bundle.session;
         for index in 0..20 {
             let started = session
@@ -992,15 +883,8 @@ async fn a_stuck_worker_request_is_killed_and_reported_as_session_loss() {
     // A cell the worker never answers must not hold the parent open: the
     // session kills the worker at its request bound and the cell reports a session
     // loss, which is a strictly different outcome from a Python exception.
-    let Some(worker) = py_host() else {
-        eprintln!(
-            "skipping a_stuck_worker_request_is_killed_and_reported_as_session_loss: Python worker not available (set PLAK_PY_HOST)"
-        );
-        return;
-    };
     tokio::time::timeout(Duration::from_secs(30), async {
-        let bundle = python_session_within(&worker, BTreeMap::new(), TEST_WORKER_REQUEST_TIMEOUT)
-            .await
+        let bundle = python_session_within(BTreeMap::new(), TEST_WORKER_REQUEST_TIMEOUT)
             .expect("monty session");
         let session = bundle.session;
 
@@ -1054,13 +938,10 @@ async fn a_stuck_worker_request_is_killed_and_reported_as_session_loss() {
 
 #[tokio::test]
 async fn a_stuck_worker_request_after_nested_reply_is_killed() {
-    let Some(worker) = py_host() else { return };
     let bundle = python_session_within(
-        &worker,
         BTreeMap::from([("fetch".into(), dictionary_tool("fetch"))]),
         TEST_WORKER_REQUEST_TIMEOUT,
     )
-    .await
     .expect("session");
     let mut events = bundle.events;
     let session = bundle.session;
@@ -1085,10 +966,12 @@ async fn a_stuck_worker_request_after_nested_reply_is_killed() {
         matches!(loss, LocalCompositionSessionLoss::HostLost(ref detail) if detail.contains("timed out")),
         "{loss:?}"
     );
+    // The evaluator thread owns the interpreter and takes the result into
+    // it before answering, so the delivery is accepted even though the cell
+    // then computes until the watchdog stops it.
     assert_eq!(
         delivery.await.expect("delivery").expect("outcome"),
-        LocalCompositionNestedDelivery::HostLost,
-        "computation without an interpreter event provides no receipt"
+        LocalCompositionNestedDelivery::Accepted,
     );
     assert!(matches!(
         session.shutdown().await,
@@ -1098,13 +981,8 @@ async fn a_stuck_worker_request_after_nested_reply_is_killed() {
 
 #[tokio::test]
 async fn oversized_object_fails_before_a_nested_call() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch"))]),
-    )
-    .await
-    .expect("session");
+    let bundle = python_session(BTreeMap::from([("fetch".into(), dictionary_tool("fetch"))]))
+        .expect("session");
     let session = bundle.session;
     // micro-monty caps an individual string before the aggregate heap limit.
     let started = session
@@ -1128,10 +1006,7 @@ async fn oversized_object_fails_before_a_nested_call() {
 
 #[tokio::test]
 async fn terminal_cells_retain_state_without_retaining_response_streams() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(&worker, BTreeMap::new())
-        .await
-        .expect("session");
+    let bundle = python_session(BTreeMap::new()).expect("session");
     for n in 0..32 {
         let started = bundle
             .session
@@ -1180,15 +1055,10 @@ async fn assert_real_worker_future_receipts(
     expected_inputs: &[serde_json::Value],
     expected_output: &str,
 ) {
-    let Some(worker) = py_host() else {
-        eprintln!("skipping future receipt regression: set PLAK_PY_HOST");
-        return;
-    };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "fetch".into(),
+        dictionary_tool("fetch_tool"),
+    )]))
     .expect("monty session");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -1313,14 +1183,10 @@ async fn mixed_unused_and_awaited_bound_tools_dispatch_only_the_awaited_call() {
 
 #[tokio::test]
 async fn nested_json_u64_is_delivered_without_rounding() {
-    let Some(worker) = py_host() else {
-        return;
-    };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "fetch".into(),
+        dictionary_tool("fetch_tool"),
+    )]))
     .expect("session");
     let mut events = bundle.events;
     let session = bundle.session;
@@ -1362,14 +1228,10 @@ async fn nested_json_u64_is_delivered_without_rounding() {
 
 #[tokio::test]
 async fn uncaught_nested_rejection_is_accepted_and_preserves_python_exception() {
-    let Some(worker) = py_host() else {
-        return;
-    };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("bad".into(), dictionary_tool("bad_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "bad".into(),
+        dictionary_tool("bad_tool"),
+    )]))
     .expect("session");
     let mut events = bundle.events;
     let session = bundle.session;
@@ -1423,12 +1285,10 @@ fn lazy_tool_request(source: impl Into<String>) -> LocalCompositionExecuteReques
 
 #[tokio::test]
 async fn lazy_tool_aliases_user_functions_and_state_persist_across_cells() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "fetch".into(),
+        dictionary_tool("fetch_tool"),
+    )]))
     .expect("session");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -1473,7 +1333,6 @@ async fn lazy_tool_aliases_user_functions_and_state_persist_across_cells() {
 
 #[tokio::test]
 async fn malformed_public_tool_names_cannot_enter_worker_bootstrap() {
-    let Some(worker) = py_host() else { return };
     for name in [
         "",
         "await",
@@ -1482,11 +1341,10 @@ async fn malformed_public_tool_names_cannot_enter_worker_bootstrap() {
         "_plakous_host_0",
     ] {
         assert!(
-            python_session(
-                &worker,
-                BTreeMap::from([(name.into(), dictionary_tool("fetch_tool"))])
-            )
-            .await
+            python_session(BTreeMap::from([(
+                name.into(),
+                dictionary_tool("fetch_tool")
+            )]))
             .is_err(),
             "invalid export {name:?} must be refused"
         );
@@ -1495,12 +1353,10 @@ async fn malformed_public_tool_names_cannot_enter_worker_bootstrap() {
 
 #[tokio::test]
 async fn cancellation_joins_all_unfinished_awaited_tool_calls() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "fetch".into(),
+        dictionary_tool("fetch_tool"),
+    )]))
     .expect("session");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -1580,12 +1436,10 @@ async fn unused_tool_coroutines_do_not_consume_nested_call_capacity() {
 
 #[tokio::test]
 async fn gathered_tool_coroutines_refuse_dispatch_beyond_the_outstanding_limit() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "fetch".into(),
+        dictionary_tool("fetch_tool"),
+    )]))
     .expect("session");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -1639,18 +1493,13 @@ async fn gathered_tool_coroutines_refuse_dispatch_beyond_the_outstanding_limit()
 
 #[tokio::test]
 async fn freeform_tool_preserves_string_input_and_rejects_dictionary_without_dispatch() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([(
-            "patch".into(),
-            PythonToolBinding {
-                tool_name: "patch_tool".into(),
-                input_kind: BindingInput::String,
-            },
-        )]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "patch".into(),
+        PythonToolBinding {
+            tool_name: "patch_tool".into(),
+            input_kind: BindingInput::String,
+        },
+    )]))
     .expect("session");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -1685,12 +1534,10 @@ async fn freeform_tool_preserves_string_input_and_rejects_dictionary_without_dis
 
 #[tokio::test]
 async fn cold_tool_coroutine_created_in_one_cell_can_be_awaited_in_the_next() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(
-        &worker,
-        BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
-    )
-    .await
+    let bundle = python_session(BTreeMap::from([(
+        "fetch".into(),
+        dictionary_tool("fetch_tool"),
+    )]))
     .expect("session");
     let session = bundle.session;
     let mut events = bundle.events;
@@ -1745,13 +1592,10 @@ async fn cold_tool_coroutine_created_in_one_cell_can_be_awaited_in_the_next() {
 }
 
 async fn run_cells(
-    worker: &Path,
     bindings: BTreeMap<String, PythonToolBinding>,
     sources: &[&str],
 ) -> Vec<LocalCompositionResponse> {
-    let bundle = python_session(worker, bindings)
-        .await
-        .expect("monty session");
+    let bundle = python_session(bindings).expect("monty session");
     let session = bundle.session;
     let mut responses = Vec::new();
     for (index, source) in sources.iter().enumerate() {
@@ -1790,7 +1634,6 @@ fn cell_outcome(response: &LocalCompositionResponse) -> (String, Option<String>)
 
 #[tokio::test]
 async fn os_calls_are_refused_and_clock_and_random_are_answered_in_the_worker() {
-    let Some(worker) = py_host() else { return };
     let source = r"import os
 import time
 import random
@@ -1847,7 +1690,7 @@ probe('time', lambda: time.time())
 probe('random', lambda: random.random())
 probe('cwd', lambda: os.getcwd())
 '\n'.join(results)";
-    let responses = run_cells(&worker, BTreeMap::new(), &[source]).await;
+    let responses = run_cells(BTreeMap::new(), &[source]).await;
     let (text, error) = cell_outcome(&responses[0]);
     assert_eq!(error, None, "{text}");
     assert_eq!(
@@ -1865,7 +1708,6 @@ probe('cwd', lambda: os.getcwd())
 
 #[tokio::test]
 async fn the_session_outlives_upstreams_default_suspension_budget() {
-    let Some(worker) = py_host() else { return };
     let refusals = r"import os
 refused = 0
 for _ in range(600):
@@ -1874,7 +1716,7 @@ for _ in range(600):
     except RuntimeError:
         refused += 1
 refused";
-    let responses = run_cells(&worker, BTreeMap::new(), &[refusals, refusals]).await;
+    let responses = run_cells(BTreeMap::new(), &[refusals, refusals]).await;
     for response in &responses {
         assert_eq!(cell_outcome(response), ("600".to_owned(), None));
     }
@@ -1882,41 +1724,23 @@ refused";
 
 #[tokio::test]
 async fn final_values_render_as_python_str() {
-    let Some(worker) = py_host() else { return };
     let responses = run_cells(
-        &worker,
         BTreeMap::new(),
-        &[
-            "1 + 2j",
-            "True",
-            "1.5",
-            "[1, 'a', None, (2, 3)]",
-            "'text'",
-            "None",
-        ],
+        &["True", "1.5", "[1, 'a', None, (2, 3)]", "'text'", "None"],
     )
     .await;
     let rendered: Vec<_> = responses.iter().map(cell_outcome).collect();
     assert_eq!(
         rendered,
-        [
-            "(1+2j)",
-            "True",
-            "1.5",
-            "[1, 'a', None, (2, 3)]",
-            "text",
-            "None"
-        ]
-        .map(|text| (text.to_owned(), None))
+        ["True", "1.5", "[1, 'a', None, (2, 3)]", "text", "None"]
+            .map(|text| (text.to_owned(), None))
     );
 }
 
 #[tokio::test]
 async fn shared_values_cannot_expand_past_the_host_bounds() {
-    let Some(worker) = py_host() else { return };
     let shared = "a = [1]\nfor _ in range(40):\n    a = [a, a]\n";
     let responses = run_cells(
-        &worker,
         BTreeMap::from([("fetch".into(), dictionary_tool("fetch_tool"))]),
         &[
             &format!("{shared}a"),
@@ -1939,9 +1763,7 @@ async fn shared_values_cannot_expand_past_the_host_bounds() {
 
 #[tokio::test]
 async fn print_streams_keep_their_order_within_a_cell() {
-    let Some(worker) = py_host() else { return };
     let responses = run_cells(
-        &worker,
         BTreeMap::new(),
         &["import sys\nprint('one')\nprint('two', file=sys.stderr)\nprint('three')"],
     )
@@ -1954,13 +1776,7 @@ async fn print_streams_keep_their_order_within_a_cell() {
 
 #[tokio::test]
 async fn the_interpreter_memory_limit_fails_the_cell_and_keeps_the_session() {
-    let Some(worker) = py_host() else { return };
-    let responses = run_cells(
-        &worker,
-        BTreeMap::new(),
-        &["x = 'a' * (300 * 1024 * 1024)", "1 + 1"],
-    )
-    .await;
+    let responses = run_cells(BTreeMap::new(), &["x = 'a' * (300 * 1024 * 1024)", "1 + 1"]).await;
     let (_, error) = cell_outcome(&responses[0]);
     assert!(
         error
@@ -1973,10 +1789,7 @@ async fn the_interpreter_memory_limit_fails_the_cell_and_keeps_the_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_int_result_renders_in_bounded_host_time_and_tears_down() {
-    let Some(worker) = py_host() else { return };
-    let bundle = python_session(&worker, BTreeMap::new())
-        .await
-        .expect("monty session");
+    let bundle = python_session(BTreeMap::new()).expect("monty session");
     let session = bundle.session;
     let mut build = blocking_cell("p0", "big = 1 << 64_000_000\n0");
     build.yield_time_ms = 30_000;

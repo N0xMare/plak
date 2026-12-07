@@ -18,12 +18,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator-api2"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -240,12 +234,6 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
-
-[[package]]
-name = "cap"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f125eb85b84a24c36b02ed1d22c9dd8632f53b3cde6e4d23512f94021030003"
 
 [[package]]
 name = "cc"
@@ -859,8 +847,6 @@ version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash",
 ]
 
@@ -1331,28 +1317,15 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "micro-monty"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e64e40ccfeb75872dc48e20cb02a9708cda49fe2e233dbe2898024522b90c757"
-dependencies = [
- "mm-compile 0.0.3",
- "mm-core 0.0.3",
- "mm-engine 0.0.3",
- "mm-parse 0.0.3",
- "mm-stdlib 0.0.3",
-]
-
-[[package]]
-name = "micro-monty"
 version = "0.0.4"
 source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
 dependencies = [
- "mm-compile 0.0.4",
- "mm-core 0.0.4",
- "mm-engine 0.0.4",
+ "mm-compile",
+ "mm-core",
+ "mm-engine",
  "mm-natives",
- "mm-parse 0.0.4",
- "mm-stdlib 0.0.4",
+ "mm-parse",
+ "mm-stdlib",
 ]
 
 [[package]]
@@ -1394,20 +1367,8 @@ dependencies = [
 
 [[package]]
 name = "mm-compile"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e693a20aa0f9230cb3c63fe98856443016bb83a21ba59c64ebc34e7caf29e4f2"
-
-[[package]]
-name = "mm-compile"
 version = "0.0.4"
 source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
-
-[[package]]
-name = "mm-core"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcf5dff0e3e2959f6dc1a842d459eb57919a2be5e429a3ace98e78c3097690d8"
 
 [[package]]
 name = "mm-core"
@@ -1416,23 +1377,12 @@ source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bd
 
 [[package]]
 name = "mm-engine"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a248fc77a6c02f713e85ff62bc116fa31ae388dd7b1435b8aac97a63c32a65e"
-dependencies = [
- "mm-compile 0.0.3",
- "mm-core 0.0.3",
- "mm-parse 0.0.3",
-]
-
-[[package]]
-name = "mm-engine"
 version = "0.0.4"
 source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
 dependencies = [
- "mm-compile 0.0.4",
- "mm-core 0.0.4",
- "mm-parse 0.0.4",
+ "mm-compile",
+ "mm-core",
+ "mm-parse",
 ]
 
 [[package]]
@@ -1440,19 +1390,10 @@ name = "mm-natives"
 version = "0.0.4"
 source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
 dependencies = [
- "mm-compile 0.0.4",
- "mm-core 0.0.4",
- "mm-engine 0.0.4",
- "mm-parse 0.0.4",
-]
-
-[[package]]
-name = "mm-parse"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c397da6448dfa3af69b98c9407690539196fab011d7c88b0379ca69317b230"
-dependencies = [
- "mm-compile 0.0.3",
+ "mm-compile",
+ "mm-core",
+ "mm-engine",
+ "mm-parse",
 ]
 
 [[package]]
@@ -1460,18 +1401,7 @@ name = "mm-parse"
 version = "0.0.4"
 source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
 dependencies = [
- "mm-compile 0.0.4",
-]
-
-[[package]]
-name = "mm-stdlib"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ea374ef8ff6eacb8190660b16ebcea02f63191f9481fce045fe9ae2711f1471"
-dependencies = [
- "mm-compile 0.0.3",
- "mm-engine 0.0.3",
- "mm-parse 0.0.3",
+ "mm-compile",
 ]
 
 [[package]]
@@ -1479,10 +1409,10 @@ name = "mm-stdlib"
 version = "0.0.4"
 source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
 dependencies = [
- "mm-compile 0.0.4",
- "mm-engine 0.0.4",
+ "mm-compile",
+ "mm-engine",
  "mm-natives",
- "mm-parse 0.0.4",
+ "mm-parse",
 ]
 
 [[package]]
@@ -1824,10 +1754,9 @@ dependencies = [
  "htmd",
  "js-sys",
  "libsqlite3-sys",
- "micro-monty 0.0.4",
+ "micro-monty",
  "nix",
  "plakous-agent",
- "plakous-cell",
  "plakous-codex-code-mode-protocol",
  "plakous-model",
  "plakous-providers",
@@ -1877,17 +1806,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-cell"
-version = "0.0.5"
-dependencies = [
- "nix",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "plakous-codex-code-mode-protocol"
 version = "0.153.3"
 dependencies = [
@@ -1916,19 +1834,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
-]
-
-[[package]]
-name = "plakous-js-runtime"
-version = "0.0.5"
-dependencies = [
- "nix",
- "plakous-cell",
- "rquickjs",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -2037,18 +1942,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zeroize",
-]
-
-[[package]]
-name = "plakous-py-worker"
-version = "0.0.5"
-dependencies = [
- "cap",
- "micro-monty 0.0.3",
- "plakous-cell",
- "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -2384,15 +2277,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "relative-path"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2a073568cd8b9c4825429d3e9fc5f52851b4f97cc1348800689408921e6b8f8"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2437,35 +2321,6 @@ dependencies = [
  "tower-service",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "rquickjs"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e04e4eedfb060b503b5f0a2644abb890b0b3620d3fb674f9455f230014964e4"
-dependencies = [
- "rquickjs-core",
-]
-
-[[package]]
-name = "rquickjs-core"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16e4f499ac5b943d97ee6dbc44f23c2c10426f420f7d2f1793d6318911b6608c"
-dependencies = [
- "hashbrown",
- "relative-path",
- "rquickjs-sys",
-]
-
-[[package]]
-name = "rquickjs-sys"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a13ac243b86a74120814ef7e9e30ad5a2c1199b7b9963b1cf7c84e4cdc1cad99"
-dependencies = [
- "cc",
 ]
 
 [[package]]

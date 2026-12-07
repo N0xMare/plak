@@ -150,7 +150,6 @@ pub(crate) async fn platform_binding(
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
         product_home: None,
         literal_model: model,
         effort: Some(ReasoningEffort::Low),
@@ -353,7 +352,6 @@ async fn openai_product_tools_preserve_optional_schemas_on_production_wire() {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
         product_home: None,
         literal_model: "gpt-5.6-luna",
         effort: Some(ReasoningEffort::Low),
@@ -441,9 +439,6 @@ async fn openai_product_tools_preserve_optional_schemas_on_production_wire() {
 #[tokio::test]
 async fn openai_api_native_ptc_wire_is_code_mode_without_the_codex_costume() {
     let directory = tempfile::tempdir().unwrap();
-    let worker = directory.path().join("uninvoked-worker");
-    std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-    let workers = FixtureWorkers(worker);
     let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let provider = PlatformProvider::OpenAi;
     let composition = api_composition(
@@ -457,7 +452,6 @@ async fn openai_api_native_ptc_wire_is_code_mode_without_the_codex_costume() {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &workers,
         product_home: None,
         literal_model: "gpt-5.6-luna",
         effort: Some(ReasoningEffort::Low),
@@ -574,7 +568,6 @@ async fn production_api_sessions_compact_once_and_reopen_with_original_configura
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
             account: provider.account().parse().unwrap(),
-            sidecars: &NoWorkers,
             product_home: None,
             literal_model: model,
             effort: Some(ReasoningEffort::Low),
@@ -746,7 +739,6 @@ async fn completed_compaction_recovers_after_reconstructing_fresh_model_without_
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: provider.account().parse().unwrap(),
-        sidecars: &NoWorkers,
         product_home: None,
         literal_model: "claude-sonnet-5",
         effort: Some(ReasoningEffort::Low),
@@ -940,7 +932,6 @@ async fn api_working_window_is_measured_in_provider_tokens() {
                 runner_services: None,
                 job_config: plakous::tools::JobConfig::default(),
                 account: provider.account().parse().unwrap(),
-                sidecars: &NoWorkers,
                 product_home: None,
                 literal_model: model,
                 effort: Some(ReasoningEffort::Low),
@@ -1081,7 +1072,6 @@ async fn explicit_none_effort_is_reconstructed_and_sent_on_the_api_wire() {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
             account: provider.account().parse().unwrap(),
-            sidecars: &NoWorkers,
             product_home: None,
             literal_model: model,
             effort: Some(reconstructed),

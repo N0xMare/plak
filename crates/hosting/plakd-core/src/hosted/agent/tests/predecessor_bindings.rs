@@ -139,7 +139,7 @@ fn native_direct_runtime(
 }
 
 #[tokio::test]
-async fn predecessor_sealed_sessions_reopen_exactly() -> Result<(), Box<dyn std::error::Error>> {
+async fn predecessor_sealed_sessions_reopen_exactly_or_refuse_retired_evaluators() -> Result<(), Box<dyn std::error::Error>> {
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hosted/fixtures/predecessor-bindings");
     let manifest: serde_json::Value =
@@ -187,6 +187,10 @@ async fn predecessor_sealed_sessions_reopen_exactly() -> Result<(), Box<dyn std:
             .find(|composition| composition.as_str() == name)
             .unwrap()
         });
+        // Code Mode sessions recorded the retired sidecar evaluators; they are
+        // refused before any dispatch instead of reopening on another engine.
+        let code_mode =
+            composition.is_some_and(|composition| composition != CompositionSelection::Direct);
         let runtime = if case["production_native"] == true {
             let provider = match case["native_provider"].as_str() {
                 Some("codex") => NativeProvider::Codex,
@@ -195,12 +199,22 @@ async fn predecessor_sealed_sessions_reopen_exactly() -> Result<(), Box<dyn std:
                 _ if composition == Some(CompositionSelection::NativePtc) => NativeProvider::Codex,
                 _ => NativeProvider::Claude,
             };
-            let roots = ProductStateRoots::with_doubles(
+            let roots = match ProductStateRoots::with_doubles(
                 directory.path().join(authority),
                 directory.path().join("state"),
             )
             .for_exact_reopen(&sessions, locator)
-            .await?;
+            .await
+            {
+                Err(error) if code_mode => {
+                    assert!(
+                        error.to_string().contains("incompatible"),
+                        "{authority}: {error}"
+                    );
+                    continue;
+                }
+                roots => roots?,
+            };
             Box::pin(production_predecessor_runtime_for(
                 roots,
                 authority,
@@ -235,8 +249,18 @@ async fn predecessor_sealed_sessions_reopen_exactly() -> Result<(), Box<dyn std:
                 locator,
                 runtime,
             ))
-            .await
-            .map_err(|error| format!("{authority}: {error}"))?;
+            .await;
+        let opened = match opened {
+            Err(error) if code_mode => {
+                assert!(
+                    error.to_string().contains("incompatible build"),
+                    "{authority}: {error}"
+                );
+                continue;
+            }
+            opened => opened.map_err(|error| format!("{authority}: {error}"))?,
+        };
+        assert!(!code_mode, "{authority}: a sidecar-era Code Mode session reopened");
         let OpenSessionOutcome::Opened { session, .. } = opened else {
             panic!("predecessor exact open: {authority}");
         };

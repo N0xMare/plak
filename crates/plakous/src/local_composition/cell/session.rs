@@ -2,14 +2,14 @@
 //! buffers, observation by window, nested-call correlation and the retained
 //! `store` map. A session runs one cell at a time.
 //!
-//! Two observation modes exist. An engine-parked cell (`QuickJS`) stops at
-//! each yield until the host resumes it. A host-window cell (Monty) keeps
+//! Two observation modes exist. An engine-parked cell (JavaScript) stops at
+//! each yield until the host resumes it. A host-window cell (Python) keeps
 //! running; an observation that ends before its terminal returns the output
-//! buffered so far, and a request bound kills a worker that computes without
-//! reaching a host-visible boundary.
+//! buffered so far, and a request bound stops an evaluator that computes
+//! without reaching a host-visible boundary.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     pin::Pin,
     sync::{
@@ -22,23 +22,21 @@ use std::{
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
-use crate::client::{CellClient, CellEvent, ChildProcessUsage, NestedDeliveryOutcome, WorkerStop};
-use crate::frame::encode_frame;
-use crate::protocol::{
-    CellOutcome, CellPrelude, CellValue, MAX_CELL_VALUE_DEPTH, OutputItem, json_depth,
-};
+use super::client::{CellClient, CellEvent, NestedDeliveryOutcome};
+use super::{CellOutcome, CellPrelude, CellStopReason, CellValue, MAX_RETAINED_BYTES, OutputItem};
+use crate::codemode::{MAX_CELL_VALUE_DEPTH, json_depth};
 
 mod parked;
 use parked::{ParkedCell, observe_parked};
 
 /// Output a cell may buffer before its next observation.
-pub const MAX_COLLECTED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_COLLECTED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 /// Output items a cell may buffer before its next observation.
-pub const MAX_COLLECTED_OUTPUT_ITEMS: usize = 4096;
+pub(crate) const MAX_COLLECTED_OUTPUT_ITEMS: usize = 4096;
 
 /// How a session observes its running cell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObservationMode {
+pub(crate) enum ObservationMode {
     /// The worker parks the cell at each yield until the host resumes it.
     EngineParked,
     /// The cell keeps running between observations. `request_bound` limits
@@ -59,7 +57,7 @@ pub enum ObservationMode {
 
 /// What an observation of a cell returns.
 #[derive(Clone, Debug, PartialEq)]
-pub enum CellResponse {
+pub(crate) enum CellResponse {
     /// The cell parked; it continues on the next observation.
     Yielded {
         /// Parked cell identity.
@@ -79,19 +77,19 @@ pub enum CellResponse {
 }
 
 /// An observation's answer, or the loss that ended the cell.
-pub type CellCompletion = Result<CellResponse, String>;
+pub(crate) type CellCompletion = Result<CellResponse, String>;
 
 /// A started cell and its first observation.
-pub struct StartedCell {
+pub(crate) struct StartedCell {
     /// Host-assigned cell identity.
-    pub cell: u64,
+    pub(crate) cell: u64,
     /// First observation; dropping it does not cancel execution.
-    pub initial: Pin<Box<dyn Future<Output = CellCompletion> + Send>>,
+    pub(crate) initial: Pin<Box<dyn Future<Output = CellCompletion> + Send>>,
 }
 
 /// The answer to a later observation of a cell.
 #[derive(Clone, Debug, PartialEq)]
-pub enum WaitOutcome {
+pub(crate) enum WaitOutcome {
     /// An observation from the requested cell.
     Live(CellResponse),
     /// No such cell is running; `error` explains an id that is not a cell id.
@@ -104,7 +102,7 @@ pub enum WaitOutcome {
 }
 
 /// A request from the running cell that the owner must answer.
-pub enum CellSessionEvent {
+pub(crate) enum CellSessionEvent {
     /// A nested tool call requiring an exact correlated response.
     NestedCall {
         /// Owning cell identity.
@@ -133,11 +131,11 @@ type ParkedCells = Arc<Mutex<HashMap<u64, Arc<ParkedCell>>>>;
 type Windows = Arc<Mutex<HashMap<u64, Arc<WindowCell>>>>;
 
 /// The session's state; cheap to share with its event receiver.
-pub struct CellSession {
+pub(crate) struct CellSession {
     client: Arc<CellClient>,
     mode: ObservationMode,
     next_cell: AtomicU64,
-    stored: Arc<Mutex<HashMap<String, Value>>>,
+    stored: Arc<Mutex<BTreeMap<String, Value>>>,
     events_tx: mpsc::Sender<CellSessionEvent>,
     completions: ParkedCells,
     streams: ParkedCells,
@@ -147,13 +145,13 @@ pub struct CellSession {
 }
 
 /// The session's requests, in the order the cell made them.
-pub struct CellSessionEvents {
+pub(crate) struct CellSessionEvents {
     rx: mpsc::Receiver<CellSessionEvent>,
 }
 
 impl CellSessionEvents {
     /// The next request, or `None` once the session is gone.
-    pub async fn receive(&mut self) -> Option<CellSessionEvent> {
+    pub(crate) async fn receive(&mut self) -> Option<CellSessionEvent> {
         self.rx.recv().await
     }
 }
@@ -241,14 +239,14 @@ impl WindowCell {
 impl CellSession {
     /// A session over `client` and the receiver of its requests.
     #[must_use]
-    pub fn new(client: Arc<CellClient>, mode: ObservationMode) -> (Self, CellSessionEvents) {
+    pub(crate) fn new(client: Arc<CellClient>, mode: ObservationMode) -> (Self, CellSessionEvents) {
         let (events_tx, rx) = mpsc::channel(64);
         (
             Self {
                 client,
                 mode,
                 next_cell: AtomicU64::new(1),
-                stored: Arc::new(Mutex::new(HashMap::new())),
+                stored: Arc::new(Mutex::new(BTreeMap::new())),
                 events_tx,
                 completions: Arc::new(Mutex::new(HashMap::new())),
                 streams: Arc::new(Mutex::new(HashMap::new())),
@@ -263,22 +261,22 @@ impl CellSession {
     /// Whether a definite cell outcome cost this session its interpreter, so
     /// the owner must start a fresh one instead of reusing it.
     #[must_use]
-    pub fn generation_lost(&self) -> bool {
+    pub(crate) fn generation_lost(&self) -> bool {
         self.generation_lost.load(Ordering::Acquire)
     }
 
     /// Marks the interpreter as unusable for further cells.
-    pub fn lose_generation(&self) {
+    pub(crate) fn lose_generation(&self) {
         self.generation_lost.store(true, Ordering::Release);
     }
 
     /// The host-window cell whose terminal has not been observed yet.
-    pub async fn active_cell(&self) -> Option<u64> {
+    pub(crate) async fn active_cell(&self) -> Option<u64> {
         self.windows.lock().await.keys().copied().min()
     }
 
     /// Whether `cell` is a host-window cell whose terminal is buffered.
-    pub async fn terminal_ready(&self, cell: u64) -> bool {
+    pub(crate) async fn terminal_ready(&self, cell: u64) -> bool {
         self.windows
             .lock()
             .await
@@ -287,18 +285,18 @@ impl CellSession {
     }
 
     /// Consumes a cell id without starting a cell, for a refused start.
-    pub fn skip_cell(&self) -> u64 {
+    pub(crate) fn skip_cell(&self) -> u64 {
         self.next_cell.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Starts one cell after `admit` grants the start. A refused admission
-    /// starts nothing. For `QuickJS` the session supplies the retained
+    /// starts nothing. For JavaScript the session supplies the retained
     /// `stored` map in place of the prelude's.
     ///
     /// # Errors
     /// The admission's refusal, or a loss when another cell is active or the
     /// worker refuses the start.
-    pub async fn execute<E>(
+    pub(crate) async fn execute<E>(
         &self,
         source: &str,
         prelude: CellPrelude,
@@ -316,11 +314,11 @@ impl CellSession {
         }
         let cell = self.next_cell.fetch_add(1, Ordering::Relaxed);
         let prelude = match prelude {
-            CellPrelude::Quickjs { tools, .. } => CellPrelude::Quickjs {
+            CellPrelude::JavaScript { tools, .. } => CellPrelude::JavaScript {
                 tools,
                 stored: self.stored.lock().await.clone(),
             },
-            monty @ (CellPrelude::Monty { .. } | CellPrelude::MontySdk { .. }) => monty,
+            python @ (CellPrelude::Python { .. } | CellPrelude::PythonFresh { .. }) => python,
         };
         match self.mode {
             ObservationMode::EngineParked => {
@@ -443,7 +441,7 @@ impl CellSession {
 
     /// Observes `cell` for another `window`: a buffered response first,
     /// otherwise a resume of its parked yield or another host window.
-    pub async fn wait(&self, cell: &str, window: u64) -> WaitOutcome {
+    pub(crate) async fn wait(&self, cell: &str, window: u64) -> WaitOutcome {
         if let Some(buffered) = self.try_take(cell).await
             && !matches!(&buffered, WaitOutcome::Live(CellResponse::Yielded { items, .. }) if items.is_empty())
         {
@@ -486,7 +484,7 @@ impl CellSession {
     }
 
     /// Takes a buffered observation without issuing Resume or waiting for output.
-    pub async fn try_take(&self, cell: &str) -> Option<WaitOutcome> {
+    pub(crate) async fn try_take(&self, cell: &str) -> Option<WaitOutcome> {
         let cell = cell.parse::<u64>().ok()?;
         if !matches!(self.mode, ObservationMode::EngineParked) {
             if !self.terminal_ready(cell).await {
@@ -515,7 +513,7 @@ impl CellSession {
     /// # Errors
     /// Invalid cell ids or resume-admission failures. A disconnected worker
     /// is observed through its outstanding wait. Window-only observers need no rearm.
-    pub async fn expedite(&self, cell: &str) -> Result<(), String> {
+    pub(crate) async fn expedite(&self, cell: &str) -> Result<(), String> {
         if !matches!(self.mode, ObservationMode::EngineParked) {
             return Ok(());
         }
@@ -537,28 +535,11 @@ impl CellSession {
         Ok(())
     }
 
-    /// Stops the session's cell and shuts its worker down.
+    /// Stops the session's cell and its evaluator.
     ///
     /// # Errors
-    /// The worker's loss when it could not be shut down and reaped cleanly.
-    pub async fn shutdown(&self) -> Result<Option<ChildProcessUsage>, String> {
-        if let Some(mut owner) = self.pump.lock().await.take()
-            && let Some(task) = owner.0.take()
-        {
-            task.abort();
-            let _ = task.await;
-        }
-        self.end_parked().await;
-        end_windows(&self.windows).await;
-        self.client.terminate().await
-    }
-
-    /// Stops the session's cell and its worker like [`Self::shutdown`], but
-    /// reports a worker killed after the voluntary bound as a forced stop.
-    ///
-    /// # Errors
-    /// The worker's loss when it stayed unreaped, or an earlier sticky loss.
-    pub async fn stop(&self) -> Result<WorkerStop, String> {
+    /// The evaluator's loss when its thread could not be joined.
+    pub(crate) async fn stop(&self) -> Result<(), String> {
         if let Some(mut owner) = self.pump.lock().await.take()
             && let Some(task) = owner.0.take()
         {
@@ -633,7 +614,7 @@ async fn observe_window(windows: Windows, cell: u64, window: u64) -> CellComplet
 
 /// Why a cell did not start.
 #[derive(Debug)]
-pub enum CellStartError<E> {
+pub(crate) enum CellStartError<E> {
     /// The owner's admission refused the start.
     Refused(E),
     /// The session or worker could not start it.
@@ -645,7 +626,7 @@ struct Pump {
     cell: u64,
     events_tx: mpsc::Sender<CellSessionEvent>,
     completions: ParkedCells,
-    stored: Arc<Mutex<HashMap<String, Value>>>,
+    stored: Arc<Mutex<BTreeMap<String, Value>>>,
 }
 
 async fn pump_parked(pump: Pump) {
@@ -679,9 +660,7 @@ async fn pump_parked(pump: Pump) {
             CellEvent::NestedCall {
                 call, name, input, ..
             } => {
-                let Some((event, replied)) = pump.nested_call(call, name, input, None).await else {
-                    break;
-                };
+                let (event, replied) = pump.nested_call(call, name, input, None);
                 if pump.events_tx.send(event).await.is_err() {
                     pump.lose("cell event delivery unavailable".into()).await;
                     break;
@@ -725,7 +704,7 @@ async fn pump_parked(pump: Pump) {
             CellEvent::Done { outcome, .. } => {
                 let (stored, error) = match outcome {
                     CellOutcome::Stopped { reason } => {
-                        (HashMap::new(), Some(format!("cell stopped: {reason:?}")))
+                        (BTreeMap::new(), Some(format!("cell stopped: {reason:?}")))
                     }
                     CellOutcome::Completed { stored, .. } => (stored, None),
                     CellOutcome::Failed {
@@ -760,7 +739,7 @@ async fn pump_windowed(
         let event = tokio::select! {
             ()=sleep_until(foreground) => {
                 match pump.client.stop().await {
-                    Ok(_) => end(Ok(WindowTerminal::from_outcome(CellOutcome::Stopped{reason:crate::CellStopReason::ForegroundBudget},&generation_lost))),
+                    Ok(()) => end(Ok(WindowTerminal::from_outcome(CellOutcome::Stopped{reason:CellStopReason::ForegroundBudget},&generation_lost))),
                     Err(loss) => end(Err(loss)),
                 }
                 break;
@@ -787,12 +766,12 @@ async fn pump_windowed(
             Ok(event) if event.cell() == pump.cell => event,
             Ok(_) => {
                 let loss = "cell worker named a cell that is not running".to_owned();
-                let _ = pump.client.terminate().await;
+                let _ = pump.client.stop().await;
                 end(Err(loss));
                 break;
             }
             Err(loss) => {
-                let _ = pump.client.terminate().await;
+                let _ = pump.client.stop().await;
                 end(Err(loss));
                 break;
             }
@@ -814,7 +793,7 @@ async fn pump_windowed(
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .append(item, true);
                 if let Err(loss) = appended {
-                    let _ = pump.client.terminate().await;
+                    let _ = pump.client.stop().await;
                     end(Err(loss));
                     break;
                 }
@@ -829,7 +808,7 @@ async fn pump_windowed(
                 };
             }
             CellEvent::Yielded { .. } => {
-                let _ = pump.client.terminate().await;
+                let _ = pump.client.stop().await;
                 end(Err("cell worker parked a host-window cell".into()));
                 break;
             }
@@ -909,16 +888,11 @@ impl Pump {
         entry: &Arc<WindowCell>,
         call: u64,
         name: String,
-        input: CellValue,
+        input: Value,
     ) -> Result<(), String> {
-        let Some((event, _)) = self
-            .nested_call(call, name, input, Some(Arc::clone(entry)))
-            .await
-        else {
-            return Err("cell worker sent a nested input without a JSON form".into());
-        };
+        let (event, _) = self.nested_call(call, name, input, Some(Arc::clone(entry)));
         if self.events_tx.send(event).await.is_err() {
-            let _ = self.client.terminate().await;
+            let _ = self.client.stop().await;
             return Err("cell event delivery unavailable".into());
         }
         Ok(())
@@ -928,31 +902,23 @@ impl Pump {
         if let Some(entry) = self.completions.lock().await.remove(&self.cell) {
             entry.publish(Err(reason));
         }
-        let _ = self.client.terminate().await;
+        let _ = self.client.stop().await;
     }
 
-    /// The session event for one nested call, or `None` after a loss.
+    /// The session event for one nested call.
     #[allow(
         clippy::similar_names,
         reason = "cell and call are the protocol's own field names"
     )]
-    async fn nested_call(
+    fn nested_call(
         &self,
         call: u64,
         name: String,
-        input: CellValue,
+        input: Value,
         window: Option<Arc<WindowCell>>,
-    ) -> Option<(CellSessionEvent, oneshot::Receiver<()>)> {
-        let input = match Value::try_from(input) {
-            Ok(input) => input,
-            Err(error) => {
-                self.lose(format!("cell worker sent a nested input: {error}"))
-                    .await;
-                return None;
-            }
-        };
+    ) -> (CellSessionEvent, oneshot::Receiver<()>) {
         let (reply, replied) = oneshot::channel();
-        Some((
+        (
             CellSessionEvent::NestedCall {
                 cell: self.cell,
                 call,
@@ -967,7 +933,7 @@ impl Pump {
                 },
             },
             replied,
-        ))
+        )
     }
 
     async fn forward(&self, event: CellSessionEvent, answered: oneshot::Receiver<()>) -> bool {
@@ -990,13 +956,13 @@ impl Pump {
 
     async fn finish(
         &self,
-        stored: HashMap<String, Value>,
+        stored: BTreeMap<String, Value>,
         output: CollectedOutput,
         error: Option<String>,
     ) {
         let mut retained = self.stored.lock().await;
         retained.extend(stored);
-        if encode_frame(&*retained).is_err() {
+        if serde_json::to_vec(&*retained).map_or(true, |bytes| bytes.len() > MAX_RETAINED_BYTES) {
             retained.clear();
             drop(retained);
             self.lose("resource limit: cell retained storage".into())
@@ -1018,7 +984,7 @@ impl Pump {
 }
 
 /// Answers one nested call of the running cell, exactly once.
-pub struct NestedResponder {
+pub(crate) struct NestedResponder {
     client: Arc<CellClient>,
     cell: u64,
     call: u64,
@@ -1030,7 +996,7 @@ pub struct NestedResponder {
 impl NestedResponder {
     /// Delivers the call's value. A value nested deeper than
     /// [`MAX_CELL_VALUE_DEPTH`] reaches the cell as a failure instead.
-    pub async fn resolve(self, value: Value) -> NestedDeliveryOutcome {
+    pub(crate) async fn resolve(self, value: Value) -> NestedDeliveryOutcome {
         if json_depth(&value) > MAX_CELL_VALUE_DEPTH {
             let refusal = format!("nested result nests deeper than {MAX_CELL_VALUE_DEPTH} levels");
             return self.deliver(Err(refusal)).await;
@@ -1039,12 +1005,12 @@ impl NestedResponder {
     }
 
     /// Delivers a typed value, including plain-data records and bytes.
-    pub async fn resolve_cell(self, value: CellValue) -> NestedDeliveryOutcome {
+    pub(crate) async fn resolve_cell(self, value: CellValue) -> NestedDeliveryOutcome {
         self.deliver(Ok(value)).await
     }
 
     /// Delivers the call's failure, which the cell observes as an error.
-    pub async fn reject(self, reason: String) -> NestedDeliveryOutcome {
+    pub(crate) async fn reject(self, reason: String) -> NestedDeliveryOutcome {
         self.deliver(Err(reason)).await
     }
 
@@ -1080,18 +1046,14 @@ impl NestedResponder {
 }
 
 /// Acknowledges one notification of the running cell.
-pub struct NotificationResponder {
+pub(crate) struct NotificationResponder {
     ack: Option<oneshot::Sender<()>>,
 }
 
 impl NotificationResponder {
     /// Lets the cell continue; false when nobody waits for the answer.
     #[must_use]
-    pub fn acknowledge(mut self) -> bool {
+    pub(crate) fn acknowledge(mut self) -> bool {
         self.ack.take().is_some_and(|ack| ack.send(()).is_ok())
     }
 }
-
-#[cfg(all(test, unix))]
-#[allow(clippy::expect_used, reason = "scripted worker regressions")]
-mod tests;

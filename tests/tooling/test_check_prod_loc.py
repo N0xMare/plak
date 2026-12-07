@@ -118,7 +118,7 @@ class ResponsibilityReportTests(unittest.TestCase):
         cases = {
             ("plakous-agent", "src/runtime/driver/mod.rs"): "runtime",
             ("plakous-agent", "src/event/projection.rs"): "event/presentation",
-            ("plakous-cell", "src/lib.rs"): "runtime",
+            ("plakous-runner", "src/lib.rs"): "runtime",
             ("plakous-agent", "src/manifest.rs"): "checkpoint/rehydration",
             ("plakous-agent", "src/session.rs"): "session/facade",
             ("plakous", "src/sessions/store/sqlite.rs"): "store",
@@ -132,7 +132,6 @@ class ResponsibilityReportTests(unittest.TestCase):
             ("plakous-providers", "src/xai/native_auth/manager.rs"): "auth",
             ("plakd", "src/lib.rs"): "product",
             ("plakd", "src/hosted/runtime.rs"): "product",
-            ("plakous-js-runtime", "src/bin/plakous-js-host.rs"): "runtime",
             ("plakous-host-protocol", "src/lib.rs"): "product",
         }
         for (name, relative), expected in cases.items():

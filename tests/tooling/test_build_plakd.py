@@ -97,18 +97,16 @@ class BuildPlakTests(unittest.TestCase):
                 if layout != "primary":
                     self.assertIn("linked worktree", result.stderr)
 
-    def test_product_build_builds_evaluators_separately(self) -> None:
+    def test_product_build_builds_only_plakd(self) -> None:
         import tomllib
 
         manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
         self.assertEqual(manifest["workspace"]["default-members"], ["bin/plakd"])
         source = (ROOT / "tools/build/build-plakd.sh").read_text()
         builds = [line for line in source.splitlines() if line.startswith("cargo build ")]
-        self.assertEqual(len(builds), 2)
+        self.assertEqual(len(builds), 1)
         self.assertIn('-p plakd ${plak_features[@]+"${plak_features[@]}"}', builds[0])
         self.assertIn("plak_features=(--features plakd/maintainer)", source)
-        self.assertIn("-p plakous-js-runtime -p plakous-py-worker", builds[1])
-        self.assertNotIn("--features", builds[1])
 
     def test_installer_and_build_gate_require_cross_platform_linkage(self) -> None:
         installer = (ROOT / "tools/build/build-plakd.sh").read_text()
@@ -144,10 +142,7 @@ class BuildPlakTests(unittest.TestCase):
                 plakd = " --features plakd/maintainer" if features else ""
                 self.assertEqual(
                     result.stdout.splitlines(),
-                    [
-                        "build --locked -p plakd" + plakd + suffix,
-                        "build --locked -p plakous-js-runtime -p plakous-py-worker" + suffix,
-                    ],
+                    ["build --locked -p plakd" + plakd + suffix],
                 )
 
     def test_install_mode_builds_plain_release_and_installs_a_release_snapshot(self) -> None:
@@ -185,8 +180,8 @@ class BuildPlakTests(unittest.TestCase):
             ):
                 (fake / name).write_text(f"#!/bin/sh\n{body}\n")
                 (fake / name).chmod(0o755)
-            # Fake cargo: record the invocation and write the named executables
-            # whose bytes depend on the build arguments.
+            # Fake cargo: record the invocation and write plakd with bytes
+            # that depend on the build arguments.
             probe = executable().replace(
                 '  *) exit 2 ;;',
                 f"""  "snapshot install "*) printf 'delegate %s\\n' "$*" >>{log} ;;
@@ -207,15 +202,9 @@ done
 out="$CARGO_TARGET_DIR/${{CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}}$profile"
 mkdir -p "$out"
 for package in "${{packages[@]}}"; do
-  case "$package" in
-    plakd) names=(plakd) ;;
-    plakous-js-runtime) names=(plakous-js-host) ;;
-    plakous-py-worker) names=(plakous-py-host) ;;
-  esac
-  for name in "${{names[@]}}"; do
-    printf '%s\\n# %s\\n' {shlex.quote(probe)} "$*" >"$out/$name"
-    chmod 0755 "$out/$name"
-  done
+  [[ "$package" == plakd ]] || exit 2
+  printf '%s\\n# %s\\n' {shlex.quote(probe)} "$*" >"$out/plakd"
+  chmod 0755 "$out/plakd"
 done
 """)
             (fake / "cargo").chmod(0o755)
@@ -273,17 +262,17 @@ fi
                 log.read_text().splitlines(),
                 [
                     "cargo build --locked -p plakd --profile release",
-                    "cargo build --locked -p plakous-js-runtime -p plakous-py-worker --profile release",
                     f"linkage {raw}",
                     f"strip {raw / 'stripped/plakd'}",
-                    f"strip {raw / 'stripped/plakous-js-host'}",
-                    f"strip {raw / 'stripped/plakous-py-host'}",
                     f"delegate snapshot install --from {raw / 'stripped'} --source-build {base / 'target'} --flavor release",
                 ],
             )
-            for name in ("plakd", "plakous-js-host", "plakous-py-host"):
-                self.assertNotIn("# stripped", (raw / name).read_text())
-                self.assertIn("# stripped", (raw / "stripped" / name).read_text())
+            self.assertNotIn("# stripped", (raw / "plakd").read_text())
+            self.assertIn("# stripped", (raw / "stripped/plakd").read_text())
+            self.assertEqual(
+                sorted(path.name for path in (raw / "stripped").iterdir()),
+                ["manifest.json", "plakd"],
+            )
             self.assertFalse(lib.exists())
 
             result = run("--artifacts")
@@ -292,14 +281,13 @@ fi
             self.assertEqual(result.stdout.strip(), str(shipping_dir))
             self.assertNotIn("--features", log.read_text())
             self.assertNotIn("delegate ", log.read_text())
-            for name in ("plakd", "plakous-js-host", "plakous-py-host"):
-                for path in (repo, base / "cargo-home"):
-                    with self.subTest(binary=name, leaked_path=path):
-                        refused = run("--artifacts", FAKE_LEAK_FILE=name, FAKE_LEAK_PATH=str(path))
-                        self.assertEqual(refused.returncode, 1, refused.stderr)
-                        self.assertIn(f"{name} contains a physical build path", refused.stderr)
-                        self.assertIn(os.fsencode(path), (shipping_dir / name).read_bytes())
-                        self.assertFalse((shipping_dir / "manifest.json").exists())
+            for path in (repo, base / "cargo-home"):
+                with self.subTest(leaked_path=path):
+                    refused = run("--artifacts", FAKE_LEAK_FILE="plakd", FAKE_LEAK_PATH=str(path))
+                    self.assertEqual(refused.returncode, 1, refused.stderr)
+                    self.assertIn("plakd contains a physical build path", refused.stderr)
+                    self.assertIn(os.fsencode(path), (shipping_dir / "plakd").read_bytes())
+                    self.assertFalse((shipping_dir / "manifest.json").exists())
 
             checker = repo / "tools/build/check-artifact-linkage.py"
             checker_source = checker.read_text()
@@ -379,7 +367,7 @@ fi
         source = (ROOT / "tools/build/build-plakd.sh").read_text(encoding="utf-8")
         self.assertIn("profile=profiling", source)
 
-    def test_maintainer_build_ships_js_host_without_official_v8(self) -> None:
+    def test_maintainer_build_ships_one_executable_without_official_v8(self) -> None:
         source = (ROOT / "tools/build/build-plakd.sh").read_text(encoding="utf-8")
         self.assertNotIn("--features embedded", source)
         self.assertNotIn("-p plakd -p plakous-js-eval", source)
@@ -390,7 +378,6 @@ fi
         self.assertNotIn("PLAK_BUNDLED_JAVASCRIPT_HOST", source)
         self.assertIn("--features plakd/maintainer", source)
         self.assertIn('exec "$bin" snapshot install --from "$output_dir"', source)
-        self.assertIn("plakous-js-host", source)
         self.assertNotIn("npm", source)
         self.assertNotIn("@openai/codex", source)
 

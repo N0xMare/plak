@@ -32,8 +32,6 @@ class ShippingArtifacts(unittest.TestCase):
         self.artifacts = self.root / "artifacts"
         self.artifacts.mkdir()
         (self.artifacts / "plakd").write_text(executable())
-        for name in manifests.NAMES[1:]:
-            (self.artifacts / name).write_text(name)
         self.data = manifest(self.artifacts)
         self.manifest = self.artifacts / "manifest.json"
         self.manifest.write_bytes(manifests.canonical(self.data))
@@ -53,7 +51,7 @@ class ShippingArtifacts(unittest.TestCase):
             text=True,
         )
 
-    def test_closed_canonical_manifest_and_sidecar_identity(self):
+    def test_closed_canonical_manifest_and_file_identity(self):
         reordered = dict(reversed(list(self.data.items())))
         self.assertEqual(manifests.canonical(reordered), self.manifest.read_bytes())
         self.assertEqual(manifests.read_canonical(self.manifest.read_bytes()), self.data)
@@ -75,13 +73,14 @@ class ShippingArtifacts(unittest.TestCase):
             manifests.read_canonical(b'{"x":1,"x":2}\n')
         with self.assertRaisesRegex(ValueError, "noncanonical"):
             manifests.read_canonical(b'{"z": 1, "a": 2}\n')
-        worker = "plakous-js-host"
+        self.assertEqual(sorted(self.data["files"]), ["plakd"])
         # Preserve the length so only the digest, display id and snapshot id may differ.
-        (self.artifacts / worker).write_text("X" * len(worker))
+        length = (self.artifacts / "plakd").stat().st_size
+        (self.artifacts / "plakd").write_text("X" * length)
         changed = manifest(self.artifacts)
         expected = copy.deepcopy(self.data)
-        expected["files"][worker]["sha256"] = hashlib.sha256(b"X" * len(worker)).hexdigest()
-        expected["files"][worker]["display_id"] = expected["files"][worker]["sha256"][:12]
+        expected["files"]["plakd"]["sha256"] = hashlib.sha256(b"X" * length).hexdigest()
+        expected["files"]["plakd"]["display_id"] = expected["files"]["plakd"]["sha256"][:12]
         expected["snapshot_id"] = changed["snapshot_id"]
         self.assertNotEqual(self.data["snapshot_id"], changed["snapshot_id"])
         self.assertEqual(expected, changed)
@@ -100,20 +99,6 @@ class ShippingArtifacts(unittest.TestCase):
                     ):
                         manifests.check_paths(self.artifacts, forbidden)
             path.write_bytes(before)
-
-    def test_mismatched_length_or_digest_writes_nothing_to_home(self):
-        self.native_artifact()
-        path = self.artifacts / "plakous-py-host"
-        for bad, message in (
-            (b"x", "length mismatch"),
-            (b"?" * path.stat().st_size, "digest mismatch"),
-        ):
-            with self.subTest(message=message):
-                path.write_bytes(bad)
-                result = self.install("--from", self.artifacts, "--no-link")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-                self.assertEqual(list(self.home.iterdir()), [])
 
     def test_no_link_is_idempotent_and_link_step_changes_only_owned_links(self):
         owned = self.home / ".local/lib/plak/release" / ("0" * 64) / "plakd"
@@ -139,10 +124,6 @@ class ShippingArtifacts(unittest.TestCase):
         ):
             with self.subTest(path=path.name):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
-        for name in manifests.NAMES[1:]:
-            with self.subTest(worker=name):
-                digest_dir = (snapshot / name).readlink().parent
-                self.assertEqual(stat.S_IMODE(digest_dir.stat().st_mode), 0o700)
         observed = {
             name: ((snapshot / name).stat().st_ino, (snapshot / name).read_text().strip())
             for name in ("binary-id", "state-key", "export-version")
@@ -172,7 +153,8 @@ class ShippingArtifacts(unittest.TestCase):
                 {path.name: path.readlink() for path in directory.iterdir()},
                 {"plakd": owned, "unrelated": self.root / "foreign"},
             )
-        foreign = bindirs[1] / "plakous-py-host"
+        foreign = bindirs[1] / "plakd"
+        foreign.unlink()
         foreign.write_text("foreign file")
         refused = self.install("link", snapshot.name)
         self.assertNotEqual(refused.returncode, 0)
@@ -180,6 +162,7 @@ class ShippingArtifacts(unittest.TestCase):
         self.assertEqual((bindirs[0] / "plakd").readlink(), owned)
         self.assertEqual(foreign.read_text(), "foreign file")
         foreign.unlink()
+        foreign.symlink_to(owned)
         linked = self.install("link", snapshot.name)
         self.assertEqual(linked.returncode, 0, linked.stderr)
         for directory in bindirs:
@@ -262,45 +245,28 @@ class ShippingArtifacts(unittest.TestCase):
         self.assertEqual(list(cargo.iterdir()), [foreign])
         self.assertEqual(foreign.read_text(), "foreign")
 
-    def test_snapshot_shares_workers_preserves_old_images_and_refuses_unsafe_layout(self):
+    def test_snapshot_refuses_an_unsafe_image_or_layout(self):
         self.native_artifact()
         first = self.install("--from", self.artifacts, "--no-link")
         self.assertEqual(first.returncode, 0, first.stderr)
         initial = Path(first.stdout.strip())
-        js = (initial / "plakous-js-host").resolve()
-        py = (initial / "plakous-py-host").resolve()
-        self.assertEqual(js.stat().st_mode & 0o777, 0o555)
-        self.assertEqual(py.stat().st_mode & 0o777, 0o555)
-        js.chmod(0o755)
+        image = initial / "plakd"
+        self.assertEqual(image.stat().st_mode & 0o777, 0o555)
+        self.assertEqual(sorted(path.name for path in initial.iterdir() if path.is_symlink()), [])
+        image.chmod(0o755)
         refused = self.install("--from", self.artifacts, "--no-link")
         self.assertIn("unexpected snapshot executable owner or mode", refused.stderr)
-        js.chmod(0o555)
+        image.chmod(0o555)
         lib = initial.parent.parent
         lib.chmod(0o777)
         refused = self.install("--from", self.artifacts, "--no-link")
         self.assertIn("writable installation ancestor refused", refused.stderr)
         self.assertEqual(lib.stat().st_mode & 0o777, 0o777)
         lib.chmod(0o755)
-        (self.artifacts / "plakous-py-host").write_bytes(b"replacement worker")
-        previous = self.data
-        self.data = manifests.make_manifest(
-            self.artifacts,
-            previous["platform"],
-            REVISION,
-            previous["product_version"],
-            "3" * 64,
-            TOOLCHAIN,
-            previous["build_info"],
-        )
-        self.manifest.write_bytes(manifests.canonical(self.data))
-        new = self.install("--from", self.artifacts, "--no-link")
-        self.assertEqual(new.returncode, 0, new.stderr)
-        new = Path(new.stdout.strip())
-        self.assertNotEqual(new, initial)
-        self.assertEqual((new / "plakous-js-host").resolve(), js)
-        self.assertEqual((initial / "plakous-py-host").resolve(), py)
-        self.assertNotEqual((new / "plakous-py-host").resolve(), py)
-        self.assertTrue((initial / "plakd").exists())
+        again = self.install("--from", self.artifacts, "--no-link")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(Path(again.stdout.strip()), initial)
+        self.assertFalse((lib / "sidecars").exists())
 
 
 class BuildInfoProbe(unittest.TestCase):

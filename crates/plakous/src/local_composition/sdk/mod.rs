@@ -2,8 +2,9 @@
 
 use super::{
     ProductExtensionEvidence,
+    cell::{CellPrelude, CellSessionEvents, ObservationMode},
     integration::Presentation,
-    python::Monty,
+    python::Python,
     session::{SessionCore, SessionEngine, SessionFuture},
 };
 use crate::composition::{PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1};
@@ -15,7 +16,6 @@ use plakous_agent::internal::{
     LocalCompositionStartedCell, LocalCompositionTerminateResult, LocalCompositionToolDefinition,
     LocalCompositionWaitInput,
 };
-use plakous_cell::{CellPrelude, CellSessionEvents, ObservationMode};
 use plakous_model::{CompiledProviderConfiguration, ToolExecutionDisposition};
 use plakous_tools::{
     FrozenToolRegistry, JobConfig, ProviderModelProjectionIdentityV2, ToolProjectionMap,
@@ -197,18 +197,8 @@ impl Presentation for SdkPresentation {
     fn max_output_tokens(&self) -> usize {
         PythonHarnessSdkDescriptorV1::OUTPUT_BYTES
     }
-    fn worker(&self) -> (plakous_cell::WorkerIdentity, plakous_cell::EngineConfig) {
-        (
-            plakous_cell::MONTY_WORKER,
-            plakous_cell::EngineConfig::MONTY,
-        )
-    }
-    fn verify_worker(
-        &self,
-        path: &std::path::Path,
-        identity: &[u8],
-    ) -> Result<(), LocalCompositionError> {
-        super::verify_cell_worker_before_spawn(super::CellEngine::Monty, path, identity)
+    fn language(&self) -> crate::codemode::Language {
+        crate::codemode::Language::Python
     }
     fn session_engine(&self) -> Box<dyn SessionEngine> {
         Box::new(SdkEngine::new(self.api.clone(), self.budget))
@@ -218,7 +208,7 @@ impl Presentation for SdkPresentation {
 struct SdkEngine {
     api: Arc<crate::composition::HostApi>,
     tasks: Arc<host::Tasks>,
-    monty: Monty,
+    python: Python,
     refs: Arc<Mutex<refs::Refs>>,
     budget: std::time::Duration,
 }
@@ -227,7 +217,7 @@ impl SdkEngine {
         Self {
             api: Arc::new(api),
             tasks: Arc::default(),
-            monty: Monty::new(None, super::python::PYTHON_WORKER_REQUEST_BOUND),
+            python: Python::new(None, super::python::PYTHON_WORKER_REQUEST_BOUND),
             refs: Arc::default(),
             budget,
         }
@@ -261,7 +251,7 @@ impl SessionEngine for SdkEngine {
             let mut started = core
                 .start(
                     request,
-                    CellPrelude::MontySdk {
+                    CellPrelude::PythonFresh {
                         bootstrap: super::python::worker_bootstrap(
                             crate::composition::python_bootstrap(&self.api)
                                 .map_err(LocalCompositionSessionLoss::ProtocolViolation)?
@@ -288,14 +278,14 @@ impl SessionEngine for SdkEngine {
         core: &'a SessionCore,
         cell: String,
     ) -> SessionFuture<'a, LocalCompositionTerminateResult> {
-        self.monty.terminate(core, cell)
+        self.python.terminate(core, cell)
     }
     fn shutdown<'a>(
         &'a self,
         core: &'a SessionCore,
     ) -> SessionFuture<'a, LocalCompositionShutdownResult> {
         Box::pin(async move {
-            let shutdown = self.monty.shutdown(core).await;
+            let shutdown = self.python.shutdown(core).await;
             match self.tasks.stop().await {
                 Ok(()) => shutdown,
                 Err(error) => LocalCompositionShutdownResult::Lost(
@@ -309,20 +299,13 @@ impl SessionEngine for SdkEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_composition::cell::{CellClient, CellResponse, CellSession};
 
     #[tokio::test]
-    async fn sdk_foreground_stop_is_typed_and_reaps_the_worker()
+    async fn sdk_foreground_stop_is_typed_and_joins_the_evaluator()
     -> Result<(), Box<dyn std::error::Error>> {
-        let path = std::env::var_os("PLAK_PY_HOST").ok_or("Python worker prerequisite missing")?;
-        let client = Arc::new(
-            plakous_cell::CellClient::spawn(
-                std::path::Path::new(&path),
-                plakous_cell::MONTY_WORKER,
-                plakous_cell::EngineConfig::MONTY,
-            )
-            .await?,
-        );
-        let (session, _events) = plakous_cell::CellSession::new(
+        let client = Arc::new(CellClient::spawn(crate::codemode::Language::Python)?);
+        let (session, _events) = CellSession::new(
             client,
             ObservationMode::Foreground {
                 request_bound: std::time::Duration::from_secs(30),
@@ -332,7 +315,7 @@ mod tests {
         let started = session
             .execute(
                 "while True:\n    pass",
-                CellPrelude::Monty { bootstrap: None },
+                CellPrelude::Python { bootstrap: None },
                 u64::MAX,
                 async { Ok::<(), LocalCompositionError>(()) },
             )
@@ -341,7 +324,7 @@ mod tests {
         let response =
             tokio::time::timeout(std::time::Duration::from_secs(10), started.initial).await??;
         assert!(
-            matches!(response,plakous_cell::CellResponse::Result{error:Some(ref error),..} if error=="cell stopped: ForegroundBudget"),
+            matches!(response,CellResponse::Result{error:Some(ref error),..} if error=="cell stopped: ForegroundBudget"),
             "{response:?}"
         );
         assert!(session.generation_lost());

@@ -1,8 +1,8 @@
 //! Typed canonical execution values become the catalog's plain-data records.
 
 use super::LocalCompositionError;
+use crate::codemode::CellValue as V;
 use crate::composition::PythonHarnessSdkDescriptorV1 as Limits;
-use plakous_cell::CellValue as V;
 use plakous_tools::{ExecutionValue, FileChangeAction, ListedEntryKind};
 use std::io::Write;
 

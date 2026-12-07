@@ -55,18 +55,16 @@ EMBEDDING_WORKFLOW_FIXTURES = (
     ("js-embedder", Path("tests/fixtures/js-embedder-consumer/Cargo.toml")),
     ("host-protocol", Path("tests/fixtures/host-protocol-consumer/Cargo.toml")),
 )
-# Each embedding example, the exact facade features it selects, and whether it
-# runs to completion offline. `provider_direct` runs, says what it needs, and
-# exits: with no key file there is nothing to do, because it discovers no
-# credential. `worker_js_sidecar` takes the built worker as an explicit
-# argument, so the gate compiles it and the operator runs it against a worker.
+# Each embedding example and the exact facade features it selects. Every
+# example runs to completion offline. `provider_direct` runs, says what it
+# needs, and exits: with no key file there is nothing to do, because it
+# discovers no credential.
 EMBEDDING_EXAMPLES = (
-    ("cancellation_shutdown", "", True),
-    ("direct_custom_tool", "sessions-sqlite", True),
-    ("durable_session", "sessions-sqlite", True),
-    ("mcp_tools", "mcp", True),
-    ("provider_direct", "openrouter", True),
-    ("worker_js_sidecar", "composition,sessions-sqlite", False),
+    ("cancellation_shutdown", ""),
+    ("direct_custom_tool", "sessions-sqlite"),
+    ("durable_session", "sessions-sqlite"),
+    ("mcp_tools", "mcp"),
+    ("provider_direct", "openrouter"),
 )
 SUPPORTED_INVENTORY_SOURCES = tuple(
     source
@@ -183,14 +181,13 @@ EXAMPLE_POSITIVE = tuple(
         f"positive-example-build-{name.replace('_', '-')}",
         example_command("build", name, features),
     )
-    for name, features, _ in EMBEDDING_EXAMPLES
+    for name, features in EMBEDDING_EXAMPLES
 ) + tuple(
     (
         f"positive-example-run-{name.replace('_', '-')}",
         example_command("run", name, features),
     )
-    for name, features, runs in EMBEDDING_EXAMPLES
-    if runs
+    for name, features in EMBEDDING_EXAMPLES
 )
 LOCK_PREFLIGHT = (
     tuple(
@@ -660,7 +657,7 @@ def validate_supported_inventory_policy() -> bool:
                 )
                 return False
     example_dir = ROOT / "crates/plakous/examples"
-    declared_examples = {name for name, _, _ in EMBEDDING_EXAMPLES}
+    declared_examples = {name for name, _ in EMBEDDING_EXAMPLES}
     actual_examples = {source.stem for source in example_dir.glob("*.rs")}
     if actual_examples != declared_examples:
         print(

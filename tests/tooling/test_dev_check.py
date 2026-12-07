@@ -1,5 +1,5 @@
 """The gate tiers select their layers, and every tier that runs Rust tests
-supplies a real-worker prerequisite without guessing Cargo paths."""
+supplies its fixture executables without guessing Cargo paths."""
 
 import json
 import os
@@ -48,17 +48,6 @@ BUILDS = [
         'plakd',
         '--features',
         'maintainer',
-        '--bins',
-        '--target',
-        'host-triple',
-    ],
-    [
-        'build',
-        '--locked',
-        '-p',
-        'plakous-py-worker',
-        '-p',
-        'plakous-js-runtime',
         '--bins',
         '--target',
         'host-triple',
@@ -151,7 +140,7 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "calls.jsonl"
-        self.worker = self.root / "custom target" / "host-triple" / "debug" / "plakous-py-host"
+        self.worker = self.root / "custom target" / "host-triple" / "debug" / "plakd"
         self.predecessor = self.root / 'predecessor images'
         self.predecessor.mkdir()
         # The gate probes the wasm target in the sysroot; other rustc calls are real.
@@ -169,8 +158,6 @@ class DevCheckWorkerTests(unittest.TestCase):
             GATE_SYSROOT=str(self.sysroot),
             GATE_REAL_RUSTC=real_rustc or '',
         )
-        self.env.pop('PLAK_PY_HOST', None)
-        self.env.pop('PLAK_JS_HOST', None)
         self.env.pop('PLAK_MCP_SERVER', None)
         self.env.pop('PLAK_TEST_BINARY', None)
         self.env.pop('PLAK_INSTALL_PREDECESSOR', None)
@@ -203,10 +190,9 @@ if args == ['nextest', '--version']:
 if args[:2] == ['nextest', 'list']:
     print('{"rust-suites":{}}')
 with open(os.environ['GATE_CALLS'], 'a') as log:
-    log.write(json.dumps(dict(args=args, worker=os.environ.get('PLAK_PY_HOST'),
+    log.write(json.dumps(dict(args=args,
                              jobs=os.environ.get('CARGO_BUILD_JOBS'),
                              predecessor=os.environ.get('PLAK_INSTALL_PREDECESSOR'),
-                             js_worker=os.environ.get('PLAK_JS_HOST'),
                              mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                              test_binary=os.environ.get('PLAK_TEST_BINARY'),
                              target=os.environ.get('CARGO_BUILD_TARGET'),
@@ -265,15 +251,8 @@ if test_build:
     worker.write_text('#!/bin/sh\nexit 0\n')
     worker.chmod(0o700)
     print(json.dumps(dict(reason='compiler-artifact', executable=str(worker) + '-harness',
-                         target=dict(name='plakous-py-host', kind=['bin']), profile=dict(test=True))))
+                         target=dict(name='plakd', kind=['bin']), profile=dict(test=True))))
     if '--bin' not in args:
-        print(json.dumps(dict(reason='compiler-artifact', executable=str(worker),
-                             target=dict(name='plakous-py-host', kind=['bin']), profile=dict(test=False))))
-        js_worker = worker.with_name('plakous-js-host')
-        js_worker.write_text('#!/bin/sh\nexit 0\n')
-        js_worker.chmod(0o700)
-        print(json.dumps(dict(reason='compiler-artifact', executable=str(js_worker),
-                             target=dict(name='plakous-js-host', kind=['bin']), profile=dict(test=False))))
         mcp_server = worker.with_name('mcp-fake-server')
         mcp_server.write_text('#!/bin/sh\nexit 0\n')
         mcp_server.chmod(0o700)
@@ -308,8 +287,6 @@ if sys.argv[1] == '-':
 with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(python=sys.argv[1:], git_global=os.environ.get('GIT_CONFIG_GLOBAL'),
                               jobs=os.environ.get('CARGO_BUILD_JOBS'),
-                              worker=os.environ.get('PLAK_PY_HOST'),
-                              js_worker=os.environ.get('PLAK_JS_HOST'),
                               mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                               test_binary=os.environ.get('PLAK_TEST_BINARY'),
                               tooling_binary=os.environ.get('PLAK_TOOLING_BINARY'),
@@ -517,7 +494,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(builds[0]['target_dir'], self.env['CARGO_TARGET_DIR'])
         lanes = [c for c in calls if c['args'][:2] == ['nextest', 'run']]
         self.assertEqual(len(lanes), 3)
-        self.assertTrue(all(c['worker'] == str(self.worker.resolve()) for c in lanes))
         self.assertTrue(all(c['test_binary'] == str(self.worker.resolve()) for c in lanes))
         self.assertTrue(
             all(
@@ -525,28 +501,18 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 for c in lanes
             )
         )
-        self.assertTrue(
-            all(
-                c['js_worker'] == str(self.worker.with_name('plakous-js-host').resolve())
-                for c in lanes
-            )
-        )
         self.assert_nextest_home_is_isolated(calls)
 
-    def test_explicit_relative_worker_is_resolved_without_building(self):
+    def test_explicit_relative_fixtures_are_resolved_without_building(self):
         self.worker.parent.mkdir(parents=True)
         self.worker.write_text('#!/bin/sh\nexit 0\n')
         self.worker.chmod(0o700)
-        self.env['PLAK_PY_HOST'] = str(self.worker.relative_to(self.root))
-        self.env['PLAK_JS_HOST'] = str(self.worker.relative_to(self.root))
         self.env['PLAK_MCP_SERVER'] = str(self.worker.relative_to(self.root))
         self.env['PLAK_TEST_BINARY'] = str(self.worker.relative_to(self.root))
         result, calls, _ = self.run_gate('--steps', 'tests-parallel,tests-serial')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(c['args'][0] == 'test' for c in calls))
         lanes = [c for c in calls if c['args'][:2] == ['nextest', 'run']]
-        self.assertEqual([c['worker'] for c in lanes], [str(self.worker.resolve())] * 2)
-        self.assertEqual([c['js_worker'] for c in lanes], [str(self.worker.resolve())] * 2)
         self.assertEqual([c['mcp_server'] for c in lanes], [str(self.worker.resolve())] * 2)
         self.assertEqual([c['test_binary'] for c in lanes], [str(self.worker.resolve())] * 2)
 
@@ -573,42 +539,24 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertTrue(any(c['args'][0] == 'test' for c in calls))
                 self.assertEqual(self.lanes(calls), [])
 
-    def test_tooling_with_four_overrides_skips_build_and_normalizes_paths(self):
+    def test_tooling_with_both_overrides_skips_build_and_normalizes_paths(self):
         product = self.root / 'custom product'
         product.write_text('#!/bin/sh\nexit 0\n')
         product.chmod(0o700)
-        for variable in ('PLAK_PY_HOST', 'PLAK_JS_HOST', 'PLAK_MCP_SERVER', 'PLAK_TEST_BINARY'):
+        for variable in ('PLAK_MCP_SERVER', 'PLAK_TEST_BINARY'):
             self.env[variable] = product.name
         result, calls, _ = self.run_gate('--steps', 'tooling')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(any(c['args'][0] == 'test' for c in calls))
         tooling = [c for c in self.python_calls if c['python'][0].endswith('run_tooling_tests.py')]
         self.assertEqual(len(tooling), 1)
-        for key in ('worker', 'js_worker', 'mcp_server', 'test_binary', 'tooling_binary'):
+        for key in ('mcp_server', 'test_binary', 'tooling_binary'):
             self.assertEqual(tooling[0][key], str(product.resolve()))
-
-    def test_invalid_mcp_fixture_override_fails_before_any_test_lane(self):
-        self.worker.parent.mkdir(parents=True)
-        self.worker.write_text('#!/bin/sh\nexit 0\n')
-        self.worker.chmod(0o700)
-        self.env['PLAK_PY_HOST'] = str(self.worker)
-        self.env['PLAK_JS_HOST'] = str(self.worker)
-        self.env['PLAK_TEST_BINARY'] = str(self.worker)
-        for value in ('', 'missing', str(self.root)):
-            with self.subTest(value=value):
-                self.env['PLAK_MCP_SERVER'] = value
-                self.log.unlink(missing_ok=True)
-                result, calls, _ = self.run_gate('--steps', 'tests-parallel')
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('PLAK_MCP_SERVER', result.stderr)
-                self.assertFalse(any(c['args'][:2] == ['nextest', 'run'] for c in calls))
 
     def test_invalid_product_fixture_override_fails_before_any_test_lane(self):
         self.worker.parent.mkdir(parents=True)
         self.worker.write_text('#!/bin/sh\nexit 0\n')
         self.worker.chmod(0o700)
-        self.env['PLAK_PY_HOST'] = str(self.worker)
-        self.env['PLAK_JS_HOST'] = str(self.worker)
         self.env['PLAK_MCP_SERVER'] = str(self.worker)
         for value in ('', 'missing', str(self.root)):
             with self.subTest(value=value):
@@ -619,7 +567,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertIn('PLAK_TEST_BINARY', result.stderr)
                 self.assertFalse(any(c['args'][:2] == ['nextest', 'run'] for c in calls))
 
-    def test_invalid_override_fails_before_any_test_lane(self):
+    def test_invalid_override_fails_before_any_test_build_or_lane(self):
         directory = self.root / 'directory'
         directory.mkdir()
         ordinary = self.root / 'non-executable'
@@ -627,34 +575,17 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.worker.parent.mkdir(parents=True)
         self.worker.write_text('#!/bin/sh\nexit 0\n')
         self.worker.chmod(0o700)
-        self.env['PLAK_JS_HOST'] = str(self.worker)
-        self.env['PLAK_MCP_SERVER'] = str(self.worker)
         self.env['PLAK_TEST_BINARY'] = str(self.worker)
         for value in ('', 'missing', str(directory), str(ordinary)):
             with self.subTest(value=value):
-                self.env['PLAK_PY_HOST'] = value
+                self.env['PLAK_MCP_SERVER'] = value
                 self.log.unlink(missing_ok=True)
                 result, calls, _ = self.run_gate()
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('PLAK_PY_HOST', result.stdout + result.stderr)
+                self.assertIn('PLAK_MCP_SERVER', result.stdout + result.stderr)
                 self.assertFalse(
                     any(self.is_test_build(c) or c['args'][:2] == ['nextest', 'run'] for c in calls)
                 )
-
-    def test_invalid_js_override_fails_before_any_test_lane(self):
-        self.worker.parent.mkdir(parents=True)
-        self.worker.write_text('#!/bin/sh\nexit 0\n')
-        self.worker.chmod(0o700)
-        self.env['PLAK_PY_HOST'] = str(self.worker)
-        self.env['PLAK_MCP_SERVER'] = str(self.worker)
-        self.env['PLAK_TEST_BINARY'] = str(self.worker)
-        for value in ('', 'missing', str(self.root)):
-            with self.subTest(value=value):
-                self.env['PLAK_JS_HOST'] = value
-                self.log.unlink(missing_ok=True)
-                result, calls, _ = self.run_gate()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(any(c['args'][:2] == ['nextest', 'run'] for c in calls))
 
     def test_failed_build_cannot_run_worker_tests(self):
         self.env['GATE_BUILD_FAIL'] = '1'
@@ -1311,7 +1242,8 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(self.filtersets(calls), [None])
 
     def test_fast_tier_without_rust_changes_still_runs_static(self):
-        self.env['PLAK_PY_HOST'] = 'missing'
+        self.env['PLAK_MCP_SERVER'] = 'missing'
+        self.env['PLAK_TEST_BINARY'] = 'missing'
         result, calls, _ = self.run_gate('--fast')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(

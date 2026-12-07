@@ -11,11 +11,10 @@ use std::fs;
 use plakd::presentation::{CliStatus, CompatibilityState, CredentialState};
 use plakd::product_doctor;
 use plakd::product_doctor::{
-    CheckKind, CompositionHostStatus, ConfigStatus, DatabaseStatus, DoctorInputs, DoctorPaths,
-    DoctorReport, OauthCredentialProbe, OauthCredentialProbes, OauthRecordStatus, Requirement,
-    RootTemplateStatus, RuntimeStoreStatus, Severity, SpawnTemplatesStatus, TerminalFacts,
-    diagnose, inspect_config, inspect_oauth_record, inspect_runtime_database,
-    inspect_runtime_store,
+    CheckKind, ConfigStatus, DatabaseStatus, DoctorInputs, DoctorPaths, DoctorReport,
+    OauthCredentialProbe, OauthCredentialProbes, OauthRecordStatus, RootTemplateStatus,
+    RuntimeStoreStatus, Severity, SpawnTemplatesStatus, TerminalFacts, diagnose, inspect_config,
+    inspect_oauth_record, inspect_runtime_database, inspect_runtime_store,
 };
 use plakd::telemetry_sink::TelemetryHealth;
 use tempfile::TempDir;
@@ -63,12 +62,6 @@ fn input(temp: &TempDir) -> DoctorInputs {
             stdin: false,
             stdout: true,
         },
-        composition_requirement: Requirement::Optional,
-        composition_host: CompositionHostStatus::Included {
-            identity: "sha256:test".to_owned(),
-        },
-        python_containment_required: false,
-        runtime_directory: Some(temp.path().to_path_buf()),
 
         root_template: RootTemplateStatus::Unset,
         spawn_templates: SpawnTemplatesStatus::None,
@@ -182,53 +175,19 @@ fn a_spawnable_template_without_its_login_is_a_named_warning() {
 }
 
 #[test]
-fn unsafe_home_and_required_composition_failure_produce_failed_exit() {
+fn unsafe_home_produces_failed_exit() {
     let temp = TempDir::new().unwrap();
-    let mut values = input(&temp);
+    let values = input(&temp);
     fs::remove_dir_all(&values.paths.home).unwrap();
     fs::write(&values.paths.home, "not a directory").unwrap();
-    values.composition_requirement = Requirement::Required;
-    values.python_containment_required = true;
-    values.composition_host = CompositionHostStatus::Unavailable("not bundled".to_owned());
-    values.runtime_directory = None;
     let report = diagnose(values);
 
     assert_eq!(check(&report, CheckKind::Home).severity, Severity::Error);
     assert_eq!(
         check(&report, CheckKind::CompositionHost).severity,
-        Severity::Error
+        Severity::Ok
     );
-    assert!(report.summary.errors >= 2);
-}
-
-#[test]
-fn javascript_host_unavailable_fix_names_js_host_not_python() {
-    let temp = TempDir::new().unwrap();
-    let mut values = input(&temp);
-    values.composition_requirement = Requirement::Required;
-    values.python_containment_required = false;
-    values.composition_host = CompositionHostStatus::Unavailable("no JavaScript host".to_owned());
-    let report = diagnose(values);
-    let host = check(&report, CheckKind::CompositionHost);
-    assert_eq!(host.severity, Severity::Error);
-    let fix = host.remediation.as_deref().unwrap();
-    assert!(fix.contains("PLAK_JS_HOST"));
-    assert!(!fix.contains("PLAK_PY_HOST"));
-}
-
-#[test]
-fn python_host_unavailable_fix_names_python_host() {
-    let temp = TempDir::new().unwrap();
-    let mut values = input(&temp);
-    values.composition_requirement = Requirement::Required;
-    values.python_containment_required = true;
-    values.composition_host = CompositionHostStatus::Unavailable("no Python host".to_owned());
-    values.runtime_directory = None;
-    let report = diagnose(values);
-    let host = check(&report, CheckKind::CompositionHost);
-    assert_eq!(host.severity, Severity::Error);
-    let fix = host.remediation.as_deref().unwrap();
-    assert!(fix.contains("PLAK_PY_HOST"));
+    assert!(report.summary.errors >= 1);
 }
 
 #[test]

@@ -227,9 +227,8 @@ pub(crate) fn remedy_text(remedy: &NoticeRemedy, context: RemedyContext<'_>) -> 
             Jsonl => "select account/model/explicit effort at a fresh agent launch, or use an external client profile actions for profile selection; there is no JSONL profile picker or attach command".into(),
         },
         R::RepairJavaScriptHost {} | R::RepairPythonHost {} => {
-            let (env, binary) = if matches!(remedy, R::RepairJavaScriptHost {}) { ("PLAK_JS_HOST", "plakous-js-host") } else { ("PLAK_PY_HOST", "plakous-py-host") };
             let retry = match face { Wire => "attach".into(), Run => "retry the run".into(), Jsonl => format!("reopen `plakd agent --session {session}`") };
-            format!("set {env} or place {binary} beside plakd, then {retry}")
+            format!("install a plakd build with its in-process Code Mode evaluators, then {retry}")
         },
         R::CarryCurrentLogin {} => match face {
             Wire => "use rebind to carry history under the current login; same-account login cannot restore the old selection; fork is available only while attached".into(),

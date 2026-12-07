@@ -290,7 +290,6 @@ fn compact_on_fitting_session_stays_manual_and_reports_no_eligible_range() {
                 controller.clone(),
                 &script,
                 None,
-                None,
                 Vec::new(),
             )
             .map_err(|error| error.to_string())

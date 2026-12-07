@@ -1,7 +1,7 @@
 //! Host-side per-cell agent budget for Code Mode cells.
 //!
-//! Code Mode cells — `native-ptc` (the Codex `exec` wrapper), `js-ptc` (the
-//! rquickjs sidecar) and `py-ptc` (Monty) alike — are the pipeline layer. A
+//! Code Mode cells — `native-ptc` (the Codex `exec` wrapper), `js-ptc` (djs)
+//! and `py-ptc` (micro-monty) alike — are the pipeline layer. A
 //! cell can loop, so an unbounded cell can spawn an unbounded number of
 //! children. The bound is enforced **here**, host-side, on the topology tool
 //! dispatch entry, and never in Plakous L0: `docs/architecture-canon.md:165`

@@ -9,10 +9,8 @@ pub fn surface_is_nameable() {
     fn select_profile(descriptor: &CellDescriptor) -> Result<LocalCompositionProfile, AgentError> {
         LocalCompositionProfile::cell(descriptor)
     }
-    fn verify_artifact(
-        path: &std::path::Path,
-    ) -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::quickjs_worker_v1(path)
+    fn verify_artifact() -> Result<LocalCompositionEngineArtifact, AgentError> {
+        LocalCompositionEngineArtifact::javascript_v1()
     }
     fn close_binding(
         profile: LocalCompositionProfile,

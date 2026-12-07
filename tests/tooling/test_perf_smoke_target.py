@@ -41,7 +41,6 @@ class PerfSmokeTargetTests(unittest.TestCase):
                 "import os, pathlib, sys\n"
                 "expected = [\n"
                 " ['build', '--locked', '-p', 'plakd', '--features', 'plakd/test-support', '--profile', 'maintainer'],\n"
-                " ['build', '--locked', '-p', 'plakous-js-runtime', '-p', 'plakous-py-worker', '--profile', 'maintainer'],\n"
                 "]\n"
                 "log = pathlib.Path(os.environ['CARGO_LOG'])\n"
                 "seen = log.read_text().splitlines() if log.exists() else []\n"
@@ -51,10 +50,9 @@ class PerfSmokeTargetTests(unittest.TestCase):
                 "target = os.environ.get('CARGO_BUILD_TARGET')\n"
                 "output = base / target / 'maintainer' if target else base / 'maintainer'\n"
                 "output.mkdir(parents=True, exist_ok=True)\n"
-                "for binary in ('plakd', 'plakous-js-host', 'plakous-py-host'):\n"
-                "    path = output / binary\n"
-                "    path.write_bytes(binary.encode() + b' maintainer executable')\n"
-                "    path.chmod(0o755)\n"
+                "path = output / 'plakd'\n"
+                "path.write_bytes(b'plakd maintainer executable')\n"
+                "path.chmod(0o755)\n"
             )
             cargo.chmod(0o700)
             for target in ("x86_64-unknown-linux-musl", None):
@@ -80,11 +78,16 @@ class PerfSmokeTargetTests(unittest.TestCase):
                         timeout=20,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    for binary in ("plakd", "plakous-js-host", "plakous-py-host"):
-                        self.assertEqual(
-                            (root / "tmp" / "perf-smoke" / binary).read_bytes(),
-                            binary.encode() + b" maintainer executable",
-                        )
+                    self.assertEqual(
+                        (root / "tmp" / "perf-smoke" / "plakd").read_bytes(),
+                        b"plakd maintainer executable",
+                    )
+                    self.assertEqual(
+                        (root / "cargo-log").read_text().splitlines(),
+                        [
+                            "build --locked -p plakd --features plakd/test-support --profile maintainer"
+                        ],
+                    )
 
 
 if __name__ == "__main__":

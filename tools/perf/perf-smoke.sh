@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Offline performance smoke over the scripted model (`plakd/test-support`).
 #
-# Six product measurements, four worker timings and long-lineage samples,
-# each emitted as a JSON line carrying a
-# machine id, so a number from one machine is never compared with a number from
-# another. `tests/performance/baselines/offline-perf-smoke.json` holds the seed
+# Six product measurements and long-lineage samples, each emitted as a JSON
+# line carrying a machine id, so a number from one machine is never compared
+# with a number from another. `tests/performance/baselines/offline-perf-smoke.json` holds the seed
 # values. `--check` compares four of them against the recorded tolerance:
 # transcript layout time, growth-turn peak RSS, bulk throughput and the
 # two-tool turn, all of which sit at or under 6% run-to-run spread on an idle
@@ -74,16 +73,14 @@ TOML
 chmod 700 "$root/home" "$root/home/agents"
 chmod 600 "$root/home/config.toml" "$root/home/agents/lead.toml"
 
-echo "== building the ${profile} scripted binary and sidecars ==" >&2
+echo "== building the ${profile} scripted binary ==" >&2
 # Same entry point as the product build, including the linkage check.
 tools/build/build-plakd.sh "--${profile}" --features plakd/test-support >&2
-# Keep the measured executable and its matching workers together, away from
-# later builds that could replace a configured target's artifacts.
+# Keep the measured executable away from later builds that could replace a
+# configured target's artifacts.
 cargo_target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
 built_dir="$cargo_target_dir/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}${profile}"
-for binary in plakd plakous-js-host plakous-py-host; do
-  cp "$built_dir/$binary" "$root/$binary"
-done
+cp "$built_dir/plakd" "$root/plakd"
 plak_bin="$root/plakd"
 
 # Start custody before measuring any caller. Keep its socket path short and
@@ -375,10 +372,6 @@ if [[ -n "$rss_mb" ]]; then
 else
   echo "perf smoke: no measurement for growth_turn_peak_rss_mb (no usable /usr/bin/time)" >&2
 fi
-
-# Worker spawn plus one nested call, and warm per-cell cost on that same worker.
-"$PY" tools/perf/cell_round_trip.py \
-  "$root" "$machine" "$profile" >>"$measurements"
 
 # Informational long histories: sequential prompts retain the entire lineage;
 # the final request reports it back so truncation cannot look like a speedup.

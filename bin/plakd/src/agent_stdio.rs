@@ -21,6 +21,10 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 const EVENT_POLL: Duration = Duration::from_millis(20);
 const ACTION_RETRY: Duration = Duration::from_secs(2);
 const IDLE_STEER_MESSAGE: &str = "steer is only valid while a turn is busy";
+/// Hello evidence: both Code Mode evaluators are linked into this binary.
+const IN_PROCESS_EVALUATOR: &str = "in-process";
+const JAVASCRIPT_EVALUATOR: &str = "djs";
+const PYTHON_EVALUATOR: &str = "micro-monty";
 
 /// Attach the product host and drive it from JSONL stdin until quit or EOF.
 pub fn run_agent_stdio(
@@ -272,10 +276,6 @@ fn run_agent_stdio_stopping_on(
                     if tree_state == "unknown" {
                         tree_state = "live".to_owned();
                     }
-                    let (javascript_host, javascript_host_target) =
-                        crate::sidecars::js_host::hello_status();
-                    let (python_host, python_host_target) =
-                        crate::sidecars::python_bundle::python_host_hello_status();
                     let elapsed_ms =
                         u64::try_from(process_started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let handshake = format!(
@@ -289,10 +289,10 @@ fn run_agent_stdio_stopping_on(
                             effort.as_deref(),
                             &composition,
                             &tree_state,
-                            Some(&javascript_host),
-                            Some(javascript_host_target),
-                            Some(python_host.as_str()),
-                            Some(python_host_target),
+                            Some(IN_PROCESS_EVALUATOR),
+                            Some(JAVASCRIPT_EVALUATOR),
+                            Some(IN_PROCESS_EVALUATOR),
+                            Some(PYTHON_EVALUATOR),
                             Some(crate::hosted::capabilities::PRODUCT_CAPABILITIES),
                             Some(elapsed_ms),
                         ),

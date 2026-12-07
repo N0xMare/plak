@@ -187,6 +187,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "djs-core"
+version = "0.0.0"
+source = "git+https://github.com/earendil-works/djs?rev=21eda41a0258f8a9501971e0ecf0936f5e5fecdc#21eda41a0258f8a9501971e0ecf0936f5e5fecdc"
+dependencies = [
+ "djs-libm",
+]
+
+[[package]]
+name = "djs-libm"
+version = "0.0.0"
+source = "git+https://github.com/earendil-works/djs?rev=21eda41a0258f8a9501971e0ecf0936f5e5fecdc#21eda41a0258f8a9501971e0ecf0936f5e5fecdc"
+
+[[package]]
+name = "djs-lzrc"
+version = "0.0.0"
+source = "git+https://github.com/earendil-works/djs?rev=21eda41a0258f8a9501971e0ecf0936f5e5fecdc#21eda41a0258f8a9501971e0ecf0936f5e5fecdc"
+
+[[package]]
+name = "djs-prelude"
+version = "0.0.0"
+source = "git+https://github.com/earendil-works/djs?rev=21eda41a0258f8a9501971e0ecf0936f5e5fecdc#21eda41a0258f8a9501971e0ecf0936f5e5fecdc"
+dependencies = [
+ "djs-core",
+ "djs-lzrc",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -752,6 +779,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "micro-monty"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+dependencies = [
+ "mm-compile",
+ "mm-core",
+ "mm-engine",
+ "mm-natives",
+ "mm-parse",
+ "mm-stdlib",
+]
+
+[[package]]
 name = "mio"
 version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -760,6 +800,56 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mm-compile"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+
+[[package]]
+name = "mm-core"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+
+[[package]]
+name = "mm-engine"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+dependencies = [
+ "mm-compile",
+ "mm-core",
+ "mm-parse",
+]
+
+[[package]]
+name = "mm-natives"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+dependencies = [
+ "mm-compile",
+ "mm-core",
+ "mm-engine",
+ "mm-parse",
+]
+
+[[package]]
+name = "mm-parse"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+dependencies = [
+ "mm-compile",
+]
+
+[[package]]
+name = "mm-stdlib"
+version = "0.0.4"
+source = "git+https://github.com/N0xMare/micro-monty?rev=87327a6eab7e99d0912b1bdfa0441bb9af6953ff#87327a6eab7e99d0912b1bdfa0441bb9af6953ff"
+dependencies = [
+ "mm-compile",
+ "mm-engine",
+ "mm-natives",
+ "mm-parse",
 ]
 
 [[package]]
@@ -891,15 +981,17 @@ name = "plakous"
 version = "0.0.5"
 dependencies = [
  "diffy",
+ "djs-core",
+ "djs-prelude",
  "filedescriptor",
  "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
  "htmd",
  "libsqlite3-sys",
+ "micro-monty",
  "nix",
  "plakous-agent",
- "plakous-cell",
  "plakous-codex-code-mode-protocol",
  "plakous-model",
  "plakous-providers",
@@ -933,16 +1025,6 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-cell"
-version = "0.0.5"
-dependencies = [
- "nix",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

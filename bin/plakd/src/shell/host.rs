@@ -126,7 +126,6 @@ pub fn product_state_roots(
             Some(paths.clone()),
             crate::gateway::HostCustody::Local,
         )),
-        std::sync::Arc::new(crate::sidecars::ProductSidecarLocator),
         crate::openrouter_product::ProductOpenRouterCredentials::shared(
             paths,
             crate::gateway::HostCustody::Local,

@@ -36,7 +36,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/gate"))
 from nextest_layout import available_parallelism, scaled_profile  # noqa: E402
-from test_artifacts import fixture_paths as worker_paths  # noqa: E402
+from test_artifacts import fixture_paths  # noqa: E402
 
 LANES = ("serial", "durability")
 
@@ -145,7 +145,7 @@ def main(argv: list[str]) -> int:
         stdout=subprocess.PIPE,
         text=True,
     )
-    lane_env = dict(env, PLAK_HOME=plak_home, **worker_paths(build.stdout))
+    lane_env = dict(env, PLAK_HOME=plak_home, **fixture_paths(build.stdout))
     args.durability_threads = max(
         1,
         min(args.durability_threads, 16, available_parallelism(target_dir / "gate-native-tools")),

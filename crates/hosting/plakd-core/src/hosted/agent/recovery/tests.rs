@@ -3109,53 +3109,29 @@ async fn startup_uncertainty_settles_through_the_spawns_create() {
 
 /// Lost locator publication must reconstruct before the real child binder runs.
 #[tokio::test]
-async fn publication_cut_reconstructs_child_before_binding_and_new_children_use_current_sidecar() {
+async fn publication_cut_reconstructs_child_before_binding() {
     use plakous_offline_crash_harness::script::ScriptPlan;
     use plakous_offline_crash_harness::scripted_code_mode_runtime_binding;
 
-    struct Current(PathBuf);
-    impl plakous::tools::SidecarLocator for Current {
-        fn javascript_host(&self) -> Result<PathBuf, String> {
-            Ok(self.0.clone())
-        }
-        fn python_host(&self) -> Result<PathBuf, String> {
-            Err("not a Python fixture".into())
-        }
-    }
     let mut fixture = Fixture::new("publication-cut-sidecar");
-    let historical = fixture.root.path().join("historical-host");
-    let current = fixture.root.path().join("current-host");
-    std::fs::write(&historical, b"historical worker").unwrap();
-    std::fs::write(&current, b"changed current worker").unwrap();
-    let historical = historical.canonicalize().unwrap();
-    let current = current.canonicalize().unwrap();
-    let observed = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&observed);
     let workspace = fixture.root.path().to_path_buf();
     let controller =
         BoundaryController::quiet_from_evidence_path(CrashBoundary::None, &fixture.evidence)
             .unwrap();
     let script = Arc::new(serde_json::from_value::<ScriptPlan>(json!({"version": 1})).unwrap());
-    let _binding = fixture.binding.install(Arc::new(move |_, _, roots| {
-        let path = roots.sidecars().javascript_host()?;
-        seen.lock().unwrap().push(path.clone());
+    let _binding = fixture.binding.install(Arc::new(move |_, _, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
         scripted_code_mode_runtime_binding(
             &workspace,
             controller.clone(),
             Arc::clone(&script),
             Arc::new(AtomicU64::new(0)),
-            &path,
             None,
         )
         .map_err(|error| error.to_string())
     }));
-    let SpawnParent::Api(spec) = &mut fixture.parent else {
-        panic!("API fixture")
-    };
-    spec.state_roots = spec
-        .state_roots
-        .clone()
-        .with_test_sidecars(Arc::new(Current(historical.clone())));
     let id = fixture.spawn();
     let operation = spawn_child_operation_id(&fixture.tree_id, &id).unwrap();
     let sessions = fixture.sessions();
@@ -3182,13 +3158,6 @@ async fn publication_cut_reconstructs_child_before_binding_and_new_children_use_
     };
     let created = session.release().await.unwrap();
     assert!(fixture.locator(&id).is_none(), "publication cut");
-    let SpawnParent::Api(spec) = &mut fixture.parent else {
-        panic!("API fixture")
-    };
-    spec.state_roots = spec
-        .state_roots
-        .clone()
-        .with_test_sidecars(Arc::new(Current(current.clone())));
     let port = ParentSessionPort {
         parent: fixture.parent.clone(),
     };
@@ -3201,8 +3170,8 @@ async fn publication_cut_reconstructs_child_before_binding_and_new_children_use_
     };
     assert_eq!(recovered, created.to_string());
 
-    // An own-child exact reopen retains its recorded artifact. A genuinely new
-    // child of that pinned parent must instead compile against today's sidecar.
+    // An own-child exact reopen retains its recorded binding; a genuinely new
+    // child of that pinned parent compiles a fresh one.
     let SpawnParent::Api(spec) = &mut fixture.parent else {
         panic!("API fixture")
     };
@@ -3253,29 +3222,8 @@ async fn publication_cut_reconstructs_child_before_binding_and_new_children_use_
         panic!("the replay created no session")
     };
     assert_ne!(new_locator, recovered);
-    assert_eq!(
-        *observed.lock().unwrap(),
-        [
-            historical.clone(),
-            historical.clone(),
-            historical.clone(),
-            current
-        ]
-    );
-    assert_eq!(fixture.dispatches(), 0);
-
-    std::fs::remove_file(&historical).unwrap();
-    let error = sessions
-        .created_composition_artifact(created)
-        .await
-        .expect_err("missing recorded evaluator must refuse reopen");
-    let refusal = crate::hosted::agent::CodingSessionOpenFailure::from(error);
-    let message = refusal.failure.message();
-    assert!(message.contains("export using the writing build"));
-    assert!(
-        matches!(refusal.failure.advice(), Some(plakous_host_protocol::refusal::RefusalAdvice::ExportSession {session_id}) if session_id.to_string() == created.session_id().to_string())
-    );
-    assert!(!message.contains("<id>"));
+    assert_eq!(observed.load(Ordering::SeqCst), 4);
+    assert!(sessions.created_composition_artifact(created).await.is_ok());
     assert_eq!(fixture.dispatches(), 0);
 }
 

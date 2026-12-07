@@ -8036,8 +8036,6 @@ mod durability {
 
 #[path = "offline_e2e/carried_sessions.rs"]
 mod carried_sessions;
-#[path = "offline_e2e/cell_startup.rs"]
-mod cell_startup;
 #[path = "offline_e2e/custody_release.rs"]
 mod custody_release;
 #[path = "offline_e2e/project_roster.rs"]

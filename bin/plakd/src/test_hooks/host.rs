@@ -106,15 +106,11 @@ impl OfflineSelection {
                 tree_registrations(prepared)?,
             )
         } else if plan.code_mode {
-            let sidecar = crate::sidecars::js_host::locate().map_err(|reason| {
-                format!("offline Code Mode needs the JavaScript sidecar: {reason}")
-            })?;
             scripted_code_mode_runtime_binding_with_extensions(
                 cwd,
                 controller.clone(),
                 Arc::clone(&plan),
                 Arc::clone(&cursor),
-                &sidecar,
                 None,
                 root_tools.registrations()?,
             )
@@ -152,19 +148,11 @@ impl OfflineSelection {
                 let plan = Arc::new(profile_plan);
                 if role == product_host::RuntimeRole::Compact {
                     let tree_tools = runtime_tree.as_ref().map(tree_registrations).transpose()?;
-                    let sidecar = if plan.code_mode && tree_tools.is_none() {
-                        Some(crate::sidecars::js_host::locate().map_err(|reason| {
-                            format!("offline Code Mode needs the JavaScript sidecar: {reason}")
-                        })?)
-                    } else {
-                        None
-                    };
                     scripted_compaction_runtime_binding(
                         &workspace,
                         runtime_controller.clone(),
                         &plan,
                         tree_tools,
-                        sidecar.as_deref(),
                         if runtime_tree.is_some() || plan.seal_family_artifacts {
                             Vec::new()
                         } else {
@@ -193,24 +181,14 @@ impl OfflineSelection {
                         ),
                     }
                 } else if plan.code_mode {
-                    // The product's own sidecar discovery, so the test binds what
-                    // the product would bind rather than a path of its own.
-                    match crate::sidecars::js_host::locate() {
-                        Ok(sidecar) => scripted_code_mode_runtime_binding_with_extensions(
-                            &workspace,
-                            runtime_controller.clone(),
-                            Arc::clone(&plan),
-                            Arc::clone(&cursor),
-                            &sidecar,
-                            telemetry.clone(),
-                            root_tools.registrations()?,
-                        ),
-                        Err(reason) => {
-                            return Err(format!(
-                                "offline Code Mode needs the JavaScript sidecar: {reason}"
-                            ));
-                        }
-                    }
+                    scripted_code_mode_runtime_binding_with_extensions(
+                        &workspace,
+                        runtime_controller.clone(),
+                        Arc::clone(&plan),
+                        Arc::clone(&cursor),
+                        telemetry.clone(),
+                        root_tools.registrations()?,
+                    )
                 } else if plan.seal_family_artifacts {
                     scripted_artifact_runtime_binding(&workspace, runtime_controller.clone(), &plan)
                 } else {

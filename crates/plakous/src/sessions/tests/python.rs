@@ -5,7 +5,6 @@ use crate::local_composition::{
     ProductExtensionEvidence,
 };
 use plakous_model::{CallId, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner};
-use std::path::PathBuf;
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -158,11 +157,6 @@ fn tool_call(id: Uuid, name: &str, arguments: &serde_json::Value) -> TestResult<
 
 #[tokio::test]
 async fn real_monty_driver_yields_steers_and_waits_for_the_result() -> TestResult {
-    let worker = std::env::var_os("PLAK_PY_HOST").map(PathBuf::from);
-    let Some(worker) = worker.filter(|path| path.is_file()) else {
-        eprintln!("skipping real Monty driver test: worker unavailable");
-        return Ok(());
-    };
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let probe = Arc::new(Probe::default());
@@ -236,7 +230,7 @@ async fn real_monty_driver_yields_steers_and_waits_for_the_result() -> TestResul
         [ToolName::new("probe")?],
     )?;
     let profile = LocalCompositionProfile::cell(&(&exact).into())?;
-    let artifact = LocalCompositionEngineArtifact::monty_worker_v1(&worker)?;
+    let artifact = LocalCompositionEngineArtifact::python_v1()?;
     let evidence = ProductExtensionEvidence::cell(
         &profile,
         &artifact,

@@ -671,7 +671,6 @@ fn record_failed_scheduled_compaction(fixture: &Fixture, source: &str, script: &
         controller,
         &plan,
         None,
-        None,
         Vec::new(),
     )
     .unwrap();

@@ -106,15 +106,11 @@ pub(crate) fn local_composition_attachment_is_a_capability_poor_facade_workflow(
     fn select_profile(descriptor: &CellDescriptor) -> Result<LocalCompositionProfile, AgentError> {
         LocalCompositionProfile::cell(descriptor)
     }
-    fn verify_sidecar_artifact(
-        path: &std::path::Path,
-    ) -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::quickjs_worker_v1(path)
+    fn javascript_artifact() -> Result<LocalCompositionEngineArtifact, AgentError> {
+        LocalCompositionEngineArtifact::javascript_v1()
     }
-    fn verify_python_artifact(
-        host: &std::path::Path,
-    ) -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::monty_worker_v1(host)
+    fn python_artifact() -> Result<LocalCompositionEngineArtifact, AgentError> {
+        LocalCompositionEngineArtifact::python_v1()
     }
     fn close_product_binding(
         profile: LocalCompositionProfile,
@@ -158,8 +154,8 @@ pub(crate) fn local_composition_attachment_is_a_capability_poor_facade_workflow(
     hold(&std::any::type_name::<ProductExtensionLimits>());
     hold(&select_profile);
     hold(&compile_sdk);
-    hold(&verify_sidecar_artifact);
-    hold(&verify_python_artifact);
+    hold(&javascript_artifact);
+    hold(&python_artifact);
     hold(&close_binding);
     hold(&close_product_binding);
     hold(&qualify_cell_binding);
@@ -295,7 +291,7 @@ pub(crate) mod codex_local_composition_reconstruction {
         Ok(())
     }
 
-    pub(crate) fn rquickjs_sidecar_attaches_minimal_code_mode_profile() -> Result<(), TestError> {
+    pub(crate) fn in_process_engine_attaches_minimal_code_mode_profile() -> Result<(), TestError> {
         let registry = registry()?;
         let target = target()?;
         let minimal = CodexMinimalLocalCodeModeV1::compile(
@@ -304,11 +300,8 @@ pub(crate) mod codex_local_composition_reconstruction {
             target,
         )?;
         let profile = LocalCompositionProfile::cell(&(&minimal).into())?;
-        // This contract checks attachment identity, not sidecar execution. Use
-        // a file present on every test host, including BusyBox-only systems.
-        let host = std::fs::canonicalize(std::env::current_exe()?)?;
         let attachment = LocalCompositionAttachment::builder(profile)
-            .engine_artifact(LocalCompositionEngineArtifact::quickjs_worker_v1(host)?)
+            .engine_artifact(LocalCompositionEngineArtifact::javascript_v1()?)
             .build()?;
         assert_eq!(attachment.profile().identity(), minimal.identity());
         Ok(())

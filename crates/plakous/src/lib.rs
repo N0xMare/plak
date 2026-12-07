@@ -94,9 +94,6 @@ fn verify_saved_evaluator(
             StoredArtifactError::Record(error) => {
                 ChildBindingInspectionError::evaluator_record(error.message())
             }
-            StoredArtifactError::Environment(fault) => {
-                ChildBindingInspectionError::EvaluatorArtifact(fault)
-            }
         })
 }
 
@@ -242,7 +239,6 @@ pub mod agent {
         LocalCompositionAttachment, LocalCompositionAttachmentBuilder, LocalCompositionContainment,
         LocalCompositionEngineArtifact, LocalCompositionLanguage, LocalCompositionProfile,
         ProductExtensionEvidence, ProductExtensionLimits, attach_local_composition,
-        host_worker_shutdown,
     };
     /// Unsupported runner selection for official hosting (spec 01 §8.5).
     #[doc(hidden)]
@@ -1638,7 +1634,7 @@ pub mod tools {
         CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1, CodingPresentationExt,
         ProductJavaScriptCompositionDescriptorV1, ProductJavaScriptCompositionV1,
         PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1, PythonPtcDescriptorV1, PythonPtcLimitsV1,
-        PythonPtcPresentationV1, PythonPtcV1, SidecarLocator, process_presentation_candidate_v2,
+        PythonPtcPresentationV1, PythonPtcV1, process_presentation_candidate_v2,
         process_presentation_candidate_with_extensions_v2, standard_coding_menus,
         standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
         validate_process_presentation_candidate_v2,

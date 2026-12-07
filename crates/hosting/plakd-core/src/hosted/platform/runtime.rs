@@ -104,7 +104,6 @@ pub(crate) async fn build_runtime(
             runner_services: parent.state_roots.runner_services().cloned(),
             job_config: parent.state_roots.job_config(),
             account: parent.target.selection().clone(),
-            sidecars: parent.state_roots.sidecars().as_ref(),
             product_home: parent.product_home.as_deref(),
             literal_model: &parent.model,
             effort: parent.effort,

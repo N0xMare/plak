@@ -1,13 +1,14 @@
 use super::python::{PythonStructuredRunInput, truncate_python_items};
 use super::{
     Digest, DigestDomain, LocalCompositionContentItem, LocalCompositionEngineArtifact,
-    ProductExtensionLimits, attachment_binding_identity, cell_engine_contract_identity,
+    ProductExtensionLimits, attachment_binding_identity, engine_contract_identity,
     javascript_extension_limits, python_extension_limits, validate_engine_contract_binding,
 };
+use crate::codemode::Language;
 
 #[test]
 fn engine_contract_binding_accepts_exact_identity_and_rejects_neighbors() {
-    let Ok(exact) = cell_engine_contract_identity(&plakous_cell::QUICKJS_WORKER) else {
+    let Ok(exact) = engine_contract_identity(Language::JavaScript) else {
         panic!("exact engine identity must construct");
     };
     assert!(validate_engine_contract_binding(exact, exact).is_ok());
@@ -32,8 +33,8 @@ fn engine_contract_binding_accepts_exact_identity_and_rejects_neighbors() {
 #[test]
 fn python_and_javascript_engine_contracts_are_closed_cross_pairs()
 -> Result<(), Box<dyn std::error::Error>> {
-    let codex = cell_engine_contract_identity(&plakous_cell::QUICKJS_WORKER)?;
-    let monty = cell_engine_contract_identity(&plakous_cell::MONTY_WORKER)?;
+    let codex = engine_contract_identity(Language::JavaScript)?;
+    let monty = engine_contract_identity(Language::Python)?;
     assert_ne!(codex, monty);
     assert!(validate_engine_contract_binding(monty, monty).is_ok());
     assert!(validate_engine_contract_binding(monty, codex).is_err());
@@ -42,32 +43,40 @@ fn python_and_javascript_engine_contracts_are_closed_cross_pairs()
 }
 
 #[test]
-fn monty_artifact_reconstructs_from_exact_held_paths() -> Result<(), Box<dyn std::error::Error>> {
-    // System true/false may be aliases of the same BusyBox object. Use
-    // distinct held files so this test actually exercises artifact drift.
-    let directory = tempfile::tempdir()?;
-    let root = directory.path().canonicalize()?;
-    let path = root.join("worker");
-    std::fs::write(&path, b"original worker bytes")?;
-    let artifact = LocalCompositionEngineArtifact::monty_worker_v1(&path)?;
-    assert_eq!(artifact.path(), path);
+fn engine_artifacts_name_the_engine_revision_and_adapter() -> Result<(), Box<dyn std::error::Error>>
+{
+    let python = LocalCompositionEngineArtifact::python_v1()?;
+    let expected = Digest::sha256(
+        DigestDomain::ExecutionEnvironment,
+        1,
+        &[
+            b"plakous.in-process-engine-contract.v1",
+            b"micro-monty",
+            b"87327a6eab7e99d0912b1bdfa0441bb9af6953ff",
+            b"plakous.micro-monty-codemode-adapter.v1",
+        ],
+    )?;
+    assert_eq!(python.engine_contract_identity(), expected);
+    assert_ne!(python.identity(), python.host_identity());
+    let javascript = LocalCompositionEngineArtifact::javascript_v1()?;
+    let expected = Digest::sha256(
+        DigestDomain::ExecutionEnvironment,
+        1,
+        &[
+            b"plakous.in-process-engine-contract.v1",
+            b"djs",
+            b"21eda41a0258f8a9501971e0ecf0936f5e5fecdc",
+            b"plakous.djs-codemode-adapter.v1",
+        ],
+    )?;
+    assert_eq!(javascript.engine_contract_identity(), expected);
+    assert_ne!(javascript.identity(), python.identity());
+    assert_ne!(javascript.containment(), python.containment());
+    // The identities are a pure function of the linked engine.
     assert_eq!(
-        artifact.engine_contract_identity(),
-        cell_engine_contract_identity(&plakous_cell::MONTY_WORKER)?
+        LocalCompositionEngineArtifact::python_v1()?.identity(),
+        python.identity()
     );
-    assert_ne!(artifact.identity(), artifact.host_identity());
-
-    let drifted_path = root.join("other-worker");
-    std::fs::write(&drifted_path, b"different worker bytes")?;
-    let drifted = LocalCompositionEngineArtifact::monty_worker_v1(&drifted_path)?;
-    assert_ne!(artifact.identity(), drifted.identity());
-    assert_ne!(artifact.containment(), drifted.containment());
-
-    // Content replacement at the same canonical path is also identity drift.
-    std::fs::write(&path, b"replacement worker bytes")?;
-    let replaced = LocalCompositionEngineArtifact::monty_worker_v1(&path)?;
-    assert_ne!(artifact.identity(), replaced.identity());
-    assert_ne!(artifact.containment(), replaced.containment());
     Ok(())
 }
 
@@ -214,7 +223,7 @@ fn monty_coroutine_contract_rejects_the_eager_adapter_identity()
             b"0.0.21",
         ],
     )?;
-    let current = cell_engine_contract_identity(&plakous_cell::MONTY_WORKER)?;
+    let current = engine_contract_identity(Language::Python)?;
     assert_ne!(current, eager);
     assert!(validate_engine_contract_binding(current, eager).is_err());
     assert!(validate_engine_contract_binding(current, current).is_ok());

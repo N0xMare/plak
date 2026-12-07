@@ -149,9 +149,6 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "runtime",
         (
             ("plakous-agent", "src/"),
-            ("plakous-cell", "src/"),
-            ("plakous-js-runtime", "src/"),
-            ("plakous-py-worker", "src/"),
             ("plakous-runner", "src/"),
             ("plakous-providers", "src/transport/"),
             ("plakous-image", "src/"),

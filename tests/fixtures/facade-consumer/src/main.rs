@@ -40,7 +40,7 @@ async fn inventory_workflows() -> Result<(), Box<dyn std::error::Error>> {
     inventory::application_accepts_caller_supplied_cancellation_without_subscription_features();
     inventory::local_composition_attachment_is_a_capability_poor_facade_workflow();
     reconstruction::four_and_seven_tool_profiles_reconstruct_exactly_and_refuse_cross_profile_substitution()?;
-    reconstruction::rquickjs_sidecar_attaches_minimal_code_mode_profile()?;
+    reconstruction::in_process_engine_attaches_minimal_code_mode_profile()?;
     inventory::exact_supported_root_inventory_is_importable();
     inventory::exact_context_source_workflow_is_nameable_through_the_facade();
     inventory::agent_workflow_is_nameable_through_the_facade();

@@ -5,9 +5,6 @@ use super::*;
 fn fixture_source(binary: &[u8]) -> tempfile::TempDir {
     let source = tempfile::tempdir().unwrap();
     fs::write(source.path().join("plakd"), binary).unwrap();
-    for name in NAMES.into_iter().skip(1) {
-        fs::write(source.path().join(name), name).unwrap();
-    }
     source
 }
 
@@ -55,7 +52,7 @@ fn maintainer_snapshot_publishes_an_owner_read_only_deploy_manifest() {
 }
 
 #[test]
-fn concurrent_same_bytes_publish_one_snapshot_and_each_sidecar_once() {
+fn concurrent_same_bytes_publish_one_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();
     let start = Barrier::new(2);
@@ -70,15 +67,6 @@ fn concurrent_same_bytes_publish_one_snapshot_and_each_sidecar_once() {
     });
     assert_eq!(first, second);
     assert_eq!(fs::read_dir(first.0.parent().unwrap()).unwrap().count(), 1);
-    let layout = Layout::from_home(&home, Flavor::Release).unwrap();
-    for name in NAMES.into_iter().skip(1) {
-        assert_eq!(
-            fs::read_dir(layout.root.join("sidecars").join(name))
-                .unwrap()
-                .count(),
-            1
-        );
-    }
 }
 
 #[test]
@@ -103,41 +91,6 @@ fn physical_install_roots_allow_linked_home_local_and_lib() {
         fs::read_link(shared.join("bin/plakd")).unwrap(),
         snapshot.join("plakd")
     );
-    assert_eq!(
-        fs::read_link(snapshot.join("plakous-js-host"))
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap(),
-        library.join("plak/sidecars/plakous-js-host")
-    );
-}
-
-#[test]
-fn symlinked_digest_directories_are_not_followed() {
-    let home = tempfile::tempdir().unwrap();
-    let (snapshot, _) = publish_fixture(home.path(), b"candidate");
-    let worker = fs::read_link(snapshot.join("plakous-js-host")).unwrap();
-    let digest = worker.parent().unwrap();
-    let moved = digest.with_extension("elsewhere");
-    fs::rename(digest, &moved).unwrap();
-    symlink(moved, digest).unwrap();
-    let source = tempfile::tempdir().unwrap();
-    for name in NAMES {
-        fs::write(
-            source.path().join(name),
-            if name == "plakd" { "candidate" } else { name },
-        )
-        .unwrap();
-    }
-    let files = shipping::collect(source.path()).unwrap();
-    let layout = Layout::from_home(home.path(), Flavor::Release).unwrap();
-    let id = shipping::snapshot_id(&files);
-    let error = layout
-        .publish(source.path(), &files, &id, None)
-        .unwrap_err();
-    assert!(error.message().contains("symlinked installation directory"));
 }
 
 #[test]
@@ -153,8 +106,7 @@ fn source_links_are_repaired_without_creating_cargo_entries_or_touching_foreign_
     fs::create_dir(&target).unwrap();
     fs::write(target.join("plakd"), b"source target").unwrap();
     symlink(target.join("plakd"), layout.bin.join("plakd")).unwrap();
-    symlink(target.join("plakd"), layout.cargo_bin.join("plakd")).unwrap();
-    let foreign = layout.cargo_bin.join("plakous-py-host");
+    let foreign = layout.cargo_bin.join("plakd");
     fs::write(&foreign, b"not ours").unwrap();
     let installed = || fs::read_link(layout.bin.join("plakd")).unwrap();
     let error = layout.link(&snapshot, Some(&target), true).unwrap_err();
@@ -162,9 +114,19 @@ fn source_links_are_repaired_without_creating_cargo_entries_or_touching_foreign_
     assert_eq!(installed(), target.join("plakd"));
     assert_eq!(fs::read(&foreign).unwrap(), b"not ours");
     fs::remove_file(&foreign).unwrap();
+    symlink(target.join("plakd"), layout.cargo_bin.join("plakd")).unwrap();
     let obsolete = layout.bin.join("monty");
     symlink(layout.root.join("maintainer/old/monty"), &obsolete).unwrap();
+    let retired = layout.bin.join("plakous-js-host");
+    symlink(
+        layout
+            .root
+            .join("sidecars/plakous-js-host/old/plakous-js-host"),
+        &retired,
+    )
+    .unwrap();
     layout.link(&snapshot, Some(&target), true).unwrap();
+    assert!(fs::symlink_metadata(&retired).is_err());
     assert_eq!(installed(), snapshot.join("plakd"));
     assert_eq!(
         fs::read_link(layout.cargo_bin.join("plakd")).unwrap(),

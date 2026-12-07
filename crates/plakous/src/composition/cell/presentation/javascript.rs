@@ -1,5 +1,5 @@
-//! Product-owned local JavaScript composition over the rquickjs sidecar
-//! (`plakous-js-host`) using the same Code Mode presentation as Codex 0.153.3.
+//! Product-owned local JavaScript composition on the in-process djs engine,
+//! using the same Code Mode presentation as Codex 0.153.3.
 //!
 //! This module compiles inert presentation data only. Engine attachment,
 //! extension evidence, provider admission, nested dispatch, and recovery remain
@@ -174,7 +174,7 @@ impl ProductJavaScriptCompositionDescriptorV1 {
         &self.nested_projection
     }
 
-    /// Ordered catalog supplied to the rquickjs sidecar under Code Mode presentation.
+    /// Ordered catalog supplied to the djs engine under Code Mode presentation.
     #[must_use]
     pub fn nested_tools(&self) -> &[ProductJavaScriptNestedToolV1] {
         &self.nested_tools

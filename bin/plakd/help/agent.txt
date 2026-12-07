@@ -47,7 +47,5 @@ NOTES:
   A restored queue stays paused until stdin resume_queue explicitly resumes it.
   `--composition js-ptc|py-ptc` is one engine per agent; exec_js uses source
   (async module; text(...)), exec_py uses code. Same overlay as `plakd run` on
-  new sessions. native-ptc and js-ptc locate PLAK_JS_HOST or a sibling
-  plakous-js-host; py-ptc and root-only py-sdk locate PLAK_PY_HOST or a sibling
-  plakous-py-host.
-  A missing Code Mode sidecar fails closed.
+  new sessions. Cells run in plakd's in-process djs (JavaScript) and
+  micro-monty (Python) evaluators; py-sdk is root-only.

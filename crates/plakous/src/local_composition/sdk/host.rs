@@ -1,10 +1,12 @@
 //! SDK calls lower only to driver-owned canonical children or named-state events.
 
+use super::super::cell::{CellSessionEvent, CellSessionEvents};
 use super::LocalCompositionError;
 use super::{
     refs::Refs,
     values::{self, ValueBudget},
 };
+use crate::codemode::CellValue as V;
 use crate::composition::PythonHarnessSdkDescriptorV1 as Limits;
 use plakous_agent::internal::{
     LocalCompositionEvent as Event, LocalCompositionEventReceiver, LocalCompositionFuture,
@@ -12,7 +14,6 @@ use plakous_agent::internal::{
     LocalCompositionNestedResponder, LocalCompositionSessionFuture, LocalCompositionStateResponder,
     StateError, StateOp, StateResult,
 };
-use plakous_cell::{CellSessionEvent, CellSessionEvents, CellValue as V};
 use plakous_tools::{ExecutionValue, ProcessValue};
 use serde_json::{Value, json};
 use std::sync::{

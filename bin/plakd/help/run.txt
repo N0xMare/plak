@@ -54,14 +54,14 @@ NOTES:
   engine per agent. exec_js requires JSON field source (async module; emit with
   text(...)); exec_py requires code. Neither is Codex-native Code Mode, and
   unsupported tuples fail before inference.
-  py-sdk selects the root-only typed Python SDK on the Python worker.
+  py-sdk selects the root-only typed Python SDK on the in-process Python evaluator.
 
 PROCESS-TOOL AUTHORITY:
   Model-launched process tools run with your full host authority on Linux and
-  macOS; there is no OS sandbox. native-ptc and js-ptc use PLAK_JS_HOST or a
-  sibling plakous-js-host; py-ptc and py-sdk use PLAK_PY_HOST or a sibling
-  plakous-py-host. That is worker isolation, not workspace isolation, and it does not
-  isolate the plakd product itself: use a container or VM for that boundary.
+  macOS; there is no OS sandbox. Code Mode cells run in plakd's in-process
+  djs (JavaScript) and micro-monty (Python) evaluators, which bound memory,
+  fuel and recursion but do not isolate the host: use a container or VM for
+  that boundary.
   Unsupported process-tool targets, including Intel macOS, fail closed.
 
 Runs until idle; continuations and turn-free waiting are reported on stderr.

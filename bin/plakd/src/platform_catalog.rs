@@ -67,27 +67,6 @@ pub(crate) fn validate(
         .map_err(|error| format!("{}: {error}", provider.account()))
 }
 
-/// The composition the root template binds: on a direct API account, what
-/// `platform::api_composition` decides for its model (`plakous-default` binds
-/// `native-ptc` on a CodeModeOnly OpenAI row). An inadmissible template keeps
-/// its selection; config load reports it.
-pub(crate) fn root_composition(
-    config: &crate::product_config::ProductConfig,
-) -> ProductCompositionSelection {
-    let selected = config.default_composition();
-    match (
-        config
-            .default_account()
-            .and_then(PlatformProvider::for_account),
-        config.default_model(),
-    ) {
-        (Some(provider), Some(model)) => {
-            crate::hosted::platform::api_composition(provider, model, selected).unwrap_or(selected)
-        }
-        _ => selected,
-    }
-}
-
 pub(crate) fn entries(
     provider: PlatformProvider,
     composition: ProductCompositionSelection,

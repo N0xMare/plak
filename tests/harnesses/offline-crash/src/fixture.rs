@@ -274,7 +274,6 @@ mod tests {
                 controller.clone(),
                 &script,
                 None,
-                None,
                 Vec::new(),
             )
             .expect("compact");
@@ -293,7 +292,6 @@ mod tests {
                 controller.clone(),
                 &script,
                 Some(Vec::new()),
-                None,
                 Vec::new(),
             )
             .expect("topology compact");

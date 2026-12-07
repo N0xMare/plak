@@ -1,4 +1,4 @@
-//! The driver's session seam over a `plakous-cell` session: verdicts and
+//! The driver's session seam over an in-process cell session: verdicts and
 //! losses map one to one onto the local-composition types. The engine behind
 //! a session decides only how cells start, stop and are observed.
 
@@ -9,26 +9,27 @@
 
 use super::*;
 
+use super::cell::{
+    CellClient, CellPrelude, CellResponse, CellSession, CellSessionEvent, CellSessionEvents,
+    CellStartError, NestedDeliveryOutcome, NestedResponder, NotificationResponder, ObservationMode,
+    OutputItem, WaitOutcome,
+};
+use crate::codemode::{JavaScriptTool, JavaScriptToolKind};
 use crate::composition::javascript_globals;
 use plakous_agent::internal::{
-    ChildExitEscalation, ChildProcessExit, ChildProcessKind, LocalCompositionEvent,
-    LocalCompositionEventReceiver, LocalCompositionExecuteRequest, LocalCompositionNestedCall,
-    LocalCompositionNestedDelivery, LocalCompositionNestedResponder, LocalCompositionNotification,
-    LocalCompositionNotificationResponder, LocalCompositionResponse, LocalCompositionSession,
-    LocalCompositionSessionFuture, LocalCompositionSessionLoss, LocalCompositionStartedCell,
-    LocalCompositionTerminateResult, LocalCompositionWaitOutcome, LocalCompositionWaitRequest,
-};
-use plakous_cell::{
-    CellClient, CellPrelude, CellResponse, CellSession, CellSessionEvent, CellSessionEvents,
-    CellStartError, ChildProcessUsage, LossClass, NestedDeliveryOutcome, NestedResponder,
-    NotificationResponder, ObservationMode, OutputItem, WaitOutcome,
+    LocalCompositionEvent, LocalCompositionEventReceiver, LocalCompositionExecuteRequest,
+    LocalCompositionNestedCall, LocalCompositionNestedDelivery, LocalCompositionNestedResponder,
+    LocalCompositionNotification, LocalCompositionNotificationResponder, LocalCompositionResponse,
+    LocalCompositionSession, LocalCompositionSessionFuture, LocalCompositionSessionLoss,
+    LocalCompositionStartedCell, LocalCompositionTerminateResult, LocalCompositionWaitOutcome,
+    LocalCompositionWaitRequest,
 };
 
 /// A future the session seam returns, borrowing the session.
 pub(super) type SessionFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The engine behind one session: how its cells start, how long an
-/// observation may wait, and how its worker stops.
+/// observation may wait, and how its evaluator stops.
 pub(super) trait SessionEngine: Send + Sync {
     fn events(
         &self,
@@ -62,12 +63,12 @@ pub(super) trait SessionEngine: Send + Sync {
     ) -> SessionFuture<'a, LocalCompositionShutdownResult>;
 }
 
-/// `QuickJS`: engine-parked yields; one worker per root turn. Forced or
-/// unproven cleanup remains a sticky error; only voluntary cleanup reaches a
+/// JavaScript: engine-parked yields; one evaluator per root turn. A thread
+/// that does not join remains a sticky error; only a joined stop reaches a
 /// joined receipt.
-pub(super) struct Quickjs;
+pub(super) struct JavaScript;
 
-impl SessionEngine for Quickjs {
+impl SessionEngine for JavaScript {
     fn mode(&self) -> ObservationMode {
         ObservationMode::EngineParked
     }
@@ -78,7 +79,7 @@ impl SessionEngine for Quickjs {
         request: LocalCompositionExecuteRequest,
     ) -> LocalCompositionSessionFuture<'a, LocalCompositionStartedCell> {
         Box::pin(async move {
-            let prelude = quickjs_prelude(&request);
+            let prelude = javascript_prelude(&request);
             core.start(request, prelude).await
         })
     }
@@ -89,8 +90,8 @@ impl SessionEngine for Quickjs {
         cell_id: String,
     ) -> SessionFuture<'a, LocalCompositionTerminateResult> {
         Box::pin(async move {
-            match core.stop_quickjs().await {
-                Ok(_) => LocalCompositionTerminateResult::Joined(
+            match core.stop().await {
+                Ok(()) => LocalCompositionTerminateResult::Joined(
                     LocalCompositionWaitOutcome::Live(LocalCompositionResponse::Terminated {
                         cell_id,
                         items: Vec::new(),
@@ -106,49 +107,46 @@ impl SessionEngine for Quickjs {
         core: &'a SessionCore,
     ) -> SessionFuture<'a, LocalCompositionShutdownResult> {
         Box::pin(async move {
-            match core.stop_quickjs().await {
-                Ok(child_exit) => LocalCompositionShutdownResult::Joined { child_exit },
+            match core.stop().await {
+                Ok(()) => LocalCompositionShutdownResult::Joined { child_exit: None },
                 Err(loss) => LocalCompositionShutdownResult::Lost(loss),
             }
         })
     }
 }
 
-fn quickjs_prelude(request: &LocalCompositionExecuteRequest) -> CellPrelude {
+fn javascript_prelude(request: &LocalCompositionExecuteRequest) -> CellPrelude {
     let globals = javascript_globals(request.enabled_tools.iter().map(|tool| tool.name.as_str()));
     let tools = request
         .enabled_tools
         .iter()
         .zip(globals)
-        .map(|(tool, global)| {
-            serde_json::json!({
-                "name": global,
-                "tool_name": tool.name,
-                "kind": "function",
-                "description": tool.description,
-                "input_schema": tool.input_schema,
-            })
+        .map(|(tool, global)| JavaScriptTool {
+            name: global,
+            tool: tool.name.clone(),
+            kind: JavaScriptToolKind::Function,
+            description: tool.description.clone(),
+            input_schema: tool.input_schema.clone(),
         })
         .collect();
-    CellPrelude::Quickjs {
+    CellPrelude::JavaScript {
         tools,
-        stored: std::collections::HashMap::new(),
+        stored: std::collections::BTreeMap::new(),
     }
 }
 
-/// The session bundle over one connected worker.
+/// The session bundle over one evaluator.
 pub(crate) fn session_bundle(
-    client: Arc<CellClient>,
+    client: CellClient,
     engine: Box<dyn SessionEngine>,
 ) -> LocalCompositionSessionBundle {
-    let (session, events) = CellSession::new(Arc::clone(&client), engine.mode());
+    let (session, events) = CellSession::new(Arc::new(client), engine.mode());
     let exec_call = Arc::new(std::sync::Mutex::new(String::new()));
     let events = engine.events(events, Arc::clone(&exec_call));
     LocalCompositionSessionBundle {
         session: Box::new(CellSessionAdapter {
             core: SessionCore {
                 session,
-                client,
                 exec_call: Arc::clone(&exec_call),
             },
             engine,
@@ -157,11 +155,10 @@ pub(crate) fn session_bundle(
     }
 }
 
-/// What every engine shares: the cell session, its worker client, and the
-/// tool call that started the running cell.
+/// What every engine shares: the cell session, its evaluator, and the tool
+/// call that started the running cell.
 pub(super) struct SessionCore {
     pub(super) session: CellSession,
-    client: Arc<CellClient>,
     /// The tool call that started the running cell; its notifications name it.
     exec_call: Arc<std::sync::Mutex<String>>,
 }
@@ -203,41 +200,7 @@ pub(super) fn response(response: CellResponse) -> LocalCompositionResponse {
     }
 }
 
-/// A worker loss, typed as a protocol violation when the worker said so.
-fn loss_of(client: &CellClient, message: String) -> LocalCompositionSessionLoss {
-    if client.loss_class() == Some(LossClass::ProtocolViolation) {
-        LocalCompositionSessionLoss::ProtocolViolation(message)
-    } else {
-        LocalCompositionSessionLoss::HostLost(message)
-    }
-}
-
-/// The receipt of a stopped worker: its usage, killed when it had to be.
-pub(super) fn child_exit(
-    kind: ChildProcessKind,
-    usage: Option<ChildProcessUsage>,
-    forced: bool,
-) -> ChildProcessExit {
-    let usage = usage.unwrap_or_default();
-    ChildProcessExit {
-        child: kind,
-        user_cpu: usage.user_cpu,
-        system_cpu: usage.system_cpu,
-        peak_rss_bytes: usage.peak_rss_bytes,
-        escalation: if forced {
-            ChildExitEscalation::Killed
-        } else {
-            ChildExitEscalation::Voluntary
-        },
-    }
-}
-
 impl SessionCore {
-    /// The loss a worker message describes.
-    pub(super) fn loss(&self, message: String) -> LocalCompositionSessionLoss {
-        loss_of(&self.client, message)
-    }
-
     /// Starts one cell with `prelude` and maps its observations.
     pub(super) async fn start(
         &self,
@@ -256,7 +219,7 @@ impl SessionCore {
             .await
             .map_err(|error| match error {
                 CellStartError::Refused(loss) => loss,
-                CellStartError::Lost(message) => self.loss(message),
+                CellStartError::Lost(message) => LocalCompositionSessionLoss::HostLost(message),
             })?;
         // Only a started cell's notifications name this call.
         *self
@@ -264,25 +227,23 @@ impl SessionCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = tool_call_id;
         let initial = started.initial;
-        let client = Arc::clone(&self.client);
         Ok(LocalCompositionStartedCell {
             cell_id: started.cell.to_string(),
             initial_response: Box::pin(async move {
                 initial
                     .await
                     .map(response)
-                    .map_err(|loss| loss_of(&client, loss))
+                    .map_err(LocalCompositionSessionLoss::HostLost)
             }),
         })
     }
 
-    async fn stop_quickjs(&self) -> Result<Option<ChildProcessExit>, LocalCompositionSessionLoss> {
-        let usage = self
-            .session
-            .shutdown()
+    /// Stops the running cell and joins the evaluator.
+    pub(super) async fn stop(&self) -> Result<(), LocalCompositionSessionLoss> {
+        self.session
+            .stop()
             .await
-            .map_err(|loss| self.loss(loss))?;
-        Ok(usage.map(|usage| child_exit(ChildProcessKind::JsEvalSidecar, Some(usage), false)))
+            .map_err(LocalCompositionSessionLoss::HostLost)
     }
 }
 
@@ -299,9 +260,9 @@ impl LocalCompositionSession for CellSessionAdapter {
                 .await
                 .map(|outcome| match outcome {
                     WaitOutcome::Live(live) => LocalCompositionWaitOutcome::Live(response(live)),
-                    WaitOutcome::Lost(loss) => {
-                        LocalCompositionWaitOutcome::Lost(self.core.loss(loss))
-                    }
+                    WaitOutcome::Lost(loss) => LocalCompositionWaitOutcome::Lost(
+                        LocalCompositionSessionLoss::HostLost(loss),
+                    ),
                     WaitOutcome::Missing { error } => {
                         LocalCompositionWaitOutcome::Missing(LocalCompositionResponse::Result {
                             cell_id,
@@ -319,7 +280,7 @@ impl LocalCompositionSession for CellSessionAdapter {
                 .session
                 .expedite(&cell_id)
                 .await
-                .map_err(|loss| self.core.loss(loss))
+                .map_err(LocalCompositionSessionLoss::HostLost)
         })
     }
 
@@ -346,9 +307,9 @@ impl LocalCompositionSession for CellSessionAdapter {
                             error,
                         })
                     }
-                    WaitOutcome::Lost(loss) => {
-                        LocalCompositionWaitOutcome::Lost(self.core.loss(loss))
-                    }
+                    WaitOutcome::Lost(loss) => LocalCompositionWaitOutcome::Lost(
+                        LocalCompositionSessionLoss::HostLost(loss),
+                    ),
                 },
             )
         })
@@ -415,7 +376,7 @@ impl LocalCompositionEventReceiver for CellEventsAdapter {
     }
 }
 
-/// Reports the worker's own answer. A refusal names no pending request and
+/// Reports the evaluator's own answer. A refusal names no pending request and
 /// leaves the cell undisturbed. A non-delivery or non-observation proves the
 /// result never reached the evaluator, so the cell cannot have acted on it
 /// and nothing is unknown. Only a loss with the result already handed over
@@ -476,23 +437,12 @@ mod python_tests {
 
     #[tokio::test]
     async fn terminating_a_buffered_result_preserves_persistent_globals() {
-        let Some(worker) = std::env::var_os("PLAK_PY_HOST") else {
-            return;
-        };
-        let client = Arc::new(
-            CellClient::spawn(
-                Path::new(&worker),
-                plakous_cell::MONTY_WORKER,
-                plakous_cell::EngineConfig::MONTY,
-            )
-            .await
-            .expect("worker"),
-        );
-        let engine = python::Monty::new(None, Duration::from_secs(90));
-        let (session, _events) = CellSession::new(Arc::clone(&client), engine.mode());
+        let client =
+            Arc::new(CellClient::spawn(crate::codemode::Language::Python).expect("evaluator"));
+        let engine = python::Python::new(None, Duration::from_secs(90));
+        let (session, _events) = CellSession::new(client, engine.mode());
         let core = SessionCore {
             session,
-            client,
             exec_call: Arc::new(std::sync::Mutex::new(String::new())),
         };
         let request = |source: &str| LocalCompositionExecuteRequest {
@@ -539,7 +489,3 @@ mod python_tests {
         ));
     }
 }
-
-#[cfg(all(test, unix))]
-#[allow(clippy::expect_used, reason = "owned worker failure regressions")]
-mod tests;

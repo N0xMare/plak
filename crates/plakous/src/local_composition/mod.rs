@@ -16,17 +16,7 @@
 //! }
 //! ```
 
-use std::{
-    fmt,
-    fs::File,
-    future::Future,
-    io::Read,
-    os::unix::ffi::OsStringExt,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    pin::Pin,
-    sync::Arc,
-};
+use std::{fmt, future::Future, pin::Pin, sync::Arc};
 
 use crate::composition::codex_exec as native;
 use crate::composition::{
@@ -57,10 +47,6 @@ use plakous_tools::{
     PYTHON_PTC_DRIVER_MARKER_EXECUTOR_ID_V1, PYTHON_PTC_RUN_NAME_V1, PYTHON_PTC_WAIT_NAME_V1,
 };
 
-/// Unsupported evaluator ownership hooks for final host shutdown.
-#[doc(hidden)]
-pub use plakous_cell::host_worker_shutdown;
-
 const PRODUCT_JAVASCRIPT_DEFAULT_YIELD_TIME_MS: u64 = 10_000;
 const PRODUCT_JAVASCRIPT_DEFAULT_OUTPUT_TOKENS: u64 = 10_000;
 const PYTHON_DEFAULT_YIELD_TIME_MS: u64 = 10_000;
@@ -69,6 +55,7 @@ const PYTHON_SOURCE_MAX_BYTES: usize = 256 * 1024;
 
 mod artifact;
 mod attach;
+mod cell;
 mod evidence;
 mod integration;
 mod javascript;
@@ -79,7 +66,7 @@ mod python_capability;
 #[cfg(not(feature = "composition-python"))]
 #[path = "selection/python_unavailable.rs"]
 mod python_capability;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod python_tests;
 mod sdk;
 mod session;

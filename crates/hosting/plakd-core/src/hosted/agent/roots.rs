@@ -12,9 +12,6 @@ use plakous::sessions::{AgentSessions, SessionBackend};
 use crate::hosted::agent_tree::{PersistedTree, TreeStore};
 use crate::hosted::{CliFailure, CliResult};
 
-mod recorded_sidecar;
-#[cfg(test)]
-use recorded_sidecar::RecordedSidecar;
 mod subscription_custody;
 
 /// Where a hosted session's agent tree is persisted: the product opens its
@@ -236,8 +233,6 @@ pub struct ProductStateRoots {
     /// new session.
     created_semantic_evidence: Option<Arc<[u8]>>,
     frozen_presentation: Option<Arc<plakous::sessions::FrozenSessionPresentation>>,
-    sidecars: Arc<dyn plakous::tools::SidecarLocator>,
-    reopen_sidecars: Option<Arc<dyn plakous::tools::SidecarLocator>>,
     telemetry_factory: Arc<dyn TelemetrySinkFactory>,
     telemetry: Arc<Mutex<Option<Arc<dyn ProductTelemetry>>>>,
     telemetry_unavailable_logged: Arc<Mutex<bool>>,
@@ -319,7 +314,6 @@ impl ProductStateRoots {
         telemetry: Arc<dyn TelemetrySinkFactory>,
         tree_store: Arc<dyn TreeStoreFactory>,
         roster: Arc<dyn RosterSource>,
-        sidecars: Arc<dyn plakous::tools::SidecarLocator>,
         openrouter_credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
         platform_credentials: Arc<dyn crate::hosted::platform::PlatformCredentials>,
         session_records: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
@@ -368,8 +362,6 @@ impl ProductStateRoots {
             named_secrets: Arc::new(crate::hosted::mcp_binding::NoNamedSecrets),
             created_semantic_evidence: None,
             frozen_presentation: None,
-            sidecars,
-            reopen_sidecars: None,
             telemetry_factory: telemetry,
             telemetry: Arc::new(Mutex::new(None)),
             telemetry_unavailable_logged: Arc::new(Mutex::new(false)),
@@ -1190,11 +1182,6 @@ impl ProductStateRoots {
         }
     }
 
-    /// Where the product installs its evaluator workers.
-    pub(crate) fn sidecars(&self) -> &Arc<dyn plakous::tools::SidecarLocator> {
-        self.reopen_sidecars.as_ref().unwrap_or(&self.sidecars)
-    }
-
     pub(crate) fn without_frozen_presentation(mut self) -> Self {
         self.frozen_presentation = None;
         self
@@ -1210,20 +1197,10 @@ impl ProductStateRoots {
 
     pub(super) fn without_reopen_artifact(mut self) -> Self {
         self.frozen_presentation = None;
-        self.reopen_sidecars = None;
         self.created_semantic_evidence = None;
         self.frozen_skills = None;
         self.inherited_skills = None;
         self.pending_epoch = None;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_test_sidecars(
-        mut self,
-        sidecars: Arc<dyn plakous::tools::SidecarLocator>,
-    ) -> Self {
-        self.sidecars = sidecars;
         self
     }
 
@@ -1264,7 +1241,9 @@ impl ProductStateRoots {
                 .await?
                 .into(),
         );
-        self.reopen_sidecars = recorded_sidecar::recorded_sidecars(sessions, locator).await?;
+        // A recorded evaluator this build does not implement, such as one of
+        // the retired sidecar workers, refuses the reopen before compiling.
+        sessions.created_composition_artifact(locator).await?;
         Ok(self)
     }
 
@@ -1403,8 +1382,6 @@ impl ProductStateRoots {
             named_secrets: Arc::new(crate::hosted::mcp_binding::NoNamedSecrets),
             created_semantic_evidence: None,
             frozen_presentation: None,
-            sidecars: Arc::new(doubles::NoSidecars),
-            reopen_sidecars: None,
             telemetry_factory: Arc::new(doubles::NoTelemetry),
             telemetry: Arc::new(Mutex::new(None)),
             telemetry_unavailable_logged: Arc::new(Mutex::new(false)),

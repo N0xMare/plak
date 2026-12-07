@@ -251,7 +251,6 @@ fn a_pruned_feed_reopen_consumes_historical_intents_without_withdrawing_clear() 
                         controller.clone(),
                         &script,
                         None,
-                        None,
                         Vec::new(),
                     )
                     .map_err(|error| error.to_string())

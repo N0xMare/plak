@@ -125,18 +125,14 @@ fn cell_profiles_preserve_the_complete_descriptor_and_projection_evidence() -> T
 
 #[test]
 fn attachment_accepts_only_the_exact_profile_engine_and_evidence_lane() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("worker");
-    std::fs::write(&path, b"offline matrix worker")?;
-    let path = path.canonicalize()?;
     let profiles = profiles()?;
     for (index, profile) in profiles.iter().enumerate() {
         for python in [false, true] {
             for with_receipt in [false, true] {
                 let artifact = if python {
-                    LocalCompositionEngineArtifact::monty_worker_v1(&path)?
+                    LocalCompositionEngineArtifact::python_v1()?
                 } else {
-                    LocalCompositionEngineArtifact::quickjs_worker_v1(&path)?
+                    LocalCompositionEngineArtifact::javascript_v1()?
                 };
                 let receipt = if with_receipt {
                     Some(evidence(
@@ -166,9 +162,9 @@ fn attachment_accepts_only_the_exact_profile_engine_and_evidence_lane() -> TestR
         );
         if index >= 2 {
             let artifact = if index == 3 {
-                LocalCompositionEngineArtifact::monty_worker_v1(&path)?
+                LocalCompositionEngineArtifact::python_v1()?
             } else {
-                LocalCompositionEngineArtifact::quickjs_worker_v1(&path)?
+                LocalCompositionEngineArtifact::javascript_v1()?
             };
             let receipt = evidence(profile, &artifact)?;
             assert!(
@@ -186,15 +182,11 @@ fn attachment_accepts_only_the_exact_profile_engine_and_evidence_lane() -> TestR
 
 #[test]
 fn every_attachment_evidence_fact_is_checked_for_both_languages() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("worker");
-    std::fs::write(&path, b"offline evidence worker")?;
-    let path = path.canonicalize()?;
     for (index, profile) in profiles()?.into_iter().enumerate().skip(2) {
         let artifact = if index == 3 {
-            LocalCompositionEngineArtifact::monty_worker_v1(&path)?
+            LocalCompositionEngineArtifact::python_v1()?
         } else {
-            LocalCompositionEngineArtifact::quickjs_worker_v1(&path)?
+            LocalCompositionEngineArtifact::javascript_v1()?
         };
         let receipt = evidence(&profile, &artifact)?;
         assert!(validate_product_evidence(&profile, &artifact, &receipt).is_ok());

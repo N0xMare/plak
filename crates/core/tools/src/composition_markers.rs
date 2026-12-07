@@ -368,8 +368,12 @@ fn python_ptc_definition_error(error: impl std::error::Error + 'static) -> ToolR
 pub const CODEX_NATIVE_CODE_MODE_RELEASE_V1: &str = "rust-v0.153.3";
 /// Exact peeled release commit for this presentation contract.
 pub const CODEX_NATIVE_CODE_MODE_COMMIT_V1: &str = "b1a547b1f73ce86205d9222ac19cff334b3b7a2e";
-/// `QuickJS` cell worker revision mixed into Code Mode identity: engine,
-/// cell protocol and worker adapter.
+/// Frozen marker-binding input mixed into Code Mode presentation identity.
+///
+/// The value still names the retired `QuickJS` worker because every coding
+/// registry binds these markers, so changing it would change the binding of
+/// sessions that never ran a cell. The live evaluator's identity is the local
+/// composition engine contract recorded with each attachment.
 ///
 /// Official V8 ELF digest is not live identity. Presentation text still names
 /// a V8 isolate because that is the frozen 0.153.3 model-visible contract.

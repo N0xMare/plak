@@ -24,13 +24,11 @@
 mod candidate;
 mod cell;
 mod coding_menu;
-mod sidecar;
 mod text;
 
 pub use candidate::*;
 pub use cell::*;
 pub use coding_menu::*;
-pub use sidecar::SidecarLocator;
 
 #[cfg(test)]
 #[path = "tests/mod.rs"]

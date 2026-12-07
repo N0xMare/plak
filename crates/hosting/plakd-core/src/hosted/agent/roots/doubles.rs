@@ -46,20 +46,6 @@ impl RosterSource for UnpinnedRosterSource {
     }
 }
 
-/// No evaluator workers are installed.
-#[derive(Debug)]
-pub struct NoSidecars;
-
-impl plakous::tools::SidecarLocator for NoSidecars {
-    fn javascript_host(&self) -> Result<std::path::PathBuf, String> {
-        Err("no JavaScript evaluator worker is installed in this test".to_owned())
-    }
-
-    fn python_host(&self) -> Result<std::path::PathBuf, String> {
-        Err("no Python evaluator worker is installed in this test".to_owned())
-    }
-}
-
 /// No `OpenRouter` key is configured.
 #[derive(Debug)]
 pub struct NoOpenRouterCredential;

@@ -108,7 +108,6 @@ class JjToolsTests(unittest.TestCase):
                 jj_tools.os.environ,
                 {
                     'PLAK_TEST_SESSION_LEASE_SECONDS': '1',
-                    'PLAK_TEST_CELL_HELLO_MS': '1',
                     'PLAK_TEST_HOST_IDLE_EXIT_SECONDS': '1',
                     'ANTHROPIC_API_KEY': 'leaked',
                 },
@@ -130,7 +129,6 @@ class JjToolsTests(unittest.TestCase):
                     env['PLAK_TEST_JJ_WRITER'], str(prefix / 'jj' / jj_tools.VERSIONS[-2] / 'jj')
                 )
                 self.assertNotIn('PLAK_TEST_SESSION_LEASE_SECONDS', env)
-                self.assertNotIn('PLAK_TEST_CELL_HELLO_MS', env)
                 self.assertNotIn('PLAK_TEST_HOST_IDLE_EXIT_SECONDS', env)
                 self.assertNotIn('ANTHROPIC_API_KEY', env)
             for command, _ in calls[1::2]:

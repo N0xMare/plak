@@ -220,7 +220,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         )
         stripped_names = {
             "PLAK_TEST_SESSION_LEASE_SECONDS",
-            "PLAK_TEST_CELL_HELLO_MS",
             "PLAK_TEST_HOST_IDLE_EXIT_SECONDS",
             "PLAK_TEST_OWNER_LOCK",
             "PLAK_PRINT_PROMPT_PINS",
@@ -390,7 +389,7 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         self.assertIn("::wire_host_restart::(root|child)_[0-7]$/)", restarts["filter"])
         self.assertEqual(restarts["threads-required"], 2)
 
-    def test_weighted_lanes_select_all_four_non_test_artifacts(self):
+    def test_weighted_lanes_select_both_non_test_fixture_artifacts(self):
         spec = importlib.util.spec_from_file_location(
             "weighted_lanes", ROOT / "tools/dev/weighted-lanes.py"
         )
@@ -398,8 +397,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         spec.loader.exec_module(lanes)
         records, expected = [], {}
         for variable, binary in (
-            ("PLAK_PY_HOST", "plakous-py-host"),
-            ("PLAK_JS_HOST", "plakous-js-host"),
             ("PLAK_MCP_SERVER", "mcp-fake-server"),
             ("PLAK_TEST_BINARY", "plakd"),
         ):
@@ -418,11 +415,11 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                         }
                     )
                 )
-        self.assertEqual(lanes.worker_paths("\n".join(records)), expected)
+        self.assertEqual(lanes.fixture_paths("\n".join(records)), expected)
         with self.assertRaisesRegex(SystemExit, "plakd executable"):
-            lanes.worker_paths("\n".join(records[:-2]))
+            lanes.fixture_paths("\n".join(records[:-2]))
 
-    def test_coverage_requires_and_forwards_all_four_fixture_paths(self):
+    def test_coverage_requires_and_forwards_both_fixture_paths(self):
         (self.checkout / "tools/dev").mkdir()
         shutil.copyfile(ROOT / "tools/dev/coverage.sh", self.checkout / "tools/dev/coverage.sh")
         (self.checkout / "tools/gate/dev-tools-prefix.sh").write_text(
@@ -441,11 +438,11 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                 "with open(os.environ['COVERAGE_CALLS'], 'a') as log:\n"
                 "    log.write(json.dumps([sys.argv[1:], "
                 "{name: os.environ.get(name) for name in "
-                "('PLAK_PY_HOST', 'PLAK_JS_HOST', 'PLAK_MCP_SERVER', 'PLAK_TEST_BINARY')}]) + '\\n')\n"
+                "('PLAK_MCP_SERVER', 'PLAK_TEST_BINARY')}]) + '\\n')\n"
             )
             executable.chmod(0o700)
         calls = self.base / "coverage-calls.jsonl"
-        variables = ("PLAK_PY_HOST", "PLAK_JS_HOST", "PLAK_MCP_SERVER", "PLAK_TEST_BINARY")
+        variables = ("PLAK_MCP_SERVER", "PLAK_TEST_BINARY")
         env = {key: value for key, value in os.environ.items() if key not in variables}
         env['COVERAGE_CALLS'] = str(calls)
         command = ['bash', str(self.checkout / 'tools/dev/coverage.sh')]
@@ -510,7 +507,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         script = ROOT / "tools/gate/test-env.sh"
         leaked = (
             "PLAK_TEST_SESSION_LEASE_SECONDS",
-            "PLAK_TEST_CELL_HELLO_MS",
             "PLAK_TEST_HOST_IDLE_EXIT_SECONDS",
             "PLAK_TEST_OWNER_LOCK",
             "PLAK_PRINT_PROMPT_PINS",

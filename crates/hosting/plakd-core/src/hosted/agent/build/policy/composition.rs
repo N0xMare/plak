@@ -5,7 +5,6 @@ pub(crate) use plakous::agent::{
 };
 use plakous::model::CompiledProviderConfiguration;
 use plakous::tools::CodingPresentation;
-use std::path::Path;
 pub(in crate::hosted::agent) const PLAK_PRODUCT_EXTENSION_ISSUER_V1: &[u8] =
     b"plak.product-extension.issuer.v1";
 pub(in crate::hosted::agent) const PRODUCT_JAVASCRIPT_DIRECT_CANDIDATE_V1: &[u8] =
@@ -16,10 +15,9 @@ pub(in crate::hosted::agent) const PYTHON_DIRECT_VERTICAL_CANDIDATE_V1: &[u8] =
 pub(crate) fn attach_codex_minimal(
     builder: AgentBuilder,
     descriptor: &plakous::tools::CodexMinimalLocalCodeModeDescriptorV1,
-    host_path: &Path,
 ) -> Result<AgentBuilder, AgentError> {
     let profile = plakous::agent::LocalCompositionProfile::cell(&descriptor.into())?;
-    let artifact = plakous::agent::LocalCompositionEngineArtifact::quickjs_worker_v1(host_path)?;
+    let artifact = plakous::agent::LocalCompositionEngineArtifact::javascript_v1()?;
     let attachment = plakous::agent::LocalCompositionAttachment::builder(profile)
         .engine_artifact(artifact)
         .build()?;
@@ -28,12 +26,10 @@ pub(crate) fn attach_codex_minimal(
 
 pub(crate) fn product_javascript_candidate_attachment(
     descriptor: &plakous::tools::ProductJavaScriptCompositionDescriptorV1,
-    host_path: &Path,
     configuration: &CompiledProviderConfiguration,
     presentation_kind: CodingPresentation,
 ) -> Option<Attachment> {
-    let artifact =
-        plakous::agent::LocalCompositionEngineArtifact::quickjs_worker_v1(host_path).ok()?;
+    let artifact = plakous::agent::LocalCompositionEngineArtifact::javascript_v1().ok()?;
     let profile = plakous::agent::LocalCompositionProfile::cell(&descriptor.into()).ok()?;
     let issuer = plakous::model::Digest::sha256(
         plakous::model::DigestDomain::ExecutionEnvironment,
@@ -72,34 +68,26 @@ pub(crate) fn product_javascript_candidate_attachment(
 
 pub(crate) fn product_python_attachment(
     descriptor: &plakous::tools::PythonPtcDescriptorV1,
-    host_path: &Path,
     configuration: &CompiledProviderConfiguration,
     presentation_kind: CodingPresentation,
 ) -> CliResult<plakous::agent::LocalCompositionAttachment> {
-    python_cell_attachment(
-        &descriptor.into(),
-        host_path,
-        configuration,
-        Some(presentation_kind),
-    )
+    python_cell_attachment(&descriptor.into(), configuration, Some(presentation_kind))
 }
 
 pub(crate) fn product_sdk_attachment(
     descriptor: &plakous::tools::PythonHarnessSdkDescriptorV1,
-    host_path: &Path,
     configuration: &CompiledProviderConfiguration,
 ) -> CliResult<plakous::agent::LocalCompositionAttachment> {
-    python_cell_attachment(&descriptor.into(), host_path, configuration, None)
+    python_cell_attachment(&descriptor.into(), configuration, None)
 }
 
 fn python_cell_attachment(
     descriptor: &plakous::tools::CellDescriptor,
-    host_path: &Path,
     configuration: &CompiledProviderConfiguration,
     presentation_kind: Option<CodingPresentation>,
 ) -> CliResult<plakous::agent::LocalCompositionAttachment> {
-    let artifact = plakous::agent::LocalCompositionEngineArtifact::monty_worker_v1(host_path)
-        .map_err(|error| CliFailure::new(format!("Python host identity is invalid: {error}")))?;
+    let artifact = plakous::agent::LocalCompositionEngineArtifact::python_v1()
+        .map_err(|error| CliFailure::new(format!("Python engine identity is invalid: {error}")))?;
     let profile = plakous::agent::LocalCompositionProfile::cell(descriptor)
         .map_err(|error| CliFailure::new(format!("Python profile identity is invalid: {error}")))?;
     let issuer = plakous::model::Digest::sha256(

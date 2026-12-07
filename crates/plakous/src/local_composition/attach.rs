@@ -19,7 +19,7 @@ pub struct LocalCompositionProfile {
 }
 
 impl LocalCompositionProfile {
-    /// Selects one exact compiled cell presentation and its required worker contract.
+    /// Selects one exact compiled cell presentation and its required engine contract.
     ///
     /// Retired per-engine constructors are not aliases for this entry point:
     ///
@@ -32,9 +32,9 @@ impl LocalCompositionProfile {
     /// ```
     ///
     /// # Errors
-    /// Returns an identity error if the required worker contract cannot be identified.
+    /// Returns an identity error if the required engine contract cannot be identified.
     pub fn cell(descriptor: &crate::composition::CellDescriptor) -> Result<Self, AgentError> {
-        let worker = match descriptor {
+        let language = match descriptor {
             crate::composition::CellDescriptor::PythonPtcV1(_)
             | crate::composition::CellDescriptor::PythonHarnessSdkV1(_) => {
                 if !python_capability::COMPILED {
@@ -42,18 +42,18 @@ impl LocalCompositionProfile {
                         "Python composition is not included in this build (compiled without feature `composition-python`)",
                     ));
                 }
-                &plakous_cell::MONTY_WORKER
+                crate::codemode::Language::Python
             }
             crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(_)
             | crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(_)
             | crate::composition::CellDescriptor::ProductJavaScriptV1(_) => {
-                &plakous_cell::QUICKJS_WORKER
+                crate::codemode::Language::JavaScript
             }
         };
         Ok(Self {
             descriptor: descriptor.clone(),
             profile_identity: descriptor.identity(),
-            engine_contract_identity: cell_engine_contract_identity(worker)?,
+            engine_contract_identity: engine_contract_identity(language)?,
         })
     }
 
@@ -421,8 +421,7 @@ pub fn attach_local_composition(
             }
         };
     let integration: Arc<dyn LocalCompositionIntegration> = Arc::new(CellIntegration {
-        identity: artifact.worker.environment_identity(),
-        worker: artifact.worker.path,
+        identity: environment_identity(artifact.language),
         presentation,
     });
     builder.local_programmatic_composition(LocalCompositionConstruction {

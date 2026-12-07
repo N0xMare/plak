@@ -282,9 +282,6 @@ enum SdkScenario {
 }
 
 async fn sdk_driver(scenario: SdkScenario) -> TestResult {
-    let worker = std::env::var_os("PLAK_PY_HOST")
-        .map(PathBuf::from)
-        .ok_or("real Python worker prerequisite is missing")?;
     let directory = tempfile::tempdir()?;
     std::fs::write(directory.path().join("seed"), "hello SDK\n")?;
     std::fs::write(directory.path().join("ref_seed"), "hello SDK\n")?;
@@ -377,7 +374,7 @@ async fn sdk_driver(scenario: SdkScenario) -> TestResult {
         target,
     )?;
     let profile = LocalCompositionProfile::cell(&(&exact).into())?;
-    let artifact = LocalCompositionEngineArtifact::monty_worker_v1(&worker)?;
+    let artifact = LocalCompositionEngineArtifact::python_v1()?;
     let evidence = ProductExtensionEvidence::cell(
         &profile,
         &artifact,

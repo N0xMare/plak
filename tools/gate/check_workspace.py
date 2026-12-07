@@ -355,7 +355,7 @@ INCLUDED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*(?:concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?"([^"]+)"'
 )
 
-PRODUCT_EXECUTABLES = ("plakd", "plakous-js-host", "plakous-py-host")
+PRODUCT_EXECUTABLES = ("plakd",)
 RQUICKJS_ENGINE_SYMBOL_MARKERS = (
     "13rquickjs_core",
     "12rquickjs_sys",
@@ -365,10 +365,6 @@ RQUICKJS_ENGINE_SYMBOL_MARKERS = (
     "JS_NewRuntime",
     "JS_NewContext",
     "JS_FreeRuntime",
-)
-PYTHON_RUNTIME_SYMBOLS = re.compile(
-    r"(?<![0-9])(?:11micro_monty|10mm_compile|7mm_core|9mm_engine|8mm_parse|9mm_stdlib)"
-    r"(?=[0-9A-Z_]|$)"
 )
 TRACING_FREE_PACKAGES = ("plakous-agent", "plakous-model")
 FORBIDDEN_NEUTRAL_DEPENDENCY_PARTS = ("anthropic", "gemini", "openai", "openrouter", "xai")
@@ -2042,19 +2038,14 @@ def _normal_reachable(graph: dict[str, Any], root_pkg_name: str) -> set[str]:
 def graph_isolation_errors(graph: dict[str, Any]) -> list[str]:
     """Verify engine isolation, tracing-free neutral core, and no workspace cycles."""
     errors: list[str] = []
-    for pkg_name, msg in (
-        ("plakous", "plakous must not link rquickjs; Code Mode uses the sidecar"),
-        ("plakd", "plakd must not link rquickjs; Code Mode uses plakous-js-host"),
-    ):
+    for pkg_name in ("plakous", "plakd"):
         reached = _normal_reachable(graph, pkg_name)
         if "rquickjs" in reached or "rquickjs-sys" in reached:
-            errors.append(msg)
-        if "micro-monty" in reached or "mm-engine" in reached:
-            errors.append(f"{pkg_name} must not link micro-monty; use plakous-py-host")
-    if "rquickjs" not in _normal_reachable(graph, "plakous-js-runtime"):
-        errors.append("plakous-js-runtime must link rquickjs")
-    if "micro-monty" not in _normal_reachable(graph, "plakous-py-worker"):
-        errors.append("plakous-py-worker must link micro-monty")
+            errors.append(f"{pkg_name} must not link rquickjs; Code Mode runs on in-process djs")
+    reached = _normal_reachable(graph, "plakous")
+    for engine in ("djs-core", "micro-monty"):
+        if engine not in reached:
+            errors.append(f"plakous must link {engine} for in-process Code Mode")
     for neutral in TRACING_FREE_PACKAGES:
         reached = _normal_reachable(graph, neutral)
         for forbidden in ("tracing", "opentelemetry"):
@@ -2086,9 +2077,7 @@ def engine_symbol_markers(symbol_output: str) -> set[str]:
     return {marker for marker in RQUICKJS_ENGINE_SYMBOL_MARKERS if marker in symbol_output}
 
 
-def artifact_linkage_findings(
-    symbols: dict[str, str | None], digests: dict[str, str], tool_name: str = "nm"
-) -> list[str]:
+def artifact_linkage_findings(symbols: dict[str, str | None], tool_name: str = "nm") -> list[str]:
     errors: list[str] = []
     for name in sorted(symbols):
         output = symbols[name]
@@ -2096,22 +2085,11 @@ def artifact_linkage_findings(
             errors.append(f"{name}: could not list symbols with {tool_name}")
             continue
         found = engine_symbol_markers(output)
-        python_runtime = PYTHON_RUNTIME_SYMBOLS.search(output) is not None
-        if name != "plakous-py-host" and python_runtime:
-            errors.append(f"{name} links micro-monty; interpreter must remain in the worker")
-        if name == "plakous-py-host" and not python_runtime:
-            errors.append("plakous-py-host does not link micro-monty; cannot verify isolation")
-        if name == "plakd" and found:
+        if found:
             errors.append(
-                f"plakd links the QuickJS engine ({sorted(found)!r}); "
-                "JavaScript evaluation must stay in plakous-js-host"
+                f"{name} links the retired QuickJS engine ({sorted(found)!r}); "
+                "Code Mode runs on in-process djs"
             )
-        if name == "plakous-js-host" and not found:
-            errors.append("plakous-js-host does not link the QuickJS engine")
-        if name == "plakous-py-host" and found:
-            errors.append(f"plakous-py-host links the QuickJS engine ({sorted(found)!r})")
-    if len(set(digests.values())) != len(digests):
-        errors.append(f"the product executables are not separate artifacts: {digests!r}")
     return errors
 
 
@@ -2155,7 +2133,7 @@ def verify_artifact_linkage(artifacts: dict[str, Path]) -> tuple[list[str], str]
     for name, path in sorted(artifacts.items()):
         result = subprocess.run([*tool, str(path)], text=True, capture_output=True, check=False)
         symbols[name] = None if result.returncode != 0 else result.stdout
-    errors = artifact_linkage_findings(symbols, digests, tool[0])
+    errors = artifact_linkage_findings(symbols, tool[0])
     receipt = ", ".join(f"{name} sha256 {digest}" for name, digest in digests.items())
     return errors, f"artifact linkage checked: {receipt}"
 
@@ -2661,7 +2639,7 @@ def _check_workspace(root: Path = ROOT) -> int:
     populated = ", ".join(f"{layer}={count}" for layer, count in layers.items() if count)
     print(
         f"validated {len(packages)} workspace packages across layers ({populated}), "
-        f"dependency boundaries, and the plakd/plakous-js-host build split; {linkage_note}"
+        f"dependency boundaries, and in-process Code Mode engine linkage; {linkage_note}"
     )
     return 0
 

@@ -298,9 +298,6 @@ class ReloadRehearsalTests(unittest.TestCase):
             (tools / "just").chmod(0o700)
             output = repo / "target/maintainer"
             output.mkdir(parents=True)
-            for name in ("plakous-js-host", "plakous-py-host"):
-                (output / name).write_text("#!/bin/sh\nexit 0\n")
-                (output / name).chmod(0o700)
             (output / "plakd").write_text(
                 "#!/usr/bin/env python3\nimport json,os,sys\n"
                 "from pathlib import Path\n"
@@ -343,7 +340,6 @@ class ReloadRehearsalTests(unittest.TestCase):
                 arguments,
                 [
                     "build --locked --offline -p plakd --features plakd/maintainer --profile maintainer",
-                    "build --locked --offline -p plakous-js-runtime -p plakous-py-worker --profile maintainer",
                 ],
             )
             self.assertEqual(

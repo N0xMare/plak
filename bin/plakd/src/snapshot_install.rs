@@ -1,4 +1,4 @@
-//! Single publisher for the immutable product snapshot, sidecars, and links.
+//! Single publisher for the immutable product snapshot and its links.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -223,20 +223,12 @@ impl Layout {
     fn verified(&self, id: &str) -> CliResult<PathBuf> {
         check(shipping::hex(id, 64), "invalid snapshot id")?;
         let snapshot = self.snapshot(id);
-        self.verify_snapshot(&snapshot, id)?;
+        Self::verify_snapshot(&snapshot, id)?;
         Ok(snapshot)
     }
 
     fn link_verified(&self, id: &str) -> CliResult<()> {
         self.link(&self.verified(id)?, None, true)
-    }
-
-    fn sidecar(&self, name: &str, digest: &str) -> PathBuf {
-        self.root
-            .join("sidecars")
-            .join(name)
-            .join(digest)
-            .join(name)
     }
 
     fn publish(
@@ -256,12 +248,6 @@ impl Layout {
             &stage.path().join("plakd"),
             &files["plakd"],
         )?;
-        for name in NAMES.into_iter().skip(1) {
-            let facts = &files[name];
-            let worker = self.sidecar(name, &facts.sha256);
-            Self::publish_sidecar(&verified.join(name), &worker, facts)?;
-            symlink(worker, stage.path().join(name)).map_err(io)?;
-        }
         crate::build_identity::write_image_manifest(
             stage.path(),
             shipping::open(&stage.path().join("plakd"))?,
@@ -276,7 +262,7 @@ impl Layout {
             write_deploy_manifest(&stage.path().join(maintainer::MANIFEST), raw)?;
         }
         publish_directory(stage.path(), &snapshot)?;
-        self.verify_snapshot(&snapshot, id)?;
+        Self::verify_snapshot(&snapshot, id)?;
         if let Some(raw) = deploy_manifest {
             check(
                 shipping::read(&snapshot.join(maintainer::MANIFEST), shipping::LIMIT)? == raw,
@@ -286,23 +272,7 @@ impl Layout {
         Ok(snapshot)
     }
 
-    fn publish_sidecar(source: &Path, dest: &Path, facts: &FileFacts) -> CliResult<()> {
-        let directory = parent(dest)?;
-        let category = parent(directory)?;
-        ensure(category)?;
-        owned(category)?;
-        let stage = private_stage(category)?;
-        let name = dest
-            .file_name()
-            .ok_or_else(|| fail("invalid sidecar name"))?;
-        immutable(source, &stage.path().join(name), facts)?;
-        publish_directory(stage.path(), directory)?;
-        owned(directory)?;
-        owned_image(dest)?;
-        facts.verify(dest)
-    }
-
-    fn verify_snapshot(&self, snapshot: &Path, id: &str) -> CliResult<()> {
+    fn verify_snapshot(snapshot: &Path, id: &str) -> CliResult<()> {
         owned(snapshot)?;
         let binary = snapshot.join("plakd");
         owned(
@@ -311,21 +281,7 @@ impl Layout {
                 .ok_or_else(|| fail("invalid snapshot root"))?,
         )?;
         owned_image(&binary)?;
-        let mut files = BTreeMap::from([("plakd".to_owned(), FileFacts::read(&binary)?)]);
-        for name in NAMES.into_iter().skip(1) {
-            let worker = fs::read_link(snapshot.join(name)).map_err(io)?;
-            let facts = FileFacts::read(&worker)?;
-            check(
-                worker == self.sidecar(name, &facts.sha256),
-                "sidecar link is not canonical",
-            )?;
-            let digest_dir = parent(&worker)?;
-            owned(digest_dir)?;
-            owned(parent(digest_dir)?)?;
-            owned(&self.root.join("sidecars"))?;
-            owned_image(&worker)?;
-            files.insert(name.to_owned(), facts);
-        }
+        let files = BTreeMap::from([("plakd".to_owned(), FileFacts::read(&binary)?)]);
         for marker in ["binary-id", "state-key", "export-version"] {
             check(
                 !shipping::read(&snapshot.join(marker), 1024)?.is_empty(),
@@ -343,11 +299,7 @@ impl Layout {
         let build = build.map(Path::canonicalize).transpose().map_err(io)?;
         let mut links = Vec::new();
         for name in NAMES {
-            let source = if name == "plakd" {
-                snapshot.join(name)
-            } else {
-                fs::read_link(snapshot.join(name)).map_err(io)?
-            };
+            let source = snapshot.join(name);
             let path = self.bin.join(name);
             self.check_link(&path, build.as_deref())?;
             links.push((path, source.clone()));
@@ -368,15 +320,18 @@ impl Layout {
         Ok(())
     }
 
+    /// Remove links to retired executables that point into this installation.
     fn remove_obsolete(&self, bin: &Path) -> CliResult<()> {
-        let old = bin.join("monty");
-        if let Ok(destination) = fs::read_link(&old)
-            && let Ok(destination) = physical_path(&bin.join(destination))
-            && ["release", "maintainer", "sidecars"]
-                .into_iter()
-                .any(|root| destination.starts_with(self.root.join(root)))
-        {
-            fs::remove_file(old).map_err(io)?;
+        for name in ["monty", "plakous-js-host", "plakous-py-host"] {
+            let old = bin.join(name);
+            if let Ok(destination) = fs::read_link(&old)
+                && let Ok(destination) = physical_path(&bin.join(destination))
+                && ["release", "maintainer", "sidecars"]
+                    .into_iter()
+                    .any(|root| destination.starts_with(self.root.join(root)))
+            {
+                fs::remove_file(old).map_err(io)?;
+            }
         }
         Ok(())
     }

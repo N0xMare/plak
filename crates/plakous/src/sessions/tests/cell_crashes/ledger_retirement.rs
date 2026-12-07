@@ -3,6 +3,7 @@
 use super::*;
 use plakous_agent::internal::SessionStore;
 use plakous_agent::{AgentConfig, CommandAckDisposition, CommandId, WeakAgent};
+use plakous_model::{ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner};
 use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
 
 const CELLS: usize = 100;
@@ -235,9 +236,6 @@ fn closed_cell_source(refusal_fixture: bool, cell: usize) -> String {
 
 async fn closed_cells_case(sqlite: bool, cells: usize) -> TestResult {
     let directory = tempfile::tempdir()?;
-    let worker = std::env::var_os("PLAK_JS_HOST")
-        .map(PathBuf::from)
-        .ok_or("set PLAK_JS_HOST to the test build's plakous-js-host")?;
     let store: Arc<dyn SessionStore> = if sqlite {
         Arc::new(SqliteSessionStore::open(
             directory.path().join("session.sqlite3"),
@@ -253,7 +251,7 @@ async fn closed_cells_case(sqlite: bool, cells: usize) -> TestResult {
         calls: AtomicUsize::new(0),
         samples: Mutex::new(Vec::new()),
     });
-    let registry = registry(Engine::JavaScript, probe.clone())?;
+    let registry = registry(probe.clone())?;
     let config = AgentConfig::default().with_max_model_rounds(1_024);
     let durability = if sqlite {
         LocalDurabilityDisposition::DurableRequired
@@ -287,8 +285,6 @@ async fn closed_cells_case(sqlite: bool, cells: usize) -> TestResult {
     });
     let runtime = binding_model(
         directory.path(),
-        &worker,
-        Engine::JavaScript,
         registry.clone(),
         config,
         durability,
@@ -373,15 +369,8 @@ async fn closed_cells_case(sqlite: bool, cells: usize) -> TestResult {
     );
     let locator = session.release().await?;
     sessions.prune_history(locator).await?;
-    let (runtime, reopened_model) = binding_scenarios(
-        directory.path(),
-        &worker,
-        Engine::JavaScript,
-        registry,
-        Vec::new(),
-        config,
-        durability,
-    )?;
+    let (runtime, reopened_model) =
+        binding_scenarios(directory.path(), registry, Vec::new(), config, durability)?;
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("retirement:reopen")?,

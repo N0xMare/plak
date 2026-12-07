@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require isolated evaluator linkage in one product artifact directory."""
+"""Refuse the retired QuickJS engine in one product artifact directory."""
 
 import sys
 from pathlib import Path

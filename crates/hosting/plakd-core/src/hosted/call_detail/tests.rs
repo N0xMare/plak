@@ -464,7 +464,6 @@ async fn a_compacted_call_answers_from_its_row_and_a_childs_call_only_by_agent_i
         controller,
         &plan,
         None,
-        None,
         Vec::new(),
     )?;
     let CompactSessionOutcome::Compacted { target, .. } = sessions

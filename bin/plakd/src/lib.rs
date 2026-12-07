@@ -113,7 +113,6 @@ mod reload_request;
 #[doc(hidden)]
 pub mod roster_input;
 #[doc(hidden)]
-pub mod sidecars;
 pub mod signals;
 mod storage_space;
 #[doc(hidden)]

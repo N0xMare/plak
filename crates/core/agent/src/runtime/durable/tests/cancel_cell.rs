@@ -2139,8 +2139,8 @@ fn cancel_during_the_wait_window_is_cancelled() -> TestResult {
 }
 
 #[test]
-fn cancel_whose_sidecar_never_acknowledges_shutdown_requires_recovery_naming_it() -> TestResult {
-    const LOSS: &str = "plakous-js-host sidecar did not acknowledge shutdown within 2s";
+fn cancel_whose_evaluator_never_acknowledges_shutdown_requires_recovery_naming_it() -> TestResult {
+    const LOSS: &str = "cell worker did not stop within 2s";
     run_cancel_cell_scenario(|| async {
         let directory = tempfile::tempdir()?;
         let evidence = Arc::new(CancelCellEvidence::default());
@@ -2154,13 +2154,13 @@ fn cancel_whose_sidecar_never_acknowledges_shutdown_requires_recovery_naming_it(
         let (result, _) = cancel_cell_turn(&agent, "lost", &evidence.block_started).await?;
         let TurnResultOutcome::RecoveryRequired(error) = result.outcome() else {
             panic!(
-                "an unacknowledged sidecar is an unknown outcome, got {:?}",
+                "an unacknowledged evaluator stop is an unknown outcome, got {:?}",
                 result.outcome()
             );
         };
         assert!(
             error.message().contains(LOSS),
-            "recovery must name the unresponsive sidecar: {}",
+            "recovery must name the unresponsive evaluator: {}",
             error.message()
         );
         agent.shutdown().await?;

@@ -683,7 +683,6 @@ async fn a_finished_sessions_history_reads_as_root_rows() -> TestResult {
         controller,
         &plan,
         None,
-        None,
         Vec::new(),
     )?;
     let CompactSessionOutcome::Compacted { target, .. } = sessions

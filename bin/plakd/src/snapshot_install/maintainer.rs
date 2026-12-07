@@ -61,7 +61,7 @@ impl Manifest {
         check(
             self.files.len() == NAMES.len()
                 && NAMES.iter().all(|name| self.files.contains_key(*name)),
-            "maintainer manifest must name all three executables",
+            "maintainer manifest must name exactly the plakd executable",
         )?;
         for file in self.files.values() {
             file.validate()?;

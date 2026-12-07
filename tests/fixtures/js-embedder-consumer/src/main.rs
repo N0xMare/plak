@@ -1,8 +1,8 @@
-//! The composition-only embedding workflow, with either cell worker.
+//! The composition-only embedding workflow, with either in-process evaluator.
 //!
 //! A fresh external consumer can select JavaScript or Python composition
-//! using this manifest alone. The `composition` feature reaches neither
-//! interpreter's worker graph nor any git dependency.
+//! using this manifest alone. The `composition` feature links both pinned
+//! in-process engines and spawns no worker.
 //!
 //! It also shows that the composition surface is fully nameable without the
 //! subscription, credential, and HTTP machinery that used to come with it.
@@ -30,7 +30,7 @@ use plakous::tools::{
     WorkspacePolicy,
 };
 
-/// Names the composition-only surface for both JavaScript and Python cell workers.
+/// Names the composition-only surface for both JavaScript and Python evaluators.
 fn composition_surface_is_nameable() {
     fn from_sdk(descriptor: &PythonHarnessSdkDescriptorV1) -> CellDescriptor {
         CellDescriptor::from(descriptor)
@@ -62,13 +62,11 @@ fn composition_surface_is_nameable() {
     fn from_javascript(descriptor: &ProductJavaScriptCompositionDescriptorV1) -> CellDescriptor {
         CellDescriptor::from(descriptor)
     }
-    fn verify_host(path: &std::path::Path) -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::quickjs_worker_v1(path)
+    fn javascript_engine() -> Result<LocalCompositionEngineArtifact, AgentError> {
+        LocalCompositionEngineArtifact::javascript_v1()
     }
-    fn verify_python_host(
-        path: &std::path::Path,
-    ) -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::monty_worker_v1(path)
+    fn python_engine() -> Result<LocalCompositionEngineArtifact, AgentError> {
+        LocalCompositionEngineArtifact::python_v1()
     }
     fn qualify_cell(
         profile: &LocalCompositionProfile,
@@ -107,8 +105,8 @@ fn composition_surface_is_nameable() {
     hold(&compile_sdk);
     hold(&register_sdk);
     hold(&from_javascript);
-    hold(&verify_host);
-    hold(&verify_python_host);
+    hold(&javascript_engine);
+    hold(&python_engine);
     hold(&qualify_cell);
     hold(&close_binding);
     hold(&dormant);

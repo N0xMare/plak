@@ -45,7 +45,6 @@ fn filtered_native_catalog_rebuild_keeps_file_writing_absent() {
     )
     .expect("descriptor");
     let integration = CellIntegration {
-        worker: "unused".into(),
         identity: Vec::new(),
         presentation: Box::new(JavaScriptPresentation::CodexMinimal {
             nested_catalog: catalog,
@@ -81,7 +80,6 @@ fn exec_pragma_cannot_replace_the_attachment_catalog() {
 #[test]
 fn code_mode_wait_clamps_to_ten_minutes_and_keeps_its_default() {
     let integration = CellIntegration {
-        worker: "unused-test-worker".into(),
         identity: Vec::new(),
         presentation: Box::new(JavaScriptPresentation::CodexExact),
     };

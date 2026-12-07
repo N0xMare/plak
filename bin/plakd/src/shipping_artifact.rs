@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{CliFailure, CliResult};
 
-pub(crate) const NAMES: [&str; 3] = ["plakd", "plakous-js-host", "plakous-py-host"];
+pub(crate) const NAMES: [&str; 1] = ["plakd"];
 pub(crate) const LIMIT: u64 = 1 << 20;
 pub(crate) const BLOB_LIMIT: u64 = 2 << 30;
 

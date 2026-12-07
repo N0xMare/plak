@@ -13,7 +13,6 @@ use plakous::sessions::{
 
 fn spec<'a>(
     directory: &'a std::path::Path,
-    workers: &'a FixtureWorkers,
     extensions: &'a crate::hosted::tools::ProductToolExtensions,
     opening: bool,
 ) -> ApiRuntimeSpec<'a> {
@@ -21,7 +20,6 @@ fn spec<'a>(
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
         account: PlatformProvider::Anthropic.account().parse().unwrap(),
-        sidecars: workers,
         product_home: Some(directory),
         literal_model: "claude-haiku-5-5",
         effort: Some(ReasoningEffort::Medium),
@@ -395,9 +393,6 @@ mod listing_cache {
 #[tokio::test]
 async fn exact_reopen_from_stored_evidence_keeps_window_and_refuses_moved_facts() {
     let directory = tempfile::tempdir().unwrap();
-    let worker = directory.path().join("uninvoked-worker");
-    std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-    let workers = FixtureWorkers(worker);
     let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let sessions = AgentSessions::new(
         SessionBackend::sqlite(directory.path().join("sessions.sqlite3")).unwrap(),
@@ -412,7 +407,7 @@ async fn exact_reopen_from_stored_evidence_keeps_window_and_refuses_moved_facts(
     let runtime = construct_platform_runtime_with(
         PlatformProvider::Anthropic,
         &credentials,
-        &spec(directory.path(), &workers, &extensions, false),
+        &spec(directory.path(), &extensions, false),
         None,
         &created_admission,
         review_clock_for(PlatformProvider::Anthropic),
@@ -447,7 +442,7 @@ async fn exact_reopen_from_stored_evidence_keeps_window_and_refuses_moved_facts(
     let runtime = construct_platform_runtime_with(
         PlatformProvider::Anthropic,
         &credentials,
-        &spec(directory.path(), &workers, &extensions, true),
+        &spec(directory.path(), &extensions, true),
         None,
         &reopen_admission,
         review_clock_for(PlatformProvider::Anthropic),
@@ -498,7 +493,7 @@ async fn exact_reopen_from_stored_evidence_keeps_window_and_refuses_moved_facts(
     let Err(refusal) = construct_platform_runtime_with(
         PlatformProvider::Anthropic,
         &credentials,
-        &spec(directory.path(), &workers, &extensions, true),
+        &spec(directory.path(), &extensions, true),
         None,
         &reopen_admission,
         review_clock_for(PlatformProvider::Anthropic),
@@ -692,9 +687,6 @@ async fn a_recent_listing_failure_is_not_retried_for_five_minutes() {
 #[tokio::test]
 async fn every_admitted_model_effort_constructs_on_its_route() {
     let directory = tempfile::tempdir().unwrap();
-    let worker = directory.path().join("uninvoked-worker");
-    std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
-    let workers = FixtureWorkers(worker);
     let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let credentials = Credentials("fixture-key-one");
     let mut constructed = Vec::new();
@@ -706,7 +698,7 @@ async fn every_admitted_model_effort_constructs_on_its_route() {
     ] {
         for row in platform_models(provider) {
             for effort in row.efforts.clone() {
-                let mut spec = spec(directory.path(), &workers, &extensions, false);
+                let mut spec = spec(directory.path(), &extensions, false);
                 spec.account = provider.account().parse().unwrap();
                 spec.wire = provider.protocol();
                 spec.literal_model = &row.model;

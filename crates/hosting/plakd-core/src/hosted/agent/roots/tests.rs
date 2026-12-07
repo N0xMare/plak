@@ -610,50 +610,6 @@ fn inspecting_a_persisted_tree_compiles_its_tools_without_attaching_or_saving() 
     ));
 }
 
-#[test]
-fn reopen_pin_is_exact_engine_scoped_and_cleared_for_new_children() {
-    use plakous::tools::SidecarLocator;
-    struct Current(std::path::PathBuf);
-    impl SidecarLocator for Current {
-        fn javascript_host(&self) -> Result<std::path::PathBuf, String> {
-            Ok(self.0.clone())
-        }
-        fn python_host(&self) -> Result<std::path::PathBuf, String> {
-            Ok(self.0.clone())
-        }
-    }
-    let home = tempfile::tempdir().unwrap();
-    let historical = home.path().join("historical");
-    let current = home.path().join("current");
-    std::fs::write(&historical, b"identical bytes").unwrap();
-    std::fs::copy(&historical, &current).unwrap();
-    let historical = historical.canonicalize().unwrap();
-    let current = current.canonicalize().unwrap();
-    let mut roots =
-        ProductStateRoots::with_doubles(home.path().to_path_buf(), home.path().join("state"));
-    roots.sidecars = Arc::new(Current(current.clone()));
-    roots.reopen_sidecars = Some(Arc::new(super::RecordedSidecar {
-        artifact: Some(
-            plakous::agent::LocalCompositionEngineArtifact::quickjs_worker_v1(&historical).unwrap(),
-        ),
-    }));
-    assert_eq!(roots.sidecars().javascript_host().unwrap(), historical);
-    assert!(roots.sidecars().python_host().is_err());
-    assert_eq!(
-        roots
-            .clone()
-            .without_reopen_artifact()
-            .sidecars()
-            .javascript_host()
-            .unwrap(),
-        current
-    );
-    std::fs::write(&historical, b"changed").unwrap();
-    assert!(roots.sidecars().javascript_host().is_err());
-    std::fs::remove_file(&historical).unwrap();
-    assert!(roots.sidecars().javascript_host().is_err());
-}
-
 /// The roots open the topology store on the
 /// first ask and hand that same handle to every attach after it — on
 /// every clone of the roots, since the cache is shared.

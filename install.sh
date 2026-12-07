@@ -2,9 +2,8 @@
 # Install a Plak release from GitHub Releases into ~/.local without sudo:
 # Use the script from the release tag, not from main, for released versions.
 # PLAK_VERSION selects a release (default: latest). The layout is the one
-# `just install release` writes: an immutable snapshot under ~/.local/lib/plak/release,
-# content-addressed workers under ~/.local/lib/plak/sidecars, and links in
-# ~/.local/bin. PLAK_RELEASE_BASE replaces https://github.com/<repo> (mirrors,
+# `just install release` writes: an immutable snapshot under ~/.local/lib/plak/release
+# and a plakd link in ~/.local/bin. PLAK_RELEASE_BASE replaces https://github.com/<repo> (mirrors,
 # tests). When `gh` is installed and signed in, the tarball's GitHub build
 # attestation is verified too; PLAK_SKIP_ATTESTATION=1 skips that check.
 set -eu
@@ -82,14 +81,15 @@ case "${1:-}" in
     if [ -e "$bindir" ] || [ -L "$bindir" ]; then safe_dir "$bindir"; fi
     cargo_bindir="${CARGO_HOME:-$HOME/.cargo}/bin"
     if [ -e "$cargo_bindir" ] || [ -L "$cargo_bindir" ]; then safe_dir "$cargo_bindir"; fi
+    # Older installs also linked the retired executables below and published
+    # them under $lib/sidecars, as the snapshot installer still cleans up.
+    retired="monty plakous-js-host plakous-py-host"
     # Validate all removal roots before changing links or snapshots.
     for name in release maintainer sidecars; do
       if [ -e "$lib/$name" ] || [ -L "$lib/$name" ]; then safe_dir "$lib/$name"; fi
     done
-    for name in plakd plakous-js-host plakous-py-host monty; do
+    for name in plakd $retired; do
       uninstall_link "$bindir/$name"
-    done
-    for name in plakd plakous-js-host plakous-py-host; do
       uninstall_link "$cargo_bindir/$name"
     done
     for name in release maintainer sidecars; do
@@ -180,7 +180,7 @@ manifest_plakd_sha() {
       at = root_field($0, key)
       if (!at || substr($0, at, length(prefix)) != prefix) next
       row = substr($0, at + length(prefix))
-      if (!match(row, /^\"display_id\":\"[0-9a-f]+\",\"length\":[0-9]+,\"sha256\":\"[0-9a-f]+\"\},\"plakous-js-host\":\{/)) next
+      if (!match(row, /^\"display_id\":\"[0-9a-f]+\",\"length\":[0-9]+,\"sha256\":\"[0-9a-f]+\"\}\}/)) next
       pin = substr(row, 1, RLENGTH)
       sub(/^.*\"sha256\":\"/, "", pin)
       sub(/\".*$/, "", pin)
@@ -226,7 +226,7 @@ if ! tar -tf "$work/$stem.tar.gz" | awk -v name="$stem/manifest.json" '$0 == nam
   die "release lacks manifest.json; this installer requires v$minimum_manifest_release or newer. Use https://raw.githubusercontent.com/$repo/v$version/install.sh for this release"
 fi
 tar -xf "$work/$stem.tar.gz" -C "$work" -- \
-  "$stem/plakd" "$stem/plakous-js-host" "$stem/plakous-py-host" "$stem/manifest.json" \
+  "$stem/plakd" "$stem/manifest.json" \
   || die "cannot extract release installer and shipping files"
 [ -x "$work/$stem/plakd" ] && [ ! -L "$work/$stem/plakd" ] || die "release lacks the installer image"
 snapshot="$("$work/$stem/plakd" snapshot install --release-download --from "$work/$stem")"
