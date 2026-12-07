@@ -9,6 +9,7 @@
 //! [`plakous_host_protocol::ProtocolSelection`]; the product types here add
 //! the CLI/config parse rules and the resolution the wire binding records.
 
+use crate::hosted::account::VerticalRoute as _;
 use plakous::subscriptions::NativeProvider;
 use serde::{Deserialize, Serialize};
 

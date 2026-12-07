@@ -3,6 +3,7 @@
 //! Every vertical is collected through the one host-owned Usage projection, so
 //! the CLI and an external client Limits surface can never disagree.
 
+use crate::hosted::account::VerticalRoute as _;
 use plakous_host_protocol::views::presentation::UsageVertical;
 
 use super::application::AccountOps;

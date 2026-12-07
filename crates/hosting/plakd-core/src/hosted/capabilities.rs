@@ -3,6 +3,7 @@
 //! The binding vocabulary remains complete. This registry does not change
 //! serialization or select a different route when an exact account is absent.
 
+use crate::hosted::account::VerticalRoute as _;
 use plakous::subscriptions::NativeProvider;
 use plakous::tools::CodingPresentation;
 
@@ -213,69 +214,7 @@ pub fn no_native_protocol_accounts() -> impl Iterator<Item = &'static str> {
         .map(|route| route.account)
 }
 
-/// An account selection that cannot be admitted by this build.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AccountAdmissionError {
-    /// The selection does not parse as a known exact account identity.
-    UnknownAccount {
-        /// Refused input, not a fallback credential reference.
-        account: String,
-    },
-    /// The account's route disagrees with the explicit target.
-    AccountTargetMismatch {
-        /// Exact account that failed target validation.
-        account: String,
-    },
-    /// The selected account is not in the ready credential state.
-    AccountUnavailable {
-        /// Exact account whose credential state prevents admission.
-        account: String,
-    },
-    /// An account operation holds its exclusive lifecycle slot.
-    AccountBusy {
-        /// Exact account whose current operation must settle before retry.
-        account: String,
-    },
-    /// A destructive account action requires sign-out first.
-    AccountSignedIn {
-        /// Account whose signed-in state prevents the action.
-        account: String,
-    },
-    /// Default account identity cannot be deleted like a named account.
-    DefaultAccountNotRemovable {
-        /// Default account whose identity must remain readable.
-        account: String,
-    },
-}
-
-impl std::fmt::Display for AccountAdmissionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnknownAccount { account } => write!(formatter, "unknown_account: `{account}`"),
-            Self::AccountTargetMismatch { account } => write!(
-                formatter,
-                "account_target_mismatch: `{account}` disagrees with the selected target"
-            ),
-            Self::AccountUnavailable { account } => {
-                write!(formatter, "account_unavailable: `{account}`")
-            }
-            Self::AccountBusy { account } => write!(
-                formatter,
-                "account_busy: `{account}` is busy; retry after the account operation finishes"
-            ),
-            Self::AccountSignedIn { account } => write!(
-                formatter,
-                "account_signed_in: `{account}`; log out first with `plakd logout {account}`"
-            ),
-            Self::DefaultAccountNotRemovable { account } => write!(
-                formatter,
-                "default_account_not_removable: `{account}`; use logout or key clear"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for AccountAdmissionError {}
+pub use plakd_accounts::AccountAdmissionError;
 
 /// Refuses invalid account syntax without choosing another route or reading credentials.
 ///

@@ -1,4 +1,5 @@
 use super::{Command, NATIVE_RUN_MAX_PROMPT_BYTES, RunEffort, RunPrompt, parse_oauth_account};
+use crate::hosted::account::VerticalRoute as _;
 
 impl RunPrompt {
     /// Joins the words and reads every image; a refusal names the file.

@@ -1,6 +1,7 @@
 //! Resolve hosted line inputs from the exported settings, without TOML,
 //! discovery, local files, or a credential lookup.
 
+use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{HostedPromptVariant, HostedTemplate, HostedToolPolicy};
 use plakous::agent::HarnessProfileSpec;

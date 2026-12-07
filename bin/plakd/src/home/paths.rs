@@ -228,12 +228,12 @@ impl PlakPaths {
 
     #[must_use]
     pub fn secrets_dir(&self) -> PathBuf {
-        self.home.join("secrets")
+        plakd_accounts::home::secrets_dir(&self.home)
     }
 
     #[must_use]
     pub fn api_key_file(&self, account: &str) -> PathBuf {
-        self.secrets_dir().join(format!("{account}.key"))
+        plakd_accounts::home::api_key_file(&self.home, account)
     }
 
     /// `secrets/named/`: the operator's named secrets (`plakd secret set`).
@@ -245,10 +245,7 @@ impl PlakPaths {
     /// The directory of one shelf of named secrets.
     #[must_use]
     pub fn secret_shelf_dir(&self, kind: SecretShelf) -> PathBuf {
-        if let SecretShelf::Api(vertical) = kind {
-            return self.secrets_dir().join("api").join(vertical.as_str());
-        }
-        self.secrets_dir().join(kind.directory())
+        plakd_accounts::home::secret_shelf_dir(&self.home, kind)
     }
 
     /// One named secret's file. The caller has validated `name`.
@@ -260,41 +257,19 @@ impl PlakPaths {
     /// One secret's file on `shelf`. The caller has validated `name`.
     #[must_use]
     pub fn secret_shelf_file(&self, kind: SecretShelf, name: &str) -> PathBuf {
-        self.secret_shelf_dir(kind).join(format!("{name}.secret"))
+        plakd_accounts::home::secret_shelf_file(&self.home, kind, name)
     }
 
     /// Creates the shelf's directory 0700 under the private layout, and
-    /// refuses one that exists but is not private, exactly as the layout
-    /// refuses the secrets directory itself.
+    /// refuses one that exists but is not private.
     pub fn ensure_secret_shelf_dir(&self, kind: SecretShelf) -> Result<(), String> {
-        self.ensure_layout()?;
-        if let SecretShelf::Api(vertical) = kind {
-            if !vertical.is_api() {
-                return Err("subscription accounts do not have API key shelves".into());
-            }
-            ensure_private_child(&self.secrets_dir().join("api"), "API secrets directory")?;
-        }
-        ensure_private_child(&self.secret_shelf_dir(kind), kind.label())
+        plakd_accounts::home::ensure_secret_shelf_dir(self, kind)
     }
 
     /// Whether the shelf's directory exists, verified private along with the
     /// secrets directory above it. Creates nothing.
     pub fn verify_secret_shelf_dir(&self, kind: SecretShelf) -> Result<bool, String> {
-        let dir = self.secret_shelf_dir(kind);
-        match fs::symlink_metadata(&dir) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(_) => return Err(format!("could not inspect the {}", kind.label())),
-        }
-        require_private_directory(&self.secrets_dir(), "Plak secrets directory")?;
-        if let SecretShelf::Api(vertical) = kind {
-            if !vertical.is_api() {
-                return Err("subscription accounts do not have API key shelves".into());
-            }
-            require_private_directory(&self.secrets_dir().join("api"), "API secrets directory")?;
-        }
-        require_private_directory(&dir, &format!("Plak {}", kind.label()))?;
-        Ok(true)
+        plakd_accounts::home::verify_secret_shelf_dir(&self.home, kind)
     }
 
     /// Transient process state: announcements and requests between live
@@ -423,76 +398,13 @@ impl PlakPaths {
     /// empty directory the user owns (`mkdir h; PLAK_HOME=h plakd …`), has its
     /// mode established, because nothing in it can have been exposed yet.
     pub fn ensure_private_state_home(&self) -> Result<(), String> {
-        // `symlink_metadata(home)` does not reveal a symlink in an ancestor.
-        // Refuse those too: otherwise an absolute PLAK_HOME such as
-        // `/safe/link/plakd` could redirect state writes outside the
-        // operator-selected namespace before the leaf is inspected.
-        for ancestor in self.home.ancestors().skip(1) {
-            let metadata = fs::symlink_metadata(ancestor)
-                .map_err(|_| "could not inspect Plak home ancestry".to_owned())?;
-            if metadata.file_type().is_symlink() {
-                // macOS exposes `/var` and `/tmp` as symlinks into `/private/*`.
-                // Reject operator-placed ancestors only.
-                let ancestor = ancestor.to_string_lossy();
-                if matches!(
-                    ancestor.as_ref(),
-                    "/var" | "/tmp" | "/etc" | "/private/var" | "/private/tmp" | "/private/etc"
-                ) {
-                    continue;
-                }
-                return Err(format!(
-                    "Plak home ancestor {} is not a direct directory path; set PLAK_HOME to a path without symlinked parents",
-                    ancestor
-                ));
-            }
-            if !metadata.file_type().is_dir() {
-                return Err(format!(
-                    "Plak home ancestor {} is not a directory; set PLAK_HOME to a path without symlinked parents",
-                    ancestor.display()
-                ));
-            }
-        }
-        match fs::symlink_metadata(&self.home) {
-            Ok(_) => {
-                adopt_empty_directory(&self.home);
-                require_private_directory(&self.home, "Plak home")
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                create_private_directory(&self.home)
-                    .or_else(|error| {
-                        if error.kind() == std::io::ErrorKind::AlreadyExists {
-                            Ok(())
-                        } else {
-                            Err(error)
-                        }
-                    })
-                    .map_err(|_| "could not create private Plak home".to_owned())?;
-                require_private_directory(&self.home, "Plak home")
-            }
-            Err(_) => Err("could not inspect Plak home".to_owned()),
-        }
+        plakd_accounts::home::ensure_private_home(&self.home)
     }
 
     /// Creates the product layout under a private home. Like every other
     /// entry point it refuses, never repairs, a home that is not private.
     pub fn ensure_layout(&self) -> Result<(), String> {
-        self.ensure_private_state_home()?;
-        match fs::symlink_metadata(self.secrets_dir()) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                create_private_directory(&self.secrets_dir())
-                    .or_else(|error| {
-                        if error.kind() == std::io::ErrorKind::AlreadyExists {
-                            Ok(())
-                        } else {
-                            Err(error)
-                        }
-                    })
-                    .map_err(|_| "could not create the private secrets directory".to_owned())?;
-            }
-            Err(_) => return Err("could not inspect plakd product directories".to_owned()),
-        }
-        require_private_directory(&self.secrets_dir(), "Plak secrets directory")?;
+        plakd_accounts::home::ensure_secret_layout(&self.home)?;
         for dir in [
             &self.state_dir(),
             &self.sessions_dir(),
@@ -546,121 +458,9 @@ fn discover_project_root(
     None
 }
 
-/// Creates `dir` 0700 when it is missing, then refuses it unless private.
-/// One shelf of named secrets: the host's, which `[mcp_servers.<id>]` names
-/// for a server on the host, and the runner's, which a runner reads for a
-/// server placed on it. A name on one shelf never resolves from the other.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SecretShelf {
-    /// `secrets/api/<vertical>/`: named, file-only API accounts.
-    Api(crate::hosted::account::Vertical),
-    /// `secrets/named/` (`plakd secret set`).
-    Named,
-    /// `secrets/runner/` (`plakd runner secret set`).
-    Runner,
-    /// `secrets/web/`: the web endpoint's cookie key, which it makes itself.
-    Web,
-}
-
-impl SecretShelf {
-    const fn directory(self) -> &'static str {
-        match self {
-            Self::Api(_) => "api",
-            Self::Named => "named",
-            Self::Runner => "runner",
-            Self::Web => "web",
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Api(_) => "API account secrets directory",
-            Self::Named => "named secrets directory",
-            Self::Runner => "runner secrets directory",
-            Self::Web => "web secrets directory",
-        }
-    }
-}
-
-fn ensure_private_child(dir: &Path, label: &str) -> Result<(), String> {
-    match fs::symlink_metadata(dir) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            create_private_directory(dir)
-                .or_else(|error| {
-                    if error.kind() == std::io::ErrorKind::AlreadyExists {
-                        Ok(())
-                    } else {
-                        Err(error)
-                    }
-                })
-                .map_err(|_| format!("could not create the private {label}"))?;
-        }
-        Err(_) => return Err(format!("could not inspect the {label}")),
-    }
-    require_private_directory(dir, &format!("Plak {label}"))
-}
-
-fn require_private_directory(path: &Path, label: &str) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| format!("could not inspect {label}"))?;
-    if !metadata.file_type().is_dir() {
-        return Err(format!(
-            "{label} {} is not a private directory",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        if metadata.uid() != rustix::process::geteuid().as_raw() {
-            return Err(format!(
-                "{label} {} is owned by another user; use a PLAK_HOME you own",
-                path.display()
-            ));
-        }
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode != 0o700 {
-            return Err(format!(
-                "{label} {} is not private to the current user (mode {mode:o}); run `chmod 700 {}`",
-                path.display(),
-                path.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Makes an empty directory the current user owns private. Anything else is
-/// left exactly as it is for `require_private_directory` to judge.
-fn adopt_empty_directory(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        let Ok(metadata) = fs::symlink_metadata(path) else {
-            return;
-        };
-        let empty = fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
-        if metadata.file_type().is_dir()
-            && metadata.uid() == rustix::process::geteuid().as_raw()
-            && metadata.permissions().mode() & 0o777 != 0o700
-            && empty
-        {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
-fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder.create(path)
-}
+pub use plakd_accounts::home::SecretShelf;
+#[cfg(any(test, feature = "test-support"))]
+use plakd_accounts::home::create_private_directory;
 
 /// Resolve Plakous native-subscription state home from XDG conventions.
 pub use plakd_runner::application_state_home;

@@ -493,6 +493,7 @@ pub(crate) fn configured_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hosted::account::VerticalRoute as _;
 
     #[test]
     fn named_accounts_preserve_all_seven_vertical_profiles_and_prompt_bytes() {

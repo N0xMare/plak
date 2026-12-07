@@ -1,6 +1,7 @@
 //! Exact-account refresh history for the web host's operator console.
 
 use super::{CredentialRefreshRow, PlakPaths, TelemetryStore, TelemetryStoreOpenError};
+use crate::hosted::account::VerticalRoute as _;
 
 impl TelemetryStore {
     /// Exact-account settled history for the operator console. Unattributed

@@ -1,6 +1,7 @@
 //! Cached or bundled catalogs only. No catalog refresh or credential repair.
 
 use super::super::{ReadRefusal, accounts};
+use crate::hosted::account::VerticalRoute as _;
 use crate::presentation::{CliStatus, CompatibilityState, CredentialState};
 use crate::product_config::ProductCompositionSelection;
 use plakd_wire_types::console::{CatalogPage, CatalogSource, Diagnostic};

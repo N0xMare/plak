@@ -8,6 +8,7 @@ use plakous::tools::web::{DEFAULT_WEB_SEARCH_MAX_USES, RetrievalKind};
 
 use super::OptionalTool;
 use crate::hosted::account::Vertical;
+use crate::hosted::account::VerticalRoute as _;
 
 /// Release-owned image generation qualification; support requires a live receipt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

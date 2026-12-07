@@ -3,6 +3,7 @@
 use super::{diagnostic, unavailable, validation};
 use crate::account_choice::readiness;
 use crate::home::paths::PlakPaths;
+use crate::hosted::account::VerticalRoute as _;
 use crate::hosted::account::{AccountRef, Vertical as AccountVertical};
 use plakd_wire_types::console::{
     AccountCustody, AccountStatus, Compatibility, Credential, Diagnostic, KeySource, KeyStatus,

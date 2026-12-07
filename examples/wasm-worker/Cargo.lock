@@ -1195,6 +1195,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plakd-accounts"
+version = "0.0.5"
+dependencies = [
+ "rustix",
+ "zeroize",
+]
+
+[[package]]
 name = "plakd-core"
 version = "0.0.5"
 dependencies = [
@@ -1203,6 +1211,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "nix",
+ "plakd-accounts",
  "plakd-runner",
  "plakd-wire-types",
  "plakous",
@@ -1233,6 +1242,7 @@ version = "0.0.5"
 dependencies = [
  "base64",
  "futures-util",
+ "plakd-accounts",
  "plakous",
  "plakous-host-protocol",
  "ring",

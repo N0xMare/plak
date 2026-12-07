@@ -1,5 +1,6 @@
 //! Binding a spawned child to a real session: creation, startup and the child runtime binding.
 
+use crate::hosted::account::VerticalRoute as _;
 use super::{
     AgentSessionsError, ApiTopologyParent, Arc, AttachedCodingSession, ChildAssignmentStartKind,
     ChildReopenErrorKind, ChildStartFailure, ChildStartup, ChildStartupStage, CommandId,

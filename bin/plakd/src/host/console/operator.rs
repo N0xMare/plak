@@ -1,6 +1,7 @@
 //! Process-local consent and mutation admission; never persisted authority.
 
 use super::{Console, HostPrincipal, HostRequestContext, refused, validation};
+use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::console::{
     HostResponse, OperatorAction, OperatorConsent, ReadRefusal, ValidationCode,
 };

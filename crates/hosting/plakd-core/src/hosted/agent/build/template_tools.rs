@@ -1,3 +1,4 @@
+use crate::hosted::account::VerticalRoute as _;
 use crate::hosted::account::{AccountRef, Vertical};
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::tool_plan::{NodeToolSelection, ToolRoute};

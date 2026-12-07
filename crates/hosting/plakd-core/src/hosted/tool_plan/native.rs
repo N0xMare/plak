@@ -484,7 +484,7 @@ impl ToolRoute {
 
     /// The tool vocabulary the route's coding presentation uses.
     pub(crate) const fn presentation(self) -> CodingPresentation {
-        self.vertical().capability().presentation
+        crate::hosted::account::route(self.vertical()).presentation
     }
 
     const fn vertical(self) -> Vertical {

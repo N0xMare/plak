@@ -13,7 +13,7 @@ use crate::{Failure, Result, home};
 /// state, and under `roots` when the runner lists them.
 pub fn workspace(product: &Path, roots: Option<Vec<PathBuf>>) -> Result<Arc<OperatorWorkspace>> {
     let excluded = product.to_path_buf();
-    let state = crate::environment::application_state_home()
+    let state = plakd_accounts::application_state_home()
         .map_err(Failure::new)?
         .join("plak");
     let path = crate::environment::inherited_path()

@@ -1643,6 +1643,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "nix",
+ "plakd-accounts",
  "plakd-core",
  "plakd-runner",
  "plakd-wire-types",
@@ -1679,6 +1680,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "plakd-accounts"
+version = "0.0.5"
+dependencies = [
+ "getrandom 0.4.3",
+ "plakous",
+ "proptest",
+ "rustix",
+ "sha2",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "plakd-cloudflare"
 version = "0.0.5"
 dependencies = [
@@ -1706,6 +1720,7 @@ dependencies = [
  "getrandom 0.4.3",
  "image",
  "nix",
+ "plakd-accounts",
  "plakd-runner",
  "plakd-wire-types",
  "plakous",
@@ -1745,6 +1760,7 @@ version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "plakd-accounts",
  "plakous",
  "plakous-host-protocol",
  "ring",

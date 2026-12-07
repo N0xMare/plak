@@ -1,4 +1,5 @@
 //! Host startup: worker spawn, lifecycle phases, and session opening.
+use crate::hosted::account::VerticalRoute as _;
 use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{AttachFailure, HostPhase, HostStatusDetail};
 use std::fmt::Write as _;

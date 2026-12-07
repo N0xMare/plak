@@ -25,14 +25,13 @@ mod failure;
 pub mod home;
 pub mod machine;
 pub mod operator;
-pub mod private_read;
 pub mod remote_vcs;
 #[doc(hidden)]
 pub mod runner_reader;
 pub mod workspace;
 
-pub use environment::{
-    application_state_home, inherited_home, inherited_path, inherited_user, login_shell,
-    product_home, resolve_product_home, user_home,
-};
+pub use environment::{inherited_home, inherited_path, inherited_user, login_shell};
 pub use failure::{Failure, Result};
+pub use plakd_accounts::{
+    application_state_home, private_read, product_home, resolve_product_home, user_home,
+};

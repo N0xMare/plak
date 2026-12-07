@@ -1,5 +1,6 @@
 //! Turn usage, context projection, and subscription usage refresh.
 
+use crate::hosted::account::VerticalRoute as _;
 use std::future::Future;
 use std::thread;
 use std::time::{Duration, Instant};

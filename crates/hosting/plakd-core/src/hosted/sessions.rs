@@ -11,6 +11,9 @@
 use std::collections::{BTreeMap, HashSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::hosted::account::VerticalRoute as _;
 #[cfg(any(test, feature = "test-support"))]
 use std::{fs, path::Path};
 

@@ -177,9 +177,7 @@ impl TopCommand {
             Self::Compatibility {
                 provider: Some(provider),
             } => Ok(Command::CompatibilityNotice(
-                parse_oauth_account(&provider)?
-                    .vertical()
-                    .capability()
+                crate::hosted::account::route(parse_oauth_account(&provider)?.vertical())
                     .native_provider()
                     .ok_or("compatibility requires a subscription account")?,
             )),

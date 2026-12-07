@@ -1,5 +1,6 @@
 //! Runtime bindings and provider configuration.
 
+use crate::hosted::account::VerticalRoute as _;
 use crate::hosted::process_environment::probe_unavailable;
 use crate::hosted::tools::ProductToolExtensions;
 use crate::hosted::{CliFailure, CliResult};

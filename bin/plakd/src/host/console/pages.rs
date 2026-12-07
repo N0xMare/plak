@@ -1,6 +1,7 @@
 use super::limits;
 use super::{HostRequestContext, ReadRefusal, accounts, unavailable, validation};
 use crate::home::paths::PlakPaths;
+use crate::hosted::account::VerticalRoute as _;
 use crate::hosted::host_service::wire::HostPrincipal;
 use plakd_wire_types::console::{
     HostRequest, HostResponse, ReadScope, UnavailableCode, UsageWindow, ValidationCode,

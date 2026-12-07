@@ -19,6 +19,7 @@ neutral = false
 
 [dependencies]
 futures-channel.workspace = true
+plakd-accounts.workspace = true
 plakd-wire-types.workspace = true
 plakous-host-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }

@@ -24,6 +24,7 @@ doc = false
 
 [dependencies]
 plakd-core.workspace = true
+plakd-accounts = { workspace = true, features = ["api-keys"] }
 plakd-runner.workspace = true
 plakd-wire-types.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }

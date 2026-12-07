@@ -4,6 +4,7 @@
     reason = "unit tests may assert with expect/unwrap"
 )]
 
+use crate::hosted::account::VerticalRoute as _;
 use std::io::Cursor;
 
 use super::*;

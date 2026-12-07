@@ -40,7 +40,8 @@ no product handlers, configuration, persistence or runtime authority.
 The `plakd` binary package owns product policy and composition. Its
 repository-only `plakd-core` dependency owns hosted execution, the agent
 tree and its store; its `plakd-runner` dependency owns the runner machine and
-the `git`/`jj` workspaces it serves. The core consumes the facade, host protocol and
+the `git`/`jj` workspaces it serves; `plakd-accounts` owns account identity
+and the home's secret files, shared by all three. The core consumes the facade, host protocol and
 `plakd-wire-types` (the hosted settings document), selects image normalization
 directly (chapter 06 §3), and never depends on the binary package. Neither
 product library supplies a supported Rust API.
@@ -125,6 +126,7 @@ classes and directory policy.
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
+| `plakd-accounts` | `crates/hosting/plakd-accounts` | `host` | Account identity (`AccountRef`, `Vertical`) and its admission errors, the product and state homes, no-follow private secret reads and, under `api-keys`, the home's API-key store and named secret shelves; portable identity, native files; no provider, subscription login, Code Mode or agent tree |
 | `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native daemon serve and ssh bridge, edge uplink, operator-terminal admission and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator over `plakd-runner`'s workspace operations, agent tree and its persistence, product session rows, intents and projections, hosted settings admission, wire v14 session handlers and the session directory |
 | `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, native product store files and admission, the telemetry store, and the composition root |

@@ -7,6 +7,7 @@
 
 pub(crate) mod host;
 
+use crate::hosted::account::VerticalRoute as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 

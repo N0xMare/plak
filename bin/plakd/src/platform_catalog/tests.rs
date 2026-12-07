@@ -1,5 +1,6 @@
 use super::*;
 use crate::command::Command;
+use crate::hosted::account::VerticalRoute as _;
 
 #[test]
 fn api_run_and_jsonl_commands_choose_exact_billed_accounts() {

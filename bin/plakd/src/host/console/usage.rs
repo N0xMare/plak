@@ -1,4 +1,5 @@
 use super::{Console, accounts, diagnostic, recorded, unavailable};
+use crate::hosted::account::VerticalRoute as _;
 use crate::hosted::account::{AccountRef, Vertical};
 use crate::hosted::subscription_usage::{self, VerticalObservation};
 use plakd_wire_types::console::{

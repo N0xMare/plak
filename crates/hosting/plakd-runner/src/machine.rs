@@ -115,7 +115,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         .collect::<Vec<_>>();
     let workspace_roots = roots.clone();
     let outside = excluded.clone();
-    let protected_state = crate::environment::application_state_home()
+    let protected_state = plakd_accounts::application_state_home()
         .map_err(Failure::new)?
         .join("plak");
     let workspaces = Arc::new(move |root: &Path, cwd: &Path| {
@@ -334,7 +334,7 @@ fn vcs_extension(
     let admits: Arc<dyn Fn(&Path) -> bool + Send + Sync> =
         Arc::new(move |candidate: &Path| home::admitted_probe_path(&roots, &excluded, candidate));
     let vcs = crate::remote_vcs::vcs_runner_extension(admits.clone(), config.copies.clone());
-    crate::runner_reader::runner_extension(vcs, admits, crate::environment::user_home())
+    crate::runner_reader::runner_extension(vcs, admits, plakd_accounts::user_home())
 }
 
 /// This build's daemon socket in `home`, refused by name when the platform

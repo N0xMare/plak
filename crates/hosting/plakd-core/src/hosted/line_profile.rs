@@ -2,6 +2,7 @@
 
 use super::account::{AccountRef, Vertical};
 use super::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::account::VerticalRoute as _;
 use plakous::agent::{
     CachePreferenceStrategy, ContinuationPreferenceStrategy, HarnessProfileId,
     HarnessProfileProvenance, HarnessProfileSpec, HarnessProfileSpecBuilder,
