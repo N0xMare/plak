@@ -138,44 +138,62 @@ fn present(reply: TopologyReply) -> Result<ToolOutcome, ToolRuntimeError> {
 impl ToolExecutor for LineTopologyTool {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
-            let tool = match tool_request(&self.name, invocation.arguments().value().as_ref()) {
-                Ok(tool) => tool,
-                Err(error) => {
-                    return ToolOutcome::failure_text(
-                        json!({ "error": { "code": "schema_mismatch", "message": error.to_string() } })
-                            .to_string(),
-                    );
-                }
-            };
-            let (reply, receiver) = oneshot::channel();
-            let request = TopologyRequest {
-                call: call_identity(
-                    &invocation.turn_id().to_string(),
-                    &invocation.call_id().to_string(),
-                ),
-                tool,
-                reply,
-            };
-            let unavailable = || {
-                ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Execution,
-                    "the line's tree link is unavailable",
-                )
-            };
-            self.port
-                .0
-                .unbounded_send(request)
-                .map_err(|_| unavailable())?;
-            let cancelled = std::pin::pin!(context.cancellation().cancelled());
-            match select(receiver, cancelled).await {
-                Either::Left((Ok(reply), _)) => present(reply),
-                Either::Left((Err(_), _)) => Err(unavailable()),
-                Either::Right(((), _)) => Err(ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Cancelled,
-                    "topology call cancelled",
-                )),
-            }
+            let call = call_identity(
+                &invocation.turn_id().to_string(),
+                &invocation.call_id().to_string(),
+            );
+            call_nested(
+                &self.port,
+                &self.name,
+                invocation.arguments().value().as_ref(),
+                call,
+                &context,
+            )
+            .await
         })
+    }
+}
+
+/// Runs topology tool `name` as the tree call `call`, for the model or for a
+/// caller nested in its tool call, such as a Code Mode cell. A call replayed
+/// under the same identity receives the tree's recorded reply.
+///
+/// # Errors
+/// Fails when the tree link is gone, the reply is still pending, or
+/// `context` is cancelled.
+pub async fn call_nested(
+    port: &TopologyPort,
+    name: &str,
+    arguments: &Value,
+    call: String,
+    context: &ToolContext,
+) -> Result<ToolOutcome, ToolRuntimeError> {
+    let tool = match tool_request(name, arguments) {
+        Ok(tool) => tool,
+        Err(error) => {
+            return ToolOutcome::failure_text(
+                json!({ "error": { "code": "schema_mismatch", "message": error.to_string() } })
+                    .to_string(),
+            );
+        }
+    };
+    let (reply, receiver) = oneshot::channel();
+    let request = TopologyRequest { call, tool, reply };
+    let unavailable = || {
+        ToolRuntimeError::new(
+            ToolRuntimeErrorKind::Execution,
+            "the line's tree link is unavailable",
+        )
+    };
+    port.0.unbounded_send(request).map_err(|_| unavailable())?;
+    let cancelled = std::pin::pin!(context.cancellation().cancelled());
+    match select(receiver, cancelled).await {
+        Either::Left((Ok(reply), _)) => present(reply),
+        Either::Left((Err(_), _)) => Err(unavailable()),
+        Either::Right(((), _)) => Err(ToolRuntimeError::new(
+            ToolRuntimeErrorKind::Cancelled,
+            "topology call cancelled",
+        )),
     }
 }
 
