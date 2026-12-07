@@ -52,10 +52,12 @@ use plakous::xai::{
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::codemode::{CellJournal, NestedTool};
 use crate::database::DoDatabase;
 use crate::gateway::GatewayBindingTransport;
 use crate::runner::RunnerConfig;
 use crate::runtime::{UtcClock, WorkerRuntime};
+use crate::tools::LineTools;
 
 #[wasm_bindgen]
 extern "C" {
@@ -113,6 +115,8 @@ struct Host {
     runners: RunnerConfig,
     /// The object's subscription request gate, across activations.
     subscription_gate: Arc<dyn SubscriptionRequestGate>,
+    /// The deployment's MCP servers and Code Mode, by template.
+    tools: LineTools,
 }
 
 /// A configuration no retry can change.
@@ -179,6 +183,8 @@ impl LineHost for Host {
                 &self.topology,
                 runner,
                 os,
+                &self.tools,
+                &self.sql,
             )
             .await
         })
@@ -340,6 +346,8 @@ async fn configure(
     topology: &TopologyPort,
     runner: RunnerTools,
     os: Option<String>,
+    line_tools: &LineTools,
+    sql: &Function,
 ) -> Result<AgentBuilder, ConfigureFailure> {
     let account: AccountRef = binding
         .account
@@ -392,15 +400,28 @@ async fn configure(
     .map_err(transient)?;
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
     let mut tools = ToolRegistryBuilder::default();
+    let mut nested = Vec::new();
     for registration in
         topology::topology_registrations(&binding.tools, topology).map_err(refused)?
     {
+        nested.push(NestedTool::topology(registration.definition(), topology));
         tools.register(registration).map_err(refused)?;
     }
     // The runner's tools follow its route, which may be offered later.
     for registration in runner.registrations {
         tools.register(registration).map_err(transient)?;
     }
+    // MCP servers answer over the network, so their listing may recover.
+    line_tools
+        .register(
+            binding.template.as_deref(),
+            nested,
+            || CellJournal::new(sql.clone()),
+            &utc,
+            &mut tools,
+        )
+        .await
+        .map_err(transient)?;
     let registry = tools.freeze();
     // Every registered tool is presented directly and executed locally, in
     // the canonical-name order of the agent's exposure map.
@@ -1009,7 +1030,7 @@ impl LineGate {
     pub fn new() -> Result<LineGate, JsError> {
         Ok(Self(Arc::new(InMemorySubscriptionRequestGate::new(
             subscription_limits()?,
-            Arc::new(WorkerRuntime::new()),
+            WorkerRuntime::new(),
         ))))
     }
 }
@@ -1055,6 +1076,7 @@ impl LineObject {
         gateway_key: String,
         runners: RunnerOptions,
         gate: &LineGate,
+        tools: LineTools,
     ) -> Result<LineAdmission, JsError> {
         crate::install_panic_hook();
         // Fail closed: a line without its gateway caller key cannot run.
@@ -1075,7 +1097,7 @@ impl LineObject {
             }
             Err(error) => return Err(js_error(error)),
         };
-        let runtime = Arc::new(WorkerRuntime::new());
+        let runtime = WorkerRuntime::new();
         let sessions = SessionBackend::open_wasm_sql(runtime.clone(), sql.clone())
             .and_then(AgentSessions::new)
             .map_err(js_error)?;
@@ -1090,6 +1112,7 @@ impl LineObject {
             actor: std::cell::OnceCell::new(),
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
             subscription_gate: gate.0.clone(),
+            tools,
         };
         let actor = Rc::new(LineActor::new(host, object, sessions));
         let _ = actor.host().actor.set(Rc::downgrade(&actor));

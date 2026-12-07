@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-import { LineGate, LineObject, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
+import { LineGate, LineObject, LineTools, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
-import { alarmHost, objectStub, openRunnerLeg, sqlHost } from "./adapters.mjs";
+import { alarmHost, installMcpBindings, objectStub, openRunnerLeg, sqlHost } from "./adapters.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
 import { serveIngress } from "./src/ingress.mjs";
 export { Home } from "./src/home.mjs";
@@ -232,8 +232,12 @@ export class Line extends DurableObject {
             // Runner pairings and the hosted endpoint key come from deployment
             // configuration and secrets, never from RPC or wire input.
             const runners = new RunnerOptions(env.HOME_ID ?? "", env.RUNNER_EDGE_KEY ?? "", env.RUNNERS ?? "");
+            // MCP servers and Code Mode per template, with the service bindings
+            // and bearer secrets the deployment names (`LINE_TOOLS`).
+            installMcpBindings(env);
+            const tools = new LineTools(env.LINE_TOOLS ?? "", env);
             const reply = LineObject.admit(sqlHost(ctx.storage), this.#platform(), this.#id,
-                env.GATEWAY_KEY ?? "", runners, this.#gate);
+                env.GATEWAY_KEY ?? "", runners, this.#gate, tools);
             try {
                 if (reply.revision !== undefined) {
                     return { admission: { kind: "retry_later", revision: reply.revision,

@@ -1,0 +1,182 @@
+//! Deployment-configured line tools: Streamable HTTP MCP servers called over
+//! Fetch, and in-process Code Mode cells over them, each enabled per settings
+//! template by the `LINE_TOOLS` document.
+//!
+//! ```json
+//! { "templates": { "root": { "code_mode": true, "mcp": ["lebop"] } },
+//!   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
+//!     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
+//!     "tools": ["search"] } } }
+//! ```
+//!
+//! `binding` names a service binding; without one the object fetches the URL.
+//! `bearer_secret` names a deployment secret; `tools` is an allowlist.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
+use plakous::model::Clock;
+use plakous::tools::{McpServerName, ToolPack as _, ToolRegistryBuilder};
+use serde::Deserialize;
+use wasm_bindgen::prelude::*;
+
+use crate::codemode::{self, CellJournal, NestedTool};
+use crate::gateway::McpFetchTransport;
+
+/// Bound on connecting to a server and its `initialize`.
+const STARTUP: Duration = Duration::from_secs(15);
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    #[serde(default)]
+    templates: BTreeMap<String, TemplateTools>,
+    #[serde(default)]
+    mcp: BTreeMap<String, ServerDocument>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateTools {
+    #[serde(default)]
+    code_mode: bool,
+    #[serde(default)]
+    mcp: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerDocument {
+    url: String,
+    #[serde(default)]
+    binding: String,
+    #[serde(default)]
+    bearer_secret: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    tools: Option<Vec<String>>,
+}
+
+struct Server {
+    name: McpServerName,
+    endpoint: McpHttpEndpoint,
+    binding: String,
+    allowlist: Option<Vec<String>>,
+}
+
+/// The deployment's line tools, read once per activation. A document that
+/// names a missing server or secret refuses the activation.
+#[wasm_bindgen]
+pub struct LineTools {
+    templates: BTreeMap<String, TemplateTools>,
+    servers: BTreeMap<String, Arc<Server>>,
+}
+
+fn invalid(reason: impl std::fmt::Display) -> JsError {
+    JsError::new(&format!("LINE_TOOLS: {reason}"))
+}
+
+#[wasm_bindgen]
+impl LineTools {
+    /// Reads `document`, resolving each server's bearer secret from `env`.
+    /// An empty document enables nothing.
+    #[wasm_bindgen(constructor)]
+    pub fn new(document: &str, env: &JsValue) -> Result<LineTools, JsError> {
+        let document: Document = if document.trim().is_empty() {
+            Document::default()
+        } else {
+            serde_json::from_str(document).map_err(invalid)?
+        };
+        let mut servers = BTreeMap::new();
+        for (name, server) in document.mcp {
+            let mut endpoint = McpHttpEndpoint::new(&server.url).map_err(invalid)?;
+            for (header, value) in &server.headers {
+                endpoint = endpoint.with_header(header, value).map_err(invalid)?;
+            }
+            if let Some(secret) = &server.bearer_secret {
+                let token = js_sys::Reflect::get(env, &JsValue::from_str(secret))
+                    .ok()
+                    .and_then(|value| value.as_string())
+                    .filter(|token| !token.is_empty())
+                    .ok_or_else(|| invalid(format!("secret {secret} is not configured")))?;
+                endpoint = endpoint.with_bearer(&token).map_err(invalid)?;
+            }
+            let server = Server {
+                name: McpServerName::new(&name).map_err(invalid)?,
+                endpoint,
+                binding: server.binding,
+                allowlist: server.tools,
+            };
+            servers.insert(name, Arc::new(server));
+        }
+        if let Some(missing) = document
+            .templates
+            .values()
+            .flat_map(|tools| &tools.mcp)
+            .find(|server| !servers.contains_key(*server))
+        {
+            return Err(invalid(format!("mcp server {missing} is not configured")));
+        }
+        Ok(Self {
+            templates: document.templates,
+            servers,
+        })
+    }
+}
+
+impl LineTools {
+    /// Connects to the MCP servers `template` enables and registers their
+    /// frozen tools, then the Code Mode cells when it enables them, whose
+    /// nested calls reach those tools. A server that does not answer fails
+    /// the configuration; a retry may succeed.
+    /// `nested` holds the line's other tools a cell may call.
+    pub(crate) async fn register(
+        &self,
+        template: Option<&str>,
+        mut nested: Vec<NestedTool>,
+        journal: impl FnOnce() -> Result<CellJournal, Box<dyn std::error::Error>>,
+        clock: &Arc<dyn Clock>,
+        tools: &mut ToolRegistryBuilder,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(enabled) = template.and_then(|template| self.templates.get(template)) else {
+            return Ok(());
+        };
+        for name in &enabled.mcp {
+            let server = self
+                .servers
+                .get(name)
+                .ok_or_else(|| format!("mcp server {name} is not configured"))?;
+            let client = Arc::new(
+                McpClient::connect_http(
+                    server.name.clone(),
+                    server.endpoint.clone(),
+                    Arc::new(McpFetchTransport {
+                        binding: server.binding.clone(),
+                    }),
+                    STARTUP,
+                )
+                .await?,
+            );
+            let listing = client
+                .freeze(server.allowlist.as_deref(), &McpToolSelection::All)
+                .await?;
+            for record in listing.records() {
+                nested.push(NestedTool::mcp(&client, record));
+            }
+            let pack = McpToolPack::new(client, listing.records().to_vec())?;
+            // Code Mode nests them; the line's menu presents nested-eligible tools.
+            for registration in pack.registrations()? {
+                tools.register(registration.nested_eligible())?;
+            }
+        }
+        if enabled.code_mode {
+            for registration in codemode::registrations(&journal()?, clock, nested)? {
+                tools.register(registration)?;
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,4 +1,5 @@
-//! Wasm HTTP port for a deployment-bound Workers VPC service.
+//! Wasm HTTP ports over JavaScript Fetch exchanges: the deployment-bound
+//! Workers VPC gateway service, and the MCP servers a deployment names.
 
 use futures_util::stream;
 use js_sys::{Array, Promise, Uint8Array};
@@ -26,6 +27,47 @@ extern "C" {
     fn abort_gateway(exchange: &JsValue);
 }
 
+#[wasm_bindgen(raw_module = "./adapters.mjs")]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = prepareMcp)]
+    fn prepare_mcp(
+        binding: &str,
+        method: &str,
+        url: &str,
+        headers: &Array,
+        body: &[u8],
+    ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = mcpHead)]
+    fn mcp_head(exchange: &JsValue) -> Promise;
+    #[wasm_bindgen(js_name = mcpChunk)]
+    fn mcp_chunk(exchange: &JsValue) -> Promise;
+    #[wasm_bindgen(js_name = abortMcp)]
+    fn abort_mcp(exchange: &JsValue);
+}
+
+/// The JavaScript half of one kind of exchange.
+struct Port {
+    head: fn(&JsValue) -> Promise,
+    chunk: fn(&JsValue) -> Promise,
+    abort: fn(&JsValue),
+    /// The redacted failure every error of this port reports.
+    failure: &'static str,
+}
+
+const GATEWAY: Port = Port {
+    head: gateway_head,
+    chunk: gateway_chunk,
+    abort: abort_gateway,
+    failure: "private gateway exchange failed",
+};
+
+const MCP: Port = Port {
+    head: mcp_head,
+    chunk: mcp_chunk,
+    abort: abort_mcp,
+    failure: "mcp server exchange failed",
+};
+
 /// Uses the deployment binding installed in `gateway.mjs`. No binding handle
 /// crosses into the Send custody client.
 pub struct GatewayBindingTransport;
@@ -33,64 +75,102 @@ pub struct GatewayBindingTransport;
 impl HttpTransport for GatewayBindingTransport {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
         Box::pin(async move {
-            let invalid = || error(Kind::InvalidRequest);
-            let headers = Array::new();
-            for (name, value) in request.headers() {
-                let field = Array::new();
-                field.push(&JsValue::from_str(name));
-                field.push(&JsValue::from_str(
-                    std::str::from_utf8(value).map_err(|_| invalid())?,
-                ));
-                headers.push(&field);
-            }
-            let exchange = Exchange(
-                prepare_gateway(
-                    request.method(),
-                    request.url(),
-                    &headers,
-                    request.body_bytes(),
-                )
-                .map_err(|_| invalid())?,
-            );
-            let failed = || error(Kind::Exchange);
-            let head = JsFuture::from(gateway_head(&exchange.0))
-                .await
-                .map_err(|_| failed())?
-                .dyn_into::<Array>()
-                .map_err(|_| failed())?;
-            let status = head.get(0).as_f64().ok_or_else(failed)? as u16;
-            let fields = head.get(1).dyn_into::<Array>().map_err(|_| failed())?;
-            let mut headers = Vec::new();
-            for field in fields.iter() {
-                let pair = field.dyn_into::<Array>().map_err(|_| failed())?;
-                let name = pair.get(0).as_string().ok_or_else(failed)?;
-                let value = pair.get(1).as_string().ok_or_else(failed)?;
-                headers.push((name, value.into_bytes()));
-            }
-            let body = stream::unfold(Some(exchange), |exchange| async {
-                let exchange = exchange?;
-                match JsFuture::from(gateway_chunk(&exchange.0)).await {
-                    Ok(value) if value.is_null() => None,
-                    Ok(value) => match value.dyn_into::<Uint8Array>() {
-                        Ok(chunk) => Some((Ok(chunk.to_vec()), Some(exchange))),
-                        Err(_) => Some((Err(error(Kind::Body)), None)),
-                    },
-                    Err(_) => Some((Err(error(Kind::Body)), None)),
-                }
-            });
-            Ok(HttpResponse::new(status, headers, Box::pin(body)))
+            let headers = fields(&request, &GATEWAY)?;
+            let exchange = prepare_gateway(
+                request.method(),
+                request.url(),
+                &headers,
+                request.body_bytes(),
+            )
+            .map_err(|_| error(&GATEWAY, Kind::InvalidRequest))?;
+            respond(exchange, &GATEWAY).await
         })
     }
 }
 
-struct Exchange(JsValue);
+/// One MCP server over Fetch: the deployment's service binding `binding`
+/// installed in `adapters.mjs`, or the object's own `fetch` when empty.
+pub struct McpFetchTransport {
+    pub binding: String,
+}
 
-impl Drop for Exchange {
-    fn drop(&mut self) {
-        abort_gateway(&self.0);
+impl HttpTransport for McpFetchTransport {
+    fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        let binding = self.binding.clone();
+        Box::pin(async move {
+            let headers = fields(&request, &MCP)?;
+            let exchange = prepare_mcp(
+                &binding,
+                request.method(),
+                request.url(),
+                &headers,
+                request.body_bytes(),
+            )
+            .map_err(|_| error(&MCP, Kind::InvalidRequest))?;
+            respond(exchange, &MCP).await
+        })
     }
 }
 
-fn error(kind: Kind) -> HttpTransportError {
-    HttpTransportError::new(kind, "private gateway exchange failed")
+/// The request's header fields as `[name, value]` pairs.
+fn fields(request: &HttpRequest, port: &Port) -> Result<Array, HttpTransportError> {
+    let headers = Array::new();
+    for (name, value) in request.headers() {
+        let field = Array::new();
+        field.push(&JsValue::from_str(name));
+        field.push(&JsValue::from_str(
+            std::str::from_utf8(value).map_err(|_| error(port, Kind::InvalidRequest))?,
+        ));
+        headers.push(&field);
+    }
+    Ok(headers)
+}
+
+/// Reads a prepared exchange's head and streams its body; dropping the body
+/// aborts the exchange.
+async fn respond(
+    exchange: JsValue,
+    port: &'static Port,
+) -> Result<HttpResponse, HttpTransportError> {
+    let exchange = Exchange(exchange, port);
+    let failed = || error(port, Kind::Exchange);
+    let head = JsFuture::from((port.head)(&exchange.0))
+        .await
+        .map_err(|_| failed())?
+        .dyn_into::<Array>()
+        .map_err(|_| failed())?;
+    let status = head.get(0).as_f64().ok_or_else(failed)? as u16;
+    let fields = head.get(1).dyn_into::<Array>().map_err(|_| failed())?;
+    let mut headers = Vec::new();
+    for field in fields.iter() {
+        let pair = field.dyn_into::<Array>().map_err(|_| failed())?;
+        let name = pair.get(0).as_string().ok_or_else(failed)?;
+        let value = pair.get(1).as_string().ok_or_else(failed)?;
+        headers.push((name, value.into_bytes()));
+    }
+    let body = stream::unfold(Some(exchange), |exchange| async {
+        let exchange = exchange?;
+        let port = exchange.1;
+        match JsFuture::from((port.chunk)(&exchange.0)).await {
+            Ok(value) if value.is_null() => None,
+            Ok(value) => match value.dyn_into::<Uint8Array>() {
+                Ok(chunk) => Some((Ok(chunk.to_vec()), Some(exchange))),
+                Err(_) => Some((Err(error(port, Kind::Body)), None)),
+            },
+            Err(_) => Some((Err(error(port, Kind::Body)), None)),
+        }
+    });
+    Ok(HttpResponse::new(status, headers, Box::pin(body)))
+}
+
+struct Exchange(JsValue, &'static Port);
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        (self.1.abort)(&self.0);
+    }
+}
+
+fn error(port: &Port, kind: Kind) -> HttpTransportError {
+    HttpTransportError::new(kind, port.failure)
 }

@@ -17,6 +17,10 @@ const config :Workerd.Config = (
                 (name = "HOME", durableObjectNamespace = "SettingsHome"),
                 (name = "GATEWAY", service = "gateway"),
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
+                # MCP and Code Mode for the `codemode` template only.
+                (name = "LINE_TOOLS", text = "{\"templates\":{\"codemode\":{\"code_mode\":true,\"mcp\":[\"lebop\"]}},\"mcp\":{\"lebop\":{\"url\":\"https://lebop.example/mcp\",\"binding\":\"LEBOP\",\"bearer_secret\":\"LEBOP_TOKEN\",\"headers\":{\"X-Lebop-Workspace\":\"ws-1\"}}}}"),
+                (name = "LEBOP", service = "lebop"),
+                (name = "LEBOP_TOKEN", text = "offline-lebop-token"),
             ],
             modules = [
                 (name = "line-harness.mjs", esModule = embed "line-harness.mjs"),
@@ -34,6 +38,10 @@ const config :Workerd.Config = (
         (name = "gateway", worker = (
             compatibilityDate = "2026-11-29",
             modules = [(name = "line-gateway.mjs", esModule = embed "line-gateway.mjs")],
+        )),
+        (name = "lebop", worker = (
+            compatibilityDate = "2026-11-29",
+            modules = [(name = "lebop-mcp.mjs", esModule = embed "lebop-mcp.mjs")],
         )),
     ],
 );

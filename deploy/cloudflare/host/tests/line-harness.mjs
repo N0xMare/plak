@@ -31,6 +31,17 @@ export class TestLine extends Line {
         return this.ctx.storage.getAlarm();
     }
 
+    /** Suspended Code Mode cells in this object's SQLite, read past the Wasm. */
+    testCells() {
+        try {
+            return [...this.ctx.storage.sql.exec(`SELECT call, count(*) AS parts, sum(length(bytes)) AS bytes,
+                hex(substr(max(CASE WHEN part = 0 THEN bytes END), 1, 10)) AS head
+                FROM line_code_cells GROUP BY call`)];
+        } catch {
+            return [];
+        }
+    }
+
     /** Evicts the object as the platform would; the next call recreates it. */
     testEvict() {
         this.ctx.abort("line test eviction");
@@ -69,6 +80,8 @@ const SETTINGS = {
         claude: template("claude", "claude-sonnet-5", "low"),
         codex: template("codex", "gpt-5.6-luna", "low"),
         grok: template("grok", "grok-4.6", "low"),
+        // `LINE_TOOLS` gives this template the lebop MCP server and Code Mode.
+        codemode: template("openrouter", "vendor/model-v1"),
     },
     prompts: { variant: "parity" }, principals: [], subagents: false, max_model_rounds: 8,
     compaction_enabled: false,
@@ -484,5 +497,86 @@ export const hibernation = {
         check(all.length === 3, "one terminal per admitted turn", all.length);
         console.log("line hibernation passed: " + JSON.stringify({ dispatches: final.dispatches,
             generation: String(generation((await stub().testState()).hostInstance)) }));
+    },
+};
+
+// MCP and Code Mode inside the Line: the line lists and calls a Streamable
+// HTTP MCP server (lebop's contract) over its service binding, then runs a
+// djs (TypeScript) cell and a micro-monty (Python) cell that call the same
+// tool. While each cell waits on its held call it exists only as suspended
+// bytes in the object's SQLite; the cell resumes from them and completes.
+export const codemode_mcp = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:codemode:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName(TREE);
+        const stub = () => env.LINE.getByName(key);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const lebop = async (path, init) => (await env.LEBOP.fetch("https://lebop.example" + path, init)).json();
+        const PLKCELL = "504C4B43454C4C0001";
+
+        check(applied(await tree.send(key, "create", {}, create(id, operation, null, "codemode")))?.line === id,
+            "create");
+        await waitFor("created", async () => {
+            try { return (await stub().testState()).state.created; } catch { return false; }
+        });
+        let turns = 0;
+        const turn = async (command, prompt) => {
+            turns++;
+            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, "cmd-" + command, prompt)))
+                === "accepted", command);
+        };
+        const finished = async command => {
+            const [terminal] = await waitFor(command + " terminal", async () => {
+                const found = terminals(await tree.facts(), "cmd-" + command);
+                return found.length > 0 && found;
+            }, 30_000);
+            check(JSON.stringify(terminal.outcome).includes("completed"), command + " completed", terminal);
+            return (await counts()).toolResults.at(-1);
+        };
+
+        // The model calls the MCP tool directly.
+        await turn("mcp", "call:mcp__lebop__search " + JSON.stringify({ q: "direct" }));
+        const direct = await finished("mcp");
+        check(direct.includes('{"hits":["direct-a","direct-b"]}'), "direct mcp result", direct);
+
+        // A cell waits on its nested call as stored bytes, then resumes.
+        const cell = async (command, tool, engine, code, expected) => {
+            await turn(command, `call:${tool} ` + JSON.stringify({ code }));
+            await waitFor(command + " held call", async () => (await lebop("/fixture/state")).held === 1);
+            const cells = await stub().testCells();
+            check(cells.length === 1 && cells[0].head === PLKCELL + engine && cells[0].bytes > 10,
+                command + " suspended cell in SQLite", cells);
+            check((await lebop("/fixture/release", { method: "POST" })).released === 1, command + " release");
+            const result = await finished(command);
+            for (const text of expected) check(result.includes(text), command + " cell result", result);
+            check((await stub().testCells()).length === 0, command + " finished cell left storage");
+            return cells[0];
+        };
+        const js = await cell("js", "code_js", "01", [
+            "interface Found { hits: string[] }",
+            "const found = await tools.mcp__lebop__search({ q: \"hold-js\" }) as Found;",
+            "text(`js ${found.hits.join(\",\")} clock=${Date.now() > 1700000000000}`);",
+        ].join("\n"), ["js hold-js-a,hold-js-b clock=true"]);
+        const py = await cell("py", "code_py", "02", [
+            "found = await mcp__lebop__search(q=\"hold-py\")",
+            "print(\"py\", \",\".join(found[\"hits\"]))",
+            "len(found[\"hits\"]) * 21",
+        ].join("\n"), ["py hold-py-a,hold-py-b", "42"]);
+
+        // Every exchange kept the contract: bearer, configured header, session.
+        const { seen } = await lebop("/fixture/state");
+        check(seen.every(entry => entry.method === "POST" && entry.bearer && entry.workspace === "ws-1"),
+            "lebop contract", seen);
+        const rpcs = seen.map(entry => entry.rpc);
+        check(rpcs.includes("initialize") && rpcs.includes("tools/list")
+            && rpcs.filter(rpc => rpc === "tools/call").length === 3, "mcp methods", rpcs);
+        const final = await counts();
+        check(final.invalid === 0 && final.dispatches === 2 * turns, "two model rounds per turn", final);
+        console.log("line code mode and mcp passed: " + JSON.stringify({
+            turns, js: { parts: js.parts, bytes: js.bytes }, py: { parts: py.parts, bytes: py.bytes }, rpcs }));
     },
 };

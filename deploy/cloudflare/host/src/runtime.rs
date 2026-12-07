@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ extern "C" {
 }
 
 pub struct WorkerRuntime {
+    /// This runtime, which the tasks it spawns are scoped to.
+    this: Weak<WorkerRuntime>,
     origin: f64,
     last_micros: AtomicU64,
     /// Sleeps this runtime has pending. Any one keeps the object in memory.
@@ -32,12 +34,13 @@ pub struct WorkerRuntime {
 }
 
 impl WorkerRuntime {
-    pub fn new() -> Self {
-        Self {
+    pub fn new() -> Arc<Self> {
+        Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             origin: monotonic_millis(),
             last_micros: AtomicU64::new(0),
             timers: Arc::new(AtomicUsize::new(0)),
-        }
+        })
     }
 
     /// The sleeps pending on this runtime, such as a session's lease heartbeat.
@@ -67,8 +70,19 @@ impl Runtime for WorkerRuntime {
         let (abort, registration) = AbortHandle::new_pair();
         let finished = Rc::new(Cell::new(false));
         let flag = finished.clone();
+        // A spawned task runs in this runtime's scope, as its spawner did:
+        // shared code, such as the MCP client's timeouts, reads it there.
+        let this = self.this.upgrade();
         wasm_bindgen_futures::spawn_local(async move {
-            let _ = Abortable::new(task, registration).await;
+            let task = Abortable::new(task, registration);
+            match this {
+                Some(runtime) => {
+                    let _ = plakous::runtime::scope(runtime, Arc::new(UtcClock), task).await;
+                }
+                None => {
+                    let _ = task.await;
+                }
+            }
             flag.set(true);
         });
         Box::new(Task { abort, finished })

@@ -30,7 +30,8 @@ trap 'rm -rf -- "$bundle" "$line"' EXIT
 cp "$bundle"/*.mjs "$bundle"/*.js "$bundle"/*.wasm "$line/"
 mkdir -p "$line/src" "$line/durable"
 cp "$bundle"/src/*.mjs "$line/src/"
-cp "$host/tests/line.capnp" "$host/tests/line-harness.mjs" "$host/tests/line-gateway.mjs" "$line/"
+cp "$host/tests/line.capnp" "$host/tests/line-harness.mjs" "$host/tests/line-gateway.mjs" \
+    "$host/tests/lebop-mcp.mjs" "$line/"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:line"
 # Anthropic, xAI, Claude, Codex and SuperGrok lines over the same fake gateway.
 rm -rf "$line/durable" && mkdir "$line/durable"
@@ -38,6 +39,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:p
 # Settled and parked lines release their activation and survive eviction.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:hibernation"
+# MCP over a service binding and Code Mode cells suspended to SQLite.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_mcp"
 
 # Home, Tree and Line end to end with a v14 wire client and a scripted gateway.
 cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "$line/"

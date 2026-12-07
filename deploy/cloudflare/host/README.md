@@ -247,6 +247,39 @@ reset mid-call, re-adoption only with runner work, an idle lapse that
 keeps a promoted job, a tampered runner record and a runner that overruns
 the relay window.
 
+## MCP servers and Code Mode
+
+`LINE_TOOLS` (a JSON variable) gives settings templates Streamable HTTP MCP
+servers and in-process Code Mode; a template it does not name gets neither:
+
+```json
+{ "templates": { "root": { "code_mode": true, "mcp": ["lebop"] } },
+  "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
+    "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
+    "tools": ["search"] } } }
+```
+
+A server is reached over the service binding `binding` names, else over
+Fetch to its `https://` URL; `bearer_secret` names the Worker secret sent as
+`Authorization: Bearer`, and `tools` is an optional allowlist. Each
+configure lists the server and registers its tools as
+`mcp__<server>__<tool>`; a server that does not answer defers the turn. A
+missing server or secret refuses the activation.
+
+With `code_mode`, the line also registers `code_js` (JavaScript or
+TypeScript on djs) and `code_py` (Python on micro-monty). Cells run inside
+the object's Wasm with a 16 MiB heap, a bounded fuel budget, the line's UTC
+clock and a `WebCrypto` seed, and call the line's MCP and topology tools.
+While a cell waits on its nested calls it exists only as suspended bytes in
+the object's `line_code_cells` table; it is restored from them once the
+calls answer, and the rows are removed when the call ends. The runner's
+`shell` tool is not offered to cells: each of its calls is a durably
+claimed session effect, which a nested call has no claim for.
+
+The `host:codemode_mcp` workerd stage proves both against an in-workerd
+server that keeps lebop's `POST /mcp` contract, inspecting each cell's
+stored snapshot while its MCP call is held.
+
 ## Private gateway binding
 
 This adapter requires v3 for custody. It does not enable production hosted-line

@@ -105,14 +105,15 @@ function chunks(text) {
     ];
 }
 
-// A `run:` prompt asks for one shell tool call; the tool's result is echoed.
-function toolChunks(command) {
+// A `run:` prompt asks for one shell tool call and a `call:<tool> <json>`
+// prompt for one call of that tool; the tool's result is recorded.
+function toolChunks(name, args) {
     const event = extra => "data: " + JSON.stringify({ id: "chat-tool", object: "chat.completion.chunk",
         created: 1, model, ...extra }) + "\n\n";
     return [
         event({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0,
             id: "call_" + (++nextId), type: "function",
-            function: { name: "shell", arguments: JSON.stringify({ command }) } }] }, finish_reason: null }] }),
+            function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: null }] }),
         event({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }),
         event({ choices: [], usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 } }),
         "data: [DONE]\n\n",
@@ -294,7 +295,12 @@ export default {
         }
         if (text.startsWith("run:")) {
             reservations.delete(id);
-            return response(200, "text/event-stream", toolChunks(text.slice(4).trim()), false);
+            return response(200, "text/event-stream", toolChunks("shell", { command: text.slice(4).trim() }), false);
+        }
+        if (text.startsWith("call:")) {
+            const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
+            reservations.delete(id);
+            return response(200, "text/event-stream", toolChunks(name, JSON.parse(args)), false);
         }
         if (text.startsWith("stall")) {
             return response(200, "text/event-stream", chunks("streaming...").slice(0, 1), true);

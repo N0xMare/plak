@@ -4,6 +4,8 @@
 #[cfg(target_arch = "wasm32")]
 mod admission;
 #[cfg(target_arch = "wasm32")]
+mod codemode;
+#[cfg(target_arch = "wasm32")]
 mod database;
 #[cfg(all(target_arch = "wasm32", feature = "runner-fixture"))]
 mod fixture;
@@ -19,6 +21,8 @@ mod pairing;
 pub mod runner;
 #[cfg(target_arch = "wasm32")]
 mod runtime;
+#[cfg(target_arch = "wasm32")]
+mod tools;
 #[cfg(target_arch = "wasm32")]
 mod tree;
 

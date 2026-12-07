@@ -38,7 +38,8 @@ ring = { workspace = true, features = ["wasm32_unknown_unknown_js"] }
 # Reserved for the hosted wire composition work.
 plakd-wire-types.workspace = true
 # Each line keeps its sessions in its object's SQLite storage.
-plakous = { workspace = true, features = ["anthropic", "claude", "codex", "gateway-client", "grok", "openai", "openrouter", "runner-protocol", "sessions-wasm-sql", "xai"] }
+# Code Mode cells run in the object; MCP servers are called over Fetch.
+plakous = { workspace = true, features = ["anthropic", "claude", "codex", "codemode", "gateway-client", "grok", "mcp", "openai", "openrouter", "runner-protocol", "sessions-wasm-sql", "xai"] }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.129"
