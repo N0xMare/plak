@@ -30,6 +30,14 @@ export default {
             return env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine))
                 .fetch("https://test.invalid/inspect");
         }
+        if (url.searchParams.has("hosted-status")) {
+            // The hosted Worker's presence probe over the same binding.
+            const headers = { "plak-link-hosted": url.searchParams.get("hosted-status")
+                || JSON.stringify({ route: url.pathname }) };
+            if (url.searchParams.has("upgrade")) headers.upgrade = "websocket";
+            return env.RUNNER_LINK.get(env.RUNNER_LINK.idFromName(deployment + "/" + machine))
+                .fetch("https://runner-link.invalid/hosted-status", { method: request.method, headers });
+        }
         if (url.searchParams.has("hosted")) {
             // The hosted Worker's cross-script binding path, which never
             // passes through Access ingress.

@@ -590,6 +590,54 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )
     }
 
+    /// Route an operator's interrupt of one node through the same outbox and
+    /// Tree grant check as a close.
+    pub fn interrupt_node(
+        &self,
+        identity: &IngressIdentity,
+        request: &CloseNode,
+        now: i64,
+    ) -> Result<SessionStop> {
+        if !request.valid() {
+            return Ok(SessionStop::Refused);
+        }
+        self.control(
+            identity,
+            &request.request_id,
+            &request.tree_id,
+            &("interrupt", request),
+            now,
+            false,
+            || TreeRequest::InterruptNode {
+                caller: request.caller.clone(),
+                target: request.target.clone(),
+            },
+        )
+    }
+
+    /// Route host stop-all from the attached root; `target` names the root.
+    pub fn stop_all(
+        &self,
+        identity: &IngressIdentity,
+        request: &CloseNode,
+        now: i64,
+    ) -> Result<SessionStop> {
+        if !request.valid() || request.caller != request.target {
+            return Ok(SessionStop::Refused);
+        }
+        self.control(
+            identity,
+            &request.request_id,
+            &request.tree_id,
+            &("stop_all", request),
+            now,
+            false,
+            || TreeRequest::StopAll {
+                caller: request.caller.clone(),
+            },
+        )
+    }
+
     /// Only route browser operations to a non-deleted tree already registered in Home.
     pub fn owns_tree(&self, tree_id: &str) -> Result<bool> {
         if self.session_override(tree_id)?.is_some_and(|ov| ov.deleted) {
@@ -677,7 +725,10 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             serde_json::to_string(&result)?,
                         )
                     }
-                    TreeRequest::InterruptRoot { .. } | TreeRequest::CloseNode { .. } => {
+                    TreeRequest::InterruptRoot { .. }
+                    | TreeRequest::CloseNode { .. }
+                    | TreeRequest::InterruptNode { .. }
+                    | TreeRequest::StopAll { .. } => {
                         let result = match &receipt.settlement {
                             Settlement::Applied(body) => match InterruptReply::deserialize(body) {
                                 Ok(InterruptReply::Control(outcome)) => SessionStop::Settled { outcome },

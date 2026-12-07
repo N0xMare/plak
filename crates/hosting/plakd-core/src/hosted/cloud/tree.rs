@@ -251,6 +251,25 @@ pub enum TreeRequest {
         /// Exact selected node.
         target: String,
     },
+    /// Interrupt a managed node's running turn on behalf of a wire attachment.
+    InterruptNode {
+        /// Attached node whose grant authorizes the operation.
+        caller: String,
+        /// Exact selected node.
+        target: String,
+    },
+    /// Close, in postorder, every non-root node that has not ended.
+    StopAll {
+        /// Attached node whose grant authorizes the operation.
+        caller: String,
+    },
+    /// The operator deleted a queued follow-up before its line started it.
+    QueueWithdrawn {
+        /// The line that held it.
+        line: NodeLineId,
+        /// The follow-up's command id.
+        command: String,
+    },
 }
 
 /// An attachment baseline or a latest-wins frame. A skipped revision is

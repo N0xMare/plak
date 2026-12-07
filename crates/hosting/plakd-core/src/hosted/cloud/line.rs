@@ -48,9 +48,10 @@ use plakous::model::TextBlock;
 /// Revision of the line's message bodies.
 pub const LINE_REVISION: u32 = 1;
 /// Revision of the line's storage. Revision 2 adds the runner placement and
-/// effect-call journal; revision 3 adds the mid-turn steer table. Earlier
+/// effect-call journal; revision 3 adds the mid-turn steer table; revision 4
+/// adds queued follow-up revisions and the manual compaction journal. Earlier
 /// stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 3;
+pub const LINE_STORE_REVISION: u64 = 4;
 /// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups).
 const MAX_QUEUED_TURNS: i64 = 16;
 /// Maximum unapplied steers queued in `line_steer`.
@@ -63,6 +64,10 @@ pub const DRIVE_INTERVAL_MS: i64 = 20_000;
 pub const FIRST_RETRY_MS: i64 = 2_000;
 /// Settled turns kept to answer interrupts and resent commands.
 const SETTLED_TURNS_KEPT: i64 = 64;
+/// Settled manual compactions kept to answer a resent request.
+const SETTLED_COMPACTIONS_KEPT: i64 = 8;
+/// Largest queued follow-up text an edit may store, as for a submission.
+const MAX_QUEUED_TEXT_BYTES: usize = 256 * 1024;
 /// Feed records per facts message: the tree's per-message record limit.
 pub const FACTS_RECORDS: usize = MAX_LINE_FACT_RECORDS;
 /// Serialized bytes per facts message, below the SQL row budget. A batch
@@ -265,6 +270,8 @@ pub struct LineState {
     pub phase: Phase,
     /// Unsettled turn.
     pub turn: Option<ActiveTurn>,
+    /// The operation of a requested manual compaction that has no outcome.
+    pub compaction: Option<String>,
 }
 
 impl LineState {
@@ -272,7 +279,7 @@ impl LineState {
     #[must_use]
     pub fn unsettled(&self) -> bool {
         match self.phase {
-            Phase::Open => !self.created || self.turn.is_some(),
+            Phase::Open => !self.created || self.turn.is_some() || self.compaction.is_some(),
             Phase::Closing => true,
             Phase::Closed | Phase::SeedRefused | Phase::Refused => false,
         }
@@ -348,17 +355,35 @@ const STEER_SCHEMA: &[(&str, &str)] = &[(
         text TEXT NOT NULL, applied INTEGER NOT NULL) WITHOUT ROWID",
 )];
 
+/// Tables revision 4 adds: a queued follow-up's revision once an operator
+/// changed it (absent means 1), and the manual compaction journal, whose
+/// operation is recorded before it is dispatched.
+const QUEUE_SCHEMA: &[(&str, &str)] = &[
+    (
+        "line_queue",
+        "CREATE TABLE line_queue(
+        command TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "line_compact",
+        "CREATE TABLE line_compact(
+        operation TEXT PRIMARY KEY, ord INTEGER NOT NULL UNIQUE, source TEXT,
+        outcome TEXT) WITHOUT ROWID",
+    ),
+];
+
 fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
-    match revision {
-        1 => Ok(SCHEMA.iter().collect()),
-        2 => Ok(SCHEMA.iter().chain(RUNNER_SCHEMA).collect()),
-        3 => Ok(SCHEMA
-            .iter()
-            .chain(RUNNER_SCHEMA)
-            .chain(STEER_SCHEMA)
-            .collect()),
-        _ => Err(Error::Protocol("unknown line store revision")),
-    }
+    let added: &[&[(&str, &str)]] = match revision {
+        1 => &[],
+        2 => &[RUNNER_SCHEMA],
+        3 => &[RUNNER_SCHEMA, STEER_SCHEMA],
+        4 => &[RUNNER_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA],
+        _ => return Err(Error::Protocol("unknown line store revision")),
+    };
+    Ok(SCHEMA
+        .iter()
+        .chain(added.iter().copied().flatten())
+        .collect())
 }
 
 fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
@@ -375,6 +400,11 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
         }
         SchemaStep::MigrateTo(3) => {
             for (_, ddl) in STEER_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+        }
+        SchemaStep::MigrateTo(4) => {
+            for (_, ddl) in QUEUE_SCHEMA {
                 tx.run(ddl, &[])?;
             }
         }
@@ -508,6 +538,11 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
         feed_seq: u64::try_from(seq).map_err(|_| Error::Protocol("negative feed sequence"))?,
         phase: Phase::parse(&phase)?,
         turn: active_turn(tx)?,
+        compaction: tx.optional(
+            "SELECT operation FROM line_compact WHERE outcome IS NULL",
+            &[],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?,
     }))
 }
 
@@ -846,6 +881,12 @@ fn control_line<S: Sql>(
                         &[],
                     )?;
                     tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+                    // A compaction not yet dispatched never runs; one in
+                    // flight keeps its facade receipt.
+                    tx.run(
+                        "UPDATE line_compact SET outcome='closed' WHERE outcome IS NULL",
+                        &[],
+                    )?;
                     arm_drive(protocol, now)?;
                 } else {
                     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
@@ -1650,6 +1691,369 @@ pub fn mark_steer_applied<S: Sql>(
         &[Text(command)],
     )?;
     Ok(())
+}
+
+/// One queued follow-up: an unsettled turn behind the active one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct QueuedTurn {
+    /// The follow-up's command id, which is also its queue item id.
+    pub id: String,
+    /// Starts at 1 and advances with each applied operator change.
+    pub revision: u64,
+    /// The text the turn will start with.
+    pub text: String,
+}
+
+/// Queued follow-ups in delivery order. The first unsettled turn is the
+/// active one and is never listed.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<QueuedTurn>> {
+    let mut rows = Vec::new();
+    protocol.sql().visit(
+        concat!(
+            "SELECT t.command,t.text,",
+            sql_i64!("coalesce(q.revision,1)"),
+            " FROM line_turn t LEFT JOIN line_queue q ON q.command=t.command
+             WHERE t.settled=0 ORDER BY t.ord ASC"
+        ),
+        &[],
+        |row| {
+            rows.push((
+                row.text(0)?.to_owned(),
+                row.text(1)?.to_owned(),
+                row.i64(2)?,
+            ));
+            Ok(())
+        },
+    )?;
+    rows.into_iter()
+        .skip(1)
+        .map(|(id, text, revision)| {
+            Ok(QueuedTurn {
+                id,
+                text,
+                revision: u64::try_from(revision)
+                    .map_err(|_| Error::Protocol("negative queue revision"))?,
+            })
+        })
+        .collect()
+}
+
+/// An operator change to one queued follow-up, named by its id and the
+/// revision the operator saw.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QueueEdit {
+    /// Replace its text.
+    Edit {
+        /// Queue item id.
+        id: String,
+        /// Observed revision.
+        revision: u64,
+        /// Replacement text.
+        text: String,
+    },
+    /// Remove it; the tree withdraws its command.
+    Delete {
+        /// Queue item id.
+        id: String,
+        /// Observed revision.
+        revision: u64,
+    },
+    /// Deliver it next, when the active turn ends.
+    SendNow {
+        /// Queue item id.
+        id: String,
+        /// Observed revision.
+        revision: u64,
+    },
+    /// Move it to a zero-based position in the queue.
+    Move {
+        /// Queue item id.
+        id: String,
+        /// Observed revision.
+        revision: u64,
+        /// Requested position, clamped to the queue.
+        new_index: usize,
+    },
+}
+
+impl QueueEdit {
+    /// The queue item the change names.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Edit { id, .. }
+            | Self::Delete { id, .. }
+            | Self::SendNow { id, .. }
+            | Self::Move { id, .. } => id,
+        }
+    }
+
+    const fn revision(&self) -> u64 {
+        match self {
+            Self::Edit { revision, .. }
+            | Self::Delete { revision, .. }
+            | Self::SendNow { revision, .. }
+            | Self::Move { revision, .. } => *revision,
+        }
+    }
+}
+
+/// Applies one queue change only when the item is still queued at the
+/// revision the operator saw. Returns whether it applied. A deleted item's
+/// command is withdrawn from the tree through the outbox.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn edit_queue<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    edit: &QueueEdit,
+    now: i64,
+) -> Result<bool> {
+    let Some(state) = state(protocol)? else {
+        return Ok(false);
+    };
+    if state.phase != Phase::Open {
+        return Ok(false);
+    }
+    let mut queued = queue(protocol)?;
+    let Some(index) = queued
+        .iter()
+        .position(|item| item.id == edit.id() && item.revision == edit.revision())
+    else {
+        return Ok(false);
+    };
+    let tx = protocol.sql();
+    let id = edit.id();
+    let order = match edit {
+        QueueEdit::Edit { text, .. } => {
+            if text.trim().is_empty()
+                || text.len() > MAX_QUEUED_TEXT_BYTES
+                || TextBlock::new(text.as_str(), None).is_err()
+            {
+                return Ok(false);
+            }
+            tx.run(
+                "UPDATE line_turn SET text=?2 WHERE command=?1 AND settled=0",
+                &[Text(id), Text(text)],
+            )?;
+            None
+        }
+        QueueEdit::Delete { .. } => {
+            tx.run("DELETE FROM line_turn WHERE command=?1", &[Text(id)])?;
+            tx.run("DELETE FROM line_queue WHERE command=?1", &[Text(id)])?;
+            let request = TreeRequest::QueueWithdrawn {
+                line: state.line.clone(),
+                command: id.to_owned(),
+            };
+            protocol.enqueue(
+                &state.tree,
+                &format!("queue-withdrawn:{id}"),
+                Expectations::default(),
+                now + FIRST_RETRY_MS,
+                |_| Ok(serde_json::to_value(&request)?),
+            )?;
+            return Ok(true);
+        }
+        QueueEdit::SendNow { .. } => Some(0),
+        QueueEdit::Move { new_index, .. } => Some((*new_index).min(queued.len() - 1)),
+    };
+    if let Some(position) = order {
+        let item = queued.remove(index);
+        queued.insert(position, item);
+        // Renumber behind the active turn, keeping `ord` unique throughout.
+        for item in &queued {
+            tx.run(
+                "UPDATE line_turn SET ord=(SELECT max(ord) FROM line_turn)+1 WHERE command=?1",
+                &[Text(&item.id)],
+            )?;
+        }
+    }
+    tx.run(
+        "INSERT INTO line_queue VALUES(?1,2)
+         ON CONFLICT(command) DO UPDATE SET revision=revision+1",
+        &[Text(id)],
+    )?;
+    Ok(true)
+}
+
+/// Whether a manual compaction was admitted, or why not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactAdmission {
+    /// Recorded; the actor runs it once the line is idle. A repeated
+    /// operation gets this answer again.
+    Accepted,
+    /// A turn is running or queued.
+    Busy,
+    /// Another manual compaction has no outcome yet.
+    InFlight,
+    /// The line has no session or no committed turn to compact.
+    Nothing,
+}
+
+/// Records one manual compaction of the line's head, before anything is
+/// dispatched. The actor runs it under `operation`, so a reset resumes the
+/// same paid operation instead of dispatching another.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn request_compaction<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    operation: &str,
+    now: i64,
+) -> Result<CompactAdmission> {
+    let tx = protocol.sql();
+    if tx
+        .optional(
+            "SELECT 1 FROM line_compact WHERE operation=?1",
+            &[Text(operation)],
+            |_| Ok(()),
+        )?
+        .is_some()
+    {
+        return Ok(CompactAdmission::Accepted);
+    }
+    let Some(state) = state(protocol)? else {
+        return Ok(CompactAdmission::Nothing);
+    };
+    if state.phase != Phase::Open || !state.created || state.head == state.genesis {
+        return Ok(CompactAdmission::Nothing);
+    }
+    if state.compaction.is_some() {
+        return Ok(CompactAdmission::InFlight);
+    }
+    if state.turn.is_some() {
+        return Ok(CompactAdmission::Busy);
+    }
+    if SessionOperationId::new(operation).is_err() || operation.ends_with(":placeholders") {
+        return Err(Error::Protocol("invalid compaction operation"));
+    }
+    tx.run(
+        "INSERT INTO line_compact
+         SELECT ?1,coalesce(max(ord),0)+1,NULL,NULL FROM line_compact",
+        &[Text(operation)],
+    )?;
+    tx.run(
+        "DELETE FROM line_compact WHERE outcome IS NOT NULL AND ord <=
+         (SELECT max(ord) FROM line_compact) - ?1",
+        &[I64(SETTLED_COMPACTIONS_KEPT)],
+    )?;
+    arm_drive(protocol, now)?;
+    Ok(CompactAdmission::Accepted)
+}
+
+/// The source a pending compaction was first dispatched from, recording
+/// `head` as that source when none is recorded yet. A resumed compaction
+/// always names the same operation and source.
+///
+/// # Errors
+/// Returns an error if the compaction is not pending or SQL fails.
+pub fn compaction_source<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    operation: &str,
+    head: SessionLocator,
+) -> Result<SessionLocator> {
+    let tx = protocol.sql();
+    tx.run(
+        "UPDATE line_compact SET source=?2 WHERE operation=?1 AND outcome IS NULL
+         AND source IS NULL",
+        &[Text(operation), Text(&head.to_string())],
+    )?;
+    let source = tx
+        .optional(
+            "SELECT source FROM line_compact WHERE operation=?1 AND outcome IS NULL",
+            &[Text(operation)],
+            |row| Ok(row.text(0)?.to_owned()),
+        )?
+        .ok_or(Error::Protocol("compaction is not pending"))?;
+    locator(&source)
+}
+
+/// Recorded manual compactions, oldest first, with their outcome once
+/// settled: what the facade answered for each operation.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn compactions<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+) -> Result<Vec<(String, Option<String>)>> {
+    let mut rows = Vec::new();
+    protocol.sql().visit(
+        "SELECT operation,outcome FROM line_compact ORDER BY ord ASC",
+        &[],
+        |row| {
+            rows.push((
+                row.text(0)?.to_owned(),
+                if row.is_null(1)? {
+                    None
+                } else {
+                    Some(row.text(1)?.to_owned())
+                },
+            ));
+            Ok(())
+        },
+    )?;
+    Ok(rows)
+}
+
+/// Records a manual compaction's outcome; the line may then run turns.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn settle_compaction<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    operation: &str,
+    outcome: &str,
+) -> Result<()> {
+    let tx = protocol.sql();
+    tx.run(
+        "UPDATE line_compact SET outcome=?2 WHERE operation=?1 AND outcome IS NULL",
+        &[Text(operation), Text(outcome)],
+    )?;
+    tx.run("DELETE FROM line_failure", &[])?;
+    Ok(())
+}
+
+/// Bounds transient compaction retries (`Busy` / `OutcomeUnknown`) with the
+/// line failure counter so a stuck compaction never holds turns forever.
+/// Returns `Some(retry_at)` to back off, or `None` once settled as `"failed"`.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn back_off_compaction<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    operation: &str,
+    now: i64,
+) -> Result<Option<i64>> {
+    let tx = protocol.sql();
+    tx.run(
+        "INSERT INTO line_failure VALUES(1,1) ON CONFLICT(singleton) DO UPDATE SET count=count+1",
+        &[],
+    )?;
+    let failures = tx
+        .optional(
+            concat!("SELECT ", sql_i64!("count"), " FROM line_failure"),
+            &[],
+            |row| row.i64(0),
+        )?
+        .and_then(|count| u32::try_from(count).ok())
+        .unwrap_or(u32::MAX);
+    if failures >= MAX_LINE_FAILURES {
+        settle_compaction(protocol, operation, "failed")?;
+        return Ok(None);
+    }
+    let (first, cap) = LINE_RETRY_MS;
+    let at = now.saturating_add(
+        first
+            .saturating_mul(1_i64 << (failures - 1).min(16))
+            .min(cap),
+    );
+    defer_drive(protocol, at)?;
+    Ok(Some(at))
 }
 
 /// Marks a closing line released. Returns false unless it was closing.

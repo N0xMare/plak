@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 
 use plakd_wire_types::{PlakExtension, v14};
-use plakous_host_protocol::observation::{Delivery, ObservationClass, TurnLifecycle, TurnPhase};
+use plakous_host_protocol::observation::{
+    Delivery, ObservationClass, QueueDrainState, QueueItem, TurnLifecycle, TurnPhase,
+};
+use plakous_host_protocol::views::TreeView;
 use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptRow, TranscriptScope};
 use plakous_host_protocol::wire::{
     AttachmentId, ClientDraftId, FramedTranscriptRow, RequestId, RequestRefusal, WireError,
@@ -402,6 +405,86 @@ fn event_frame(
 
 fn invalid() -> WireError {
     WireError::Malformed("invalid hosted viewport".into())
+}
+
+/// One queued follow-up as the Line lists it.
+#[derive(Deserialize)]
+struct QueuedTurn {
+    id: String,
+    revision: u64,
+    text: String,
+}
+
+const MAX_QUEUE_ITEM_PREVIEW_BYTES: usize = 32_768;
+
+fn truncate_queue_text(text: String) -> String {
+    if text.len() <= MAX_QUEUE_ITEM_PREVIEW_BYTES {
+        return text;
+    }
+    let mut end = MAX_QUEUE_ITEM_PREVIEW_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+/// Replace the attachment's queue view with the Line's queued follow-ups.
+/// A hosted queue drains on its own, so it is always live.
+pub fn queue_snapshot(
+    attachment: AttachmentId,
+    seq: u64,
+    items: &str,
+) -> Result<String, WireError> {
+    let items: Vec<QueuedTurn> = serde_json::from_str(items).map_err(|_| invalid())?;
+    event(
+        attachment,
+        seq,
+        SessionObservation::QueueSnapshot {
+            items: items
+                .into_iter()
+                .map(|item| QueueItem {
+                    rejected: false,
+                    id: item.id,
+                    revision: item.revision,
+                    text: truncate_queue_text(item.text),
+                    images: Vec::new(),
+                })
+                .collect(),
+            drain: QueueDrainState::LiveAutoDrain,
+        },
+    )
+}
+
+/// The verdict on one queue change, for the composer that sent it.
+pub fn queue_edit(
+    attachment: AttachmentId,
+    seq: u64,
+    id: String,
+    applied: bool,
+) -> Result<String, WireError> {
+    event(
+        attachment,
+        seq,
+        if applied {
+            SessionObservation::QueueEditApplied { id }
+        } else {
+            SessionObservation::QueueEditRefused { id }
+        },
+    )
+}
+
+/// The committed tree for the navigator, re-sent on an explicit refresh.
+pub fn topology_snapshot(
+    attachment: AttachmentId,
+    seq: u64,
+    tree: &str,
+) -> Result<String, WireError> {
+    let tree: TreeView = serde_json::from_str(tree).map_err(|_| invalid())?;
+    event(
+        attachment,
+        seq,
+        SessionObservation::TopologyNavigatorSnapshot(tree),
+    )
 }
 
 /// Correlate the product's durable admission with the originating composer.

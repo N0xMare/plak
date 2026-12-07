@@ -18,6 +18,7 @@ pub use directory::{DirectoryRead, DirectoryWatch, list, options, watch};
 pub(in crate::hosted::cloud) use viewport::Viewport;
 pub use viewport::{
     AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut, draft_accepted, live, live_text,
+    queue_edit, queue_snapshot, topology_snapshot,
 };
 pub use wire::WorkspaceProbe;
 
@@ -92,6 +93,30 @@ enum Action {
         attachment: AttachmentId,
         target: String,
     },
+    /// Interrupt a node allowed by the attached node's topology grant.
+    InterruptNode {
+        attachment: AttachmentId,
+        target: String,
+    },
+    /// Close every non-root node that has not ended.
+    StopAll { attachment: AttachmentId },
+    /// Re-send the committed tree even when its revision has not moved.
+    Topology { attachment: AttachmentId },
+    /// Operator mail to one node, delivered as a root submission.
+    Mail {
+        attachment: AttachmentId,
+        target: String,
+        text: String,
+        urgent: bool,
+        client_id: Option<wire::ClientDraftId>,
+    },
+    /// Compact the attached line's head once it is idle.
+    Compact { attachment: AttachmentId },
+    /// Change one queued follow-up under its observed revision.
+    Queue {
+        attachment: AttachmentId,
+        edit: QueueEdit,
+    },
     /// Stop a named session even when it is not attached.
     Stop { session: String },
     /// Release a named session, without interrupting it.
@@ -115,6 +140,30 @@ enum Action {
     Status { attachment: AttachmentId },
     /// Read paired runners, profiles and optional workspace validation.
     Options { workspace: Option<WorkspaceProbe> },
+}
+
+/// A queue change in the Line's own shape.
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum QueueEdit {
+    Edit {
+        id: String,
+        revision: u64,
+        text: String,
+    },
+    Delete {
+        id: String,
+        revision: u64,
+    },
+    SendNow {
+        id: String,
+        revision: u64,
+    },
+    Move {
+        id: String,
+        revision: u64,
+        new_index: usize,
+    },
 }
 
 /// Preserve the full u64 request identity across the JS boundary.
@@ -280,6 +329,50 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
                 attachment,
                 target: agent_id,
             },
+            SessionIntent::InterruptTopologyNode { agent_id } => Action::InterruptNode {
+                attachment,
+                target: agent_id,
+            },
+            SessionIntent::StopAllTopology => Action::StopAll { attachment },
+            SessionIntent::RefreshTopologyTree | SessionIntent::OpenTopologyNavigator => {
+                Action::Topology { attachment }
+            }
+            SessionIntent::MailTopologyNode {
+                agent_id,
+                message,
+                urgent,
+            } if !message.trim().is_empty() && message.len() <= 256 * 1024 => Action::Mail {
+                attachment,
+                target: agent_id,
+                text: message,
+                urgent,
+                client_id,
+            },
+            SessionIntent::Compact => Action::Compact { attachment },
+            SessionIntent::EditQueued { id, revision, text } => Action::Queue {
+                attachment,
+                edit: QueueEdit::Edit { id, revision, text },
+            },
+            SessionIntent::DeleteQueued { id, revision } => Action::Queue {
+                attachment,
+                edit: QueueEdit::Delete { id, revision },
+            },
+            SessionIntent::SendQueuedNow { id, revision } => Action::Queue {
+                attachment,
+                edit: QueueEdit::SendNow { id, revision },
+            },
+            SessionIntent::MoveQueued {
+                id,
+                revision,
+                new_index,
+            } => Action::Queue {
+                attachment,
+                edit: QueueEdit::Move {
+                    id,
+                    revision,
+                    new_index,
+                },
+            },
             SessionIntent::Quit => Action::Quit { attachment },
             SessionIntent::ResyncTranscript { .. } => Action::Resync { attachment },
             _ => Action::Reply {
@@ -422,6 +515,11 @@ enum Reply {
     },
     NotAttached,
     OneInFlight,
+    MailRefused {
+        detail: String,
+    },
+    CompactBusy,
+    NothingToCompact,
     UnknownNode,
     UnknownSession,
     Refused,
@@ -489,6 +587,9 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
             },
         ),
         Reply::NotAttached => refused(id, RequestRefusal::NotAttached),
+        Reply::MailRefused { detail } => refused(id, RequestRefusal::MailRefused { detail }),
+        Reply::CompactBusy => unavailable(id, "compaction waits for an idle session"),
+        Reply::NothingToCompact => unavailable(id, "nothing to compact yet"),
         Reply::OneInFlight => refused(id, RequestRefusal::OneInFlight),
         Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
         Reply::UnknownSession => refused(id, RequestRefusal::UnknownSession),
@@ -712,6 +813,83 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(action["text"].as_str().unwrap()).unwrap(),
             json!({"frame":"response","id":u64::MAX,"outcome":{"refused":{"refusal":"unknown_node"}}}),
+        );
+    }
+
+    #[test]
+    fn topology_compact_and_queue_intents_route_instead_of_unsupported() {
+        let route = |intent: Value| {
+            let line = json!({"frame":"request","id":9,
+                "op":{"op":"intent","attachment":2,"intent":intent,"blobs":[],
+                    "client_id":"00000000-0000-4000-8000-000000000009"}});
+            serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            route(json!({"kind":"refresh_topology_tree"}))["kind"],
+            "topology"
+        );
+        assert_eq!(
+            route(json!({"kind":"stop_all_topology"}))["kind"],
+            "stop_all"
+        );
+        assert_eq!(route(json!({"kind":"compact"}))["kind"], "compact");
+        let interrupt = route(json!({"kind":"interrupt_topology_node","body":{"agent_id":"c1"}}));
+        assert_eq!(
+            (&interrupt["kind"], &interrupt["target"]),
+            (&json!("interrupt_node"), &json!("c1"))
+        );
+        let mail = route(json!({"kind":"mail_topology_node",
+            "body":{"agent_id":"c1","message":"look","urgent":true}}));
+        assert_eq!(
+            (&mail["kind"], &mail["urgent"], &mail["client_id"]),
+            (
+                &json!("mail"),
+                &json!(true),
+                &json!("00000000-0000-4000-8000-000000000009")
+            )
+        );
+        let moved =
+            route(json!({"kind":"move_queued","body":{"id":"q","revision":3,"new_index":0}}));
+        assert_eq!(
+            moved["edit"],
+            json!({"op":"move","id":"q","revision":3,"new_index":0})
+        );
+        let edit = route(json!({"kind":"edit_queued","body":{"id":"q","revision":2,"text":"t"}}));
+        assert_eq!(
+            edit["edit"],
+            json!({"op":"edit","id":"q","revision":2,"text":"t"})
+        );
+        let outcome = |input: Value| {
+            serde_json::from_str::<Value>(&reply(5, &input.to_string()).unwrap()).unwrap()["outcome"].clone()
+        };
+        assert_eq!(
+            outcome(json!({"kind":"mail_refused","detail":"root only"})),
+            json!({"refused":{"refusal":"mail_refused","detail":"root only"}})
+        );
+        assert_eq!(
+            outcome(json!({"kind":"compact_busy"}))["refused"]["refusal"],
+            "session_unavailable"
+        );
+    }
+
+    #[test]
+    fn queue_frames_carry_stable_ids_and_revisions() {
+        let frame: Value = serde_json::from_str(
+            &queue_snapshot(4, 7, r#"[{"id":"q","revision":2,"text":"later"}]"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["seq"], 7);
+        assert_eq!(frame["observation"]["kind"], "queue_snapshot");
+        assert_eq!(
+            frame["observation"]["body"],
+            json!({"items":[{"rejected":false,"id":"q","revision":2,"text":"later","images":[]}],
+                "drain":"live_auto_drain"})
+        );
+        let refused: Value =
+            serde_json::from_str(&queue_edit(4, 8, "q".into(), false).unwrap()).unwrap();
+        assert_eq!(
+            refused["observation"],
+            json!({"kind":"queue_edit_refused","body":{"id":"q"}})
         );
     }
 

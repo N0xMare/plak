@@ -1289,6 +1289,40 @@ impl LineObject {
         Ok(())
     }
 
+    /// The queued follow-ups behind the active turn, as JSON.
+    pub fn queue(&self) -> Result<String, JsError> {
+        serde_json::to_string(&self.actor.queue().map_err(js_error)?).map_err(js_error)
+    }
+
+    /// Applies one operator queue change and returns whether it applied.
+    pub fn edit_queue(&self, edit: &str) -> Result<bool, JsError> {
+        let edit: line::QueueEdit = serde_json::from_str(edit).map_err(js_error)?;
+        self.actor.edit_queue(&edit).map_err(js_error)
+    }
+
+    /// Records one manual compaction and drives it in the background.
+    /// Returns the admission as a JSON string.
+    pub fn compact(&self, operation: &str) -> Result<String, JsError> {
+        let admission = self.actor.request_compaction(operation).map_err(js_error)?;
+        if admission == line::CompactAdmission::Accepted {
+            self.wake()?;
+        }
+        serde_json::to_string(&admission).map_err(js_error)
+    }
+
+    /// Recorded manual compactions and their outcomes, for diagnostics and
+    /// the test driver.
+    pub fn compactions(&self) -> Result<String, JsError> {
+        let rows = self.actor.compactions().map_err(js_error)?;
+        serde_json::to_string(
+            &rows
+                .into_iter()
+                .map(|(operation, outcome)| serde_json::json!({"operation": operation, "outcome": outcome}))
+                .collect::<Vec<_>>(),
+        )
+        .map_err(js_error)
+    }
+
     /// Whether releasing this activation lets the object hibernate: it
     /// holds runtime timers (an open session's lease heartbeat), while no
     /// background task or call holds the actor and no runner owner is
@@ -1372,6 +1406,7 @@ impl LineObject {
                 "head": state.head.to_string(),
                 "feed_seq": state.feed_seq,
                 "created": state.created,
+                "compaction": state.compaction,
                 "turn": state.turn.map(|turn| serde_json::json!({
                     "command": turn.command, "turn": turn.turn, "interrupt": turn.interrupt,
                 })),

@@ -76,6 +76,10 @@ impl TreeBinding {
         encode(self.current()?.wire_attach(node, &decode(read)?)?)
     }
 
+    pub fn topology(&self) -> Result<String, JsError> {
+        encode(self.current()?.topology_view()?)
+    }
+
     pub fn root_turn(&self) -> Result<Option<String>, JsError> {
         Ok(self.current()?.root_turn()?)
     }

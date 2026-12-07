@@ -17,6 +17,63 @@ const now = () => BigInt(Date.now());
 const etag = revision => ({ etag: '"' + revision + '"' });
 const response = (status, headers) => new Response(null, { status, headers });
 const liveKey = (tree, line) => JSON.stringify([tree, line]);
+const PRESENCE_MS = 2_000;
+const REVISION = /^(0|[1-9][0-9]{0,19})$/;
+const principalSet = principals => JSON.stringify([...new Set(principals)].sort());
+
+function settingsReply(snapshot) {
+    return Response.json({ revision: snapshot.revision, document: snapshot.document },
+        { headers: etag(snapshot.revision) });
+}
+
+/**
+ * Live relay presence of each paired runner `{name, machine}`. The route
+ * comes from the deployment's `RUNNERS` relay for that name, which must name
+ * this home and the pin's machine; anything else, an error or a slow relay
+ * reads as offline. Without a relay binding presence is unknown (`null`).
+ */
+export async function runnerPresence(env, pins, timeout = PRESENCE_MS) {
+    const namespace = env.RUNNER_LINK;
+    if (!namespace || !env.HOME_ID) {
+        return pins.map(({ name, machine }) => ({ name, runner_id: machine, online: null, channels: 0 }));
+    }
+    let paired;
+    try {
+        paired = JSON.parse(env.RUNNERS ?? "{}") ?? {};
+    } catch {
+        paired = {};
+    }
+    return Promise.all(pins.map(async ({ name, machine }) => {
+        const unknown = { name, runner_id: machine, online: null, channels: 0 };
+        const offline = { name, runner_id: machine, online: false, channels: 0 };
+        let timer;
+        try {
+            const relay = Object.hasOwn(paired, name) ? new URL(paired[name].relay) : null;
+            const [, v1, deployment, hashed, home, rest] = relay?.pathname.split("/") ?? [];
+            const digest = await crypto.subtle.digest("SHA-256", ENCODER.encode(machine));
+            const expected = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+            if (relay?.protocol !== "wss:" || v1 !== "v1" || !deployment || hashed !== expected
+                || home !== env.HOME_ID || rest !== undefined) return unknown;
+            const stub = namespace.get(namespace.idFromName(deployment + "/" + hashed));
+            const reply = await Promise.race([
+                stub.fetch("https://runner-link.invalid/hosted-status", {
+                    headers: { "plak-link-hosted": JSON.stringify({ route: relay.pathname }) },
+                }),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeout); }),
+            ]);
+            if (reply.status !== 200) return unknown;
+            const { online, channels } = await reply.json();
+            if (online === true && Number.isSafeInteger(channels) && channels >= 0) {
+                return { name, runner_id: machine, online: true, channels };
+            }
+            return online === false ? offline : unknown;
+        } catch {
+            return unknown;
+        } finally {
+            clearTimeout(timer);
+        }
+    }));
+}
 
 async function readBody(body, limit) {
     if (!body) return null;
@@ -415,6 +472,69 @@ export class Home extends DurableObject {
         return this.#gatewayStatusResponse();
     }
 
+    /** The settings document and its CAS revision, for an allowlisted browser principal. */
+    async browserSettings(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        return settingsReply(JSON.parse(this.#activation.settings()));
+    }
+
+    /**
+     * A browser settings push. It may change everything but `principals`:
+     * the allowlist changes only through the owner's `PUT /admin/settings`,
+     * so a browser session can neither lock itself out nor widen access.
+     */
+    async putBrowserSettings(identity, expectedRevision, body) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        if (typeof expectedRevision !== "string" || !REVISION.test(expectedRevision)) return response(428);
+        const text = await readBody(body, SETTINGS_BYTES);
+        if (!this.#allows(identity)) return { kind: "refused" };
+        if (text === null) return response(400);
+        let principals;
+        try {
+            principals = JSON.parse(text)?.principals;
+        } catch {
+            return response(400);
+        }
+        // No await from this read to the write, so the comparison is against
+        // the revision the CAS accepts.
+        const current = JSON.parse(this.#activation.settings());
+        if (current.revision !== expectedRevision) return response(412);
+        if (current.document === null || !Array.isArray(principals)
+            || !principals.every(principal => typeof principal === "string")
+            || principalSet(principals) !== principalSet(current.document.principals)) return response(400);
+        const result = JSON.parse(this.#activation.put_settings(expectedRevision, text));
+        if (result.kind === "stale") return response(412);
+        if (result.kind === "invalid") return response(400);
+        return settingsReply(JSON.parse(this.#activation.settings()));
+    }
+
+    #runnerPins() {
+        return this.ctx.storage.sql.exec("SELECT name, machine FROM home_runner_pin ORDER BY name").toArray()
+            .map(({ name, machine }) => ({ name, machine }));
+    }
+
+    /** Live relay presence of each paired runner, for an allowlisted browser principal. */
+    async runnersStatus(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const runners = await runnerPresence(this.env, this.#runnerPins());
+        return Response.json({ checked_at: Date.now(), runners });
+    }
+
+    /** Wire `session_options`: each runner's known presence by name; unknown is left out. */
+    async runnerPresence() {
+        const presence = {};
+        for (const { name, online } of await runnerPresence(this.env, this.#runnerPins())) {
+            if (online !== null) presence[name] = online;
+        }
+        return presence;
+    }
+
     /** Internal Tree/Line RPC. This is not a browser or admin ingress route. */
     async settingsAt(revision) {
         const admission = await this.#ready;
@@ -452,6 +572,16 @@ export class Home extends DurableObject {
     closeNode(identity, request) {
         return this.#sendTreeRequest(identity, request, (verified, input) =>
             HomeTreeRequest.close_node(verified, input));
+    }
+
+    interruptNode(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.interrupt_node(verified, input));
+    }
+
+    stopAllTopology(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.stop_all(verified, input));
     }
 
     async #sendTreeRequest(identity, request, parse, draft = false) {

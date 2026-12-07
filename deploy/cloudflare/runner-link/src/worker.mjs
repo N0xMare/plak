@@ -132,9 +132,11 @@ export class RunnerLink {
     }
 
     async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/hosted-status") return this.hostedStatus(request);
         let admission;
         try {
-            admission = new URL(request.url).pathname === "/hosted"
+            admission = path === "/hosted"
                 ? hostedAdmission(request, this.env)
                 : JSON.parse(request.headers.get("plak-link-admission"));
         } catch {
@@ -194,6 +196,33 @@ export class RunnerLink {
             }
             await this.lowerAlarm(Math.min(expires, peerTag?.expires ?? expires));
             return new Response(null, { status: 101, webSocket: client });
+        });
+    }
+
+    // Hosted presence, admitted like a hosted leg but without one: whether
+    // the runner's control leg for this route and generation is live, and how
+    // many hosted channels it carries. Another route's legs read as offline.
+    async hostedStatus(request) {
+        let admission;
+        try {
+            admission = hostedAdmission(request, this.env);
+        } catch {
+            admission = undefined;
+        }
+        if (!admission || request.method !== "GET" || request.headers.has("upgrade")) {
+            return new Response(null, { status: 403 });
+        }
+        const scope = await this.ctx.storage.get("scope");
+        const now = Date.now();
+        const tags = scope?.route === admission.route && scope.generation === admission.generation
+            ? this.ctx.getWebSockets().filter(socket => this.live(socket))
+                .map(socket => socket.deserializeAttachment())
+                .filter(tag => tag.generation === admission.generation && tag.expires > now)
+            : [];
+        return Response.json({
+            online: tags.some(tag => tag.role === "runner" && tag.channel == null),
+            channels: new Set(tags.filter(tag => tag.channel != null).map(tag => tag.channel)).size,
+            checked_at: now,
         });
     }
 

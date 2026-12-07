@@ -104,6 +104,25 @@ export async function testIngress() {
                             headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
                         });
                     },
+                    browserSettings(identity, ...rest) {
+                        calls.push(["browserSettings", identity, rest.length]);
+                        return Response.json({ revision: "3", document: { principals: [email] } }, {
+                            headers: { etag: '"3"', "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
+                    async putBrowserSettings(identity, expectedRevision, body, ...rest) {
+                        calls.push(["putBrowserSettings", identity, expectedRevision,
+                            body && await new Response(body).text(), rest.length]);
+                        return Response.json({ revision: "4", document: { principals: [email] } }, {
+                            headers: { etag: '"4"', "set-cookie": "fixture=1" },
+                        });
+                    },
+                    runnersStatus(identity, ...rest) {
+                        calls.push(["runnersStatus", identity, rest.length]);
+                        return Response.json({ checked_at: 1733500000000, runners: [
+                            { name: "mac", runner_id: "machine", online: true, channels: 0 },
+                        ] }, { headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" } });
+                    },
                 };
             },
         },
@@ -231,6 +250,110 @@ export async function testIngress() {
     await expect(send(status, browser, {}, {
         HOME: { getByName: () => ({ gatewayStatus: () => { throw new Error("fixture"); } }) },
     }), 503, "gateway status RPC failure");
+
+    // Browser settings: Access, the Home allowlist, same-Origin writes and a strong CAS tag.
+    const settingsPath = "/api/settings";
+    const settingsBody = JSON.stringify({ principals: [email] });
+    const settingsPut = (headers, token = browser, path = settingsPath) =>
+        route(path, token, { method: "PUT", body: settingsBody, headers });
+    const cas = { origin, "if-match": '"3"' };
+    await expect(route(settingsPath, null), 403, "settings without JWT");
+    await expect(route(settingsPath, admin), 403, "admin token on browser settings");
+    await expect(route(settingsPath, browser, { headers: { origin: "https://other.example.test" } }), 403,
+        "settings read from wrong Origin");
+    await expect(route(settingsPath + "?revision=3", browser), 403, "settings query");
+    await expect(route(settingsPath, browser, { headers: { upgrade: "websocket", origin } }), 403, "settings upgrade");
+    await expect(settingsPut({ "if-match": '"3"' }), 403, "settings write without Origin");
+    await expect(settingsPut({ ...cas, origin: "https://other.example.test" }), 403, "settings write from wrong Origin");
+    await expect(settingsPut(cas, null), 403, "settings write without JWT");
+    await expect(settingsPut({ origin }, null), 403, "Access is checked before CAS");
+    await expect(settingsPut(cas, admin), 403, "admin token on browser settings write");
+    await expect(settingsPut(cas, browser, settingsPath + "?x=1"), 403, "settings write query");
+    await expect(settingsPut({ origin }), 428, "settings write requires CAS");
+    await expect(settingsPut({ origin, "if-match": "*" }), 428, "no wildcard settings CAS");
+    await expect(settingsPut({ origin, "if-match": 'W/"3"' }), 428, "no weak settings CAS");
+    await expect(settingsPut({ origin, "if-match": "3" }), 428, "unquoted settings CAS");
+    await expect(settingsPut({ origin, "if-match": '"03"' }), 428, "non-canonical settings CAS");
+    const settingsPost = await expect(route(settingsPath, browser, { method: "POST", body: "{}", headers: { origin } }),
+        405, "settings POST");
+    check(settingsPost.headers.get("allow") === "GET, HEAD, PUT", "settings Allow header");
+    await expect(route(settingsPath, browser, { method: "DELETE", headers: { origin } }), 405, "settings DELETE");
+    for (const path of ["/", status, "/api/runners/status", "/api/settings/", "/api/settings/x"]) {
+        const refused = await expect(settingsPut(cas, browser, path), 405, "PUT is only for settings: " + path);
+        check(refused.headers.get("allow") === "GET, HEAD", "only reads elsewhere: " + path);
+    }
+    check(calls.length === 0, "refused settings requests never reached Home");
+    const settingsAssets = requests;
+    const document = await expect(route(settingsPath, browser), 200, "authenticated settings read");
+    check(JSON.stringify(calls.shift()) === JSON.stringify(["browserSettings", { principal: email, exp }, 0]),
+        "only the signed identity reaches the settings read");
+    check(JSON.stringify(await document.json()) === JSON.stringify({ revision: "3", document: { principals: [email] } })
+        && document.headers.get("etag") === '"3"' && document.headers.get("content-type") === "application/json"
+        && document.headers.get("cache-control") === "private, no-store" && !document.headers.has("set-cookie")
+        && !document.headers.has("x-test-extra") && document.headers.has("content-security-policy"),
+        "secured settings JSON with its CAS tag");
+    const documentHead = await expect(route(settingsPath, browser, { method: "HEAD" }), 200, "settings HEAD");
+    check(await documentHead.text() === "" && documentHead.headers.get("etag") === '"3"'
+        && calls.shift()[0] === "browserSettings", "settings HEAD keeps the tag and has no body");
+    const wide = "18446744073709551615";
+    const saved = await expect(settingsPut({ origin, "if-match": '"' + wide + '"' }), 200, "settings write");
+    check(JSON.stringify(calls.shift()) === JSON.stringify(
+        ["putBrowserSettings", { principal: email, exp }, wide, settingsBody, 0]), "typed settings CAS write");
+    check((await saved.json()).revision === "4" && saved.headers.get("etag") === '"4"'
+        && saved.headers.get("cache-control") === "private, no-store" && !saved.headers.has("set-cookie"),
+        "settings write answers the saved revision");
+    check(requests === settingsAssets && calls.length === 0, "settings never fall back to assets");
+    const settingsHome = reply => ({ HOME: { getByName: () => ({ browserSettings: reply, putBrowserSettings: reply }) } });
+    for (const [label, reply, code] of [
+        ["principal outside the Home allowlist", () => ({ kind: "refused" }), 403],
+        ["Home retry later", () => ({ kind: "retry_later" }), 503],
+        ["stale settings CAS", () => new Response(null, { status: 412 }), 412],
+        ["invalid or principal-changing settings", () => new Response("detail", { status: 400 }), 400],
+        ["Home CAS refusal", () => new Response(null, { status: 428 }), 428],
+        ["Home failure body is not relayed", () => new Response("leak", { status: 500 }), 503],
+        ["settings RPC failure", () => { throw new Error("fixture"); }, 503],
+    ]) {
+        for (const init of [{}, { method: "PUT", body: settingsBody, headers: cas }]) {
+            const refused = await expect(send(settingsPath, browser, init, settingsHome(reply)), code,
+                label + " (" + (init.method ?? "GET") + ")");
+            if (code !== 200) check(await refused.text() === "", label + ": no relayed body");
+        }
+    }
+    const untagged = await expect(send(settingsPath, browser, {}, settingsHome(() => Response.json({}, {
+        headers: { etag: 'W/"bad"' } }))), 200, "a malformed Home tag");
+    check(!untagged.headers.has("etag"), "only a strong revision tag is relayed");
+
+    // Runner presence: read-only, browser Access and the Home allowlist.
+    const runners = "/api/runners/status";
+    await expect(route(runners, null), 403, "runner status without JWT");
+    await expect(route(runners, admin), 403, "admin token on runner status");
+    await expect(route(runners, browser, { headers: { origin: "https://other.example.test" } }), 403,
+        "runner status from wrong Origin");
+    await expect(route(runners + "?name=mac", browser), 403, "runner status query");
+    await expect(route(runners, browser, { headers: { upgrade: "websocket", origin } }), 403, "runner status upgrade");
+    await expect(route(runners, browser, { method: "POST", headers: { origin } }), 405, "runner status is read-only");
+    check(calls.length === 0, "refused runner status never reached Home");
+    const presence = await expect(route(runners, browser), 200, "authenticated runner status");
+    check(JSON.stringify(calls.shift()) === JSON.stringify(["runnersStatus", { principal: email, exp }, 0]),
+        "only the signed identity reaches runner status");
+    check(JSON.stringify(await presence.json()) === JSON.stringify({ checked_at: 1733500000000, runners: [
+        { name: "mac", runner_id: "machine", online: true, channels: 0 }] })
+        && presence.headers.get("content-type") === "application/json"
+        && presence.headers.get("cache-control") === "private, no-store" && !presence.headers.has("set-cookie")
+        && !presence.headers.has("x-test-extra"), "secured runner status JSON");
+    const presenceHead = await expect(route(runners, browser, { method: "HEAD" }), 200, "runner status HEAD");
+    check(await presenceHead.text() === "" && calls.shift()[0] === "runnersStatus", "runner status HEAD has no body");
+    for (const [label, reply, code] of [
+        ["principal outside the Home allowlist", () => ({ kind: "refused" }), 403],
+        ["Home failure body is not relayed", () => new Response("leak", { status: 500 }), 503],
+        ["unexpected Home status", () => new Response("leak", { status: 404 }), 503],
+        ["runner status RPC failure", () => { throw new Error("fixture"); }, 503],
+    ]) {
+        const refused = await expect(send(runners, browser, {}, { HOME: { getByName: () => ({ runnersStatus: reply }) } }),
+            code, label);
+        check(await refused.text() === "", label + ": no relayed body");
+    }
+    check(requests === settingsAssets && calls.length === 0, "runner status never falls back to assets");
 
     await expect(route("/admin/settings", browser), 403, "browser token on admin route");
     await expect(route("/admin/settings", await jwt({ ...service, aud: [service.aud, human.aud] })), 403, "admin both audiences");

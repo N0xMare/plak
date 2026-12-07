@@ -207,8 +207,9 @@ function check(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-// Home is at revision 2 (lifecycle/usage/blobs); Line is at revision 3 (runner + steer tables).
-const storeOffset = name => (name === "LINE" ? 2n : name === "HOME" ? 1n : 0n);
+// Home is at revision 2 (lifecycle/usage/blobs); Line is at revision 4 (runner, steer, queue and
+// compaction tables).
+const storeOffset = name => (name === "LINE" ? 3n : name === "HOME" ? 1n : 0n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {

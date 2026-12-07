@@ -54,6 +54,25 @@ async function run(port) {
         return socket;
     };
     const inspect = async () => (await fetch("http://" + base + route + "?inspect")).json();
+    const hostedStatus = (hosted = "", extra = {}, init = {}) => fetch("http://" + base + route + "?" +
+        new URLSearchParams({ "hosted-status": hosted, ...extra }), init);
+    const presence = async () => {
+        const reply = await hostedStatus();
+        assert.equal(reply.status, 200);
+        const body = await reply.json();
+        assert.deepEqual(Object.keys(body).sort(), ["channels", "checked_at", "online"]);
+        assert.ok(Number.isSafeInteger(body.checked_at) && Math.abs(body.checked_at - Date.now()) < 60_000);
+        return { online: body.online, channels: body.channels };
+    };
+    const settle = async (expected, what) => {
+        let seen;
+        for (let n = 0; n < 60; n++) {
+            seen = await presence();
+            if (seen.online === expected.online && seen.channels === expected.channels) return;
+            await delay(50);
+        }
+        assert.deepEqual(seen, expected, what);
+    };
     const reset = async (generation, auth = assertion("host")) => fetch("http://" + base + route + "?" +
         new URLSearchParams({ role: "host", generation, assertion: auth }), { method: "POST" });
     const pair = async (generation = 1, runnerAuth) => {
@@ -86,6 +105,18 @@ async function run(port) {
     await event(connect("host", 1, assertion("host", { aud: "wrong" })), "error");
     await event(connect("host", 1, assertion("host"), route.replace("test/", "other/")), "error");
     assert.equal((await reset(1, assertion("runner"))).status, 403);
+
+    // Hosted presence: only the hosted binding path answers, never ingress.
+    assert.deepEqual(await presence(), { online: false, channels: 0 }, "no runner leg yet");
+    assert.equal((await fetch("http://" + base + "/hosted-status")).status, 404, "public ingress has no presence route");
+    assert.equal((await fetch("http://" + base + route + "/hosted-status")).status, 404, "no presence under a route");
+    assert.equal((await fetch("http://" + base + route + "?" + new URLSearchParams({
+        role: "host", assertion: assertion("host") }))).status, 404, "a plain GET is not a presence read");
+    assert.equal((await hostedStatus(JSON.stringify({ route: route.replace("test/", "other/") }))).status, 403,
+        "an unknown route is refused");
+    assert.equal((await hostedStatus("not json")).status, 403, "a malformed hosted header is refused");
+    assert.equal((await hostedStatus("", { upgrade: 1 })).status, 403, "presence is not an upgrade");
+    assert.equal((await hostedStatus("", {}, { method: "POST" })).status, 403, "presence is read-only");
 
     // Access signs a single audience as a string.
     let [host, runner] = await pair(1, assertion("runner", { aud: "test-audience" }));
@@ -142,6 +173,7 @@ async function run(port) {
     [[host, runner]] = await Promise.all([pair(2), ...oldClosed])
         .catch(error => { throw new Error("generation reset did not close both old legs", { cause: error }); });
     await event(connect("runner", 1), "error");
+    assert.deepEqual(await presence(), { online: true, channels: 0 }, "the hosted generation's runner is online");
     // Reconciliation is initiated by fresh endpoint traffic, not by replay
     // from the relay. The fake runner still holds its application evidence.
     const retained = Buffer.from("retained-job-fixture");
@@ -176,6 +208,7 @@ async function run(port) {
     await channelClosed;
     // The primary pair is untouched by the channel's loss.
     await forward(host, runner, Buffer.from([7]));
+    await settle({ online: true, channels: 0 }, "a closed channel stops counting");
 
     const hostedChannel = async () => {
         const request = event(runner, "message");
@@ -197,6 +230,8 @@ async function run(port) {
     }
     assert.equal(baseline, 2, "only the primary pair is live");
     const capped = [await hostedChannel(), await hostedChannel()];
+    // A host leg and its runner leg are one channel.
+    assert.deepEqual(await presence(), { online: true, channels: 2 }, "live hosted channels are counted");
     const refused = new WebSocket("ws://" + base + route + "?hosted=1");
     sockets.push(refused);
     await event(refused, "error");
@@ -230,6 +265,7 @@ async function run(port) {
     const lost = event(runner, "close");
     host.close();
     await lost.catch(error => { throw new Error("peer did not close on link loss", { cause: error }); });
+    await settle({ online: false, channels: 0 }, "a lost runner leg is offline");
     const expires = Math.floor(Date.now() / 1000) + 8;
     await pair(2, assertion("runner", { exp: expires }));
     // The alarm must retire both attachments even without application traffic.
@@ -241,8 +277,9 @@ async function run(port) {
         await delay(100);
     }
     assert.equal(attached, 0);
+    assert.deepEqual(await presence(), { online: false, channels: 0 }, "an expired runner leg is offline");
     await event(connect("runner", 2, assertion("runner", { exp: expires })), "error");
-    console.log("workerd runner-link: ingress, hibernation, credit limits, reset, hosted channels, and fresh reconciliation traffic passed");
+    console.log("workerd runner-link: ingress, hibernation, credit limits, reset, hosted channels, hosted presence, and fresh reconciliation traffic passed");
 }
 
 try {

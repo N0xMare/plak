@@ -18,6 +18,7 @@ use crate::hosted::cloud::{
 };
 
 mod genesis;
+mod navigator;
 mod projection;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -170,6 +171,27 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         Err(error) => refusal(error.code, error.message),
                     }
                 }
+                TreeRequest::InterruptNode { caller, target } => {
+                    let request = crate::orchestration::protocol::AttemptScopedRequest {
+                        agent_id: target,
+                        expected_attempt_id: None,
+                    };
+                    match self.control_nodes(
+                        tx,
+                        tree,
+                        &caller,
+                        &request,
+                        &frame.msg_id,
+                        false,
+                        now,
+                    )? {
+                        Ok(_) => encode(ControlReply::Accepted),
+                        Err(error) => refusal(error.code, error.message),
+                    }
+                }
+                TreeRequest::StopAll { caller } => {
+                    self.stop_all(tx, tree, &caller, &frame.msg_id, now)
+                }
                 TreeRequest::Epoch { epoch } => match tree.append_epoch(*epoch) {
                     Ok(epoch) => encode(epoch),
                     Err(error) => refusal(error.code, error.message),
@@ -211,6 +233,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     );
                 }
                 self.refuse_line(tx, tree, &line, &frame.msg_id, now)
+            }
+            TreeRequest::QueueWithdrawn {
+                line: withdrawing,
+                command,
+            } => {
+                let owned = tree.hosted_line_node(&line).is_some_and(|node| {
+                    tree.command(&command)
+                        .is_some_and(|known| known.recipient == node.agent_id)
+                });
+                if line != withdrawing || !owned {
+                    return refusal(
+                        TopologyErrorCode::GrantDenied,
+                        "withdrawal names another line's command",
+                    );
+                }
+                tree.withdraw_command(&command);
+                encode(ControlReply::Accepted)
             }
             _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
         }
@@ -467,6 +506,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .map(Some)
             .map_err(|error| TreeStoreError::corrupt(error.to_string()))
         })
+    }
+
+    /// The committed tree as the navigator's `TreeView`, re-read on every
+    /// call so an explicit refresh answers even when nothing changed.
+    pub fn topology_view(&self) -> Result<Option<plakous_host_protocol::views::TreeView>> {
+        self.store
+            .coordinate(|_, tree| Ok(tree.as_ref().map(navigator::tree_view)))
     }
 
     /// The exact root turn used to fence a non-attached stop at Tree admission.

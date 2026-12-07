@@ -21,6 +21,8 @@ enum Request {
     Stop(StopSession),
     Submit(SubmitSession, Vec<StagedImageInput>),
     Close(CloseNode),
+    Interrupt(CloseNode),
+    StopAll(CloseNode),
 }
 
 /// Parsed input, ready to reserve without decoding client input inside the barrier.
@@ -86,6 +88,28 @@ impl HomeTreeRequest {
         Ok(Self {
             identity: serde_json::from_str(identity)?,
             request: Request::Close(request),
+        })
+    }
+
+    pub fn interrupt_node(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
+        let request: CloseNode = serde_json::from_str(request)?;
+        if !request.valid() {
+            return Err(JsError::new("invalid interrupt request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::Interrupt(request),
+        })
+    }
+
+    pub fn stop_all(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
+        let request: CloseNode = serde_json::from_str(request)?;
+        if !request.valid() || request.caller != request.target {
+            return Err(JsError::new("invalid stop-all request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::StopAll(request),
         })
     }
 }
@@ -234,7 +258,9 @@ impl HomeActivation {
         id: u64,
         workspace: &str,
         now_secs: u64,
+        presence: &str,
     ) -> std::result::Result<String, JsError> {
+        let presence: std::collections::BTreeMap<String, bool> = serde_json::from_str(presence)?;
         let (settings, pins, directory) = self.run(|home| {
             Ok((
                 home.settings()?.document,
@@ -247,6 +273,7 @@ impl HomeActivation {
             id,
             settings.as_ref(),
             &pins,
+            &presence,
             directory,
             probe.as_ref(),
             now_secs,
@@ -298,6 +325,31 @@ impl HomeActivation {
             draft,
             mode,
         )?)
+    }
+
+    pub fn wire_queue(
+        attachment: u64,
+        seq: u64,
+        items: &str,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::queue_snapshot(attachment, seq, items)?)
+    }
+
+    pub fn wire_queue_edit(
+        attachment: u64,
+        seq: u64,
+        id: String,
+        applied: bool,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::queue_edit(attachment, seq, id, applied)?)
+    }
+
+    pub fn wire_topology(
+        attachment: u64,
+        seq: u64,
+        tree: &str,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::topology_snapshot(attachment, seq, tree)?)
     }
 
     pub fn wire_blob_refused(id: String, reason: &str) -> std::result::Result<String, JsError> {
@@ -397,6 +449,12 @@ impl HomeActivation {
             })?),
             Request::Close(request) => {
                 encode(&self.run(|home| home.close_node(&input.identity, request, now))?)
+            }
+            Request::Interrupt(request) => {
+                encode(&self.run(|home| home.interrupt_node(&input.identity, request, now))?)
+            }
+            Request::StopAll(request) => {
+                encode(&self.run(|home| home.stop_all(&input.identity, request, now))?)
             }
         }
     }

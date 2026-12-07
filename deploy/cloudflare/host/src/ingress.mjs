@@ -12,6 +12,8 @@ const issuerUrl = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/;
 const clockLeeway = 30;
 const serviceWorkerPath = "/service-worker.js";
 const gatewayStatusPath = "/api/gateway/status";
+const settingsPath = "/api/settings";
+const runnersStatusPath = "/api/runners/status";
 const killSwitch = `self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.registration.unregister()
@@ -224,6 +226,34 @@ async function serveGatewayStatus(env, identity, head) {
     return secureResponse(reply, head, headers);
 }
 
+// Home's reply keeps only its JSON type and CAS tag; a refusal has no body.
+async function serveSettings(request, env, identity) {
+    const head = request.method === "HEAD";
+    let reply;
+    if (request.method === "PUT") {
+        const revision = revisionTag.exec(request.headers.get("if-match") ?? "");
+        if (!revision) return status(428);
+        reply = await home(env).putBrowserSettings(identity, revision[1], request.body);
+    } else {
+        reply = await home(env).browserSettings(identity);
+    }
+    if (!(reply instanceof Response)) return stubStatus(reply);
+    if (reply.status >= 500) return refuse("home", 503);
+    if (reply.status === 401 || reply.status === 403) return refuse("home");
+    if (reply.status !== 200) return status(reply.status);
+    const headers = new Headers({ "content-type": "application/json" });
+    const tag = reply.headers.get("etag");
+    if (tag !== null && revisionTag.test(tag)) headers.set("etag", tag);
+    return secureResponse(reply, head, headers);
+}
+
+async function serveRunnersStatus(env, identity, head) {
+    const reply = await home(env).runnersStatus(identity);
+    if (!(reply instanceof Response)) return stubStatus(reply);
+    if (reply.status !== 200) return refuse("home", 503);
+    return secureResponse(reply, head, new Headers({ "content-type": "application/json" }));
+}
+
 async function serveWire(env, identity) {
     const stub = home(env);
     const reply = await stub.openWire(identity);
@@ -251,7 +281,11 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
         if (!issuerUrl.test(env.ACCESS_ISSUER)
             || !env.ACCESS_BROWSER_AUD || !env.ACCESS_ADMIN_AUD || env.ACCESS_BROWSER_AUD === env.ACCESS_ADMIN_AUD
             || (admin ? !env.ACCESS_ADMIN_CLIENT_ID : !env.WEB_ORIGIN)) return refuse("config", 503);
-        if (!admin && method !== "GET" && method !== "HEAD") return status(405, "GET, HEAD");
+        // Only the browser settings document is writable outside /admin.
+        const settings = path === settingsPath;
+        if (!admin && method !== "GET" && method !== "HEAD" && !(settings && method === "PUT")) {
+            return status(405, settings ? "GET, HEAD, PUT" : "GET, HEAD");
+        }
         const origin = request.headers.get("origin");
         const host = request.headers.get("host");
         if (url.protocol !== "https:" || (host !== null && host.toLowerCase() !== url.host)) return refuse("origin");
@@ -260,7 +294,10 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
                 || (origin !== null && origin !== env.WEB_ORIGIN)
                 || (upgrade !== null && (path !== "/wire" || method !== "GET"
                     || upgrade.toLowerCase() !== "websocket" || origin !== env.WEB_ORIGIN || query))
-                || (path === "/wire" && upgrade === null)) return refuse("origin");
+                || (path === "/wire" && upgrade === null)
+                // A write must come from the app itself: Origin is required.
+                || (method === "PUT" && origin !== env.WEB_ORIGIN)
+                || ((settings || path === runnersStatusPath) && query)) return refuse("origin");
 
         category = "assertion";
         const identity = await assertAccess(request, env, admin, fetchKeys);
@@ -271,6 +308,14 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
         if (path === gatewayStatusPath) {
             category = "home";
             return await serveGatewayStatus(env, identity, method === "HEAD");
+        }
+        if (settings) {
+            category = "home";
+            return await serveSettings(request, env, identity);
+        }
+        if (path === runnersStatusPath) {
+            category = "home";
+            return await serveRunnersStatus(env, identity, method === "HEAD");
         }
         category = "config";
         return await serveAssets(request, env.ASSETS, url);

@@ -5,6 +5,7 @@
 import { Home, Tree, Line } from "./worker.mjs";
 import { objectStub } from "./adapters.mjs";
 import { readGatewayStatus } from "./gateway.mjs";
+import { runnerPresence } from "./src/home.mjs";
 
 export { Home, Tree, Line };
 
@@ -177,6 +178,119 @@ async function gatewayStatus(env, home) {
     console.log("e2e: gateway status " + JSON.stringify(status));
 }
 
+// Browser settings: the allowlist reads and writes the document under CAS,
+// but only the owner's admin route may change `principals`.
+async function browserSettings(home) {
+    const stranger = { principal: "stranger@example.invalid", exp: browser().exp };
+    check((await home.browserSettings(stranger)).kind === "refused", "settings read needs the Home allowlist");
+    check((await home.browserSettings({ ...browser(), exp: 0 })).kind === "refused", "expired browser refused");
+    const read = await home.browserSettings(browser());
+    const current = await read.json();
+    check(read.status === 200 && read.headers.get("etag") === '"1"' && current.revision === "1"
+        && JSON.stringify(current.document.principals) === JSON.stringify(SETTINGS.principals)
+        && current.document.templates.coder.model === SETTINGS.templates.coder.model, "settings read", current);
+    const push = (revision, document, identity = browser()) => home.putBrowserSettings(identity, revision,
+        new Response(typeof document === "string" ? document : JSON.stringify(document)).body);
+    const { principals: _, ...withoutPrincipals } = SETTINGS;
+    for (const [label, revision, document, code] of [
+        ["cannot widen the allowlist", "1", { ...SETTINGS, principals: [...SETTINGS.principals, "intruder@example.invalid"] }, 400],
+        ["cannot replace the allowlist", "1", { ...SETTINGS, principals: ["intruder@example.invalid"] }, 400],
+        ["cannot lock itself out", "1", { ...SETTINGS, principals: [] }, 400],
+        ["principals are required", "1", withoutPrincipals, 400],
+        ["principals must be a list", "1", { ...SETTINGS, principals: SETTINGS.principals[0] }, 400],
+        ["not JSON", "1", "{", 400],
+        ["invalid HostedSettings", "1", { ...SETTINGS, max_model_rounds: "many" }, 400],
+        ["unknown settings field", "1", { ...SETTINGS, runner_pins: {} }, 400],
+        ["oversized settings", "1", "x".repeat(1_000_001), 400],
+        ["stale CAS", "0", SETTINGS, 412],
+        ["future CAS", "2", SETTINGS, 412],
+        ["stale CAS with changed principals", "0", { ...SETTINGS, principals: [] }, 412],
+        ["malformed CAS", "01", SETTINGS, 428],
+    ]) {
+        const reply = await push(revision, document);
+        check(reply.status === code, label, reply.status ?? reply);
+    }
+    check((await push("1", SETTINGS, stranger)).kind === "refused", "settings write needs the Home allowlist");
+    check((await (await home.browserSettings(browser())).json()).revision === "1", "refused writes changed nothing");
+    const edited = { ...SETTINGS, templates: { ...SETTINGS.templates,
+        helper: { ...SETTINGS.templates.helper, description: "Answers one question well" } } };
+    const saved = await push("1", edited);
+    const body = await saved.json();
+    check(saved.status === 200 && saved.headers.get("etag") === '"2"' && body.revision === "2"
+        && body.document.templates.helper.description === "Answers one question well"
+        && JSON.stringify(body.document.principals) === JSON.stringify(SETTINGS.principals), "settings saved", body);
+    const admin = await home.admin(owner(), { kind: "getSettings" }, null);
+    check(admin.headers.get("etag") === '"2"' && (await admin.json()).templates.helper.description
+        === "Answers one question well", "the owner sees the browser's revision");
+    check((await push("1", SETTINGS)).status === 412, "the replaced revision is stale");
+    console.log("e2e: browser settings");
+}
+
+function hex(bytes) {
+    return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Relay presence against a scripted RunnerLink namespace: the probe names the
+// paired relay route and fails closed on anything but a live runner leg.
+async function presence() {
+    const machine = "presence-machine";
+    const hashed = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(machine)));
+    const homeId = "00000000-0000-4000-8000-0000000000aa";
+    const route = (h = hashed, id = homeId) => "/v1/test/" + h + "/" + id;
+    const pins = [{ name: "mac", machine }];
+    const probe = async (reply, { relay = "wss://relay.test" + route(), runners, env = {}, timeout } = {}) => {
+        const seen = [];
+        const namespace = {
+            idFromName: name => "id:" + name,
+            get: id => ({ fetch: async (url, init) => { seen.push({ id, url, headers: init.headers, method: init.method });
+                return reply(); } }),
+        };
+        const result = await runnerPresence({ RUNNER_LINK: namespace, HOME_ID: homeId,
+            RUNNERS: runners ?? JSON.stringify({ mac: { relay } }), ...env }, pins, timeout);
+        return { result, seen };
+    };
+    const offline = [{ name: "mac", runner_id: machine, online: false, channels: 0 }];
+    const unknown = [{ name: "mac", runner_id: machine, online: null, channels: 0 }];
+    const same = (actual, expected, what) => check(JSON.stringify(actual) === JSON.stringify(expected), what, actual);
+
+    const live = await probe(() => Response.json({ online: true, channels: 2, checked_at: 1 }));
+    same(live.result, [{ name: "mac", runner_id: machine, online: true, channels: 2 }], "a live runner is online");
+    check(live.seen.length === 1 && live.seen[0].id === "id:test/" + hashed
+        && live.seen[0].url === "https://runner-link.invalid/hosted-status" && live.seen[0].method === undefined
+        && JSON.stringify(live.seen[0].headers) === JSON.stringify({ "plak-link-hosted": JSON.stringify({ route: route() }) }),
+        "the probe is a hosted-status GET for the paired route, with no upgrade", live.seen);
+    same((await probe(() => Response.json({ online: false, channels: 0 }))).result, offline,
+        "an explicitly offline runner reads as offline");
+    for (const [label, reply, options] of [
+        ["a refused probe", () => new Response(null, { status: 403 })],
+        ["a failed probe", () => { throw new Error("fixture"); }],
+        ["a malformed reply", () => new Response("{")],
+        ["a non-boolean online", () => Response.json({ online: "yes", channels: 0 })],
+        ["a negative channel count", () => Response.json({ online: true, channels: -1 })],
+        ["a slow relay", () => new Promise(() => {}), { timeout: 50 }],
+    ]) same((await probe(reply, options)).result, unknown, label + " reads as unknown");
+    for (const [label, options] of [
+        ["another machine's route", { relay: "wss://relay.test" + route("b".repeat(64)) }],
+        ["another home's route", { relay: "wss://relay.test" + route(hashed, "00000000-0000-4000-8000-0000000000bb") }],
+        ["a non-wss relay", { relay: "https://relay.test" + route() }],
+        ["a longer relay path", { relay: "wss://relay.test" + route() + "/x" }],
+        ["an unconfigured runner", { runners: "{}" }],
+        ["malformed RUNNERS", { runners: "{" }],
+    ]) {
+        const { result, seen } = await probe(() => Response.json({ online: true, channels: 0 }), options);
+        same(result, unknown, label + " reads as unknown");
+        check(seen.length === 0, label + " is never probed");
+    }
+    const started = Date.now();
+    await probe(() => new Promise(() => {}));
+    check(Date.now() - started < 5_000, "the default probe deadline is short");
+    for (const env of [{ RUNNER_LINK: undefined }, { HOME_ID: undefined }]) {
+        same((await probe(() => Response.json({ online: true, channels: 0 }), { env })).result,
+            [{ name: "mac", runner_id: machine, online: null, channels: 0 }], "no relay binding is unknown");
+    }
+    console.log("e2e: runner presence");
+}
+
 export const e2e = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
@@ -188,10 +302,24 @@ export const e2e = {
         check(staged.status === 204, "preview runner pin staged", staged.status);
 
         await gatewayStatus(env, home);
+        await browserSettings(home);
+        await presence();
+        check((await home.runnersStatus({ principal: "stranger@example.invalid", exp: browser().exp })).kind
+            === "refused", "runner status needs the Home allowlist");
+        const runners = await home.runnersStatus(browser());
+        const runnersBody = await runners.json();
+        check(runners.status === 200 && Number.isSafeInteger(runnersBody.checked_at)
+            && JSON.stringify(runnersBody.runners) === JSON.stringify(
+                [{ name: "remote", runner_id: pin.machine, online: null, channels: 0 }]),
+        "runner status without a relay binding is unknown", runnersBody);
 
         const client = wireClient(await openSocket(home));
         client.hello();
         await client.read(frame => frame.frame === "welcome", "welcome");
+        client.req(100, { op: "session_options" });
+        const options = (await client.read(frame => frame.id === 100, "session options")).outcome.ok?.options;
+        check(options?.runners?.length === 1 && options.runners[0].runner.runner_id === pin.machine
+            && options.runners[0].status.status === "ready", "without a relay a paired runner stays ready", options);
         client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
             runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
         const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
@@ -202,6 +330,14 @@ export const e2e = {
 
         const prompt = (id, text) => client.req(id, { op: "intent", attachment, client_id: crypto.randomUUID(),
             blobs: [], intent: { kind: "prompt", body: { text, images: [] } } });
+        const intent = (id, body, client_id) => client.req(id, { op: "intent", attachment, intent: body, blobs: [],
+            ...(client_id ? { client_id } : {}) });
+        const answer = async (id, what) => (await client.read(frame => frame.id === id, what)).outcome;
+
+        // A line with no committed turn has nothing to compact.
+        intent(30, { kind: "compact" });
+        check((await answer(30, "early compact"))?.refused?.refusal === "session_unavailable",
+            "nothing to compact before the first turn");
         prompt(3, "hello there");
         check((await client.read(frame => frame.id === 3, "prompt receipt")).outcome.ok?.answer === "accepted",
             "prompt accepted");
@@ -211,6 +347,24 @@ export const e2e = {
         console.log("e2e: prompt answered");
 
         await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false, "first turn idle");
+        // Manual compaction runs once the line is idle; the next turn waits
+        // for its single dispatch and then answers from the new head.
+        intent(31, { kind: "compact" });
+        check((await answer(31, "compact"))?.ok?.answer === "accepted", "compact accepted");
+        prompt(32, "after compact");
+        await client.read(frame => frame.id === 32, "post-compact receipt");
+        await client.read(hasText("echo after compact"), "answer after compaction", 60_000);
+        // The facade answered the one recorded operation before the turn ran.
+        const { roster: rootRoster } = await objectStub(env.TREE, "tree:" + node.tree_id)
+            .attach({ node: node.agent_id, conn: "e2e", cursor: null });
+        const rootLine = objectStub(env.LINE, "line:" + rootRoster[0].line_id);
+        const compactions = await rootLine.compactions();
+        check(compactions.length === 1 && ["compacted", "not_needed", "no_eligible_range", "failed"]
+            .includes(compactions[0].outcome), "one manual compaction settled by the facade", compactions);
+        console.log("e2e: manual compaction outcome " + compactions[0].outcome);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "post-compact idle");
+        console.log("e2e: compaction settled and the next turn ran");
         client.frames.splice(0, client.frames.length);
         prompt(4, "stall please");
         await client.read(frame => frame.id === 4, "stall receipt");
@@ -230,6 +384,69 @@ export const e2e = {
         await again.read(hasText("echo hello there"), "reconnected transcript");
         again.socket.close(1000);
         console.log("e2e: reconnected");
+
+        // Follow-ups queue behind a running turn with stable ids and
+        // revisions; edits are compare-and-set, and the queue drains in its
+        // edited order once the turn ends.
+        client.frames.splice(0, client.frames.length);
+        prompt(40, "stall for the queue");
+        await client.read(frame => frame.id === 40, "queue stall receipt");
+        await client.read(frame => frame.observation?.body?.phase === "admitted", "queue stall admitted");
+        const followUp = (id, text) => intent(id, { kind: "follow_up", body: { text, images: [] } },
+            crypto.randomUUID());
+        followUp(41, "first queued");
+        check((await answer(41, "first follow-up"))?.ok?.answer === "accepted", "first follow-up accepted");
+        followUp(42, "second queued");
+        check((await answer(42, "second follow-up"))?.ok?.answer === "accepted", "second follow-up accepted");
+        const queueOf = async (what, predicate) => (await client.read(frame =>
+            frame.observation?.kind === "queue_snapshot" && predicate(frame.observation.body.items), what)).observation.body;
+        const texts = items => items.map(item => item.text).join("|");
+        const two = await queueOf("both follow-ups queued", items => texts(items) === "first queued|second queued");
+        check(two.drain === "live_auto_drain" && two.items.every(item => item.revision === 1), "fresh queue", two);
+        const [first, second] = two.items;
+        intent(43, { kind: "compact" });
+        check((await answer(43, "busy compact"))?.refused?.refusal === "session_unavailable",
+            "compaction waits for an idle line");
+        const verdict = async (id, what) => (await client.read(frame =>
+            (frame.observation?.kind === "queue_edit_applied" || frame.observation?.kind === "queue_edit_refused")
+            && frame.observation.body.id === id, what)).observation.kind;
+        intent(44, { kind: "edit_queued", body: { id: second.id, revision: 1, text: "second edited" } });
+        check((await answer(44, "edit"))?.ok, "edit answered");
+        await queueOf("edited queue", items => items[1]?.text === "second edited" && items[1].revision === 2
+            && items[1].id === second.id);
+        check(await verdict(second.id, "edit verdict") === "queue_edit_applied", "edit applied");
+        intent(45, { kind: "edit_queued", body: { id: second.id, revision: 1, text: "stale" } });
+        check((await answer(45, "stale edit"))?.ok, "stale edit answered");
+        check(await verdict(second.id, "stale verdict") === "queue_edit_refused", "a stale revision is refused");
+        intent(46, { kind: "send_queued_now", body: { id: second.id, revision: 2 } });
+        check((await answer(46, "send now"))?.ok, "send now answered");
+        await queueOf("promoted queue", items => texts(items) === "second edited|first queued");
+        check(await verdict(second.id, "send-now verdict") === "queue_edit_applied", "send now applied");
+        intent(47, { kind: "delete_queued", body: { id: first.id, revision: 1 } });
+        check((await answer(47, "delete"))?.ok, "delete answered");
+        await queueOf("pruned queue", items => texts(items) === "second edited");
+        check(await verdict(first.id, "delete verdict") === "queue_edit_applied", "delete applied");
+        intent(48, { kind: "interrupt" });
+        check((await answer(48, "queue stop"))?.ok?.answer === "accepted", "queue stall stopped");
+        await client.read(hasText("echo second edited"), "edited follow-up drained", 60_000);
+        await queueOf("drained queue", items => items.length === 0);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "queue drained idle");
+        check(!client.all.some(frame => JSON.stringify(frame).includes("echo first queued")),
+            "a deleted follow-up never runs");
+        console.log("e2e: queue edited, promoted, deleted and drained");
+
+        // Operator mail to the idle root starts a turn under its draft id.
+        const mailId = crypto.randomUUID();
+        intent(49, { kind: "mail_topology_node", body: { agent_id: node.agent_id, message: "mail for root",
+            urgent: false } }, mailId);
+        check((await answer(49, "root mail"))?.ok?.answer === "accepted", "root mail accepted");
+        await client.read(frame => frame.observation?.kind === "draft_accepted" && frame.client_id === mailId,
+            "root mail draft accepted");
+        await client.read(hasText("echo mail for root"), "root mail answered", 60_000);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "mail turn idle");
+        console.log("e2e: operator mail reached the root");
 
         prompt(6, "spawn a helper and wait for it");
         await client.read(frame => frame.id === 6, "spawn receipt");
@@ -252,6 +469,38 @@ export const e2e = {
         check(seen.dispatches === seen.rounds.length && seen.reservations >= seen.dispatches,
             "one dispatch per round", seen);
         console.log("e2e: child spawned, mailed and waited: " + JSON.stringify(seen.rounds));
+
+        // The navigator re-reads the committed tree on every refresh.
+        const refresh = async (id, what) => {
+            intent(id, { kind: "refresh_topology_tree" });
+            check((await answer(id, what))?.ok?.answer === "accepted", what + " answered");
+            return (await client.read(frame => frame.observation?.kind === "topology_navigator_snapshot",
+                what)).observation.body;
+        };
+        const before = await refresh(50, "topology refresh");
+        check(before.tree_id === node.tree_id && before.nodes[0].agent_id === node.agent_id
+            && before.nodes.some(row => row.agent_id === child.agent_id), "the tree view lists root and child", before);
+        const repeat = await refresh(51, "unchanged refresh");
+        check(repeat.revision === before.revision, "a refresh answers without a new revision", repeat);
+        intent(52, { kind: "mail_topology_node", body: { agent_id: child.agent_id, message: "hi child",
+            urgent: true } }, crypto.randomUUID());
+        check((await answer(52, "child mail"))?.refused?.refusal === "mail_refused", "child mail is refused");
+        intent(53, { kind: "interrupt_topology_node", body: { agent_id: child.agent_id } });
+        check((await answer(53, "child interrupt"))?.ok?.answer === "accepted", "child interrupt accepted");
+        intent(54, { kind: "stop_all_topology" });
+        check((await answer(54, "stop all"))?.ok?.answer === "accepted", "stop all accepted");
+        // A child closed mid-turn shows interrupted until its Line confirms.
+        let after;
+        for (let id = 55, end = Date.now() + 20_000; ; id++) {
+            after = await refresh(id, "refresh after stop all");
+            const row = after.nodes.find(node => node.agent_id === child.agent_id);
+            if (row?.status === "closed" || Date.now() > end) break;
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        const stopped = after.nodes.find(row => row.agent_id === child.agent_id);
+        check(stopped?.attempt_status === "closed" && !stopped.active_turn
+            && after.nodes[0].status !== "closed", "stop-all closed every child", after);
+        console.log("e2e: topology refreshed, child interrupted and stopped: " + stopped.status);
         client.socket.close(1000);
     },
 };

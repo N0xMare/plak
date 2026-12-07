@@ -33,7 +33,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Ok(ids) => ids,
             Err(error) => return Ok(Err(error)),
         };
-        for id in &ids {
+        self.apply_control_ids(tx, tree, &ids, operation, close, now)?;
+        Ok(Ok(ids))
+    }
+
+    fn apply_control_ids(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        ids: &[String],
+        operation: &str,
+        close: bool,
+        now: i64,
+    ) -> Result<()> {
+        for id in ids {
             let node = tree.node(id).map_err(topology_error)?.clone();
             if node.status == NodeStatus::Closed {
                 continue;
@@ -76,7 +89,42 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 tree.hosted_control_settled(id, true, now.max(0).unsigned_abs());
             }
         }
-        Ok(Ok(ids))
+        Ok(())
+    }
+
+    /// Host stop-all: closes every non-root node that has not ended in
+    /// postorder under root operator authority, including live descendants
+    /// under already-finished intermediate children.
+    pub(super) fn stop_all(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        caller: &str,
+        operation: &str,
+        now: i64,
+    ) -> Result<Value> {
+        if caller != tree.root_agent_id {
+            return refusal(
+                TopologyErrorCode::GrantDenied,
+                "stop-all is a root host command",
+            );
+        }
+        let mut ids: Vec<String> = tree
+            .preorder_ids()
+            .into_iter()
+            .filter(|id| {
+                if id == &tree.root_agent_id {
+                    return false;
+                }
+                tree.node(id)
+                    .map(|node| !node.status.is_finished() || node.active_turn)
+                    .unwrap_or(false)
+            })
+            .collect();
+        // Reverse preorder visits children before their parents (postorder).
+        ids.reverse();
+        self.apply_control_ids(tx, tree, &ids, operation, true, now)?;
+        encode(ControlReply::Accepted)
     }
 
     pub(super) fn topology(

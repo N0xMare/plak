@@ -987,6 +987,8 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
     line.create();
     // Model a store written by the revision-1 build.
     line.tx(|p| {
+        p.sql().run("DROP TABLE line_compact", &[])?;
+        p.sql().run("DROP TABLE line_queue", &[])?;
         p.sql().run("DROP TABLE line_steer", &[])?;
         p.sql().run("DROP TABLE line_runner_call", &[])?;
         p.sql().run("DROP TABLE line_runner", &[])?;
@@ -1184,4 +1186,204 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     let promoted = line.tx(|p| state(p)).unwrap().turn.unwrap();
     assert_eq!(promoted.command, "steer-late");
     assert_eq!(promoted.text, "late pivot");
+}
+
+fn root_effect(id: &str, text: &str, target: Option<&str>) -> Value {
+    serde_json::to_value(CommandEffect {
+        line_id: line_id(),
+        expected_locator: None,
+        expected_attempt: None,
+        command: AgentCommand::intent(id, "root", None, AgentCommandKind::RootBatch, text, vec![]),
+        root: Some(crate::hosted::product::RootCommandSubmission {
+            session_id: "sess".into(),
+            kind: SubmissionKind::RootStart,
+            target_turn_id: target.map(str::to_owned),
+        }),
+    })
+    .unwrap()
+}
+
+fn queued(line: &Line) -> Vec<(String, u64, String)> {
+    line.tx(|p| queue(p))
+        .into_iter()
+        .map(|item| (item.id, item.revision, item.text))
+        .collect()
+}
+
+fn item(id: &str, revision: u64, text: &str) -> (String, u64, String) {
+    (id.to_owned(), revision, text.to_owned())
+}
+
+#[test]
+fn queued_followups_change_only_at_the_revision_the_operator_saw() {
+    let mut line = Line::new();
+    line.create();
+    for (n, (id, text)) in [
+        ("cmd-1", "one"),
+        ("cmd-2", "two"),
+        ("cmd-3", "three"),
+        ("cmd-4", "four"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = (n > 0).then_some("turn-1");
+        assert_eq!(
+            line.send(
+                &format!("m{n}"),
+                Expectations::default(),
+                root_effect(id, text, target)
+            ),
+            applied(EffectOutcome::Accepted)
+        );
+    }
+    line.tx(|p| record_turn(p, "cmd-1", "turn-1"));
+    // The active turn is never listed; follow-ups start at revision 1.
+    assert_eq!(
+        queued(&line),
+        [
+            item("cmd-2", 1, "two"),
+            item("cmd-3", 1, "three"),
+            item("cmd-4", 1, "four")
+        ]
+    );
+    let edit = |id: &str, revision, text: &str| QueueEdit::Edit {
+        id: id.into(),
+        revision,
+        text: text.into(),
+    };
+    assert!(line.tx(|p| edit_queue(p, &edit("cmd-2", 1, "TWO"), 10)));
+    // The same revision is now stale, and the active turn cannot be edited.
+    assert!(!line.tx(|p| edit_queue(p, &edit("cmd-2", 1, "again"), 10)));
+    assert!(!line.tx(|p| edit_queue(p, &edit("cmd-1", 1, "active"), 10)));
+    assert!(!line.tx(|p| edit_queue(p, &edit("cmd-3", 1, "  "), 10)));
+    let send_now = QueueEdit::SendNow {
+        id: "cmd-4".into(),
+        revision: 1,
+    };
+    assert!(line.tx(|p| edit_queue(p, &send_now, 10)));
+    assert!(!line.tx(|p| edit_queue(p, &send_now, 10)));
+    // A move past the end clamps to the last position.
+    let to_end = QueueEdit::Move {
+        id: "cmd-2".into(),
+        revision: 2,
+        new_index: 9,
+    };
+    assert!(line.tx(|p| edit_queue(p, &to_end, 10)));
+    assert_eq!(
+        queued(&line),
+        [
+            item("cmd-4", 2, "four"),
+            item("cmd-3", 1, "three"),
+            item("cmd-2", 3, "TWO")
+        ]
+    );
+    let delete = QueueEdit::Delete {
+        id: "cmd-3".into(),
+        revision: 1,
+    };
+    assert!(line.tx(|p| edit_queue(p, &delete, 10)));
+    assert_eq!(
+        queued(&line),
+        [item("cmd-4", 2, "four"), item("cmd-2", 3, "TWO")]
+    );
+    // The tree is told to withdraw the deleted command, once.
+    let withdrawn: Vec<Value> = line
+        .tx(|p| p.pending(TREE, 32))
+        .into_iter()
+        .map(|frame| frame.body)
+        .filter(|body| body["kind"] == "queue_withdrawn")
+        .collect();
+    assert_eq!(withdrawn.len(), 1);
+    assert_eq!(withdrawn[0]["command"], "cmd-3");
+    // A resent deleted command is answered from its record, not queued again.
+    assert_eq!(
+        line.send(
+            "again",
+            Expectations::default(),
+            root_effect("cmd-3", "three", Some("turn-1"))
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    assert_eq!(queued(&line).len(), 2);
+    // Settling the active turn drains the new head, with its edited text.
+    assert_eq!(line.state().turn.unwrap().command, "cmd-1");
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
+    let head = line.state().turn.unwrap();
+    assert_eq!(
+        (head.command.as_str(), head.text.as_str()),
+        ("cmd-4", "four")
+    );
+    assert_eq!(queued(&line), [item("cmd-2", 3, "TWO")]);
+    // Revisions survive a restart.
+    line.restart(20);
+    assert_eq!(queued(&line), [item("cmd-2", 3, "TWO")]);
+}
+
+#[test]
+fn a_manual_compaction_is_recorded_once_and_holds_turns_until_it_settles() {
+    let mut line = Line::new();
+    line.create();
+    line.tx(|p| record_created(p));
+    // A line with no committed turn has nothing to compact.
+    assert_eq!(
+        line.tx(|p| request_compaction(p, "compact:a", 10)),
+        CompactAdmission::Nothing
+    );
+    let moved = line_id_head();
+    line.tx(|p| {
+        p.sql().run(
+            "UPDATE line_state SET head=?1 WHERE singleton=1",
+            &[Text(&moved)],
+        )?;
+        Ok(())
+    });
+    assert!(
+        line.db
+            .transaction(|tx| request_compaction(&line.object.bind(tx)?, "x:placeholders", 10))
+            .is_err()
+    );
+    assert_eq!(
+        line.tx(|p| request_compaction(p, "compact:a", 10)),
+        CompactAdmission::Accepted
+    );
+    assert_eq!(line.state().compaction.as_deref(), Some("compact:a"));
+    assert!(line.state().unsettled());
+    // A resent request is the same operation; another waits for it.
+    assert_eq!(
+        line.tx(|p| request_compaction(p, "compact:a", 10)),
+        CompactAdmission::Accepted
+    );
+    assert_eq!(
+        line.tx(|p| request_compaction(p, "compact:b", 10)),
+        CompactAdmission::InFlight
+    );
+    // The first recorded source is kept across a resumed dispatch.
+    let first: SessionLocator = moved.parse().unwrap();
+    assert_eq!(line.tx(|p| compaction_source(p, "compact:a", first)), first);
+    assert_eq!(
+        line.tx(|p| compaction_source(p, "compact:a", line_id_genesis())),
+        first
+    );
+    line.restart(20);
+    assert_eq!(line.state().compaction.as_deref(), Some("compact:a"));
+    line.tx(|p| settle_compaction(p, "compact:a", "compacted"));
+    assert_eq!(line.state().compaction, None);
+    // A settled operation still answers its resend, and never runs again.
+    assert_eq!(
+        line.tx(|p| request_compaction(p, "compact:a", 30)),
+        CompactAdmission::Accepted
+    );
+    assert_eq!(line.state().compaction, None);
+    // A running turn refuses a new compaction.
+    line.send(
+        "m1",
+        Expectations::default(),
+        root_effect("cmd-1", "hi", None),
+    );
+    assert_eq!(
+        line.tx(|p| request_compaction(p, "compact:c", 30)),
+        CompactAdmission::Busy
+    );
 }

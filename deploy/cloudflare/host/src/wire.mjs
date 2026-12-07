@@ -400,6 +400,10 @@ export class WireSockets {
             const view = await this.#read(state, attached);
             if (!this.#applyView(socket, state, attached, view)) return;
             baseline = view.baseline;
+            await this.#publishQueue(socket, state, attached, woke || view.baseline);
+            if (attached.topologyRev !== undefined) {
+                await this.#publishTopology(socket, state, attached, false);
+            }
         }
         if (!live && !(woke && attached.live > 0)) return;
         const observed = attached.line && await this.home.liveDeltas(
@@ -411,6 +415,48 @@ export class WireSockets {
             this.#applyView(socket, state, attached, await this.#read(state, attached, { cursor: null }));
         }
         attached.live = observed?.revision ?? 0;
+    }
+
+    // The root line's queued follow-ups, sent when they changed or with a
+    // new baseline. The Line holds the queue, so it is read here, not in
+    // the Tree's viewport.
+    async #publishQueue(socket, state, attached, force) {
+        if (attached.tree_id !== attached.agent_id || !attached.line) return;
+        // Follow-ups queue only behind a turn; an idle root whose queue was
+        // last seen empty has nothing to read, so its Line is not woken.
+        if (!force && attached.turn === null && attached.queue === "[]") return;
+        let items;
+        try { items = await objectStub(this.env.LINE, attached.line).queue(); }
+        catch { return; }
+        if (!Array.isArray(items)) return;
+        const key = encode(items);
+        if (!force && attached.queue === key) return;
+        const seq = attached.seq + 1;
+        const frame = this.Binding.wire_queue(BigInt(attached.attachment), BigInt(seq), key);
+        if (encoder.encode(frame).byteLength > MAX_OUTPUT / 2) return;
+        if (this.#send(socket, state, [frame])) {
+            attached.seq = seq;
+            attached.queue = key;
+        }
+    }
+
+    // Re-emits the committed tree snapshot when its revision moves so a root
+    // attachment's subagent view and Stop-all state stay current without polling.
+    async #publishTopology(socket, state, attached, force) {
+        if (attached.tree_id !== attached.agent_id) return false;
+        let tree;
+        try { tree = await this.#tree(attached.tree_id).topology(); }
+        catch { return false; }
+        if (!tree) return false;
+        if (!force && attached.topologyRev === tree.revision) return true;
+        const seq = attached.seq + 1;
+        const frame = this.Binding.wire_topology(BigInt(attached.attachment), BigInt(seq), encode(tree));
+        if (encoder.encode(frame).byteLength > MAX_OUTPUT / 2) return true;
+        if (this.#send(socket, state, [frame])) {
+            attached.seq = seq;
+            attached.topologyRev = tree.revision;
+        }
+        return true;
     }
 
     #keyedFrames(socket, state, attached, observed, woke) {
@@ -590,6 +636,7 @@ export class WireSockets {
                     BigInt(op.id),
                     encode(op.workspace ?? null),
                     BigInt(Math.floor(Date.now() / 1000)),
+                    encode(await this.home.runnerPresence()),
                 ));
                 return;
             case "watch":
@@ -649,60 +696,86 @@ export class WireSockets {
         switch (op.kind) {
             case "detach": state.node = null; reply("detached"); break;
             case "quit": reply("accepted"); this.#detach(socket, state); break;
-            case "submit": {
-                const discardBlobs = (reason = "discarded") => {
-                    if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-                        this.#blobs.get(socket)?.discard(op.blobs);
-                        send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, reason)));
-                    }
-                };
-                if (attached.tree_id !== attached.agent_id) {
-                    discardBlobs();
-                    reply("unsupported");
+            case "submit":
+                await this.#submit(socket, state, attached, op, reply, send);
+                break;
+            case "mail": {
+                // Hosted operator mail reaches the root as a root submission:
+                // urgent steers its running turn, otherwise it queues a
+                // follow-up or starts a turn when idle. Child mail has no
+                // hosted delivery path, so it is refused before any write.
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                if (op.target !== attached.tree_id) {
+                    reply("mail_refused", { detail: "hosted operator mail reaches only the root" });
                     break;
                 }
-                const mode = op.request.mode ?? "prompt";
-                let target_turn_id = op.request.target_turn_id ?? null;
-                if (mode === "steer") {
-                    target_turn_id = attached.turn ?? await this.#tree(attached.tree_id).rootTurn();
-                    if (!target_turn_id) {
-                        discardBlobs();
-                        reply("refused");
-                        break;
-                    }
-                } else if (mode === "follow_up") {
-                    target_turn_id = attached.turn ?? "queue";
+                if (!op.client_id) { reply("malformed"); break; }
+                const mode = attached.turn === null ? "prompt" : op.urgent ? "steer" : "follow_up";
+                await this.#submit(socket, state, attached, {
+                    ...op, kind: "submit", blobs: [], images: [],
+                    request: { request_id: op.client_id, tree_id: "", text: op.text, mode },
+                }, reply, send);
+                break;
+            }
+            case "interrupt_node": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                if (op.target === attached.tree_id) {
+                    // The root's own turn keeps its exact-turn interrupt.
+                    if (attached.turn === null) reply("accepted");
+                    else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
+                    break;
                 }
-                let staged = null;
-                if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-                    const blobs = this.#blobs.get(socket);
-                    const taken = blobs?.take(op.blobs) ?? null;
-                    if (!taken || taken.length !== (op.images?.length ?? 0)) {
-                        discardBlobs("discarded");
-                        reply("malformed");
-                        break;
-                    }
-                    staged = op.images.map((meta, idx) => ({
-                        name: meta.name,
-                        media_type: meta.media_type,
-                        data_base64: taken[idx],
-                    }));
+                const request_id = await operationId(state.conn, op.id);
+                const result = await this.home.interruptNode(identity(state), {
+                    request_id, tree_id: attached.tree_id, caller: attached.agent_id, target: op.target,
+                });
+                reply("control", { result, stop: false, client_id: null });
+                break;
+            }
+            case "stop_all": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                const request_id = await operationId(state.conn, op.id);
+                const result = await this.home.stopAllTopology(identity(state), {
+                    request_id, tree_id: attached.tree_id, caller: attached.agent_id, target: attached.agent_id,
+                });
+                reply("control", { result, stop: false, client_id: null });
+                break;
+            }
+            case "topology": {
+                const tree = await this.#tree(attached.tree_id).topology();
+                if (!tree) { reply("unknown_node"); break; }
+                if (!reply("accepted")) break;
+                const seq = attached.seq + 1;
+                const frame = this.Binding.wire_topology(BigInt(attached.attachment), BigInt(seq), encode(tree));
+                if (encoder.encode(frame).byteLength <= MAX_OUTPUT / 2 && send(frame)) {
+                    attached.seq = seq;
+                    attached.topologyRev = tree.revision;
                 }
-                const payload = {
-                    ...op.request,
-                    tree_id: attached.tree_id,
-                    mode,
-                    ...(target_turn_id ? { target_turn_id } : {}),
-                };
-                const result = await this.home.submitSession(identity(state), payload, staged);
-                const { duplicate = false, ...receipt } = result;
-                const client_id = op.request.request_id;
-                if (reply("control", { result: receipt, stop: false, client_id, duplicate }) &&
-                    result.kind === "settled" && result.outcome === "accepted" && !duplicate) {
-                    const seq = attached.seq + 1;
-                    if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text, mode))) {
-                        attached.seq = seq;
-                    }
+                break;
+            }
+            case "compact": {
+                if (attached.tree_id !== attached.agent_id || !attached.line) { reply("unsupported"); break; }
+                // The operation is fixed by this request, so a retried
+                // request names the same single paid compaction.
+                const operation = "compact:" + await operationId(state.conn, op.id);
+                const result = await objectStub(this.env.LINE, attached.line).compact(operation);
+                if (result?.kind === "accepted") reply("accepted");
+                else if (result?.kind === "busy" || result?.kind === "in_flight") reply("compact_busy");
+                else if (result?.kind === "nothing") reply("nothing_to_compact");
+                else reply("refused");
+                break;
+            }
+            case "queue": {
+                if (attached.tree_id !== attached.agent_id || !attached.line) { reply("unsupported"); break; }
+                const result = await objectStub(this.env.LINE, attached.line).editQueue(op.edit);
+                if (result?.kind !== "edited") { reply("refused"); break; }
+                if (!reply("accepted")) break;
+                // The new revisions land before the verdict that names them.
+                await this.#publishQueue(socket, state, attached, true);
+                const seq = attached.seq + 1;
+                if (send(this.Binding.wire_queue_edit(BigInt(attached.attachment), BigInt(seq),
+                    op.edit.id, Boolean(result.applied)))) {
+                    attached.seq = seq;
                 }
                 break;
             }
@@ -739,6 +812,63 @@ export class WireSockets {
                     BigInt(attached.baselines))));
                 break;
             default: throw new Error("unrecognized wire action");
+        }
+    }
+
+    async #submit(socket, state, attached, op, reply, send) {
+        const discardBlobs = (reason = "discarded") => {
+            if (Array.isArray(op.blobs) && op.blobs.length > 0) {
+                this.#blobs.get(socket)?.discard(op.blobs);
+                send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, reason)));
+            }
+        };
+        if (attached.tree_id !== attached.agent_id) {
+            discardBlobs();
+            reply("unsupported");
+            return;
+        }
+        const mode = op.request.mode ?? "prompt";
+        let target_turn_id = op.request.target_turn_id ?? null;
+        if (mode === "steer") {
+            target_turn_id = attached.turn ?? await this.#tree(attached.tree_id).rootTurn();
+            if (!target_turn_id) {
+                discardBlobs();
+                reply("refused");
+                return;
+            }
+        } else if (mode === "follow_up") {
+            target_turn_id = attached.turn ?? "queue";
+        }
+        let staged = null;
+        if (Array.isArray(op.blobs) && op.blobs.length > 0) {
+            const blobs = this.#blobs.get(socket);
+            const taken = blobs?.take(op.blobs) ?? null;
+            if (!taken || taken.length !== (op.images?.length ?? 0)) {
+                discardBlobs("discarded");
+                reply("malformed");
+                return;
+            }
+            staged = op.images.map((meta, idx) => ({
+                name: meta.name,
+                media_type: meta.media_type,
+                data_base64: taken[idx],
+            }));
+        }
+        const payload = {
+            ...op.request,
+            tree_id: attached.tree_id,
+            mode,
+            ...(target_turn_id ? { target_turn_id } : {}),
+        };
+        const result = await this.home.submitSession(identity(state), payload, staged);
+        const { duplicate = false, ...receipt } = result;
+        const client_id = op.request.request_id;
+        if (reply("control", { result: receipt, stop: false, client_id, duplicate }) &&
+            result.kind === "settled" && result.outcome === "accepted" && !duplicate) {
+            const seq = attached.seq + 1;
+            if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text, mode))) {
+                attached.seq = seq;
+            }
         }
     }
 

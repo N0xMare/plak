@@ -104,6 +104,13 @@ export class Tree extends DurableObject {
         return JSON.parse(tree.wire_attach(node, read));
     }
 
+    /** The committed tree as the navigator's view, re-read on every call. */
+    async topology() {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return JSON.parse(tree.topology());
+    }
+
     async rootTurn() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") throw new Error("Tree not admitted");
@@ -371,6 +378,13 @@ export class Line extends DurableObject {
                 this[lineHooks.cut]("after_receive");
             }
             object.wake();
+            // A command effect may have queued a follow-up, which no feed
+            // fact announces; Home re-reads attached sockets' queue views.
+            if (this.env.HOME && stream.src.startsWith("tree:")
+                && batch.some(envelope => envelope.body?.op === undefined)) {
+                this.ctx.waitUntil(objectStub(this.env.HOME, "home")
+                    .notifyDirectory(stream.src.slice("tree:".length)).catch(() => {}));
+            }
             return deliveries;
         });
     }
@@ -399,6 +413,28 @@ export class Line extends DurableObject {
      */
     exportHistory(head) {
         return this.#call(({ object, admission }) => object ? object.export_history(head) : admission);
+    }
+
+    /** The queued follow-ups behind the active turn, in delivery order. */
+    queue() {
+        return this.#call(({ object, admission }) => object ? JSON.parse(object.queue()) : admission);
+    }
+
+    /** One operator queue change, applied only at the revision it names. */
+    editQueue(edit) {
+        return this.#call(({ object, admission }) =>
+            object ? { kind: "edited", applied: object.edit_queue(JSON.stringify(edit)) } : admission);
+    }
+
+    /** Records one manual compaction under `operation` and drives it. */
+    compact(operation) {
+        return this.#call(({ object, admission }) =>
+            object ? { kind: JSON.parse(object.compact(operation)) } : admission);
+    }
+
+    /** Recorded manual compactions and the facade's outcome for each. */
+    compactions() {
+        return this.#call(({ object, admission }) => object ? JSON.parse(object.compactions()) : admission);
     }
 
     /** A reset point; production never resets. @param {string} _name */

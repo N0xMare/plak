@@ -1011,3 +1011,142 @@ fn a_line_refusal_holds_its_node_and_another_lines_refusal_is_denied() {
         crate::orchestration::protocol::NodeStatus::RecoveryRequired
     );
 }
+
+#[test]
+fn operator_topology_controls_reach_exact_nodes_and_stop_all_children() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    tool(&tree, 1, "spawn-1", spawn());
+    tool(&tree, 2, "spawn-2", spawn());
+    let status = |tree: &TreeCoordinator<NativeDatabase>, id: &str| {
+        tree.attach(id, None)
+            .unwrap()
+            .unwrap()
+            .roster
+            .into_iter()
+            .find(|node| node.agent_id == id)
+            .unwrap()
+            .status
+    };
+    let children: Vec<String> = tree
+        .attach(ID, None)
+        .unwrap()
+        .unwrap()
+        .roster
+        .into_iter()
+        .filter(|node| node.parent_agent_id.is_some())
+        .map(|node| node.agent_id)
+        .collect();
+    assert_eq!(children.len(), 2, "{children:?}");
+    // A refresh reads the committed tree each time, root first.
+    let view = tree.topology_view().unwrap().unwrap();
+    assert!(view.solicited);
+    assert_eq!(view.nodes[0].agent_id, ID);
+    assert_eq!(view.nodes.len(), 3);
+    assert_eq!(tree.topology_view().unwrap().unwrap(), view);
+
+    let interrupt = TreeRequest::InterruptNode {
+        caller: ID.to_owned(),
+        target: children[0].clone(),
+    };
+    assert_eq!(
+        send(&tree, "home", 2, interrupt, 20).settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    assert_eq!(status(&tree, &children[0]), NodeStatus::Interrupted);
+    assert_ne!(status(&tree, &children[1]), NodeStatus::Interrupted);
+    // Only the root may stop all, and an unknown target is refused.
+    let denied = send(
+        &tree,
+        "home",
+        3,
+        TreeRequest::StopAll {
+            caller: children[1].clone(),
+        },
+        20,
+    );
+    assert!(
+        matches!(&denied.settlement, Settlement::Applied(body) if body["code"] == "grant_denied"),
+        "{denied:?}"
+    );
+    let unknown = TreeRequest::InterruptNode {
+        caller: ID.to_owned(),
+        target: "nobody".to_owned(),
+    };
+    assert!(matches!(
+        send(&tree, "home", 4, unknown, 20).settlement,
+        Settlement::Applied(body) if body["kind"] == "refused"
+    ));
+    assert_eq!(
+        send(
+            &tree,
+            "home",
+            5,
+            TreeRequest::StopAll {
+                caller: ID.to_owned()
+            },
+            20
+        )
+        .settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    for child in &children {
+        assert_eq!(status(&tree, child), NodeStatus::Closed);
+    }
+    assert_ne!(status(&tree, ID), NodeStatus::Closed);
+    assert!(tree.topology_view().unwrap().unwrap().revision > view.revision);
+}
+
+#[test]
+fn only_the_owning_line_withdraws_a_queued_root_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let command = "00000000-0000-4000-8000-0000000000c2";
+    let mut submission = root_submission(command, "later");
+    if let TreeRequest::Submit { submission } = &mut submission {
+        submission.target_turn_id = Some("queue".to_owned());
+    }
+    send(&tree, "home", 2, submission, 20);
+    assert!(
+        tree.store
+            .load(ID)
+            .unwrap()
+            .unwrap()
+            .rows()
+            .command(command)
+            .is_some_and(|c| !c.withdrawn)
+    );
+    let root = line_for_node(ID, ID).unwrap();
+    let foreign = TreeRequest::QueueWithdrawn {
+        line: root.clone(),
+        command: command.to_owned(),
+    };
+    // The request must come from the line it names.
+    let other = line_object(&line_for_node(ID, "c1").unwrap());
+    assert!(matches!(
+        send(&tree, &other, 1, foreign.clone(), 20).settlement,
+        Settlement::Applied(body) if body["code"] == "grant_denied"
+    ));
+    assert_eq!(
+        send(&tree, &line_object(&root), 1, foreign, 20).settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    assert!(
+        tree.store
+            .load(ID)
+            .unwrap()
+            .unwrap()
+            .rows()
+            .command(command)
+            .unwrap()
+            .withdrawn
+    );
+}

@@ -28,8 +28,9 @@ use plakous::model::{ModelEvent, TurnId};
 use plakous::runner::protocol::LineOwner;
 use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq};
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, OpenedSession,
-    SessionLocator, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
+    CompactSessionRequest, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest,
+    OpenedSession, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use serde_json::json;
 
@@ -178,6 +179,20 @@ pub trait LineHost {
 
     /// Reports one settled turn's token and cost usage to Home (idempotent, best-effort).
     fn record_usage(&self, _event: &super::super::home::UsageEvent) {}
+}
+
+/// The recorded name of a manual compaction's outcome.
+const fn compaction_label(outcome: &CompactSessionOutcome) -> &'static str {
+    match outcome {
+        CompactSessionOutcome::Compacted { .. } => "compacted",
+        CompactSessionOutcome::NotNeeded { .. } => "not_needed",
+        CompactSessionOutcome::NoEligibleRange { .. } => "no_eligible_range",
+        CompactSessionOutcome::Failed { .. } => "failed",
+        CompactSessionOutcome::Abandoned { .. } => "abandoned",
+        CompactSessionOutcome::RecoveryRequired { .. } => "recovery_required",
+        CompactSessionOutcome::Unavailable { .. } => "unavailable",
+        _ => "unknown",
+    }
 }
 
 /// The delay before redelivery after `failures` consecutive failures: the
@@ -365,6 +380,47 @@ impl<H: LineHost> LineActor<H> {
         Ok(delivery)
     }
 
+    /// The queued follow-ups behind the active turn.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub fn queue(&self) -> Result<Vec<super::QueuedTurn>> {
+        self.transaction(|protocol| super::queue(protocol))
+    }
+
+    /// Applies one operator queue change under its revision check and
+    /// returns whether it applied. A deletion's withdrawal is flushed to the
+    /// tree in the background.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub fn edit_queue(&self, edit: &super::QueueEdit) -> Result<bool> {
+        let now = self.host.now_ms();
+        let applied = self.transaction(|protocol| super::edit_queue(protocol, edit, now))?;
+        if applied && matches!(edit, super::QueueEdit::Delete { .. }) {
+            self.host.delete_command_images(edit.id());
+            self.host.wake_flush();
+        }
+        Ok(applied)
+    }
+
+    /// Records one manual compaction; the caller wakes the actor to run it.
+    ///
+    /// # Errors
+    /// Returns an error if the operation is invalid or SQL fails.
+    pub fn request_compaction(&self, operation: &str) -> Result<super::CompactAdmission> {
+        let now = self.host.now_ms();
+        self.transaction(|protocol| super::request_compaction(protocol, operation, now))
+    }
+
+    /// Recorded manual compactions and their outcomes, oldest first.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub fn compactions(&self) -> Result<Vec<(String, Option<String>)>> {
+        self.transaction(|protocol| super::compactions(protocol))
+    }
+
     fn wake_steers(&self) {
         self.steer_pending.set(true);
         if let Some(waker) = self.steer_waker.borrow_mut().take() {
@@ -545,6 +601,11 @@ impl<H: LineHost> LineActor<H> {
                 // A create that raced a close leaves nothing held.
                 self.drop_session().await;
                 Ok(Step::Idle)
+            }
+            // A compaction is admitted only while no turn is unsettled, so a
+            // turn that arrived since waits for it.
+            Phase::Open if state.created && state.compaction.is_some() => {
+                self.compact(&state).await
             }
             _ if !state.created || state.turn.is_some() => {
                 let reopened = self.session.borrow().is_none();
@@ -1028,6 +1089,71 @@ impl<H: LineHost> LineActor<H> {
         self.transaction(|protocol| super::settle_turn(protocol, command, turn))?;
         self.host.delete_command_images(command);
         self.reclaim().await;
+        Ok(Step::Progress)
+    }
+
+    /// Runs the recorded manual compaction to its single outcome. The
+    /// operation and its first source are durable before the dispatch, so a
+    /// resumed compaction reads the facade's receipt instead of paying again.
+    async fn compact(&self, state: &LineState) -> Result<Step> {
+        let Some(operation) = state.compaction.clone() else {
+            return Ok(Step::Progress);
+        };
+        if let Ensured::Step(step) = self.ensure_session(state).await? {
+            return Ok(step);
+        }
+        let Some(head) = self.session.borrow().as_ref().map(OpenedSession::locator) else {
+            return Ok(Step::Reopen);
+        };
+        let builder = match self.configure(&state.binding).await? {
+            Ok(builder) => builder,
+            Err(step) => return Ok(step),
+        };
+        let source =
+            self.transaction(|protocol| super::compaction_source(protocol, &operation, head))?;
+        let id = SessionOperationId::new(operation.as_str()).map_err(failure)?;
+        // The facade admits only the coding binding's compaction role.
+        let runtime = SessionRuntimeBinding::new(builder)
+            .with_compaction_output_limit()
+            .map_err(failure)?;
+        let outcome = self
+            .sessions()
+            .compact(CompactSessionRequest::new(
+                id,
+                source,
+                CompactReason::Manual,
+                runtime,
+            ))
+            .await;
+        let outcome = match outcome {
+            Ok(outcome) => compaction_label(&outcome),
+            // Nothing was decided: back off under the same operation up to the
+            // failure cap so a stuck compaction cannot wedge queued turns forever.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    AgentSessionsErrorKind::Busy | AgentSessionsErrorKind::OutcomeUnknown
+                ) =>
+            {
+                self.host.report(&format!("line compact: {error}"));
+                self.drop_session().await;
+                let now = self.host.now_ms();
+                return match self.transaction(|protocol| {
+                    super::back_off_compaction(protocol, &operation, now)
+                })? {
+                    Some(at) => Ok(Step::RetryAt(at)),
+                    None => Ok(Step::Progress),
+                };
+            }
+            Err(error) => {
+                self.host.report(&format!("line compact refused: {error}"));
+                "refused"
+            }
+        };
+        // The successor head is published, and the next turn reopens there.
+        self.drop_session().await;
+        self.publish_feed().await?;
+        self.transaction(|protocol| super::settle_compaction(protocol, &operation, outcome))?;
         Ok(Step::Progress)
     }
 

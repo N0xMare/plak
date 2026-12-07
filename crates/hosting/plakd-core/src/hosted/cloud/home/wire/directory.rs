@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::v14::{
-    self, AttentionReason, Cost, LiveWork, ProfileRole, ProfileRow, ProfilesView, ServiceTier,
-    SessionRow, TreeCost,
+    self, AttentionReason, Cost, LiveWork, PlacementReasonV14, ProfileRole, ProfileRow,
+    ProfilesView, RunnerPhase, ServiceTier, SessionRow, TreeCost,
 };
 use plakous_host_protocol::topology::NodeStatus;
 use plakous_host_protocol::views::ReadyCatalog;
@@ -251,11 +251,14 @@ fn validate_workspace_path(path: &str) -> Result<(), (WorkspaceRefusalKind, Opti
 }
 
 /// Encode `session_options` from proven runner pins, settings profiles and
-/// recent workspaces in the hosted Home directory.
+/// recent workspaces in the hosted Home directory. `presence` holds the relay's
+/// live verdict by runner name; a runner without one keeps the paired default,
+/// ready, as when the deployment binds no relay.
 pub fn options(
     id: RequestId,
     settings: Option<&HostedSettings>,
     pins: &[(String, RunnerPin)],
+    presence: &BTreeMap<String, bool>,
     projections: Vec<DirectoryProjection>,
     workspace: Option<&WorkspaceProbe>,
     now_secs: u64,
@@ -302,7 +305,18 @@ pub fn options(
                     runner_id: pin.machine.clone(),
                 },
                 aliases: Vec::new(),
-                status: v14::RunnerStatus::Ready,
+                status: if presence.get(name) == Some(&false) {
+                    v14::RunnerStatus::Blocked {
+                        reason: v14::PlacementReason::Draft(
+                            PlacementReasonV14::RunnerUnreachable {
+                                phase: RunnerPhase::LinkLost,
+                                timed_out: false,
+                            },
+                        ),
+                    }
+                } else {
+                    v14::RunnerStatus::Ready
+                },
                 checked_at: Some(now_secs),
                 blocked_since: None,
                 roots: None,
@@ -458,6 +472,7 @@ mod tests {
                 7,
                 Some(&settings),
                 &pins,
+                &BTreeMap::new(),
                 vec![row("s1", 5000, false)],
                 Some(&probe),
                 1234,
@@ -494,7 +509,16 @@ mod tests {
             ..probe.clone()
         };
         let non_canonical: Value = serde_json::from_str(
-            &options(8, Some(&settings), &pins, Vec::new(), Some(&trailing), 1234).unwrap(),
+            &options(
+                8,
+                Some(&settings),
+                &pins,
+                &BTreeMap::new(),
+                Vec::new(),
+                Some(&trailing),
+                1234,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -511,7 +535,16 @@ mod tests {
             ..probe.clone()
         };
         let invalid: Value = serde_json::from_str(
-            &options(9, Some(&settings), &pins, Vec::new(), Some(&traversal), 1234).unwrap(),
+            &options(
+                9,
+                Some(&settings),
+                &pins,
+                &BTreeMap::new(),
+                Vec::new(),
+                Some(&traversal),
+                1234,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -527,12 +560,51 @@ mod tests {
             path: "/work/repo".into(),
         };
         let refused: Value = serde_json::from_str(
-            &options(10, Some(&settings), &pins, Vec::new(), Some(&unpaired), 1234).unwrap(),
+            &options(
+                10,
+                Some(&settings),
+                &pins,
+                &BTreeMap::new(),
+                Vec::new(),
+                Some(&unpaired),
+                1234,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(
             refused["outcome"]["ok"]["options"]["workspace"]["refusal"]["reason"],
             "runner_not_paired"
         );
+    }
+
+    #[test]
+    fn options_reports_live_relay_presence_per_runner() {
+        let pin = |machine: &str| RunnerPin {
+            machine: machine.to_owned(),
+            runner_key: "rk".to_owned(),
+            host_key: "hk".to_owned(),
+        };
+        let pins = vec![
+            ("away".to_owned(), pin("m-away")),
+            ("here".to_owned(), pin("m-here")),
+            ("unprobed".to_owned(), pin("m-unprobed")),
+        ];
+        let presence = BTreeMap::from([("away".to_owned(), false), ("here".to_owned(), true)]);
+        let reply: Value = serde_json::from_str(
+            &options(1, None, &pins, &presence, Vec::new(), None, 99).unwrap(),
+        )
+        .unwrap();
+        let runners = &reply["outcome"]["ok"]["options"]["runners"];
+        assert_eq!(
+            runners[0]["status"],
+            json!({"status": "blocked", "reason": {"reason": "runner_unreachable",
+                "phase": {"phase": "link_lost"}, "timed_out": false}})
+        );
+        assert_eq!(runners[0]["runner"]["runner_id"], "m-away");
+        assert_eq!(runners[1]["status"], json!({"status": "ready"}));
+        assert_eq!(runners[2]["status"], json!({"status": "ready"}));
+        // The blocked status round-trips through the wire type.
+        let _: v14::RunnerStatus = serde_json::from_value(runners[0]["status"].clone()).unwrap();
     }
 }

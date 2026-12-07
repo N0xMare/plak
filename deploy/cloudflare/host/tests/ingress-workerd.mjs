@@ -31,6 +31,21 @@ export class TestHome extends DurableObject {
         return Response.json({ gateway: "reachable", principal: identity.principal });
     }
 
+    browserSettings(identity) {
+        return Response.json({ revision: "7", document: { principals: [identity.principal] } },
+            { headers: { etag: '"7"' } });
+    }
+
+    async putBrowserSettings(identity, expectedRevision, body) {
+        const text = await new Response(body).text();
+        return Response.json({ revision: "8", document: { principal: identity.principal, expectedRevision, text } },
+            { headers: { etag: '"8"' } });
+    }
+
+    runnersStatus(identity) {
+        return Response.json({ checked_at: 1, runners: [], principal: identity.principal });
+    }
+
     webSocketClose(socket, code, reason) {
         socket.close(code, reason);
     }
@@ -54,6 +69,21 @@ export const ingress = {
         check(status.status === 200 && (await status.json()).principal === human.email,
             "gateway status Response crossed RPC");
         check((await send("/api/gateway/status", null, {}, env)).status === 403, "gateway status needs Access");
+        const read = await send("/api/settings", browser, {}, env);
+        check(read.status === 200 && read.headers.get("etag") === '"7"'
+            && (await read.json()).document.principals[0] === human.email, "settings Response crossed RPC");
+        const body = JSON.stringify({ principals: [human.email], subagents: true });
+        const write = await send("/api/settings", browser, { method: "PUT", body,
+            headers: { origin, "if-match": '"7"' } }, env);
+        check(write.status === 200 && write.headers.get("etag") === '"8"', "settings write crossed RPC");
+        const saved = (await write.json()).document;
+        check(saved.principal === human.email && saved.expectedRevision === "7" && saved.text === body,
+            "settings body stream and CAS crossed RPC");
+        check((await send("/api/settings", browser, { method: "PUT", body, headers: { "if-match": '"7"' } }, env))
+            .status === 403, "settings write needs Origin");
+        const runners = await send("/api/runners/status", browser, {}, env);
+        check(runners.status === 200 && (await runners.json()).principal === human.email,
+            "runner status Response crossed RPC");
         const reply = await send("/admin/settings", admin, { method: "PUT", body: "{}", headers: { "if-match": '"7"' } }, env);
         check(reply.status === 200, "admin stream and response crossed RPC");
         const data = await reply.json();
