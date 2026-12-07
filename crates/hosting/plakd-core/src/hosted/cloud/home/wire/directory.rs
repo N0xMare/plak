@@ -1,16 +1,25 @@
-use plakd_wire_types::v14::{self, AttentionReason, Cost, LiveWork, SessionRow, TreeCost};
+use std::collections::BTreeMap;
+
+use plakd_wire_types::HostedSettings;
+use plakd_wire_types::v14::{
+    self, AttentionReason, Cost, LiveWork, ProfileRole, ProfileRow, ProfilesView, ServiceTier,
+    SessionRow, TreeCost,
+};
 use plakous_host_protocol::topology::NodeStatus;
+use plakous_host_protocol::views::ReadyCatalog;
 use plakous_host_protocol::wire::{
-    AttachmentId, NodeAddress, RequestId, RunnerLabel, SessionActivity, SessionEnvironment,
-    SessionResidency, WireError,
+    AttachmentId, NodeAddress, PlacementReason as SharedPlacementReason, RecentWorkspace, RequestId,
+    RunnerLabel, SessionActivity, SessionEnvironment, SessionResidency, WireError, WorkspaceProbe,
+    WorkspaceRefusalKind,
 };
 use serde::Deserialize;
 
 use super::{answer, text};
-use crate::hosted::cloud::home::DirectoryProjection;
+use crate::hosted::cloud::home::{DirectoryProjection, RunnerPin};
 use crate::hosted::sessions::RunnerDisplay;
 
 const ROW_LIMIT: usize = 256;
+const RECENT_WORKSPACE_LIMIT: usize = 20;
 
 /// List filters, applied before the directory row bound.
 #[derive(Deserialize, serde::Serialize)]
@@ -155,6 +164,199 @@ pub fn watch(
     })
 }
 
+fn build_role(name: &str, settings: &HostedSettings) -> Option<ProfileRole> {
+    let template = settings.templates.get(name)?;
+    let service_tier = match template.processing_tier.as_deref() {
+        Some("fast") => Some(ServiceTier::Fast),
+        Some("ultrafast") => Some(ServiceTier::Ultrafast),
+        _ => None,
+    };
+    Some(ProfileRole {
+        label: name.to_owned(),
+        template: Some(name.to_owned()),
+        account: template.account.clone(),
+        model: template.model.clone(),
+        effort: template
+            .effort
+            .clone()
+            .unwrap_or_else(|| "default".to_owned()),
+        service_tier,
+        depth: 0,
+    })
+}
+
+fn build_profiles(settings: Option<&HostedSettings>) -> ProfilesView {
+    let Some(settings) = settings else {
+        return ProfilesView::default();
+    };
+    let mut rows = Vec::new();
+    let mut current = None;
+    for (id, profile) in &settings.profiles {
+        let Some(root_name) = profile.root.as_deref() else {
+            continue;
+        };
+        let Some(root) = build_role(root_name, settings) else {
+            continue;
+        };
+        let cards = profile
+            .working_set
+            .iter()
+            .filter_map(|name| build_role(name, settings))
+            .collect();
+        if current.is_none() && profile == &settings.default_profile {
+            current = Some(id.clone());
+        }
+        rows.push(ProfileRow {
+            id: id.clone(),
+            differences: Vec::new(),
+            aliases: Vec::new(),
+            root,
+            cards,
+            account_kinds: Vec::new(),
+        });
+    }
+    if current.is_none() {
+        current = rows.first().map(|row| row.id.clone());
+    }
+    ProfilesView {
+        rows,
+        current,
+        diagnostics: Vec::new(),
+    }
+}
+
+fn validate_workspace_path(path: &str) -> Result<(), (WorkspaceRefusalKind, Option<String>)> {
+    if path.is_empty() || !path.starts_with('/') || path.as_bytes().contains(&0) {
+        return Err((WorkspaceRefusalKind::InvalidPath, None));
+    }
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        if segment == "." || segment == ".." {
+            return Err((WorkspaceRefusalKind::InvalidPath, None));
+        }
+        segments.push(segment);
+    }
+    let normalized = if segments.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", segments.join("/"))
+    };
+    if normalized != path {
+        return Err((WorkspaceRefusalKind::NotCanonical, Some(normalized)));
+    }
+    Ok(())
+}
+
+/// Encode `session_options` from proven runner pins, settings profiles and
+/// recent workspaces in the hosted Home directory.
+pub fn options(
+    id: RequestId,
+    settings: Option<&HostedSettings>,
+    pins: &[(String, RunnerPin)],
+    projections: Vec<DirectoryProjection>,
+    workspace: Option<&WorkspaceProbe>,
+    now_secs: u64,
+) -> Result<String, WireError> {
+    let mut recent_by_runner: BTreeMap<(String, String), BTreeMap<String, u64>> = BTreeMap::new();
+    for entry in projections {
+        let Some(body) = entry.body else {
+            continue;
+        };
+        let Ok(row) = serde_json::from_value::<ProjectionRow>(body) else {
+            continue;
+        };
+        let updated_at = row.updated_at / 1000;
+        let paths = recent_by_runner
+            .entry((row.runner.name, row.runner.runner_id))
+            .or_default();
+        paths
+            .entry(row.workspace)
+            .and_modify(|ts| *ts = (*ts).max(updated_at))
+            .or_insert(updated_at);
+    }
+
+    let runners = pins
+        .iter()
+        .map(|(name, pin)| {
+            let mut recent: Vec<RecentWorkspace> = recent_by_runner
+                .get(&(name.clone(), pin.machine.clone()))
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .map(|(path, updated_at)| RecentWorkspace {
+                            path: path.clone(),
+                            updated_at: *updated_at,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            recent.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.path.cmp(&b.path)));
+            recent.truncate(RECENT_WORKSPACE_LIMIT);
+            let default_workspace = recent.first().map(|entry| entry.path.clone());
+            v14::RunnerOptions {
+                runner: RunnerLabel {
+                    name: name.clone(),
+                    runner_id: pin.machine.clone(),
+                },
+                aliases: Vec::new(),
+                status: v14::RunnerStatus::Ready,
+                checked_at: Some(now_secs),
+                blocked_since: None,
+                roots: None,
+                default_workspace,
+                recent_workspaces: recent,
+                discovered_workspaces: Vec::new(),
+                discovery_truncated: false,
+            }
+        })
+        .collect();
+
+    let profiles = build_profiles(settings);
+    let workspace = workspace.map(|probe| {
+        let paired = pins
+            .iter()
+            .any(|(name, pin)| name == &probe.runner.name && pin.machine == probe.runner.runner_id);
+        if !paired {
+            return v14::WorkspaceOptions::Refused {
+                refusal: v14::PlacementReason::try_from(SharedPlacementReason::RunnerNotPaired)
+                    .unwrap_or_else(|_| unreachable!("RunnerNotPaired is shared in v14")),
+            };
+        }
+        match validate_workspace_path(&probe.path) {
+            Ok(()) => v14::WorkspaceOptions::Valid {
+                canonical_path: probe.path.clone(),
+                profiles: profiles.clone(),
+                templates: Vec::new(),
+                models: ReadyCatalog::new(Vec::new()),
+            },
+            Err((kind, canonical)) => v14::WorkspaceOptions::Refused {
+                refusal: v14::PlacementReason::try_from(SharedPlacementReason::WorkspaceRefused {
+                    kind,
+                    canonical,
+                })
+                .unwrap_or_else(|_| unreachable!("WorkspaceRefused is shared in v14")),
+            },
+        }
+    });
+
+    answer(
+        id,
+        v14::AnswerV14::Options {
+            options: Box::new(v14::SessionOptions {
+                runners,
+                models: ReadyCatalog::new(Vec::new()),
+                profiles,
+                templates: Vec::new(),
+                workspace,
+                accounts: Vec::new(),
+            }),
+        },
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "directory projection fixture")]
 mod tests {
@@ -189,5 +391,148 @@ mod tests {
         let snapshot: Value = serde_json::from_str(&watch(projection(), &input).unwrap()).unwrap();
         assert_eq!(snapshot["snapshot"], true);
         assert_eq!(snapshot["rows"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn options_projects_paired_runners_profiles_and_validates_workspaces() {
+        let settings: HostedSettings = serde_json::from_value(json!({
+            "revision": 1,
+            "default_profile": {"root": "coder", "working_set": ["helper"]},
+            "profiles": {
+                "coder": {"root": "coder", "working_set": ["helper"]},
+                "claude": {"root": "claude", "working_set": []}
+            },
+            "templates": {
+                "coder": {
+                    "account": "openai", "model": "gpt-5.4", "effort": "medium",
+                    "composition": "direct", "protocol": "auto", "description": "Coder",
+                    "max_tier": "mutate", "tools": [], "spawns": ["helper"],
+                    "may_adopt": true, "delegation": "explicit",
+                    "requires_native_mint": false, "show_model": true
+                },
+                "claude": {
+                    "account": "claude", "model": "claude-sonnet-5-5", "effort": "medium",
+                    "composition": "direct", "protocol": "auto", "description": "Claude",
+                    "max_tier": "mutate", "tools": [], "spawns": [],
+                    "may_adopt": false, "delegation": "explicit",
+                    "requires_native_mint": false, "show_model": true
+                },
+                "helper": {
+                    "account": "openai", "model": "gpt-5.4-mini", "effort": "low",
+                    "composition": "direct", "protocol": "auto", "description": "Helper",
+                    "max_tier": "read_only", "tools": [], "spawns": [],
+                    "may_adopt": false, "delegation": "explicit",
+                    "requires_native_mint": false, "show_model": true
+                }
+            },
+            "prompts": {"variant": "parity"},
+            "principals": ["owner@example.invalid"],
+            "subagents": true,
+            "max_model_rounds": 16,
+            "compaction_enabled": true,
+            "tools": {
+                "web_search_max_uses": 1,
+                "web_search_allowed_domains": [],
+                "web_search_blocked_domains": [],
+                "x_search_allowed_handles": []
+            }
+        }))
+        .unwrap();
+        let pins = vec![(
+            "runner".to_owned(),
+            RunnerPin {
+                machine: "machine".to_owned(),
+                runner_key: "rk".to_owned(),
+                host_key: "hk".to_owned(),
+            },
+        )];
+        let probe = WorkspaceProbe {
+            runner: RunnerLabel {
+                name: "runner".into(),
+                runner_id: "machine".into(),
+            },
+            path: "/work/repo".into(),
+        };
+        let valid: Value = serde_json::from_str(
+            &options(
+                7,
+                Some(&settings),
+                &pins,
+                vec![row("s1", 5000, false)],
+                Some(&probe),
+                1234,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(valid["frame"], "response");
+        assert_eq!(valid["id"], 7);
+        assert_eq!(valid["outcome"]["ok"]["answer"], "options");
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["runners"][0]["runner"]["name"],
+            "runner"
+        );
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["runners"][0]["status"]["status"],
+            "ready"
+        );
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["runners"][0]["recent_workspaces"][0]["path"],
+            "/work"
+        );
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["profiles"]["current"],
+            "coder"
+        );
+        assert_eq!(
+            valid["outcome"]["ok"]["options"]["workspace"]["canonical_path"],
+            "/work/repo"
+        );
+
+        let trailing = WorkspaceProbe {
+            path: "/work/repo/".into(),
+            ..probe.clone()
+        };
+        let non_canonical: Value = serde_json::from_str(
+            &options(8, Some(&settings), &pins, Vec::new(), Some(&trailing), 1234).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            non_canonical["outcome"]["ok"]["options"]["workspace"]["refusal"]["kind"],
+            "not_canonical"
+        );
+        assert_eq!(
+            non_canonical["outcome"]["ok"]["options"]["workspace"]["refusal"]["canonical"],
+            "/work/repo"
+        );
+
+        let traversal = WorkspaceProbe {
+            path: "/work/../etc".into(),
+            ..probe.clone()
+        };
+        let invalid: Value = serde_json::from_str(
+            &options(9, Some(&settings), &pins, Vec::new(), Some(&traversal), 1234).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            invalid["outcome"]["ok"]["options"]["workspace"]["refusal"]["kind"],
+            "invalid_path"
+        );
+
+        let unpaired = WorkspaceProbe {
+            runner: RunnerLabel {
+                name: "other".into(),
+                runner_id: "unknown".into(),
+            },
+            path: "/work/repo".into(),
+        };
+        let refused: Value = serde_json::from_str(
+            &options(10, Some(&settings), &pins, Vec::new(), Some(&unpaired), 1234).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            refused["outcome"]["ok"]["options"]["workspace"]["refusal"]["reason"],
+            "runner_not_paired"
+        );
     }
 }

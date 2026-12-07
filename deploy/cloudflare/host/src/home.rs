@@ -219,6 +219,30 @@ impl HomeActivation {
         )?)
     }
 
+    pub fn wire_options(
+        &self,
+        id: u64,
+        workspace: &str,
+        now_secs: u64,
+    ) -> std::result::Result<String, JsError> {
+        let (settings, pins, directory) = self.run(|home| {
+            Ok((
+                home.settings()?.document,
+                home.runner_pins()?,
+                home.directory()?,
+            ))
+        })?;
+        let probe: Option<wire::WorkspaceProbe> = serde_json::from_str(workspace)?;
+        Ok(wire::options(
+            id,
+            settings.as_ref(),
+            &pins,
+            directory,
+            probe.as_ref(),
+            now_secs,
+        )?)
+    }
+
     pub fn wire_live(
         attachment: u64,
         seq: u64,

@@ -165,6 +165,27 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .transpose()
     }
 
+    /// List all proven runner pins ordered by alias name.
+    pub fn runner_pins(&self) -> Result<Vec<(String, RunnerPin)>> {
+        let mut pins = Vec::new();
+        self.object.sql().visit(
+            "SELECT name,pin FROM home_runner_pin ORDER BY name ASC",
+            &[],
+            |row| {
+                let name = row.text(0)?.to_owned();
+                let document = row.text(1)?.to_owned();
+                pins.push((name, document));
+                Ok(())
+            },
+        )?;
+        pins.into_iter()
+            .map(|(name, document)| {
+                let pin: RunnerPin = serde_json::from_str(&document)?;
+                Ok((name, pin))
+            })
+            .collect()
+    }
+
     /// Settle the operation only with the corresponding proof, and only if the
     /// pin still matches the one observed when proof acquisition began.
     pub fn apply_pairing_proof(

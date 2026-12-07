@@ -11,7 +11,8 @@ use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
 
 use super::{Home, NewSession, SessionCreation, SessionStop, SubmitSession};
 
-pub use directory::{DirectoryRead, DirectoryWatch, list, watch};
+pub use directory::{DirectoryRead, DirectoryWatch, list, options, watch};
+pub use wire::WorkspaceProbe;
 pub(in crate::hosted::cloud) use viewport::Viewport;
 pub use viewport::{
     AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut, draft_accepted, live, live_text,
@@ -78,6 +79,10 @@ enum Action {
     Resync { attachment: AttachmentId },
     /// Request current delivery counters.
     Status { attachment: AttachmentId },
+    /// Read paired runners, profiles and optional workspace validation.
+    Options {
+        workspace: Option<WorkspaceProbe>,
+    },
 }
 
 /// Preserve the full u64 request identity across the JS boundary.
@@ -210,6 +215,7 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
             workspace,
             profile,
         }),
+        Op::SessionOptions { workspace } => Action::Options { workspace },
         Op::StopSession { session } => Action::Stop { session },
         Op::ReleaseSession { session } => Action::Release { session },
         Op::Intent {

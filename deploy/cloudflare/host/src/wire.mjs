@@ -422,6 +422,13 @@ export class WireSockets {
                 return;
             case "reply": send(op.text); return;
             case "list": send(this.activation.wire_list(BigInt(op.id), encode(op))); return;
+            case "options":
+                send(this.activation.wire_options(
+                    BigInt(op.id),
+                    encode(op.workspace ?? null),
+                    BigInt(Math.floor(Date.now() / 1000)),
+                ));
+                return;
             case "watch":
                 if (state.watch) { reply("one_in_flight"); return; }
                 state.watch = { attachment: state.next++, seq: 0, include_archived: op.include_archived };
