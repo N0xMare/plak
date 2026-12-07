@@ -41,6 +41,9 @@ enum Framing {
     Batch,
     /// One `text/event-stream` exchange: a notification event, then the reply.
     EventStream,
+    /// [`Framing::EventStream`] whose stream stays open after the reply, as
+    /// a server that also streams later notifications keeps it.
+    OpenEventStream,
 }
 
 /// What the mock saw, for assertions.
@@ -140,6 +143,9 @@ impl Lebop {
                 "description": "Writes a note.",
                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
             }], "nextCursor": "page-2"}),
+            "tools/call" if seen.body["params"]["arguments"]["big"] == true => json!({
+                "content": [{"type": "text", "text": "x".repeat(1_100_000)}],
+            }),
             "tools/call" if seen.body["params"]["name"] == "write_note" => json!({
                 "content": [{"type": "text", "text": "{\"error\":\"workspace is read-only\",\"code\":409}"}],
                 "isError": true,
@@ -165,7 +171,7 @@ impl Lebop {
         let (kind, body) = match self.framing {
             Framing::Json => ("application/json", message.to_string()),
             Framing::Batch => ("application/json", json!([progress, message]).to_string()),
-            Framing::EventStream => (
+            Framing::EventStream | Framing::OpenEventStream => (
                 "text/event-stream",
                 format!("event: message\ndata: {progress}\n\nid: 1\ndata: {message}\n\n"),
             ),
@@ -187,14 +193,17 @@ struct Mock(Arc<Lebop>);
 impl HttpTransport for Mock {
     fn send(&self, request: HttpRequest) -> HttpResponseFuture {
         let (status, headers, body) = self.0.answer(&request);
+        let open = self.0.framing == Framing::OpenEventStream;
         Box::pin(async move {
             let middle = body.len() / 2;
             let chunks = vec![Ok(body[..middle].to_vec()), Ok(body[middle..].to_vec())];
-            Ok(HttpResponse::new(
-                status,
-                headers,
-                futures_util::stream::iter(chunks).boxed(),
-            ))
+            let chunks = futures_util::stream::iter(chunks);
+            let body = if open {
+                chunks.chain(futures_util::stream::pending()).boxed()
+            } else {
+                chunks.boxed()
+            };
+            Ok(HttpResponse::new(status, headers, body))
         })
     }
 }
@@ -313,6 +322,24 @@ async fn batch_and_event_stream_replies_are_correlated_by_id() -> TestResult {
         assert_eq!(result.content.len(), 1);
         assert!(matches!(&result.content[0], McpContent::Text { text } if text.contains("hits")));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_event_stream_left_open_answers_once_its_reply_arrives() -> TestResult {
+    let server = Lebop::new(Framing::OpenEventStream);
+    // Reading the stream to its end would hold every exchange to its bound.
+    let exchanges = async {
+        let client = connect(&server, TOKEN)
+            .await?
+            .with_call_timeout(Duration::from_secs(5));
+        client.list_tools().await?;
+        client
+            .call_tool("lebop.search", serde_json::Map::new())
+            .await
+    };
+    let result = tokio::time::timeout(Duration::from_secs(2), exchanges).await??;
+    assert!(matches!(&result.content[0], McpContent::Text { text } if text.contains("hits")));
     Ok(())
 }
 
@@ -646,4 +673,65 @@ async fn execute(
     );
     let executor = plakous_tools::internal::executor(registry, &invocation)?;
     Ok(executor.execute(invocation, context).await?)
+}
+
+#[tokio::test]
+async fn nested_calls_make_the_packs_checks() -> TestResult {
+    let server = Lebop::new(Framing::Json);
+    let client = connect(&server, TOKEN).await?;
+    let listing = client.freeze(None, &McpToolSelection::All).await?;
+    let search = listing.records()[1].clone();
+    let open = CancellationToken::new();
+
+    let result = client
+        .call_frozen(&search, serde_json::Map::new(), &open)
+        .await?
+        .map_err(|outcome| outcome.joined_text())?;
+    assert!(result.text().contains("hits"));
+
+    // A cancelled call is refused before dispatch.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let calls = server.seen().len();
+    assert!(
+        client
+            .call_frozen(&search, serde_json::Map::new(), &cancelled)
+            .await
+            .is_err()
+    );
+    assert_eq!(server.seen().len(), calls);
+
+    // A tool whose live definition changed is refused without a call.
+    let mut record = serde_json::to_value(&search)?
+        .as_object()
+        .cloned()
+        .ok_or("record")?;
+    let digest = Digest::sha256(DigestDomain::ToolDefinition, 1, &[b"other"])?;
+    record.insert("definition_digest".into(), serde_json::to_value(digest)?);
+    let drifted: super::McpToolRecord = serde_json::from_value(Value::Object(record))?;
+    let Ok(Err(outcome)) = client
+        .call_frozen(&drifted, serde_json::Map::new(), &open)
+        .await
+    else {
+        panic!("a drifted tool was called");
+    };
+    assert_eq!(outcome.kind(), ToolOutcomeKind::Failure);
+    assert!(
+        outcome
+            .joined_text()
+            .contains("changed since this session started")
+    );
+    assert_eq!(server.seen().len(), calls);
+
+    // A result past the tool's 1 MiB output bound is a failure.
+    let mut big = serde_json::Map::new();
+    big.insert("big".into(), json!(true));
+    let Ok(Err(outcome)) = client.call_frozen(&search, big, &open).await else {
+        panic!("an oversized result was accepted");
+    };
+    assert!(
+        outcome.joined_text().contains("exceeds 1 MiB"),
+        "{outcome:?}"
+    );
+    Ok(())
 }

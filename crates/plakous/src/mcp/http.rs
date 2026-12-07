@@ -260,7 +260,9 @@ impl HttpLink {
 
     /// Posts one message and returns what the server sent back: nothing for
     /// a `202`, else every JSON-RPC message in the body. `sent` is set once
-    /// the request may have reached the server.
+    /// the request may have reached the server. An event stream is read as
+    /// its events arrive and left once one answers the request, so a server
+    /// that keeps the stream open does not hold the call to its timeout.
     pub(crate) async fn post(
         &self,
         message: &Value,
@@ -314,22 +316,6 @@ impl HttpLink {
                 .sent());
             }
         }
-        let mut body = response.into_body();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|error| {
-                McpError::with_source(McpErrorKind::Request, "the response body failed", error)
-                    .sent()
-            })?;
-            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(McpError::new(
-                    McpErrorKind::Request,
-                    format!("the response is over {} MiB", MAX_RESPONSE_BYTES >> 20),
-                )
-                .sent());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
         let malformed = |reason: String| {
             McpError::new(
                 McpErrorKind::Request,
@@ -337,9 +323,38 @@ impl HttpLink {
             )
             .sent()
         };
+        let request_id = message.get("id").and_then(Value::as_u64);
+        let mut body = response.into_body();
+        let mut bytes = Vec::new();
+        let mut received = 0_usize;
+        let mut events = SseEvents::default();
+        let mut messages = Vec::new();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|error| {
+                McpError::with_source(McpErrorKind::Request, "the response body failed", error)
+                    .sent()
+            })?;
+            received += chunk.len();
+            if received > MAX_RESPONSE_BYTES {
+                return Err(McpError::new(
+                    McpErrorKind::Request,
+                    format!("the response is over {} MiB", MAX_RESPONSE_BYTES >> 20),
+                )
+                .sent());
+            }
+            if !event_stream {
+                bytes.extend_from_slice(&chunk);
+                continue;
+            }
+            for data in events.push(&chunk) {
+                messages.extend(protocol::parse(data.as_bytes()).map_err(malformed)?);
+            }
+            if request_id.is_some_and(|id| messages.iter().any(|message| message.answers(id))) {
+                return Ok(messages);
+            }
+        }
         if event_stream {
-            let mut messages = Vec::new();
-            for data in sse_data(&bytes) {
+            if let Some(data) = events.finish() {
                 messages.extend(protocol::parse(data.as_bytes()).map_err(malformed)?);
             }
             Ok(messages)
@@ -369,21 +384,54 @@ fn header(headers: &[(String, Vec<u8>)], name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The `data` of each event in a `text/event-stream` body, its lines joined
-/// by newlines.
-fn sse_data(bytes: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
-    text.split("\n\n")
-        .filter_map(|event| {
-            let data = event
-                .lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(|data| data.strip_prefix(' ').unwrap_or(data))
-                .collect::<Vec<_>>();
-            (!data.is_empty()).then(|| data.join("\n"))
-        })
-        .filter(|data| !data.trim().is_empty())
-        .collect()
+/// A `text/event-stream` body read as it arrives: `CR`, `LF` and `CRLF`
+/// end lines, a blank line ends an event, and each event's `data` lines
+/// are joined by newlines.
+#[derive(Default)]
+struct SseEvents {
+    /// The current event's text, with line ends as `LF`.
+    pending: Vec<u8>,
+    /// The last byte was a `CR`, which a following `LF` belongs to.
+    after_cr: bool,
+}
+
+impl SseEvents {
+    /// The data of the events `chunk` completes.
+    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut events = Vec::new();
+        for &byte in chunk {
+            if std::mem::take(&mut self.after_cr) && byte == b'\n' {
+                continue;
+            }
+            let byte = if byte == b'\r' {
+                self.after_cr = true;
+                b'\n'
+            } else {
+                byte
+            };
+            self.pending.push(byte);
+            if self.pending.ends_with(b"\n\n") {
+                events.extend(Self::data(&std::mem::take(&mut self.pending)));
+            }
+        }
+        events
+    }
+
+    /// The data of an event the body ended without a blank line after.
+    fn finish(self) -> Option<String> {
+        Self::data(&self.pending)
+    }
+
+    fn data(event: &[u8]) -> Option<String> {
+        let event = String::from_utf8_lossy(event);
+        let data = event
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|data| data.strip_prefix(' ').unwrap_or(data))
+            .collect::<Vec<_>>();
+        let data = data.join("\n");
+        (!data.trim().is_empty()).then_some(data)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -446,9 +494,20 @@ mod tests {
     }
 
     #[test]
-    fn event_stream_data_is_joined_per_event() {
-        let body =
-            b": comment\r\nevent: message\r\ndata: {\"a\":\r\ndata: 1}\r\n\r\ndata:{\"b\":2}\n\n";
-        assert_eq!(sse_data(body), vec!["{\"a\":\n1}", "{\"b\":2}"]);
+    fn event_stream_data_is_joined_per_event_as_it_arrives() {
+        let body: &[u8] =
+            b": comment\r\nevent: message\r\ndata: {\"a\":\r\ndata: 1}\r\n\r\ndata:{\"b\":2}\r\rdata: 3";
+        // Every split, including one between a CR and its LF, gives the
+        // same events, each as soon as its blank line arrives.
+        for cut in 0..=body.len() {
+            let mut events = SseEvents::default();
+            let mut data = events.push(&body[..cut]);
+            data.extend(events.push(&body[cut..]));
+            assert_eq!(data, ["{\"a\":\n1}", "{\"b\":2}"], "cut at {cut}");
+            assert_eq!(events.finish().as_deref(), Some("3"));
+        }
+        let mut events = SseEvents::default();
+        assert_eq!(events.push(b"data: 1\n"), Vec::<String>::new());
+        assert_eq!(events.push(b"\n"), ["1"]);
     }
 }

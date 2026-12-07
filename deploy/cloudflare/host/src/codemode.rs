@@ -126,7 +126,7 @@ impl CellJournal {
 enum Target {
     Mcp {
         client: Arc<McpClient>,
-        tool: String,
+        record: McpToolRecord,
     },
     Topology(TopologyPort),
 }
@@ -148,7 +148,7 @@ impl NestedTool {
             schema: record.input_schema().wire_document(),
             target: Target::Mcp {
                 client: Arc::clone(client),
-                tool: record.mcp_name().to_owned(),
+                record: record.clone(),
             },
         }
     }
@@ -183,14 +183,18 @@ impl NestedTool {
         context: &ToolContext,
     ) -> Result<CellValue, String> {
         match &self.target {
-            Target::Mcp { client, tool } => {
+            Target::Mcp { client, record } => {
                 let Value::Object(arguments) = input else {
                     return Err(format!("{} takes an object", self.name));
                 };
-                let result = client
-                    .call_tool(tool, arguments)
+                let result = match client
+                    .call_frozen(record, arguments, context.cancellation())
                     .await
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| error.to_string())?
+                {
+                    Ok(result) => result,
+                    Err(outcome) => return Err(outcome.joined_text()),
+                };
                 if result.is_error {
                     return Err(result.text());
                 }

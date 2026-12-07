@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use futures_util::future::{Either, select};
 use plakous_model::{
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
-    ToolResourceKey,
+    CancellationToken, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName,
+    ToolOutputContract, ToolResourceKey,
 };
 use plakous_tools::{
     CodingPresentation, McpServerName, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId,
@@ -13,10 +13,11 @@ use plakous_tools::{
     ToolInvocation, ToolOutcome, ToolOwnerClass, ToolPack, ToolRegistration, ToolRuntimeError,
     ToolRuntimeErrorKind,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::client::McpClient;
 use super::error::{McpError, McpErrorKind};
+use super::protocol::{McpCallResult, McpContent};
 use super::record::McpToolRecord;
 use super::result::map_call_result;
 
@@ -202,37 +203,115 @@ impl ToolExecutor for McpToolExecutor {
                 ));
             };
             let (server, tool) = (self.record.server().as_str(), self.record.mcp_name());
-            if context.cancellation().is_cancelled() {
-                return Err(ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Cancelled,
-                    "mcp call cancelled before dispatch",
-                ));
-            }
-            match client
-                .is_current(tool, self.record.definition_digest())
-                .await
+            match checked_call(
+                client,
+                &self.record,
+                arguments.clone(),
+                context.cancellation(),
+            )
+            .await?
             {
-                Ok(true) => {}
-                Ok(false) => return ToolOutcome::failure_text(TOOL_CHANGED),
-                Err(error) => {
-                    return ToolOutcome::failure_text(format!("{error}; the call was not sent"));
-                }
-            }
-            let call = Box::pin(client.call_tool(tool, arguments.clone()));
-            match select(call, Box::pin(context.cancellation().cancelled())).await {
-                Either::Left((Ok(result), _)) => map_call_result(server, tool, result),
-                Either::Left((Err(error), _)) if error.may_have_acted() => {
-                    ToolOutcome::outcome_unknown_text(format!(
-                        "{error}; it may have acted; nothing was retried"
-                    ))
-                }
-                Either::Left((Err(error), _)) => {
-                    ToolOutcome::failure_text(format!("{error}; the call did not run"))
-                }
-                Either::Right(_) => ToolOutcome::outcome_unknown_text(format!(
-                    "mcp call {server}/{tool} was cancelled after it was sent; it may have acted; nothing was retried"
-                )),
+                Ok(result) => map_call_result(server, tool, result),
+                Err(outcome) => Ok(outcome),
             }
         })
     }
+}
+
+/// One frozen tool's call with its executor's checks: refused once
+/// `cancellation` fired, refused when the server's live definition changed,
+/// and settled as outcome-unknown when it was cancelled after it was sent.
+/// `Ok(Err(outcome))` is what the call reports instead of a result.
+async fn checked_call(
+    client: &McpClient,
+    record: &McpToolRecord,
+    arguments: Map<String, Value>,
+    cancellation: &CancellationToken,
+) -> Result<Result<McpCallResult, ToolOutcome>, ToolRuntimeError> {
+    let (server, tool) = (record.server().as_str(), record.mcp_name());
+    if cancellation.is_cancelled() {
+        return Err(ToolRuntimeError::new(
+            ToolRuntimeErrorKind::Cancelled,
+            "mcp call cancelled before dispatch",
+        ));
+    }
+    match client.is_current(tool, record.definition_digest()).await {
+        Ok(true) => {}
+        Ok(false) => return ToolOutcome::failure_text(TOOL_CHANGED).map(Err),
+        Err(error) => {
+            return ToolOutcome::failure_text(format!("{error}; the call was not sent")).map(Err);
+        }
+    }
+    let call = Box::pin(client.call_tool(tool, arguments));
+    match select(call, Box::pin(cancellation.cancelled())).await {
+        Either::Left((Ok(result), _)) => Ok(Ok(result)),
+        Either::Left((Err(error), _)) if error.may_have_acted() => {
+            ToolOutcome::outcome_unknown_text(format!(
+                "{error}; it may have acted; nothing was retried"
+            ))
+            .map(Err)
+        }
+        Either::Left((Err(error), _)) => {
+            ToolOutcome::failure_text(format!("{error}; the call did not run")).map(Err)
+        }
+        Either::Right(_) => ToolOutcome::outcome_unknown_text(format!(
+            "mcp call {server}/{tool} was cancelled after it was sent; it may have acted; nothing was retried"
+        ))
+        .map(Err),
+    }
+}
+
+impl McpClient {
+    /// Calls `record`'s tool for a host that nests it, such as a Code Mode
+    /// cell, with the checks its pack's executor makes: a cancelled call is
+    /// refused before dispatch, a tool whose live definition changed is
+    /// refused, a call cancelled after it was sent is outcome-unknown, and
+    /// a result over the tool's 1 MiB output bound is a failure.
+    /// `Ok(Err(outcome))` is what the call reports instead of a result.
+    ///
+    /// # Errors
+    ///
+    /// A cancelled runtime error when `cancellation` fired before dispatch.
+    pub async fn call_frozen(
+        &self,
+        record: &McpToolRecord,
+        arguments: Map<String, Value>,
+        cancellation: &CancellationToken,
+    ) -> Result<Result<McpCallResult, ToolOutcome>, ToolRuntimeError> {
+        let result = match checked_call(self, record, arguments, cancellation).await? {
+            Ok(result) => result,
+            Err(outcome) => return Ok(Err(outcome)),
+        };
+        if result_bytes(&result) > OUTPUT_MAX_BYTES as usize {
+            return ToolOutcome::failure_text(format!(
+                "mcp result of {}/{} exceeds {} MiB",
+                record.server(),
+                record.mcp_name(),
+                OUTPUT_MAX_BYTES >> 20
+            ))
+            .map(Err);
+        }
+        Ok(Ok(result))
+    }
+}
+
+/// The encoded bytes of a result's content and structured value.
+fn result_bytes(result: &McpCallResult) -> usize {
+    let content: usize = result
+        .content
+        .iter()
+        .map(|block| match block {
+            McpContent::Text { text } => text.len(),
+            McpContent::Image { data, .. } | McpContent::Audio { data, .. } => data.len(),
+            McpContent::ResourceLink { uri } => uri.len(),
+            McpContent::Resource { resource } => resource.to_string().len(),
+            McpContent::Unsupported => 0,
+        })
+        .sum();
+    content.saturating_add(
+        result
+            .structured_content
+            .as_ref()
+            .map_or(0, |value| value.to_string().len()),
+    )
 }

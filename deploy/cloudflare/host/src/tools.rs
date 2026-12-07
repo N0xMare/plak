@@ -27,6 +27,8 @@ use crate::gateway::McpFetchTransport;
 
 /// Bound on connecting to a server and its `initialize`.
 const STARTUP: Duration = Duration::from_secs(15);
+/// Bound on each later request, a listing or a tool call.
+const CALL: Duration = Duration::from_secs(30);
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,7 +160,8 @@ impl LineTools {
                     }),
                     STARTUP,
                 )
-                .await?,
+                .await?
+                .with_call_timeout(CALL),
             );
             let listing = client
                 .freeze(server.allowlist.as_deref(), &McpToolSelection::All)
