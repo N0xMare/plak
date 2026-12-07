@@ -29,6 +29,9 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
     RUNNER_LINK_SCRIPT   optional runner-link Worker script name
     GATEWAY_KEY_FILE     file holding the gateway caller key (secret)
     ADMIN_CLIENT_ID_FILE file holding the owner's admin service-token client ID
+    LINE_TOOLS           optional one-line JSON: MCP servers and Code Mode per
+                         settings template (README); its bearer secrets are
+                         Worker secrets put by hand
     HOME_TEST_HOOKS      preview only: `enabled` allows staged runner pins
     ACCESS_BROWSER_SERVICE_CLIENT_ID  preview only: one scripted wire client
 
@@ -53,6 +56,7 @@ VARS = (
     "WEB_ORIGIN",
     "HOME_TEST_HOOKS",
     "ACCESS_BROWSER_SERVICE_CLIENT_ID",
+    "LINE_TOOLS",
 )
 SECRETS = {"GATEWAY_KEY": "GATEWAY_KEY_FILE", "ACCESS_ADMIN_CLIENT_ID": "ADMIN_CLIENT_ID_FILE"}
 
