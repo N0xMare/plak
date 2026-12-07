@@ -3,7 +3,8 @@
 This setup uses a Linux systemd **user** service or a macOS per-user
 LaunchAgent, never a system-wide service. Use the default installed
 release product, which includes host/web serving, together with
-its matching sidecars. The host runs the stable `~/.local/bin/plakd` link.
+its in-process Code Mode evaluators. The host runs the stable
+`~/.local/bin/plakd` link.
 The required separate [credential gateway](gateway.md) runs through
 `~/.local/bin/plakd-gateway`, which normal binary installation does not move.
 Install the web UI build separately;
@@ -258,7 +259,7 @@ disaster recovery only: stop everything using the home, restore all three
 database files from one backup, and start the old build. Writes after the
 backup are lost.
 
-Keep the old and new snapshots, including sidecars, until the new host is
+Keep the old and new snapshots until the new host is
 verified. Installation does not itself replace the running host.
 
 A unit written by an older build takes the generated `MALLOC_ARENA_MAX=2`
@@ -396,7 +397,7 @@ workspace. Add `--include-archived` to see archived roots, which stay behind.
 For paired sessions, record the IDs from the source host's directory before
 stopping it. Leave unselected sessions in the old key.
 
-1. Keep both installed snapshots and their sidecars. If the cut requires a
+1. Keep both installed snapshots. If the cut requires a
    gateway protocol change, [upgrade the gateway first](gateway.md#upgrade-with-the-host).
 2. Stop the source service with `systemctl --user stop plakd-host.service` on
    Linux or `launchctl bootout "gui/$(id -u)/com.plakd.host"` on macOS. If

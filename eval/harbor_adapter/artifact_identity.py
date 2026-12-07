@@ -114,20 +114,14 @@ def pmux_artifact_record(bins: Any, *, arch: str = "") -> dict[str, Any]:
     )
 
 
-def plak_artifact_record(
-    binary: Path, js_host: Path, py_host: Path, *, arch: str = ""
-) -> dict[str, Any]:
-    """Identity of the frozen Plak binary and its uploaded worker cohort."""
+def plak_artifact_record(binary: Path, *, arch: str = "") -> dict[str, Any]:
+    """Identity of the frozen Plak binary, the only uploaded Plak executable."""
     # Project/arm roles stay stable; the installed product executable is plakd.
-    items = [
-        ("plak", Path(binary)),
-        ("plakous-js-host", Path(js_host)),
-        ("plakous-py-host", Path(py_host)),
-    ]
+    items = [("plak", Path(binary))]
     return artifact_record(harness="plak", binaries=digest_all(items), arch=arch)
 
 
-def require_plak_provenance(binary: Path, js_host: Path, py_host: Path) -> dict[str, Any]:
+def require_plak_provenance(binary: Path) -> dict[str, Any]:
     """No source-less or dirty maintainer snapshot may enter a scored run."""
     try:
         manifest = json.loads(binary.with_name("plak-build.json").read_text())
@@ -140,10 +134,9 @@ def require_plak_provenance(binary: Path, js_host: Path, py_host: Path) -> dict[
             or not manifest.get("toolchain", "").startswith("rustc 1.100.0")
         ):
             raise ValueError
-        for path in (binary, js_host, py_host):
-            digest = digest_file(path)
-            if digest is None or digest.sha256 != manifest["binaries"][path.name]["sha256"]:
-                raise ValueError
+        digest = digest_file(binary)
+        if digest is None or digest.sha256 != manifest["binaries"]["plak"]["sha256"]:
+            raise ValueError
         return manifest
     except (OSError, ValueError, TypeError, KeyError):
         raise ValueError(

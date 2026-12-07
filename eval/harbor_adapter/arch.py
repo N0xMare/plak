@@ -1,9 +1,8 @@
 """One switch for the Harbor eval plane's cell architecture.
 
-The eval plane packages a frozen `plak`, frozen `plakous-js-host` and
-`plakous-py-host` workers, frozen
-vendor CLI prefixes and frozen pmux companions, uploads them into a Terminal-
-Bench cell, and runs them there. Those artifacts are native binaries, so the
+The eval plane packages a frozen `plak` (the single `plakd` executable, with
+its in-process Code Mode evaluators), frozen vendor CLI prefixes and frozen
+pmux companions, uploads them into a Terminal-Bench cell, and runs them there. Those artifacts are native binaries, so the
 whole plane has to agree on one architecture.
 
 `HARBOR_ARCH` is that agreement. It is `amd64` or `arm64` and nothing else.

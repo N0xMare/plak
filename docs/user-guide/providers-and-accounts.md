@@ -210,7 +210,7 @@ and full window and output bound, and for a usable model its accepted
 compositions and what `plakous-default` picks there: `native-ptc` (Codex Code
 Mode) on the OpenAI API's `CodeModeOnly` models, `direct` on the Anthropic and
 xAI APIs. `--composition js-ptc` and
-`py-ptc` select the local workers. `py-sdk` selects the typed Python SDK on a
+`py-ptc` select the in-process evaluators. `py-sdk` selects the typed Python SDK on a
 Direct-capable route, for a single-agent root with core tools only.
 `plakd run`, `plakd agent` and a new hosted
 session from your root template all make the same choice for the same model.
@@ -354,23 +354,25 @@ Call tools using schema-named keywords or a dictionary. `asyncio` is
 pre-imported, `help(tool)` prints its typed signature, and tool failures raise
 `ToolError`. Structured results do not need `json.loads`; text stays text.
 
-This build runs micro-monty 0.0.3 in `plakous-py-host`. Exact reopen of a py-ptc
-or py-sdk session bound to Monty or micro-monty 0.0.2 refuses before inference
-with “recorded evaluator path, bytes or contract is unavailable or inconsistent;
-no inference was dispatched”. Use the writing build's `plakd session export
-<id>`, then this build's `plakd session import <file>` (importable versions
-are 14 and 13). The carry does not restore the former Python globals.
+This build runs Python on micro-monty and JavaScript on djs, both in process
+inside `plakd`. Exact reopen of a Code Mode, js-ptc, py-ptc or py-sdk session
+recorded by an earlier out-of-process evaluator worker refuses before inference
+with “recorded JavaScript evaluator engine contract changed; no inference was
+dispatched” (or `Python`); such sessions are not migrated. Use the writing
+build's `plakd session export <id>`, then this build's
+`plakd session import <file>` (importable versions are 14 and 13). The carry
+does not restore the former interpreter globals.
 
 `js-ptc` and `py-ptc` are one plakd-owned harness class: custom, non-default, one
 engine per agent. `exec_js` takes a JSON field `source` (an async module; emit
 with `text(...)`); `exec_py` takes `code`. Neither is Codex-native Code Mode,
 and an unsupported tuple fails before inference.
 
-Both `native-ptc` and `js-ptc` need the `plakous-js-host` sidecar — `PLAK_JS_HOST`
-or a `plakous-js-host` beside the `plakd` binary, which the separate worker build
-produces beside `plakd`. `py-ptc` and `py-sdk` need `PLAK_PY_HOST` or a sibling `plakous-py-host`. The normal build
-produces both workers, including the pinned micro-monty interpreter. A missing
-sidecar fails closed.
+`native-ptc` and `js-ptc` run on the in-process djs evaluator; `py-ptc` and
+`py-sdk` run on the in-process micro-monty evaluator. Both are part of every
+`plakd` build, so there is nothing to install or locate. They bound memory,
+fuel and recursion but do not isolate the host; use a container or VM for
+that boundary.
 
 Grok, Claude, OpenRouter and the Anthropic and xAI APIs have no native PTC
 enrolled, so `--composition native-ptc` there (or on a Codex or OpenAI API

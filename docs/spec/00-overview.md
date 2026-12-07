@@ -83,8 +83,7 @@ the package inventory. Repository-only packages set `publish = false`.
   a compile fixture, not by whatever happens to be `pub`.
 - **Published internal:** the lower-layer packages that complete the
   registry cohort, without supported direct-use Rust APIs.
-- **Repository-only:** the product, host libraries, evaluator workers and
-  test packages. The product's CLI and wire remain supported without
+- **Repository-only:** the product, host libraries and test packages. The product's CLI and wire remain supported without
   registry publication.
 
 Complete-workflow embedders depend on `plakous` alone. Narrow component
@@ -98,8 +97,8 @@ production code.
 
 | Target | Status |
 | --- | --- |
-| `x86_64-unknown-linux-musl` | Supported; process tools and evaluator workers run with host authority, without an OS sandbox (chapter 04) |
-| `aarch64-apple-darwin` | Supported; process tools and evaluator workers run with host authority, without an OS sandbox (chapter 04) |
+| `x86_64-unknown-linux-musl` | Supported; process tools and the in-process Code Mode evaluators run with host authority, without an OS sandbox (chapter 04) |
+| `aarch64-apple-darwin` | Supported; process tools and the in-process Code Mode evaluators run with host authority, without an OS sandbox (chapter 04) |
 | `x86_64-apple-darwin` | Not supported for process tools or Code Mode; fails closed |
 | `wasm32-unknown-unknown` on Cloudflare Workers | Preview hosted host only (chapter 06 ยง2); not supported |
 
@@ -120,9 +119,6 @@ classes and directory policy.
 | `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure maps, execution environments and policy, the `ToolPack` seam and its compiler, durable composition markers and the standard identity vocabulary |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
 | `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`), the attachment count and per-message byte budget, and, under `normalize`, the one attachment and tool-result normalizer and image-file reader: decode, bound, downscale and re-encode, clipboard RGBA, the 64 MiB unread refusal; no runtime, and it reads only a caller-named file |
-| `plakous-cell` | `crates/runtimes/cell` | `engine` | Cell protocol (`plakous-cell-protocol.v2`), worker client and session for isolated interpreter workers; never links an interpreter |
-| `plakous-js-runtime` | `crates/runtimes/js-runtime` | `engine` | QuickJS runtime for the `plakous-js-host` binary |
-| `plakous-py-worker` | `crates/runtimes/py-worker` | `engine` | The `plakous-py-host` cell worker: the pinned micro-monty interpreter on the cell protocol, the host-value codec, nested-call batching and acceptance, worker-side refusal strings |
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 ยง8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Provider dialects, three wire families, shared exchange, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
@@ -136,12 +132,9 @@ classes and directory policy.
 | `plakous-offline-crash-harness` | `tests/harnesses/offline-crash` | `test` | Offline crash and recovery driver |
 | `plakous-mcp-fake-server` | `tests/fixtures/mcp-fake-server` | `test` | Scripted stdio and Streamable HTTP server |
 
-`plakous-js-host` is not a package:
-it is a `[[bin]]` of `plakous-js-runtime`, and it is the rquickjs worker for Code Mode and js-ptc.
-
-`plakous-py-worker` builds the `plakous-py-host` worker, embedding the exact
-micro-monty release. The host side is the same engine-free `plakous-cell`
-client and session as for JavaScript.
+Code Mode evaluators are not workspace crates: the facade links the pinned
+djs (JavaScript and TypeScript) and micro-monty (Python) git dependencies
+in process under `codemode`. The product ships one executable, `plakd`.
 
 The facade's private `composition::cell::codex_exec` consumes the reviewed vendor snapshot at
 `crates/plakous/vendor/codex-code-mode-protocol`, packaged as
@@ -164,8 +157,9 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` โ€
 | `openai`, `xai`, `anthropic`, `openrouter` | Re-export that provider crate as `plakous::<name>`. Provider internals, not a presentation surface |
 | `auth` | `plakous::auth` secret, credential-store, OAuth, pin, and account-binding foundations; enables no provider |
 | `web-fetch` | The independent plakd-run `fetch_url` HTTP tool and HTML-to-Markdown converter; enables no provider |
-| `composition` | The local composition attachment seam in `plakous::agent` (`LocalCompositionAttachment`, `attach_local_composition`): Code Mode and JavaScript through the engine-free cell client and explicit worker artifacts. It reaches no credential, HTTP, subscription, or interpreter machinery |
-| `composition-python` | Explicitly admits Python PTC and Python SDK profiles through the same cell client; implies `composition`, never an interpreter |
+| `codemode` | `plakous::codemode`: the in-process djs and micro-monty engines with bounded resources and durable suspend and resume; pure Rust, builds for `wasm32-unknown-unknown` |
+| `composition` | The local composition attachment seam in `plakous::agent` (`LocalCompositionAttachment`, `attach_local_composition`): Code Mode and JavaScript on the in-process engines. Implies `codemode`; reaches no credential, HTTP or subscription machinery |
+| `composition-python` | Explicitly admits Python PTC and Python SDK profiles on the same engines; implies `composition` |
 | `codex`, `grok`, `claude` | Each selects exactly its native subscription implementation, without a provider re-export or evaluator. Subscription vocabulary remains readable without any route |
 | `mcp` | The MCP client (Streamable HTTP over the portable `HttpTransport`, native stdio, and the tool pack) through `plakous::mcp`; it builds for `wasm32-unknown-unknown`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. It enables only `plakous-providers/transport` of the provider crate |
 | `gateway` | The credential gateway (chapter 01 ยง7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, and as they land the remote custodian and the relay server core. Implies `auth`; enables no provider and no JWT crypto. plakd always enables it |
@@ -178,7 +172,7 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` โ€
 
 Evaluator capability and subscription authentication are separate choices. A
 Custom-model embedder that wants JavaScript or Python selects `composition` and links
-neither shared auth nor transport nor an interpreter. No facade or worker consumer needs a `[patch]` table.
+the in-process engines without shared auth or transport. No facade consumer needs a `[patch]` table.
 
 ## Persisted versions
 

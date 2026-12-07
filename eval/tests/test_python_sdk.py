@@ -1,4 +1,4 @@
-"""Zero-inference Python composition A/B and worker-cohort contracts."""
+"""Zero-inference Python composition A/B and frozen plakd contracts."""
 
 import copy
 import contextlib
@@ -45,7 +45,7 @@ def python_campaign():
         item.update(
             composition=composition,
             resolved_composition=composition,
-            binaries={name: "b" * 64 for name in ("plak", "plakous-js-host", "plakous-py-host")},
+            binaries={"plak": "b" * 64},
         )
         tool = "exec_py" if composition == "py-ptc" else "run_py"
         item["observed_config"] = request_config(
@@ -185,7 +185,7 @@ class PythonSdkTests(unittest.TestCase):
                         [],
                     )
 
-    def test_inventory_carries_declared_compositions_and_the_worker_cohort(self):
+    def test_inventory_carries_declared_compositions_and_the_plakd_pin(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in RUNG_A_AB_TASKS:
@@ -200,7 +200,7 @@ class PythonSdkTests(unittest.TestCase):
             )
             self.assertEqual(
                 set(frozen_binaries(root, "amd64", "plak-py-sdk")),
-                {"plak", "plakous-js-host", "plakous-py-host"},
+                {"plak"},
             )
             recipe_path = Path(__file__).resolve().parents[1] / "rung-a-py.yaml"
             output = root / "inventory.json"
@@ -297,18 +297,18 @@ class PythonSdkTests(unittest.TestCase):
     def test_default_has_no_override_and_observation_requires_one_selection(self):
         argv = run_arguments(account="codex", model="gpt-6-luna", effort="low", prompt="fixture")
         self.assertNotIn("--composition", argv)
-        self.assertEqual(run_env()["PLAK_PY_HOST"], "/installed-agent/plakous-py-host")
+        self.assertNotIn("PLAK_PY_HOST", run_env())
         for name in ("py-ptc", "py-sdk"):
             self.assertEqual(resolved_composition(f"plak: composition {name}: details"), name)
         self.assertIsNone(
             resolved_composition("plak: composition py-ptc: x\nplak: composition py-sdk: y")
         )
 
-    def test_campaign_requires_both_worker_pins_and_declared_observation(self):
+    def test_campaign_requires_the_plakd_pin_and_declared_observation(self):
         for change, reason in (
             (
-                lambda p: p["arms"]["plak-py-sdk"]["binaries"].pop("plakous-py-host"),
-                "plak_worker_cohort_required",
+                lambda p: p["arms"]["plak-py-sdk"]["binaries"].pop("plak"),
+                "plak_binary_pin_required",
             ),
             (
                 lambda p: p["arms"]["plak-py-sdk"].update(composition="direct"),
@@ -331,14 +331,13 @@ class PythonSdkTests(unittest.TestCase):
             change(plan)
             self.assertIn(reason, validate_campaign(plan))
 
-    def test_uploaded_artifact_and_provenance_include_python_worker_bytes(self):
+    def test_uploaded_artifact_and_provenance_bind_the_plakd_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            names = ("plak", "plakous-js-host", "plakous-py-host")
-            for name in names:
-                (root / name).write_bytes(name.encode())
-            artifact = plak_artifact_record(*(root / name for name in names))
-            self.assertEqual(set(artifact["binaries"]), set(names))
+            binary = root / "plakd"
+            binary.write_bytes(b"plakd")
+            artifact = plak_artifact_record(binary)
+            self.assertEqual(set(artifact["binaries"]), {"plak"})
             manifest = {
                 "source": {"repo": "plak", "commit": "a" * 40, "dirty": False},
                 "features": ["maintainer"],
@@ -346,13 +345,13 @@ class PythonSdkTests(unittest.TestCase):
                 "binaries": artifact["binaries"],
             }
             (root / "plak-build.json").write_text(json.dumps(manifest))
-            require_plak_provenance(*(root / name for name in names))
-            (root / "plakous-py-host").write_bytes(b"changed")
+            require_plak_provenance(binary)
+            binary.write_bytes(b"changed")
             with self.assertRaises(ValueError):
-                require_plak_provenance(*(root / name for name in names))
+                require_plak_provenance(binary)
 
 
-class PythonWorkerUploadTests(unittest.IsolatedAsyncioTestCase):
+class PlakUploadTests(unittest.IsolatedAsyncioTestCase):
     async def test_cell_refuses_an_agent_without_its_declared_composition_before_exec(self):
         for composition in (None, "py-ptc"):
             with (
@@ -370,16 +369,14 @@ class PythonWorkerUploadTests(unittest.IsolatedAsyncioTestCase):
                 environment.exec.assert_not_awaited()
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
-    async def test_install_uploads_and_verifies_the_same_python_worker_bytes(self):
+    async def test_install_uploads_and_verifies_only_the_same_plakd_bytes(self):
         with (
             _installed_agent_with_harbor_stub("agent") as module,
             tempfile.TemporaryDirectory() as directory,
         ):
             root = Path(directory)
-            names = ("plak", "plakous-js-host", "plakous-py-host")
-            for name in names:
-                (root / name).write_bytes(name.encode())
-            artifact = plak_artifact_record(*(root / name for name in names))
+            (root / "plakd").write_bytes(b"plakd")
+            artifact = plak_artifact_record(root / "plakd")
             manifest = {
                 "source": {"repo": "plak", "commit": "a" * 40, "dirty": False},
                 "features": ["maintainer"],
@@ -392,9 +389,7 @@ class PythonWorkerUploadTests(unittest.IsolatedAsyncioTestCase):
                 account="codex",
                 model="gpt-6-luna",
                 effort="low",
-                binary_path=str(root / "plak"),
-                js_host_path=str(root / "plakous-js-host"),
-                py_host_path=str(root / "plakous-py-host"),
+                binary_path=str(root / "plakd"),
             )
             uploaded = {}
 
@@ -416,8 +411,9 @@ class PythonWorkerUploadTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ):
                 await agent.install(environment)
-            remote = "/installed-agent/plakous-py-host"
-            self.assertEqual(uploaded[remote], b"plakous-py-host")
+            remote = "/installed-agent/plakd"
+            self.assertEqual(uploaded[remote], b"plakd")
+            self.assertFalse(any("plakous-" in name for name in uploaded))
             digest = hashlib.sha256(uploaded[remote]).hexdigest()
             checks = [call.kwargs.get("command", "") for call in agent.exec_as_root.await_args_list]
             self.assertTrue(

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from harbor_adapter.tuples import (
     ACCOUNTS,
     PROMPT_VARIANT_ENV,
@@ -11,8 +9,6 @@ from harbor_adapter.tuples import (
     QUALIFIED,
     REMOTE_BINARY,
     REMOTE_HOME,
-    REMOTE_JS_HOST,
-    REMOTE_PY_HOST,
     REMOTE_WORKSPACE,
     REMOTE_XDG,
     STRIP_ENV,
@@ -54,11 +50,6 @@ def require_tuple(account: str, model: str, effort: str) -> None:
         raise ArgumentError(f"tuple {account}/{model}/{effort} is not a §5.1 bakeoff cell")
 
 
-def require_js_host(path: Path) -> None:
-    if not path.is_file():
-        raise ArgumentError(f"missing JavaScript host {path}; run `just harbor build-agent`")
-
-
 def sanitize_extra_env(extra_env: dict[str, str] | None) -> dict[str, str]:
     cleaned: dict[str, str] = {}
     for key, value in (extra_env or {}).items():
@@ -86,8 +77,6 @@ def run_env(
     env = sanitize_extra_env(extra_env)
     env["PLAK_HOME"] = REMOTE_HOME
     env["XDG_STATE_HOME"] = REMOTE_XDG
-    env["PLAK_JS_HOST"] = REMOTE_JS_HOST
-    env["PLAK_PY_HOST"] = REMOTE_PY_HOST
     env["PLAK_LOG"] = "1"
     env.pop("PLAK_TEST_EXCHANGE_CAPTURE_DIR", None)
     # The ablation switch reaches the plak binary only. Vendor arms run their
@@ -132,11 +121,6 @@ def run_arguments(
         ]
     )
     return argv
-
-
-def host_binary_paths(repo_root: Path) -> tuple[Path, Path, Path]:
-    installed = repo_root / ".plak" / "installed"
-    return installed / "plakd", installed / "plakous-js-host", installed / "plakous-py-host"
 
 
 def workspace_cwd() -> str:

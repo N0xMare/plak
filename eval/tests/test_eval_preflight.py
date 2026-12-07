@@ -33,11 +33,6 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         await probe_executable(cell, "/installed-agent/plakd")
         self.assertIn("timeout -k 2s 15s /installed-agent/plakd version", cell.commands[0])
 
-    async def test_worker_starts_with_closed_stdin(self):
-        cell = _Cell()
-        await probe_executable(cell, "/installed-agent/plakous-js-host", version_argument=None)
-        self.assertIn("plakous-js-host </dev/null", cell.commands[0])
-
     async def test_failure_does_not_publish_child_output(self):
         with self.assertRaises(PreflightError) as found:
             await probe_executable(_Cell(127, "secret"), "/installed-agent/plakd")

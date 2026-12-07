@@ -857,25 +857,22 @@ model to probe with. To silence it, either author
 `plakd run --account openrouter --model <id>`. The probe is discovery GETs only;
 it never runs inference.
 
-## Evaluator host is unavailable
+## A Code Mode session refuses to reopen
 
 ```
-JavaScript host is unavailable: <error>; set PLAK_JS_HOST or place plakous-js-host beside plakd
-Python host is unavailable: <error>; set PLAK_PY_HOST or place plakous-py-host beside plakd
+recorded JavaScript evaluator engine contract changed; no inference was dispatched
+recorded Python evaluator engine contract changed; no inference was dispatched
 ```
 
-`native-ptc` and `js-ptc` need `plakous-js-host`; `py-ptc` and `py-sdk` need the `plakous-py-host` worker.
-A missing sidecar fails closed rather than degrading to `direct`.
-
-`just build debug` and `just build release` build `plakous-js-host` and `plakous-py-host`
-into the same Cargo output directory as `plakd`. `just install release` and
-`just install maintainer` install a snapshot with those workers beside `plakd`.
-The usual cause is running a `plakd` from somewhere else -- a copy, or a stale
-`~/.cargo/bin/plakd`. Rebuild and install, or point `PLAK_JS_HOST` at the sidecar.
-Build the parent with `cargo build --release --locked -p plakd`, then both workers
-with `cargo build --release --locked -p plakous-js-runtime -p plakous-py-worker`.
-The Python interpreter is linked only into `plakous-py-host`.
-Rebuild the complete product, or set `PLAK_PY_HOST` to that `plakous-py-host` binary.
+Code Mode, `js-ptc`, `py-ptc` and `py-sdk` now run on djs and micro-monty
+inside `plakd`; there is no separate evaluator executable to install or
+locate. A session recorded by an earlier build's out-of-process evaluator
+worker records an engine contract this build does not implement, so exact
+reopen refuses it before inference. It is not migrated. Carry it with the
+writing build's `plakd session export <id>` and this build's
+`plakd session import <file>`; the carry does not restore interpreter globals.
+`plakd doctor` reports the composition row as `included` with both in-process
+evaluators.
 
 ## A Python cell raises `PermissionError` or `RuntimeError` for host access
 
@@ -892,9 +889,8 @@ reads (`datetime.now()`, `time.time()`, in UTC) and explicit seeding such as
 `random.Random(42)` work. Use the nested tools for workspace effects.
 
 The interpreter charges at most 256 MiB of heap. Going over that limit raises
-a catchable `MemoryError` and does not reset the interpreter. A separate
-656 MiB worker allocator backstop leaves room for transient native allocations;
-exceeding it is worker loss. It is not a process-tree or RSS limit.
+a catchable `MemoryError` and does not reset the interpreter. The interpreter
+runs inside `plakd`, so this is not a process-tree or RSS limit.
 
 ## Python tool result delivery was not acknowledged
 
@@ -912,7 +908,7 @@ workspace, and continues.
 
 The diagnostic `nested local composition result receiver disappeared or
 rejected an over-bound result` does not identify one cause and does not by itself
-prove a provider error or worker crash. Inspect the generated code and actual
+prove a provider error or evaluator crash. Inspect the generated code and actual
 effects before choosing recovery; do not blindly repeat a command that may
 already have run. A successful file change alone does not prove the Python cell
 completed successfully.

@@ -98,10 +98,9 @@ def validate_campaign(plan: dict[str, Any]) -> list[str]:
             ):
                 failures.append("executed_binary_pins_required")
             if name.startswith("plak-") and (
-                not isinstance(binaries, dict)
-                or not {"plak", "plakous-js-host", "plakous-py-host"} <= binaries.keys()
+                not isinstance(binaries, dict) or "plak" not in binaries
             ):
-                failures.append("plak_worker_cohort_required")
+                failures.append("plak_binary_pin_required")
             composition = arm.get("composition")
             resolved = arm.get("resolved_composition")
             if (

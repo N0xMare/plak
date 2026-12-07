@@ -82,8 +82,6 @@ run_plak() {
     --agent-kwarg "effort=$effort" \
     --agent-kwarg "arch=$arch" \
     --agent-kwarg "binary_path=$installed/plakd" \
-    --agent-kwarg "js_host_path=$installed/plakous-js-host" \
-    --agent-kwarg "py_host_path=$installed/plakous-py-host" \
     --n-attempts 1 --n-concurrent "$n_concurrent" \
     "${include[@]}"
 }

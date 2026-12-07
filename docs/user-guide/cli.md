@@ -623,11 +623,11 @@ actual terminal-recording failures are still reported as cleanup errors.
 Model-launched process tools run with your full host authority on both
 Linux x86_64 musl and macOS; there is no OS sandbox. See
 [known limits and security model](known-limits-and-security-model.md).
-`native-ptc` and `js-ptc` locate `PLAK_JS_HOST` or a
-`plakous-js-host` beside the binary; `py-ptc` and `py-sdk` locate `PLAK_PY_HOST` or a
-sibling `plakous-py-host` worker. That is worker isolation, not workspace isolation, and
-it does not isolate plakd itself. Unsupported process-tool targets, including
-Intel macOS, fail closed.
+Code Mode cells (`native-ptc`, `js-ptc`, `py-ptc` and `py-sdk`) run in plakd's
+in-process djs (JavaScript) and micro-monty (Python) evaluators, which bound
+memory, fuel and recursion but do not isolate the host: use a container or VM
+for that boundary. Unsupported process-tool targets, including Intel macOS,
+fail closed.
 
 ### `plakd agent`
 
@@ -733,7 +733,7 @@ Cwd                OK       available · /home/you/project                 —
 Jj cli             OK       missing · JJ workspaces need jj on PATH; Git checkouts do not   —
 Stdin tty          OK       terminal · observed without reading or writing the stream   —
 Stdout tty         OK       terminal · observed without reading or writing the stream   —
-Composition host   OK       included · not required by the selected …     —
+Composition host   OK       included · in-process djs (JavaScript) and …  —
 OpenRouter catalog OK       not configured · no OpenRouter key; catalog allowlist is checked at attach   —
 Root template      OK       unset · no [root] agent; new sessions …       —
 Spawn templates    OK       none · [roster] working_set is empty          —

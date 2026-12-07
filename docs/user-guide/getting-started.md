@@ -14,9 +14,9 @@ curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.5/install.sh | PL
 Use the installer from the same tag as the release you want. The command
 above downloads that release's tarball and `SHA256SUMS` from GitHub Releases,
 refuses a checksum mismatch, and checks
-the build attestation when `gh` is installed and signed in. It installs `plakd`,
-`plakous-js-host` and `plakous-py-host` into the same snapshot layout as `just install release`
-below, with links in `~/.local/bin`, and never needs `sudo`. Any other platform
+the build attestation when `gh` is installed and signed in. It installs the
+single `plakd` executable into the same snapshot layout as `just install release`
+below, with a link in `~/.local/bin`, and never needs `sudo`. Any other platform
 is refused; a source build does not make it a supported target.
 
 ## Build from source
@@ -27,8 +27,8 @@ is refused; a source build does not make it a supported target.
   first build. That is also the MSRV.
 - **[`just`](https://github.com/casey/just)**, to run `just install release` and the
   other recipes in the `Justfile`. Without it, use the Cargo commands below.
-- A platform C/C++ compiler and linker for native dependencies such as SQLite
-  and QuickJS. Cargo builds these dependencies; no Python interpreter is needed
+- A platform C/C++ compiler and linker for native dependencies such as SQLite.
+  Cargo builds these dependencies; no Python interpreter is needed
   for ordinary Cargo builds or to run plakd. `just install release` and the maintainer
   build recipes additionally require Python 3.11+ and `nm` (or `llvm-nm`) for
   linkage checks.
@@ -63,11 +63,13 @@ cd plak
 just install release
 ```
 
-`just install release` builds a plain release `plakd` with its `plakous-js-host` and
-`plakous-py-host` workers, checks their linkage, and installs them as an immutable
-snapshot under `~/.local/lib/plak/release` (workers under the shared
-`~/.local/lib/plak/sidecars`) with links `plakd`, `plakous-js-host`, and `plakous-py-host`
-in `~/.local/bin`. Put `~/.local/bin` on your PATH. It refuses to replace
+`just install release` builds a plain release `plakd`, checks its linkage, and
+installs it as an immutable snapshot under `~/.local/lib/plak/release` with a
+`plakd` link in `~/.local/bin`. Code Mode's JavaScript (djs) and Python
+(micro-monty) evaluators run inside `plakd`; there are no separate evaluator
+executables. Installing also removes the stale evaluator links an older install
+left in `~/.local/bin`. Put
+`~/.local/bin` on your PATH. It refuses to replace
 non-plakd files or links there, and refuses to run from a linked Git worktree.
 It also refuses a dirty tree, including untracked, nonignored files, and any
 setting of `RUSTFLAGS`, even an empty one. Commit or remove those changes and
@@ -77,20 +79,15 @@ Both this source recipe and `install.sh` use the same snapshot installer
 inside `plakd`. An authenticated shipping artifact does not need Python on the
 installing machine. The source recipe still uses Python for build-time checks.
 
-Without `just`, build the same executables with Cargo:
+Without `just`, build the same executable with Cargo:
 
 ```sh
 cargo build --release --locked -p plakd
-cargo build --release --locked -p plakous-js-runtime -p plakous-py-worker
 ```
 
-These separate Cargo resolutions produce `plakd`, `plakous-js-host`, and the
-`plakous-py-host` Python worker in `target/release/`. Bare `cargo build` selects only
-`plakd`; do not build it and the Python worker in one invocation, because Cargo
-unifies interpreter features into the parent. Run `target/release/plakd` directly.
-Keep the workers beside `plakd` when copying the executables to another directory.
-Cargo's standard `--target`, `--target-dir`, and `CARGO_TARGET_DIR` options
-apply to all three artifacts.
+This produces `target/release/plakd`, which is the complete product; run it
+directly or copy it anywhere. Cargo's standard `--target`, `--target-dir`, and
+`CARGO_TARGET_DIR` options apply.
 
 For the bare `plakd` commands below after a Cargo build, add the build directory
 to this shell's PATH:
@@ -106,13 +103,9 @@ install Rust's `x86_64-unknown-linux-musl` target and a musl C toolchain, then u
 CC_x86_64_unknown_linux_musl=musl-gcc \
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   cargo build --release --locked -p plakd --target x86_64-unknown-linux-musl
-CC_x86_64_unknown_linux_musl=musl-gcc \
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  cargo build --release --locked -p plakous-js-runtime -p plakous-py-worker \
-    --target x86_64-unknown-linux-musl
 ```
 
-The three binaries are then under `target/x86_64-unknown-linux-musl/release/`.
+The binary is then `target/x86_64-unknown-linux-musl/release/plakd`.
 Use the corresponding compiler path if your musl toolchain has a different name.
 Rustc finds its own `rust-lld`; this links static PIE. Nix's `musl-gcc` wrapper
 is for C dependencies, not linking Rust static PIE (its specs inject a dynamic
@@ -125,7 +118,7 @@ with the `maintainer` product feature (maintainer-only verbs and always-on file
 logging) into `target/release/` and `target/debug/`. They do not install a
 snapshot or change PATH. `just install maintainer` builds the dogfood profile
 (release codegen, no LTO, incremental, line tables) and installs an immutable
-snapshot under `~/.local/lib/plak/maintainer`, with the same three links in
+snapshot under `~/.local/lib/plak/maintainer`, with the same `plakd` link in
 `~/.local/bin` as `just install release` and the same refusals. The debug
 binary is large and has a visible cold-start cost.
 
@@ -143,24 +136,24 @@ supports Git and JJ checkouts:
 
 ```sh
 cargo build --locked --release -p plakd
-cargo build --locked --release -p plakous-js-runtime -p plakous-py-worker
 ```
 
-The root workspace's default member is only `plakd`; build both workers
-separately. Git checkouts require `git`; JJ checkouts require `jj` 0.45
-through 0.47 on PATH.
+Code Mode evaluators are linked into `plakd`; there are no separate
+workers to build. Git checkouts require `git`; JJ checkouts require `jj`
+0.45 through 0.47 on PATH.
 
 ## Uninstall
 
 To uninstall an `install.sh` or `just install` installation, run
 `sh install.sh uninstall` from a source checkout. This removes plakd-owned links
 from `~/.local/bin` and `${CARGO_HOME:-~/.cargo}/bin` (including Cargo entries
-relinked by `just install`) and the release, maintainer and shared sidecar roots
-in `~/.local/lib/plak`. Preview these removals with
+relinked by `just install`), including stale evaluator links from older
+installs, and the release and maintainer roots in `~/.local/lib/plak` (plus
+the evaluator root an older install created). Preview these removals with
 `sh install.sh uninstall --dry-run`. Unrelated links and files stay in place. It never deletes
 the product home (`~/.plak` or `PLAK_HOME`) or credentials; there is no
 home-deletion flag. For a legacy crates.io installation, use
-`cargo uninstall plakd plakous-js-runtime plakous-py-worker` instead.
+`cargo uninstall plakd` instead.
 
 ## Connect an account
 
@@ -207,7 +200,7 @@ grok: credential=ready
 openai: credential=signed-out source=missing
 ```
 
-`plakd doctor` checks everything else -- plakd home, databases, sidecar, config
+`plakd doctor` checks everything else -- plakd home, databases, Code Mode evaluators, config
 validity, each OAuth credential — with a FIX column for anything wrong:
 
 ```
@@ -219,7 +212,7 @@ Version            OK       available · 0.0.5                            —
 Home               OK       available · /home/you/.plak                  —
 Config             OK       valid · /home/you/.plak/config.toml          —
 Product db         OK       available · /home/you/.plak/state/r28.e39.p40/product.sqlite3 —
-Composition host   OK       included · not required by the selected …    —
+Composition host   OK       included · in-process djs (JavaScript) and … —
 Oauth codex        OK       ready · generation 13 · record 22h old …     —
 
 Result: 20 passed · 0 warnings · 0 failures
@@ -249,8 +242,9 @@ plakd run --account codex --model gpt-5.6-luna --effort low -- 'summarise src/'
 default, the catalog row decides.
 
 > Agents run with full coding tools and no approval gates, in your current
-> directory. Process tools are worker-isolated, not workspace-isolated. If you
-> want a real boundary, run plakd in a container or a VM.
+> directory. Process tools and Code Mode cells are not isolated from your
+> workspace or the host; the in-process evaluators bound resources only. If
+> you want a real boundary, run plakd in a container or a VM.
 
 ## Connect your client
 

@@ -51,7 +51,7 @@ results from it establish GNU/Linux behavior only.
 Publication and Rust nameability do not confer support. L0 has supported
 Rust inventories; published-internal packages only complete the registry
 cohort. Repository-only packages do not publish to crates.io. The product,
-host libraries and evaluator workers are repository-only and retain their
+host libraries are repository-only and retain their
 release artifact roles; test packages do not enter production. Retired
 packages are not yanked. No retired `plak` alias or shim ships.
 
@@ -60,7 +60,7 @@ grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
 metadata/lints and depends on no workspace crate. The facade's private
 composition compiler may use packs; its prompt module depends on neither
-packs nor composition. Product selection and sidecar location stay in the
+packs nor composition. Product selection stays in the
 product. The facade re-exports no host
 authority. The host layer includes protocol contracts and `plakd-core`,
 which owns hosted execution, workspaces, orchestration and the tree store.
@@ -124,8 +124,9 @@ Features are additive; add a feature only for an independently useful
 capability or cost boundary. Build flags do not change serialized
 capability vocabulary or supply account readiness. Hosted owns route
 metadata; plakd adds presentation and operator probes. Native routes do
-not imply composition. Composition witnesses link no provider, credential
-or interpreter; sidecars retain evaluator engines. The neutral named-state
+not imply composition. Composition witnesses link no provider or credential;
+the `codemode` feature links the in-process evaluator engines, which also
+build for `wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
 implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
@@ -177,9 +178,9 @@ carry codecs do not authorize store/runtime mutation. The pinned public
 names and exceptions live in the checker; see [05 §2.4](05-testing-and-evidence.md#derived-pins-and-fixtures)
 for regeneration.
 
-To count linkage evidence, prove each engine's symbols only in its own
-worker and all three artifact digests distinct. Ignore adapter names;
-missing or stale artifacts, or an unreadable symbol listing, are not proof.
+To count linkage evidence, check the release `plakd` symbols against the
+engine markers in `tools/gate/check_workspace.py`. Missing or stale
+artifacts, or an unreadable symbol listing, are not proof.
 Inspect the release selection, not all-features test output.
 
 ### 4.1 The `maintainer` feature
@@ -222,17 +223,17 @@ resume install/check the same prerequisites, including the appropriate targets.
 
 ### 6.1 Cargo-native product build
 
-Build parent and both workers in separate locked Cargo invocations with
-the same target/profile/output directory, product features only on the
-parent. A bare build is incomplete and never installs. No build script
-invokes Cargo or downloads dependencies. Use separate target dirs for
-simultaneous worktrees and a stable compiler-cache scratch root.
+Build `plakd`, the product's only executable, in one locked Cargo
+invocation with product features; the Code Mode evaluators are linked into
+it in process. No build script invokes Cargo or downloads dependencies.
+Use separate target dirs for simultaneous worktrees and a stable
+compiler-cache scratch root.
 
 Shipping install/artifact recipes require a clean Git tree, derive revision
 only from Git, recheck it before emission, remap physical Rust/native
 paths, reject ambient `RUSTFLAGS` and scan stripped artifacts. Staging
 allows clean linked worktrees; source install does not. Prove linkage on
-raw symbols before stripping copies; no worker-skipping build qualifies.
+raw symbols before stripping copies.
 Ordinary dev builds and maintainer install select maintainer; the shipping
 and parent-only profiling resolutions use product defaults. Cargo owns
 profile options and their symbol/size trade-offs.
@@ -255,24 +256,22 @@ the staged build validates config, imports and rehearses separately.
 Missing workspace refuses, not cwd fallback. Only isolated-home missing
 credential/acceptance evidence permits explicitly partial success.
 Never copy credentials, XDG subscription state, holder locks or logs;
-validate non-secret inputs and reject links/special files. Historical
-workers are checked at recorded physical paths. Busy exports retry only
-for admitted idle-wait categories via fresh backups; staging/backup
+validate non-secret inputs and reject links/special files. Busy exports
+retry only for admitted idle-wait categories via fresh backups; staging/backup
 failures are categorical and bounded. A detached wait requires private
 exclusive logging. Optional install follows passing rehearsal and
 disposal of copies; no live state or serving process is changed.
 
-Snapshots are immutable and content-addressed by all three digests.
-Workers have independent canonical content addresses, unchanged across
-parent-only rebuilds. Verify owned non-writable-by-others physical
-ancestors, owner-only digest directories, and exact bytes/modes; refuse
+Snapshots are immutable and content-addressed by their digests. Verify
+owned non-writable-by-others physical ancestors, owner-only digest
+directories, and exact bytes/modes; refuse
 unsafe entries, symlinked digest dirs or overwrite. Staged publish is
 atomic; identical concurrent installs retain one copy. Move only owned
 links into recognized roots, repairing but not creating Cargo links
 where applicable. Service units name the stable link, never a snapshot;
 unit installation is separate and does not start/enable it (02 §4.6).
-New bindings use an override or physical sibling; exact reopen uses the
-recorded worker. Missing workers refuse. State pruning never removes them.
+Installation removes owned links to retired evaluator executables and
+publishes no separate evaluator files.
 
 The target computes private `binary-id`, state-key and export-version
 markers; a stat match avoids startup hashing, not signature checks.
@@ -280,13 +279,14 @@ No manifest falls back to hashing; the dev cache is stat-fenced and
 written only by state-using commands. State-key/export-version locate a
 retained trusted old producer, not reopen authority for the candidate.
 If none exists, carry/reference creation refuses untouched. No automatic
-pruning: preserve immutable producers, staged history and canonical
-workers required by live sessions, reopen or carry.
+pruning: preserve immutable producers and staged history required by live
+sessions, reopen or carry.
 
 ### Embeddable library build
 
-Select facade capabilities separately from workers. Evaluation is
-sidecar-based, not an in-process facade interpreter.
+Select facade capabilities; `codemode` (implied by `composition`) links the
+in-process evaluator engines. There is no evaluator executable to build or
+ship.
 
 #### Which patch tables a consumer needs
 
@@ -296,9 +296,8 @@ No consumer patch table is required, including Python.
 
 External fixture manifests and examples select only needed public
 features, locked offline and without test support or patches. The
-provider example accepts a key-file path and discovers no credential;
-the sidecar example takes the built worker path and requires durable
-storage for mutating packs. Other examples run offline in the gate.
+provider example accepts a key-file path and discovers no credential.
+Other examples run offline in the gate.
 These do not establish registry publication or binary distribution.
 
 #### Release size and speed qualification
@@ -329,7 +328,7 @@ binding/reopen and store rehearsal if needed); take no session authority,
 start no runner, dispatch no turn. Apply revisions/bootstrap only on
 stopped stores with synced pre-change copies. A declared incompatible
 format cut settles work and uses the retained source to export offline,
-then imports before destination start. Keep both snapshots and sidecars.
+then imports before destination start. Keep both snapshots.
 For product changes use a tested maintainer snapshot and report both IDs;
 advance the paired runner's dedicated stable link before the host stop.
 Ordinary installation does not move it.
@@ -349,16 +348,15 @@ the cohort in dependency order and reuse the already-indexed vendor pin.
 Dev-dependencies between publishable packages are path-only so Cargo
 omits them from the registry manifests. Verify the packaged cohort
 against a local registry overlay before publication.
-The host layer, product binary and evaluator workers are not published to
-the registry. Distribute `plakd` and its matching workers as release
-artifacts through the installer (§6.6).
+The host layer and product binary are not published to the registry.
+Distribute `plakd` as a release artifact through the installer (§6.6).
 
 ### 6.6 Release artifacts and the installer
 
 Package clean tagged revisions only (untagged is rehearsal). A numbered
 RC suffix names the archive, not the executable version. Linux artifacts
 are x86_64 musl without an ELF interpreter; a source GNU install is not
-shipping evidence. Package the three executables, closed manifest and
+shipping evidence. Package the `plakd` executable, closed manifest and
 complete third-party notices/licenses. Deterministic archive metadata
 and target-specific exact wire schema plus checksums bind deployment
 facts; no negotiation. The manifest binds clean revision, release flavor,
@@ -387,13 +385,13 @@ verify checksum and available attestation before installation (explicit
 mirror/skip overrides are not default trust). A legacy archive without
 manifest requires its own installer. Local imports verify a trusted
 manifest and hash the private bootstrap before executing; hashes do not
-authenticate provenance. The native tool verifies platform and all
-three lengths/digests before publishing (§6.1), without Python on the
+authenticate provenance. The native tool verifies platform and the
+executable's length and digest before publishing (§6.1), without Python on the
 installing host. No-link stages only; explicit link revalidates the staged
 snapshot and changes only owned links (download installs leave Cargo
 links alone). No install/link changes a service or paired command link.
-Uninstall validates physical ownership and removes only managed links,
-snapshots and sidecars, never home or credentials.
+Uninstall validates physical ownership and removes only managed links and
+snapshots, never home or credentials.
 
 Fleet orchestration is external and grants no extra platform support.
 Rollback is an operator restart, not automatic restore. A successful reverse
@@ -450,12 +448,15 @@ notices; the allowlist and confidence threshold live in cargo-deny policy.
 
 ### 7.3 Dependency overrides and the Code Mode protocol
 
-No dependency uses a workspace patch or a Git source.
+No dependency uses a workspace patch. The only Git sources are the
+in-process Code Mode engines, djs and micro-monty, each pinned to one
+reviewed revision in the workspace manifest and allowed by the cargo-deny
+policy.
 
-Code Mode uses the reviewed `crates/plakous/vendor/codex-code-mode-protocol` snapshot and the
-local `plakous-js-runtime` rquickjs evaluator, which runs only in the
-`plakous-js-host` sidecar. No upstream Codex remote
-client or official native host binary is part of this execution path.
+Code Mode uses the reviewed `crates/plakous/vendor/codex-code-mode-protocol`
+snapshot and the facade's in-process djs and micro-monty evaluators. No
+upstream Codex remote client or official native host binary is part of this
+execution path.
 
 ### 7.4 What is deliberately not depended on
 
@@ -512,7 +513,7 @@ only as allowed by chapter 05 §1.
 
 Pin the deployed predecessor in `.config/install-predecessor` before
 gating; advance it after the cut to the revision actually deployed, not
-an evidence commit. Build the predecessor's matched host/workers
+an evidence commit. Build the predecessor's host
 with the candidate toolchain and predecessor lockfile. Offline container archive and caches
 must verify source and dependencies even on a hit; require matching
 revision/target/toolchain/recipe/executable digests. Missing input fails.

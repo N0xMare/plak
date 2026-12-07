@@ -24,8 +24,9 @@ when you need an isolation boundary. See the
 ## Install and operate
 
 Supported platforms are Apple Silicon macOS and Linux x86_64 musl. The release
-installer installs the product and matching JavaScript/Python workers under
-`~/.local/lib/plak`, with links in `~/.local/bin`:
+installer installs the single `plakd` executable, with its in-process
+JavaScript and Python evaluators, under `~/.local/lib/plak`, with a link in
+`~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.5/install.sh | PLAK_VERSION=0.0.5 sh
@@ -93,7 +94,7 @@ cargo run --locked -p plakous --example durable_session --features sessions-sqli
 ```
 
 The [embedding guide](docs/user-guide/embedding.md) covers manifests, public
-examples, worker artifacts and lifecycle. Cross-build session transfer uses
+examples, in-process Code Mode evaluators and lifecycle. Cross-build session transfer uses
 the versioned export document, not another build's native stores.
 
 ## Documentation and development
@@ -133,10 +134,10 @@ Third-party material keeps its upstream license:
 
 - OpenAI Codex prompt and code-mode protocol material (Apache-2.0) carries
   its upstream license and attribution.
-- The Python worker embeds micro-monty (`MIT AND PSF-2.0 AND Unicode-3.0`).
-  The release `THIRD-PARTY` inventory records that expression; its license
-  directory includes the upstream notices and the supplemental license texts
-  from `crates/runtimes/py-worker/`.
+- The `plakous` facade links the in-process Code Mode evaluators: micro-monty
+  for Python (`MIT AND PSF-2.0 AND Unicode-3.0`) and djs for JavaScript
+  (`MIT OR Apache-2.0`). The release `THIRD-PARTY` inventory records their
+  license expressions.
 - Excerpts reproduced from the OpenAI Codex CLI (Apache-2.0, Copyright 2025
   OpenAI; license and notice in `crates/plakous/vendor/codex-prompt/`): the `apply_patch`
   grammar and description (`crates/plakous/src/packs/files/codex_patch.rs`,

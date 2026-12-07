@@ -102,12 +102,9 @@ be an absolute path; a relative value is rejected. It holds `config.toml`,
 that a maintainer build always writes that log at `info`. An unparseable
 directive is an error, not a fallback.
 
-`PLAK_JS_HOST` and `PLAK_PY_HOST` are absolute paths to the evaluator sidecars.
-`PLAK_JS_HOST` names `plakous-js-host`, the JavaScript evaluator used by Code
-Mode and js-ptc. `PLAK_PY_HOST` names `plakous-py-host`, the Python cell worker
-used by py-ptc and py-sdk. By default plakd looks only for a sibling of the
-running `plakd` binary; there is no `PATH` search. Each must name an existing
-regular file, or the lookup fails closed. Neither is a credential.
+Code Mode needs no configuration: the JavaScript (djs) and Python
+(micro-monty) evaluators used by Code Mode, js-ptc, py-ptc and py-sdk run
+inside `plakd`, and no environment variable selects or locates them.
 
 ## Idle Auto-Continue
 

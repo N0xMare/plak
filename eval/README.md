@@ -47,7 +47,7 @@ credential is Ready, but Harbor refuses until a login can write provenance.
 ```text
 just harbor bootstrap    # uv sync --project eval
 just harbor check        # zero-inference adapter tests (+ harbor --print-config)
-just harbor build-agent  # Linux plakd + js-host into .plak/installed/<arch>
+just harbor build-agent  # Linux plakd into .plak/installed/<arch>
 just harbor vendor-clis  # versioned prefixes; review and freeze archive bytes below
 just harbor tools        # pinned public ripgrep release for every arm
 just harbor pmux         # Full-cell pmux companions from PMUX_SRC
@@ -57,7 +57,7 @@ just harbor pmux         # Full-cell pmux companions from PMUX_SRC
 architecture. Artifacts live under `.plak/installed/<arch>/`, one tree per
 architecture, and every frozen binary's ELF machine is checked against it.
 Build the agent and companions with these recipes (Debian bookworm images):
-host-built `plakd`, `plakous-js-host` or `pmux*` binaries need a newer glibc
+host-built `plakd` or `pmux*` binaries need a newer glibc
 and fail in Harbor cells. The `linux/aarch64` `plakd` is an eval build target,
 not a supported product platform.
 
@@ -99,9 +99,10 @@ It uses JSON-compatible YAML so offline tools need no YAML parser. Each arm
 records its explicit `composition`. Overrides are
 accepted only for the matching arm of a digest-bound campaign, never for
 default arms, and the observed stderr selection must match its declaration.
-The frozen Plak prefix and every Plak trial include and verify all three
-artifacts: `plakd`, `plakous-js-host`, and `plakous-py-host`. Rebuild the cohort
-before freezing a new campaign; a missing or changed Python worker is refused.
+The frozen Plak prefix and every Plak trial include and verify the single
+`plakd` artifact, whose JavaScript and Python evaluators run in process.
+Rebuild it before freezing a new campaign; a missing or changed `plakd` is
+refused.
 `just harbor test` tests this adapter path without launching a trial. Paid
 calibration and A/B trials remain separate operator actions.
 

@@ -112,7 +112,7 @@ paperwork or source-size quota. Canonical groups:
 | Group | Coverage |
 | --- | --- |
 | static | warning-denied workspace all-features/all-targets clippy; Rust/Python formatting and lint, locked fetch offline-first, structure and feature checks (Mac batch shares those checks with Linux) |
-| builds | plakd default (release) and maintainer resolutions, both sidecars and linkage proof, warnings denied |
+| builds | plakd default (release) and maintainer resolutions and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
 | standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and both Worker example profiles compile with warnings denied; the Node SQL harness runs when its host tools are available |
@@ -224,7 +224,7 @@ correctness.
 | `cargo deny --config .config/deny.toml check advisories bans licenses sources` (`just dev-tools deny`) | Dependencies change. It needs advisory acquisition, so it is not offline |
 | `cargo check --workspace --all-features --all-targets --locked` as an MSRV probe | The MSRV is the toolchain pin, so the ordinary build already is the MSRV build |
 | `python3 tools/perf/check_prod_loc.py` (`just perf density`) | A density question is live. It always exits 0 |
-| `bash tools/perf/perf-smoke.sh --check` (`just perf smoke`) | A performance question is live. Six offline product measurements and four worker timings against this machine's seed row (§2.7); informational |
+| `bash tools/perf/perf-smoke.sh --check` (`just perf smoke`) | A performance question is live. Six offline product measurements against this machine's seed row (§2.7); informational |
 | `cargo bench` for `perf_core`, `perf_project`, `perf_store` | A performance claim needs numbers. There is no portable numeric baseline; every claim carries its emitted host, feature, and toolchain metadata |
 | `cargo nextest run -p plakous-offline-crash-harness` | Process-crash matrices are wanted on demand. Unix only |
 | `just prompts native-compare` | Comparing plakd's prompts against installed vendor CLIs using isolated synthetic credentials and local mock responses |

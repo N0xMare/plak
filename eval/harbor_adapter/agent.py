@@ -33,7 +33,6 @@ from harbor_adapter.arch import (
     resolve_arch,
 )
 from harbor_adapter.arguments import (
-    require_js_host,
     require_composition_override,
     require_prompt_variant,
     require_tuple,
@@ -49,8 +48,6 @@ from harbor_adapter.credentials import (
 from harbor_adapter.tuples import (
     REMOTE_BINARY,
     REMOTE_HOME,
-    REMOTE_JS_HOST,
-    REMOTE_PY_HOST,
     REMOTE_OPENROUTER_KEY,
     REMOTE_XDG,
 )
@@ -85,8 +82,6 @@ class PlakAgent(BaseInstalledAgent):
         self._arch = resolve_arch(kwargs.pop("arch", None))
         root = installed_root(self._arch)
         self._binary_path = Path(kwargs.pop("binary_path", None) or root / "plakd")
-        self._js_host_path = Path(kwargs.pop("js_host_path", None) or root / "plakous-js-host")
-        self._py_host_path = Path(kwargs.pop("py_host_path", None) or root / "plakous-py-host")
         self._account = str(kwargs.pop("account", "codex"))
         self._model = str(kwargs.pop("model", "gpt-5.6-luna"))
         self._effort = str(kwargs.pop("effort", "low"))
@@ -116,22 +111,13 @@ class PlakAgent(BaseInstalledAgent):
                 f"run `just harbor build-agent` with HARBOR_ARCH={self._arch}"
             )
         require_elf_arch(self._binary_path, self._arch, "frozen plak")
-        provenance = require_plak_provenance(
-            self._binary_path, self._js_host_path, self._py_host_path
-        )
-        require_js_host(self._js_host_path)
-        require_elf_arch(self._js_host_path, self._arch, "frozen plakous-js-host")
-        require_elf_arch(self._py_host_path, self._arch, "frozen plakous-py-host")
+        provenance = require_plak_provenance(self._binary_path)
         # Copy once: the digest and upload must refer to the same bytes even if
         # a local build replaces the installed binary during a trial.
         with tempfile.TemporaryDirectory(prefix="plak-harbor-upload-") as directory:
             frozen = Path(directory) / "plakd"
             shutil.copyfile(self._binary_path, frozen)
-            frozen_js = Path(directory) / "plakous-js-host"
-            shutil.copyfile(self._js_host_path, frozen_js)
-            frozen_py = Path(directory) / "plakous-py-host"
-            shutil.copyfile(self._py_host_path, frozen_py)
-            self._artifact = plak_artifact_record(frozen, frozen_js, frozen_py, arch=self._arch)
+            self._artifact = plak_artifact_record(frozen, arch=self._arch)
             if any(
                 entry["sha256"] != provenance["binaries"][name]["sha256"]
                 for name, entry in self._artifact["binaries"].items()
@@ -140,32 +126,17 @@ class PlakAgent(BaseInstalledAgent):
             self._artifact["source"] = provenance["source"]
             self._artifact["build"] = {key: provenance[key] for key in ("features", "toolchain")}
             await environment.upload_file(str(frozen), REMOTE_BINARY)
-            await environment.upload_file(str(frozen_js), REMOTE_JS_HOST)
-            await environment.upload_file(str(frozen_py), REMOTE_PY_HOST)
-        for name, remote in (
-            ("plak", REMOTE_BINARY),
-            ("plakous-js-host", REMOTE_JS_HOST),
-            ("plakous-py-host", REMOTE_PY_HOST),
-        ):
-            entry = self._artifact["binaries"].get(name)
-            if entry:
-                line = shlex.quote(entry["sha256"] + "  " + remote)
-                await self.exec_as_root(
-                    environment, command=f"printf '%s\\n' {line} | sha256sum -c - >/dev/null"
-                )
+        line = shlex.quote(self._artifact["binaries"]["plak"]["sha256"] + "  " + REMOTE_BINARY)
+        await self.exec_as_root(
+            environment, command=f"printf '%s\\n' {line} | sha256sum -c - >/dev/null"
+        )
         await self.exec_as_root(environment, command=f"chmod 0755 {shlex.quote(REMOTE_BINARY)}")
         uploaded = [REMOTE_BINARY, REMOTE_HOME, REMOTE_XDG]
-        await self.exec_as_root(environment, command=f"chmod 0755 {shlex.quote(REMOTE_JS_HOST)}")
-        uploaded.append(REMOTE_JS_HOST)
-        await self.exec_as_root(environment, command=f"chmod 0755 {shlex.quote(REMOTE_PY_HOST)}")
-        uploaded.append(REMOTE_PY_HOST)
         await environment.upload_file(
             str(Path(__file__).with_name("observed_config.py")), "/tmp/plak-observed-config.py"
         )
         await probe_executable(environment, REMOTE_BINARY)
         await probe_run_capabilities(environment, REMOTE_BINARY)
-        await probe_executable(environment, REMOTE_JS_HOST, version_argument=None)
-        await probe_executable(environment, REMOTE_PY_HOST, version_argument=None)
         await self.exec_as_root(
             environment,
             command=(

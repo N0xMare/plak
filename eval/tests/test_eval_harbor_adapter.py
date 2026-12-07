@@ -135,7 +135,6 @@ def _installed_agent_with_harbor_stub(module_name="pmux_agent"):
 
 from harbor_adapter.arguments import (  # noqa: E402
     ArgumentError,
-    require_js_host,
     run_arguments,
     run_env,
     sanitize_extra_env,
@@ -1142,11 +1141,10 @@ class CredentialContractTests(unittest.TestCase):
                 else:
                     os.environ["PLAK_OPENROUTER_KEY_PATH"] = previous
 
-    def test_native_ptc_requires_js_host(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = pathlib.Path(tmp) / "plakous-js-host"
-            with self.assertRaises(ArgumentError):
-                require_js_host(missing)
+    def test_run_env_names_no_evaluator_executables(self) -> None:
+        env = run_env()
+        self.assertNotIn("PLAK_JS_HOST", env)
+        self.assertNotIn("PLAK_PY_HOST", env)
 
 
 class PlanContractTests(unittest.TestCase):
@@ -1562,8 +1560,9 @@ class ConfigurationContractTests(unittest.TestCase):
         self.assertIn("FROM rust:1.100.0-bookworm", dockerfile)
         self.assertNotIn("FROM --platform=", dockerfile)
         self.assertIn("clang mold", dockerfile)
-        self.assertIn("-p plakous-js-runtime --bin plakous-js-host", dockerfile)
-        self.assertNotIn("plakous-js-eval --features embedded", dockerfile)
+        self.assertIn("cargo build --locked -p plakd --features maintainer --release", dockerfile)
+        self.assertEqual(dockerfile.count("cargo build"), 1)
+        self.assertNotIn("plakous-", dockerfile)
         agent = (ROOT / "eval" / "harbor_adapter" / "agent.py").read_text()
         self.assertNotIn("bwrap", agent)
         self.assertIn("subscriptions/compatibility", agent)
@@ -3719,17 +3718,13 @@ class ArtifactIdentityTests(unittest.TestCase):
             record = pmux_artifact_record(bins)
             self.assertIs(record["source"]["dirty"], True)
 
-    def test_plak_record_includes_both_worker_artifacts(self) -> None:
+    def test_plak_record_names_only_the_plakd_artifact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "plak").write_bytes(b"plak")
-            (root / "js").write_bytes(b"js")
-            (root / "py").write_bytes(b"py")
-            record = plak_artifact_record(root / "plak", root / "js", root / "py", arch="amd64")
+            (root / "plakd").write_bytes(b"plak")
+            record = plak_artifact_record(root / "plakd", arch="amd64")
             self.assertEqual(record["harness"], "plak")
-            self.assertEqual(
-                sorted(record["binaries"]), ["plak", "plakous-js-host", "plakous-py-host"]
-            )
+            self.assertEqual(sorted(record["binaries"]), ["plak"])
             self.assertNotIn("source", record)
 
     def test_helpers_read_the_record_back(self) -> None:

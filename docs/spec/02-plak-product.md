@@ -30,7 +30,7 @@ Version and global help identify the package and executable consistently;
 the build label distinguishes release/debug and maintainer builds.
 Build and feature labels are in `bin/plakd/src/build_identity.rs` and
 `bin/plakd/src/product_doctor.rs`. See chapter 06 section 4 for feature support.
-Worker sidecars resolve separately. MCP definitions alone enable no tools.
+Code Mode evaluators are linked in process. MCP definitions alone enable no tools.
 Read-only session show/log/export and carry export need no bound evaluator.
 The product has no in-process terminal UI or clipboard capture.
 
@@ -48,7 +48,7 @@ an image whose identity fields stayed fixed during hashing. Inspection never
 creates the home or writes the cache. On a miss hash once per process with
 bounded memory; unreadable identity is unavailable. The manifest and cache
 are trusted private inputs, not signatures. Immutable maintainer snapshots
-keep a running session on its executable and sidecars across replacement.
+keep a running session on its executable across replacement.
 The package version in telemetry and protocols is unaffected.
 
 ### 1.1 The crate-set rule, from the product side
@@ -499,7 +499,7 @@ not logs, jobs, runner state, telemetry or credentials. Stage private
 self-contained copies outside home/source, including alias checks;
 verify admitted schemas and SQLite quick checks, sync and publish with
 no overwrite. Manifest records key, lengths and SHA-256. Restore both
-offline with matching build and no old sidecars.
+offline with matching build.
 
 Native key `r28.e39.p40` derives from runtime schema, last format cut and
 product generation. A holder-claim format change requires a state-key
@@ -761,7 +761,7 @@ not permission for execution or replay.
 
 **Offline portable migration outside the generation-40 image cut.** Settle
 selected roots, children, submitted work and jobs; stop all source writers.
-Use the retained source build and sidecars. List each local workspace's
+Use the retained source build. List each local workspace's
 roots (opt in to archived ones); export there. Record a paired root's full
 ID on the source machine before stop and export there without contacting
 its runner. Prefixes remain
@@ -2148,8 +2148,9 @@ one canonical id per route (`anthropic`, `claude`, `codex`, `grok`, `openai`,
 `python` and `web-fetch`. This closed vocabulary is also used by capability
 refusals' `available:` list. Account aliases (`chatgpt`, `supergrok`,
 `xai-oauth`) and composition names (`py-ptc`, `py-sdk`) are not entries.
-The list does not imply credentials, model enrolment or a resolved sidecar.
-The hello also reports `python_host` and `python_host_target`.
+The list does not imply credentials or model enrolment. The hello also
+reports `javascript_host`/`python_host` as `in-process` with targets `djs`
+and `micro-monty`.
 
 `hello`, `ready`, `tool`, `error`, `turn`, `turn_lifecycle`, `tree`, `bye`, `model_refusal`, and `recovered` MUST NOT be dropped
 on the sink: they are the lines a client's own state machine depends on.
@@ -3556,7 +3557,7 @@ confirmed loss without terminal is unknown; transient loss is not exit.
 Original daemon exits after obligations and grace.
 Do not skip supported retention generations with live jobs. A
 transferred root cannot reopen/wake in old namespace even after empty
-inventory or daemon restart. Restore exact triple/links/sidecars
+inventory or daemon restart. Restore exact triple/links
 without rolling back stores. Qualify the paired candidate beside the
 incumbent with candidate runner ps: check installed command, revision,
 flavor, protocol, pinned identity and roots. Advance links just before
@@ -4683,7 +4684,7 @@ selected JS/Python projections (chapter 01 section 9.2). Do not claim success
 without returned evidence.
 
 The facade owns local JS and Python PTC (sections 9.2, 9.4-9.7 of chapter 01)
-on engine-free cell clients and explicit sidecars. JS uses async module
+on the in-process djs and micro-monty evaluators. JS uses async module
 source with awaited nested calls and explicit text output. Python
 injects async tools with signatures, structured results, printed text
 and the last expression. A running cell returns an id; wait observes
@@ -5013,9 +5014,8 @@ The row inventory and closed result codes live in
 `bin/plakd/src/product_doctor.rs`.
 
 Report a check name, severity, closed result and actionable remedy when
-applicable. A missing required evaluator is an error; an optional one
-warns. The configured sidecar path or sibling lookup follows chapter
-06 section 6.1. Terminal checks are OK and report an observation without
+applicable. The composition row names the linked in-process evaluators
+and is always included. Terminal checks are OK and report an observation without
 reading or writing the streams.
 
 Help identifies OpenRouter discovery as doctor's only network check.

@@ -105,11 +105,7 @@ def frozen_binaries(root: Path, arch: str, name: str) -> dict:
 
     prefix = Path(".plak/installed") / arch
     if name.startswith("plak-"):
-        return {
-            "plak": str(prefix / "plakd"),
-            "plakous-js-host": str(prefix / "plakous-js-host"),
-            "plakous-py-host": str(prefix / "plakous-py-host"),
-        }
+        return {"plak": str(prefix / "plakd")}
     cli = {
         "codex": "codex",
         "pi-codex-oauth": "pi",
@@ -319,9 +315,7 @@ def generate(root: Path, inventory: dict, *, phase: str, slice_name: str, blocks
             from harbor_adapter.artifact_identity import require_plak_provenance
 
             binary = root / ".plak/installed" / arch / "plakd"
-            provenance = require_plak_provenance(
-                binary, binary.with_name("plakous-js-host"), binary.with_name("plakous-py-host")
-            )
+            provenance = require_plak_provenance(binary)
             if provenance["source"]["commit"] != source:
                 raise PreflightError("Plak must be built at this campaign source commit")
             manifest = str(binary.with_name("plak-build.json"))

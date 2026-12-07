@@ -4070,7 +4070,7 @@ expire them before transfer: a command can finish after the source host
 disconnects but before the successor discovers it. Once nothing is retained,
 the daemon exits under its ordinary idle grace.
 The retention clock never kills running jobs or restarts their existing caps.
-Old immutable executable snapshots and matching sidecars remain available until
+Old immutable executable snapshots remain available until
 explicit operator cleanup, not merely until host Ready or acknowledgement.
 The private owner-floor role and receiver delegation/consumption receipts are
 build-local synced JSON. They add no runtime SQLite schema, checkpoint epoch,
@@ -5417,11 +5417,10 @@ Steer preemption uses the attachment's `supports_yield` contract, not language
 or tool name. JavaScript and Python PTC support yield; the Python SDK does not.
 
 The facade admits zero or one immutable primary composition profile with its
-matching verified JavaScript or Python subprocess artifact. Duplicate or
+matching in-process JavaScript or Python engine artifact. Duplicate or
 replacement bindings, identity mismatch, language switching and fallback MUST
-fail closed. The consumer may discover or distribute the artifact; Plakous
-validates, launches, bridges, terminates and reaps it and retains nested
-dispatch, checkpoint and recovery authority. There is no public
+fail closed. Plakous validates, runs, bridges and stops the engine and retains
+nested dispatch, checkpoint and recovery authority. There is no public
 engine, router or coordinator SPI and no second driver.
 
 The interpreter MUST NOT hold executor, environment, credential, provider,
@@ -5511,8 +5510,8 @@ upstream-only chunk/timing/token metadata is not fabricated. Nonzero process
 exits are still successful tool results with an exit code. Ordinary tool
 failures reject JavaScript promises and raise catchable Python exceptions with
 the committed result's diagnostic text. An uncaught failure fails the cell;
-catching it permits explicit recovery in the same cell. This applies to both
-embedded and sidecar JavaScript, including native Code Mode. A completed outer
+catching it permits explicit recovery in the same cell. This applies to all
+JavaScript cells, including native Code Mode. A completed outer
 cell does not prove every nested tool succeeded, and failure does not roll back
 already committed effects. Driver, protocol, host-loss and
 recovery-authoritative failures retain their existing termination and
@@ -5605,7 +5604,7 @@ All local cell presentations compile through one private facade
 input contracts, catalog style, limits, yield mode, lifecycle, result grammar
 and revisions. The ordered `HostApi` describes namespaces, functions, parameters
 and return shapes; it generates the TypeScript declarations, Python authoring
-signatures and the bounded Python worker bootstrap. The worker receives that
+signatures and the bounded Python bootstrap. The Python session receives that
 bootstrap from the host; it does not generate an independent catalog.
 
 The compiler binds the descriptor's profile, revisions, outer text and
@@ -5630,7 +5629,7 @@ An invalid call still refuses; the three sentinel strings validate on their
 own when there is no active ID to substitute.
 
 The exact grammar, helper and value contract, engine/bridge/host identity,
-absolute verified executable path, limits, policy and environment binding,
+limits, policy and environment binding,
 presentation, and semantic revisions are all frozen before dispatch.
 `yield_control` parks until `wait`.
 
@@ -5654,7 +5653,7 @@ constructor. The facade's `plakous::tools::CellDescriptor` holds an exact
 native/minimal Codex, JavaScript, Python PTC or Python SDK compiler output.
 Converting a typed compiler descriptor into it preserves the v3 identity and
 both projections; it does not admit a different engine. The selected variant
-determines the required worker contract. The enum is exhaustive: adding a
+determines the required engine contract. The enum is exhaustive: adding a
 variant is a deliberate breaking API change, and attachment code matches every
 supported presentation explicitly. There are no per-engine profile-constructor
 aliases.
@@ -5675,27 +5674,34 @@ Harness JavaScript and Python are available across verticals;
 coordinator uses JavaScript for Code Mode and JS PTC and Python for PTC and
 the SDK; the SDK has fresh globals, named state and no wait (Section 9.9).
 
-Bind the worker artifact, engine, protocol and adapter, host identity and
-containment. A worker-contract mismatch refuses reopen as
-`IncompatibleSession` without inference
-(`crates/plakous/src/local_composition/artifact.rs:251`). Use the portable carry
-rules in Section 5.10 and chapter 00. A framing or constructor name is not
-an engine identity. Do not use the official Codex host as an evaluator or
-embed a host executable.
+Bind the engine artifact, engine and its pinned revision, host identity and
+containment. A recorded engine contract this build does not implement,
+including every session recorded by an out-of-process worker, refuses reopen
+as `IncompatibleSession` without inference and is not migrated
+(`contract_changed` in `crates/plakous/src/local_composition/artifact.rs`).
+Use the portable carry rules in Section 5.10 and chapter 00. A constructor
+name is not an engine identity. Do not use the official Codex host as an
+evaluator or embed a host executable.
 
-Hosted and Plak locate workers by environment variable or as a sibling of the
-running binary. The facade instead takes an explicit absolute canonical path
-(`LocalCompositionEngineArtifact::quickjs_worker_v1` or `monty_worker_v1`):
-attachment records a regular file's path and SHA-256, not its provenance, and
-both cell clients re-check the path/hash immediately before spawning. This is
-not an atomic guarantee against replacement between the re-check and OS
-execution. Hosted/product discovery uses `PLAK_JS_HOST` or a sibling
-`plakous-js-host`, and `PLAK_PY_HOST` or a sibling `plakous-py-host`. Discovery
-MUST NOT fetch the official Codex `codex-code-mode-host`, MUST NOT read an
-`@openai/codex` npm layout, and MUST NOT admit `PLAK_CODE_MODE_HOST`. Intel
-macOS and every other unsupported target fail closed. The sidecar MUST NOT
-receive credentials, stores, executors, or driver authority, and killing it MUST
-NOT kill the host process.
+Code Mode runs in process. The facade's `codemode` feature (implied by
+`composition`) owns `plakous::codemode`: djs for JavaScript and TypeScript and
+micro-monty for Python, both pinned to exact source revisions
+(`Language::revision`). Both are pure Rust without unsafe code and MUST build
+for `wasm32-unknown-unknown` with only `codemode` selected. The artifact
+constructors `LocalCompositionEngineArtifact::javascript_v1` and `python_v1`
+take no path; no product or embedder locates, hashes or spawns an evaluator
+executable. A cell MUST NOT receive credentials, stores, executors, or driver
+authority; it reaches the host only through its bound tool calls.
+
+A cell runs in fuel slices. A tool call either completes immediately or
+suspends the cell: `Cell::suspend` encodes the engine snapshot and the open
+requests as `SuspendedCell` bytes, the VM may be dropped, and `Cell::restore`
+followed by the results resumes it, possibly in another process or on another
+target. A snapshot restores only on the engine that wrote it. This is the
+durable form a hosted object keeps across hibernation; the native driver
+keeps the live cell and never restores a snapshot during recovery
+(Section 9.5). Python suspends on a single synchronous call and on an
+`await` or `asyncio.gather` batch.
 
 All four profiles (Codex exact, Codex minimal, product JavaScript and Python
 PTC) use `LocalCompositionAttachment::builder` and the sole
@@ -5708,60 +5714,50 @@ the target class, profile, artifact, host, engine contract and containment at
 attachment. Configuration validation separately binds the selected and
 effective provider configuration.
 
-JavaScript limits cover heap, stack, interrupt cycles, wall time and cell I/O.
-The protocol owns heap and stack (`crates/runtimes/cell/src/protocol.rs:195`);
-the worker owns callback payload, item, pending tool and timer bounds
-(`crates/runtimes/js-runtime/src/embedded.rs:99`). Its engine excludes console,
-WebAssembly and shared-memory concurrency APIs. Timeout, termination and kill
-join cleanup. This is not a whole-process memory bound or OS sandbox. The cell
-client does not link an interpreter. Only the JavaScript worker crate links
-rquickjs.
+The engines bound interpreter heap, fuel and recursion (JavaScript bounds its
+value stack) and capture stdout and stderr; the product bounds are `Limits` in
+`crates/plakous/src/codemode/mod.rs`, and cell output, retained values and
+foreground time are bounded by the cell session. These bounds give no OS
+isolation from the host process: a container or VM is the boundary
+(chapter 04). Termination and stop join cleanup.
 
-The worker checks generated callback payloads before copying or decoding them.
-Event-queue saturation (`crates/runtimes/js-runtime/src/embedded.rs:178`)
-is terminal `HostLost` with a resource-limit
-diagnostic, observable even during a blocked
-response or notification acknowledgement. Cancellation and stop have
-independent atomic control and never block on queue sends.
+Natively, `local_composition` drives each Code Mode session's cell on one
+evaluator thread (`crates/plakous/src/local_composition/cell/`). The thread
+owns the interpreter: a fresh djs VM per JavaScript cell, or one micro-monty
+session whose globals persist across Python cells. Host commands and events
+use bounded queues (`client.rs`): a full command queue fails with a
+resource-limit diagnostic, and the thread waits for event capacity rather than
+drop an event. Cancellation and stop have an independent atomic flag the
+thread reads between fuel slices and never block on queue sends. Stop joins
+the thread within a bounded settle time; a thread that does not finish its
+slice in time or panics is reported as loss, and Drop never blocks. There is
+no evaluator process to spawn, kill or reap.
 
 Stored values are checked before mutation, at prelude and outcome codecs
-in both directions, and before an embedded start queues. Over-depth store
-raises catchable `RangeError` without harming earlier writes or the worker.
-Stored and nested values share the depth bound in
-`crates/runtimes/cell/src/protocol.rs:376`; the typed error reports
-key and depth, choosing the lexically first violation. The facade bounds
-collection before presentation truncation. Empty text parts are dropped
-without failing the cell; unrepresentable media becomes a bounded notice.
+in both directions. Over-depth store
+raises catchable `RangeError` without harming earlier writes or the session.
+Stored and nested values share the depth bound
+`MAX_CELL_VALUE_DEPTH` (`crates/plakous/src/codemode/value.rs`); the typed
+error reports key and depth, choosing the lexically first violation. The
+facade bounds collection before presentation truncation. Empty text parts are
+dropped without failing the cell; unrepresentable media becomes a bounded
+notice. Events name their cell. Over-depth individual nested values are
+refused without losing the session.
 
-Cell protocol frames are length-prefixed JSON, bounded before allocation;
-malformed, oversized or truncated frames are loss. Frame and queue bounds live
-in `crates/runtimes/cell/src/frame.rs` and `crates/runtimes/cell/src/client.rs`.
-Validate the worker Hello revision, engine and adapter before the single
-Configure of the exact limits. The worker sends Hello before initialization. A
-single 30-second post-spawn deadline covers both exchanges, not pre-spawn
-hashing; only test-hooks may shorten it. Failed startup is a typed definite
-refusal with bounded identity diagnostics and matching-worker reinstall advice
-(or retry of an overloaded host). Kill and reap a refused worker or report
-unreaped; no source dispatched. Repeated or wrong Configure is terminal protocol
-loss. Later frames name their cell. Over-depth individual nested values are
-refused without losing the worker. The client owns bounded command/event queues,
-the child and cancellable I/O tasks. Shutdown bounds voluntary and kill/reap
-waits and joins I/O and pump; Drop never writes synchronously to a pipe.
-
-Section 9.7 owns correlated nested delivery. Queue or pipe write is not
-acceptance. Drain already-received frames before reporting loss; queued
+Section 9.7 owns correlated nested delivery. Queue write is not
+acceptance. Drain already-received events before reporting loss; queued
 CellDone outranks later loss, including while a nested responder or notice
 acknowledgement is pending, and is not itself a delivery receipt. A later
-wait or stop cannot relabel forced or unreaped cleanup. Uncertain starts
+wait or stop cannot relabel forced or unjoined cleanup. Uncertain starts
 and resource loss never authorize source replay. Exact reopen refuses an
-incompatible worker contract, including the prior bootstrap framing.
+incompatible engine contract.
 
 JavaScript top-level completion fixes the script result and stored writes: no
 further callbacks, timers, output, writes or requests execute, and a cooperative
 interrupt is then a no-op. Previously issued tools settle through the driver
 before terminal publication, without running promise reactions or asserting
 their success. Cancellation, refusal and loss retain ordinary settlement and
-cleanup. Both hosts make a fresh QuickJS runtime per cell, carrying forward only
+cleanup. Each JavaScript cell gets a fresh djs VM, carrying forward only
 serialized session storage, not old VM jobs. Model instructions continue to say
 unawaited promises are discarded: internal settlement is not observable callback
 output. An acknowledgement for no pending request is a per-result refusal, not
@@ -5795,7 +5791,7 @@ Calls take schema keywords or one argument dictionary; freeform uses arguments.
 Help shows the typed signature. Structured values keep their shapes; text stays
 str. Catchable ToolError is RuntimeError with a host diagnostic cut at a UTF-8
 boundary and marked truncated before raising
-(`crates/runtimes/py-worker/src/codec.rs:128`). Ordinary globals persist. The
+(`crates/plakous/src/codemode/python.rs`). Ordinary globals persist. The
 host generates wrappers over closed callbacks and installs them once before the
 first cell; export names are non-keyword ASCII identifiers outside the private
 prefix. A failed bootstrap fails that cell and loses the generation. Validate
@@ -5803,19 +5799,19 @@ string dictionary keys, encoded argument size and depth before publishing a
 child, bounding expansion before materializing and counting compact JSON without
 a second buffer. Unrepresentable inputs raise inside the cell; the core still
 owns schema and effect admission, including private callbacks. Over-depth output
-raises ToolError, not worker loss.
+raises ToolError, not session loss.
 
 The scheduler requests pending external futures when ready. Delivery proves
 the interpreter received the result, not that Python used it. Guest cancel
 does not release the slot before delivery or cell end; abandoned unwritten
 results get NotObserved before CellDone. Cancellation or loss cannot roll
-back effects or authorize replay. Engine, adapter, protocol, profile and
-presentation are exact identities; the adapter distinguishes releases at
-Hello. A suspended cell resumes only in its worker, never from stored or
-exported VM snapshots. Cross-build transfer uses portable export/carry,
-not migration; incompatible reopen dispatches nothing and supplies that remedy.
+back effects or authorize replay. Engine with its pinned revision, profile
+and presentation are exact identities. Natively a waiting cell resumes only
+in its live session, never from stored or exported VM snapshots. Cross-build
+transfer uses portable export/carry, not migration; incompatible reopen
+dispatches nothing and supplies that remedy.
 
-The Python worker announces Waiting with the suspended futures, validates
+The Python session announces Waiting with the suspended futures, validates
 the complete result batch and resumes once. First print, suspension or
 terminal proves consumption; send each Accepted receipt before forwarding
 that event. Commit each child before sending, and pump delivery receipts
@@ -5826,47 +5822,42 @@ cancellation; no unconfirmed delivery authorizes replay.
 
 Cells run between observations. Wait drains unread output and retires an
 observed terminal; unknown or retired ID returns Missing. Termination of a
-running cell costs the generation; buffered terminal is unchanged. Worker
-shutdown escalates from timed voluntary wait to kill, keeping the original
-receipt; an unreaped or request-bound kill never later certifies Joined.
+running cell costs the generation; buffered terminal is unchanged. Evaluator
+shutdown stops the thread and joins it within the settle bound, keeping the
+original receipt; an unjoined or request-bound stop never later certifies
+Joined.
 
 Python execute returns terminal or yield in its observation window. Show
 stdout and the last non-None expression as applicable, with bounded str
 rendering, huge-int protection and explicit truncation. Stdout and stderr
 share one ordered callback stream. Result limits apply to the encoded
-single-frame protocol and aggregate nested output.
+cell result and aggregate nested output.
 
 Uncaught exceptions are definite cell failures with bounded CPython-shaped
 traceback, path-free generation-local cell number and await line. SDK reset
 does not restart numbering. Filter only generated prelude frames from
 engine reports; a missing-await hint changes neither str nor args.
-An engine panic or other unresolved protocol violation is host loss;
+An engine panic or other unresolved session violation is host loss;
 stop/join/reset the generation with its typed reason before new source,
 never replaying old source.
 
-The restricted-environment Python subprocess is a bounded worker, not an
-OS sandbox (chapter 04 Section 7). Charged heap exhaustion is catchable
-MemoryError and keeps the generation; native allocation backstop abort
-is host loss, not a Python exception or system memory limit. Object and
-recursion bounds also apply. A compute segment ends at the next nested
-request, wait or terminal; crossing its bound kills the worker. Suspension
-spends no compute time, and batch resumption starts a new segment. There
-is no independent per-cell, external-wait or lifetime clock; ordinary
-operation deadlines and model-round caps still bind. Cancel and shutdown
-use the joined ladder; unreaped generation is Lost and never replays.
+The in-process Python session is bounded, not an OS sandbox (chapter 04
+Section 7). Charged heap exhaustion is catchable MemoryError and keeps the
+generation; `RecursionError` bounds frame depth. Suspension spends no fuel.
+There is no independent per-cell, external-wait or lifetime clock; ordinary
+operation deadlines and model-round caps still bind. Cancel and shutdown use
+the joined ladder; an unjoined generation is Lost and never replays.
 `PythonPtcLimitsV1` (revision `plakous.python-ptc-limits.v2`) states only
 enforced bounds, with values in
 `crates/plakous/src/composition/cell/presentation/python.rs:66`.
-The Python worker sets the 656 MiB allocator backstop in
-`crates/runtimes/py-worker/src/main.rs:23`, the recursion limit of 1000 in
-`crates/runtimes/py-worker/src/cell.rs:203` and the 32 KiB traceback bound in
-`crates/runtimes/py-worker/src/cell.rs:27`. Bootstrap bounds are in
-`crates/plakous/src/composition/cell/render_py.rs`.
+The engine heap and recursion bounds are `Limits::PYTHON` and the traceback
+and argument bounds are in `crates/plakous/src/codemode/python.rs`. Bootstrap
+bounds are in `crates/plakous/src/composition/cell/render_py.rs`.
 
 ### 9.5 Cell lifetime and the `CompositionChild` record
 
-Final product host shutdown also seals worker starts and attempts to reap
-workers still owned by the process (chapter 02 Section 4.6).
+Final product host shutdown also seals evaluator starts and stops and joins
+evaluator threads still owned by the process (chapter 02 Section 4.6).
 
 Native `wait`, `wait_js` and `wait_py` default to 10 seconds and clamp whole
 nonnegative `yield_time_ms` to 600,000 ms before validation.
@@ -5890,7 +5881,7 @@ running ID and no synthetic output; the evaluator keeps unread output and
 buffered terminal even if an observation is dropped. The sole driver still
 owns admission and settlement; commit child outcomes with the LocatorBound
 outer result. Crash abandons the vanished cell, never replaying source or
-known effects. Yielded roots and children require exact worker binding.
+known effects. Yielded roots and children require exact engine binding.
 
 Each agent incarnation has at most one live interpreter and one active
 cell, isolated from every other root or child. It can persist across cells,
@@ -5911,7 +5902,7 @@ identities; ordered requests and committed outcomes; and cleanup state. The L0
 which nested children were requested and what was committed. It is **not**
 replay-complete for the interpreter. No quiescent terminal checkpoint is
 published until the evaluation, every nested child, wait,
-cancellation, cell and session actor, and owned host-process cleanup have
+cancellation, cell and session actor, and evaluator thread cleanup have
 joined.
 
 ### 9.6 The provider-visible projection
@@ -6061,7 +6052,7 @@ text-read observation.
 `PythonHarnessSdkV1::compile` uses the same cell compiler and v3 identity
 recipe as the other presentations. Its exhaustive `CellDescriptor` variant
 is `PythonHarnessSdkV1`; `LocalCompositionProfile::cell` selects the Python
-worker contract. The SDK has one ordinary structured outer tool, `run_py`,
+engine contract. The SDK has one ordinary structured outer tool, `run_py`,
 with exactly one `code` string (nonempty, at most 256 KiB UTF-8). It has no
 wait tool, no result channel and no topology tools. Its runtime contract has
 `supports_yield = false`, lifecycle `AgentIncarnationPersistent` and result
@@ -7487,11 +7478,11 @@ not topology. Child prompts and pins stay outside L0.
 
 `crates/plakous/Cargo.toml` owns features; defaults are empty. Auth foundations
 imply no provider. The default native compiler links pinned Codex renderers,
-not cell client or interpreters. Composition adds the cell client, not
-auth, transport or interpreters. Python PTC and SDK need composition-python
-or refuse typed invalid input; both use the same typed CellDescriptor path,
-not per-language constructors or identity accessors. Interpreters live
-in workers. CodeModeOnly cannot run without an explicit evaluator.
+not interpreters. `codemode` adds the in-process engines alone; composition
+implies it and adds the attachment, not auth or transport. Python PTC and
+SDK need composition-python or refuse typed invalid input; both use the same
+typed CellDescriptor path, not per-language constructors or identity
+accessors. CodeModeOnly cannot run without an attached evaluator.
 
 Independent native features select their provider, not API export or
 other tool features. Status, notice, login and frozen model vocabulary

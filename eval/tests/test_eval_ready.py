@@ -280,9 +280,7 @@ class BuilderTests(unittest.TestCase):
         )
         plan['arms'] = {'plak-codex': plan['arms']['a'], 'plak-codex-aa': plan['arms']['b']}
         for arm in plan['arms'].values():
-            arm['binaries'] = {
-                name: 'b' * 64 for name in ('plak', 'plakous-js-host', 'plakous-py-host')
-            }
+            arm['binaries'] = {'plak': 'b' * 64}
             arm['resolved_composition'] = 'direct'
         self.assertEqual(validate_campaign(plan), [])
         plan['arms']['plak-codex-aa']['binaries']['plak'] = 'e' * 64
