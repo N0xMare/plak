@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::home::paths::{PlakPaths, SecretShelf};
 use crate::hosted::account::{AccountRef, Vertical};
 
-mod private_read;
+use plakd_runner::private_read;
 
 const MAX_API_KEY_BYTES: usize = 16 * 1024;
 
@@ -257,7 +257,7 @@ fn refuse_env_override(account: &str) -> Result<(), String> {
 }
 
 fn read_api_key_file(paths: &PlakPaths, path: &Path) -> Result<Option<String>, String> {
-    let Some(directory) = private_read::directory(paths, &paths.secrets_dir())? else {
+    let Some(directory) = private_read::directory(paths.home(), &paths.secrets_dir())? else {
         return Ok(None);
     };
     let name = path.file_name().ok_or("API key file has no name")?;
@@ -353,23 +353,7 @@ fn random_staging_path(path: &Path) -> Result<PathBuf, String> {
     Ok(path.with_file_name(format!(".{name}.{suffix}.tmp")))
 }
 
-/// One named secret's value: zeroized on drop, never cloned or serialized,
-/// and redacted in `Debug`.
-pub struct NamedSecret(zeroize::Zeroizing<String>);
-
-impl NamedSecret {
-    /// Borrows the value for the shortest practical scope.
-    #[must_use]
-    pub fn expose_secret(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl std::fmt::Debug for NamedSecret {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("NamedSecret(<redacted>)")
-    }
-}
+pub use plakd_runner::private_read::{MAX_NAMED_SECRET_BYTES, NamedSecret, validate_secret_name};
 
 /// The named-secret store as hosting reads it: each MCP server spawn asks
 /// for the secrets its definition names.
@@ -405,26 +389,6 @@ impl crate::hosted::mcp_binding::NamedSecrets for ProductNamedSecrets {
                 crate::hosted::mcp_binding::NamedSecretValue::new(secret.expose_secret().to_owned())
             }),
         )
-    }
-}
-
-/// Byte bound on one named secret value.
-pub const MAX_NAMED_SECRET_BYTES: usize = 16 * 1024;
-
-/// A named secret's name: `[a-z][a-z0-9-]{0,31}`. Configuration names a
-/// secret by this, never by its value.
-pub fn validate_secret_name(name: &str) -> Result<(), String> {
-    let valid = (1..=32).contains(&name.len())
-        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-    if valid {
-        Ok(())
-    } else {
-        Err(format!(
-            "secret name {name:?} must match [a-z][a-z0-9-]{{0,31}}"
-        ))
     }
 }
 
@@ -612,7 +576,8 @@ pub fn read_shelf_secret(
     if matches!(shelf, SecretShelf::Api(vertical) if !vertical.is_api()) {
         return Err("subscription accounts do not have API key shelves".into());
     }
-    let Some(directory) = private_read::directory(paths, &paths.secret_shelf_dir(shelf))? else {
+    let Some(directory) = private_read::directory(paths.home(), &paths.secret_shelf_dir(shelf))?
+    else {
         return Ok(None);
     };
     private_read::read(&directory, std::ffi::OsStr::new(&format!("{name}.secret")))

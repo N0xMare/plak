@@ -1,7 +1,7 @@
 # Orchestration
 
-`plakd-core` owns hosted orchestration, workspace operations and the tree
-store. Tree and product session records share the product store (section 14).
+`plakd-core` owns hosted orchestration and the tree store; the workspace
+operations it drives live in `plakd-runner`. Tree and product session records share the product store (section 14).
 The `plakd` shell supplies product policy, configuration, credentials and
 wire presentation. The hosted root and children use the shared runtime
 through the `plakous` facade: its `agent` and `sessions` modules supply the

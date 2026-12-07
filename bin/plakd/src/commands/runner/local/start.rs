@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::super::dial::children::{launcher_output, launcher_status};
-use super::{LocalRunnerHome, PlakPaths};
+use super::PlakPaths;
 
 const DETACHED_LAUNCH: &str = "__runner-detach";
 const DETACHED_WAIT: &str = "__runner-wait";
@@ -32,7 +32,7 @@ impl Starter {
     pub(super) async fn start(
         &mut self,
         paths: &PlakPaths,
-        home: &LocalRunnerHome,
+        home: &super::super::home::LocalRunnerHome,
     ) -> io::Result<()> {
         if self.requested
             || self
@@ -106,7 +106,7 @@ async fn managed_start(paths: &PlakPaths) {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let build = LocalRunnerHome::build_key();
+    let build = plakous::runner::daemon::triple_key(&super::super::version());
     let unit = format!("plak-runner-{hash}-{build}");
     let Ok(executable) = std::env::current_exe() else {
         return;
@@ -140,7 +140,10 @@ async fn managed_start(paths: &PlakPaths) {
     let _ = tokio::time::timeout(Duration::from_secs(1), launcher_status(&mut manager)).await;
 }
 
-async fn detached_start(paths: &PlakPaths, home: &LocalRunnerHome) -> io::Result<()> {
+async fn detached_start(
+    paths: &PlakPaths,
+    home: &super::super::home::LocalRunnerHome,
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let executable = std::env::current_exe()?;
     let log = std::fs::OpenOptions::new()

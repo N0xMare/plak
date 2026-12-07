@@ -11,7 +11,7 @@ use plakous::tools::{
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) fn runner_serving(
+pub fn runner_serving(
     runtime: &tokio::runtime::Runtime,
     workspace: &Path,
     login_home: Option<&Path>,
@@ -20,7 +20,7 @@ pub(crate) fn runner_serving(
     let admits: Arc<dyn Fn(&Path) -> bool + Send + Sync> =
         Arc::new(move |path: &Path| path.is_absolute() && path.starts_with(&admitted));
     let extension = super::runner_extension(
-        crate::orchestration::remote_vcs::vcs_runner_extension(admits.clone(), None),
+        crate::remote_vcs::vcs_runner_extension(admits.clone(), None),
         admits,
         login_home.map(Path::to_path_buf),
     );
@@ -66,7 +66,7 @@ pub(crate) fn runner_serving(
     )
 }
 
-pub(crate) fn write_skill(root: &Path, name: &str) {
+pub fn write_skill(root: &Path, name: &str) {
     let directory = root.join(".agents/skills").join(name);
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(

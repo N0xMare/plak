@@ -727,7 +727,7 @@ pub(super) fn jj_snapshot(path: &Path) -> Result<VcsSnapshot, VcsError> {
 
 /// Whether the immutable candidate is an ancestor of the copy's working-copy
 /// commit.
-pub(crate) fn jj_copy_is_over_candidate(
+pub fn jj_copy_is_over_candidate(
     launch: &Path,
     agent_id: &str,
     candidate: &VcsSnapshot,
@@ -744,7 +744,7 @@ pub(crate) fn jj_copy_is_over_candidate(
 }
 
 /// Compares the copy's recorded working files against the minted base tree.
-pub(crate) fn jj_diverged_from_base(
+pub fn jj_diverged_from_base(
     path: &Path,
     base_change_id: Option<&str>,
     base_commit: &str,

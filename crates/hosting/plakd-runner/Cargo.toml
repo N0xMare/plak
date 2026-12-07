@@ -1,0 +1,58 @@
+[package]
+name = "plakd-runner"
+publish = false
+description = "Internal runner-machine side of plakd: the runner home, daemon, edge uplink and VCS workspaces"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["agent", "runner", "workspace", "vcs"]
+categories = ["development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "host"
+class = "repository-only"
+neutral = false
+
+[dependencies]
+# Only the native runner: no provider, credential, Code Mode or session store
+# crate reaches a runner machine.
+plakous = { workspace = true, features = ["runner"] }
+plakous-host-protocol.workspace = true
+base64.workspace = true
+futures-util = { workspace = true, features = ["std", "sink"] }
+ring.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+# The edge carrier and its separate relay-facing TLS connection.
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+# Keep the library's bounded Upgrade parser and response validation. Its
+# older digest dependency implements the public RFC 6455 accept challenge;
+# endpoint authentication and record protection are separate in rustls.
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+toml.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+webpki-roots.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tungstenite.workspace = true
+
+[features]
+# Real-`git`/`jj` repository fixtures for the crates whose tests drive a copy.
+test-support = []
+
+[lints]
+workspace = true

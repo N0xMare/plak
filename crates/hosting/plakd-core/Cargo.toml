@@ -38,6 +38,7 @@ plakous = { workspace = true, features = [
     "web-fetch", "xai",
 ] }
 plakous-image = { workspace = true, features = ["normalize"] }
+plakd-runner.workspace = true
 nix = { workspace = true, features = ["signal"] }
 rusqlite = { workspace = true, features = ["backup", "hooks"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "system", "termios", "time"] }
@@ -58,6 +59,7 @@ futures-util = { workspace = true, features = ["std"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+plakd-runner = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 plakous = { workspace = true, features = ["test-support"] }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
@@ -74,7 +76,7 @@ proptest = { workspace = true, features = ["std"] }
 
 [features]
 maintainer = []
-test-support = ["plakous/test-support", "plakous-host-protocol/test-support"]
+test-support = ["plakous/test-support", "plakous-host-protocol/test-support", "plakd-runner/test-support"]
 
 [lints]
 workspace = true

@@ -19,29 +19,6 @@ fn isolated_test_homes_resolve_symlinked_roots_and_remain_distinct() {
 }
 
 #[test]
-fn resolve_xdg_state_home_matrix_rejects_relative_roots_and_handles_empty_values() {
-    assert_eq!(
-        resolve_xdg_state_home(Some(OsStr::new("/state")), None).unwrap(),
-        PathBuf::from("/state")
-    );
-    assert_eq!(
-        resolve_xdg_state_home(None, Some(OsStr::new("/home/user"))).unwrap(),
-        PathBuf::from("/home/user/.local/state")
-    );
-    assert_eq!(
-        resolve_xdg_state_home(Some(OsStr::new("")), Some(OsStr::new("/home/user"))).unwrap(),
-        PathBuf::from("/home/user/.local/state")
-    );
-    assert!(resolve_xdg_state_home(Some(OsStr::new("relative-state")), None).is_err());
-    assert!(resolve_xdg_state_home(None, Some(OsStr::new("relative-home"))).is_err());
-    assert!(
-        resolve_xdg_state_home(Some(OsStr::new("")), Some(OsStr::new("relative-home"))).is_err()
-    );
-    assert!(resolve_xdg_state_home(Some(OsStr::new("")), Some(OsStr::new(""))).is_err());
-    assert!(resolve_xdg_state_home(None, None).is_err());
-}
-
-#[test]
 fn project_discovery_finds_the_nearest_configuration_home() {
     let root = tempfile::tempdir().unwrap();
     let stop = Some(root.path());

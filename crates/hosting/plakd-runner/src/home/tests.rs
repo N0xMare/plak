@@ -3,7 +3,7 @@ use std::sync::{Arc, Barrier};
 use super::*;
 
 const RACE_HOME: &str = "PLAK_TEST_HOST_ID_RACE_HOME";
-const RACE_CHILD: &str = "commands::runner::home::tests::host_id_race_child";
+const RACE_CHILD: &str = "home::tests::host_id_race_child";
 
 /// The second process of the race: waits for the go file, then makes or
 /// reads the home's host id and prints it.
@@ -17,7 +17,7 @@ fn host_id_race_child() {
     while !home.join("go").exists() && std::time::Instant::now() < deadline {
         std::thread::yield_now();
     }
-    let id = host_id(&PlakPaths::explicit(home)).unwrap();
+    let id = host_id(&home).unwrap();
     println!("host-id={id}");
 }
 
@@ -49,7 +49,7 @@ fn racing_first_uses_agree_on_one_host_id() {
                 let (start, home) = (Arc::clone(&start), home.clone());
                 std::thread::spawn(move || {
                     start.wait();
-                    host_id(&PlakPaths::explicit(home))
+                    host_id(&home)
                 })
             })
             .collect();

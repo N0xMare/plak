@@ -15,8 +15,11 @@ and higher host-layer crates, owns product policy and wire UX, and has no
 second runtime. No application client or UI is shipped here. Wire DTOs belong
 in `plakd-wire-types`; product handlers, settings, credential resolution and
 the product and telemetry stores belong to the shell. Its repository-only
-`plakd-core` dependency (under `crates/hosting/`) owns hosted, workspace and
+`plakd-core` dependency (under `crates/hosting/`) owns hosted and
 orchestration modules, including the tree store, with no supported Rust API.
+The repository-only `plakd-runner` host crate owns the runner machine: its
+home, daemon, edge uplink and `git`/`jj` workspaces. `bin/plak-runner` is the
+standalone runner binary over it, with no provider or Code Mode crate.
 
 ## Dev
 

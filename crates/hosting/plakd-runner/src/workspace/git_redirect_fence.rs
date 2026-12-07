@@ -24,13 +24,13 @@ const JJ_SHIM_NAME: &str = "jj";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg(test)]
-pub(crate) struct GitRedirectDenied {
-    pub(crate) detail: String,
+pub struct GitRedirectDenied {
+    pub detail: String,
 }
 
 /// Admit a `git` invocation whose working tree must stay on `allowed_root`.
 #[cfg(test)]
-pub(crate) fn admit_git_invocation(
+pub fn admit_git_invocation(
     allowed_root: &Path,
     cwd: &Path,
     args: &[impl AsRef<OsStr>],
@@ -98,7 +98,7 @@ pub fn is_minted_jj_copy(path: &Path) -> bool {
 }
 
 /// Writes `{copy}/.plak/bin/git` so process PATH can intercept basename `git`.
-pub(crate) fn install(copy: &Path) -> Result<PathBuf, String> {
+pub fn install(copy: &Path) -> Result<PathBuf, String> {
     let copy = canonicalize_or_normalize(copy);
     let bin = copy.join(FENCE_BIN);
     std::fs::create_dir_all(&bin).map_err(|error| format!("git fence bin: {error}"))?;
@@ -155,7 +155,7 @@ pub fn install_for_copy(copy: &Path, base: Option<&str>) -> Result<PathBuf, Stri
 }
 
 /// Writes `{copy}/.plak/bin/jj` so process PATH can intercept basename `jj`.
-pub(crate) fn install_jj(copy: &Path, base: &str) -> Result<PathBuf, String> {
+pub fn install_jj(copy: &Path, base: &str) -> Result<PathBuf, String> {
     if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("jj copy base is not an exact commit identity".into());
     }
@@ -202,7 +202,7 @@ fn jj_fence_body(copy: &Path, base: &str) -> String {
 
 /// An ignored directory is exempt only if every leaf is an exact minted fence.
 /// Never follow links or exempt user content merely because it is under .plak.
-pub(crate) fn ignored_path_is_managed(copy: &Path, relative: &Path, base: Option<&str>) -> bool {
+pub fn ignored_path_is_managed(copy: &Path, relative: &Path, base: Option<&str>) -> bool {
     let bin = Path::new(FENCE_BIN);
     let Some(root) = bin.parent() else {
         return false;
@@ -249,7 +249,7 @@ pub(crate) fn ignored_path_is_managed(copy: &Path, relative: &Path, base: Option
 /// backend should prepend that directory to PATH.
 #[must_use]
 #[cfg(test)]
-pub(crate) fn shim_present(root: &Path) -> bool {
+pub fn shim_present(root: &Path) -> bool {
     let bin = root.join(FENCE_BIN);
     bin.join(GIT_SHIM_NAME).is_file() || bin.join(JJ_SHIM_NAME).is_file()
 }
@@ -487,7 +487,7 @@ fn sh_single_quote(value: &str) -> String {
 
 /// The real `jj`: `PLAK_TEST_JJ` when set, else `jj`, found on `PATH` outside
 /// any fence directory unless it is already a path.
-pub(crate) fn discover_real_jj() -> Result<PathBuf, String> {
+pub fn discover_real_jj() -> Result<PathBuf, String> {
     let name = std::env::var_os("PLAK_TEST_JJ")
         .filter(|name| !name.is_empty())
         .map_or_else(|| PathBuf::from("jj"), PathBuf::from);

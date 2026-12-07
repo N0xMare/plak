@@ -21,7 +21,7 @@ const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-pub(crate) fn public_key(value: &str) -> io::Result<Vec<u8>> {
+pub fn public_key(value: &str) -> io::Result<Vec<u8>> {
     if value.len() != 59 {
         return Err(invalid());
     }

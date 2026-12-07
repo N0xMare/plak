@@ -194,6 +194,12 @@ impl From<ReadFailure> for CliFailure {
     }
 }
 
+impl From<plakd_runner::Failure> for CliFailure {
+    fn from(failure: plakd_runner::Failure) -> Self {
+        Self::new(failure.message())
+    }
+}
+
 impl From<crate::hosted::session_store::RecordStoreError> for CliFailure {
     fn from(error: crate::hosted::session_store::RecordStoreError) -> Self {
         let refusal = error.refusal();

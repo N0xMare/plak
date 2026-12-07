@@ -18,15 +18,16 @@ use plakous::tools::runner::{
 };
 use serde_json::{Value, json};
 
-#[cfg(test)]
-pub(crate) mod test_kit;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "workspace-only test fixture")]
+pub mod test_kit;
 
 #[cfg(test)]
 mod tests;
 
 /// Reader of this node's workspace authority. Global sources use a separate
 /// explicit host reader, never a path-prefix exception in this one.
-pub(crate) fn instruction_reader(
+pub fn instruction_reader(
     runner: Option<&plakous::runner::RunnerServices>,
 ) -> Arc<dyn InstructionSourceReader> {
     match runner {
@@ -38,7 +39,7 @@ pub(crate) fn instruction_reader(
     }
 }
 
-pub(crate) fn user_skill_home(
+pub fn user_skill_home(
     runner: &plakous::runner::RunnerServices,
 ) -> Result<Option<PathBuf>, SourceReadError> {
     let reader = RunnerInstructionSourceReader {
@@ -308,7 +309,7 @@ impl InstructionSourceReader for RunnerInstructionSourceReader {
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_runner_extension() -> Arc<dyn RunnerExtension> {
     runner_extension(
-        crate::orchestration::remote_vcs::vcs_runner_extension(Arc::new(|_| true), None),
+        crate::remote_vcs::vcs_runner_extension(Arc::new(|_| true), None),
         Arc::new(|_| true),
         None,
     )

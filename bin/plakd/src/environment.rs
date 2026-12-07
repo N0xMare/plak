@@ -14,29 +14,11 @@ pub(crate) fn test_runner_detached() -> bool {
     std::env::var_os("PLAK_TEST_RUNNER_DETACHED").as_deref() == Some(std::ffi::OsStr::new("1"))
 }
 
-/// This process's `PATH`, when set and valid text.
-pub(crate) fn inherited_path() -> Option<String> {
-    std::env::var_os("PATH").and_then(|value| value.into_string().ok())
-}
-
-/// This process's `HOME`, when set and valid text.
-pub(crate) fn inherited_home() -> Option<String> {
-    std::env::var_os("HOME").and_then(|value| value.into_string().ok())
-}
-
-/// The operator's hosted channel cap for `runner connect-edge`, unparsed.
-pub(crate) fn runner_edge_channels() -> Option<std::ffi::OsString> {
-    std::env::var_os("PLAK_RUNNER_EDGE_CHANNELS")
-}
-
 pub(crate) fn cargo_home() -> Option<std::ffi::OsString> {
     std::env::var_os("CARGO_HOME")
 }
 
-/// Runner-local account name, used only if passwd lookup is unavailable.
-pub(crate) fn inherited_user() -> Option<String> {
-    std::env::var_os("USER").and_then(|value| value.into_string().ok())
-}
+pub(crate) use plakd_runner::{inherited_home, inherited_path};
 
 /// Only the transport variables needed to reach the caller's user manager.
 #[cfg(not(target_os = "macos"))]
@@ -124,13 +106,6 @@ pub(crate) mod host {
         .filter(|name| std::env::var_os(name).is_some())
         .collect()
     }
-}
-
-/// The user's login shell, when `SHELL` names an absolute path.
-pub(crate) fn login_shell() -> Option<String> {
-    std::env::var_os("SHELL")
-        .and_then(|value| value.into_string().ok())
-        .filter(|shell| shell.starts_with('/'))
 }
 
 /// `XDG_RUNTIME_DIR` when the process has one.

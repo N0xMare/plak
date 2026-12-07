@@ -34,7 +34,7 @@ mod refresh;
 pub mod stage;
 mod transfer;
 
-pub(crate) use git::git_query;
+pub use git::git_query;
 #[cfg(test)]
 use git::{
     FALLBACK_EMAIL, GIT_QUERY_TIMEOUT, STDERR_EXCERPT_BYTES, git_command, git_text, output_within,
@@ -49,7 +49,7 @@ pub(super) use git::{is_secret_git_path, secret_fileset};
 use jj::jj_detached_copy;
 pub use jj::validate_jj_copy_base;
 use jj::{jj_adopt, jj_ahead_behind, jj_snapshot, jj_workspace_dirty};
-pub(crate) use jj::{jj_copy_is_over_candidate, jj_diverged_from_base};
+pub use jj::{jj_copy_is_over_candidate, jj_diverged_from_base};
 pub use mint::run_mint_hook;
 #[cfg(test)]
 use mint::run_mint_hook_bounded;
@@ -81,13 +81,13 @@ pub struct VcsSnapshot {
 
 impl VcsSnapshot {
     /// The `expected_target` token: `<commit>:<content>`.
-    pub(crate) fn token(&self) -> String {
+    pub fn token(&self) -> String {
         format!("{}:{}", self.commit, self.content)
     }
 
     /// Accepts the full token, the commit alone, or the content alone so a
     /// model can quote whichever id it was handed.
-    pub(crate) fn matches_expectation(&self, expected: &str) -> bool {
+    pub fn matches_expectation(&self, expected: &str) -> bool {
         let expected = expected.trim();
         !expected.is_empty()
             && (expected == self.token() || expected == self.commit || expected == self.content)
@@ -335,7 +335,7 @@ impl std::fmt::Display for VcsError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SessionVcs {
+pub enum SessionVcs {
     Git,
     Jj,
 }
@@ -347,7 +347,7 @@ pub fn is_jj_copy_root(path: &Path) -> bool {
 }
 
 /// Only the leaf's parent and grandparent identify a minted copy.
-pub(crate) fn copy_layout_kind(path: &Path) -> Option<SessionVcs> {
+pub fn copy_layout_kind(path: &Path) -> Option<SessionVcs> {
     let parent = path.parent()?;
     if path.file_name().is_none() || parent.parent()?.file_name()? != ".plak" {
         return None;
@@ -365,7 +365,7 @@ impl SessionVcs {
     /// The layout is the leaf's grandparent and parent, not an earlier
     /// `.plak` directory the path happens to contain. Anything else is
     /// [`detect_vcs`].
-    pub(crate) fn of_copy(path: &Path) -> Result<Self, VcsError> {
+    pub fn of_copy(path: &Path) -> Result<Self, VcsError> {
         if let Some(kind) = copy_layout_kind(path) {
             return Ok(kind);
         }
@@ -373,7 +373,7 @@ impl SessionVcs {
     }
 }
 
-pub(crate) fn detect_vcs(launch: &Path) -> Result<SessionVcs, VcsError> {
+pub fn detect_vcs(launch: &Path) -> Result<SessionVcs, VcsError> {
     if launch.join(".jj").exists() {
         Ok(SessionVcs::Jj)
     } else if launch.join(".git").exists() {
@@ -407,7 +407,7 @@ pub fn snapshot(path: &Path, label: &str) -> Result<VcsSnapshot, VcsError> {
 /// starts from a sealed candidate, not from whatever its parent's checkout
 /// happens to hold now. It is the candidate's own snapshot, so the copy's merge
 /// base is the candidate and a later adopt is still three-way.
-pub(crate) fn mint_worktree_from(request: &MintRequest<'_>) -> Result<MintedCopy, VcsError> {
+pub fn mint_worktree_from(request: &MintRequest<'_>) -> Result<MintedCopy, VcsError> {
     match detect_vcs(request.launch)? {
         SessionVcs::Git => mint_git_worktree(request),
         SessionVcs::Jj => mint_jj_workspace(request),
@@ -418,7 +418,7 @@ pub(crate) fn mint_worktree_from(request: &MintRequest<'_>) -> Result<MintedCopy
 /// on git, pin the commit under `refs/plak/<namespace>/candidates/<candidate_id>` so
 /// discarding the worktree and its `plak/<tree8>/<agent_id>` branch cannot orphan it. JJ
 /// pins the exact commit in its Git store under the same ref namespace.
-pub(crate) fn seal_candidate(
+pub fn seal_candidate(
     child_path: &Path,
     namespace: &str,
     candidate_id: &str,
@@ -482,7 +482,7 @@ pub fn candidate_refs(namespace: &str, candidate_id: &str) -> [String; 4] {
     ]
 }
 
-pub(crate) fn candidate_base_ref(namespace: &str, candidate_id: &str) -> String {
+pub fn candidate_base_ref(namespace: &str, candidate_id: &str) -> String {
     pins::reference(namespace, "candidate-bases", candidate_id)
 }
 
@@ -492,21 +492,15 @@ pub fn copy_base_ref(namespace: &str, agent: &str) -> String {
     pins::reference(namespace, "bases", agent)
 }
 
-pub(crate) fn reserve_candidate_namespace(
-    common: &Path,
-    digest: &str,
-) -> Result<std::fs::File, VcsError> {
+pub fn reserve_candidate_namespace(common: &Path, digest: &str) -> Result<std::fs::File, VcsError> {
     namespace::reserve(common, digest)
 }
 
-pub(crate) fn reserve_copy_namespace(
-    common: &Path,
-    digest: &str,
-) -> Result<std::fs::File, VcsError> {
+pub fn reserve_copy_namespace(common: &Path, digest: &str) -> Result<std::fs::File, VcsError> {
     namespace::reserve_prefix(common, digest)
 }
 
-pub(crate) fn copy_namespace_owner(common: &Path, dir: &str) -> Result<(String, String), VcsError> {
+pub fn copy_namespace_owner(common: &Path, dir: &str) -> Result<(String, String), VcsError> {
     let (tree8, agent) = names::copy_parts(dir).ok_or_else(|| {
         VcsError::mint_unavailable("unrecognized copy identity; artifacts retained")
     })?;
@@ -517,7 +511,7 @@ pub(crate) fn copy_namespace_owner(common: &Path, dir: &str) -> Result<(String, 
 /// diverge from its base and no candidate is recorded. Without
 /// this the tree reports `candidate: null` while the ref still exists (live
 /// 2026-09-08 D-B). The JJ backend removes the same private Git ref.
-pub(crate) fn unpin_candidate(
+pub fn unpin_candidate(
     child_path: &Path,
     namespace: &str,
     candidate_id: &str,
@@ -546,7 +540,7 @@ pub(crate) fn unpin_candidate(
 /// Three-way landing of a sealed candidate into `target_path`.
 /// Git updates target files; JJ squashes into and checks out the working-copy commit.
 /// Neither backend changes child files.
-pub(crate) fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
+pub fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
     let AdoptRequest {
         target_path,
         child_path,
@@ -607,7 +601,7 @@ fn wait_bounded_while(
 /// Unmints the copy. `refs/plak/*/candidates/*` is deliberately untouched: the
 /// worktree and its `plak/<tree8>/<agent_id>` branch go, the sealed commit stays reachable
 /// through its pin.
-pub(crate) fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), VcsError> {
+pub fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), VcsError> {
     let agent_id = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -698,7 +692,7 @@ pub(crate) fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result
     Ok(())
 }
 
-pub(crate) fn copy_is_dirty(path: &Path) -> bool {
+pub fn copy_is_dirty(path: &Path) -> bool {
     match SessionVcs::of_copy(path) {
         Ok(SessionVcs::Jj) => jj_workspace_dirty(path),
         _ => git_worktree_dirty(path),
@@ -707,7 +701,7 @@ pub(crate) fn copy_is_dirty(path: &Path) -> bool {
 
 /// `(ahead, behind)` of `child` relative to `parent`. Omit from list JSON when `None`.
 /// The child's layout chooses the backend, not the parent's current VCS.
-pub(crate) fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> Option<(u64, u64)> {
+pub fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> Option<(u64, u64)> {
     match SessionVcs::of_copy(child) {
         Ok(SessionVcs::Jj) => jj_ahead_behind(child, parent, base),
         Ok(SessionVcs::Git) => git_ahead_behind(child, parent, base),
@@ -718,7 +712,7 @@ pub(crate) fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> O
 /// Parent observations shared only within one occupancy-probe run, by path and base.
 pub type ParentBehindCache = BTreeMap<(PathBuf, String), Option<u64>>;
 
-pub(crate) fn ahead_behind_cached(
+pub fn ahead_behind_cached(
     child: &Path,
     parent: &Path,
     base: Option<&str>,
@@ -745,7 +739,7 @@ fn detect_parent_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
 }
 
 /// Display label for `list_agents` `branch` (git branch or jj workspace name).
-pub(crate) fn workspace_label(path: &Path) -> Option<String> {
+pub fn workspace_label(path: &Path) -> Option<String> {
     match SessionVcs::of_copy(path) {
         Ok(SessionVcs::Jj) => {
             let name = path.file_name()?.to_str()?;

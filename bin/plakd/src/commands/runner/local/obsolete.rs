@@ -11,11 +11,9 @@ use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
 use crate::home::paths::PlakPaths;
 use crate::{CliFailure, CliResult};
 
-use super::super::{
-    START_WAIT, bind,
-    home::{RunnerHome, existing_host_id},
-    version,
-};
+use plakd_runner::machine::START_WAIT;
+
+use super::super::{bind, existing_host_id, runner_home, version};
 
 /// Startup diagnostics are best effort; they never transfer obsolete lines.
 pub(crate) async fn older(paths: &PlakPaths) -> Vec<LineStatus> {
@@ -47,7 +45,7 @@ pub(crate) fn refuse_obsolete_jobs(paths: &PlakPaths) -> CliResult<()> {
         .build()
         .map_err(|error| preflight(&error))?;
     runtime.block_on(async {
-        let machine_builds = RunnerHome::of(paths).root().join("builds");
+        let machine_builds = runner_home(paths).root().join("builds");
         for (builds, machine) in [
             (paths.home().join("host/runner"), false),
             (machine_builds.clone(), true),

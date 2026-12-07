@@ -10,7 +10,7 @@ pub(crate) enum LocalReclamation {
 
 pub(crate) async fn local_reclamation(paths: &PlakPaths) -> CliResult<LocalReclamation> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    let socket = home::LocalRunnerHome::of(paths).socket_path();
+    let socket = super::super::local_home(paths).socket_path();
     home::private_below(
         paths.home(),
         socket

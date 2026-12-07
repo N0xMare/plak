@@ -34,4 +34,4 @@
 pub mod hosted;
 pub mod orchestration;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod workspace;
+pub use plakd_runner::workspace;

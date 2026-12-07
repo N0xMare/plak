@@ -129,7 +129,7 @@ pub(super) async fn dial_placed(
     inspect: bool,
 ) -> Result<Dialed, PlacementFailure> {
     let bind = super::bind(
-        super::home::host_id(paths).map_err(|_| PlacementFailure::RunnerNotPaired)?,
+        super::host_id(paths).map_err(|_| PlacementFailure::RunnerNotPaired)?,
         inspect,
     );
     let mode = if inspect {
@@ -291,10 +291,16 @@ impl<'a> Target<'a> {
                     }) && super::configured(&paths, &name).is_ok_and(|current| current == config)
                         && matches!(&config, RunnerConfig::Edge(ep) if ep.pin().ok().as_ref() == Some(&current_pin))
                 };
-                let stream =
-                    super::edge::host_link(endpoint, home_id, Some(pin), saved, mode, admitted)
-                        .await
-                        .map_err(|_| unavailable(ProbePhase::Bind))?;
+                let stream = super::edge::host_link(
+                    endpoint,
+                    home_id,
+                    Some((pin.runner_id.as_str(), pin.machine_id.as_str())),
+                    saved,
+                    mode,
+                    admitted,
+                )
+                .await
+                .map_err(|_| unavailable(ProbePhase::Bind))?;
                 Ok((None, Box::new(stream)))
             }
         }

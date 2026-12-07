@@ -144,8 +144,6 @@ native_only! {
     pub mod mcp_binding;
     mod node;
     mod process_environment;
-    #[cfg(unix)]
-    pub use process_environment::operator_launch;
     #[cfg(feature = "test-support")]
     mod test_diagnostics;
     /// Without the gate's build, nothing is reported.
@@ -155,7 +153,7 @@ native_only! {
     }
     pub mod runner_adoption;
     #[doc(hidden)]
-    pub mod runner_reader;
+    pub use plakd_runner::runner_reader;
     /// Host crash cuts, public only to the gate build's tests.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]

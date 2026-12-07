@@ -1,4 +1,6 @@
-//! Retained-directory, no-follow reads of private secret files.
+//! Retained-directory, no-follow reads of private secret files: the
+//! product home's secret shelves, and the runner shelf a runner machine's
+//! daemon reads for the processes it starts.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -8,7 +10,53 @@ use std::path::{Component, Path};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
 
-use super::{MAX_NAMED_SECRET_BYTES, NamedSecret, PlakPaths};
+/// Byte bound on one named secret value.
+pub const MAX_NAMED_SECRET_BYTES: usize = 16 * 1024;
+
+/// One named secret's value: zeroized on drop, never cloned or serialized,
+/// and redacted in `Debug`.
+pub struct NamedSecret(zeroize::Zeroizing<String>);
+
+impl NamedSecret {
+    /// Borrows the value for the shortest practical scope.
+    #[must_use]
+    pub fn expose_secret(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for NamedSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NamedSecret(<redacted>)")
+    }
+}
+
+/// A named secret's name: `[a-z][a-z0-9-]{0,31}`. Configuration names a
+/// secret by this, never by its value.
+pub fn validate_secret_name(name: &str) -> Result<(), String> {
+    let valid = (1..=32).contains(&name.len())
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "secret name {name:?} must match [a-z][a-z0-9-]{{0,31}}"
+        ))
+    }
+}
+
+/// One secret from this home's runner shelf (`<home>/secrets/runner/`),
+/// which the daemon's processes may name; never another shelf.
+pub fn read_runner_secret(home: &Path, name: &str) -> Result<Option<NamedSecret>, String> {
+    validate_secret_name(name)?;
+    let Some(directory) = directory(home, &home.join("secrets").join("runner"))? else {
+        return Ok(None);
+    };
+    read(&directory, OsStr::new(&format!("{name}.secret")))
+}
 
 const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
@@ -33,31 +81,33 @@ fn same_identity(before: &Stat, after: &Stat) -> bool {
     before.st_dev == after.st_dev && before.st_ino == after.st_ino
 }
 
-pub(super) fn directory(paths: &PlakPaths, path: &Path) -> Result<Option<File>, String> {
-    let metadata = match fs::symlink_metadata(paths.home()) {
+/// `path`, below the private product `home`, opened without following a
+/// link at any step; `None` when it does not exist yet.
+pub fn directory(home: &Path, path: &Path) -> Result<Option<File>, String> {
+    let metadata = match fs::symlink_metadata(home) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("could not inspect the private secrets home".into()),
     };
-    let home = open(paths.home(), DIRECTORY_FLAGS, Mode::empty())
+    let retained_home = open(home, DIRECTORY_FLAGS, Mode::empty())
         .map(File::from)
         .map_err(|_| "could not open the private secrets home")?;
-    let retained = home
+    let retained = retained_home
         .metadata()
         .map_err(|_| "could not inspect the private secrets home")?;
     if !metadata.file_type().is_dir()
         || metadata.dev() != retained.dev()
         || metadata.ino() != retained.ino()
         || !directory_valid(
-            &fstat(&home).map_err(|_| "could not inspect the private secrets home")?,
+            &fstat(&retained_home).map_err(|_| "could not inspect the private secrets home")?,
         )
     {
         return Err("secrets home is not a retained private directory".into());
     }
     let relative = path
-        .strip_prefix(paths.home())
+        .strip_prefix(home)
         .map_err(|_| "secret directory is outside its home")?;
-    let mut directory = home;
+    let mut directory = retained_home;
     for component in relative.components() {
         let Component::Normal(name) = component else {
             return Err("unsafe secret directory component".into());
@@ -85,7 +135,9 @@ pub(super) fn directory(paths: &PlakPaths, path: &Path) -> Result<Option<File>, 
     Ok(Some(directory))
 }
 
-pub(super) fn read(directory: &File, name: &OsStr) -> Result<Option<NamedSecret>, String> {
+/// The secret `name` in a retained `directory`, when it is a private
+/// single-link file of this user.
+pub fn read(directory: &File, name: &OsStr) -> Result<Option<NamedSecret>, String> {
     read_with_hook(directory, name, || {})
 }
 

@@ -6,11 +6,13 @@ exclude = [
     "tests/fixtures/facade-consumer",
 ]
 members = [
+    "bin/plak-runner",
     "bin/plakd",
     "deploy/cloudflare/host",
     "crates/hosting/host-protocol",
     "crates/hosting/plakd-wire-types",
     "crates/hosting/plakd-core",
+    "crates/hosting/plakd-runner",
     "crates/plakous",
     "crates/core/agent",
     "crates/providers/plakous-providers",
@@ -113,6 +115,7 @@ plakous = { version = "0.0.5", path = "crates/plakous", default-features = false
 plakous-agent = { version = "0.0.5", path = "crates/core/agent", default-features = false }
 plakous-host-protocol = { version = "0.0.5", path = "crates/hosting/host-protocol", default-features = false }
 plakd-core = { version = "0.0.5", path = "crates/hosting/plakd-core", default-features = false }
+plakd-runner = { version = "0.0.5", path = "crates/hosting/plakd-runner", default-features = false }
 plakd-wire-types = { version = "0.0.5", path = "crates/hosting/plakd-wire-types", default-features = false }
 plakous-image = { version = "0.0.5", path = "crates/common/image", default-features = false }
 plakous-model = { version = "0.0.5", path = "crates/core/model", default-features = false }
@@ -157,6 +160,8 @@ plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-off
 plakd-cloudflare = ["plakd-core", "plakd-wire-types"]
 plakd-wire-types = ["plakous-host-protocol"]
 plakd-core = ["plakd-wire-types", "plakous-host-protocol", "plakous-image"]
+# The runner machine's VCS workspaces name the canonical copy-shape vocabulary.
+plakd-runner = ["plakous-host-protocol"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::{Entry, Reader};
-pub use crate::commands::runner::edge::{EdgeEndpoint, Relay};
-use crate::commands::runner::edge::{private_path, public_key};
+pub use plakd_runner::edge::{EdgeEndpoint, Relay};
+use plakd_runner::edge::{private_path, public_key};
 
 /// The name the host's own local runner answers to; no table may claim it.
 pub const LOCAL_RUNNER_NAME: &str = "local";

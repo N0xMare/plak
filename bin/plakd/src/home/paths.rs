@@ -122,30 +122,13 @@ impl PlakPaths {
         plak_home: Option<&std::ffi::OsStr>,
         home: Option<&std::ffi::OsStr>,
     ) -> Result<Self, String> {
-        let user_home = home.filter(|v| !v.is_empty()).map(PathBuf::from);
-        let default_home = user_home
-            .as_deref()
+        let default_home = home
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .map(|home| home.join(".plak"));
-        if let Some(explicit) = plak_home.filter(|v| !v.is_empty()) {
-            let path = PathBuf::from(explicit);
-            if !path.is_absolute() {
-                return Err("PLAK_HOME must be an absolute path".to_owned());
-            }
-            return Ok(Self {
-                home: path,
-                default_home,
-                project_root: None,
-                workspace: None,
-                probe_stores: None,
-            });
-        }
-        let home_path = user_home.ok_or_else(|| "HOME is unavailable".to_owned())?;
-        if !home_path.is_absolute() {
-            return Err("HOME must be an absolute path".to_owned());
-        }
         Ok(Self {
-            home: home_path.join(".plak"),
+            home: plakd_runner::resolve_product_home(plak_home, home)?,
             default_home,
             project_root: None,
             workspace: None,
@@ -680,12 +663,7 @@ fn create_private_directory(path: &Path) -> std::io::Result<()> {
 }
 
 /// Resolve Plakous native-subscription state home from XDG conventions.
-pub fn application_state_home() -> Result<PathBuf, String> {
-    resolve_xdg_state_home(
-        std::env::var_os("XDG_STATE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
-}
+pub use plakd_runner::application_state_home;
 
 /// Where `tools/build/build-plakd.sh` keeps installed snapshots, each with a
 /// `state-key` manifest: `$HOME/.local/lib/plak/maintainer` for maintainer
@@ -700,32 +678,7 @@ pub fn installed_snapshot_roots() -> Vec<PathBuf> {
 
 /// The operator's login home: display-path shortening and the user skills
 /// root (`~/.agents/skills`); never a product-state default.
-pub(crate) fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-}
-
-fn resolve_xdg_state_home(
-    explicit: Option<&std::ffi::OsStr>,
-    home: Option<&std::ffi::OsStr>,
-) -> Result<PathBuf, String> {
-    if let Some(explicit) = explicit.filter(|value| !value.is_empty()) {
-        let path = PathBuf::from(explicit);
-        if path.is_absolute() {
-            return Ok(path);
-        }
-        return Err("XDG_STATE_HOME must be absolute".to_owned());
-    }
-    let home = home
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| "XDG_STATE_HOME is unset and HOME is unavailable".to_owned())?;
-    if !home.is_absolute() {
-        return Err("HOME must be absolute".to_owned());
-    }
-    Ok(home.join(".local/state"))
-}
+pub(crate) use plakd_runner::user_home;
 
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::expect_used, reason = "test home isolation helpers")]

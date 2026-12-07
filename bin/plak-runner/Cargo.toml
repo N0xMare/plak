@@ -1,0 +1,37 @@
+[package]
+name = "plak-runner"
+publish = false
+description = "Standalone Plak runner machine: the runner daemon, its ssh bridge and its edge uplink"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["agent", "runner", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "bin"
+class = "repository-only"
+
+[[bin]]
+name = "plak-runner"
+path = "src/main.rs"
+doc = false
+
+# Only the runner machine: no provider, credential, gateway, Code Mode, session
+# store or agent tree crate is in this build.
+[dependencies]
+plakd-runner.workspace = true
+plakous = { workspace = true, features = ["runner"] }
+clap = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

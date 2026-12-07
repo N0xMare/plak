@@ -722,7 +722,7 @@ pub(super) fn git_run_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> std::io:
 
 /// A `git` read, bounded by [`GIT_QUERY_TIMEOUT`]. It takes no optional locks,
 /// so a status poll never contends with the agent's own `git`.
-pub(crate) fn git_query(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
+pub fn git_query(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
     git_query_stdin(cwd, args, None)
 }
 
@@ -1660,7 +1660,7 @@ const SECRET_NAMES: &[&str] = &[
 
 const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "p12", "pfx"];
 
-pub(crate) fn secret_fileset() -> String {
+pub fn secret_fileset() -> String {
     let mut patterns = vec![
         "root-glob-i:'**/.env'".to_owned(),
         "(root-glob-i:'**/.env.*' ~ root-glob-i:'**/.env.example')".to_owned(),
@@ -1678,7 +1678,7 @@ pub(crate) fn secret_fileset() -> String {
     patterns.join(" | ")
 }
 
-pub(crate) fn is_secret_git_path(path: &str) -> bool {
+pub fn is_secret_git_path(path: &str) -> bool {
     let file = Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())

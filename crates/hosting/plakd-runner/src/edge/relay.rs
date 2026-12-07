@@ -52,7 +52,8 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-pub(in crate::commands::runner) fn diagnostic(error: &io::Error) -> String {
+/// A one-line diagnostic for an edge failure, never a credential.
+pub fn diagnostic(error: &io::Error) -> String {
     error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<Refusal>())

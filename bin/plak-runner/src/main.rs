@@ -1,0 +1,267 @@
+//! `plak-runner`: a standalone runner machine (spec 01 §8.4). It serves the
+//! native runner daemon, bridges a host's ssh to it, and keeps the outbound
+//! edge uplink; it holds no provider credential and runs no model.
+//!
+//! The verbs and flags are `plakd runner`'s, and `plak-runner runner <verb>`
+//! is accepted too, so a host's `[runners.<name>] command = "plak-runner"`
+//! dials it exactly as it dials `plakd`. Both share a runner home and, at
+//! one source revision and flavor, one daemon.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{ArgAction, Parser, Subcommand};
+use plakd_runner::machine::{self, Machine};
+use plakous::runner::protocol::VersionTriple;
+
+/// The source revision this build was made from, as the build recipe set
+/// `PLAK_SOURCE_REVISION`; `unknown` otherwise. A runner binds only a host
+/// of the same revision and flavor.
+const SOURCE_REVISION: &str = match option_env!("PLAK_SOURCE_REVISION") {
+    Some(revision) => revision,
+    None => "unknown",
+};
+
+const FLAVOR: &str = if cfg!(debug_assertions) {
+    "debug"
+} else {
+    "release"
+};
+
+#[derive(Debug, Parser)]
+#[command(name = "plak-runner", version, about = "Plak runner machine")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Serve this machine's runner daemon in the foreground until it is idle.
+    Serve {
+        /// Serve this home's home-local runner instead of the machine's
+        /// runner for paired hosts. Hidden: only a host starts it.
+        #[arg(long, hide = true, action = ArgAction::SetTrue)]
+        local: bool,
+    },
+    /// Bridge to the daemon (`--stdio`, what a host's ssh runs) or run the
+    /// outbound edge uplink (`--edge`).
+    Connect {
+        #[arg(long, action = ArgAction::SetTrue, conflicts_with = "edge", required_unless_present = "edge")]
+        stdio: bool,
+        #[arg(long, action = ArgAction::SetTrue)]
+        edge: bool,
+        #[arg(long, hide = true, conflicts_with = "edge")]
+        no_start: bool,
+    },
+    /// Pair a host with this machine's runner.
+    Allow {
+        host_id: String,
+        /// Pin the host's edge public key for this home id.
+        #[arg(long)]
+        edge_key: Option<String>,
+    },
+    /// Generate or display an endpoint's edge public key.
+    EdgeKey {
+        #[command(subcommand)]
+        action: EdgeKeyAction,
+    },
+    /// The lines and jobs this machine's daemon holds.
+    Ps,
+    /// This runner home, its build, its edge uplink and its daemon.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum EdgeKeyAction {
+    /// Exclusively create a private endpoint key and print its public key.
+    Generate {
+        file: PathBuf,
+        /// Atomically replace an existing safe key file.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Print only the public key of an existing pair.
+    Public { file: PathBuf },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse_from(arguments(std::env::args_os()));
+    match run(cli.command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("plak-runner: {failure}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The command line with `plakd`'s `runner` group word dropped, so a host
+/// dials `<command> runner connect --stdio` the same way for both binaries.
+fn arguments(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut arguments: Vec<_> = arguments.into_iter().collect();
+    if arguments.get(1).is_some_and(|word| word == "runner") {
+        arguments.remove(1);
+    }
+    arguments
+}
+
+fn machine() -> plakd_runner::Result<Machine> {
+    Ok(Machine {
+        home: plakd_runner::product_home().map_err(plakd_runner::Failure::new)?,
+        version: VersionTriple::current(SOURCE_REVISION, FLAVOR),
+        host_instance: uuid::Uuid::new_v4().to_string(),
+        binary_id: || None,
+        lease_clock: |_| None,
+        daemon_environment: Vec::new,
+        serve_arguments: &["serve"],
+    })
+}
+
+fn run(command: Command) -> plakd_runner::Result<()> {
+    let mut stdout = std::io::stdout();
+    if let Command::EdgeKey { action } = command {
+        return match action {
+            EdgeKeyAction::Generate { file, replace } => {
+                plakd_runner::edge::key_command(&file, Some(replace), &mut stdout)
+            }
+            EdgeKeyAction::Public { file } => {
+                plakd_runner::edge::key_command(&file, None, &mut stdout)
+            }
+        };
+    }
+    let machine = machine()?;
+    if let Command::Allow { host_id, edge_key } = &command {
+        return machine::allow(&machine, host_id, edge_key.as_deref(), &mut stdout);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("plak-runner")
+        .build()
+        .map_err(|error| {
+            plakd_runner::Failure::new(format!("the runner runtime did not start: {error}"))
+        })?;
+    match command {
+        Command::Serve { local: false } => runtime.block_on(machine::serve(&machine)),
+        Command::Serve { local: true } => runtime.block_on(machine::serve_local(&machine)),
+        Command::Connect { edge: true, .. } => {
+            runtime.block_on(plakd_runner::edge::uplink(&machine))
+        }
+        Command::Connect { no_start, .. } => {
+            let bridged = runtime.block_on(machine::connect(&machine, no_start));
+            // The bridge's stdin copy may still sit in a blocking read of the
+            // host's input; waiting for it would keep stdout open after the
+            // daemon closed, so the host would not see the link end.
+            runtime.shutdown_background();
+            bridged
+        }
+        Command::Ps => runtime.block_on(machine::ps(&machine, &mut stdout)),
+        Command::Status => runtime.block_on(status(&machine, &mut stdout)),
+        Command::Allow { .. } | Command::EdgeKey { .. } => Ok(()),
+    }
+}
+
+/// `plak-runner status`: where this runner keeps its state, which build
+/// keys it, whether an edge uplink is configured, and what the daemon holds.
+async fn status(machine: &Machine, stdout: &mut dyn std::io::Write) -> plakd_runner::Result<()> {
+    let home = machine.runner_home();
+    let config = home.config()?;
+    let edge = plakd_runner::edge::uplink_url(&home).unwrap_or_else(|| "not configured".into());
+    let text = format!(
+        "home {}\nversion {} {} protocol {}\nconfig {} ({} roots, {} hosts)\nedge {edge}\n",
+        machine.home.display(),
+        machine.version.source_revision,
+        machine.version.flavor,
+        machine.version.protocol,
+        home.config_path().display(),
+        config.roots.len(),
+        config.hosts.len(),
+    );
+    stdout
+        .write_all(text.as_bytes())
+        .map_err(|_| plakd_runner::Failure::new("stdout failed"))?;
+    machine::ps(machine, stdout).await
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests {
+    use super::*;
+
+    fn parse(words: &[&str]) -> Command {
+        let words = std::iter::once("plak-runner")
+            .chain(words.iter().copied())
+            .map(OsString::from);
+        Cli::try_parse_from(arguments(words))
+            .map(|cli| cli.command)
+            .unwrap()
+    }
+
+    /// A host dials `<command> runner connect --stdio [--no-start]` and pairs
+    /// with `<command> runner allow <id>`; both reach the same verbs here.
+    #[test]
+    fn plakd_runner_command_lines_parse_with_and_without_the_group_word() {
+        for prefix in [&[][..], &["runner"][..]] {
+            let with = |rest: &[&str]| parse(&[prefix, rest].concat());
+            assert!(matches!(
+                with(&["connect", "--stdio", "--no-start"]),
+                Command::Connect {
+                    stdio: true,
+                    edge: false,
+                    no_start: true
+                }
+            ));
+            assert!(matches!(
+                with(&["connect", "--edge"]),
+                Command::Connect {
+                    stdio: false,
+                    edge: true,
+                    no_start: false
+                }
+            ));
+            assert!(matches!(with(&["serve"]), Command::Serve { local: false }));
+            assert!(matches!(
+                with(&[
+                    "allow",
+                    "00000000-0000-4000-8000-000000000001",
+                    "--edge-key",
+                    "k"
+                ]),
+                Command::Allow {
+                    edge_key: Some(_),
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn connect_needs_exactly_one_transport() {
+        for words in [
+            &["connect"][..],
+            &["connect", "--stdio", "--edge"],
+            &["connect", "--edge", "--no-start"],
+        ] {
+            let words = std::iter::once("plak-runner")
+                .chain(words.iter().copied())
+                .map(OsString::from);
+            assert!(Cli::try_parse_from(words).is_err());
+        }
+    }
+
+    /// The daemon a `connect` or uplink starts is this executable's `serve`,
+    /// in the same home and build state as `plakd runner serve`.
+    #[test]
+    fn a_started_daemon_serves_this_binary() {
+        let mut machine = machine().unwrap();
+        machine.home = PathBuf::from("/plak");
+        assert!(matches!(
+            Cli::try_parse_from(["plak-runner"].iter().chain(machine.serve_arguments)),
+            Ok(Cli {
+                command: Command::Serve { local: false }
+            })
+        ));
+        assert!(machine.runner_home().root().starts_with("/plak/runner"));
+    }
+}

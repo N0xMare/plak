@@ -111,7 +111,7 @@ fn file_digest(path: &Path) -> Result<(String, u64), VcsError> {
 
 /// Pins the parent's state (HEAD and its non-secret uncommitted work) as a
 /// snapshot commit under [`transfer_ref`], so it survives until carried.
-pub(crate) fn snapshot_base(
+pub fn snapshot_base(
     parent_cwd: &Path,
     namespace: &str,
     agent: &str,
@@ -132,7 +132,7 @@ pub(crate) fn snapshot_base(
 
 /// Bundles `reference` from `repo`, leaving out what the receiver already
 /// holds: every commit of `exclude` that `repo` knows.
-pub(crate) fn bundle_create(
+pub fn bundle_create(
     repo: &Path,
     reference: &str,
     exclude: &[String],
@@ -181,12 +181,7 @@ pub(crate) fn bundle_create(
 }
 
 /// Up to `len` bytes of bundle `id` from `offset`.
-pub(crate) fn bundle_read(
-    repo: &Path,
-    id: &str,
-    offset: u64,
-    len: u64,
-) -> Result<Vec<u8>, VcsError> {
+pub fn bundle_read(repo: &Path, id: &str, offset: u64, len: u64) -> Result<Vec<u8>, VcsError> {
     let path = transfer_file(repo, "bundles", id)?;
     let mut file = std::fs::File::open(&path)
         .map_err(|error| transfer_error(format!("bundle could not be read: {error}")))?;
@@ -200,7 +195,7 @@ pub(crate) fn bundle_read(
 }
 
 /// Removes bundle `id`; an absent one is already gone.
-pub(crate) fn bundle_drop(repo: &Path, id: &str) -> Result<(), VcsError> {
+pub fn bundle_drop(repo: &Path, id: &str) -> Result<(), VcsError> {
     match std::fs::remove_file(transfer_file(repo, "bundles", id)?) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -228,12 +223,7 @@ fn ensure_repository(repo: &Path) -> Result<(), VcsError> {
 
 /// Writes `bytes` at `offset` of upload `id` in `repo`, creating the
 /// repository when it is new. Writing a chunk again writes the same bytes.
-pub(crate) fn bundle_write(
-    repo: &Path,
-    id: &str,
-    offset: u64,
-    bytes: &[u8],
-) -> Result<(), VcsError> {
+pub fn bundle_write(repo: &Path, id: &str, offset: u64, bytes: &[u8]) -> Result<(), VcsError> {
     use std::os::unix::fs::OpenOptionsExt as _;
     ensure_repository(repo)?;
     let path = transfer_file(repo, "uploads", id)?;
@@ -266,7 +256,7 @@ pub(crate) fn bundle_write(
 /// then creates `pins` under `namespace`. A pin is created only where none
 /// is: a reference that already names a commit is never moved. The upload
 /// is removed whatever the outcome, so a failed apply leaves nothing.
-pub(crate) fn bundle_apply(
+pub fn bundle_apply(
     repo: &Path,
     id: &str,
     digest: &str,
@@ -339,7 +329,7 @@ fn apply_upload(
 /// Removes `repo`'s bundle and upload files older than `max_age`: what a
 /// carry that never finished left behind. A carry's rerun writes its files
 /// again. Returns how many it removed.
-pub(crate) fn sweep(repo: &Path, max_age: std::time::Duration) -> Result<u32, VcsError> {
+pub fn sweep(repo: &Path, max_age: std::time::Duration) -> Result<u32, VcsError> {
     if !repo.exists() || require_git(repo).is_err() {
         return Ok(0);
     }
@@ -366,7 +356,7 @@ pub(crate) fn sweep(repo: &Path, max_age: std::time::Duration) -> Result<u32, Vc
 
 /// The commit `reference` names in `repo`, or its tree for an explicit
 /// tree peel, if it exists.
-pub(crate) fn ref_commit(repo: &Path, reference: &str) -> Result<Option<String>, VcsError> {
+pub fn ref_commit(repo: &Path, reference: &str) -> Result<Option<String>, VcsError> {
     if !repo.exists() {
         return Ok(None);
     }

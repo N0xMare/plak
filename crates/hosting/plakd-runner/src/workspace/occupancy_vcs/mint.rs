@@ -9,7 +9,7 @@ use super::{
 };
 
 /// Ceiling on one `on_mint` hook run.
-pub(crate) const MINT_HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+pub const MINT_HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How much hook output a failure message quotes.
 const MINT_HOOK_OUTPUT_BYTES: usize = 2048;

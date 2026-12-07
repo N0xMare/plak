@@ -82,7 +82,7 @@ pub mod epoch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hub;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod remote_vcs;
+pub use plakd_runner::remote_vcs;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod routed_vcs;
 pub mod store;

@@ -288,6 +288,7 @@ FORBIDDEN_PRODUCT_SESSION_AUTHORITY_IDENTIFIERS = frozenset(
 )
 FORBIDDEN_PLAKD_TERMINAL_DEPS = ("ratatui", "crossterm", "pulldown-cmark", "syntect", "arboard")
 COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
+    ("plak-runner", "src/main.rs"),
     ("plakd-cloudflare", "src/runner/channel.rs"),
     ("plakd", "src/build_identity.rs"),
     ("plakd", "src/commands/exchange_capture.rs"),
@@ -295,7 +296,7 @@ COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
 WORKING_DIRECTORY_SITES: set[SourceKey] = {
     ("plakd", "src/build_identity.rs"),
     ("plakd", "src/shell/home.rs"),
-    ("plakd-core", "src/workspace/git_redirect_fence.rs"),
+    ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd", "src/build_identity/interactive.rs"),
@@ -315,10 +316,11 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd", "src/test_support.rs"),
     ("plakd-core", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
     ("plakd-core", "src/hosted/test_support_runner.rs"),
-    ("plakd-core", "src/workspace/git_redirect_fence.rs"),
-    ("plakd-core", "src/workspace/occupancy_vcs/git.rs"),
-    ("plakd-core", "src/workspace/occupancy_vcs/mint.rs"),
-    ("plakd-core", "src/workspace/vcs_fixtures.rs"),
+    ("plakd-runner", "src/environment.rs"),
+    ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
+    ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd-runner", "src/workspace/occupancy_vcs/mint.rs"),
+    ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
 LAUNCH_DIRECTORY_SITES: dict[str, SourceKey] = {
     "launch_directory": ("plakd", "src/lib.rs"),
@@ -341,12 +343,14 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/product_doctor/jj_cli.rs"),
     ("plakd", "src/product_doctor/runner_ssh.rs"),
     ("plakd", "src/terminal_application.rs"),
-    ("plakd-core", "src/workspace/occupancy_vcs/git.rs"),
-    ("plakd-core", "src/workspace/occupancy_vcs/jj.rs"),
-    ("plakd-core", "src/workspace/occupancy_vcs/mint.rs"),
-    ("plakd-core", "src/workspace/vcs_fixtures.rs"),
+    ("plakd-runner", "src/machine.rs"),
+    ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd-runner", "src/workspace/occupancy_vcs/jj.rs"),
+    ("plakd-runner", "src/workspace/occupancy_vcs/mint.rs"),
+    ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
+    ("plak-runner", "src/main.rs"),
     ("plakd", "src/lib.rs"),
     ("plakd", "src/main.rs"),
     ("plakd", "src/snapshot_install/archive.rs"),
@@ -356,6 +360,20 @@ INCLUDED_FILE = re.compile(
 )
 
 PRODUCT_EXECUTABLES = ("plakd",)
+# Each standalone deployment binary and the crates its normal closure, under
+# its own feature resolution, must never reach: the runner machine holds no
+# provider, credential store, Code Mode engine, session store or agent tree.
+CODE_MODE_ENGINE_CRATES = ("djs-core", "djs-prelude", "micro-monty")
+STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
+    "plak-runner": (
+        *CODE_MODE_ENGINE_CRATES,
+        "plakous-providers",
+        "plakd-core",
+        "plakd-wire-types",
+        "hyper",
+        "rusqlite",
+    ),
+}
 RQUICKJS_ENGINE_SYMBOL_MARKERS = (
     "13rquickjs_core",
     "12rquickjs_sys",
@@ -1926,6 +1944,52 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
     return errors
 
 
+def standalone_closure_errors(root: Path, members: Iterable[str]) -> list[str]:
+    """Keep each standalone binary's own normal closure free of its forbidden crates."""
+
+    def check(package: str) -> list[str]:
+        proc = subprocess.run(
+            [
+                "cargo",
+                "tree",
+                "--locked",
+                "--offline",
+                "--package",
+                package,
+                "--edges",
+                "normal",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip().splitlines()[:1]
+            suffix = f": {detail[0]}" if detail else ""
+            return [f"{package}: cargo tree failed{suffix}"]
+        reached = {line.split()[0] for line in proc.stdout.splitlines() if line.strip()}
+        return [
+            f"{package}: standalone binary must not link {crate}"
+            for crate in STANDALONE_FORBIDDEN_CLOSURE[package]
+            if crate in reached
+        ]
+
+    present = [name for name in STANDALONE_FORBIDDEN_CLOSURE if name in set(members)]
+    missing = [name for name in STANDALONE_FORBIDDEN_CLOSURE if name not in set(members)]
+    errors = [
+        f"{name}: standalone binary package is missing from the workspace" for name in missing
+    ]
+    with ThreadPoolExecutor(max_workers=len(present) or 1) as pool:
+        for found in pool.map(check, present):
+            errors.extend(found)
+    return errors
+
+
 def supported_target_atomic_polyfill_errors(root: Path = ROOT) -> list[str]:
     """Keep the unsupported-target atomic-polyfill exception out of supported graphs."""
 
@@ -2560,6 +2624,15 @@ def _check_workspace(root: Path = ROOT) -> int:
             if dependency in app.manifest.get("dependencies", {}):
                 errors.append(f"plakd: public terminal dependency {dependency} is not allowed")
 
+    for name in STANDALONE_FORBIDDEN_CLOSURE:
+        standalone = packages.get(name)
+        if standalone is None:
+            continue
+        targets = standalone.metadata.get("targets", [])
+        kinds = sorted(kind for target in targets for kind in target["kind"])
+        if [target["name"] for target in targets] != [name] or kinds != ["bin"]:
+            errors.append(f"{name} must expose exactly one binary named {name} and no library")
+
     facade = packages.get("plakous")
     if facade is not None:
         features = facade.metadata.get("features", {})
@@ -2623,6 +2696,7 @@ def _check_workspace(root: Path = ROOT) -> int:
     errors.extend(graph_isolation_errors(graph))
     errors.extend(portable_closure_errors(workspace))
     errors.extend(supported_target_atomic_polyfill_errors(root))
+    errors.extend(standalone_closure_errors(root, packages))
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 

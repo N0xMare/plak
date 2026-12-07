@@ -11,14 +11,13 @@ use std::time::Duration;
 use crate::hosted::error::{CliFailure, CliResult};
 use plakous::runner::{ConnectError, FileCallJournal, RunnerClient};
 
-use super::home::LocalRunnerHome;
 use crate::home::paths::PlakPaths;
 
 /// Dials before starting, and retries both daemon-exit races under one bound.
 pub(crate) async fn dial(paths: &PlakPaths) -> CliResult<RunnerClient> {
-    let home = LocalRunnerHome::of(paths);
+    let home = super::local_home(paths);
     super::checked_local_socket(&home)?;
-    home.prepare_build(paths)?;
+    home.prepare_build(paths.home())?;
     let journal = Arc::new(
         FileCallJournal::open(
             home.root()
@@ -54,14 +53,14 @@ pub(crate) async fn dial(paths: &PlakPaths) -> CliResult<RunnerClient> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(super::START_WAIT, attempt)
+    tokio::time::timeout(plakd_runner::machine::START_WAIT, attempt)
         .await
         .map_err(|_| CliFailure::new("the home-local runner did not answer within 10 s"))?
 }
 
 /// Reconnects the existing client so every session retains the same transport.
 pub(crate) async fn reconnect(paths: &PlakPaths, client: &RunnerClient) -> CliResult<()> {
-    let home = LocalRunnerHome::of(paths);
+    let home = super::local_home(paths);
     let attempt = async {
         let mut starter = start::Starter::new();
         loop {
@@ -80,7 +79,7 @@ pub(crate) async fn reconnect(paths: &PlakPaths, client: &RunnerClient) -> CliRe
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    let window = crate::test_hooks::runner_reconnect_window(super::START_WAIT);
+    let window = crate::test_hooks::runner_reconnect_window(plakd_runner::machine::START_WAIT);
     tokio::time::timeout(window, attempt).await.map_err(|_| {
         CliFailure::new(format!(
             "the home-local runner did not reconnect within {} s",
@@ -89,7 +88,7 @@ pub(crate) async fn reconnect(paths: &PlakPaths, client: &RunnerClient) -> CliRe
     })?
 }
 
-fn check_start(home: &LocalRunnerHome) -> CliResult<()> {
+fn check_start(home: &super::home::LocalRunnerHome) -> CliResult<()> {
     match plakous::runner::FileOwnerFloors::open(home.floors_path()) {
         Err(error)
             if matches!(
