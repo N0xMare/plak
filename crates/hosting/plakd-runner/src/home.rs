@@ -529,7 +529,7 @@ fn sweep_stale(directory: &Path, matches: impl Fn(&str) -> bool) {
         };
         if metadata.file_type().is_file()
             && metadata.uid() == uid
-            && !rustix::fs::Mode::from_raw_mode(metadata.mode())
+            && !rustix::fs::Mode::from_raw_mode((metadata.mode() & 0o7777) as rustix::fs::RawMode)
                 .intersects(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO)
             && metadata.mtime() < cutoff
             && metadata.ctime() < cutoff
