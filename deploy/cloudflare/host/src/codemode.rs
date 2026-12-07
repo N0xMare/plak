@@ -123,6 +123,34 @@ impl CellJournal {
     }
 }
 
+/// Removes every stored cell. A cell never outlives its activation, so at
+/// admission any row left is an orphan of an eviction or a dropped call.
+pub(crate) fn sweep(database: &DoDatabase) -> Result<(), plakd_core::hosted::cloud::sql::Error> {
+    database.transaction(|tx| {
+        let stored = tx.optional(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_code_cells'",
+            &[],
+            |_| Ok(()),
+        )?;
+        if stored.is_some() {
+            tx.run("DELETE FROM line_code_cells", &[])?;
+        }
+        Ok(())
+    })
+}
+
+/// Removes a cell's stored rows however its call ends, a dropped one too.
+struct StoredCell<'a> {
+    journal: &'a CellJournal,
+    key: &'a str,
+}
+
+impl Drop for StoredCell<'_> {
+    fn drop(&mut self) {
+        self.journal.remove(self.key);
+    }
+}
+
 enum Target {
     Mcp {
         client: Arc<McpClient>,
@@ -333,8 +361,12 @@ impl ToolExecutor for Executor {
             let turn = invocation.turn_id().to_string();
             let key = format!("{turn}:{}", invocation.call_id());
             let mut output = Vec::new();
+            let stored = StoredCell {
+                journal: &self.journal,
+                key: &key,
+            };
             let outcome = self.run(&code, &key, &turn, &context, &mut output).await;
-            self.journal.remove(&key);
+            drop(stored);
             match outcome {
                 Ok(completion) => present(&output, &completion),
                 Err(error) => Err(ToolRuntimeError::new(

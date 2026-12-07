@@ -42,6 +42,13 @@ export class TestLine extends Line {
         }
     }
 
+    /** Stores a cell row no call owns, as an evicted activation leaves one. */
+    testOrphanCell() {
+        this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS line_code_cells(call TEXT NOT NULL,
+            part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(call, part)) STRICT`);
+        this.ctx.storage.sql.exec("INSERT INTO line_code_cells VALUES('orphan', 0, x'00')");
+    }
+
     /** Evicts the object as the platform would; the next call recreates it. */
     testEvict() {
         this.ctx.abort("line test eviction");
@@ -584,6 +591,14 @@ export const codemode_mcp = {
                 command + " bounded output", { length: result.length, ms: Date.now() - started,
                     tail: result.slice(-200) });
         }
+
+        // A cell row no call owns is swept when the next activation admits.
+        await stub().testOrphanCell();
+        check((await stub().testCells()).length === 1, "orphan stored");
+        try { await stub().testEvict(); } catch { /* The eviction ends this call. */ }
+        await waitFor("orphan swept", async () => {
+            try { return (await stub().testCells()).length === 0; } catch { return false; }
+        });
 
         // Every exchange kept the contract: bearer, configured header, session.
         const { seen } = await lebop("/fixture/state");

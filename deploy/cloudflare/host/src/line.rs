@@ -1097,6 +1097,7 @@ impl LineObject {
             }
             Err(error) => return Err(js_error(error)),
         };
+        crate::codemode::sweep(&database).map_err(js_error)?;
         let runtime = WorkerRuntime::new();
         let sessions = SessionBackend::open_wasm_sql(runtime.clone(), sql.clone())
             .and_then(AgentSessions::new)

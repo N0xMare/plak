@@ -277,7 +277,9 @@ nested MCP call makes the line's own MCP tool checks: the tool's definition
 is still current, a stop reaches the call, and its result is at most
 1 MiB. While a cell waits on its nested calls it exists only as suspended bytes in
 the object's `line_code_cells` table; it is restored from them once the
-calls answer, and the rows are removed when the call ends. The runner's
+calls answer, and the rows are removed when the call ends or is dropped,
+and any left by an evicted activation are removed at the next admission.
+The runner's
 `shell` tool is not offered to cells: each of its calls is a durably
 claimed session effect, which a nested call has no claim for.
 
