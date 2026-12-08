@@ -552,21 +552,8 @@ writers verify their retained path authority and cannot publish after this renam
 Bare defaults cannot be removed. Named credential slot tokens derive from the
 validated name, so copying a record between names refuses as foreign.
 
-A successful plakd product login also attempts to write `login-host` in that
-provider's credential directory, as private product metadata. Its
-versioned text contains the SHA-256 of `plak-login-host-v1`, NUL, and the
-platform-tagged host identity (Linux machine-id or macOS platform UUID), not
-credential material. Host identity reads and the macOS subprocess run on a
-blocking worker, never inside the published facade's async login ladder.
-Marker failure is best-effort: the credential remains Ready and login succeeds
-with a content-free warning; an unavailable identity removes any stale marker.
-A missing marker only makes Harbor refuse, never normal plakd authentication.
-Only product login writes it; refresh never certifies a copied directory.
-Harbor verifies this marker against the current host before any
-refresh or upload, including after taking its trial lock, and refuses absent
-or foreign provenance with a local-login remedy. This is an accidental-copy
-guard, not a boundary against an operator who can rewrite the marker. One login
-per machine is required; credential directories must not be copied across hosts.
+One login per machine is required; credential directories must not be copied
+across hosts.
 
 Gateway snapshots are account/slot-bound nonsecret catalog evidence, not
 credentials or authority. Default API keys prefer the resolver's environment,
@@ -953,8 +940,7 @@ Keep safe usage prose/fields. Redaction followed by bounding is a fixed
 point: move any cut that would make a new match. Reapplying to imported/
 stored rows is a no-op; no exhaustive/adversarial guarantee.
 
-Explicit private wire capture and Harbor calibration are separate from
-normal telemetry and grant no transcript, dispatch or qualification
+Explicit private wire capture is separate from normal telemetry and grant no transcript, dispatch or qualification
 authority. See chapter 05 for capture scope, safe extraction and retention.
 
 ## 6. Panics

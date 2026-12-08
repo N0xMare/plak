@@ -29,7 +29,6 @@ RUN set -eu; \
     for lock in tests/fixtures/*/Cargo.lock; do \
       nice -n 19 cargo fetch --locked --manifest-path "${lock%.lock}.toml"; \
     done; \
-    nice -n 19 cargo fetch --locked --manifest-path examples/wasm-worker/Cargo.toml; \
     deny_version=$(awk '$1 == "cargo-deny" { print $2; exit }' tools/gate/dev-tools.pins); \
     nice -n 19 cargo install --locked --root /tmp/deny --version "$deny_version" cargo-deny; \
     chmod -R a+rX /usr/local/cargo/registry

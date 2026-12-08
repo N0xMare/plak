@@ -42,7 +42,6 @@ TREE_READERS = {
 FULL_TOOLING_PREFIXES = (
     "tools/",
     "tests/tooling/",
-    "eval/",
     ".config/",
     "tests/fixtures/",
 )

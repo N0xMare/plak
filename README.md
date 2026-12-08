@@ -88,8 +88,7 @@ runner binaries in [`bin/`](bin/); libraries in [`crates/`](crates/), with the
 public facade in
 [`crates/plakous/`](crates/plakous/). [`tests/`](tests/) contains offline
 integration and consumer contracts. [`tools/`](tools/) supplies build, gate,
-release and profiling entrypoints. [`eval/`](eval/) is an opt-in Harbor
-bakeoff, not a gate or a second runtime.
+release and profiling entrypoints.
 
 Use `just dev-tools install` for pinned development tools and
 `just fast <packages>` for worker evidence, plus the groups your change

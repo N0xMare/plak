@@ -87,23 +87,6 @@ Claude TaskStop takes only a task id and reads output through the issued
 Read path. Platform scans distinguish missed observation from proof.
 Serial PTY and durability cuts stay outside offline parallel (§§2.3, 6.4).
 
-### The Harbor bakeoff plane
-
-`eval/` is opt-in, paid harness comparison using the same `plakd run` binary.
-Neither campaigns nor the zero-inference `just harbor test` suite are gate or
-product qualification evidence. `eval/README.md` owns datasets, architecture-
-matched pinned comparators, private digest-reviewed plans, calibration, A/A
-and campaign recipes. Use interactive subscription OAuth for native Claude;
-do not substitute print mode.
-
-Calibration is unscored. A scored campaign must carry its required source,
-binary and platform-bound preparation receipts. Recorders verify upstream TLS
-and export structural fields and digests only; plakd uses its own wire capture
-and exact-URL routes. Operators must prevent cross-host lease reuse. Incomplete
-wire evidence and retry lower bounds are never complete/exact observations.
-Only the documented Claude billing-nonce projection permits instruction
-normalization; every other field remains pinned.
-
 ## 1. Gate layers
 
 `tools/gate/dev-check.sh` and Justfile are authoritative. No process
@@ -115,7 +98,7 @@ paperwork or source-size quota. Canonical groups:
 | builds | plakd default (release) and maintainer resolutions and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
-| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and both Worker example profiles compile with warnings denied; the Node SQL harness runs when its host tools are available |
+| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries compile with warnings denied |
 | contracts | positive and negative external compile contracts |
 | tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal; fake private binding against the real loopback gateway |
 | tests-parallel | offline nextest profile |
@@ -123,14 +106,6 @@ paperwork or source-size quota. Canonical groups:
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
 | cloudflare | `plakd-cloudflare` wasm build and offline workerd suite: home, tree and line object admission across restarts and a refused newer stored revision, and Worker ingress (Access assertions, origin, assets and headers, admin routes and the private Home upgrade) under Node and workerd; compatibility dates match the workerd pin; required tools are pinned and a missing tool fails the group; the Line's shell tool against a fake runner through the runner-link object, with connection cuts, resets, lease lapse, tamper and backpressure |
-
-The `just wasm-worker` smoke runs the same Node SQL harness and exercises
-fixture-backed Responses API-key memory and durable sessions under local workerd.
-It uses a fake v3 gateway binding for six streamed routes (Anthropic Messages,
-OpenAI-compatible Chat, OpenRouter Chat, Messages and Responses, and xAI Platform)
-and a full OpenAI Responses turn in a Durable Object session.
-Missing tools are reported separately for the two parts. Neither is
-live-provider or product-platform evidence.
 
 Tiers are not nested. Fast is static and scoped parallel for touched
 packages; batch is static, standalone, contracts, scoped tooling/parallel,
@@ -172,7 +147,7 @@ MCP fake → MCP/hosted/plakd; plakd → crash harness; follow transitively.
 Mac intersects the same scope with F/F_SERIAL and lane predicates;
 empty intersection passes. Shared checks run once on Linux.
 Batch always runs the mandatory tooling subset declared in the runner;
-changes to tool/test/eval/config inputs, unknown scope or unscoped
+changes to tool/test/config inputs, unknown scope or unscoped
 tooling run all. The private-binding fixture also runs when Node.js supports
 `JSON.rawJSON` and the JSON parse reviver's `context.source`; otherwise it
 reports SKIP. The runner owns exact path and module lists.
@@ -228,7 +203,6 @@ correctness.
 | `cargo bench` for `perf_core`, `perf_project`, `perf_store` | A performance claim needs numbers. There is no portable numeric baseline; every claim carries its emitted host, feature, and toolchain metadata |
 | `cargo nextest run -p plakous-offline-crash-harness` | Process-crash matrices are wanted on demand. Unix only |
 | `just prompts native-compare` | Comparing plakd's prompts against installed vendor CLIs using isolated synthetic credentials and local mock responses |
-| `eval/` Harbor two-rung bakeoff (Rung A weekly plumbing + TB 2.1 A/B; Rung B one-task TB 4.0 wire; `just harbor smoke` hard TB 4.0 slice) | Harness-comparison against vendor CLIs. Opt-in, paid, never a qualification row. `just harbor test` runs its adapter tests. See `eval/README.md` |
 | Live scenarios (§3.2); the pre-release bar (§3.4) | A claim needs live evidence. Paid and opt-in. The bar is not a gate tier |
 | `just live census` (`tools/dev/api_model_census.py`) | Before an install, to diff the bundled API model tables against the providers' lists and docs. Opt-in, networked, never a gate tier. See spec 01 §6.3 |
 

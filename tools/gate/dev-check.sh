@@ -568,14 +568,6 @@ run_wasm_portability_checks() {
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
       nice -n 5 cargo "$action" --locked -p "$crate" "${targets[@]}" --target "$triple" "${feature_args[@]}" || return 1
   done <<<"$crates"
-  echo "== wasm: plakous-wasm-worker (${triple}) =="
-  CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-    nice -n 5 cargo check --locked --target "$triple" \
-      --manifest-path examples/wasm-worker/Cargo.toml || return 1
-  echo "== wasm: plakous-wasm-worker/gateway-binding-proof (${triple}) =="
-  CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-    nice -n 5 cargo check --locked --target "$triple" --features gateway-binding-proof \
-      --manifest-path examples/wasm-worker/Cargo.toml
 }
 
 feature_target="$target_dir/feature-check"
@@ -585,10 +577,10 @@ run_static_tree_checks() {
   local failed=''
   echo "== fmt =="
   cargo fmt --all --check || failed=fmt
-  # Ruff covers the maintainer Python trees, excluding vendor and Harbor fixtures.
+  # Ruff covers the maintainer Python trees, excluding vendor.
   echo "== ruff =="
-  ruff check tools tests/tooling eval || failed="${failed:+$failed }ruff"
-  ruff format --check tools tests/tooling eval || failed="${failed:+$failed }ruff-format"
+  ruff check tools tests/tooling || failed="${failed:+$failed }ruff"
+  ruff format --check tools tests/tooling || failed="${failed:+$failed }ruff-format"
   echo "== structure: workspace =="
   python3 tools/gate/check_workspace.py || failed="${failed:+$failed }workspace"
   echo "== structure: Mac-sensitive paths =="
@@ -688,8 +680,6 @@ run_group() {
           || standalone_failed=1
       done <<<"$packages"
       run_wasm_portability_checks || standalone_failed=1
-      PLAK_WASM_SKIP_RECORD="$skip_record" nice -n 5 sh examples/wasm-worker/tests/smoke.sh --node-only \
-        || standalone_failed=1
       return "$standalone_failed" ;;
     builds)
       echo "== release resolution (default gateway and runner features) =="

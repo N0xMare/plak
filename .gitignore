@@ -18,10 +18,10 @@ __pycache__/
 # Local, regenerated artifacts (prompt renders, handoff research)
 docs/local/
 
-# Harbor bakeoff jobs and frozen Linux agent binaries
+# Project-local product homes
 .plak/
 
-# Private reference-client captures; eval/.gitignore owns its own caches.
+# Private reference-client captures.
 /tests/provider-authority/
 
 # proptest local failures

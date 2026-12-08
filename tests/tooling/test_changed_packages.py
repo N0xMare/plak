@@ -216,7 +216,6 @@ class TouchedPackagesTests(unittest.TestCase):
         for path in (
             "tools/gate/changed_packages.py",
             "tests/tooling/test_changed_packages.py",
-            "eval/adapter.py",
             "Justfile",
             ".config/nextest.toml",
             "tests/fixtures/config-scenarios/fixture.toml",

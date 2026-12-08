@@ -70,8 +70,7 @@ The core has no supported Rust API or dependency on the binary package.
 runtime, store or configuration dependencies. DTO placement alone does
 not change wire bytes; typed and extension-free Core fixtures prove
 nameability, not support. Executable probes stay in the product. Runner
-implementation lives behind the doc-hidden facade; Harbor is not product
-support or musl evidence.
+implementation lives behind the doc-hidden facade.
 
 Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.

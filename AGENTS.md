@@ -73,7 +73,7 @@ are not prerequisites or authority for current behavior.
 | Product home, CLI, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 homes, CLI, run loop and clients; §§6–8 prompts, usage and credentials; §9 limits |
 | Agent tree or workspaces | [03](docs/spec/03-orchestration.md): §§1–4 templates, workspaces and grants; §§5–13 lifecycle and tools; §§14–16 recovery and wire; §17 limits |
 | Security and authority | [04](docs/spec/04-security-and-boundaries.md): §§1–2 trust, §§3–5 credentials, effects and redaction, §§6–9 remaining boundaries |
-| Gates, tests, prompts, live or eval | [05](docs/spec/05-testing-and-evidence.md): §1 gates; §2 offline tests and pins; §3 evidence and live; §§4–6 reference homes, flakes and review; Harbor bakeoff for eval |
+| Gates, tests, prompts or live | [05](docs/spec/05-testing-and-evidence.md): §1 gates; §2 offline tests and pins; §3 evidence and live; §§4–6 reference homes, flakes and review |
 | Platforms, features, build, release or style | [06](docs/spec/06-build-and-support-surface.md): §§1–3 distribution and support; §4 features; §5 unsafe; §§6–8 build, release, dependencies and tier policy; §9 change requirements and code style |
 | Configuration | [07](docs/spec/07-config-reference.md): §§1–2 discovery and grammar, §§3–4 settings, §§5–8 errors, digest, commands and presets |
 

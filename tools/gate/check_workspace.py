@@ -1822,35 +1822,9 @@ def closure_findings(package: str, resolution: str, nodes: list[_TreeNode]) -> l
     return findings
 
 
-def worker_lockfile_errors(root: Path) -> list[str]:
-    """Require versions of packages shared with the Worker to occur in the root lockfile."""
-    root_lock = "Cargo.lock"
-    example_lock = "examples/wasm-worker/Cargo.lock"
-    versions: dict[tuple[str, str | None], set[str]] = {}
-    errors: list[str] = []
-    for relative in (root_lock, example_lock):
-        try:
-            with (root / relative).open("rb") as stream:
-                packages = tomllib.load(stream).get("package", [])
-        except (OSError, tomllib.TOMLDecodeError) as error:
-            return [f"{relative}: {error}"]
-        for package in packages:
-            key = (package["name"], package.get("source"))
-            version = package["version"]
-            if relative == root_lock:
-                versions.setdefault(key, set()).add(version)
-            elif key in versions and version not in versions[key]:
-                expected = ", ".join(sorted(versions[key]))
-                errors.append(
-                    f"{example_lock}: {key[0]} {version} differs from Cargo.lock ({expected}); "
-                    "see examples/wasm-worker/README.md"
-                )
-    return errors
-
-
 def portable_closure_errors(workspace: Workspace) -> list[str]:
     """Fail when a portable crate's normal closure pulls in native-only deps for wasm32."""
-    errors = worker_lockfile_errors(workspace.root)
+    errors: list[str] = []
     jobs: list[tuple[str, str, list[str]]] = []
     for package in (*PORTABLE_CRATES, *PORTABLE_DEFAULT_LIBRARIES):
         if package not in workspace.packages:
@@ -1876,17 +1850,6 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
                 ],
             )
         )
-    example_name = "plakous-wasm-worker"
-    example_args = portable_tree_args(example_name, all_features=False)
-    example_args.extend(["--manifest-path", "examples/wasm-worker/Cargo.toml"])
-    jobs.append((example_name, "example", example_args))
-    jobs.append(
-        (
-            example_name,
-            "gateway-binding-proof",
-            [*example_args, "--features", "gateway-binding-proof"],
-        )
-    )
 
     def run_one(job: tuple[str, str, list[str]]) -> list[str]:
         package, resolution, args = job

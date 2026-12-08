@@ -105,8 +105,8 @@ live path is opt-in, not an offline test. Other embedders must not use
 `mcp_tools` starts an explicit stdio server, freezes one named tool and
 registers its pack without calling the tool or a model. Use the frozen
 registry's definitions when configuring the model, as in `direct_custom_tool`.
-For a portable runtime, see the [wasm Worker example](../../examples/wasm-worker/README.md)
-for OpenAI over a host-supplied HTTP port with a memory session store.
+For a portable runtime, see the Cloudflare host in
+[`deploy/cloudflare/host`](../../deploy/cloudflare/host/README.md).
 
 ## Pick a presentation
 

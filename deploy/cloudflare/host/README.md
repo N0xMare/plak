@@ -439,17 +439,14 @@ binding over real loopback TCP to an offline test-support build of the
 gateway. It uses synthetic provider traffic and verifies the key and source
 scopes, fixed destination, redirect policy, and streaming through drain. The
 tooling gate runs it when Node supports lossless JSON integers. The standalone
-gate compiles the wasm adapter; `just wasm-worker` runs version discovery and
-streamed relay through it with a fake service binding.
+gate compiles the wasm adapter, and the host smoke streams Line turns through
+it against a fake gateway.
 
 ### Owner-environment proof (opt-in)
 
 Use a separate, disposable gateway and private VPC binding with only a
-synthetic upstream and a separately issued scoped key. Build
-`examples/wasm-worker` with `gateway-binding-proof`; its `gateway_version`
-export exercises the same Rust adapter. In a private harness (no public
-route), install the binding and call that export with the deployment secret.
-Verify v3 is selected. For the remaining cases, use the JS adapter directly:
+synthetic upstream and a separately issued scoped key. In a private harness
+(no public route), install the binding and use the JS adapter directly:
 submit a v3 facts call with `prepareGateway` and inspect the status and body
 with `gatewayHead` and `gatewayChunk`. Use the returned fence to build an
 ordinary v3 relay without a reservation; verify its frames through End.

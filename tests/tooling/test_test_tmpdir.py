@@ -538,7 +538,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
             "tools/prompts/prompts.just",
             "tools/dev/dev.just",
             "tools/dev/upstream.just",
-            "eval/harbor.just",
             "tools/gate/test-env.sh",
             "tools/gate/test-tmpdir.sh",
             "tools/gate/test-processes.py",
