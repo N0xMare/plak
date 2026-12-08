@@ -248,6 +248,7 @@ impl std::fmt::Debug for ExternalAgentsPack {
             .debug_struct("ExternalAgentsPack")
             .field("providers", &self.ids())
             .field("default_agent_mode", &self.default_agent_mode)
+            .field("wait_schedule", &self.wait_schedule)
             .finish()
     }
 }

@@ -1113,7 +1113,7 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     assert_eq!(steers[0].command, "steer-ok");
     assert_eq!(steers[0].text, "pivot now");
     line.tx(|p| mark_steer_applied(p, "steer-ok"));
-    assert!(line.tx(|p| pending_steers(p, "turn-1")).is_empty());
+    assert_eq!(line.tx(|p| pending_steers(p, "turn-1")).len(), 0);
 
     // Interrupting turn-1 must NOT mark queued follow-up cmd-2 as interrupted.
     let interrupted = line.send("m6", Expectations::default(), interrupt("turn-1"));
@@ -1177,7 +1177,7 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
         stale_steer,
         Settlement::Applied(serde_json::to_value(EffectOutcome::Rejected).unwrap())
     );
-    assert!(line.tx(|p| pending_steers(p, "turn-1")).is_empty());
+    assert_eq!(line.tx(|p| pending_steers(p, "turn-1")).len(), 0);
 
     // Settle cmd-2 and confirm promoted steer-late becomes the next FIFO head.
     line.tx(|p| record_turn(p, "cmd-2", "turn-2"));

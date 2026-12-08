@@ -596,7 +596,7 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
                 session: "sess-life".into(),
             }
         );
-        assert!(tx.directory()?.is_empty());
+        assert_eq!(tx.directory()?.len(), 0);
         assert!(!tx.owns_tree(tree_id)?);
 
         // Usage rollups aggregate idempotently across 24h, 7d, 30d windows.
@@ -669,7 +669,7 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
         )?);
         // Deleting staged images reclaims storage cleanly.
         tx.delete_command_images("cmd-img")?;
-        assert!(tx.read_command_images("cmd-img")?.is_empty());
+        assert_eq!(tx.read_command_images("cmd-img")?.len(), 0);
         // Invalid magic bytes refused.
         assert!(!tx.stage_command_images(
             "cmd-bad",
