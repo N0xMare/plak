@@ -46,6 +46,24 @@ fn settings(principals: &[&str]) -> HostedSettings {
     .unwrap()
 }
 
+/// Undoes revision 4's tables, for simulating older stores.
+pub(super) fn undo_revision_four(sql: &impl Sql) -> Result<()> {
+    let stop = SCHEMA
+        .iter()
+        .find(|(table, _)| *table == "home_stop_session")
+        .unwrap()
+        .1;
+    for statement in [
+        "DROP TABLE home_stop_session",
+        stop,
+        "DROP TABLE home_wire_ticket",
+        "DROP TABLE home_wire_upload",
+    ] {
+        sql.run(statement, &[])?;
+    }
+    Ok(())
+}
+
 fn pin() -> RunnerPin {
     RunnerPin {
         machine: "machine".into(),
@@ -487,6 +505,7 @@ fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
         tx.protocol()
             .sql()
             .run("DROP TABLE home_session_override", &[])?;
+        undo_revision_four(tx.protocol().sql())?;
         tx.protocol()
             .sql()
             .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
@@ -494,7 +513,7 @@ fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
     });
     let migrated = Home::open(&db, "ignored-id", 10).unwrap();
     assert_eq!(migrated.id(), "prod-home-id");
-    assert_eq!(migrated.schema_revision(), 3);
+    assert_eq!(migrated.schema_revision(), 4);
     operation(&db, &migrated, |tx| {
         let rows = tx.directory()?;
         assert_eq!(rows.len(), 1);
@@ -663,4 +682,263 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
         )?);
         Ok(())
     });
+}
+
+/// The rows a live session pins, for the retention tests.
+fn created_session(
+    tx: &HomeTransaction<'_, NativeTransaction<'_>>,
+    tree: &str,
+    session: &str,
+    settings: u64,
+) -> Result<()> {
+    let created = serde_json::to_string(&SessionCreation::Created {
+        tree_id: tree.into(),
+        session_id: session.into(),
+    })?;
+    tx.protocol().sql().run(
+        "INSERT INTO home_new_session VALUES(?1,'{}',?2,?3,?4)",
+        &[Text(session), Text(tree), U64(settings), Text(&created)],
+    )?;
+    tx.project_directory(&DirectoryProjection {
+        proto: 1,
+        stream: Stream {
+            src: format!("tree:{tree}"),
+            dst: "home".into(),
+        },
+        revision: 1,
+        body: Some(json!({ "session": session, "title": "t" })),
+    })?;
+    Ok(())
+}
+
+#[test]
+fn settled_control_fences_age_out_instead_of_filling_the_registry() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let browser = IngressIdentity {
+        principal: "browser".into(),
+        exp: i64::MAX / 1000,
+    };
+    let window = lifecycle::CONTROL_REPLAY_MS;
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        created_session(&tx, TREE, REQUEST, 1)?;
+        // A full registry of controls that settled at time zero.
+        for n in 0..sessions::CONTROL_LIMIT {
+            tx.protocol().sql().run(
+                "INSERT INTO home_stop_session VALUES(?1,'r','{\"kind\":\"refused\"}',0)",
+                &[Text(&format!("settled-{n}"))],
+            )?;
+        }
+        let stop = |id: &str| StopSession {
+            request_id: id.into(),
+            tree_id: TREE.into(),
+            turn: "turn-1".into(),
+        };
+        assert_eq!(
+            tx.stop_session(&browser, &stop(STOP), window)?,
+            SessionStop::Full
+        );
+        // One millisecond later every settled fence has aged out.
+        assert_eq!(
+            tx.stop_session(&browser, &stop(STOP), window + 1)?,
+            SessionStop::Pending
+        );
+        let rows =
+            tx.protocol()
+                .sql()
+                .optional("SELECT count(*) FROM home_stop_session", &[], |row| {
+                    row.i64(0)
+                })?;
+        assert_eq!(rows, Some(1));
+        Ok(())
+    });
+    // A settled receipt is replayed within the window, then forgotten.
+    operation(&db, &home, |tx| {
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let settled_at = window + 10;
+        tx.settle_delivery(
+            &Receipt {
+                proto: frame.proto,
+                admitted_revision: 1,
+                stream: frame.stream,
+                seq: frame.seq,
+                msg_id: frame.msg_id,
+                settlement: Settlement::Applied(json!("accepted")),
+            },
+            settled_at,
+        )?;
+        let stop = StopSession {
+            request_id: STOP.into(),
+            tree_id: TREE.into(),
+            turn: "turn-1".into(),
+        };
+        assert!(matches!(
+            tx.stop_session(&browser, &stop, settled_at + window)?,
+            SessionStop::Settled { .. }
+        ));
+        tx.sweep(settled_at + window + 1)?;
+        assert_eq!(
+            tx.protocol()
+                .sql()
+                .optional("SELECT 1 FROM home_stop_session", &[], |_| Ok(()))?,
+            None
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn deleting_a_session_drops_the_rows_only_it_needed() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        created_session(&tx, TREE, REQUEST, 1)?;
+        tx.put_settings(1, &settings(&["browser", "other"]))?;
+        created_session(&tx, OTHER_TREE, SESSION, 2)?;
+        tx.put_settings(2, &settings(&["browser"]))?;
+        tx.rename_session(REQUEST, Some("named"), 5)?;
+        // Revisions 1 and 2 are pinned by the two sessions, 3 is current.
+        assert!(tx.settings_at(1)?.is_some());
+        assert!(matches!(
+            tx.delete_session(REQUEST, 10)?,
+            LifecycleResult::Deleted { .. }
+        ));
+        assert!(tx.settings_at(1)?.is_none());
+        assert!(tx.settings_at(2)?.is_some());
+        assert!(tx.settings_at(3)?.is_some());
+        for (table, column) in [
+            ("home_new_session", "tree_id"),
+            ("home_session_override", "tree"),
+        ] {
+            let key = if column == "tree" {
+                format!("tree:{TREE}")
+            } else {
+                TREE.into()
+            };
+            assert_eq!(
+                tx.protocol().sql().optional(
+                    &format!("SELECT 1 FROM {table} WHERE {column}=?1"),
+                    &[Text(&key)],
+                    |_| Ok(())
+                )?,
+                None,
+                "{table}"
+            );
+        }
+        // The tombstone keeps the session gone: a delayed Tree projection
+        // and late history are refused, and the other session is untouched.
+        assert_eq!(
+            tx.project_directory(&DirectoryProjection {
+                proto: 1,
+                stream: Stream {
+                    src: format!("tree:{TREE}"),
+                    dst: "home".into()
+                },
+                revision: u64::MAX - 1,
+                body: Some(json!({ "session": REQUEST })),
+            })?,
+            ProjectionResult::Unchanged
+        );
+        assert_eq!(
+            tx.index_history(&HistoryBatch {
+                tree: format!("tree:{TREE}"),
+                entries: vec![HistoryEntry {
+                    turn_id: "turn".into(),
+                    ord: 0,
+                    role: HistoryRole::User,
+                    text: "late".into(),
+                    created_at: 11,
+                }],
+            })?,
+            0
+        );
+        assert!(!tx.owns_tree(TREE)?);
+        assert!(tx.owns_tree(OTHER_TREE)?);
+        assert_eq!(
+            tx.delete_session(REQUEST, 12)?,
+            LifecycleResult::UnknownSession
+        );
+        let rows = tx.directory()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].stream.src, format!("tree:{OTHER_TREE}"));
+        Ok(())
+    });
+}
+
+#[test]
+fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        created_session(&tx, TREE, REQUEST, 1)?;
+        tx.put_settings(1, &settings(&["browser", "other"]))?;
+        created_session(&tx, OTHER_TREE, SESSION, 2)?;
+        tx.rename_session(SESSION, Some("kept"), 2)?;
+        let sql = tx.protocol().sql();
+        // A revision-3 store: the original control table, a settled and a
+        // pending control, and a session deleted by the revision-3 rules.
+        undo_revision_four(sql)?;
+        sql.run(
+            "INSERT INTO home_stop_session VALUES('settled','r','{\"kind\":\"refused\"}')",
+            &[],
+        )?;
+        sql.run(
+            "INSERT INTO home_stop_session VALUES('pending','r',NULL)",
+            &[],
+        )?;
+        sql.run(
+            "INSERT INTO home_session_override VALUES(?1,'secret title',1,0,1,3)",
+            &[Text(&format!("tree:{TREE}"))],
+        )?;
+        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(3)])?;
+        Ok(())
+    });
+    let now = 1_000;
+    let migrated = Home::open(&db, "ignored", now).unwrap();
+    assert_eq!(migrated.schema_revision(), 4);
+    operation(&db, &migrated, |tx| {
+        let sql = tx.protocol().sql();
+        let rows = tx.directory()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].body.as_ref().unwrap()["title"], "kept");
+        assert!(!tx.owns_tree(TREE)?);
+        assert!(tx.owns_tree(OTHER_TREE)?);
+        let tree_rows = |table: &str, column: &str, key: &str| {
+            sql.optional(
+                &format!("SELECT 1 FROM {table} WHERE {column}=?1"),
+                &[Text(key)],
+                |_| Ok(()),
+            )
+        };
+        assert_eq!(tree_rows("home_new_session", "tree_id", TREE)?, None);
+        assert_eq!(
+            tree_rows("home_session_override", "tree", &format!("tree:{TREE}"))?,
+            None
+        );
+        assert!(tx.settings_at(1)?.is_none());
+        assert!(tx.settings_at(2)?.is_some());
+        tx.sweep(now + lifecycle::CONTROL_REPLAY_MS)?;
+        let kept = |id: &str| {
+            sql.optional(
+                "SELECT 1 FROM home_stop_session WHERE request_id=?1",
+                &[Text(id)],
+                |_| Ok(()),
+            )
+        };
+        assert!(kept("settled")?.is_some());
+        tx.sweep(now + lifecycle::CONTROL_REPLAY_MS + 1)?;
+        assert!(kept("settled")?.is_none());
+        assert!(kept("pending")?.is_some());
+        Ok(())
+    });
+    // The migrated catalog validates on the next activation.
+    assert_eq!(
+        Home::open(&db, "ignored", now + 1)
+            .unwrap()
+            .schema_revision(),
+        4
+    );
 }

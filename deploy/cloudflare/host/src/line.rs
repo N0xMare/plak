@@ -1445,6 +1445,19 @@ impl LineObject {
             && self.runtime.pending_timers() > 0
     }
 
+    /// Whether a deleted session may erase this line's storage: the line
+    /// was never created, or it closed or was refused, and no background
+    /// task or call holds the actor. A closing line still releases its
+    /// session and runner owner.
+    pub fn ended(&self) -> Result<bool, JsError> {
+        let ended = self
+            .actor
+            .state()
+            .map_err(js_error)?
+            .is_none_or(|state| state.phase != line::Phase::Open && !state.unsettled());
+        Ok(ended && Rc::strong_count(&self.actor) == 1)
+    }
+
     /// The runtime timers this activation holds, for the test driver.
     #[wasm_bindgen(getter)]
     pub fn timers(&self) -> u32 {

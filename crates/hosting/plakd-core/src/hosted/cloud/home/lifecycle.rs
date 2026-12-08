@@ -60,13 +60,126 @@ pub(super) const V2_SCHEMA: &[(&str, &str)] = &[
 pub(super) const V2_INDEXES: &[&str] =
     &["CREATE INDEX IF NOT EXISTS home_usage_event_recorded_at ON home_usage_event(recorded_at)"];
 
+/// Revision 4's `home_stop_session`: the revision-1 table as SQLite records
+/// it after `ALTER TABLE ... ADD COLUMN settled_at`.
+pub(super) const V4_STOP_SESSION: (&str, &str) = (
+    "home_stop_session",
+    "CREATE TABLE home_stop_session(request_id TEXT PRIMARY KEY, request TEXT NOT NULL,
+         result TEXT, settled_at INTEGER) WITHOUT ROWID",
+);
+
+/// Tables schema revision 4 adds: wire upgrade tickets and image upload
+/// chunks, so a Home that hibernates between a ticket and its upgrade, or
+/// mid-upload, keeps them. The Worker's wire layer owns their rows and
+/// their expiry.
+pub(super) const V4_SCHEMA: &[(&str, &str)] = &[
+    (
+        "home_wire_ticket",
+        "CREATE TABLE home_wire_ticket(ticket TEXT PRIMARY KEY, verified TEXT NOT NULL,
+         until INTEGER NOT NULL) WITHOUT ROWID",
+    ),
+    (
+        "home_wire_upload",
+        "CREATE TABLE home_wire_upload(conn TEXT NOT NULL, blob TEXT NOT NULL,
+         start INTEGER NOT NULL, bytes BLOB NOT NULL, complete INTEGER NOT NULL,
+         at INTEGER NOT NULL, PRIMARY KEY(conn,blob,start)) WITHOUT ROWID",
+    ),
+];
+
+/// Home indexes added in schema revision 4.
+pub(super) const V4_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS home_stop_session_settled ON home_stop_session(settled_at)
+     WHERE settled_at IS NOT NULL",
+];
+
+/// How long a settled control request (stop, submit, close, interrupt)
+/// keeps its replay fence. A retry of the same request ID within it replays
+/// the receipt; after it the row is pruned, so the registry never fills.
+pub(super) const CONTROL_REPLAY_MS: i64 = 86_400_000;
+
+/// Revision 4: settled control rows gain a settlement time (rows settled
+/// before the upgrade age from it), and sessions deleted before it lose the
+/// rows that only a live session needs.
+pub(super) fn migrate_to_4(tx: &impl Sql, now: i64) -> Result<()> {
+    tx.run(
+        "ALTER TABLE home_stop_session ADD COLUMN settled_at INTEGER",
+        &[],
+    )?;
+    for (_, ddl) in V4_SCHEMA {
+        tx.run(ddl, &[])?;
+    }
+    tx.run(
+        "UPDATE home_stop_session SET settled_at=?1 WHERE result IS NOT NULL",
+        &[I64(now)],
+    )?;
+    for ddl in V4_INDEXES {
+        tx.run(ddl, &[])?;
+    }
+    let mut deleted = Vec::new();
+    tx.visit(
+        "SELECT tree FROM home_session_override WHERE deleted<>0",
+        &[],
+        |row| {
+            deleted.push(row.text(0)?.to_owned());
+            Ok(())
+        },
+    )?;
+    for tree in deleted {
+        purge_tree(tx, &tree)?;
+    }
+    Ok(())
+}
+
+/// Forgets a deleted session's live-session rows. Its directory row becomes
+/// a tombstone at the largest revision, which hides it and refuses every
+/// delayed Tree projection; its creation request and overrides go, and with
+/// them the settings revision only it pinned.
+fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
+    let tree_id = tree_key.strip_prefix("tree:").unwrap_or(tree_key);
+    tx.run(
+        "INSERT INTO home_directory VALUES(?1,?2,NULL)
+         ON CONFLICT(tree) DO UPDATE SET revision=excluded.revision,row=NULL",
+        &[Text(tree_key), super::super::sql::Bind::U64(u64::MAX)],
+    )?;
+    tx.run(
+        "DELETE FROM home_session_override WHERE tree=?1",
+        &[Text(tree_key)],
+    )?;
+    tx.run(
+        "DELETE FROM home_new_session WHERE tree_id=?1",
+        &[Text(tree_id)],
+    )?;
+    prune_settings(tx)
+}
+
+/// Deletes every settings revision but the current one that no creation
+/// request pins: a queued or created tree's lines read their exact revision.
+pub(super) fn prune_settings(tx: &impl Sql) -> Result<()> {
+    tx.run(
+        "DELETE FROM home_settings WHERE revision<>(SELECT MAX(revision) FROM home_settings)
+         AND NOT EXISTS (SELECT 1 FROM home_new_session
+         WHERE settings_revision=home_settings.revision)",
+        &[],
+    )?;
+    Ok(())
+}
+
+/// Deletes settled control requests older than the replay window. Pending
+/// requests keep their rows until their receipt arrives.
+pub(super) fn prune_controls(tx: &impl Sql, now: i64) -> Result<()> {
+    tx.run(
+        "DELETE FROM home_stop_session WHERE settled_at IS NOT NULL AND settled_at<?1",
+        &[I64(now.saturating_sub(CONTROL_REPLAY_MS))],
+    )?;
+    Ok(())
+}
+
 /// Override row for one tree in `home_session_override`.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionOverride {
     pub(super) title: Option<String>,
     pub(super) title_set: bool,
     pub(super) archived: bool,
-    pub(super) deleted: bool,
 }
 
 /// Result of a session rename, archive, or delete mutation.
@@ -263,8 +376,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 sql_i64!("title_set"),
                 ",",
                 sql_i64!("archived"),
-                ",",
-                sql_i64!("deleted"),
                 " FROM home_session_override"
             ),
             &[],
@@ -281,7 +392,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
                         title,
                         title_set: row.i64(2)? != 0,
                         archived: row.i64(3)? != 0,
-                        deleted: row.i64(4)? != 0,
                     },
                 );
                 Ok(())
@@ -298,8 +408,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 sql_i64!("title_set"),
                 ",",
                 sql_i64!("archived"),
-                ",",
-                sql_i64!("deleted"),
                 " FROM home_session_override WHERE tree=?1"
             ),
             &[Text(&key)],
@@ -313,7 +421,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     title,
                     title_set: row.i64(1)? != 0,
                     archived: row.i64(2)? != 0,
-                    deleted: row.i64(3)? != 0,
                 })
             },
         )?)
@@ -324,7 +431,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if session.is_empty() || session.len() > 128 {
             return Ok(None);
         }
-        let overrides = self.load_overrides()?;
         let mut found = None;
         self.object.sql().visit(
             "SELECT tree,row FROM home_directory WHERE row IS NOT NULL",
@@ -334,9 +440,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
                     return Ok(());
                 }
                 let tree = row.text(0)?;
-                if overrides.get(tree).is_some_and(|ov| ov.deleted) {
-                    return Ok(());
-                }
                 let raw = row.text(1)?;
                 if let Ok(value) = serde_json::from_str::<Value>(raw)
                     && value.get("session").and_then(Value::as_str) == Some(session)
@@ -442,7 +545,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(pending.is_some())
     }
 
-    /// Tombstone a session in Home so it disappears from the directory and refuses future access.
+    /// Tombstone a session in Home so it disappears from the directory and
+    /// refuses future access, and forget the rows only a live session needs.
     pub fn delete_session(&self, session: &str, now: i64) -> Result<LifecycleResult> {
         let Some((tree_key, tree_id, _)) = self.find_session(session)? else {
             return Ok(LifecycleResult::UnknownSession);
@@ -450,26 +554,40 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if self.has_pending_tree_outbox(&tree_id)? {
             return Ok(LifecycleResult::Busy);
         }
-        let existing = self.session_override(&tree_id)?.unwrap_or_default();
-        self.object.sql().run(
-            "INSERT INTO home_session_override(tree,title,title_set,archived,deleted,updated_at)
-             VALUES(?1,?2,?3,?4,1,?5)
-             ON CONFLICT(tree) DO UPDATE SET
-               deleted=1,
-               updated_at=excluded.updated_at",
-            &[
-                Text(&tree_key),
-                existing.title.as_deref().map_or(Null, Text),
-                I64(i64::from(existing.title_set)),
-                I64(i64::from(existing.archived)),
-                I64(now),
-            ],
-        )?;
+        purge_tree(self.object.sql(), &tree_key)?;
         self.delete_history(&tree_key)?;
+        prune_controls(self.object.sql(), now)?;
         Ok(LifecycleResult::Deleted {
             tree_id,
             session: session.to_owned(),
         })
+    }
+
+    /// Whether Home deleted this tree: its directory row is a tombstone.
+    /// Trees never project one themselves.
+    pub(super) fn tree_deleted(&self, tree_id: &str) -> Result<bool> {
+        Ok(self
+            .object
+            .sql()
+            .optional(
+                "SELECT tree FROM home_directory WHERE tree=?1 AND row IS NULL",
+                &[Text(&format!("tree:{tree_id}"))],
+                |_| Ok(()),
+            )?
+            .is_some())
+    }
+
+    /// Prunes aged rows that writes would otherwise prune only when they
+    /// happen: settled control requests past their replay window and staged
+    /// image blobs past their retention.
+    pub fn sweep(&self, now: i64) -> Result<()> {
+        let tx = self.object.sql();
+        prune_controls(tx, now)?;
+        tx.run(
+            "DELETE FROM home_blob WHERE created_at < ?1",
+            &[I64(now.saturating_sub(BLOB_RETENTION_MS))],
+        )?;
+        Ok(())
     }
 
     /// Record one settled turn's usage idempotently and prune aged events.

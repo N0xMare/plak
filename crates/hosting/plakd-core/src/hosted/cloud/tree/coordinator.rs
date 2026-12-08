@@ -11,7 +11,7 @@ use crate::orchestration::tree::{
 use super::{
     ControlReply, LineControl, Submission, TopologyReply, TreeDelivery, TreeFrame, TreeRequest,
 };
-use crate::hosted::cloud::sql::Database;
+use crate::hosted::cloud::sql::{Database, Sql as _};
 use crate::hosted::cloud::{
     Acknowledgement, Delivery, DueTimer, Envelope, Error, Expectations, LocalTimerKind, Object,
     Receipt, RevisionCodec, Settlement, Stream,
@@ -565,6 +565,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
             }
             Ok(true)
+        })
+    }
+
+    /// The line objects of a deleted tree, once every control it sent them,
+    /// including each `LineControl::Close` from [`Self::close_for_delete`],
+    /// has its receipt; `None` while a delivery is outstanding.
+    pub fn lines_after_close(&self) -> Result<Option<Vec<String>>> {
+        self.store.coordinate(|tx, tree| {
+            let outstanding = tx
+                .optional(
+                    "SELECT dst FROM object_protocol_outbox LIMIT 1",
+                    &[],
+                    |_| Ok(()),
+                )
+                .map_err(|error| TreeStoreError::unavailable(error.to_string()))?;
+            if outstanding.is_some() {
+                return Ok(None);
+            }
+            Ok(Some(tree.as_ref().map_or_else(Vec::new, |tree| {
+                tree.nodes()
+                    .values()
+                    .filter_map(|node| node.line_id.as_ref().map(line_object))
+                    .collect()
+            })))
         })
     }
 

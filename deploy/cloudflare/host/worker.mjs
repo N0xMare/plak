@@ -14,6 +14,12 @@ export { Home } from "./src/home.mjs";
 /** @typedef {{src: string, dst: string}} Stream */
 /** @typedef {{proto: number, stream: Stream, seq: number, msg_id: string, expect: unknown, body: unknown}} Envelope */
 
+// The KV marker of a deleted session's Tree, set once Home commits the
+// deletion; the Tree's alarm then erases its lines and itself.
+const FORGET = "plak:forget";
+const FORGET_RETRY_MS = 2_000;
+const FORGOTTEN = Object.freeze({ kind: "forgotten" });
+
 function admissionReply(result) {
     try {
         const { revision, generation, supported_revision: supportedRevision } = result;
@@ -126,6 +132,18 @@ export class Tree extends DurableObject {
     }
 
     /**
+     * Home deleted this tree's session. Once every line's close settles, the
+     * alarm erases each line's storage and then this object's.
+     */
+    async forget() {
+        const { admission } = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        await this.ctx.storage.put(FORGET, true);
+        await this.#armFallback();
+        return { kind: "forgetting" };
+    }
+
+    /**
      * Whether `line` is a bound, open line of this tree. Home asks once per
      * line before it buffers that line's live deltas, which Lines send to
      * Home directly so this object stays idle while they stream.
@@ -160,7 +178,33 @@ export class Tree extends DurableObject {
         } finally {
             await this.#schedule(tree);
         }
+        if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
         this.ctx.waitUntil(this.#projectDirectory(tree));
+    }
+
+    // Erases the lines, then this object, once no line control is
+    // outstanding; a line still releasing its session retries later.
+    async #erase(tree) {
+        const lines = JSON.parse(tree.lines_after_close());
+        // An undelivered close keeps its own redelivery alarm.
+        if (lines === null) return false;
+        for (const line of lines) {
+            let reply;
+            try {
+                reply = await objectStub(this.env.LINE, line).forget();
+            } catch {
+                // Retried below.
+            }
+            if (reply?.kind !== "forgotten") {
+                await this.#alarm.set(Date.now() + FORGET_RETRY_MS);
+                return false;
+            }
+        }
+        this.#ready = Promise.resolve({ admission: FORGOTTEN });
+        tree.free();
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        return true;
     }
 
     async #projectDirectory(tree) {
@@ -237,6 +281,7 @@ export class Line extends DurableObject {
     #id;
     #gate;
     #calls = 0;
+    #forgotten = false;
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -278,6 +323,8 @@ export class Line extends DurableObject {
     // Runs one call over the current activation, admitting one after a
     // release. No activation is released while a call is in flight.
     async #call(work) {
+        // An erased line admits nothing again in this activation.
+        if (this.#forgotten) return work({ admission: FORGOTTEN });
         this.#calls++;
         try {
             return await work(await (this.#active ??= this.#admit()));
@@ -417,6 +464,24 @@ export class Line extends DurableObject {
 
     async alarm() {
         await this.#call(({ object }) => object?.alarm());
+    }
+
+    /**
+     * Its tree's session was deleted: once the line ended, clears its alarm
+     * and erases its storage. A closing line answers `busy`.
+     */
+    forget() {
+        return this.#call(async ({ object, admission }) => {
+            if (!object) return admission;
+            if (!object.ended()) return { kind: "busy" };
+            this.#forgotten = true;
+            this.#object = undefined;
+            this.#active = undefined;
+            object.free();
+            await this.ctx.storage.deleteAlarm();
+            await this.ctx.storage.deleteAll();
+            return { kind: "forgotten" };
+        });
     }
 
     /**

@@ -621,6 +621,8 @@ export class WireSockets {
                 }
                 const res = JSON.parse(this.activation.delete_session(op.session, BigInt(Date.now())));
                 if (res.kind === "deleted") {
+                    // Only a committed deletion erases the Tree and its Lines.
+                    try { await tree.forget(); } catch { /* The session stays deleted; storage is kept. */ }
                     this.#release(socket, state, tree_id);
                     this.home.notifyDirectory(res.tree_id);
                     reply("deleted", { session: res.session });

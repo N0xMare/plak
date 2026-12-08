@@ -279,7 +279,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if tree_id.is_empty() || batch.tree.len() > 128 || batch.entries.len() > MAX_BATCH_ENTRIES {
             return Err(Error::Protocol("malformed history batch"));
         }
-        if self.session_override(tree_id)?.is_some_and(|ov| ov.deleted) {
+        if self.tree_deleted(tree_id)? {
             return Ok(0);
         }
         let tx = self.object.sql();

@@ -1,12 +1,5 @@
 //! Durable state and admission for the hosted home.
 
-// TODO(retention): bound Home's request dedup rows (new/stop session),
-// historical settings revisions and directory tombstones. Keep pending
-// deliveries and retries, every settings revision a live tree still pins
-// (lines read their create revision through `settings_at`), and enough
-// directory revision history to refuse a delayed projection without
-// resurrecting a deleted row.
-
 mod history;
 mod lifecycle;
 mod sessions;
@@ -40,9 +33,11 @@ pub use settings::{
 const KEY: &str = "home";
 /// Revision 2 adds session lifecycle overrides, usage events and staged
 /// image blobs; revision 3 adds the session history, its full-text index and
-/// the read-only views of `sessions_query`. Earlier stores migrate in place.
-const WRITE_REVISION: u64 = 3;
-const READABLE_REVISION: u64 = 3;
+/// the read-only views of `sessions_query`; revision 4 records when a control
+/// request settled, so settled replay fences age out. Earlier stores migrate
+/// in place.
+const WRITE_REVISION: u64 = 4;
+const READABLE_REVISION: u64 = 4;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -139,6 +134,11 @@ impl Home {
                         if revision >= 3 {
                             migrate_to_3(tx)?;
                         }
+                        if revision >= 4 {
+                            for ddl in lifecycle::V4_INDEXES {
+                                tx.run(ddl, &[])?;
+                            }
+                        }
                         tx.run(
                             "INSERT INTO home_identity VALUES(1,?1)",
                             &[Text(candidate_id)],
@@ -158,6 +158,7 @@ impl Home {
                         }
                         migrate_to_3(tx)?;
                     }
+                    SchemaStep::MigrateTo(4) => lifecycle::migrate_to_4(tx, now)?,
                     SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
                     SchemaStep::MigrateTo(_) => {
                         return Err(Error::Protocol("unsupported home schema migration"));
@@ -221,13 +222,39 @@ fn migrate_to_3(tx: &impl Sql) -> Result<()> {
 }
 
 fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
-    let (v2, v3) = match revision {
-        1 => (&lifecycle::V2_SCHEMA[..0], &history::V3_SCHEMA[..0]),
-        2 => (lifecycle::V2_SCHEMA, &history::V3_SCHEMA[..0]),
-        3 => (lifecycle::V2_SCHEMA, history::V3_SCHEMA),
+    let (v2, v3, v4) = match revision {
+        1 => (
+            &lifecycle::V2_SCHEMA[..0],
+            &history::V3_SCHEMA[..0],
+            &lifecycle::V4_SCHEMA[..0],
+        ),
+        2 => (
+            lifecycle::V2_SCHEMA,
+            &history::V3_SCHEMA[..0],
+            &lifecycle::V4_SCHEMA[..0],
+        ),
+        3 => (
+            lifecycle::V2_SCHEMA,
+            history::V3_SCHEMA,
+            &lifecycle::V4_SCHEMA[..0],
+        ),
+        4 => (
+            lifecycle::V2_SCHEMA,
+            history::V3_SCHEMA,
+            lifecycle::V4_SCHEMA,
+        ),
         _ => return Err(Error::Protocol("unsupported home schema")),
     };
-    Ok(SCHEMA.iter().chain(v2).chain(v3))
+    // Revision 4 altered a revision-1 table in place.
+    Ok(SCHEMA
+        .iter()
+        .map(move |table| match table.0 {
+            "home_stop_session" if revision >= 4 => &lifecycle::V4_STOP_SESSION,
+            _ => table,
+        })
+        .chain(v2)
+        .chain(v3)
+        .chain(v4))
 }
 
 fn views(revision: u64) -> &'static [(&'static str, &'static str)] {
@@ -333,7 +360,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         })
     }
 
-    /// Current rows for W15 directory reads. Tombstones and deleted sessions are not visible.
+    /// Current rows for W15 directory reads. Tombstones, including deleted sessions, are not visible.
     pub fn directory(&self) -> Result<Vec<DirectoryProjection>> {
         let overrides = self.load_overrides()?;
         let mut rows = Vec::new();
@@ -352,9 +379,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let mut out = Vec::with_capacity(rows.len());
         for (src, revision, row) in rows {
             let ov = overrides.get(&src);
-            if ov.is_some_and(|ov| ov.deleted) {
-                continue;
-            }
             let mut body: Value = serde_json::from_str(&row)?;
             if let (Some(ov), Some(object)) = (ov, body.as_object_mut()) {
                 if ov.title_set {

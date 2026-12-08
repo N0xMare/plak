@@ -378,6 +378,11 @@ impl HomeActivation {
         encode(&self.run(|home| home.delete_session(session, now))?)
     }
 
+    /// Prunes aged control replay fences and staged blobs.
+    pub fn sweep(&self, now: i64) -> std::result::Result<(), JsError> {
+        Ok(self.run(|home| home.sweep(now))?)
+    }
+
     pub fn find_session_tree(&self, session: &str) -> std::result::Result<Option<String>, JsError> {
         Ok(self.run(|home| Ok(home.find_session(session)?.map(|(_, tree_id, _)| tree_id)))?)
     }

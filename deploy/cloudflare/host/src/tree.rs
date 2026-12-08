@@ -88,6 +88,12 @@ impl TreeBinding {
         Ok(self.current()?.close_for_delete(now)?)
     }
 
+    /// The line objects to erase after a delete, as JSON, or `null` while
+    /// a line control is undelivered.
+    pub fn lines_after_close(&self) -> Result<String, JsError> {
+        encode(self.current()?.lines_after_close()?)
+    }
+
     pub fn has_line(&self, source: &str) -> Result<bool, JsError> {
         Ok(self.current()?.has_line(source)?)
     }

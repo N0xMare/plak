@@ -3,7 +3,7 @@ mod profile;
 use plakous_host_protocol::wire::RunnerLabel;
 use serde::{Deserialize, Serialize};
 
-use super::super::sql::Bind::{Text, U64};
+use super::super::sql::Bind::{I64, Text, U64};
 use super::super::sql::Sql;
 use super::super::tree::{
     ControlReply, CreateTree, CreateTreeReceipt, TopologyReply, TreeProfile, TreeRequest,
@@ -407,7 +407,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         if self
             .session_override(&request.tree_id)?
-            .is_some_and(|ov| ov.archived || ov.deleted)
+            .is_some_and(|ov| ov.archived)
+            || self.tree_deleted(&request.tree_id)?
         {
             return Ok(SessionStop::Refused);
         }
@@ -531,11 +532,12 @@ impl<S: Sql> HomeTransaction<'_, S> {
         if !self.owns_tree(tree_id)? {
             return Ok(SessionStop::Refused);
         }
+        super::lifecycle::prune_controls(tx, now)?;
         if tx
             .optional(
                 "SELECT 1 FROM home_stop_session LIMIT 1 OFFSET ?1",
-                &[super::super::sql::Bind::I64(
-                    i64::try_from(CONTROL_LIMIT - 1).map_err(|_| Error::CounterExhausted)?,
+                &[I64(
+                    i64::try_from(CONTROL_LIMIT - 1).map_err(|_| Error::CounterExhausted)?
                 )],
                 |_| Ok(()),
             )?
@@ -640,7 +642,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
 
     /// Only route browser operations to a non-deleted tree already registered in Home.
     pub fn owns_tree(&self, tree_id: &str) -> Result<bool> {
-        if self.session_override(tree_id)?.is_some_and(|ov| ov.deleted) {
+        if self.tree_deleted(tree_id)? {
             return Ok(false);
         }
         let tx = self.object.sql();
@@ -721,7 +723,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             let _ = self.delete_command_images(&submission.command_id);
                         }
                         (
-                            "UPDATE home_stop_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
+                            "UPDATE home_stop_session SET result=?1,settled_at=?3
+                             WHERE request_id=?2 AND result IS NULL",
                             serde_json::to_string(&result)?,
                         )
                     }
@@ -743,16 +746,17 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             _ => SessionStop::Refused,
                         };
                         (
-                            "UPDATE home_stop_session SET result=?1 WHERE request_id=?2 AND result IS NULL",
+                            "UPDATE home_stop_session SET result=?1,settled_at=?3
+                             WHERE request_id=?2 AND result IS NULL",
                             serde_json::to_string(&result)?,
                         )
                     }
                     _ => return Err(Error::Protocol("unexpected Home delivery")),
                 };
-                let changed = operation.sql().run(
-                    statement,
-                    &[Text(&result), Text(&envelope.msg_id)],
-                )?;
+                // Control rows record when they settled; their replay fence ages from it.
+                let binds = [Text(&result), Text(&envelope.msg_id), I64(now)];
+                let binds = if statement.contains("?3") { &binds[..] } else { &binds[..2] };
+                let changed = operation.sql().run(statement, binds)?;
                 if changed != 1 {
                     return Err(Error::Protocol("missing pending Home delivery"));
                 }

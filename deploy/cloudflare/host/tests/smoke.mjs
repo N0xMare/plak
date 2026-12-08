@@ -76,7 +76,9 @@ export class Home extends inspectable(WorkerHome) {
         const directory = sql.exec("SELECT count(*) AS count FROM home_directory").one().count;
         this.ctx.storage.transactionSync(() => {
             for (const statement of ["DROP VIEW sessions_v", "DROP VIEW history_turns_v", "DROP VIEW usage_events_v",
-                "DROP TABLE home_history_fts", "DROP TABLE home_history_turn"]) sql.exec(statement);
+                "DROP TABLE home_history_fts", "DROP TABLE home_history_turn", "DROP INDEX home_stop_session_settled",
+                "ALTER TABLE home_stop_session DROP COLUMN settled_at", "DROP TABLE home_wire_ticket",
+                "DROP TABLE home_wire_upload"]) sql.exec(statement);
             const bytes = new ArrayBuffer(8);
             new DataView(bytes).setBigUint64(0, 2n);
             sql.exec("UPDATE cloud_admission SET schema_revision = ?", bytes);
@@ -237,9 +239,10 @@ function check(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-// Home is at revision 3 (lifecycle/usage/blobs, then session history); Line is at revision 4
-// (runner, steer, queue and compaction tables).
-const storeOffset = name => (name === "LINE" ? 3n : name === "HOME" ? 2n : 0n);
+// Home is at revision 4 (lifecycle/usage/blobs, session history, then aged control fences
+// and durable wire tickets and uploads);
+// Line is at revision 4 (runner, steer, queue and compaction tables).
+const storeOffset = name => (name === "LINE" || name === "HOME" ? 3n : 0n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
@@ -1034,7 +1037,7 @@ async function historyTool(home, tool, args) {
 export const historyPrep = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
-        check((await home.admission()).revision === 3n, "Home writes revision 3");
+        check((await home.admission()).revision === 4n, "Home writes revision 4");
         await home.downgradeHistory();
     },
 };
@@ -1045,7 +1048,7 @@ export const history = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
         const admission = await home.admission();
-        check(admission.kind === "admitted" && admission.revision === 3n, "revision-2 Home migrated in place");
+        check(admission.kind === "admitted" && admission.revision === 4n, "revision-2 Home migrated in place");
         const migrated = await home.migratedDirectory();
         check(migrated.before > 0 && migrated.after === migrated.before && migrated.shadow >= 4,
             "migration kept every directory row and built the FTS5 shadow tables: " + JSON.stringify(migrated));

@@ -2,12 +2,37 @@
 // objects, a v14 wire client on Home's socket and a scripted OpenAI gateway.
 // It creates a session, streams a prompt, stops a turn mid-stream, reconnects,
 // spawns a child that submits, mails it, and waits for it.
-import { Home, Tree, Line } from "./worker.mjs";
+import { Home, Tree as WorkerTree, Line as WorkerLine } from "./worker.mjs";
 import { objectStub } from "./adapters.mjs";
 import { readGatewayStatus } from "./gateway.mjs";
 import { runnerPresence } from "./src/home.mjs";
 
-export { Home, Tree, Line };
+export { Home };
+
+// What a deleted session must erase, read in the live activation without
+// admitting the object again.
+async function stored(ctx) {
+    const tables = ctx.storage.sql.exec(
+        "SELECT count(*) AS count FROM sqlite_schema WHERE substr(name,1,7)<>'sqlite_' AND substr(name,1,4)<>'_cf_'",
+    ).one().count;
+    return { tables, keys: (await ctx.storage.list()).size, alarm: await ctx.storage.getAlarm() };
+}
+
+// Every Line this isolate activated, by object name.
+const lineNames = new Set();
+
+export class Tree extends WorkerTree {
+    stored() { return stored(this.ctx); }
+}
+
+export class Line extends WorkerLine {
+    constructor(ctx, env) {
+        super(ctx, env);
+        lineNames.add(ctx.id.name);
+    }
+
+    stored() { return stored(this.ctx); }
+}
 
 const owner = () => ({ principal: "e2e-owner", exp: Math.floor(Date.now() / 1000) + 600 });
 const browser = () => ({ principal: "e2e@example.invalid", exp: Math.floor(Date.now() / 1000) + 600 });
@@ -645,6 +670,24 @@ export const e2e = {
         check(stopped?.attempt_status === "closed" && !stopped.active_turn
             && after.nodes[0].status !== "closed", "stop-all closed every child", after);
         console.log("e2e: topology refreshed, child interrupted and stopped: " + stopped.status);
+
+        // Deleting the session erases the Tree's and every Line's storage
+        // and alarm once each line's close settles.
+        check(lineNames.size >= 2, "the root and child lines ran", [...lineNames]);
+        client.req(70, { op: "delete_session", session: created.session });
+        check((await client.read(frame => frame.id === 70, "delete receipt")).outcome.ok?.answer === "deleted",
+            "the idle session is deleted");
+        const empty = ({ tables, keys, alarm }) => tables === 0 && keys === 0 && alarm === null;
+        let left;
+        for (const end = Date.now() + 30_000; ; await new Promise(resolve => setTimeout(resolve, 250))) {
+            left = { tree: await tree.stored() };
+            for (const name of lineNames) left[name] = await objectStub(env.LINE, name).stored();
+            if (Object.values(left).every(empty) || Date.now() > end) break;
+        }
+        check(Object.values(left).every(empty), "a deleted session's objects hold no storage", left);
+        check((await home.directory(browser())).rows.every(row => row.body?.session !== created.session),
+            "the deleted session left the directory");
+        console.log("e2e: a deleted session's Tree and " + lineNames.size + " Lines hold no storage");
         client.socket.close(1000);
     },
 };

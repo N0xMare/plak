@@ -726,6 +726,11 @@ export class Home extends DurableObject {
         if (admitted.kind !== "admitted") return;
         this.#recheckSocketAllowlist();
         this.#wire.sweep();
+        try {
+            this.#activation.sweep(now());
+        } catch {
+            console.warn("home.retention.sweep_failed");
+        }
         const due = JSON.parse(this.#activation.due_deliveries(now()));
         if (due.length) {
             await this.ctx.blockConcurrencyWhile(() => this.#arm(now() + BigInt(RETRY_MS)));

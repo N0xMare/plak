@@ -146,11 +146,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             &[U64(revision), Text(&serde_json::to_string(document)?)],
         )?;
         // Leave a queued or created tree's exact revision available to its lines.
-        tx.run(
-            "DELETE FROM home_settings WHERE revision<>?1 AND NOT EXISTS
-             (SELECT 1 FROM home_new_session WHERE settings_revision=home_settings.revision)",
-            &[U64(revision)],
-        )?;
+        super::lifecycle::prune_settings(tx)?;
         Ok(SettingsUpdate::Updated { revision, removed })
     }
 
