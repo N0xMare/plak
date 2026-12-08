@@ -17,8 +17,8 @@ failing -- `plakd run`, `plakd login`, `plakd key set`, `plakd session show` -- 
 that is a successful exit, not an error. `plakd version` prints, for example, `plakd 0.0.5 (release; binary 0123456789ab)`.
 The binary ID identifies the executable in build checks and host upgrades.
 
-`plakd wire schema` prints this build's wire v2 JSON Schema, including the exact
-protocol version and binary id. It is a supported release command; see the
+`plak-wire-schema` (in `plakd-wire-types`) prints the wire v2 JSON Schema of
+its source revision, including the exact protocol version; see the
 [integration guide](integrating.md) for transports and protocol frame examples.
 
 Placement is selected through the host wire operations, not top-level launch
@@ -49,7 +49,7 @@ coordinated upgrade rather than silently replacing an older running build.
 
 Programmatic clients can use `plakd host connect --stdio`. Stdout carries only
 wire frames; stderr carries connection diagnostics. The client supplies the
-handshake (host-control wire version 14, reported by `plakd wire schema` and
+handshake (host-control wire version 14, reported by `plak-wire-schema` and
 distinct from `plakd agent`'s JSONL
 version 1). Closing stdin detaches that client without stopping host sessions.
 An absent or incompatible host refuses; there is no embedded fallback and no

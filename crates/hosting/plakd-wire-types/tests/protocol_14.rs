@@ -18,6 +18,29 @@ fn every_example_matches_the_pinned_schema() -> Result<(), Box<dyn std::error::E
     schema::validate("host_frame", HOST)
 }
 
+/// Clients generate their wire types from `plak-wire-schema` (or
+/// `plak-wire-schema wire schema`); both print exactly the reviewed schema.
+#[test]
+fn the_schema_emitter_prints_the_pinned_schema() -> Result<(), Box<dyn std::error::Error>> {
+    let pinned = include_str!("fixtures/protocol-14-wire-schema.json");
+    let served = plakd_wire_types::v14::schema(None);
+    assert_eq!(serde_json::to_string_pretty(&served)? + "\n", pinned);
+    assert_eq!(served["binary_id"], Value::Null);
+    let emitter = env!("CARGO_BIN_EXE_plak-wire-schema");
+    for arguments in [&[][..], &["wire", "schema"]] {
+        let output = std::process::Command::new(emitter)
+            .args(arguments)
+            .output()?;
+        assert!(output.status.success(), "{arguments:?}");
+        assert_eq!(String::from_utf8(output.stdout)?, pinned, "{arguments:?}");
+    }
+    let refused = std::process::Command::new(emitter).arg("schema").output()?;
+    assert!(!refused.status.success());
+    assert_eq!(refused.stdout.len(), 0);
+    assert!(String::from_utf8(refused.stderr)?.contains("usage: plak-wire-schema"));
+    Ok(())
+}
+
 fn round_trip<T: DeserializeOwned + Serialize>(
     fixture: &str,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {

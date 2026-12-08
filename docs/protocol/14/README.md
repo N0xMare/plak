@@ -1,7 +1,8 @@
 # Protocol 14 client contract
 
-`plakd wire schema` publishes the served schema; the [normalized schema pin
-fixture](../../../bin/plakd/tests/fixtures/protocol-14-wire-schema.json)
+`plak-wire-schema` (`cargo run -p plakd-wire-types --bin plak-wire-schema`)
+prints the served schema; the [schema
+fixture](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-wire-schema.json)
 and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-client.jsonl)
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
