@@ -64,6 +64,11 @@ pub mod pins {
             OPENROUTER_CREDENTIAL_HEADERS, OPENROUTER_UPSTREAM_PINS,
         };
     }
+    /// Amp Threads API v2 rows for a custodied Amp token.
+    #[cfg(feature = "external-agents")]
+    pub mod amp {
+        pub use crate::external_agents::pins::{AMP_CREDENTIAL_HEADERS, AMP_UPSTREAM_PINS};
+    }
     /// xAI Platform and SuperGrok subscription rows.
     #[cfg(any(feature = "xai", feature = "grok"))]
     pub mod xai {

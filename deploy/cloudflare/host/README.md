@@ -299,6 +299,15 @@ admission. The runner's `shell` tool is not offered to cells: each of its
 calls is a durably claimed session effect, which a nested call has no claim
 for.
 
+With `external_agents`, a root line (never a spawned child) also registers
+`external_agent_spawn`, `_list`, `_status`, `_read` and `_send`, which run
+Amp threads with the credential gateway's `amp` token. The Worker holds no
+Amp token: each call relays through `GATEWAY`, which adds the token only on
+the pinned `https://ampcode.com/api/v2` Threads calls. Line start never asks
+the gateway about `amp`; while it holds no ready token, each call answers
+with the remedy `plak-gateway key set amp`. Spawn and send spend the Amp
+account's credits, so a template opts in explicitly.
+
 A server's `binding` and `bearer_secret` may not name the Worker's own
 bindings, secrets or variables (`GATEWAY`, `GATEWAY_KEY`, `HOME`, `TREE`,
 `LINE`, `RUNNER_LINK`, `ASSETS`, the Access settings, `WEB_ORIGIN`,

@@ -28,6 +28,7 @@ use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentConfig, AgentRequestPolicy};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
+use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::model::LineId;
 use plakous::model::*;
@@ -47,7 +48,7 @@ use plakous::subscriptions::{
     InMemorySubscriptionRequestGate, NativeProvider, SubscriptionRequestGate,
     SubscriptionRequestLimits, gateway_route_selection,
 };
-use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
+use plakous::tools::{ToolPack as _, ToolRegistryBuilder, WorkspacePolicy};
 use plakous::xai::{
     XaiApiModel, XaiApiModelStatus, XaiPlatformApiKeyAuthority, XaiPlatformKeySource,
 };
@@ -538,6 +539,23 @@ async fn configure(
     if !binding.spawned_child {
         for registration in history::history_registrations(history).map_err(refused)? {
             tools.register(registration).map_err(refused)?;
+        }
+    }
+    // A root line whose template opts in may hand work to Amp with the
+    // gateway's `amp` token; the line holds no token. Registration sends
+    // nothing: each call reads the account's facts, so a gateway without a
+    // ready token answers that call alone and the line starts as before.
+    if !binding.spawned_child && line_tools.external_agents(binding.template.as_deref()) {
+        let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
+        for registration in ExternalAgentsPack::new(vec![Arc::new(amp)])
+            .and_then(|pack| pack.registrations())
+            .map_err(refused)?
+        {
+            // The line's menu presents nested-eligible tools; cells reach only
+            // the `nested` list, which holds no Amp tool.
+            tools
+                .register(registration.nested_eligible())
+                .map_err(refused)?;
         }
     }
     // The runner's tools follow its route, which may be offered later.

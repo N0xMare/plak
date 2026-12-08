@@ -21,7 +21,6 @@ use super::server_config::ServerConfig;
 use plakd_accounts::home::{AccountHome, SecretHome as _};
 
 mod adoption;
-#[path = "../../../../bin/plakd/tests/integration/support/gateway_seed.rs"]
 pub(crate) mod gateway_seed;
 mod resume;
 
@@ -1730,4 +1729,119 @@ fn gateway_key_file_io_file_and_api_key_writes_refuse_symlinks_and_aliases() {
         .is_err()
     );
     assert_eq!(std::fs::read(&target).unwrap(), b"original-secret\n");
+}
+
+#[tokio::test]
+async fn the_amp_token_relays_only_to_pinned_threads_urls() {
+    use plakous::gateway::protocol::envelope::{ExpectedFence, RelayEnvelope, RelayLimits};
+    use plakous::gateway::protocol::facts::CredentialStatus;
+    use plakous::gateway::protocol::header::RequestHeader;
+    use plakous::gateway::server::{GatewayService as _, Peer as ServerPeer};
+
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let amp = GatewayAccount::new("amp").unwrap();
+
+    plakd_accounts::secrets::set_api_key(
+        &paths,
+        amp.as_str(),
+        zeroize::Zeroizing::new("sgamp_user_synthetic".to_owned()),
+    )
+    .unwrap();
+    let key = mint(&state, "line", "relay:*", "127.0.0.1");
+    let gateway = super::product::ProductGateway::new(&paths, Arc::clone(&state), None);
+    let peer = ServerPeer::Tcp("127.0.0.1:4000".parse().unwrap());
+    let authed = gateway.authenticate(&peer, Some(key.as_bytes())).unwrap();
+    let facts_raw = gateway
+        .call(
+            &authed,
+            2,
+            Endpoint::Facts,
+            &call::encode(&FactsRequest {
+                accounts: vec![amp.clone()],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let facts: FactsReply = call::decode(&facts_raw).unwrap();
+    let fact = &facts.facts[0];
+    assert_eq!(fact.credential.status, CredentialStatus::Ready);
+    let expected = ExpectedFence {
+        account_binding: fact.identity.as_ref().unwrap().account_binding.clone(),
+        generation: fact.credential.generation.unwrap(),
+    };
+    let envelope = |method: &str, url: &str, attempt: u32| RelayEnvelope {
+        account: amp.clone(),
+        operation: UuidText::new("22222222-2222-4222-8222-222222222222".to_owned()).unwrap(),
+        attempt,
+        method: method.to_owned(),
+        url: url.to_owned(),
+        headers: vec![RequestHeader::custodied("authorization").unwrap()],
+        expected: expected.clone(),
+        limits: RelayLimits {
+            head_timeout_ms: 5000,
+            body_idle_timeout_ms: 5000,
+            max_response_bytes: 1024 * 1024,
+            max_chunk_bytes: 64 * 1024,
+        },
+        deadline_unix_ms: None,
+        body_len: 0,
+    };
+
+    let mut attempt = 0;
+    for (method, url) in [
+        ("GET", "https://ampcode.com/api/v2/actor"),
+        ("POST", "https://ampcode.com/api/v2/threads"),
+        (
+            "GET",
+            "https://ampcode.com/api/v2/user/threads?limit=5&cursor=c1",
+        ),
+        ("GET", "https://ampcode.com/api/v2/threads/T-abc/metadata"),
+        (
+            "GET",
+            "https://ampcode.com/api/v2/threads/T-abc/messages?limit=5",
+        ),
+        ("POST", "https://ampcode.com/api/v2/threads/T-abc/messages"),
+    ] {
+        attempt += 1;
+        let injection = gateway
+            .inject(&authed, 2, &envelope(method, url, attempt))
+            .await;
+        assert!(injection.is_ok(), "{method} {url}");
+    }
+    for (method, url) in [
+        ("GET", "https://evil.example/api/v2/actor"),
+        ("GET", "https://ampcode.com/api/v2/threads/T-abc/usage"),
+        ("DELETE", "https://ampcode.com/api/v2/threads/T-abc"),
+        ("POST", "https://ampcode.com/api/v2/threads/T-abc/metadata"),
+        (
+            "GET",
+            "https://ampcode.com/api/v2/threads/T-abc/messages?token=x",
+        ),
+        ("GET", "https://ampcode.com/api/v1/threads"),
+        ("POST", "https://api.openai.com/v1/responses"),
+    ] {
+        attempt += 1;
+        let refusal = gateway
+            .inject(&authed, 2, &envelope(method, url, attempt))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            GatewayRefusal::UpstreamNotPinned {},
+            "{method} {url}"
+        );
+    }
+    // Plain HTTP never reaches the pin table.
+    attempt += 1;
+    let refusal = gateway
+        .inject(
+            &authed,
+            2,
+            &envelope("GET", "http://ampcode.com/api/v2/actor", attempt),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, GatewayRefusal::EnvelopeInvalid {});
 }

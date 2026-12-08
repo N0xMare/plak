@@ -42,7 +42,8 @@ pub fn provider_key_binding(
             ],
         )
         .ok(),
-        CredentialProviderTag::OpenAiPlatform
+        CredentialProviderTag::Amp
+        | CredentialProviderTag::OpenAiPlatform
         | CredentialProviderTag::OpenAiCompat
         | CredentialProviderTag::OpenRouterPlatform
         | CredentialProviderTag::XaiPlatform => None,

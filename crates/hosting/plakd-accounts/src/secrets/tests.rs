@@ -123,6 +123,50 @@ fn xai_api_product_account_shares_only_the_xai_key_store() {
 }
 
 #[test]
+fn the_amp_token_is_a_default_only_service_key_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    assert!(is_api_key_account("amp"));
+    assert_eq!(env_var_for_account("amp"), Some("AMP_PAT"));
+    assert!(!is_api_key_account("amp/work"));
+    assert_eq!(env_var_for_account("amp/work"), None);
+    // A service key is not a model route.
+    assert!("amp".parse::<AccountRef>().is_err());
+    let remedy = missing_api_key_message("amp");
+    assert!(remedy.contains("Amp API key is not set; run `plak-gateway key set amp`"));
+    assert!(remedy.contains("AMP_PAT"));
+    let dir = tempdir().unwrap();
+    let paths = AccountHome::new(dir.path().join(".plak"));
+    paths.ensure_layout().unwrap();
+    let key = || zeroize::Zeroizing::new("sgamp_fixture-token".to_owned());
+    assert!(set_api_key(&paths, "amp/work", key()).is_err());
+    if std::env::var_os("AMP_PAT").is_some() {
+        let error = set_api_key(&paths, "amp", key()).unwrap_err();
+        assert!(error.to_string().contains("AMP_PAT"));
+        return;
+    }
+    assert_eq!(
+        key_status(&paths, "amp").unwrap().source,
+        KeySource::Missing
+    );
+    set_api_key(&paths, "amp", key()).unwrap();
+    let file = home::api_key_file(paths.home(), "amp");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        resolve_api_key(&paths, "amp").unwrap().unwrap(),
+        "sgamp_fixture-token"
+    );
+    let status = key_status(&paths, "amp").unwrap();
+    assert_eq!(status.source, KeySource::File);
+    assert!(!status.fingerprint.unwrap().contains("fixture"));
+    assert!(clear_api_key(&paths, "amp").unwrap());
+    assert!(resolve_api_key(&paths, "amp").unwrap().is_none());
+}
+
+#[test]
 fn rejects_oauth_account_names() {
     let dir = tempdir().unwrap();
     let paths = AccountHome::new(dir.path().join(".plak"));

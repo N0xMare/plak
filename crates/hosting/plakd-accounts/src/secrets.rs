@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::home::{self, SecretHome, SecretShelf};
 use crate::private_read;
-use crate::{AccountAdmissionError, AccountRef, Vertical};
+use crate::{AccountAdmissionError, AccountRef, ServiceKey, Vertical};
 
 /// Byte bound on one API key.
 pub const MAX_API_KEY_BYTES: usize = 16 * 1024;
@@ -34,16 +34,21 @@ impl std::fmt::Display for ApiKeyWriteError {
 }
 impl std::error::Error for ApiKeyWriteError {}
 
-/// API-key account ids (not OAuth subscription accounts).
+/// API-key account ids (not OAuth subscription accounts), including the
+/// service keys ([`ServiceKey`]).
 #[must_use]
 pub fn is_api_key_account(account: &str) -> bool {
-    account.parse::<AccountRef>().is_ok_and(|account| {
-        account.vertical().is_api() && account.vertical() != Vertical::OpenAiCompat
-    })
+    ServiceKey::parse(account).is_some()
+        || account.parse::<AccountRef>().is_ok_and(|account| {
+            account.vertical().is_api() && account.vertical() != Vertical::OpenAiCompat
+        })
 }
 
 #[must_use]
 pub fn env_var_for_account(account: &str) -> Option<&'static str> {
+    if let Some(service) = ServiceKey::parse(account) {
+        return Some(service.env_var());
+    }
     let account: AccountRef = account.parse().ok()?;
     if account.is_named() {
         return None;
@@ -78,14 +83,16 @@ pub struct KeyStatus {
 /// Missing-key diagnostic names the provider, `plakd key set`, and its environment variable.
 #[must_use]
 pub fn missing_api_key_message(account: &str) -> String {
-    let (name, key_account) = match account {
-        "openai" => ("OpenAI", "openai"),
-        "xai-api" => ("xAI", "xai-api"),
-        "anthropic" => ("Anthropic", "anthropic"),
-        "openrouter" => ("OpenRouter", "openrouter"),
-        other => (other, other),
+    // The Amp token is held only by the credential gateway.
+    let (name, key_account, command) = match account {
+        "openai" => ("OpenAI", "openai", "plakd"),
+        "xai-api" => ("xAI", "xai-api", "plakd"),
+        "anthropic" => ("Anthropic", "anthropic", "plakd"),
+        "openrouter" => ("OpenRouter", "openrouter", "plakd"),
+        "amp" => ("Amp", "amp", "plak-gateway"),
+        other => (other, other, "plakd"),
     };
-    let fix = format!("{name} API key is not set; run `plakd key set {key_account}`");
+    let fix = format!("{name} API key is not set; run `{command} key set {key_account}`");
     match env_var_for_account(account) {
         Some(env) => format!("{fix} or set {env} in the gateway service's environment"),
         None => fix,
@@ -99,13 +106,9 @@ pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<S
             "account `{account}` is not an API-key account; use plakd login for OAuth accounts"
         ));
     }
-    let selected: AccountRef = account
-        .parse()
-        .map_err(|error: AccountAdmissionError| error.to_string())?;
-    if let Some(name) = selected.name() {
+    if let Some((shelf, name)) = named_shelf(account)? {
         return Ok(
-            read_shelf_secret(paths, SecretShelf::Api(selected.vertical()), name.as_str())?
-                .map(|secret| secret.expose_secret().to_owned()),
+            read_shelf_secret(paths, shelf, &name)?.map(|secret| secret.expose_secret().to_owned())
         );
     }
     if let Some(name) = env_var_for_account(account)
@@ -157,18 +160,8 @@ pub fn set_api_key(
     if key.is_empty() || key.len() > MAX_API_KEY_BYTES || key.chars().any(char::is_control) {
         return Err("API key is empty or too large".to_owned().into());
     }
-    let selected: AccountRef = account
-        .parse()
-        .map_err(|error: AccountAdmissionError| error.to_string())?;
-    if let Some(name) = selected.name() {
-        return store_shelf_secret(
-            paths,
-            SecretShelf::Api(selected.vertical()),
-            name.as_str(),
-            key,
-            true,
-        )
-        .map(|_| ());
+    if let Some((shelf, name)) = named_shelf(account)? {
+        return store_shelf_secret(paths, shelf, &name, key, true).map(|_| ());
     }
     paths.ensure_layout()?;
     let path = home::api_key_file(
@@ -184,12 +177,8 @@ pub fn clear_api_key(paths: &dyn SecretHome, account: &str) -> Result<bool, ApiK
         return Err(format!("account `{account}` is not an API-key account").into());
     }
     refuse_env_override(account)?;
-    let selected: AccountRef = account
-        .parse()
-        .map_err(|error: AccountAdmissionError| error.to_string())?;
-    if let Some(name) = selected.name() {
-        return remove_shelf_secret(paths, SecretShelf::Api(selected.vertical()), name.as_str())
-            .map_err(Into::into);
+    if let Some((shelf, name)) = named_shelf(account)? {
+        return remove_shelf_secret(paths, shelf, &name).map_err(Into::into);
     }
     let path = home::api_key_file(
         paths.home(),
@@ -240,6 +229,23 @@ pub fn key_status(paths: &dyn SecretHome, account: &str) -> Result<KeyStatus, St
             shadowed_file_fingerprint: None,
         }),
     }
+}
+
+/// The shelf and name of a named route account's key; `None` for a default
+/// account or a service key, whose key is the home's key file.
+fn named_shelf(account: &str) -> Result<Option<(SecretShelf, String)>, String> {
+    if ServiceKey::parse(account).is_some() {
+        return Ok(None);
+    }
+    let selected: AccountRef = account
+        .parse()
+        .map_err(|error: AccountAdmissionError| error.to_string())?;
+    Ok(selected.name().map(|name| {
+        (
+            SecretShelf::Api(selected.vertical()),
+            name.as_str().to_owned(),
+        )
+    }))
 }
 
 #[must_use]

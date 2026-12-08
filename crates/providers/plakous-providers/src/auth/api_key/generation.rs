@@ -19,6 +19,8 @@ const MAX_CREDENTIAL_GENERATION_BINDING_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum CredentialProviderTag {
+    /// Amp Threads API personal access token authority.
+    Amp,
     /// Anthropic Platform credential authority.
     AnthropicPlatform,
     /// `OpenAI` Platform and Codex credential authority.
@@ -34,6 +36,7 @@ pub enum CredentialProviderTag {
 impl CredentialProviderTag {
     const fn legacy_bytes(self) -> &'static [u8] {
         match self {
+            Self::Amp => b"amp",
             Self::AnthropicPlatform => b"anthropic-platform",
             Self::OpenAiPlatform => b"openai-platform",
             Self::OpenAiCompat => b"openai-compat",

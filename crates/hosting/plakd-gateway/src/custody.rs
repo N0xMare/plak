@@ -114,7 +114,22 @@ fn custodied_key_kinds() -> Vec<CustodiedKeyKind> {
     anthropic_kind::push(&mut kinds);
     xai_kind::push(&mut kinds);
     openrouter_kind::push(&mut kinds);
+    amp_kind::push(&mut kinds);
     kinds
+}
+
+/// The Amp token: a bearer credential relayed only to the pinned Threads
+/// API v2 requests at `https://ampcode.com`.
+mod amp_kind {
+    pub(super) fn push(kinds: &mut Vec<super::CustodiedKeyKind>) {
+        kinds.push(super::CustodiedKeyKind {
+            name: plakd_accounts::ServiceKey::Amp.as_str(),
+            provider: plakous::api_key::CredentialProviderTag::Amp,
+            header: plakous::gateway::pins::amp::AMP_CREDENTIAL_HEADERS[0],
+            bearer: true,
+            pins: plakous::gateway::pins::amp::AMP_UPSTREAM_PINS,
+        });
+    }
 }
 
 mod openai_kind {

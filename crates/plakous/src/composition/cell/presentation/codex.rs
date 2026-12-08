@@ -58,19 +58,19 @@ pub const CODEX_NATIVE_CODE_MODE_DEFAULT_OUTPUT_TOKENS_V1: u64 = 10_000;
 /// composition, and the alternative was giving a test model an identity that
 /// claims to be an enrolled Codex model, which is what this check exists to
 /// prevent.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "composition"))]
 pub const SCRIPTED_CODE_MODE_PROTOCOL_V1: &str = "offline.scripted.code-mode.responses";
 /// Route of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "composition"))]
 pub const SCRIPTED_CODE_MODE_ROUTE_V1: &str = "offline.scripted.code-mode";
 /// Integration profile of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "composition"))]
 pub const SCRIPTED_CODE_MODE_PROFILE_V1: &str = "offline-scripted-code-mode-adapter-v1";
 /// Model family of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "composition"))]
 pub const SCRIPTED_CODE_MODE_FAMILY_V1: &str = "offline.scripted.code-mode.responses";
 /// Model of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "composition"))]
 pub const SCRIPTED_CODE_MODE_MODEL_V1: &str = "offline-scripted-code-mode-v1";
 
 /// Whether `target` is the harness's own enrolled Code Mode target.

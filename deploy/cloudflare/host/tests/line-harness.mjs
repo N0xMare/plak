@@ -89,6 +89,8 @@ const SETTINGS = {
         grok: template("grok", "grok-4.6", "low"),
         // `LINE_TOOLS` gives this template the lebop MCP server and Code Mode.
         codemode: template("openrouter", "vendor/model-v1"),
+        // The fixture's wide-window model, so Amp tool results are not withheld.
+        amp: template("openrouter", "vendor/model-wide"),
     },
     prompts: { variant: "parity" }, principals: [], subagents: false, max_model_rounds: 8,
     compaction_enabled: false,
@@ -633,5 +635,124 @@ export const codemode_mcp = {
         check(final.invalid === 0 && final.dispatches === 2 * turns, "two model rounds per turn", final);
         console.log("line code mode and mcp passed: " + JSON.stringify({
             turns, js: { parts: js.parts, bytes: js.bytes }, py: { parts: py.parts, bytes: py.bytes }, rpcs }));
+    },
+};
+
+// A root line whose template opts in hands work to Amp through the gateway's
+// custodied `amp` token.
+// The line starts with the token unset and only the calls report it; once
+// the gateway holds it, spawn, status, read and a steering send reach the
+// pinned Threads API with the credential as a custodied field.
+export const external_agents = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:amp:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName(TREE);
+        const stub = () => env.LINE.getByName(key);
+        const gateway = (path, init = {}) => env.GATEWAY.fetch("http://gateway.invalid" + path,
+            { ...init, headers: { "plak-gateway-key": "offline-line-gateway" } });
+        const counts = async () => (await gateway("/fixture-counts")).json();
+
+        check(applied(await tree.send(key, "create", {}, create(id, operation, null, "amp")))?.line === id,
+            "create");
+        await waitFor("created", async () => {
+            try { return (await stub().testState()).state.created; } catch { return false; }
+        });
+        const started = await counts();
+        check(started.facts > 0 && !started.factsFor.includes("amp"), "line start never asks for amp", started);
+        let turns = 0;
+        const call = async (tool, args) => {
+            turns++;
+            const command = "cmd-amp-" + turns;
+            check(applied(await tree.send(key, "amp" + turns, { attempt: ATTEMPT },
+                submit(id, command, `call:${tool} ` + JSON.stringify(args)))) === "accepted", command);
+            const [terminal] = await waitFor(command + " terminal", async () => {
+                const found = terminals(await tree.facts(), command);
+                return found.length > 0 && found;
+            }, 30_000);
+            check(JSON.stringify(terminal.outcome).includes("completed"), command + " completed", terminal);
+            // A failed call's result reaches the model as `error: <json>`.
+            const result = (await counts()).toolResults.at(-1).replace(/^error: /u, "");
+            try { return JSON.parse(result); } catch { return result; }
+        };
+
+        // Unset on the gateway: the call answers with the remedy, nothing relays.
+        const unset = await call("external_agent_status", { thread_id: "T-fixture-1" });
+        check(JSON.stringify(unset).includes("plak-gateway key set amp"), "unset token remedy", unset);
+        check((await counts()).amp.length === 0, "nothing relayed while unset");
+
+        // A traversal id never leaves the line.
+        const traversal = await call("external_agent_read", { thread_id: "../../user" });
+        check(traversal.error?.code === "invalid_request", "traversal refused", traversal);
+        check((await counts()).amp.length === 0, "nothing relayed for a traversal id");
+
+        await gateway("/fixture-amp", { method: "POST" });
+        const spawned = await call("external_agent_spawn",
+            { message: "Fix the flaky test", title: "Flaky test", labels: ["CI"], agent_mode: "smart" });
+        check(spawned.provider === "amp" && spawned.thread?.id === "T-fixture-1"
+            && spawned.thread.url === "https://ampcode.com/threads/T-fixture-1", "spawn", spawned);
+
+        const status = await call("external_agent_status", { thread_id: "T-fixture-1" });
+        check(status.status?.state === "awaiting_approval" && status.status.message_count === 2
+            && status.action_required?.includes("https://ampcode.com/threads/T-fixture-1"), "status", status);
+
+        const read = await call("external_agent_read", { thread_id: "T-fixture-1", limit: 5 });
+        const texts = (read.messages ?? []).map(message => message.text);
+        check(texts[0] === "Fix the flaky test" && texts[1]?.includes("Fixture agent wants to run a command.")
+            && !texts.join("\n").includes("private plan"), "read", read);
+
+        const sent = await call("external_agent_send",
+            { thread_id: "T-fixture-1", message: "Approve it and continue", steer: true });
+        check(sent.receipt?.thread === "T-fixture-1" && sent.receipt.message_id === "m3"
+            && sent.receipt.steered === true, "send", sent);
+
+        const root = await counts();
+        // A spawned child, and a root line whose template does not opt in,
+        // have no Amp tools: the model's call names a tool the line never
+        // offered, so no tool runs and nothing reaches Amp.
+        const without = async (label, template, child) => {
+            const operation = `tree:t1:${label}:create`;
+            const lineId = line_for_operation(operation);
+            const lineKey = "line:" + lineId;
+            const created = create(lineId, operation, null, template);
+            if (child) {
+                created.node.agent_id = "child";
+                created.node.parent_agent_id = "root";
+                created.node.depth = 1;
+            }
+            check(applied(await tree.send(lineKey, "create", {}, created))?.line === lineId, label + " create");
+            await waitFor(label + " created", async () => {
+                try { return (await env.LINE.getByName(lineKey).testState()).state.created; } catch { return false; }
+            });
+            const command = "cmd-" + label;
+            check(applied(await tree.send(lineKey, label, { attempt: ATTEMPT }, submit(lineId, command,
+                "call:external_agent_list {}"))) === "accepted", label + " call");
+            const [terminal] = await waitFor(label + " terminal", async () => {
+                const found = terminals(await tree.facts(), command);
+                return found.length > 0 && found;
+            }, 30_000);
+            check(terminal.usage.local_tool_attempts === 0, label + " has no amp tools", terminal);
+        };
+        await without("amp-child", "amp", true);
+        await without("amp-off", "root", false);
+
+        const final = await counts();
+        const relayed = final.amp.map(entry => entry.method + " " + entry.url);
+        check(JSON.stringify(relayed) === JSON.stringify([
+            "POST https://ampcode.com/api/v2/threads",
+            "GET https://ampcode.com/api/v2/threads/T-fixture-1/metadata",
+            "GET https://ampcode.com/api/v2/threads/T-fixture-1/messages?limit=5",
+            "POST https://ampcode.com/api/v2/threads/T-fixture-1/messages",
+        ]), "relayed amp calls", relayed);
+        const [spawnBody, , , sendBody] = final.amp.map(entry => entry.body);
+        check(spawnBody.message === "Fix the flaky test" && spawnBody.title === "Flaky test"
+            && spawnBody.agentMode === "smart" && JSON.stringify(spawnBody.labels) === '["ci"]', "spawn body", spawnBody);
+        check(sendBody.message === "Approve it and continue" && sendBody.steer === true, "steer body", sendBody);
+        check(final.invalid === 0 && final.amp.length === root.amp.length, "lines without amp tools relayed nothing",
+            final);
+        check(root.dispatches === 2 * turns, "two model rounds per root turn", root);
+        console.log("line external agents passed: " + JSON.stringify({ turns, relayed }));
     },
 };

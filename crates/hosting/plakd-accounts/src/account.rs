@@ -83,6 +83,43 @@ impl Vertical {
     }
 }
 
+/// A custodied service credential that is not a model route: a token the
+/// credential gateway holds for a platform a line calls as a tool. It has
+/// one default account, never a named one, and no model behavior, so it
+/// stays out of [`Vertical`] and every model roster.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ServiceKey {
+    /// An Amp Threads API personal access token.
+    Amp,
+}
+
+impl ServiceKey {
+    /// Every service key.
+    pub const ALL: [Self; 1] = [Self::Amp];
+
+    /// The account id, which is also the key file's name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Amp => "amp",
+        }
+    }
+
+    /// The environment variable that overrides the key file.
+    #[must_use]
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            Self::Amp => "AMP_PAT",
+        }
+    }
+
+    /// The service key `account` names exactly, if any.
+    #[must_use]
+    pub fn parse(account: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.as_str() == account)
+    }
+}
+
 /// A validated named-account suffix, excluding the implicit default account.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct AccountName(String);
@@ -303,6 +340,22 @@ mod tests {
                     .parse::<AccountRef>()
                     .unwrap()
                     .source_authority("existing-authority")
+            );
+        }
+    }
+
+    #[test]
+    fn service_keys_are_exact_and_disjoint_from_model_routes() {
+        assert_eq!(ServiceKey::parse("amp"), Some(ServiceKey::Amp));
+        for other in ["amp/work", "AMP", " amp", "amp-api", ""] {
+            assert_eq!(ServiceKey::parse(other), None, "{other}");
+        }
+        for key in ServiceKey::ALL {
+            assert!(key.as_str().parse::<AccountRef>().is_err());
+            assert!(
+                Vertical::ALL
+                    .iter()
+                    .all(|vertical| vertical.as_str() != key.as_str())
             );
         }
     }

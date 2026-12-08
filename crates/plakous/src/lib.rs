@@ -863,6 +863,10 @@ pub mod model {
         sha256_hex,
     };
 }
+/// External cloud agents: the provider seam, the Amp Threads API v2 client
+/// and the `external_agent_*` tool pack.
+#[cfg(feature = "external-agents")]
+pub mod external_agents;
 /// Model Context Protocol client: a process-wide server pool, frozen tool
 /// listings and the MCP tool pack.
 pub mod mcp;

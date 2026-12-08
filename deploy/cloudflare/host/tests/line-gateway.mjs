@@ -1,16 +1,23 @@
 // Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
 // Anthropic Messages, xAI Responses and the Claude, Codex and SuperGrok
-// subscription routes over relay frames with a synthetic upstream. Counters live in this service, so they survive Line object
-// resets. No real credential or network is used.
+// subscription routes over relay frames with a synthetic upstream, plus the
+// custodied `amp` token's Threads API v2 upstream. Counters live in this
+// service, so they survive Line object resets. No real credential or network
+// is used.
 const encoder = new TextEncoder();
 const json = value => encoder.encode(JSON.stringify(value));
 const instance = "00000000-0000-0000-0000-000000000001";
 const binding = "11".repeat(32);
 const caller = "offline-line-gateway";
 const model = "vendor/model-v1";
+// A wide-window model for lines whose tool results need room.
+const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
-    routes: [], models: [] };
+    routes: [], models: [], amp: [], factsFor: [] };
+// The `amp` token is unset until a test sets it, as on a fresh gateway.
+let ampReady = false;
+const ampThreads = new Map();
 // Each account's exact inference endpoint.
 const inference = new Map([
     ["openrouter", origin + "/chat/completions"],
@@ -57,11 +64,18 @@ const catalogs = new Map([
     }],
     [origin + "/models", {
         data: [{ id: model, canonical_slug: model, context_length: 8192,
-            supported_parameters: ["tools", "tool_choice"] }], links: {}, total_count: 1,
+            supported_parameters: ["tools", "tool_choice"] },
+        { id: wide, canonical_slug: wide, context_length: 131072,
+            supported_parameters: ["tools", "tool_choice"] }], links: {}, total_count: 2,
     }],
     [origin + "/models/vendor/model-v1/endpoints", {
         data: { id: model, endpoints: [{ tag: "provider/model-v1", provider_name: "Provider",
             context_length: 8192, max_completion_tokens: 8192,
+            supported_parameters: ["tools", "tool_choice", "max_tokens"] }] },
+    }],
+    [origin + "/models/vendor/model-wide/endpoints", {
+        data: { id: wide, endpoints: [{ tag: "provider/model-wide", provider_name: "Provider",
+            context_length: 131072, max_completion_tokens: 8192,
             supported_parameters: ["tools", "tool_choice", "max_tokens"] }] },
     }],
 ]);
@@ -75,6 +89,15 @@ const codexCatalog = { models: [{
 }] };
 
 function facts(account) {
+    if (account === "amp" && !ampReady) {
+        return {
+            account, instance, observed_at_unix_ms: Date.now(),
+            credential: { status: "signed_out", generation: null, access_expires_at_unix_ms: null,
+                selection_epoch_digest: null },
+            identity: null, wire_identity: {}, profile: null,
+            key: { source: "missing", fingerprint: null, env_var: "AMP_PAT" },
+        };
+    }
     const login = subscriptions[account];
     if (login) {
         return {
@@ -93,9 +116,9 @@ function facts(account) {
     };
 }
 
-function chunks(text) {
+function chunks(text, served = model) {
     const event = extra => "data: " + JSON.stringify({ id: "chat-exact", object: "chat.completion.chunk",
-        created: 1, model, ...extra }) + "\n\n";
+        created: 1, model: served, ...extra }) + "\n\n";
     return [
         event({ choices: [{ index: 0, delta: { role: "assistant", content: text.slice(0, 4) }, finish_reason: null }] }),
         event({ choices: [{ index: 0, delta: { content: text.slice(4) }, finish_reason: null }] }),
@@ -107,9 +130,9 @@ function chunks(text) {
 
 // A `run:` prompt asks for one shell tool call and a `call:<tool> <json>`
 // prompt for one call of that tool; the tool's result is recorded.
-function toolChunks(name, args) {
+function toolChunks(name, args, served = model) {
     const event = extra => "data: " + JSON.stringify({ id: "chat-tool", object: "chat.completion.chunk",
-        created: 1, model, ...extra }) + "\n\n";
+        created: 1, model: served, ...extra }) + "\n\n";
     return [
         event({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0,
             id: "call_" + (++nextId), type: "function",
@@ -193,6 +216,50 @@ function response(status, media, parts, stall) {
     return new Response(stream, { headers: { "content-type": "application/vnd.plak.relay-frames" } });
 }
 
+// The Threads API v2 answers for one relayed `amp` request. Only the
+// pinned calls are answered; the credential must be the custodied field.
+function amp(envelope, body, transmission) {
+    const prefix = "https://ampcode.com/api/v2";
+    const authorization = envelope.headers.filter(([name]) => name === "authorization");
+    if (authorization.length !== 1 || authorization[0][1] !== null) return invalid("amp credential header");
+    if (!envelope.url.startsWith(prefix + "/")) return invalid("amp url " + envelope.url);
+    const url = new URL(envelope.url);
+    const path = url.pathname.slice("/api/v2".length);
+    const answer = (status, value) => response(status, "application/json", [JSON.stringify(value)], false);
+    counts.amp.push({ method: envelope.method, url: envelope.url, body: body ? JSON.parse(body) : null,
+        reserved: transmission !== null });
+    const threadUrl = id => "https://ampcode.com/threads/" + id;
+    if (envelope.method === "POST" && path === "/threads") {
+        const request = JSON.parse(body);
+        const id = "T-fixture-" + (ampThreads.size + 1);
+        ampThreads.set(id, { request, messages: [
+            { messageID: "m1", role: "user", content: [{ type: "text", text: request.message }] },
+            { messageID: "m2", role: "assistant", content: [{ type: "thinking", thinking: "private plan" },
+                { type: "text", text: "Fixture agent wants to run a command." }, { type: "tool_use", name: "Bash" }] },
+        ] });
+        return answer(201, { thread: { id, url: threadUrl(id), agentMode: request.agentMode ?? "smart" } });
+    }
+    const [, id, leaf] = /^\/threads\/([^/]+)\/(metadata|messages)$/u.exec(path) ?? [];
+    const thread = ampThreads.get(id);
+    if (!thread) return answer(404, { error: "thread not found" });
+    if (envelope.method === "GET" && leaf === "metadata") {
+        return answer(200, { id, title: thread.request.title ?? null, archived: false,
+            agentState: { state: "awaiting_approval", updatedAt: "2026-12-08T00:00:00Z" },
+            labels: thread.request.labels ?? [], stats: { messageCount: thread.messages.length }, subThreads: [] });
+    }
+    if (envelope.method === "GET" && leaf === "messages") {
+        const limit = Number(url.searchParams.get("limit") ?? 20);
+        return answer(200, { messages: thread.messages.slice(0, limit), nextCursor: null });
+    }
+    if (envelope.method === "POST" && leaf === "messages") {
+        const request = JSON.parse(body);
+        const messageID = "m" + (thread.messages.length + 1);
+        thread.messages.push({ messageID, role: "user", content: [{ type: "text", text: request.message }] });
+        return answer(202, { thread: { id, url: threadUrl(id) }, messageID });
+    }
+    return invalid("amp request " + envelope.method + " " + path);
+}
+
 function invalid(reason) {
     counts.invalid++;
     console.error("line gateway fixture declined: " + reason);
@@ -211,11 +278,18 @@ export default {
         if (request.method === "GET" && url.pathname === "/fixture-counts") {
             return Response.json({ ...counts, open: streams.size });
         }
+        if (request.method === "POST" && url.pathname === "/fixture-amp") {
+            ampReady = true;
+            return Response.json({ ready: ampReady });
+        }
         if (request.method !== "POST") return invalid("method");
         if (url.pathname === "/v3/facts") {
             const { accounts } = await request.json();
             counts.facts++;
-            if (accounts.length !== 1 || !inference.has(accounts[0])) return invalid("facts account");
+            counts.factsFor.push(...accounts);
+            if (accounts.length !== 1 || !(inference.has(accounts[0]) || accounts[0] === "amp")) {
+                return invalid("facts account");
+            }
             return Response.json({ facts: accounts.map(facts) });
         }
         // A conditional refresh of a login that is not due answers its facts.
@@ -244,6 +318,10 @@ export default {
         const decoder = new TextDecoder();
         const envelope = JSON.parse(decoder.decode(bytes.slice(4, 4 + size)));
         const body = decoder.decode(bytes.slice(4 + size));
+        if (envelope.account === "amp") {
+            if (!ampReady || envelope.expected.account_binding !== binding) return invalid("amp custody envelope");
+            return amp(envelope, body, request.headers.get("plak-gateway-transmission"));
+        }
         const expected = subscriptions[envelope.account]?.identity.account_binding ?? binding;
         if (!inference.has(envelope.account) || envelope.expected.account_binding !== expected) {
             return invalid("custody envelope");
@@ -281,7 +359,7 @@ export default {
         const users = selected.messages.filter(message => message.role === "user");
         const prompt = users.at(-1)?.content;
         const text = typeof prompt === "string" ? prompt : prompt?.map(part => part.text).join("");
-        if (selected.model !== model || selected.stream !== true || selected.provider?.zdr !== true) {
+        if (![model, wide].includes(selected.model) || selected.stream !== true || selected.provider?.zdr !== true) {
             return invalid("chat lowering");
         }
         counts.dispatches++;
@@ -291,7 +369,7 @@ export default {
             counts.toolResults.push(typeof last.content === "string" ? last.content
                 : last.content?.map(part => part.text).join(""));
             reservations.delete(id);
-            return response(200, "text/event-stream", chunks("tool done"), false);
+            return response(200, "text/event-stream", chunks("tool done", selected.model), false);
         }
         if (text.startsWith("run:")) {
             reservations.delete(id);
@@ -300,7 +378,7 @@ export default {
         if (text.startsWith("call:")) {
             const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
             reservations.delete(id);
-            return response(200, "text/event-stream", toolChunks(name, JSON.parse(args)), false);
+            return response(200, "text/event-stream", toolChunks(name, JSON.parse(args), selected.model), false);
         }
         if (text.startsWith("stall")) {
             return response(200, "text/event-stream", chunks("streaming...").slice(0, 1), true);

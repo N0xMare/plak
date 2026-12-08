@@ -1,9 +1,9 @@
 //! Deployment-configured line tools: Streamable HTTP MCP servers called over
-//! Fetch, and in-process Code Mode cells over them, each enabled per settings
-//! template by the `LINE_TOOLS` document.
+//! Fetch, in-process Code Mode cells over them, and the external agent tools,
+//! each enabled per settings template by the `LINE_TOOLS` document.
 //!
 //! ```json
-//! { "templates": { "root": { "code_mode": true, "mcp": ["lebop"] } },
+//! { "templates": { "root": { "code_mode": true, "external_agents": true, "mcp": ["lebop"] } },
 //!   "mcp": { "lebop": { "url": "https://lebop.example/mcp", "binding": "LEBOP",
 //!     "bearer_secret": "LEBOP_TOKEN", "headers": { "X-Lebop-Workspace": "ws-1" },
 //!     "tools": ["search"] } } }
@@ -66,6 +66,8 @@ struct Document {
 struct TemplateTools {
     #[serde(default)]
     code_mode: bool,
+    #[serde(default)]
+    external_agents: bool,
     #[serde(default)]
     mcp: Vec<String>,
 }
@@ -161,6 +163,14 @@ impl LineTools {
 }
 
 impl LineTools {
+    /// Whether `template` offers the external agent tools, which spend the
+    /// gateway's Amp account; off unless the template opts in.
+    pub(crate) fn external_agents(&self, template: Option<&str>) -> bool {
+        template
+            .and_then(|template| self.templates.get(template))
+            .is_some_and(|tools| tools.external_agents)
+    }
+
     /// Connects to the MCP servers `template` enables and registers their
     /// frozen tools, then the Code Mode cells when it enables them, whose
     /// nested calls reach those tools. A server that does not answer fails

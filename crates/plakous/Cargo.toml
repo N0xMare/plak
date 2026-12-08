@@ -51,6 +51,11 @@ composition = [
     "dep:sha2",
 ]
 composition-python = ["composition"]
+# External cloud agents (`plakous::external_agents`): the provider seam, the
+# Amp Threads API v2 client over the portable `HttpTransport` and the
+# `external_agent_*` tool pack; with `gateway-client`, Amp through a credential
+# gateway. Builds for `wasm32-unknown-unknown`.
+external-agents = ["dep:futures-util", "dep:tokio", "dep:url", "tokio/sync"]
 # The native runner integration for official hosting (`plakous::runner`).
 runner = ["dep:plakous-runner", "plakous-runner/native"]
 # Only the portable runner wire protocol (`plakous::runner::protocol`), for
@@ -61,6 +66,7 @@ full = [
     "auth",
     "composition",
     "composition-python",
+    "external-agents",
     "gateway",
     "mcp",
     "codex",
@@ -148,6 +154,8 @@ sysctl = { version = "=0.7.1", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 plakous-providers = { workspace = true, features = ["hosted-retrieval"] }
+# `external-agents` parses an Amp base URL; providers already link it.
+url = { workspace = true, optional = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
 js-sys = { version = "0.3.106", optional = true }
 wasm-bindgen = { version = "0.2.129", optional = true }

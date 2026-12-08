@@ -3,8 +3,8 @@
 //! the provider wait runs on the application executor, and each poll only
 //! observes it.
 
-use plakd_accounts::AccountRef;
 use plakd_accounts::home::AccountHome;
+use plakd_accounts::{AccountRef, ServiceKey};
 use plakous::gateway::protocol::admin::{
     AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase,
     LogoutMode,
@@ -79,23 +79,29 @@ impl OpsBridge {
     }
 
     fn facts_for(&mut self, account: &GatewayAccount) -> Result<AccountFacts, GatewayRefusal> {
-        let parsed = Self::account(account).map_err(|_| GatewayRefusal::AccountUnknown {})?;
+        let service = ServiceKey::parse(account.as_str()).is_some();
+        let parsed = if service {
+            None
+        } else {
+            Some(Self::account(account).map_err(|_| GatewayRefusal::AccountUnknown {})?)
+        };
         // An API-key account has no login state: it is ready exactly when a
         // key resolves.
-        let (status, key) = if parsed.vertical().is_api() {
-            let key = key_facts(account.as_str(), self.app.home())?;
-            let status = match key.source {
-                KeySource::Environment | KeySource::File => CredentialStatus::Ready,
-                KeySource::Missing => CredentialStatus::SignedOut,
+        let (status, key) =
+            if let Some(parsed) = parsed.filter(|parsed| !parsed.vertical().is_api()) {
+                let status = self
+                    .app
+                    .offline_status(&parsed)
+                    .map_err(|_| GatewayRefusal::Internal {})?;
+                (credential_status(status.credential), None)
+            } else {
+                let key = key_facts(account.as_str(), self.app.home())?;
+                let status = match key.source {
+                    KeySource::Environment | KeySource::File => CredentialStatus::Ready,
+                    KeySource::Missing => CredentialStatus::SignedOut,
+                };
+                (status, Some(key))
             };
-            (status, Some(key))
-        } else {
-            let status = self
-                .app
-                .offline_status(&parsed)
-                .map_err(|_| GatewayRefusal::Internal {})?;
-            (credential_status(status.credential), None)
-        };
         Ok(AccountFacts {
             account: account.clone(),
             instance: self.instance.clone(),
@@ -113,14 +119,15 @@ impl OpsBridge {
         })
     }
 
+    /// The model routes' accounts, then each service key's one account.
     fn accounts(&mut self) -> Result<Vec<GatewayAccount>, AdminRefusal> {
         self.app
             .accounts()
             .map_err(|_| AdminRefusal::Unavailable {})?
             .into_iter()
-            .map(|account| {
-                GatewayAccount::new(account.to_string()).map_err(|_| AdminRefusal::Unavailable {})
-            })
+            .map(|account| account.to_string())
+            .chain(ServiceKey::ALL.map(|key| key.as_str().to_owned()))
+            .map(|account| GatewayAccount::new(account).map_err(|_| AdminRefusal::Unavailable {}))
             .collect()
     }
 
@@ -314,6 +321,9 @@ impl OpsBridge {
     }
 
     fn remove(&mut self, account: &GatewayAccount) -> AdminResponse {
+        if ServiceKey::parse(account.as_str()).is_some() {
+            return refused(AdminRefusal::DefaultNotRemovable {});
+        }
         let Ok(parsed) = Self::account(account) else {
             return refused(AdminRefusal::WrongAccountClass {});
         };
@@ -487,6 +497,9 @@ impl OpsBridge {
     }
 
     fn allowance(&mut self, account: &GatewayAccount) -> AdminResponse {
+        if ServiceKey::parse(account.as_str()).is_some() {
+            return super::allowance::not_observed(account);
+        }
         let Ok(parsed) = Self::account(account) else {
             return refused(AdminRefusal::WrongAccountClass {});
         };
@@ -617,11 +630,54 @@ mod tests {
     fn removing_a_default_account_is_refused_as_such() {
         let directory = tempfile::tempdir().unwrap();
         let mut bridge = bridge(&directory);
-        for account in ["claude", "openai"] {
+        for account in ["claude", "openai", "amp"] {
             assert_eq!(
                 bridge.remove(&GatewayAccount::new(account.to_owned()).unwrap()),
                 refused(AdminRefusal::DefaultNotRemovable {})
             );
         }
+    }
+
+    /// The Amp token is one more listed account, signed out until a key is
+    /// set and ready after, with the model routes' accounts unchanged.
+    #[test]
+    fn the_amp_token_is_listed_after_the_model_routes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut bridge = bridge(&directory);
+        let amp = GatewayAccount::new("amp".to_owned()).unwrap();
+        let accounts = bridge.accounts().unwrap();
+        let models = bridge.app.accounts().unwrap();
+        assert_eq!(accounts.len(), models.len() + 1);
+        assert!(
+            models
+                .iter()
+                .zip(&accounts)
+                .all(|(model, listed)| listed.as_str() == model.to_string())
+        );
+        assert_eq!(accounts.last(), Some(&amp));
+        assert_eq!(
+            bridge.facts_for(&amp).unwrap().credential.status,
+            CredentialStatus::SignedOut
+        );
+        assert_eq!(
+            bridge
+                .facts_for(&GatewayAccount::new("openai".to_owned()).unwrap())
+                .unwrap()
+                .credential
+                .status,
+            CredentialStatus::SignedOut
+        );
+        assert_eq!(
+            bridge.key_set(&amp, "sgamp_user_synthetic"),
+            changed(amp.clone(), None)
+        );
+        let facts = bridge.facts_for(&amp).unwrap();
+        assert_eq!(facts.credential.status, CredentialStatus::Ready);
+        assert!(facts.key.is_some());
+        assert_eq!(bridge.key_clear(&amp), changed(amp.clone(), None));
+        assert!(matches!(
+            bridge.key_set(&GatewayAccount::new("amp/work".to_owned()).unwrap(), "x"),
+            AdminResponse::Refused { .. }
+        ));
     }
 }
