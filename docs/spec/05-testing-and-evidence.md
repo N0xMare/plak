@@ -224,7 +224,7 @@ correctness.
 | `cargo deny --config .config/deny.toml check advisories bans licenses sources` (`just dev-tools deny`) | Dependencies change. It needs advisory acquisition, so it is not offline |
 | `cargo check --workspace --all-features --all-targets --locked` as an MSRV probe | The MSRV is the toolchain pin, so the ordinary build already is the MSRV build |
 | `python3 tools/perf/check_prod_loc.py` (`just perf density`) | A density question is live. It always exits 0 |
-| `bash tools/perf/perf-smoke.sh --check` (`just perf smoke`) | A performance question is live. Six offline product measurements against this machine's seed row (§2.7); informational |
+| `tools/perf/perf-check.sh` (`just perf check`) | A performance question is live. It runs the checked-in offline benchmark workloads (§2.7); informational |
 | `cargo bench` for `perf_core`, `perf_project`, `perf_store` | A performance claim needs numbers. There is no portable numeric baseline; every claim carries its emitted host, feature, and toolchain metadata |
 | `cargo nextest run -p plakous-offline-crash-harness` | Process-crash matrices are wanted on demand. Unix only |
 | `just prompts native-compare` | Comparing plakd's prompts against installed vendor CLIs using isolated synthetic credentials and local mock responses |
@@ -486,17 +486,16 @@ any legitimately unsettled input before cloning. The Rust inventory
 owns shape lists; the trace oracle must not depend on fixture labels
 as proof of a durable command.
 
-### 2.7 The offline performance smoke
+### 2.7 Offline performance workloads
 
-Compare short scripted paths only for the same machine/profile and
-record versions, sample spread and chosen baseline; no measurement is
-not zero. Seed baselines only from a complete run, not from an outlier
-or passing subset. Assistant volume and growth fixtures test different
-limits. Instrumented, small, offline timing does not prove release
-throughput, another platform, production load or live behavior.
-Large-store/closure comparisons and isolated test-support load runs
-are diagnostic; keep model/fixture/profile and measured phase explicit.
-No tier gates on the perf smoke.
+Compare offline workloads only for the same machine/profile and record
+versions, sample spread and chosen baseline; no measurement is not
+zero. Assistant volume and growth fixtures test different limits.
+Instrumented, small, offline timing does not prove release throughput,
+another platform, production load or live behavior. Large-store/closure
+comparisons and isolated test-support load runs are diagnostic; keep
+model/fixture/profile and measured phase explicit. No tier gates on
+performance workloads.
 
 ### 2.8 Transport fault injection
 

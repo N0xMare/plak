@@ -288,33 +288,14 @@ FORBIDDEN_PRODUCT_SESSION_AUTHORITY_IDENTIFIERS = frozenset(
         "product_compaction",
     }
 )
-FORBIDDEN_PLAKD_TERMINAL_DEPS = ("ratatui", "crossterm", "pulldown-cmark", "syntect", "arboard")
 COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
     ("plak-runner", "src/main.rs"),
     ("plakd-cloudflare", "src/runner/channel.rs"),
-    ("plakd", "src/build_identity.rs"),
-    ("plakd", "src/commands/exchange_capture.rs"),
 }
 WORKING_DIRECTORY_SITES: set[SourceKey] = {
-    ("plakd", "src/build_identity.rs"),
-    ("plakd", "src/shell/home.rs"),
     ("plakd-runner", "src/workspace/git_redirect_fence.rs"),
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
-    ("plakd", "src/build_identity/interactive.rs"),
-    ("plakd", "src/commands/doctor.rs"),
-    ("plakd", "src/commands/exchange_capture.rs"),
-    ("plakd", "src/commands/run/face.rs"),
-    ("plakd", "src/commands/support.rs"),
-    ("plakd", "src/diagnostics.rs"),
-    ("plakd", "src/environment.rs"),
-    ("plakd", "src/home/paths.rs"),
-    ("plakd", "src/oauth_ui.rs"),
-    ("plakd", "src/presentation.rs"),
-    ("plakd", "src/sidecars/js_host.rs"),
-    ("plakd", "src/sidecars/python_bundle.rs"),
-    ("plakd", "src/test_hooks.rs"),
-    ("plakd", "src/test_support.rs"),
     ("plakd-core", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
     ("plakd-core", "src/hosted/test_support_runner.rs"),
     ("plakd-accounts", "src/home.rs"),
@@ -327,27 +308,8 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd-runner", "src/workspace/occupancy_vcs/mint.rs"),
     ("plakd-runner", "src/workspace/vcs_fixtures.rs"),
 }
-LAUNCH_DIRECTORY_SITES: dict[str, SourceKey] = {
-    "launch_directory": ("plakd", "src/lib.rs"),
-    "Services::from_env": ("plakd", "src/lib.rs"),
-    "Home::from_env": ("plakd", "src/shell/services.rs"),
-}
 LAUNCH_DIRECTORY_NAMES = frozenset({"Services", "Home", "launch_directory"})
 PROCESS_SITES: set[SourceKey] = {
-    ("plakd", "src/carry/installed.rs"),
-    ("plakd", "src/commands/host_install.rs"),
-    ("plakd", "src/commands/login_host.rs"),
-    ("plakd", "src/commands/runner.rs"),
-    ("plakd", "src/commands/runner/dial.rs"),
-    ("plakd", "src/commands/runner/dial/children.rs"),
-    ("plakd", "src/commands/runner/local/start.rs"),
-    ("plakd", "src/commands/support.rs"),
-    ("plakd", "src/host/starter.rs"),
-    ("plakd", "src/oauth_ui.rs"),
-    ("plakd", "src/operator_process.rs"),
-    ("plakd", "src/product_doctor/jj_cli.rs"),
-    ("plakd", "src/product_doctor/runner_ssh.rs"),
-    ("plakd", "src/terminal_application.rs"),
     ("plakd-gateway", "src/secret_line.rs"),
     ("plakd-runner", "src/machine.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
@@ -358,9 +320,6 @@ PROCESS_SITES: set[SourceKey] = {
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
     ("plak-gateway", "src/main.rs"),
     ("plak-runner", "src/main.rs"),
-    ("plakd", "src/lib.rs"),
-    ("plakd", "src/main.rs"),
-    ("plakd", "src/snapshot_install/archive.rs"),
 }
 INCLUDED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*(?:concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?"([^"]+)"'
@@ -429,7 +388,6 @@ PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
 
 COMMIT_TRACE_SOURCE_PREFIXES = {
     "plakous": "src/sessions/store/",
-    "plakd": ("src/store/",),
     "plakd-core": ("src/orchestration/store/",),
 }
 
@@ -1493,8 +1451,8 @@ def validate_product_session_authority_sources(
 
 def validate_product_update_hook_sources(
     sources: dict[str, str],
-    tokens_by_file: dict[str, list[RustToken]] | None = None,
-    package: str = "plakd",
+    tokens_by_file: dict[str, list[RustToken]] | None,
+    package: str,
 ) -> list[str]:
     """Refuse SQLite update hooks and the product commit trace: the shared
     product writer that owned them retired with the native host."""
@@ -1589,8 +1547,6 @@ def validate_product_home_discovery(package: str, sources: dict[str, str]) -> li
     """No host library may discover the product home for its caller."""
     errors: list[str] = []
     for path, source in sorted(sources.items()):
-        if package == "plakd":
-            continue
         if "PlakPaths::from_env" in source:
             errors.append(
                 f"{package}:{path}: PlakPaths::from_env is composition-root only; "
@@ -1639,16 +1595,16 @@ def validate_cli_security_sources(
     )
 
     for symbol in sorted(FORBIDDEN_CLI_SYMBOLS & identifiers):
-        errors.append(f"plakd CLI contains forbidden delegated-login symbol: {symbol}")
+        errors.append(f"host binary contains forbidden delegated-login symbol: {symbol}")
     for value in sorted(FORBIDDEN_CLI_STRINGS & strings):
-        errors.append(f"plakd CLI contains forbidden delegated-login option: {value}")
+        errors.append(f"host binary contains forbidden delegated-login option: {value}")
     for value in strings:
         lowered = value.lower().replace("\\", "/")
         if re.search(r"(?:^|/)\.(?:codex)(?:/|$)|(?:^|/)opencode(?:/|$)", lowered):
-            errors.append("plakd CLI contains forbidden delegated-login storage/owner locator")
+            errors.append("host binary contains forbidden delegated-login storage/owner locator")
             break
     if any(re.search(r"(?:^|/)proc/+self/+environ(?:$|/)", value.lower()) for value in strings):
-        errors.append("plakd CLI contains forbidden /proc/self/environ access")
+        errors.append("host binary contains forbidden /proc/self/environ access")
 
     for path, tokens in sorted(tokens_by_file.items()):
         site = (package, path)
@@ -1659,11 +1615,11 @@ def validate_cli_security_sources(
                 names != ["std", "env"] or any(token.value in {"*", "as"} for token in statement)
             ):
                 errors.append(
-                    f"{package}:{path}: plakd CLI must import std::env as a module, not ambient readers"
+                    f"{package}:{path}: host binary must import std::env as a module, not ambient readers"
                 )
             if "Command" in names and "plakous" in names:
                 errors.append(
-                    f"{package}:{path}: plakd CLI imports a forbidden Command process capability"
+                    f"{package}:{path}: host binary imports a forbidden Command process capability"
                 )
             for tree_names in _use_tree_paths(statement):
                 if tree_names[:2] == ["std", "process"]:
@@ -1688,13 +1644,13 @@ def validate_cli_security_sources(
         foreign = _foreign_function_names(tokens) & FORBIDDEN_CLI_FOREIGN_FUNCTIONS
         if foreign:
             errors.append(
-                f"{package}:{path}: plakd CLI declares forbidden foreign environment/process functions: "
+                f"{package}:{path}: host binary declares forbidden foreign environment/process functions: "
                 f"{sorted(foreign)!r}"
             )
 
         environment_paths = _environment_path_names(tokens)
         if environment_paths & {"vars", "vars_os"}:
-            errors.append(f"{package}:{path}: plakd CLI contains ambient environment iteration")
+            errors.append(f"{package}:{path}: host binary contains ambient environment iteration")
         if environment_paths & {"var", "var_os"} and site not in ENVIRONMENT_READER_SITES:
             errors.append(f"{package}:{path}: environment reader outside the reviewed sites")
         if site not in COMPILE_TIME_ENVIRONMENT_SITES and any(
@@ -1757,11 +1713,10 @@ def validate_cli_security_sources(
                 f"{package}:{path}: {renamed!r} imported under another name; the "
                 "launch-directory readers keep their names so the composition-root pin sees them"
             )
-        unexpected = sorted(name for name in launch_readers if LAUNCH_DIRECTORY_SITES[name] != site)
-        if unexpected:
+        if launch_readers:
             errors.append(
-                f"{package}:{path}: launch-directory readers {unexpected!r} outside their "
-                "reviewed composition-root files"
+                f"{package}:{path}: launch-directory readers {sorted(launch_readers)!r}; "
+                "a host states its directories, it does not discover them"
             )
 
     return errors
@@ -2115,11 +2070,9 @@ def _normal_reachable(graph: dict[str, Any], root_pkg_name: str) -> set[str]:
 def graph_isolation_errors(graph: dict[str, Any]) -> list[str]:
     """Verify engine isolation, tracing-free neutral core, and no workspace cycles."""
     errors: list[str] = []
-    for pkg_name in ("plakous", "plakd"):
-        reached = _normal_reachable(graph, pkg_name)
-        if "rquickjs" in reached or "rquickjs-sys" in reached:
-            errors.append(f"{pkg_name} must not link rquickjs; Code Mode runs on in-process djs")
     reached = _normal_reachable(graph, "plakous")
+    if "rquickjs" in reached or "rquickjs-sys" in reached:
+        errors.append("plakous must not link rquickjs; Code Mode runs on in-process djs")
     for engine in ("djs-core", "micro-monty"):
         if engine not in reached:
             errors.append(f"plakous must link {engine} for in-process Code Mode")
@@ -2623,19 +2576,6 @@ def _check_workspace(root: Path = ROOT) -> int:
                 fixture_inventory_errors,
             )
         )
-
-    app = packages.get("plakd")
-    if app is not None:
-        targets = app.metadata.get("targets", [])
-        binaries = [target for target in targets if "bin" in target["kind"]]
-        if len(binaries) != 1 or binaries[0]["name"] != "plakd":
-            errors.append("plakd must expose exactly one binary named plakd")
-        libraries = [target for target in targets if "lib" in target["kind"]]
-        if len(libraries) != 1 or libraries[0]["name"] != "plakd":
-            errors.append("plakd must expose exactly one library named plakd")
-        for dependency in FORBIDDEN_PLAKD_TERMINAL_DEPS:
-            if dependency in app.manifest.get("dependencies", {}):
-                errors.append(f"plakd: public terminal dependency {dependency} is not allowed")
 
     for name in STANDALONE_FORBIDDEN_CLOSURE:
         standalone = packages.get(name)

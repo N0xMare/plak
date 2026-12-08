@@ -139,7 +139,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         self.assertIn("test-tmpdir.sh", (ROOT / "tools/gate/test-env.sh").read_text())
         for path in (
             "tools/gate/dev-check.sh",
-            "tools/perf/perf-smoke.sh",
             "tools/dev/jj-tools.py",
             "tools/dev/coverage.sh",
             "tools/dev/weighted-lanes.py",
@@ -633,7 +632,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         for relative in (
             "tools/gate/dev-check.sh",
             "tools/dev/coverage.sh",
-            "tools/perf/perf-smoke.sh",
         ):
             text = (ROOT / relative).read_text()
             self.assertNotIn('eval "$(tools/gate/test-env.sh', text)

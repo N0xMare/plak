@@ -33,7 +33,6 @@ EARLY_MODULES = (
 TREE_READERS = {
     "test_artifact_linkage",
     "test_check_workspace",
-    "test_host_client",
     "test_nextest_lanes",
     "test_pinned_callback_ports",
     "test_runner_link",

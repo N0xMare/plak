@@ -9,7 +9,6 @@ mod perf 'tools/perf/perf.just'
 mod prompts 'tools/prompts/prompts.just'
 mod dev 'tools/dev/dev.just'
 mod upstream 'tools/dev/upstream.just'
-mod harbor 'eval/harbor.just'
 
 # Global fmt/structure, affected-package clippy, then the touched packages' tests.
 [doc("static and touched-package parallel tests; --rdeps includes dependent tests")]
@@ -32,11 +31,6 @@ install-checks:
 [doc("comma-separated groups in canonical order (PLAK_BATCH_BASE applies batch scope)")]
 steps GROUPS:
     tools/gate/dev-check.sh --steps {{quote(GROUPS)}}
-
-[doc("opt-in offline wasm Worker memory and durable-session smoke")]
-wasm-worker:
-    source tools/gate/dev-tools-prefix.sh; \
-    PATH="$(plak_dev_tools_prefix "$(pwd -P)")/bin:$PATH" sh examples/wasm-worker/tests/smoke.sh
 
 [doc("offline authenticated edge runner relay tests")]
 runner-link:
@@ -77,7 +71,7 @@ fmt:
     source tools/gate/dev-tools-prefix.sh; \
     export PATH="$(plak_dev_tools_prefix "$root")/bin:$PATH"; \
     cargo fmt --all; \
-    ruff format tools tests/tooling eval
+    ruff format tools tests/tooling
 
 [doc("workspace all-features clippy, warnings denied")]
 clippy:
@@ -101,14 +95,6 @@ nextest *ARGS:
     [[ -n "${PLAK_TEST_BINARY:-}" || ! -x "$bin_dir/plak-gateway" ]] || export PLAK_TEST_BINARY="$bin_dir/plak-gateway"; \
     tools/gate/test-env.sh -- python3 tools/gate/test-processes.py -- cargo nextest "$@"
 
-# Build plakd without installing a snapshot or touching PATH.
-# profile: debug, release, maintainer, or profiling.
-# profiling builds only target/profiling/plakd (no linkage check).
-[doc("debug, release, maintainer or profiling; no snapshot and no PATH change")]
-build profile:
-    tools/build/recipe-build.sh {{quote(profile)}}
-
-# No flavor runs the install gate; an explicit flavor installs the snapshot.
-[doc("install gate; with release or maintainer, install an immutable snapshot on PATH")]
-install flavor="":
-    if [[ -n {{quote(flavor)}} ]]; then tools/build/recipe-install.sh {{quote(flavor)}}; else tools/gate/dev-check.sh --install; fi
+[doc("exact-tree install gate")]
+install:
+    tools/gate/dev-check.sh --install

@@ -268,51 +268,54 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
 
     def test_cli_security_sources_forbid_proc_environ_and_unreviewed_sites(self) -> None:
         self.assertEqual(
-            checker.validate_cli_security_sources("plakd", {"src/clean.rs": "pub fn ok() {}"}),
+            checker.validate_cli_security_sources(
+                "plak-runner", {"src/clean.rs": "pub fn ok() {}"}
+            ),
             [],
         )
         bad_proc = checker.validate_cli_security_sources(
-            "plakd", {"src/bad.rs": 'let p = "/proc/self/environ";'}
+            "plak-runner", {"src/bad.rs": 'let p = "/proc/self/environ";'}
         )
         self.assertTrue(any("/proc/self/environ" in e for e in bad_proc), bad_proc)
 
         bad_env = checker.validate_cli_security_sources(
-            "plakd", {"src/bad.rs": 'use std::env; fn f() { let _ = env::var("X"); }'}
+            "plak-runner", {"src/bad.rs": 'use std::env; fn f() { let _ = env::var("X"); }'}
         )
         self.assertTrue(any("environment reader outside" in e for e in bad_env), bad_env)
 
         bad_proc_spawn = checker.validate_cli_security_sources(
-            "plakd",
+            "plak-runner",
             {"src/bad.rs": 'use std::process::Command; fn f() { let _ = Command::new("sh"); }'},
         )
         self.assertTrue(any("std::process is outside" in e for e in bad_proc_spawn), bad_proc_spawn)
 
         bad_foreign = checker.validate_cli_security_sources(
-            "plakd", {"src/bad.rs": 'extern "C" { fn getenv(name: *const i8) -> *const i8; }'}
+            "plak-runner", {"src/bad.rs": 'extern "C" { fn getenv(name: *const i8) -> *const i8; }'}
         )
         self.assertTrue(any("foreign" in e for e in bad_foreign), bad_foreign)
 
         bad_chdir = checker.validate_cli_security_sources(
-            "plakd", {"src/bad.rs": 'use std::env; fn f() { let _ = env::set_current_dir("/"); }'}
+            "plak-runner",
+            {"src/bad.rs": 'use std::env; fn f() { let _ = env::set_current_dir("/"); }'},
         )
         self.assertTrue(any("set_current_dir" in e for e in bad_chdir), bad_chdir)
 
         bad_delegated = checker.validate_cli_security_sources(
-            "plakd", {"src/bad.rs": 'let _ = "--api-key"; let _ = CodexLoginStore;'}
+            "plak-runner", {"src/bad.rs": 'let _ = "--api-key"; let _ = CodexLoginStore;'}
         )
         self.assertGreaterEqual(len(bad_delegated), 2)
 
     def test_facade_only_sources_forbid_component_crates(self) -> None:
         self.assertEqual(
             checker.validate_facade_only_sources(
-                "plakd",
+                "plak-runner",
                 {"src/a.rs": "use plakous::model::Turn; use plakous_host_protocol::Core;"},
                 permitted=("plakous-host-protocol",),
             ),
             [],
         )
         bad = checker.validate_facade_only_sources(
-            "plakd",
+            "plak-runner",
             {"src/a.rs": "use plakous_model::Turn;"},
             permitted=("plakous-host-protocol",),
         )
@@ -322,12 +325,12 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
     def test_package_local_includes_and_workspace_excludes(self) -> None:
         self.assertEqual(
             checker.validate_package_local_includes(
-                "plakd", {"src/a.rs": 'const X: &str = include_str!("data/help.txt");'}
+                "plak-runner", {"src/a.rs": 'const X: &str = include_str!("data/help.txt");'}
             ),
             [],
         )
         bad_inc = checker.validate_package_local_includes(
-            "plakd", {"src/a.rs": 'const X: &str = include_str!("../../Cargo.toml");'}
+            "plak-runner", {"src/a.rs": 'const X: &str = include_str!("../../Cargo.toml");'}
         )
         self.assertEqual(len(bad_inc), 1)
         self.assertIn("outside the package root", bad_inc[0])
@@ -394,13 +397,9 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
 
     def test_product_session_authority_and_home_discovery_guards(self) -> None:
         bad_auth = checker.validate_product_session_authority_sources(
-            "plakd", {"src/x.rs": "fn maybe_compact_session() {}"}
+            "plak-runner", {"src/x.rs": "fn maybe_compact_session() {}"}
         )
         self.assertEqual(len(bad_auth), 1)
-        self.assertEqual(
-            checker.validate_product_home_discovery("plakd", {"src/x.rs": "PlakPaths::from_env()"}),
-            [],
-        )
         bad_home = checker.validate_product_home_discovery(
             "plakd-core", {"src/hosted/x.rs": "PlakPaths::from_env()"}
         )

@@ -1,28 +1,10 @@
-# Maintainer playground, coverage and opt-in sweeps. Runs from the repository root.
+# Maintainer coverage, timing and opt-in sweeps. Runs from the repository root.
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set working-directory := '../..'
 
 [private]
 default:
     @just --justfile "{{justfile()}}" --list dev
-
-# Symlink ~/.local/bin/plakd-dev (repairing a stale one) and seed the isolated
-# ~/plakd-dev-home playground.
-[doc("symlink ~/.local/bin/plakd-dev and seed the isolated playground")]
-home-install:
-    tools/dev/plakd-dev.sh --dev-install
-
-# Wipe ~/plakd-dev-home sqlite/sessions; keep config.toml.
-home-reset:
-    tools/dev/plakd-dev.sh --dev-reset-home
-
-# Offline preflight on a private backup. A changed state key rehearses
-# carry-forward in disposable homes. --wait-idle retries three idle export refusals at
-# 15 s intervals (--interval S overrides), avoiding large-store backup thrash;
-# --detach --log <path> survives the caller's turn; --install installs on success.
-[doc("offline reload preflight on a private backup")]
-reload-rehearsal uuid *ARGS:
-    tools/build/reload-rehearsal.sh {{quote(uuid)}} {{ARGS}}
 
 # Line/region/function coverage for the parallel and serial lanes, merged.
 # Needs: rustup component add llvm-tools-preview && cargo install cargo-llvm-cov
