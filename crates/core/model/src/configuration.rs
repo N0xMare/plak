@@ -987,6 +987,41 @@ pub struct ProviderBehaviorConfiguration {
 }
 
 impl ProviderBehaviorConfiguration {
+    /// The common stateless shape of a route whose tools all run locally and
+    /// are presented directly: standard tier, reasoning and its summary and
+    /// material off, strict encrypted replay, no prompt cache, no hosted
+    /// tools, the model choosing among `tools` one call at a time, the
+    /// default output format, nothing stored by the provider, and durable
+    /// local history. Every field stays public: set the ones a route differs
+    /// in with struct update syntax.
+    #[must_use]
+    pub fn stateless_local_tools(
+        tools: Vec<ConfiguredTool>,
+        output_bound: OutputBoundDisposition,
+        retention: RetentionDisposition,
+    ) -> Self {
+        Self {
+            processing_tier: ProcessingTierDisposition::Standard,
+            tool_mode: ToolPresentationMode::Direct,
+            reasoning_effort: ReasoningEffortDisposition::Disabled,
+            reasoning_summary: ReasoningSummaryDisposition::Omit,
+            reasoning_include: ReasoningIncludeDisposition::Omit,
+            replay: ReplayDisposition::StrictEncrypted,
+            cache: CachePolicy::Disabled,
+            tools,
+            hosted_tools: Vec::new(),
+            tool_choice: ToolChoice::Auto,
+            parallel_tools: ParallelToolDisposition::Disabled,
+            output: OutputPolicy::default(),
+            output_bound,
+            storage: ProviderStorageDisposition::DisabledOnWire,
+            retention,
+            response_state: ResponseStateDisposition::Stateless,
+            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+            local_durability: LocalDurabilityDisposition::DurableRequired,
+        }
+    }
+
     /// Checks exact request tool choice and output bound, allowing the bounded
     /// session-workflow refinement used for harness semantic compaction and the
     /// harness wrap-up round that disables tool selection.

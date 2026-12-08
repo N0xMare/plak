@@ -56,9 +56,33 @@ pub enum GatewaySubscriptionError {
     /// The resolved model's live authority was not revalidated.
     #[error("subscription model authority was not revalidated")]
     Authority,
+    /// The selected parallel-tool behavior is not the one the resolved model
+    /// admits; select `admitted` and configure again.
+    #[error(
+        "subscription route configuration rejected: parallel tool calls must be {}",
+        if *admitted { "enabled" } else { "disabled" }
+    )]
+    ParallelTools {
+        /// Whether the resolved model admits parallel tool calls.
+        admitted: bool,
+    },
     /// The selected configuration does not compile for the resolved model.
     #[error("subscription route configuration rejected: {0}")]
     Configuration(String),
+}
+
+/// A Responses compile failure, typed where the caller can correct it.
+#[cfg(any(feature = "codex", feature = "grok"))]
+fn responses_configuration(
+    error: plakous_providers::families::responses::ResponsesProviderConfigurationError,
+) -> GatewaySubscriptionError {
+    use plakous_providers::families::responses::ResponsesProviderConfigurationError as Error;
+    match error {
+        Error::ParallelToolsMismatch { admitted } => {
+            GatewaySubscriptionError::ParallelTools { admitted }
+        }
+        error => GatewaySubscriptionError::Configuration(error.to_string()),
+    }
 }
 
 type Result<T> = std::result::Result<T, GatewaySubscriptionError>;
@@ -167,11 +191,9 @@ async fn authority(
 
 fn configured(
     model: Arc<dyn LanguageModel>,
-    configuration: std::result::Result<CompiledProviderConfiguration, impl std::fmt::Display>,
+    configuration: CompiledProviderConfiguration,
     authority: RuntimeModelAuthority,
 ) -> Result<ConfiguredLanguageModel> {
-    let configuration = configuration
-        .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
     ConfiguredLanguageModel::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
         model,
@@ -240,7 +262,8 @@ pub async fn claude_with_gateway(
         binding,
         ANTHROPIC_API_VERSION,
         claude_oauth_beta_header(selected.route().requested_model().as_str()),
-    );
+    )
+    .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
     configured(model, configuration, authority)
 }
 
@@ -300,7 +323,8 @@ pub async fn codex_with_gateway(
     let (model, evidence) =
         resolver.resolve_with_evidence(selected.route().requested_model().as_str())?;
     let authority = authority(&model, clock.as_ref()).await?;
-    let configuration = compile_codex_subscription_configuration(selected, &authority, &evidence);
+    let configuration = compile_codex_subscription_configuration(selected, &authority, &evidence)
+        .map_err(responses_configuration)?;
     configured(model, configuration, authority)
 }
 
@@ -360,6 +384,7 @@ pub async fn grok_with_gateway(
     .await?;
     let authority = authority(&model, clock.as_ref()).await?;
     let configuration =
-        compile_supergrok_subscription_configuration(selected, &authority, &evidence);
+        compile_supergrok_subscription_configuration(selected, &authority, &evidence)
+            .map_err(responses_configuration)?;
     configured(model, configuration, authority)
 }

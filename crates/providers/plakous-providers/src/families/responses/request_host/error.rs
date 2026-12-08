@@ -8,6 +8,13 @@ pub enum ResponsesProviderConfigurationError {
     /// One selected behavior dimension is not the exact behavior admitted by the policy.
     #[error("selected Responses behavior does not match policy dimension `{0}`")]
     PolicyMismatch(&'static str),
+    /// The selected parallel-tool behavior is not the one the route admits
+    /// for this tool set; `admitted` is the behavior it does admit.
+    #[error("selected Responses behavior does not match policy dimension `parallel_tools`")]
+    ParallelToolsMismatch {
+        /// Whether the route admits parallel tool calls for the selected tools.
+        admitted: bool,
+    },
     /// Canonical family-policy serialization or identity construction failed.
     #[error("Responses family policy identity construction failed")]
     Identity,

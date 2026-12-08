@@ -285,7 +285,9 @@ pub(super) fn validate_tools(
     // descriptor/policy; the explicit behavior for this operation is disabled.
     let expected_parallel = !tools.is_empty() && policy.parallel_tool_calls;
     if matches!(parallel, ParallelToolDisposition::Enabled) != expected_parallel {
-        return Err(mismatch("parallel_tools"));
+        return Err(ResponsesProviderConfigurationError::ParallelToolsMismatch {
+            admitted: expected_parallel,
+        });
     }
     Ok(())
 }

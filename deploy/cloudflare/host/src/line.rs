@@ -46,8 +46,8 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    InMemorySubscriptionRequestGate, NativeProvider, SubscriptionRequestGate,
-    SubscriptionRequestLimits, gateway_route_selection,
+    GatewaySubscriptionError, InMemorySubscriptionRequestGate, NativeProvider,
+    SubscriptionRequestGate, SubscriptionRequestLimits, gateway_route_selection,
 };
 use plakous::tools::{ToolPack as _, ToolRegistryBuilder, WorkspacePolicy};
 use plakous::xai::{
@@ -713,8 +713,6 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
     let output = NonZeroU32::new(facts.max_output_tokens())
         .ok_or_else(|| host_error("model has no output limit"))?;
     let behavior = ProviderBehaviorConfiguration {
-        processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: effort_disposition(effort),
         reasoning_summary: if effort.is_some() {
             ReasoningSummaryDisposition::Auto
@@ -722,22 +720,14 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
             ReasoningSummaryDisposition::Omit
         },
         reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
-        replay: ReplayDisposition::StrictEncrypted,
-        cache: CachePolicy::Disabled,
-        tools,
-        hosted_tools: Vec::new(),
-        tool_choice: ToolChoice::Auto,
-        parallel_tools: ParallelToolDisposition::Disabled,
-        output: OutputPolicy::default(),
-        output_bound: OutputBoundDisposition::Enforced(output),
-        storage: ProviderStorageDisposition::DisabledOnWire,
-        retention: RetentionDisposition::RouteContract {
-            profile: authority.descriptor().profile().clone(),
-            revision: ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)?,
-        },
-        response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
-        local_durability: LocalDurabilityDisposition::DurableRequired,
+        ..ProviderBehaviorConfiguration::stateless_local_tools(
+            tools,
+            OutputBoundDisposition::Enforced(output),
+            RetentionDisposition::RouteContract {
+                profile: authority.descriptor().profile().clone(),
+                revision: ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)?,
+            },
+        )
     };
     let selected = authority.selected_configuration(behavior)?;
     Ok(plakous::openai::configured_with_gateway(gateway, utc, authority, selected).await?)
@@ -771,29 +761,19 @@ fn api_key_behavior(
 ) -> Result<ProviderBehaviorConfiguration, HostError> {
     let effort = effort.ok_or_else(|| host_error("this route requires a reasoning effort"))?;
     Ok(ProviderBehaviorConfiguration {
-        processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
-        reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include,
-        replay: ReplayDisposition::StrictEncrypted,
-        cache: CachePolicy::Disabled,
-        tools,
-        hosted_tools: Vec::new(),
-        tool_choice: ToolChoice::Auto,
-        parallel_tools: ParallelToolDisposition::Disabled,
-        output: OutputPolicy::default(),
-        output_bound: OutputBoundDisposition::Enforced(
-            NonZeroU32::new(output).ok_or_else(|| host_error("model has no output limit"))?,
-        ),
         storage,
-        retention: RetentionDisposition::RouteContract {
-            profile: ModelAdapterProfileId::new(format!("{kind}.platform.api-key"))?,
-            revision: ProviderProfileRevisionId::new("platform-api-key-retention-v1")?,
-        },
-        response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
-        local_durability: LocalDurabilityDisposition::DurableRequired,
+        ..ProviderBehaviorConfiguration::stateless_local_tools(
+            tools,
+            OutputBoundDisposition::Enforced(
+                NonZeroU32::new(output).ok_or_else(|| host_error("model has no output limit"))?,
+            ),
+            RetentionDisposition::RouteContract {
+                profile: ModelAdapterProfileId::new(format!("{kind}.platform.api-key"))?,
+                revision: ProviderProfileRevisionId::new("platform-api-key-retention-v1")?,
+            },
+        )
     })
 }
 
@@ -963,24 +943,13 @@ fn subscription_selection(
     Ok(SelectedProviderConfiguration::new(
         route,
         ProviderBehaviorConfiguration {
-            processing_tier: ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: effort_disposition(effort),
             reasoning_summary: summary,
             reasoning_include: include,
-            replay: ReplayDisposition::StrictEncrypted,
             cache,
-            tools,
-            hosted_tools: Vec::new(),
-            tool_choice: ToolChoice::Auto,
             parallel_tools,
-            output: OutputPolicy::default(),
-            output_bound,
             storage,
-            retention,
-            response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
-            local_durability: LocalDurabilityDisposition::DurableRequired,
+            ..ProviderBehaviorConfiguration::stateless_local_tools(tools, output_bound, retention)
         },
     )?)
 }
@@ -1074,8 +1043,8 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     };
     // Enrolled Responses-Lite Codex models do not advertise ParallelTools and
     // require parallel: false. Prefer parallel: false so every release-enrolled
-    // Lite model configures in one call; fall back to parallel: true only when
-    // a non-Lite catalog row specifically rejects parallel_tools.
+    // Lite model configures in one call; configure again with the behavior the
+    // catalog row admits only when it rejects that choice.
     let selected = build(false, tools.clone())?;
     match plakous::subscriptions::codex_with_gateway(
         gateway,
@@ -1087,7 +1056,7 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     .await
     {
         Ok(configured) => Ok(configured),
-        Err(error) if !tools.is_empty() && error.to_string().contains("parallel_tools") => {
+        Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
             let selected = build(true, tools)?;
             Ok(plakous::subscriptions::codex_with_gateway(
                 gateway,
@@ -1180,27 +1149,16 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
     let output = evidence.gateway_output_bound(protocol, reasoning)?;
     let input = evidence.gateway_maximum_projected_input(protocol, reasoning, output)?;
     let behavior = ProviderBehaviorConfiguration {
-        processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: effort_disposition(effort),
-        reasoning_summary: ReasoningSummaryDisposition::Omit,
-        reasoning_include: ReasoningIncludeDisposition::Omit,
         replay: ReplayDisposition::DropUnreplayableReasoning,
-        cache: CachePolicy::Disabled,
-        tools,
-        hosted_tools: Vec::new(),
-        tool_choice: ToolChoice::Auto,
-        parallel_tools: ParallelToolDisposition::Disabled,
-        output: OutputPolicy::default(),
-        output_bound: OutputBoundDisposition::DerivedFromRoute(output),
-        storage: ProviderStorageDisposition::DisabledOnWire,
-        retention: RetentionDisposition::RouteContract {
-            profile: ModelAdapterProfileId::new("openrouter.chat.dynamic-v1")?,
-            revision: ProviderProfileRevisionId::new("openrouter-chat-retention-v1")?,
-        },
-        response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
-        local_durability: LocalDurabilityDisposition::DurableRequired,
+        ..ProviderBehaviorConfiguration::stateless_local_tools(
+            tools,
+            OutputBoundDisposition::DerivedFromRoute(output),
+            RetentionDisposition::RouteContract {
+                profile: ModelAdapterProfileId::new("openrouter.chat.dynamic-v1")?,
+                revision: ProviderProfileRevisionId::new("openrouter-chat-retention-v1")?,
+            },
+        )
     };
     Ok(router.configured_gateway_managed_behavior(
         evidence,
