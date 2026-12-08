@@ -8,6 +8,7 @@
 
 pub mod actor;
 pub mod construct;
+pub mod history;
 pub mod runner;
 pub mod shell;
 pub mod topology;

@@ -438,6 +438,29 @@ export class Home extends DurableObject {
         }
     }
 
+    /** Internal Line RPC: idempotently index one root line's committed prose for session search. */
+    async indexHistory(batch) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!batch || typeof batch !== "object") return { kind: "refused" };
+        try {
+            return { kind: "applied", inserted: this.#activation.index_history(JSON.stringify(batch)) };
+        } catch {
+            return { kind: "refused" };
+        }
+    }
+
+    /**
+     * Internal Line RPC: one read-only session history tool call. Home
+     * answers it in a transaction it rolls back; the reply is JSON text.
+     */
+    async historyTool(call) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("home is not admitted");
+        if (typeof call?.tool !== "string") throw new Error("invalid history call");
+        return this.#activation.history_tool(JSON.stringify({ tool: call.tool, arguments: call.arguments ?? null }));
+    }
+
     /** Internal Line RPC: read staged image attachments for a submitted command. */
     async commandImages(commandId) {
         const admission = await this.#ready;

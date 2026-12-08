@@ -9,10 +9,12 @@ use js_sys::{Function, Promise};
 use std::num::{NonZeroU32, NonZeroU64};
 
 use plakd_core::hosted::account::{AccountRef, Vertical};
+use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
 use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
+use plakd_core::hosted::cloud::line::history::{self, HistoryPort, HistoryRequest};
 use plakd_core::hosted::cloud::line::shell::RunnerTools;
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
@@ -83,6 +85,10 @@ extern "C" {
     fn delete_command_images(this: &LinePlatform, command_id: &str);
     #[wasm_bindgen(method, js_name = recordUsage)]
     fn record_usage(this: &LinePlatform, event: &str);
+    #[wasm_bindgen(method, js_name = indexHistory)]
+    fn index_history(this: &LinePlatform, batch: &str);
+    #[wasm_bindgen(method, catch, js_name = historyTool)]
+    fn history_tool(this: &LinePlatform, call: &str) -> Result<Promise, JsValue>;
     /// Background work ended and nothing else holds the actor; the object
     /// checks `idle` before it releases this activation.
     #[wasm_bindgen(method)]
@@ -116,6 +122,8 @@ struct Host {
     platform: LinePlatform,
     gateway_key: String,
     topology: TopologyPort,
+    /// The session history tools' calls, answered by Home.
+    history: HistoryPort,
     /// The actor this host serves, for detached outbox flushes.
     actor: std::cell::OnceCell<std::rc::Weak<LineActor<Host>>>,
     runners: RunnerConfig,
@@ -194,6 +202,7 @@ impl LineHost for Host {
                 binding,
                 &settings,
                 &self.topology,
+                &self.history,
                 runner,
                 os,
                 &self.tools,
@@ -408,6 +417,40 @@ impl LineHost for Host {
             self.platform.record_usage(&json);
         }
     }
+
+    fn index_history(&self, batch: &HistoryBatch) {
+        if let Ok(json) = serde_json::to_string(batch) {
+            self.platform.index_history(&json);
+        }
+    }
+}
+
+/// Answers the history tools' calls over Home RPC, one at a time, until
+/// every port is dropped with the activation.
+fn serve_history(
+    platform: LinePlatform,
+    mut requests: impl futures_util::Stream<Item = HistoryRequest> + Unpin + 'static,
+) {
+    use futures_util::StreamExt as _;
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Some(HistoryRequest { call, reply }) = requests.next().await {
+            let answer = async {
+                let call = serde_json::to_string(&call).map_err(|error| error.to_string())?;
+                let promise = platform
+                    .history_tool(&call)
+                    .map_err(|_| "history call refused".to_owned())?;
+                let value = JsFuture::from(promise)
+                    .await
+                    .map_err(|_| "history call failed".to_owned())?;
+                let text = value
+                    .as_string()
+                    .ok_or_else(|| "history reply was not text".to_owned())?;
+                serde_json::from_str::<HistoryToolReply>(&text).map_err(|error| error.to_string())
+            }
+            .await;
+            let _ = reply.send(answer);
+        }
+    });
 }
 
 /// Builds the line's agent over the account's route, custodied by the
@@ -426,6 +469,7 @@ async fn configure(
     binding: &LineBinding,
     settings: &HostedSettings,
     topology: &TopologyPort,
+    history: &HistoryPort,
     runner: RunnerTools,
     os: Option<String>,
     line_tools: &LineTools,
@@ -488,6 +532,13 @@ async fn configure(
     {
         nested.push(NestedTool::topology(registration.definition(), topology));
         tools.register(registration).map_err(refused)?;
+    }
+    // Root lines may read the home's session history; spawned children stay
+    // scoped to their delegated task without cross-session history exposure.
+    if !binding.spawned_child {
+        for registration in history::history_registrations(history).map_err(refused)? {
+            tools.register(registration).map_err(refused)?;
+        }
     }
     // The runner's tools follow its route, which may be offered later.
     for registration in runner.registrations {
@@ -872,8 +923,15 @@ fn subscription_selection(
         cache,
         output_bound,
         storage,
+        parallel,
     }: SubscriptionShape,
 ) -> Result<SelectedProviderConfiguration, HostError> {
+    // A request without tools has no parallel calls to allow.
+    let parallel_tools = if parallel && !tools.is_empty() {
+        ParallelToolDisposition::Enabled
+    } else {
+        ParallelToolDisposition::Disabled
+    };
     let route = gateway_route_selection(provider, model)?;
     let retention = RetentionDisposition::RouteContract {
         profile: route.integration_profile().clone(),
@@ -892,7 +950,7 @@ fn subscription_selection(
             tools,
             hosted_tools: Vec::new(),
             tool_choice: ToolChoice::Auto,
-            parallel_tools: ParallelToolDisposition::Disabled,
+            parallel_tools,
             output: OutputPolicy::default(),
             output_bound,
             storage,
@@ -911,6 +969,9 @@ struct SubscriptionShape {
     cache: CachePolicy,
     output_bound: OutputBoundDisposition,
     storage: ProviderStorageDisposition,
+    /// The route allows parallel tool calls, as the Codex catalog's
+    /// standard (not Responses Lite) rows do and its policy then requires.
+    parallel: bool,
 }
 
 /// Claude subscription Messages for an enrolled model, with required prompt
@@ -941,6 +1002,7 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
             },
             output_bound: OutputBoundDisposition::Enforced(output),
             storage: ProviderStorageDisposition::OmittedRouteContract,
+            parallel: false,
         },
     )?;
     Ok(plakous::subscriptions::claude_with_gateway(
@@ -967,31 +1029,54 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         subscription_gate,
         ..
     } = route;
-    let selected = subscription_selection(
-        NativeProvider::Codex,
-        model,
-        effort,
-        tools,
-        SubscriptionShape {
-            summary: if effort.is_some() {
-                ReasoningSummaryDisposition::Auto
-            } else {
-                ReasoningSummaryDisposition::Omit
+    let build = |parallel: bool, tools: Vec<ConfiguredTool>| {
+        subscription_selection(
+            NativeProvider::Codex,
+            model,
+            effort,
+            tools,
+            SubscriptionShape {
+                summary: if effort.is_some() {
+                    ReasoningSummaryDisposition::Auto
+                } else {
+                    ReasoningSummaryDisposition::Omit
+                },
+                include: ReasoningIncludeDisposition::EncryptedContent,
+                cache: CachePolicy::Disabled,
+                output_bound: OutputBoundDisposition::NoRequestBound,
+                storage: ProviderStorageDisposition::DisabledOnWire,
+                parallel,
             },
-            include: ReasoningIncludeDisposition::EncryptedContent,
-            cache: CachePolicy::Disabled,
-            output_bound: OutputBoundDisposition::NoRequestBound,
-            storage: ProviderStorageDisposition::DisabledOnWire,
-        },
-    )?;
-    Ok(plakous::subscriptions::codex_with_gateway(
+        )
+    };
+    // Enrolled Responses-Lite Codex models do not advertise ParallelTools and
+    // require parallel: false. Prefer parallel: false so every release-enrolled
+    // Lite model configures in one call; fall back to parallel: true only when
+    // a non-Lite catalog row specifically rejects parallel_tools.
+    let selected = build(false, tools.clone())?;
+    match plakous::subscriptions::codex_with_gateway(
         gateway,
-        utc,
+        utc.clone(),
         account.as_str(),
-        subscription_gate,
+        subscription_gate.clone(),
         &selected,
     )
-    .await?)
+    .await
+    {
+        Ok(configured) => Ok(configured),
+        Err(error) if !tools.is_empty() && error.to_string().contains("parallel_tools") => {
+            let selected = build(true, tools)?;
+            Ok(plakous::subscriptions::codex_with_gateway(
+                gateway,
+                utc,
+                account.as_str(),
+                subscription_gate,
+                &selected,
+            )
+            .await?)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// `SuperGrok` subscription Responses for a catalog-admitted model, stateless
@@ -1024,6 +1109,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
             cache: CachePolicy::Disabled,
             output_bound: OutputBoundDisposition::Enforced(output),
             storage: ProviderStorageDisposition::DisabledOnWire,
+            parallel: false,
         },
     )?;
     Ok(plakous::subscriptions::grok_with_gateway(
@@ -1185,6 +1271,11 @@ impl LineObject {
             .and_then(AgentSessions::new)
             .map_err(js_error)?;
         let (topology, requests) = topology::topology_port();
+        let (history, history_requests) = history::history_port();
+        serve_history(
+            JsCast::unchecked_into(JsValue::clone(&platform)),
+            history_requests,
+        );
         let host = Host {
             database,
             sql,
@@ -1192,6 +1283,7 @@ impl LineObject {
             platform,
             gateway_key,
             topology,
+            history,
             actor: std::cell::OnceCell::new(),
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
             subscription_gate: gate.0.clone(),

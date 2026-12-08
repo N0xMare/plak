@@ -179,6 +179,10 @@ pub trait LineHost {
 
     /// Reports one settled turn's token and cost usage to Home (idempotent, best-effort).
     fn record_usage(&self, _event: &super::super::home::UsageEvent) {}
+
+    /// Sends committed root prose to Home's history index (idempotent,
+    /// best-effort: a lost batch only leaves those turns unsearchable).
+    fn index_history(&self, _batch: &super::super::home::HistoryBatch) {}
 }
 
 /// The recorded name of a manual compaction's outcome.
@@ -816,6 +820,13 @@ impl<H: LineHost> LineActor<H> {
             .map_err(failure)?;
             let now = self.host.now_ms();
             self.transaction(|protocol| super::publish_feed(protocol, &records, &reads, now))?;
+            // A root's prose is the session's history; a child's is its
+            // parent's assignment.
+            if !state.binding.spawned_child {
+                for batch in super::history::history_batches(&state.tree, &records, &reads) {
+                    self.host.index_history(&batch);
+                }
+            }
             for record in &records {
                 let recorded_at = i64::try_from(record.header().committed_at_ms).unwrap_or(now);
                 for fact in record.facts() {
@@ -1138,9 +1149,9 @@ impl<H: LineHost> LineActor<H> {
                 self.host.report(&format!("line compact: {error}"));
                 self.drop_session().await;
                 let now = self.host.now_ms();
-                return match self.transaction(|protocol| {
-                    super::back_off_compaction(protocol, &operation, now)
-                })? {
+                return match self
+                    .transaction(|protocol| super::back_off_compaction(protocol, &operation, now))?
+                {
                     Some(at) => Ok(Step::RetryAt(at)),
                     None => Ok(Step::Progress),
                 };

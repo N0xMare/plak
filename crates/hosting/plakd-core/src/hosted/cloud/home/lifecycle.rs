@@ -465,6 +465,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 I64(now),
             ],
         )?;
+        self.delete_history(&tree_key)?;
         Ok(LifecycleResult::Deleted {
             tree_id,
             session: session.to_owned(),

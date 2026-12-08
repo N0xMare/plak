@@ -69,6 +69,36 @@ export class Home extends inspectable(WorkerHome) {
     }
 
     alarmDeadline() { return this.ctx.storage.getAlarm(); }
+
+    /** Turns this store back into a live revision-2 Home: no history yet. */
+    downgradeHistory() {
+        const sql = this.ctx.storage.sql;
+        const directory = sql.exec("SELECT count(*) AS count FROM home_directory").one().count;
+        this.ctx.storage.transactionSync(() => {
+            for (const statement of ["DROP VIEW sessions_v", "DROP VIEW history_turns_v", "DROP VIEW usage_events_v",
+                "DROP TABLE home_history_fts", "DROP TABLE home_history_turn"]) sql.exec(statement);
+            const bytes = new ArrayBuffer(8);
+            new DataView(bytes).setBigUint64(0, 2n);
+            sql.exec("UPDATE cloud_admission SET schema_revision = ?", bytes);
+        });
+        return this.ctx.storage.put("test-directory-rows", directory);
+    }
+
+    async migratedDirectory() {
+        const before = await this.ctx.storage.get("test-directory-rows");
+        const after = this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_directory").one().count;
+        const shadow = this.ctx.storage.sql.exec(
+            "SELECT count(*) AS count FROM sqlite_schema WHERE name LIKE 'home_history_fts_%'").one().count;
+        return { before, after, shadow };
+    }
+
+    historyRows(tree) {
+        const sql = this.ctx.storage.sql;
+        return {
+            turns: sql.exec("SELECT count(*) AS count FROM home_history_turn WHERE tree=?", tree).one().count,
+            fts: sql.exec("SELECT count(*) AS count FROM home_history_fts WHERE tree=?", tree).one().count,
+        };
+    }
 }
 
 export class Tree extends inspectable(WorkerTree) {
@@ -207,9 +237,9 @@ function check(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-// Home is at revision 2 (lifecycle/usage/blobs); Line is at revision 4 (runner, steer, queue and
-// compaction tables).
-const storeOffset = name => (name === "LINE" ? 3n : name === "HOME" ? 1n : 0n);
+// Home is at revision 3 (lifecycle/usage/blobs, then session history); Line is at revision 4
+// (runner, steer, queue and compaction tables).
+const storeOffset = name => (name === "LINE" ? 3n : name === "HOME" ? 2n : 0n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
@@ -718,6 +748,12 @@ export const wire = {
             && id !== request_id && created.environment === "host", "created with a server UUID after Tree receipt");
         const node = created.node;
         const tree = objectStub(env.TREE, "tree:" + node.tree_id);
+        const wireTree = "tree:" + node.tree_id;
+        check((await home.indexHistory({ tree: wireTree, entries: [
+            { turn_id: "wire-turn", ord: 0, role: "user", text: "remember the zebra crossing", created_at: Date.now() },
+        ] })).inserted === 1, "Home indexed the session's history");
+        const zebra = await historyTool(home, "sessions_search", { query: "zebra" });
+        check(zebra.ok?.matches?.[0]?.session_id === id, "history search finds the live session");
         await tree.tick();
         const { roster: [root] } = await tree.attach({ node: node.agent_id, conn: "fixture", cursor: null });
         const lineKey = "line:" + root.line_id;
@@ -979,7 +1015,129 @@ export const wire = {
         check((await cleanup.read(frame => frame.id === 30)).outcome.ok?.answer === "deleted", "delete_session works once quiescent");
         cleanup.req(31, { op: "list_sessions", include_archived: true });
         check(!(await cleanup.read(frame => frame.id === 31)).outcome.ok.rows.some(r => r.session === id), "deleted omitted from directory");
+        const leftover = await home.historyRows(wireTree);
+        check(leftover.turns === 0 && leftover.fts === 0, "delete_session removed its history and FTS rows");
+        check((await historyTool(home, "sessions_search", { query: "zebra" })).ok?.matches?.length === 0,
+            "a deleted session is no longer searchable");
+        check((await historyTool(home, "sessions_read", { session: id })).error?.code === "unknown_session",
+            "a deleted session cannot be read");
         cleanup.socket.close(1000);
+    },
+};
+
+async function historyTool(home, tool, args) {
+    return JSON.parse(await home.historyTool({ tool, arguments: args }));
+}
+
+// Turn the store back into a live revision-2 Home with data; the next
+// stage's fresh activation migrates it in place.
+export const historyPrep = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        check((await home.admission()).revision === 3n, "Home writes revision 3");
+        await home.downgradeHistory();
+    },
+};
+
+// Session history and its read-only tools against a real DO SQLite: the
+// in-place 2 -> 3 migration, FTS5, the views and the query guard.
+export const history = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const admission = await home.admission();
+        check(admission.kind === "admitted" && admission.revision === 3n, "revision-2 Home migrated in place");
+        const migrated = await home.migratedDirectory();
+        check(migrated.before > 0 && migrated.after === migrated.before && migrated.shadow >= 4,
+            "migration kept every directory row and built the FTS5 shadow tables: " + JSON.stringify(migrated));
+        check((await home.browserSettings(browser())).status === 200, "settings survived the migration");
+        const usage = await historyTool(home, "sessions_query",
+            { sql: "SELECT input_tokens, cost_micros FROM usage_events_v WHERE id = 'line-smoke:turn-1'" });
+        check(JSON.stringify(usage.ok?.rows) === "[[1200,12345]]", "usage survived and is queryable: " + JSON.stringify(usage));
+
+        const row = (name, title, workspace, updated) => home.projectDirectory({
+            proto: 1, stream: { src: "tree:" + name, dst: "home" }, revision: updated,
+            body: { session: name, title, workspace, runner: { name: "mac", runner_id: "m1" }, status: "idle",
+                archived: false, created_at: 1000, updated_at: updated },
+        });
+        check((await row("hist-a", "Fix the login redirect", "/hist/a", 2000)).kind === "applied", "row a");
+        check((await row("hist-b", "Benchmark parser", "/hist/b", 3000)).kind === "applied", "row b");
+        const entries = [
+            { turn_id: "t1", ord: 0, role: "user", text: "Why does the login redirect loop?", created_at: 10 },
+            { turn_id: "t1", ord: 1, role: "assistant", text: "The session cookie in src/auth/cookie.rs expires early.", created_at: 11 },
+            { turn_id: "t2", ord: 2, role: "user", text: "   ", created_at: 12 },
+            { turn_id: "t2", ord: 3, role: "user", text: "Check foo/bar:baz and a-b handling", created_at: 13 },
+        ];
+        check((await home.indexHistory({ tree: "tree:hist-a", entries })).inserted === 3, "blank entry skipped");
+        check((await home.indexHistory({ tree: "tree:hist-a", entries })).inserted === 0, "indexing is idempotent");
+        await home.indexHistory({ tree: "tree:hist-b", entries: [
+            { turn_id: "t9", ord: 0, role: "user", text: "Profile the café parser", created_at: 20 }] });
+        check((await home.indexHistory({ tree: "no-tree", entries: [] })).kind === "refused", "malformed batch refused");
+
+        const listed = await historyTool(home, "sessions_list", { workspace: "/hist/a" });
+        const a = listed.ok?.sessions?.[0];
+        check(listed.ok.sessions.length === 1 && a.session_id === "hist-a" && a.indexed_turns === 3
+            && a.runner === "mac" && a.updated_at === 2000, "sessions_list: " + JSON.stringify(listed));
+        const both = (await historyTool(home, "sessions_list", { limit: 100 })).ok.sessions.map(s => s.session_id);
+        check(both.indexOf("hist-b") < both.indexOf("hist-a"), "sessions_list newest first");
+
+        const search = async query => (await historyTool(home, "sessions_search", { query })).ok?.matches;
+        const cookie = await search("cookie");
+        check(cookie?.[0]?.session_id === "hist-a" && cookie[0].turn_id === "t1" && cookie[0].role === "assistant"
+            && cookie[0].snippet.includes("[cookie]"), "FTS5 MATCH and snippet: " + JSON.stringify(cookie));
+        check((await search("login AND loop"))?.length === 1, "FTS5 operators work");
+        check((await search("foo/bar:baz"))?.[0]?.turn_id === "t2", "punctuation falls back to a phrase");
+        for (const literal of ["a-b", "src/auth/cookie.rs", "\"unbalanced", "NEAR(", "*", "AND"]) {
+            check(Array.isArray(await search(literal)), "search survives " + literal);
+        }
+        check((await search("CAFÉ"))?.[0]?.session_id === "hist-b", "unicode61 folds case");
+        const titled = await search("Benchmark");
+        check(titled?.[0]?.role === "title" && titled[0].session_id === "hist-b", "titles are searched");
+
+        const read = (await historyTool(home, "sessions_read", { session: "hist-a" })).ok;
+        check(read?.total_turns === 3 && read.truncated === false
+            && JSON.stringify(read.turns.map(turn => turn.ord)) === "[0,1,3]", "sessions_read: " + JSON.stringify(read));
+        const page = (await historyTool(home, "sessions_read", { session: "hist-a", limit: 1, offset: 1 })).ok;
+        check(page?.turns?.length === 1 && page.turns[0].role === "assistant", "sessions_read pages");
+
+        const query = sql => historyTool(home, "sessions_query", { sql });
+        const joined = (await query("SELECT s.session_id, count(t.id) AS n FROM sessions_v s JOIN history_turns_v t "
+            + "ON t.tree = s.tree WHERE s.workspace LIKE '/hist/%' GROUP BY s.session_id ORDER BY s.session_id;")).ok;
+        check(JSON.stringify(joined?.columns) === '["session_id","n"]'
+            && JSON.stringify(joined.rows) === '[["hist-a",3],["hist-b",1]]' && joined.truncated === false,
+            "sessions_query joins the views: " + JSON.stringify(joined));
+        const fts = (await query("select t.turn_id from home_history_fts join history_turns_v t "
+            + "on t.id = home_history_fts.rowid where home_history_fts match 'cookie'")).ok;
+        check(JSON.stringify(fts?.rows) === '[["t1"]]', "sessions_query over FTS5");
+        for (const attack of [
+            "WITH home_settings AS (SELECT 1 AS harmless) SELECT * FROM home_settings",
+            "SELECT * FROM home_settings",
+            "SELECT pin FROM home_runner_pin",
+            "SELECT * FROM \"home_settings\"",
+            "SELECT * FROM [home_settings]",
+            "SELECT * FROM sessions_v/**/, home_settings",
+            "SELECT document FROM sessions_v window, home_settings",
+            "SELECT document \uFEFFFROM home_settings",
+            "WITH history_turns_v(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history_turns_v) SELECT * FROM history_turns_v",
+            "SELECT hex('abc')",
+            "WITH a AS (SELECT 1) SELECT 1, hex('abc') FROM sessions_v",
+            "SELECT 1 FROM (VALUES(1)),(VALUES(1)),(VALUES(1)),(VALUES(1)),(VALUES(1)),(VALUES(1)),(VALUES(1))",
+            "SELECT (SELECT document FROM home_settings) FROM sessions_v",
+            "WITH x AS (SELECT * FROM home_settings) SELECT * FROM x",
+            "SELECT sql FROM sqlite_master",
+            "SELECT * FROM pragma_table_info('home_settings')",
+            "PRAGMA table_list",
+            "ATTACH DATABASE 'x' AS x",
+            "SELECT 1; DELETE FROM home_history_turn",
+            "SELECT 1 /* ; */ ; DROP VIEW sessions_v",
+            "INSERT INTO home_history_fts(home_history_fts) VALUES('delete-all')",
+            "WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x) SELECT n FROM x",
+            "SELECT * FROM _cf_KV",
+        ]) {
+            check((await query(attack)).error?.code === "query_refused", "sessions_query refused " + attack);
+        }
+        check((await query("SELECT nope FROM sessions_v")).error?.code === "query_failed", "engine errors are refusals");
+        const rows = await home.historyRows("tree:hist-a");
+        check(rows.turns === 3 && rows.fts === 3, "no history tool changed the store");
     },
 };
 

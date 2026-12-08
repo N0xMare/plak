@@ -471,6 +471,15 @@ fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
             })),
         })?;
         // Simulate a live rev-1 store before this deploy.
+        for history in [
+            "DROP VIEW sessions_v",
+            "DROP VIEW history_turns_v",
+            "DROP VIEW usage_events_v",
+            "DROP TABLE home_history_fts",
+            "DROP TABLE home_history_turn",
+        ] {
+            tx.protocol().sql().run(history, &[])?;
+        }
         tx.protocol().sql().run("DROP TABLE home_blob", &[])?;
         tx.protocol()
             .sql()
@@ -485,7 +494,7 @@ fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
     });
     let migrated = Home::open(&db, "ignored-id", 10).unwrap();
     assert_eq!(migrated.id(), "prod-home-id");
-    assert_eq!(migrated.schema_revision(), 2);
+    assert_eq!(migrated.schema_revision(), 3);
     operation(&db, &migrated, |tx| {
         let rows = tx.directory()?;
         assert_eq!(rows.len(), 1);

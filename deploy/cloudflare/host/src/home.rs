@@ -2,9 +2,9 @@ use base64::Engine as _;
 use js_sys::Function;
 use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
-    CloseNode, DirectoryProjection, Home, HomeTransaction, IngressIdentity, NewSession,
-    PairingChange, PairingProof, RunnerPin, SettingsUpdate, StagedImageInput, StopSession,
-    SubmitMode, SubmitSession, UsageEvent,
+    CloseNode, DirectoryProjection, HistoryBatch, HistoryToolCall, Home, HomeTransaction,
+    IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin, SettingsUpdate,
+    StagedImageInput, StopSession, SubmitMode, SubmitSession, UsageEvent,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
@@ -389,6 +389,23 @@ impl HomeActivation {
     pub fn record_usage(&self, event: &str, now: i64) -> std::result::Result<bool, JsError> {
         let event: UsageEvent = serde_json::from_str(event)?;
         Ok(self.run(|home| home.record_usage(&event, now))?)
+    }
+
+    /// Indexes one line's committed prose; returns how many entries were new.
+    pub fn index_history(&self, batch: &str) -> std::result::Result<u32, JsError> {
+        let batch: HistoryBatch = serde_json::from_str(batch)?;
+        let inserted = self.run(|home| home.index_history(&batch))?;
+        Ok(u32::try_from(inserted).unwrap_or(u32::MAX))
+    }
+
+    /// Answers one history tool call in a transaction that rolls back.
+    pub fn history_tool(&self, call: &str) -> std::result::Result<String, JsError> {
+        let call: HistoryToolCall = serde_json::from_str(call)?;
+        let home = self
+            .home
+            .as_ref()
+            .map_err(|_| JsError::new("home is not admitted"))?;
+        encode(&home.history_tool(&self.database, &call)?)
     }
 
     pub fn usage_rollups(&self, now: i64) -> std::result::Result<String, JsError> {

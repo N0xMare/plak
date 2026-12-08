@@ -7,6 +7,7 @@
 // directory revision history to refuse a delayed projection without
 // resurrecting a deleted row.
 
+mod history;
 mod lifecycle;
 mod sessions;
 mod settings;
@@ -21,6 +22,10 @@ use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
+pub use history::{
+    ALLOWED_RELATIONS, HistoryBatch, HistoryEntry, HistoryRole, HistoryToolCall, HistoryToolReply,
+    MAX_OUTPUT_BYTES, MAX_QUERY_BYTES, MAX_QUERY_ROWS, admit_query,
+};
 pub use lifecycle::{
     AccountUsageTotals, BLOB_CHUNK_BYTES, LifecycleResult, MAX_IMAGE_BYTES, MAX_IMAGES_PER_SUBMIT,
     StagedImageInput, StoredImage, UsageEvent, UsageRollups, valid_image_bytes,
@@ -33,8 +38,11 @@ pub use settings::{
 };
 
 const KEY: &str = "home";
-const WRITE_REVISION: u64 = 2;
-const READABLE_REVISION: u64 = 2;
+/// Revision 2 adds session lifecycle overrides, usage events and staged
+/// image blobs; revision 3 adds the session history, its full-text index and
+/// the read-only views of `sessions_query`. Earlier stores migrate in place.
+const WRITE_REVISION: u64 = 3;
+const READABLE_REVISION: u64 = 3;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
 const SCHEMA: &[(&str, &str)] = &[
     (
@@ -128,6 +136,9 @@ impl Home {
                                 tx.run(ddl, &[])?;
                             }
                         }
+                        if revision >= 3 {
+                            migrate_to_3(tx)?;
+                        }
                         tx.run(
                             "INSERT INTO home_identity VALUES(1,?1)",
                             &[Text(candidate_id)],
@@ -140,6 +151,12 @@ impl Home {
                         for ddl in lifecycle::V2_INDEXES {
                             tx.run(ddl, &[])?;
                         }
+                    }
+                    SchemaStep::MigrateTo(3) => {
+                        for (_, ddl) in history::V3_SCHEMA {
+                            tx.run(ddl, &[])?;
+                        }
+                        migrate_to_3(tx)?;
                     }
                     SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
                     SchemaStep::MigrateTo(_) => {
@@ -192,17 +209,38 @@ impl Home {
     }
 }
 
+/// Revision 3's indexes and views, after its tables.
+fn migrate_to_3(tx: &impl Sql) -> Result<()> {
+    for ddl in history::V3_INDEXES {
+        tx.run(ddl, &[])?;
+    }
+    for (_, ddl) in history::V3_VIEWS {
+        tx.run(ddl, &[])?;
+    }
+    Ok(())
+}
+
 fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
-    match revision {
-        1 => Ok(SCHEMA.iter().chain(&lifecycle::V2_SCHEMA[..0])),
-        2 => Ok(SCHEMA.iter().chain(lifecycle::V2_SCHEMA)),
-        _ => Err(Error::Protocol("unsupported home schema")),
+    let (v2, v3) = match revision {
+        1 => (&lifecycle::V2_SCHEMA[..0], &history::V3_SCHEMA[..0]),
+        2 => (lifecycle::V2_SCHEMA, &history::V3_SCHEMA[..0]),
+        3 => (lifecycle::V2_SCHEMA, history::V3_SCHEMA),
+        _ => return Err(Error::Protocol("unsupported home schema")),
+    };
+    Ok(SCHEMA.iter().chain(v2).chain(v3))
+}
+
+fn views(revision: u64) -> &'static [(&'static str, &'static str)] {
+    if revision >= 3 {
+        history::V3_VIEWS
+    } else {
+        &[]
     }
 }
 
 fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
     let expected: Vec<_> = tables(revision)?.collect();
-    for (name, ddl) in &expected {
+    for (name, ddl) in expected.iter().copied().chain(views(revision)) {
         if tx.optional(
             "SELECT sql FROM sqlite_schema WHERE name=?1",
             &[Text(name)],
@@ -218,8 +256,10 @@ fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
         &[],
         |row| {
             let name = row.text(0)?;
+            // FTS5 keeps its index in shadow tables named after the table.
             if expected.iter().any(|(table, _)| *table == name)
                 || Object::tables().any(|table| table == name)
+                || (revision >= 3 && name.starts_with("home_history_fts_"))
             {
                 Ok(())
             } else {

@@ -448,6 +448,29 @@ export const e2e = {
             "mail turn idle");
         console.log("e2e: operator mail reached the root");
 
+        // Settled root turns reach Home's history index, and the root's
+        // history tools read it back through Home.
+        const history = async (tool, args) => JSON.parse(await home.historyTool({ tool, arguments: args }));
+        let indexed;
+        for (const end = Date.now() + 20_000; ; await new Promise(resolve => setTimeout(resolve, 250))) {
+            indexed = (await history("sessions_search", { query: "hello" })).ok?.matches ?? [];
+            if (indexed.some(match => match.role === "assistant") || Date.now() > end) break;
+        }
+        check(indexed.some(match => match.role === "user" && match.session_id === created.session)
+            && indexed.some(match => match.role === "assistant" && match.snippet.includes("[hello]")),
+        "the root's prompt and answer were indexed", indexed);
+        const read = (await history("sessions_read", { session: created.session })).ok;
+        check(read?.turns?.some(turn => turn.text === "echo hello there"), "sessions_read returns the answer", read);
+        prompt(60, "recall what we said");
+        await client.read(frame => frame.id === 60, "recall receipt");
+        await client.read(hasText("[hello]"), "model searched its session history", 60_000);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "recall turn idle");
+        check((await counts(env)).rounds.some(round => round.call === "sessions_search"
+            && ["sessions_list", "sessions_read", "sessions_query"].every(name => round.tools.includes(name))),
+        "the root line offers the history tools");
+        console.log("e2e: session history indexed and searched by the model");
+
         prompt(6, "spawn a helper and wait for it");
         await client.read(frame => frame.id === 6, "spawn receipt");
         try {

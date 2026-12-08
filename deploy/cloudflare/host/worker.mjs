@@ -327,6 +327,20 @@ export class Line extends DurableObject {
                     );
                 } catch { /* ignore */ }
             },
+            indexHistory: batch => {
+                if (!env.HOME) return;
+                try {
+                    this.ctx.waitUntil(
+                        objectStub(env.HOME, "home").indexHistory(JSON.parse(batch)).catch(() => {}),
+                    );
+                } catch { /* best-effort: the turns stay unsearchable */ }
+            },
+            historyTool: async call => {
+                if (!env.HOME) throw new Error("session history is not configured");
+                const reply = await objectStub(env.HOME, "home").historyTool(JSON.parse(call));
+                if (typeof reply !== "string") throw new Error("invalid history reply");
+                return reply;
+            },
             exportHistory: async (line, head) => {
                 const reply = await objectStub(env.LINE, "line:" + line).exportHistory(head);
                 if (typeof reply !== "string") throw new Error("source line did not export");

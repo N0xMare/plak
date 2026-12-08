@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use js_sys::{Array, ArrayBuffer, Function, Number, Uint8Array};
 use wasm_bindgen::{JsCast as _, JsValue, closure::ScopedClosure};
 
-use plakd_core::hosted::cloud::sql::{Bind, Cell, Database, Error, Row, Sql, check_cell, prepare};
+use plakd_core::hosted::cloud::sql::{
+    Bind, Cell, Database, Error, QueryOutcome, Row, STATEMENT_LIMIT, Sql, check_cell, prepare,
+};
 
 thread_local! {
     static HOSTS: RefCell<BTreeMap<u32, Function>> = const { RefCell::new(BTreeMap::new()) };
@@ -23,7 +25,9 @@ impl DoDatabase {
     /// For ("transaction", callback) it uses storage.transactionSync and
     /// throws on a false Rust result; it returns true only on commit.
     /// It takes ("run" or "select", statement, bindings) inside that callback,
-    /// returning changes() or an iterable of raw positional rows respectively.
+    /// returning changes() or an iterable of raw positional rows respectively,
+    /// and ("query", statement, max rows), returning the JSON of a
+    /// [`QueryOutcome`].
     pub(crate) fn new(host: Function) -> Result<Self, Error> {
         let id = NEXT.with(|next| {
             let id = next.get();
@@ -128,6 +132,24 @@ impl Sql for DoTransaction<'_> {
         }
         #[expect(clippy::cast_sign_loss, reason = "checked nonnegative integer")]
         Ok(changed as usize)
+    }
+
+    fn query(&self, statement: &str, max_rows: usize) -> Result<QueryOutcome, Error> {
+        if statement.len() > STATEMENT_LIMIT {
+            return Err(Error::Limit);
+        }
+        let reply = self
+            .0
+            .call3(
+                &JsValue::UNDEFINED,
+                &JsValue::from_str("query"),
+                &JsValue::from_str(statement),
+                &JsValue::from_f64(max_rows as f64),
+            )
+            .map_err(js_sql_error)?
+            .as_string()
+            .ok_or(Error::Shape)?;
+        serde_json::from_str(&reply).map_err(|_| Error::Shape)
     }
 
     fn visit(

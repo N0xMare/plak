@@ -8,6 +8,9 @@ pub use admission::{Admission, SchemaStep, admit, admit_in};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{NativeDatabase, NativeTransaction};
 
+/// Longest statement any adapter sends to the engine.
+pub const STATEMENT_LIMIT: usize = 100_000;
+
 /// A typed, redacted SQL failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -151,12 +154,37 @@ macro_rules! sql_i64 {
 
 pub use sql_i64;
 
+/// The result of one dynamic read-only query: its column names and up to the
+/// requested number of rows as JSON values, or the engine's refusal.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueryOutcome {
+    /// The statement ran.
+    Rows {
+        /// Result column names, in order.
+        columns: Vec<String>,
+        /// Rows, each with one JSON value per column. A BLOB is
+        /// `{"blob_bytes": n}`.
+        rows: Vec<Vec<serde_json::Value>>,
+    },
+    /// The engine refused or failed the statement.
+    Failed {
+        /// The engine's message, which names no stored data.
+        message: String,
+    },
+}
+
 /// Operations available inside a synchronous transaction. Statements are
 /// trusted single statements, with numbered bindings and no transaction SQL.
 /// Do not use embedded semicolons or question marks outside numbered binds.
 pub trait Sql {
     /// Runs one statement, returning SQLite's immediate affected-row count.
     fn run(&self, statement: &str, binds: &[Bind<'_>]) -> Result<usize, Error>;
+
+    /// Runs one statement that a caller already proved read-only, without
+    /// bindings, and returns at most `max_rows` rows with dynamic types.
+    /// Run it only in a transaction that rolls back.
+    fn query(&self, statement: &str, max_rows: usize) -> Result<QueryOutcome, Error>;
 
     /// Visits rows from one statement (including RETURNING) in order.
     /// The visitor must not reenter SQL while the cursor is open.
@@ -219,7 +247,7 @@ pub fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
     }) {
         return Err(Error::Shape);
     }
-    if statement.len() > 100_000
+    if statement.len() > STATEMENT_LIMIT
         || binds.len() > 100
         || binds
             .iter()
@@ -252,7 +280,7 @@ pub fn prepare(statement: &str, binds: &[Bind<'_>]) -> Result<String, Error> {
         }
         exact.push_str(suffix);
     }
-    if exact.len() > 100_000 {
+    if exact.len() > STATEMENT_LIMIT {
         return Err(Error::Limit);
     }
     Ok(exact)

@@ -128,6 +128,19 @@ function script(input) {
         }
         return { text: "child answered: " + (outputOf("wait_agent") ?? "").slice(0, 200) };
     }
+    if (users.at(-1)?.startsWith("recall")) {
+        // Session history: search past turns, then report what came back.
+        if (last?.type !== "function_call_output") {
+            return { call: { name: "sessions_search", args: { query: "hello" } } };
+        }
+        let found = [];
+        try {
+            found = JSON.parse(outputOf("sessions_search") ?? "{}").matches ?? [];
+        } catch {
+            return { text: "recall failed: " + outputOf("sessions_search") };
+        }
+        return { text: "recalled " + found.length + ": " + found.map(match => match.snippet).join(" | ") };
+    }
     return { text: "echo " + prompt };
 }
 

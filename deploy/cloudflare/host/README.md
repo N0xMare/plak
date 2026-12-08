@@ -74,8 +74,10 @@ tables and the object protocol kernel, then takes its session store over.
 Its storage is revision 3, which adds the runner tables (rev 2) and mid-turn
 steer queue (`line_steer`, rev 3); revision-1 and revision-2 stores migrate in
 place at admission. Revision 3 is a rollback barrier for builds that read only
-revision 2 or earlier; Home storage is revision 2 (adding `home_session_override`,
-`home_usage_event`, and `home_blob` in place from rev 1). The session store keeps
+revision 2 or earlier; Home storage is revision 3 (adding `home_session_override`,
+`home_usage_event`, and `home_blob` in place from rev 1, then `home_history_turn`,
+its FTS5 index `home_history_fts` and the read-only views `sessions_v`,
+`history_turns_v` and `usage_events_v` from rev 2). The session store keeps
 its own lease admission. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch
@@ -90,7 +92,16 @@ the projector reads they need. Live text goes straight to Home's
 `projectDeltas` as latest-wins batches, the first at once and later ones at
 most every 100 ms or 2 KiB, with the rest when the turn settles. Home asks
 the owning tree's `hasLine` once per line and keeps the answer until the
-line or tree closes, so a streaming line does not wake its tree. Model calls
+line or tree closes, so a streaming line does not wake its tree. A root line
+also sends the user and assistant prose of each commit to Home's
+`indexHistory` (best-effort, like `recordUsage`); Home redacts
+credential-shaped text, keeps 16 KiB per entry and the newest 10,000 entries,
+and deletes a session's history with the session. Every line offers the
+read-only `sessions_list`, `sessions_search` (FTS5, falling back to a literal
+phrase), `sessions_read` and `sessions_query` tools, which Home answers over
+`historyTool` in a transaction it rolls back. `sessions_query` admits only one
+`SELECT`/`WITH` statement over the three views and `home_history_fts`, checked
+token by token with comments removed, and returns at most 200 rows and 64 KiB. Model calls
 use OpenAI Platform Responses, Anthropic Messages, xAI Platform Responses or
 OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding. The
 Anthropic and xAI routes take a reviewed model and require a template effort
@@ -357,3 +368,13 @@ verify an attached, active stream can finish within the drain deadline and
 new work is refused. Drain does not wait for retained output to be replayed.
 Do not enable hosted-line custody or use real provider credentials in this
 trial. The offline proof does not qualify any VPC deployment.
+
+## Schema migrations
+
+`Home` durable object storage upgrades in place from revision `2` to revision
+`3` to add the `home_history_turn` table, `home_history_fts` FTS5 index, and
+read-only history views (`sessions_v`, `history_turns_v`, `usage_events_v`).
+Revision `3` is **forward-only**: once a `Home` object activates on a revision-3
+Worker, older revision-2 Workers refuse to open its storage until rolled forward
+again. Keep a settings export before deploying a schema bump.
+
