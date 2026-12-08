@@ -1,116 +1,21 @@
-//! Identity goldens for the v1 JSONL wire.
+//! Identity goldens for the topology payloads and closed vocabularies.
 //!
 //! `round_trip_tests` proves each type matches a `json!` literal; this module
-//! pins the *bytes* an external client actually reads, including the key order
-//! [`crate::envelope::encode_object`] emits and the exact absence of every
-//! `skip_serializing_if` field. v1 is frozen and grows additively only, so a
-//! changed line here is a new major, never a refactor.
+//! pins the *bytes* a client actually reads, including the exact absence of
+//! every `skip_serializing_if` field. A changed line here is a wire change,
+//! never a refactor.
 //!
 //! Re-pin deliberately with
 //! `PLAK_PRINT_WIRE_PINS=1 cargo test -p plakous-host-protocol wire_identity -- --nocapture`.
 
 use serde::Serialize;
-use serde_json::json;
 
-use crate::envelope::{
-    MAX_PROMPT_BYTES, REQUIRED_STDOUT_KINDS, SCHEMA_V, bye_line, diagnostic_line, encode_object,
-    hello_line, ready_line,
-};
 use crate::topology::{
     AdoptCandidateRequest, AdoptOutcome, AttemptId, AttemptScopedRequest, CandidateId, Delegation,
     INVOKE_TOOL_NAMES, ListAgentsRequest, MessagePriority, MessagePurpose, SendAgentMessageRequest,
     SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, TemplateName, Tier, TopologyErrorCode,
     WaitAgentRequest, WorkspaceIdRequest,
 };
-
-/// identity golden: a change here is a wire/durable-format change and needs the
-/// maintainers' decision.
-///
-/// The exact bytes of every outbound line whose shape is fixed by the
-/// handshake rather than by a host observation, plus the refusal line. Keys
-/// come out lexicographically ordered because `serde_json::Map` is a sorted
-/// map; a client reads by name, but every recorded fixture holds this order.
-const HANDSHAKE_LINE_PINS: &[(&str, &str)] = &[
-    (
-        "hello/full",
-        r#"{"account":"codex","capabilities":["codex","images"],"composition":"direct","effort":"low","elapsed_ms":12,"id":"c1","javascript_host":"sidecar","javascript_host_target":"plakous-js-host","kind":"hello","model":"gpt-5.6-sol","python_host":"sidecar","python_host_target":"plak-py-host","session_id":"00000000-0000-4000-8000-000000000001","tree_id":"tree-1","tree_state":"live","v":1}"#,
-    ),
-    (
-        "hello/minimal",
-        r#"{"composition":"plakous-default","kind":"hello","session_id":"00000000-0000-4000-8000-000000000001","tree_id":"tree-1","tree_state":"live","v":1}"#,
-    ),
-    (
-        "ready/full",
-        r#"{"elapsed_ms":7,"id":"c1","kind":"ready","v":1}"#,
-    ),
-    ("ready/minimal", r#"{"kind":"ready","v":1}"#),
-    ("bye/full", r#"{"id":"c1","kind":"bye","v":1}"#),
-    ("bye/minimal", r#"{"kind":"bye","v":1}"#),
-    (
-        "error/full",
-        r#"{"id":"c1","kind":"error","message":"unknown kind","v":1}"#,
-    ),
-    (
-        "error/minimal",
-        r#"{"kind":"error","message":"unknown kind","v":1}"#,
-    ),
-    (
-        "encode_object/field-order",
-        r#"{"alpha":1,"id":"c1","kind":"tool","v":1,"zulu":2}"#,
-    ),
-];
-
-#[test]
-fn wire_identity_background_and_job_events_are_pinned() {
-    use crate::envelope::JsonlCorrelation;
-    use crate::jsonl::project_host_event;
-    use crate::{Core, SessionObservation};
-
-    let background = encode_object(
-        serde_json::from_value(json!({"v":1,"kind":"background","id":"b1"})).unwrap(),
-    );
-    assert_eq!(background, r#"{"id":"b1","kind":"background","v":1}"#);
-    let events: [(SessionObservation<Core>, &str); 3] = [
-        (
-            SessionObservation::JobStarted {
-                job_id: "p1".into(),
-                owner: "root".into(),
-                command: "read line".into(),
-            },
-            r#"{"command":"read line","job_id":"p1","kind":"job_started","owner":"root","v":1}"#,
-        ),
-        (
-            SessionObservation::JobPromoted {
-                job_id: "p1".into(),
-                owner: "root".into(),
-            },
-            r#"{"job_id":"p1","kind":"job_promoted","owner":"root","v":1}"#,
-        ),
-        (
-            SessionObservation::JobTerminal {
-                job_id: "p1".into(),
-                owner: "root".into(),
-                status: "exited".into(),
-                exit_code: Some(0),
-                stop_reason: None,
-                elapsed_ms: 250,
-                output: "done".into(),
-            },
-            r#"{"elapsed_ms":250,"exit_code":0,"job_id":"p1","kind":"job_terminal","output":"done","owner":"root","status":"exited","v":1}"#,
-        ),
-    ];
-    for (event, expected) in events {
-        let correlation = JsonlCorrelation {
-            prompt_id: Some("unrelated"),
-            command_id: Some("b1"),
-            ..JsonlCorrelation::default()
-        };
-        assert_eq!(
-            project_host_event(&event, correlation).as_deref(),
-            Some(expected)
-        );
-    }
-}
 
 /// identity golden: a change here is a wire/durable-format change and needs the
 /// maintainers' decision.
@@ -180,12 +85,6 @@ const TOPOLOGY_PAYLOAD_PINS: &[(&str, &str)] = &[
 /// branches on. Adding a variant is additive; changing one of these strings is
 /// a new major.
 const CLOSED_VOCABULARY_PINS: &[(&str, &str)] = &[
-    ("schema_v", "1"),
-    ("max_prompt_bytes", "65536"),
-    (
-        "required_stdout_kinds",
-        "hello,ready,tool,error,turn,turn_lifecycle,tree,bye,model_refusal,recovered,retry",
-    ),
     (
         "invoke_tool_names",
         "spawn_agent,list_agents,send_agent_message,wait_agent,interrupt_agent,close_agent,recover_agent,submit_result,adopt_candidate,discard_workspace",
@@ -241,120 +140,6 @@ fn encoded<T: Serialize>(value: &T) -> String {
 
 fn template(name: &str) -> TemplateName {
     TemplateName::parse(name).expect("literal template name")
-}
-
-/// identity golden: a change here is a wire/durable-format change and needs the
-/// maintainers' decision.
-#[test]
-fn wire_identity_handshake_lines_are_pinned() {
-    let mut rows = Vec::new();
-    let mut failures = Vec::new();
-
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "hello/full",
-        &hello_line(
-            Some("c1"),
-            "00000000-0000-4000-8000-000000000001",
-            "tree-1",
-            Some("codex"),
-            Some("gpt-5.6-sol"),
-            Some("low"),
-            "direct",
-            "live",
-            Some("sidecar"),
-            Some("plakous-js-host"),
-            Some("sidecar"),
-            Some("plak-py-host"),
-            Some(&["codex", "images"]),
-            Some(12),
-        ),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "hello/minimal",
-        &hello_line(
-            None,
-            "00000000-0000-4000-8000-000000000001",
-            "tree-1",
-            None,
-            None,
-            None,
-            "plakous-default",
-            "live",
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        ),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "ready/full",
-        &ready_line(Some("c1"), Some(7)),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "ready/minimal",
-        &ready_line(None, None),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "bye/full",
-        &bye_line(Some("c1")),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "bye/minimal",
-        &bye_line(None),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "error/full",
-        &diagnostic_line(Some("c1"), "unknown kind"),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "error/minimal",
-        // An empty id is dropped rather than written as `""`.
-        &diagnostic_line(Some(""), "unknown kind"),
-    );
-
-    // `encode_object` moves `kind` and `id` to the front of its own map, but
-    // `serde_json::Map` is sorted, so the emitted key order is lexicographic
-    // regardless of insertion order. Pinned because recorded fixtures hold it.
-    let mut fields = serde_json::Map::new();
-    fields.insert("zulu".to_owned(), json!(2));
-    fields.insert("alpha".to_owned(), json!(1));
-    fields.insert("id".to_owned(), json!("c1"));
-    fields.insert("kind".to_owned(), json!("tool"));
-    check(
-        &mut failures,
-        &mut rows,
-        HANDSHAKE_LINE_PINS,
-        "encode_object/field-order",
-        &encode_object(fields),
-    );
-
-    report("handshake line", "HANDSHAKE_LINE_PINS", &rows, &failures);
 }
 
 /// identity golden: a change here is a wire/durable-format change and needs the
@@ -594,27 +379,6 @@ fn wire_identity_closed_vocabularies_are_pinned() {
     let mut rows = Vec::new();
     let mut failures = Vec::new();
 
-    check(
-        &mut failures,
-        &mut rows,
-        CLOSED_VOCABULARY_PINS,
-        "schema_v",
-        &SCHEMA_V.to_string(),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        CLOSED_VOCABULARY_PINS,
-        "max_prompt_bytes",
-        &MAX_PROMPT_BYTES.to_string(),
-    );
-    check(
-        &mut failures,
-        &mut rows,
-        CLOSED_VOCABULARY_PINS,
-        "required_stdout_kinds",
-        &REQUIRED_STDOUT_KINDS.join(","),
-    );
     check(
         &mut failures,
         &mut rows,

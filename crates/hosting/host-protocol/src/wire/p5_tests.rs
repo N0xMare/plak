@@ -27,7 +27,7 @@ fn rename_title_schema_requires_a_nullable_bounded_string() {
 }
 
 #[test]
-fn attached_session_info_requires_runner_and_stays_outside_jsonl_history() {
+fn attached_session_info_requires_runner() {
     let info = crate::views::presentation::SessionInfoView {
         runner: RunnerLabel {
             name: "machine".to_owned(),
@@ -57,18 +57,6 @@ fn attached_session_info_requires_runner_and_stays_outside_jsonl_history() {
             .unwrap()
             .iter()
             .any(|field| field == "runner")
-    );
-    assert!(
-        crate::jsonl::project_host_event::<Core>(
-            &SessionObservation::SessionInfo(info),
-            crate::envelope::JsonlCorrelation {
-                prompt_id: None,
-                omit_unknown_turn_id: false,
-                command_id: None,
-                pending_tree_snapshot_id: None
-            },
-        )
-        .is_none()
     );
 }
 

@@ -1,7 +1,7 @@
 [package]
 name = "plakous-host-protocol"
 publish = false
-description = "Wire types for the plakd agent JSONL host protocol"
+description = "Wire types for the Plak hosted session protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,17 +22,14 @@ base64.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 zeroize.workspace = true
-# `JsonSchema` on every wire type: `plakd wire schema` emits the machine-readable
-# wire v2 schema of the exact build.
+# `JsonSchema` on every wire type: `plak-wire-schema` emits the machine-readable
+# wire schema of the exact build.
 schemars.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 
 # uuid needs a wasm RNG for v4; js selects WebCrypto without changing native entropy.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 uuid = { workspace = true, features = ["js"] }
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["rt", "time"] }
 
 [features]
 default = []

@@ -1,8 +1,7 @@
 //! The typed tree view: what the product projects.
 //!
 //! Every field that names a lifecycle is the protocol's own enum, not a label.
-//! This is the only tree row the protocol has: the v1 JSONL `tree` frame is
-//! projected from it in [`crate::jsonl`]. External clients render the typed
+//! This is the only tree row the protocol has. External clients render the typed
 //! fields through their own adapters, choosing a spelling in one place per
 //! reader rather than relying on an intermediate stringly view.
 

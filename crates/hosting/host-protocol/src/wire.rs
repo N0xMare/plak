@@ -1,6 +1,5 @@
 //! Wire v2: the framed protocol every frontend speaks to a host
-//! (spec 02 §4.4). It replaces the v1 JSONL [`crate::envelope`] at D2-D3;
-//! until then both exist.
+//! (spec 02 §4.4).
 //!
 //! # Framing
 //!

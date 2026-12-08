@@ -1,7 +1,4 @@
 use super::{NodeView, TreeView};
-use crate::envelope::JsonlCorrelation;
-use crate::jsonl::project_host_event;
-use crate::observation::SessionObservation;
 use crate::topology::{
     AttemptStatus, CandidateId, NodeDisposition, NodeStatus, Tier, TreeAdmissionState,
     WorkspaceMode, WorkspaceStatus,
@@ -129,99 +126,6 @@ fn view() -> TreeView {
             },
         ],
     }
-}
-
-fn projected(view: TreeView) -> String {
-    project_host_event::<crate::intent::Core>(
-        &SessionObservation::TopologyNavigatorSnapshot(view),
-        JsonlCorrelation {
-            prompt_id: None,
-            omit_unknown_turn_id: false,
-            command_id: None,
-            pending_tree_snapshot_id: Some("cmd-1"),
-        },
-    )
-    .expect("a tree snapshot projects")
-}
-
-/// identity golden: the exact `tree` frame bytes the typed view projects.
-///
-/// These are the bytes the stringly `TopologyNavigatorNode` used to
-/// produce, unchanged by its deletion: the v1 wire did not move when its
-/// only remaining model became the typed one.
-#[test]
-fn the_typed_tree_view_projects_the_pinned_wire_bytes() {
-    assert_eq!(
-        projected(view()),
-        r#"{"id":"cmd-1","kind":"tree","nodes":[{"account":"codex","active_turn":true,"agent_id":"root","depth":0,"description":"the root","prompt":"do the thing","status":"running","tier":"mutate","workspace_mode":"inherit","workspace_path":"/w","workspace_status":"active"},{"account":"grok","active_turn":false,"agent_id":"c1","attempt":"completed_without_submission","attempt_seq":2,"blocked":{"account":"codex","quota":"weekly","resets_at":1700000000},"candidate":"cand-c1-a2","depth":1,"description":"the child","parent_agent_id":"root","prompt":"read the thing","status":"recovery_required","template":"review","tier":"read_only","workspace_mode":"fork","workspace_path":"/w/.plak/worktrees/c1","workspace_status":"adopting"}],"restored_paused":true,"revision":7,"state":"restored_paused","tree_id":"tree-view","v":1}"#
-    );
-}
-
-#[test]
-fn live_child_progress_is_additive_on_jsonl_tree_rows() {
-    let mut tree = view();
-    tree.nodes[1].live_progress = Some(super::ChildProgress {
-        turn_id: "turn-c1".into(),
-        activity: Some("reading".into()),
-        tool_calls: 4,
-        last_activity_unix_ms: Some(1_700_000_000_123),
-        input_tokens: 11,
-        output_tokens: 3,
-        reasoning_tokens: 2,
-        cached_input_tokens: 7,
-        cache_write_tokens: 0,
-        credential_wait: None,
-    });
-    let wire: serde_json::Value = serde_json::from_str(&projected(tree)).unwrap();
-    assert_eq!(wire["v"], 1);
-    assert!(wire["nodes"][0].get("live_progress").is_none());
-    assert_eq!(
-        wire["nodes"][1]["live_progress"],
-        serde_json::json!({
-            "turn_id":"turn-c1", "activity":"reading", "tool_calls":4,
-            "last_activity_unix_ms":1_700_000_000_123_u64, "input_tokens":11,
-            "output_tokens":3,"reasoning_tokens":2,"cached_input_tokens":7,"cache_write_tokens":0
-        })
-    );
-}
-
-#[test]
-fn a_parked_childs_waiting_on_is_additive_on_jsonl_tree_rows() {
-    let mut tree = view();
-    tree.nodes[1].waiting_on = Some(vec!["p3".to_owned(), "c2".to_owned()]);
-    let wire: serde_json::Value = serde_json::from_str(&projected(tree.clone())).unwrap();
-    assert!(wire["nodes"][0].get("waiting_on").is_none());
-    assert_eq!(
-        wire["nodes"][1]["waiting_on"],
-        serde_json::json!(["p3", "c2"])
-    );
-    // Parked on nothing named yet: the empty list is the parked marker.
-    tree.nodes[1].waiting_on = Some(Vec::new());
-    let wire: serde_json::Value = serde_json::from_str(&projected(tree)).unwrap();
-    assert_eq!(wire["nodes"][1]["waiting_on"], serde_json::json!([]));
-}
-
-#[test]
-fn dormancy_is_an_additive_object_of_only_the_true_facts() {
-    let mut tree = view();
-    assert!(
-        serde_json::from_str::<serde_json::Value>(&projected(tree.clone())).unwrap()["nodes"][1]
-            .get("dormancy")
-            .is_none()
-    );
-    tree.nodes[1].dormancy = super::NodeDormancy {
-        parked: false,
-        conversation_retired: true,
-        workspace_reclaimed: true,
-        closed: false,
-    };
-    let wire: serde_json::Value = serde_json::from_str(&projected(tree)).unwrap();
-    assert_eq!(wire["v"], 1);
-    assert!(wire["nodes"][0].get("dormancy").is_none());
-    assert_eq!(
-        wire["nodes"][1]["dormancy"],
-        serde_json::json!({"conversation_retired": true, "workspace_reclaimed": true})
-    );
 }
 
 /// The two facts the view derives rather than stores.
