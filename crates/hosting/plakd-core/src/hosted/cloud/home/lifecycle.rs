@@ -71,7 +71,8 @@ pub(super) const V4_STOP_SESSION: (&str, &str) = (
 /// Tables schema revision 4 adds: wire upgrade tickets and image upload
 /// chunks, so a Home that hibernates between a ticket and its upgrade, or
 /// mid-upload, keeps them. The Worker's wire layer owns their rows and
-/// their expiry.
+/// their expiry. An upload row keeps its chunk last, so the bookkeeping
+/// reads that scan pending rows stop before the bytes.
 pub(super) const V4_SCHEMA: &[(&str, &str)] = &[
     (
         "home_wire_ticket",
@@ -81,8 +82,8 @@ pub(super) const V4_SCHEMA: &[(&str, &str)] = &[
     (
         "home_wire_upload",
         "CREATE TABLE home_wire_upload(conn TEXT NOT NULL, blob TEXT NOT NULL,
-         start INTEGER NOT NULL, bytes BLOB NOT NULL, complete INTEGER NOT NULL,
-         at INTEGER NOT NULL, PRIMARY KEY(conn,blob,start)) WITHOUT ROWID",
+         start INTEGER NOT NULL, complete INTEGER NOT NULL, at INTEGER NOT NULL,
+         bytes BLOB NOT NULL, PRIMARY KEY(conn,blob,start)) WITHOUT ROWID",
     ),
 ];
 

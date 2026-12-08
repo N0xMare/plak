@@ -924,6 +924,11 @@ export const wire = {
         client.socket.send(JSON.stringify({ frame: "blob", id: blobId, offset: 8, data: btoa("\x00\x00\x00\rIHDR"), last: true }));
         for (let n = 0; n < 50 && await home.uploadParts() < 2; n++) await new Promise(resolve => setTimeout(resolve, 10));
         check(await home.uploadParts() === 2, "upload chunks persist in Home SQLite");
+        // A chunk above one row's worth is refused before it reaches storage.
+        const bigId = crypto.randomUUID();
+        client.socket.send(JSON.stringify({ frame: "blob", id: bigId, offset: 0, data: btoa("\0".repeat(1024 * 1024 + 1)), last: true }));
+        const bigRefusal = await client.read(frame => frame.frame === "blob_refused" && frame.id === bigId);
+        check(bigRefusal.reason === "malformed" && await home.uploadParts() === 2, "an oversized chunk is refused");
         client.req(29, {
             op: "intent",
             attachment,

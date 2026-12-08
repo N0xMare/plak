@@ -12,6 +12,9 @@ const MAX_ID_RANGES = 9;
 const REFRESH_RETRY_MS = 500;
 const MAX_PENDING_BLOBS = 8;
 const MAX_BLOB_BYTES = 3_932_160;
+// One chunk is one Home SQLite row, which Durable Object storage caps at
+// 2 MiB; a larger chunk is refused before it reaches storage.
+const MAX_PART_BYTES = 1024 * 1024;
 const MAX_PENDING_BLOB_BYTES = 16 * 1024 * 1024;
 const MAX_GLOBAL_PENDING_BLOB_BYTES = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -62,6 +65,7 @@ class UploadBlobs {
         } catch {
             return [{ id, reason: "malformed" }];
         }
+        if (part.length > MAX_PART_BYTES) return [{ id, reason: "malformed" }];
         this.sweep(now);
         const existing = this.#held(conn, id);
         if (existing.complete || offset !== existing.bytes) {
@@ -86,7 +90,7 @@ class UploadBlobs {
             return rejected;
         }
         this.#sql.exec("INSERT INTO home_wire_upload VALUES(?,?,?,?,?,?)",
-            conn, id, offset, bytesOf(part).buffer, last ? 1 : 0, now);
+            conn, id, offset, last ? 1 : 0, now, bytesOf(part).buffer);
         return [];
     }
 
