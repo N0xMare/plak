@@ -76,6 +76,16 @@ impl TreeBinding {
         encode(self.current()?.wire_attach(node, &decode(read)?)?)
     }
 
+    /// Where a call-detail request reads `call_id`, as JSON; `null` when the
+    /// tree is gone.
+    pub fn call_target(&self, agent: Option<String>, call_id: &str) -> Result<String, JsError> {
+        encode(self.current()?.call_target(agent.as_deref(), call_id)?)
+    }
+
+    pub fn wire_agent(&self, agent: &str, read: &str) -> Result<String, JsError> {
+        encode(self.current()?.wire_agent(agent, &decode(read)?)?)
+    }
+
     pub fn topology(&self) -> Result<String, JsError> {
         encode(self.current()?.topology_view()?)
     }

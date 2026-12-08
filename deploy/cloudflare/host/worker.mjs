@@ -125,6 +125,20 @@ export class Tree extends DurableObject {
         return JSON.parse(tree.wire_attach(node, read));
     }
 
+    /** Where a call-detail request reads its call, or null when the tree is gone. */
+    async callTarget(agent, callId) {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return JSON.parse(tree.call_target(agent ?? undefined, callId));
+    }
+
+    /** One child's transcript frames for a root attachment, or null. */
+    async wireAgent(agent, read) {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return JSON.parse(tree.wire_agent(agent, read));
+    }
+
     /** The committed tree as the navigator's view, re-read on every call. */
     async topology() {
         const { tree, admission } = await this.#ready;
@@ -510,6 +524,11 @@ export class Line extends DurableObject {
      */
     exportHistory(head) {
         return this.#call(({ object, admission }) => object ? object.export_history(head) : admission);
+    }
+
+    /** One call from this line's canonical history; null when not admitted. */
+    callDetail(callId) {
+        return this.#call(async ({ object }) => object ? JSON.parse(await object.call_detail(callId)) : null);
     }
 
     /** The queued follow-ups behind the active turn, in delivery order. */

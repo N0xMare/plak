@@ -508,6 +508,93 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         })
     }
 
+    /// Where `call_id` is read for a call-detail request: the root's Line
+    /// with its retained tool row for the call, or one child node's Line.
+    /// The root names no child, and only a node of this tree is one.
+    /// `None` when the tree is gone.
+    pub fn call_target(
+        &self,
+        agent: Option<&str>,
+        call_id: &str,
+    ) -> Result<Option<crate::hosted::cloud::call_detail::CallTarget>> {
+        use crate::hosted::cloud::call_detail::CallTarget;
+        use plakous_host_protocol::views::transcript::TranscriptRow;
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            let node = agent.unwrap_or(&tree.root_agent_id);
+            let record = match tree.node(node) {
+                Ok(record) if agent != Some(tree.root_agent_id.as_str()) => record,
+                _ => return Ok(Some(CallTarget::not_a_child())),
+            };
+            let Some(line) = record.line_id.as_ref() else {
+                return Ok(Some(CallTarget::no_session_yet()));
+            };
+            let preview = if agent.is_none() {
+                let id = Self::conversation(tx, tree, node)?;
+                id.map(|id| ProductTransaction::new(tx, tree).views(&id))
+                    .transpose()?
+                    .flatten()
+                    .and_then(|view| {
+                        view.rows.into_values().find_map(|row| match row {
+                            TranscriptRow::Tool(tool) if tool.call_id == call_id => {
+                                Some(Box::new(tool))
+                            }
+                            _ => None,
+                        })
+                    })
+            } else {
+                None
+            };
+            Ok(Some(CallTarget::Line {
+                line: line_object(line),
+                preview,
+            }))
+        })
+    }
+
+    /// One child's transcript for the root attachment that has it open, in
+    /// the same transaction as its revision. `None` when the tree is gone
+    /// or `agent` is not one of its children.
+    pub fn wire_agent(
+        &self,
+        agent: &str,
+        read: &crate::hosted::cloud::home::wire::AgentRead,
+    ) -> Result<Option<crate::hosted::cloud::home::wire::AgentView>> {
+        use crate::hosted::cloud::home::wire::Viewport;
+        use plakous_host_protocol::views::transcript::TranscriptScope;
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            if agent == tree.root_agent_id {
+                return Ok(None);
+            }
+            let Ok(record) = tree.node(agent) else {
+                return Ok(None);
+            };
+            let rows = Self::conversation(tx, tree, agent)?
+                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+                .transpose()?
+                .flatten()
+                .map(|view| view.rows)
+                .unwrap_or_default();
+            Viewport {
+                scope: TranscriptScope::Agent(agent.to_owned()),
+                revision: tree.revision,
+                line: record.line_id.as_ref().map(line_object),
+                node_key: &format!("{}:{agent}", tree.tree_id),
+                active: None,
+                latest: None,
+                rows,
+            }
+            .render_agent(read)
+            .map(Some)
+            .map_err(|error| TreeStoreError::corrupt(error.to_string()))
+        })
+    }
+
     /// The committed tree as the navigator's `TreeView`, re-read on every
     /// call so an explicit refresh answers even when nothing changed.
     pub fn topology_view(&self) -> Result<Option<plakous_host_protocol::views::TreeView>> {

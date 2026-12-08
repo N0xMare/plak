@@ -8,7 +8,7 @@ use plakous::sessions::{
     AgentSessions, SessionLocator, SessionOperationId,
     feed::{FeedCommandKind, FeedFact, FeedHeader, FeedRecord, FeedTurnOutcome},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::hosted::cloud::sql::{Bind, NativeDatabase, Sql};
 use crate::hosted::cloud::tree::{
@@ -1148,5 +1148,53 @@ fn only_the_owning_line_withdraws_a_queued_root_command() {
             .command(command)
             .unwrap()
             .withdrawn
+    );
+}
+
+#[test]
+fn call_detail_targets_and_agent_views_stay_inside_the_tree() {
+    use crate::hosted::cloud::call_detail::CallTarget;
+    use crate::hosted::cloud::home::wire::AgentRead;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let unavailable = |target: Option<CallTarget>| match target {
+        Some(CallTarget::Unavailable { reason }) => reason,
+        other => panic!("expected unavailable: {other:?}"),
+    };
+    let root_line = line_object(&line_for_node(ID, ID).unwrap());
+    assert!(matches!(
+        tree.call_target(None, "call").unwrap(),
+        Some(CallTarget::Line { line, preview: None }) if line == root_line
+    ));
+    // The root is not its own child, and an unknown agent is no child.
+    assert!(unavailable(tree.call_target(Some(ID), "call").unwrap()).contains("not part"));
+    assert!(unavailable(tree.call_target(Some("c1"), "call").unwrap()).contains("not part"));
+    let read = || -> AgentRead {
+        serde_json::from_value(json!({"attachment": 1, "generation": "1", "seq": 4, "mark": null}))
+            .unwrap()
+    };
+    assert!(tree.wire_agent("c1", &read()).unwrap().is_none());
+    assert!(tree.wire_agent(ID, &read()).unwrap().is_none());
+
+    tool(&tree, 1, "spawn", spawn());
+    let child_line = line_object(&line_for_node(ID, "c1").unwrap());
+    assert!(matches!(
+        tree.call_target(Some("c1"), "call").unwrap(),
+        Some(CallTarget::Line { line, preview: None }) if line == child_line
+    ));
+    let view = serde_json::to_value(tree.wire_agent("c1", &read()).unwrap().unwrap()).unwrap();
+    assert_eq!(view["seq"], 4);
+    let snapshot: Value = serde_json::from_str(view["frames"][0].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (
+            &snapshot["frame"],
+            &snapshot["scope"],
+            &snapshot["attachment"]
+        ),
+        (&json!("snapshot"), &json!({"agent": "c1"}), &json!(1))
     );
 }

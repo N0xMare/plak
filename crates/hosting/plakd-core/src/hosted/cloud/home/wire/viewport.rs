@@ -6,7 +6,9 @@ use plakous_host_protocol::observation::{
     Delivery, ObservationClass, QueueDrainState, QueueItem, TurnLifecycle, TurnPhase,
 };
 use plakous_host_protocol::views::TreeView;
-use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptRow, TranscriptScope};
+use plakous_host_protocol::views::transcript::{
+    Lane, RowKey, TranscriptItem, TranscriptPatch, TranscriptRow, TranscriptScope,
+};
 use plakous_host_protocol::wire::{
     AttachmentId, ClientDraftId, FramedTranscriptRow, RequestId, RequestRefusal, WireError,
 };
@@ -297,6 +299,189 @@ impl Viewport<'_> {
     }
 }
 
+/// Rows at the end of an open agent view that a patch may still rewrite.
+/// Rows before them are sealed by a digest; a change there re-baselines.
+const AGENT_TAIL_ROWS: usize = 16;
+/// Largest patch an open agent view sends; a larger change is a new baseline.
+const MAX_AGENT_PATCH_BYTES: usize = 256 * 1024;
+
+/// What an open agent transcript last delivered, kept on the socket: the
+/// revision the client holds, the first and last key of the rows a patch may
+/// still rewrite, and digests of the sealed rows before them, of the tail's
+/// keys, and of the tail's rows. Small enough for a hibernating socket.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AgentMark {
+    revision: u64,
+    start: Option<RowKey>,
+    end: Option<RowKey>,
+    sealed: String,
+    keys: String,
+    tail: String,
+}
+
+/// One refresh of an open agent transcript on the root attachment.
+#[derive(Deserialize)]
+pub struct AgentRead {
+    attachment: AttachmentId,
+    generation: String,
+    seq: u64,
+    /// The mark the last view returned, as it returned it; `None` asks for
+    /// a baseline: a fresh open or a resync.
+    mark: Option<String>,
+}
+
+/// Frames for an open agent transcript and what the socket keeps after them.
+#[derive(Serialize)]
+pub struct AgentView {
+    seq: u64,
+    /// Opaque to the socket, so row keys above 2^53 survive JavaScript.
+    mark: String,
+    frames: Vec<String>,
+}
+
+impl Viewport<'_> {
+    /// An agent-scoped baseline, or the patch from the revision the client
+    /// holds when only the view's tail changed. Nothing when this agent's
+    /// rows did not move. The root attachment's own state is not touched:
+    /// no answer, lifecycle or busy frame is sent for the agent.
+    pub fn render_agent(self, read: &AgentRead) -> Result<AgentView, WireError> {
+        let generation = read.generation.parse::<u64>().map_err(|_| invalid())?;
+        let token = self.token(&read.generation, "committed")?;
+        let page = page(&self.rows, None, &token)?;
+        let start = page
+            .items
+            .get(page.items.len().saturating_sub(AGENT_TAIL_ROWS))
+            .map(|item| item.key);
+        let fresh = agent_mark(
+            self.revision,
+            &self.rows,
+            start,
+            self.rows.keys().next_back().copied(),
+        )?;
+        // An unreadable mark is answered with a baseline.
+        let held = read
+            .mark
+            .as_deref()
+            .and_then(|mark| serde_json::from_str::<AgentMark>(mark).ok());
+        if let Some(held) = &held {
+            let unchanged = || AgentView {
+                seq: read.seq,
+                mark: read.mark.clone().unwrap_or_default(),
+                frames: Vec::new(),
+            };
+            if held.revision == self.revision {
+                return Ok(unchanged());
+            }
+            let now = agent_mark(held.revision, &self.rows, held.start, held.end)?;
+            if now.sealed == held.sealed && now.keys == held.keys {
+                if now.tail == held.tail {
+                    return Ok(unchanged());
+                }
+                let patch = TranscriptPatch {
+                    scope: self.scope.clone(),
+                    from_revision: held.revision,
+                    to_revision: self.revision,
+                    upserts: tail(&self.rows, held.start)
+                        .map(|(&key, row)| TranscriptItem {
+                            key,
+                            row: row.clone(),
+                        })
+                        .collect(),
+                    deletes: Vec::new(),
+                };
+                if patch.validate().is_ok() {
+                    let seq = read.seq + 1;
+                    let frame = event(
+                        read.attachment,
+                        seq,
+                        SessionObservation::TranscriptPatch(patch),
+                    )?;
+                    if frame.len() <= MAX_AGENT_PATCH_BYTES {
+                        return Ok(AgentView {
+                            seq,
+                            mark: text(&fresh)?,
+                            frames: vec![frame],
+                        });
+                    }
+                }
+            }
+        }
+        let snapshot = text(&v14::HostFrameV14::Snapshot(v14::Baseline {
+            attachment: read.attachment,
+            scope: self.scope,
+            revision: v14::RetainedRevision {
+                host_generation: generation,
+                revision: self.revision,
+                token,
+            },
+            part: 0,
+            last: true,
+            items: page.items,
+            has_older: page.cursor.is_some(),
+            older_rows: page.older_rows,
+            older_bytes: page.older_bytes,
+            older_cursor: page.cursor,
+            live_rows: Vec::new(),
+        }))?;
+        Ok(AgentView {
+            seq: read.seq,
+            mark: text(&fresh)?,
+            frames: vec![snapshot],
+        })
+    }
+}
+
+/// Rows from `start` on; every row when nothing was delivered yet.
+fn tail(
+    rows: &BTreeMap<RowKey, TranscriptRow>,
+    start: Option<RowKey>,
+) -> impl Iterator<Item = (&RowKey, &TranscriptRow)> {
+    rows.range((
+        start.map_or(Unbounded, std::ops::Bound::Included),
+        Unbounded,
+    ))
+}
+
+/// The mark of `rows` split at `start`, with the tail's keys read up to `end`.
+fn agent_mark(
+    revision: u64,
+    rows: &BTreeMap<RowKey, TranscriptRow>,
+    start: Option<RowKey>,
+    end: Option<RowKey>,
+) -> Result<AgentMark, WireError> {
+    let digest = |items: &mut dyn Iterator<Item = Result<String, WireError>>| {
+        let mut bytes = Vec::new();
+        for item in items {
+            let item = item?;
+            bytes.extend_from_slice(&(item.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(item.as_bytes());
+        }
+        let mut digest = plakous::model::sha256_hex(&[&bytes]);
+        digest.truncate(32);
+        Ok::<_, WireError>(digest)
+    };
+    let sealed = match start {
+        Some(start) => digest(&mut rows.range(..start).map(|row| text(&row)))?,
+        None => digest(&mut std::iter::empty())?,
+    };
+    let keys = match (start, end) {
+        (Some(start), Some(end)) if start <= end => {
+            digest(&mut rows.range(start..=end).map(|(key, _)| text(key)))?
+        }
+        _ => digest(&mut std::iter::empty())?,
+    };
+    let tail = digest(&mut tail(rows, start).map(|row| text(&row)))?;
+    Ok(AgentMark {
+        revision,
+        start,
+        end,
+        sealed,
+        keys,
+        tail,
+    })
+}
+
 fn lifecycle(
     attachment: AttachmentId,
     seq: u64,
@@ -324,6 +509,37 @@ fn event(
     let class = observation.class();
     let observation = v14::Observation::unchanged(observation).ok_or_else(invalid)?;
     event_frame(attachment, seq, class, observation)
+}
+
+/// Largest `call_detail` event: half the socket's per-send bound, so a
+/// detail never closes the connection.
+const MAX_CALL_DETAIL_FRAME_BYTES: usize = 1024 * 1024;
+/// Smallest side a too-large detail is cut to before it is withdrawn.
+const MIN_CALL_DETAIL_SIDE_BYTES: usize = 4 * 1024;
+
+/// The `call_detail` observation for one request, from the Tree's target and
+/// the Line's canonical read. Sides are cut until the frame fits.
+pub fn call_detail(attachment: AttachmentId, seq: u64, answer: &str) -> Result<String, WireError> {
+    use crate::hosted::cloud::call_detail::{CallDetailAnswer, clip_detail, withdraw};
+    let answer: CallDetailAnswer = serde_json::from_str(answer).map_err(|_| invalid())?;
+    let mut detail = answer.detail();
+    let mut limit = plakous::sessions::MAX_CALL_DETAIL_SIDE_BYTES;
+    loop {
+        let frame = event(
+            attachment,
+            seq,
+            SessionObservation::CallDetail(detail.clone()),
+        )?;
+        if frame.len() <= MAX_CALL_DETAIL_FRAME_BYTES {
+            return Ok(frame);
+        }
+        limit /= 2;
+        if limit < MIN_CALL_DETAIL_SIDE_BYTES {
+            withdraw(&mut detail, "call detail is too large to send");
+        } else {
+            clip_detail(&mut detail, limit);
+        }
+    }
 }
 
 /// Frame bounded Line deltas; malformed delta batches require a baseline.
@@ -625,5 +841,124 @@ mod tests {
         let frames = render(&attach).frames;
         let reply: Value = serde_json::from_str(&frames[0]).unwrap();
         assert_eq!(reply["outcome"]["ok"]["transcript"]["mode"], "first_page");
+    }
+
+    fn key(anchor: u64) -> RowKey {
+        RowKey::new(anchor, Lane::Runtime, 0)
+    }
+
+    fn agent_view(revision: u64, rows: &[(u64, &str)], seq: u64, mark: Option<&str>) -> AgentView {
+        Viewport {
+            scope: TranscriptScope::Agent("c1".into()),
+            revision,
+            line: Some("line:child".into()),
+            node_key: "tree:c1",
+            active: None,
+            latest: None,
+            rows: rows
+                .iter()
+                .map(|&(anchor, text)| (key(anchor), TranscriptRow::assistant(text.to_owned())))
+                .collect(),
+        }
+        .render_agent(
+            &serde_json::from_value(json!({"attachment": 3, "generation": "2", "seq": seq,
+                "mark": mark}))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn frame(view: &AgentView) -> Value {
+        assert_eq!(view.frames.len(), 1, "{:?}", view.frames);
+        serde_json::from_str(&view.frames[0]).unwrap()
+    }
+
+    #[test]
+    fn an_open_agent_view_patches_its_tail_and_rebaselines_a_sealed_change() {
+        let open = agent_view(5, &[(1, "a")], 9, None);
+        let snapshot = frame(&open);
+        assert_eq!(snapshot["frame"], "snapshot");
+        assert_eq!(snapshot["scope"], json!({"agent": "c1"}));
+        assert_eq!(snapshot["revision"]["revision"], 5);
+        // A baseline takes no event sequence of the root attachment.
+        assert_eq!(open.seq, 9);
+
+        assert_eq!(
+            agent_view(5, &[(1, "a")], 9, Some(&open.mark)).frames.len(),
+            0
+        );
+        let moved = agent_view(6, &[(1, "a")], 9, Some(&open.mark));
+        assert_eq!(moved.frames.len(), 0);
+        assert_eq!(moved.mark, open.mark);
+
+        let grown = agent_view(7, &[(1, "a"), (2, "b")], 9, Some(&open.mark));
+        let patch = frame(&grown);
+        assert_eq!(
+            (patch["frame"].clone(), patch["seq"].clone()),
+            (json!("event"), json!(10))
+        );
+        assert_eq!(grown.seq, 10);
+        let body = &patch["observation"]["body"];
+        assert_eq!(patch["observation"]["kind"], "transcript_patch");
+        assert_eq!(body["scope"], json!({"agent": "c1"}));
+        assert_eq!(
+            (body["from_revision"].clone(), body["to_revision"].clone()),
+            (json!(5), json!(7))
+        );
+        assert_eq!(body["upserts"].as_array().unwrap().len(), 2);
+
+        // A row before the tail that changed cannot be patched from the tail.
+        let rows: Vec<(u64, &str)> = (1..=20).map(|anchor| (anchor, "r")).collect();
+        let long = agent_view(8, &rows, 10, None);
+        let mut edited = rows.clone();
+        edited[0].1 = "rewritten";
+        let rebased = frame(&agent_view(9, &edited, 10, Some(&long.mark)));
+        assert_eq!(rebased["frame"], "snapshot");
+        // A tail edit is a patch of only the tail rows.
+        let mut tail = rows.clone();
+        tail[19].1 = "last";
+        let patched = frame(&agent_view(9, &tail, 10, Some(&long.mark)));
+        assert_eq!(
+            patched["observation"]["body"]["upserts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            AGENT_TAIL_ROWS
+        );
+        // An unreadable mark is answered with a baseline.
+        assert_eq!(
+            frame(&agent_view(9, &tail, 10, Some("{}")))["frame"],
+            "snapshot"
+        );
+    }
+
+    #[test]
+    fn a_call_detail_event_fits_the_socket_bound() {
+        let answer = |output: &str| {
+            json!({"session_id": "s", "call_id": "00000000-0000-4000-8000-0000000000c1",
+                "agent_id": "c1", "target": {"kind": "line", "line": "line:c", "preview": null},
+                "canonical": {"kind": "found", "input": "{}", "output": output,
+                    "input_truncated": false, "output_truncated": false}})
+            .to_string()
+        };
+        let frame: Value =
+            serde_json::from_str(&call_detail(4, 12, &answer("done")).unwrap()).unwrap();
+        assert_eq!(
+            (frame["attachment"].clone(), frame["seq"].clone()),
+            (json!(4), json!(12))
+        );
+        assert_eq!(frame["observation"]["kind"], "call_detail");
+        let body = &frame["observation"]["body"];
+        assert_eq!(body["agent_id"], "c1");
+        assert_eq!(body["outcome"]["detail"]["source"], "canonical");
+        // Control characters escape to six bytes each, so a full side does
+        // not fit one frame until it is cut.
+        let large = call_detail(4, 12, &answer(&"\u{1}".repeat(250 * 1024))).unwrap();
+        assert!(large.len() <= MAX_CALL_DETAIL_FRAME_BYTES);
+        let body: Value = serde_json::from_str(&large).unwrap();
+        assert_eq!(
+            body["observation"]["body"]["outcome"]["detail"]["output_truncated"],
+            true
+        );
     }
 }

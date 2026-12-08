@@ -5,6 +5,7 @@ mod directory;
 mod viewport;
 
 use plakd_wire_types::{PlakExtension, v14};
+use plakous_host_protocol::views::transcript::TranscriptScope;
 use plakous_host_protocol::{SessionIntent, wire};
 use serde::{Deserialize, Serialize};
 use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
@@ -17,8 +18,8 @@ use super::{
 pub use directory::{DirectoryRead, DirectoryWatch, list, options, watch};
 pub(in crate::hosted::cloud) use viewport::Viewport;
 pub use viewport::{
-    AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut, draft_accepted, live, live_text,
-    queue_edit, queue_snapshot, topology_snapshot,
+    AgentRead, AgentView, AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut,
+    call_detail, draft_accepted, live, live_text, queue_edit, queue_snapshot, topology_snapshot,
 };
 pub use wire::WorkspaceProbe;
 
@@ -134,8 +135,26 @@ enum Action {
         row: plakous_host_protocol::views::transcript::RowKey,
         offset: u64,
     },
-    /// The existing client can explicitly request a replacement baseline.
-    Resync { attachment: AttachmentId },
+    /// The existing client can explicitly request a replacement baseline,
+    /// of the root or of the agent transcript it has open.
+    Resync {
+        attachment: AttachmentId,
+        agent: Option<String>,
+    },
+    /// Read one call's input and result from the root's or a child's history.
+    CallDetail {
+        attachment: AttachmentId,
+        session_id: String,
+        call_id: String,
+        agent_id: Option<String>,
+    },
+    /// Show one child's transcript on the root attachment.
+    OpenAgent {
+        attachment: AttachmentId,
+        agent: String,
+    },
+    /// Stop showing the open child transcript.
+    CloseAgent { attachment: AttachmentId },
     /// Request current delivery counters.
     Status { attachment: AttachmentId },
     /// Read paired runners, profiles and optional workspace validation.
@@ -374,7 +393,28 @@ fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireE
                 },
             },
             SessionIntent::Quit => Action::Quit { attachment },
-            SessionIntent::ResyncTranscript { .. } => Action::Resync { attachment },
+            SessionIntent::ResyncTranscript { scope } => Action::Resync {
+                attachment,
+                agent: match scope {
+                    TranscriptScope::Root => None,
+                    TranscriptScope::Agent(agent) => Some(agent),
+                },
+            },
+            SessionIntent::RequestCallDetail {
+                call_id,
+                agent_id,
+                session_id,
+            } => Action::CallDetail {
+                attachment,
+                session_id,
+                call_id,
+                agent_id,
+            },
+            SessionIntent::OpenAgentTranscript { agent_id } => Action::OpenAgent {
+                attachment,
+                agent: agent_id,
+            },
+            SessionIntent::CloseAgentTranscript => Action::CloseAgent { attachment },
             _ => Action::Reply {
                 text: refused(
                     id,
@@ -515,6 +555,9 @@ enum Reply {
     },
     NotAttached,
     OneInFlight,
+    RefusedForRole {
+        row: String,
+    },
     MailRefused {
         detail: String,
     },
@@ -591,6 +634,7 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
         Reply::CompactBusy => unavailable(id, "compaction waits for an idle session"),
         Reply::NothingToCompact => unavailable(id, "nothing to compact yet"),
         Reply::OneInFlight => refused(id, RequestRefusal::OneInFlight),
+        Reply::RefusedForRole { row } => refused(id, RequestRefusal::RefusedForRole { row }),
         Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
         Reply::UnknownSession => refused(id, RequestRefusal::UnknownSession),
         Reply::Refused => reply_refused(id),
@@ -869,6 +913,49 @@ mod tests {
         assert_eq!(
             outcome(json!({"kind":"compact_busy"}))["refused"]["refusal"],
             "session_unavailable"
+        );
+    }
+
+    #[test]
+    fn call_detail_and_agent_transcript_intents_route_on_the_root_attachment() {
+        let route = |intent: Value| {
+            let line = json!({"frame":"request","id":9,
+                "op":{"op":"intent","attachment":2,"intent":intent,"blobs":[]}});
+            serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            route(json!({"kind":"request_call_detail",
+                "body":{"session_id":"s","call_id":"c","agent_id":"a1"}})),
+            json!({"id":"9","kind":"call_detail","attachment":2,"session_id":"s",
+                "call_id":"c","agent_id":"a1"})
+        );
+        assert_eq!(
+            route(json!({"kind":"request_call_detail","body":{"session_id":"s","call_id":"c"}}))["agent_id"],
+            Value::Null
+        );
+        assert_eq!(
+            route(json!({"kind":"open_agent_transcript","body":{"agent_id":"a1"}})),
+            json!({"id":"9","kind":"open_agent","attachment":2,"agent":"a1"})
+        );
+        assert_eq!(
+            route(json!({"kind":"close_agent_transcript"})),
+            json!({"id":"9","kind":"close_agent","attachment":2})
+        );
+        assert_eq!(
+            route(json!({"kind":"resync_transcript","body":{"scope":{"agent":"a1"}}}))["agent"],
+            "a1"
+        );
+        assert_eq!(
+            route(json!({"kind":"resync_transcript","body":{"scope":"root"}}))["agent"],
+            Value::Null
+        );
+        let refused: Value = serde_json::from_str(
+            &reply(7, r#"{"kind":"refused_for_role","row":"transcript"}"#).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            refused["outcome"],
+            json!({"refused":{"refusal":"refused_for_role","row":"transcript"}})
         );
     }
 

@@ -9,6 +9,7 @@ use js_sys::{Function, Promise};
 use std::num::{NonZeroU32, NonZeroU64};
 
 use plakd_core::hosted::account::{AccountRef, Vertical};
+use plakd_core::hosted::cloud::call_detail::{self, CanonicalRead};
 use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
 use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
 use plakd_core::hosted::cloud::line::actor::{
@@ -1497,6 +1498,20 @@ impl LineObject {
                 history_digest,
             };
             serde_json::to_string(&ExportReply::Export(Box::new(export))).map_err(js_error)
+        })
+        .await
+    }
+
+    /// Reads one call from this line's committed canonical history, as the
+    /// JSON `CanonicalRead` a call-detail answer is built from.
+    pub async fn call_detail(&self, call_id: String) -> Result<String, JsError> {
+        let actor = self.actor.clone();
+        plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+            let read = match actor.state().map_err(js_error)? {
+                None => CanonicalRead::no_session(),
+                Some(state) => call_detail::read(&actor.sessions(), state.head, &call_id).await,
+            };
+            serde_json::to_string(&read).map_err(js_error)
         })
         .await
     }

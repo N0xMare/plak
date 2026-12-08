@@ -456,6 +456,7 @@ export class WireSockets {
             if (attached.topologyRev !== undefined) {
                 await this.#publishTopology(socket, state, attached, false);
             }
+            await this.#publishAgent(socket, state, attached, false);
         }
         if (!live && !(woke && attached.live > 0)) return;
         const observed = attached.line && await this.home.liveDeltas(
@@ -509,6 +510,36 @@ export class WireSockets {
             attached.topologyRev = tree.revision;
         }
         return true;
+    }
+
+    // The child transcript a root attachment has open: a baseline, or a
+    // patch from the revision the client holds, scoped to that agent. The
+    // root's own cursor, turn and queue are not touched. A child that is no
+    // longer in the tree closes the view.
+    async #publishAgent(socket, state, attached, reset) {
+        const open = attached.agent;
+        if (!open) return;
+        const view = await this.#tree(attached.tree_id).wireAgent(open.id, encode({
+            attachment: attached.attachment, generation: state.generation, seq: attached.seq,
+            mark: reset ? null : open.mark,
+        }));
+        if (state.node !== attached || attached.agent !== open) return;
+        if (!view) {
+            attached.agent = null;
+            return;
+        }
+        if (view.frames.length > 0 && !this.#send(socket, state, view.frames)) return;
+        attached.seq = view.seq;
+        open.mark = view.mark;
+    }
+
+    // Whether another open socket shows `agent` of `tree`.
+    #viewing(socket, tree, agent) {
+        return this.ctx.getWebSockets().some(peer => {
+            if (peer === socket || peer.readyState !== WebSocket.OPEN) return false;
+            const node = peer.deserializeAttachment()?.node;
+            return node?.tree_id === tree && node.agent?.id === agent;
+        });
     }
 
     #keyedFrames(socket, state, attached, observed, woke) {
@@ -845,11 +876,79 @@ export class WireSockets {
                 break;
             }
             case "resync":
+                if (op.agent != null) {
+                    if (attached.agent?.id !== op.agent) { reply("unknown_node"); break; }
+                    if (reply("accepted")) await this.#publishAgent(socket, state, attached, true);
+                    break;
+                }
                 {
                     const view = await this.#read(state, attached, { cursor: null });
                     reply("accepted");
                     this.#applyView(socket, state, attached, view);
                 }
+                break;
+            case "call_detail": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                if (this.activation.find_session_tree(op.session_id) !== attached.tree_id) {
+                    reply("unknown_session");
+                    break;
+                }
+                if (!reply("accepted")) break;
+                // Each read that fails leaves its part of the answer empty;
+                // the answer then says why nothing was readable.
+                let target = null;
+                let canonical = null;
+                try { target = await this.#tree(attached.tree_id).callTarget(op.agent_id, op.call_id); }
+                catch { /* answered unavailable */ }
+                if (target?.kind === "line") {
+                    try { canonical = await objectStub(this.env.LINE, target.line).callDetail(op.call_id); }
+                    catch { /* answered from the preview, or unavailable */ }
+                }
+                if (state.node !== attached) break;
+                const seq = attached.seq + 1;
+                const frame = this.Binding.wire_call_detail(BigInt(attached.attachment), BigInt(seq), encode({
+                    session_id: op.session_id, call_id: op.call_id, agent_id: op.agent_id ?? null,
+                    target, canonical,
+                }));
+                if (send(frame)) attached.seq = seq;
+                break;
+            }
+            case "open_agent": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                if (this.#viewing(socket, attached.tree_id, op.agent)) {
+                    reply("refused_for_role", { row: "transcript" });
+                    break;
+                }
+                // Claim the view before reading it, so a peer opening the
+                // same agent meanwhile is refused.
+                const prior = attached.agent ?? null;
+                const open = { id: op.agent, mark: null };
+                attached.agent = open;
+                socket.serializeAttachment(state);
+                let view;
+                try {
+                    view = await this.#tree(attached.tree_id).wireAgent(op.agent, encode({
+                        attachment: attached.attachment, generation: state.generation, seq: attached.seq,
+                        mark: null,
+                    }));
+                } catch {
+                    view = undefined;
+                }
+                if (!view) {
+                    if (attached.agent === open) attached.agent = prior;
+                    reply(view === null ? "unknown_node" : "refused");
+                    break;
+                }
+                if (!reply("accepted") || state.node !== attached || attached.agent !== open) break;
+                if (send(...view.frames)) {
+                    attached.seq = view.seq;
+                    open.mark = view.mark;
+                }
+                break;
+            }
+            case "close_agent":
+                attached.agent = null;
+                reply("accepted");
                 break;
             case "older":
             case "row": {

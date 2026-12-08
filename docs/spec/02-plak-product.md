@@ -4112,7 +4112,13 @@ the native host on a different substrate; it is not a second runtime.
   The earliest socket JWT expiry is a durable timer; Home sweeps
   expired sockets on alarm and checks expiry before each message.
   An exact retained committed revision can be reused; an unavailable
-  revision or live gap gets a fresh snapshot. Rows report `environment: host`
+  revision or live gap gets a fresh snapshot. A root attachment may open
+  one child's transcript: Home sends that child's snapshot and then patches
+  scoped to the agent on the same attachment, re-baselining when a patch
+  cannot apply, and leaves the root's own view unchanged. One socket views a
+  given agent at a time; another is refused for its `transcript` row. Call
+  detail reads the root's or the named child's own line history under the
+  rules of section 4.3. Rows report `environment: host`
   and never `hosted_elsewhere`; `release_session` only unloads. Console
   configuration, credential, login and terminal requests answer
   `unsupported`.

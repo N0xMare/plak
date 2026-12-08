@@ -12,6 +12,11 @@ const account = "openai";
 const counts = { facts: 0, reservations: 0, dispatches: 0, invalid: 0, rounds: [] };
 const reservations = new Map();
 const stalls = new Set();
+// Which child model rounds stream their status and then wait for the test
+// to release them, so the child is observably mid-turn: "all", "final" (the
+// round after its submit_result) or none. Each held stream polls this in its
+// own request: workerd drops a promise settled from another request.
+let hold = null;
 let nextId = 0;
 
 function frame(kind, payload) {
@@ -147,7 +152,7 @@ function script(input) {
 // Transmissions by id, so an attach after a reset replays the same body.
 const transmissions = new Map();
 
-function respond(parts, stall, cursor = 0) {
+function respond(parts, stall, cursor = 0, held = () => false) {
     const frames = [frame(1, json({ status: 200, headers: [
         ["content-type", btoa("text/event-stream")], ["x-request-id", btoa("req-e2e")],
     ] }))];
@@ -166,6 +171,8 @@ function respond(parts, stall, cursor = 0) {
             const bytes = frames.shift();
             if (bytes) {
                 controller.enqueue(bytes);
+                while (held()) await new Promise(resolve => setTimeout(resolve, 20));
+                held = () => false;
                 await new Promise(resolve => setTimeout(resolve, 5));
             } else if (stall) {
                 stalls.add(stream);
@@ -198,6 +205,11 @@ export default {
             return Response.json({ ...counts, open: stalls.size });
         }
         if (request.method !== "POST") return invalid("method");
+        if (url.pathname === "/fixture-hold") {
+            const { held } = await request.json();
+            hold = held === "all" || held === "final" ? held : null;
+            return Response.json({ held: hold });
+        }
         // The read-only status call Home makes: one row per account the
         // caller key may relay, with fields Home must not pass on.
         if (url.pathname === "/v3/admin") {
@@ -268,6 +280,10 @@ export default {
         const stall = prompt.startsWith("stall");
         const parts = stall ? events(body.model, { text: "streaming..." }).slice(0, 4) : events(body.model, step);
         transmissions.set(id, { parts, stall });
-        return respond(parts, stall);
+        const child = /Turn token: \d+/.test(body.input.filter(item => item.role === "user").map(textOf).join("\n"));
+        const final = body.input.filter(item => item.type === "function_call").at(-1)?.name === "submit_result";
+        const held = () => child && (hold === "all" || (hold === "final" && final));
+        if (held()) counts.held = (counts.held ?? 0) + 1;
+        return respond(parts, stall, 0, held);
     },
 };

@@ -373,6 +373,15 @@ impl HomeActivation {
         Ok(wire::topology_snapshot(attachment, seq, tree)?)
     }
 
+    /// The `call_detail` event for one request's Tree target and Line read.
+    pub fn wire_call_detail(
+        attachment: u64,
+        seq: u64,
+        answer: &str,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::call_detail(attachment, seq, answer)?)
+    }
+
     pub fn wire_blob_refused(id: String, reason: &str) -> std::result::Result<String, JsError> {
         Ok(wire::blob_refused(id, reason)?)
     }

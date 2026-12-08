@@ -102,6 +102,18 @@ export function wireClient(socket) {
 const hasText = text => frame => frame.frame === "snapshot"
     && (frame.items ?? []).some(item => item.row?.text?.includes(text));
 
+async function holdChildren(env, held) {
+    return (await env.GATEWAY.fetch("http://gateway.invalid/fixture-hold", {
+        method: "POST", headers: { "plak-gateway-key": "offline-e2e-gateway" }, body: JSON.stringify({ held }),
+    })).json();
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Rows a snapshot or a patch carries.
+const rowsOf = frame => frame.frame === "snapshot" ? frame.items ?? []
+    : frame.observation?.kind === "transcript_patch" ? frame.observation.body.upserts : [];
+const scopeOf = frame => frame.frame === "snapshot" ? frame.scope : frame.observation?.body?.scope;
+
 async function counts(env) {
     return (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
         headers: { "plak-gateway-key": "offline-e2e-gateway" },
@@ -617,15 +629,53 @@ export const e2e = {
         "the root line offers the history tools");
         console.log("e2e: session history indexed and searched by the model");
 
+        // The child is held mid-turn while its transcript opens on the root
+        // attachment.
+        await holdChildren(env, "all");
+        const tree = objectStub(env.TREE, "tree:" + node.tree_id);
         prompt(6, "spawn a helper and wait for it");
         await client.read(frame => frame.id === 6, "spawn receipt");
+        for (const end = Date.now() + 30_000; !((await counts(env)).held > 0); await sleep(100)) {
+            check(Date.now() < end, "the child's first round was held", await counts(env));
+        }
+        const { roster: running } = await tree.attach({ node: node.agent_id, conn: "e2e", cursor: null });
+        const childId = running.find(row => row.agent_id !== node.agent_id)?.agent_id;
+        check(childId, "the held child is in the roster", running);
+        const isChild = frame => scopeOf(frame)?.agent === childId;
+        intent(80, { kind: "open_agent_transcript", body: { agent_id: childId } });
+        check((await answer(80, "open child transcript"))?.ok?.answer === "accepted", "child transcript opened");
+        const childSnapshot = await client.read(frame => frame.frame === "snapshot" && isChild(frame),
+            "child transcript snapshot");
+        check(childSnapshot.attachment === attachment, "the child snapshot rides the root attachment", childSnapshot);
+        client.req(81, { op: "attachment_status", attachment });
+        check((await answer(81, "root status"))?.ok, "the root stays attached while the child is open");
+        check(await tree.rootTurn() !== null, "the root turn is still running");
+        check(!client.all.some(frame => frame.frame === "detached"), "opening a child never detaches the root");
+        // One viewer per agent: another client is refused while it is open.
+        const peer = wireClient(await openSocket(home));
+        peer.hello();
+        await peer.read(frame => frame.frame === "welcome", "peer welcome");
+        peer.req(1, { op: "attach", node });
+        const peerAttachment = (await peer.read(frame => frame.id === 1, "peer attach")).outcome.ok.attachment;
+        const peerIntent = (id, body) => peer.req(id, { op: "intent", attachment: peerAttachment, intent: body, blobs: [] });
+        peerIntent(2, { kind: "open_agent_transcript", body: { agent_id: childId } });
+        check(JSON.stringify((await peer.read(frame => frame.id === 2, "peer open")).outcome)
+            === JSON.stringify({ refused: { refusal: "refused_for_role", row: "transcript" } }),
+        "a second viewer of the same agent is refused for the transcript row");
+        peerIntent(3, { kind: "open_agent_transcript", body: { agent_id: "c-missing" } });
+        check((await peer.read(frame => frame.id === 3, "missing open")).outcome?.refused?.refusal === "unknown_node",
+            "an agent outside the tree is an unknown node");
+        // The child runs on to its result; its last round stays held, so it is
+        // still mid-turn when stop-all closes it below. Its rows reach the
+        // open view when that turn ends.
+        await holdChildren(env, "final");
+        console.log("e2e: child transcript opened on the root attachment while both turns run");
         try {
             await client.read(hasText("child answered"), "root answer after the child", 60_000);
         } catch (error) {
             console.log("e2e: gateway rounds " + JSON.stringify(await counts(env)));
             throw error;
         }
-        const tree = objectStub(env.TREE, "tree:" + node.tree_id);
         const { roster } = await tree.attach({ node: node.agent_id, conn: "e2e", cursor: null });
         const child = roster.find(row => row.agent_id !== node.agent_id);
         check(child, "child is in the roster", roster);
@@ -660,7 +710,7 @@ export const e2e = {
         check((await answer(54, "stop all"))?.ok?.answer === "accepted", "stop all accepted");
         // A child closed mid-turn shows interrupted until its Line confirms.
         let after;
-        for (let id = 55, end = Date.now() + 20_000; ; id++) {
+        for (let id = 200, end = Date.now() + 20_000; ; id++) {
             after = await refresh(id, "refresh after stop all");
             const row = after.nodes.find(node => node.agent_id === child.agent_id);
             if (row?.status === "closed" || Date.now() > end) break;
@@ -670,6 +720,65 @@ export const e2e = {
         check(stopped?.attempt_status === "closed" && !stopped.active_turn
             && after.nodes[0].status !== "closed", "stop-all closed every child", after);
         console.log("e2e: topology refreshed, child interrupted and stopped: " + stopped.status);
+        await holdChildren(env, null);
+        const patch = await client.read(frame => frame.observation?.kind === "transcript_patch" && isChild(frame),
+            "live child transcript patch");
+        check(patch.attachment === attachment && patch.observation.body.from_revision === childSnapshot.revision.revision
+            && patch.observation.body.to_revision > childSnapshot.revision.revision,
+        "the child patch continues from its snapshot on the root attachment", patch.observation.body);
+        console.log("e2e: the open child transcript was patched live as the child closed");
+
+        // Expanding a call reads it from the history of the session that made
+        // it, a closed child's included.
+        const callOf = (scoped, name) => {
+            for (const frame of client.all) {
+                if (!scoped(frame)) continue;
+                const row = rowsOf(frame).find(item => item.row?.kind === "tool" && item.row.name === name);
+                if (row) return row.row.call_id;
+            }
+            return undefined;
+        };
+        let childCall;
+        for (const end = Date.now() + 20_000; !(childCall = callOf(isChild, "submit_result")); await sleep(250)) {
+            check(Date.now() < end, "the child's submit_result row reached its open transcript");
+        }
+        const rootCall = callOf(frame => scopeOf(frame) === "root", "spawn_agent");
+        check(rootCall, "the root's spawn_agent row was shown");
+        const detail = async (id, call_id, agent_id, session_id = created.session) => {
+            intent(id, { kind: "request_call_detail", body: { session_id, call_id,
+                ...(agent_id ? { agent_id } : {}) } });
+            const outcome = await answer(id, "call detail " + id);
+            if (!outcome?.ok) return outcome;
+            check(outcome.ok.answer === "accepted", "call detail accepted", outcome);
+            const body = (await client.read(frame => frame.observation?.kind === "call_detail"
+                && frame.observation.body.call_id === call_id
+                && (frame.observation.body.agent_id ?? null) === (agent_id ?? null), "call detail " + id)).observation.body;
+            check(body.session_id === created.session, "the answer names the attached session", body);
+            return body.outcome;
+        };
+        const rootDetail = await detail(82, rootCall);
+        check(rootDetail.detail?.source === "canonical" && rootDetail.detail.input.includes("helper")
+            && rootDetail.detail.output.length > 0, "the root call's canonical input and output", rootDetail);
+        const childDetail = await detail(83, childCall, childId);
+        check(childDetail.detail?.source === "canonical" && childDetail.detail.input.includes("pong")
+            && !childDetail.detail.input_truncated, "the child call's canonical input", childDetail);
+        check(typeof (await detail(84, rootCall, childId)).unavailable?.reason === "string",
+            "a root call is not in the child's history");
+        check(typeof (await detail(85, crypto.randomUUID())).unavailable?.reason === "string",
+            "an unknown call is unavailable");
+        check(typeof (await detail(86, childCall, "c-missing")).unavailable?.reason === "string",
+            "an agent outside the tree is unavailable");
+        check((await detail(87, rootCall, null, crypto.randomUUID()))?.refused?.refusal === "unknown_session",
+            "a call of another session is refused");
+        console.log("e2e: root and child call details read from their own histories");
+
+        intent(88, { kind: "close_agent_transcript" });
+        check((await answer(88, "close child transcript"))?.ok?.answer === "accepted", "child transcript closed");
+        peerIntent(4, { kind: "open_agent_transcript", body: { agent_id: childId } });
+        check((await peer.read(frame => frame.id === 4, "peer reopen")).outcome?.ok?.answer === "accepted",
+            "a closed view frees the agent for another viewer");
+        await peer.read(frame => frame.frame === "snapshot" && isChild(frame), "peer child snapshot");
+        peer.socket.close(1000);
 
         // Deleting the session erases the Tree's and every Line's storage
         // and alarm once each line's close settles.
