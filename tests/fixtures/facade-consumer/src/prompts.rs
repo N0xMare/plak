@@ -1,5 +1,5 @@
-//! A consumer-implemented instruction source reader drives `AGENTS.md` and
-//! Agent Skills discovery through the facade.
+//! A consumer-implemented instruction source reader drives `AGENTS.md`
+//! discovery through the facade.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -9,7 +9,6 @@ use plakous::prompts::instructions::{
     DirectoryAnswer, DirectoryRefusal, InstructionChainEntry, InstructionSourceReader,
     SourceEntryKind, SourceFile, SourceReadError, SourceResolution, discover_instruction_sources,
 };
-use plakous::prompts::skills::{SkillRoot, discover_skills};
 
 /// Files that exist only in memory, under absolute paths no host has.
 struct MemoryReader {
@@ -18,13 +17,7 @@ struct MemoryReader {
 
 impl MemoryReader {
     fn new() -> Self {
-        let files = BTreeMap::from([
-            (PathBuf::from("/memory/repo/AGENTS.md"), "remote rules"),
-            (
-                PathBuf::from("/memory/repo/.agents/skills/deploy/SKILL.md"),
-                "---\nname: deploy\ndescription: Ship it.\n---\nSteps.\n",
-            ),
-        ]);
+        let files = BTreeMap::from([(PathBuf::from("/memory/repo/AGENTS.md"), "remote rules")]);
         Self { files }
     }
 
@@ -130,12 +123,5 @@ pub(crate) fn consumer_reader_drives_discovery() -> Result<(), Box<dyn std::erro
         "remote rules",
         "the consumer's reader supplied the bytes"
     );
-    let skills = discover_skills(&reader, root, &[SkillRoot::project(root)])?;
-    let [skill] = skills.skills() else {
-        return Err("one remote skill".into());
-    };
-    assert_eq!(skill.name(), "deploy");
-    let loaded = skill.load(&reader).map_err(|diagnostic| diagnostic.to_string())?;
-    assert_eq!(loaded.body().trim(), "Steps.");
     Ok(())
 }

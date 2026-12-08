@@ -1,5 +1,6 @@
 //! One developer fragment for a content-filtered sampling response.
 
+#[cfg(test)]
 use plakous_tools::PromptPin;
 
 /// Bundled reference-client guidance, unchanged from its model messages.
@@ -15,6 +16,7 @@ pub fn render(override_text: Option<&str>) -> String {
 }
 
 /// Pin for the complete default developer fragment.
+#[cfg(test)]
 pub static CONTENT_FILTER_PROMPT_PINS: &[PromptPin] = &[PromptPin::new(
     "instruction.content_filter_guidance",
     concat!(

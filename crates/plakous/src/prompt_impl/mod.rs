@@ -14,9 +14,9 @@
 //! - [`plan`] — [`plan::PromptPlan`], the one assembly and base-selection site.
 //! - [`vocabulary`] — the three facts the text names, and nothing else.
 //! - `instructions` — bounded `AGENTS.md` discovery (native).
-//! - `skills` — bounded Agent Skills discovery and the per-family listing (native).
 //!
-//! The pin tables live with their text; `pins` is the only thing that hashes.
+//! The pin tables live with their text; the test-only `pins` walker is the
+//! only thing that hashes them.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -30,13 +30,11 @@ pub mod content_filter;
 pub mod identity;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod instructions;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod pins;
+#[cfg(test)]
+mod pins;
 pub mod plan;
 pub mod profiles;
 pub mod ptc;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod skills;
 pub mod vocabulary;
 
 #[cfg(test)]

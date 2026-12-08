@@ -18,7 +18,6 @@ pub fn instruction_prompt_pins() -> Vec<&'static [plakous_tools::PromptPin]> {
         crate::prompt_impl::identity::IDENTITY_PROMPT_PINS,
         crate::prompt_impl::ptc::PTC_PROMPT_PINS,
         crate::prompt_impl::content_filter::CONTENT_FILTER_PROMPT_PINS,
-        crate::prompt_impl::skills::SKILLS_PROMPT_PINS,
     ]
 }
 
@@ -56,6 +55,6 @@ mod tests {
                 );
             }
         }
-        assert!(ids.len() >= 27, "{} pins", ids.len());
+        assert!(ids.len() >= 17, "{} pins", ids.len());
     }
 }

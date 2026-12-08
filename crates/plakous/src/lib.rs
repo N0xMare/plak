@@ -411,11 +411,11 @@ pub mod profiles {
 ///
 /// Tool descriptions are not here: a tool's text travels with its pack
 /// in the harness layer. This module owns single-agent instruction assembly
-/// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
+/// and bounded `AGENTS.md` discovery (spec 01 §12).
 pub mod prompts {
     pub use crate::prompt_impl::{bases, identity, plan, ptc, vocabulary};
     #[cfg(not(target_arch = "wasm32"))]
-    pub use crate::prompt_impl::{content_filter, instructions, pins, skills};
+    pub use crate::prompt_impl::{content_filter, instructions};
 }
 
 mod native_provider;

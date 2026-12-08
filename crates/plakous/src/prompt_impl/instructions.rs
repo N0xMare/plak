@@ -43,7 +43,6 @@ pub fn instruction_source_scope_label(source_id: &str) -> &'static str {
     match source_id {
         GLOBAL_SOURCE_ID => "global",
         WORKSPACE_ROOT_SOURCE_ID => "workspace root",
-        crate::prompt_impl::skills::SKILLS_SOURCE_ID => "skills listing",
         _ => "nested directory",
     }
 }
