@@ -754,7 +754,7 @@ async fn review_crash_reopen_running_job_is_pollable_and_consumed() -> TestResul
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(tool.dispatches.load(Ordering::Acquire), 1);
     assert!(result.conversation().items().iter().flat_map(ConversationItem::blocks)
-        .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("Plak stopped unexpectedly while this command was running."))));
+        .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("The harness stopped unexpectedly while this command was running."))));
     assert_eq!(result.checkpoint().manifest().jobs().rows(), []);
     assert_eq!(snapshots.jobs(), [] as [plakous_tools::JobView; 0]);
     reopened.shutdown().await?;

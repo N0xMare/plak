@@ -11,7 +11,7 @@ use std::fmt::Write;
 const BATCH_BYTES: usize = 16 * 1024;
 /// Opens every process-notice batch.
 const BATCH_MARKER: &str = "[harness]\n";
-pub(super) const OUTCOME_UNKNOWN: &str = "Plak stopped unexpectedly while this command was running. It may still be running outside Plak and may hold locks or ports; the runtime cap no longer applies. Check before relying on its effects.";
+pub(super) const OUTCOME_UNKNOWN: &str = "The harness stopped unexpectedly while this command was running. It may still be running outside the harness and may hold locks or ports; the runtime cap no longer applies. Check before relying on its effects.";
 
 impl Driver {
     pub(super) fn preempt_for_job_terminals(&mut self) {

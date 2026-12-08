@@ -5015,7 +5015,7 @@ consuming it. Out-of-range notice timestamps fail before any canonical commit.
 Each process notice is self-contained: job ID, command, UTC start, elapsed
 time and terminal status, integer handle only for integer-handle routes, exit
 code when known and actual attribution for stops. Unknown must warn that the
-command may still run outside Plak, hold locks or ports and no longer has a
+command may still run outside the harness, hold locks or ports and no longer has a
 runtime cap; advise checking before relying on effects. Escape command, path
 and output markup. Enforce the tail bound after escaping and and label
 retained lines, not original totals. When the bounded batch must coalesce,
