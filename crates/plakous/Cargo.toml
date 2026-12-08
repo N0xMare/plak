@@ -106,6 +106,10 @@ sessions-sqlite = ["store"]
 # The Durable Object SQLite store on wasm32, behind a host SQL function.
 sessions-wasm-sql = ["store", "dep:js-sys", "dep:wasm-bindgen"]
 xai = ["plakous-providers/xai", "dep:futures-util"]
+# The JavaScript-host `Runtime` on wasm32 (`plakous::runtime::WasmRuntime`):
+# timers, monotonic time and a UTC clock from the host's globals. No effect
+# on native targets, which use `TokioRuntime`.
+wasm-runtime = ["dep:futures-util", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -159,6 +163,7 @@ url = { workspace = true, optional = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
 js-sys = { version = "0.3.106", optional = true }
 wasm-bindgen = { version = "0.2.129", optional = true }
+wasm-bindgen-futures = { version = "0.4.79", optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]

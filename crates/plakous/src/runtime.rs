@@ -3,7 +3,9 @@
 //! [`Runtime`] spawns, sleeps and reads monotonic time; [`HttpTransport`]
 //! sends one HTTP exchange; wall-clock time is [`crate::model::Clock`].
 //! `TokioRuntime` and, with an HTTP-capable feature, `http::NativeHttpTransport`
-//! implement them on Tokio and the bounded Plakous transport.
+//! implement them on Tokio and the bounded Plakous transport; on `wasm32`
+//! with `wasm-runtime`, `WasmRuntime` and `WasmUtcClock` implement them on a
+//! JavaScript host's event loop.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use plakous_agent::TokioRuntime;
@@ -18,6 +20,12 @@ pub use plakous_model::{
 /// agent builder.
 #[cfg(target_arch = "wasm32")]
 pub use plakous_model::local_runtime::scope;
+
+/// The JavaScript-host runtime on `wasm32`.
+#[cfg(all(target_arch = "wasm32", feature = "wasm-runtime"))]
+mod wasm;
+#[cfg(all(target_arch = "wasm32", feature = "wasm-runtime"))]
+pub use wasm::{WasmRuntime, WasmUtcClock, sleep, yield_now};
 
 /// The native [`HttpTransport`], present with any HTTP-capable feature.
 #[cfg(any(
