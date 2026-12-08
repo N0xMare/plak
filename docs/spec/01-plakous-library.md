@@ -3818,7 +3818,8 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   is then orphaned and its floors and promoted jobs are kept as above.
   A successor finalizes a call its predecessor sent but never learned as
   unknown, then replays it after the newer-owner transfer; the runner's
-  retained answer reaches the turn once as a steer, never as a rerun.
+  retained answer reaches the running turn, or else the next admitted
+  turn, once as a steer. It is never a rerun and never starts a turn.
 - One service listens on a same-user socket (0600) under a private directory
   (0700), keyed by protocol version. Close connections from a peer with
   another user credential before reading its hello. Take the exclusive lifetime

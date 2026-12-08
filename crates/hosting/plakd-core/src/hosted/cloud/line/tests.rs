@@ -545,6 +545,24 @@ fn a_committed_terminal_settles_whatever_its_outcome() {
 }
 
 #[test]
+fn a_recovered_answer_waits_for_an_admitted_turn_and_never_starts_one() {
+    let line = open_with_turn("cmd-1");
+    line.tx(|p| record_turn(p, "cmd-1", TURN_ID));
+    line.tx(|p| queue_line_steer(p, "recovered:00ff", "late answer", 10));
+    // The running turn may take it as a steer.
+    assert_eq!(line.tx(|p| pending_steers(p, TURN_ID)).len(), 1);
+    // If it does not, settling the turn neither promotes it into a turn the
+    // tree never admitted nor drops it.
+    publish(&line, 2, terminal_fact("cmd-1"));
+    assert!(line.tx(|p| settle_turn(p, "cmd-1", Some(TURN_ID))));
+    assert!(line.state().turn.is_none());
+    let waiting = line.tx(|p| pending_steers(p, "turn-2"));
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].command, "recovered:00ff");
+    assert_eq!(waiting[0].text, "late answer");
+}
+
+#[test]
 fn commands_are_validated_and_remembered_past_pruning() {
     let mut line = Line::new();
     line.create();

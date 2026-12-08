@@ -441,18 +441,25 @@ impl<H: LineHost> LineActor<H> {
         // A call recovery already finalized as unknown cannot change its
         // tool result: the model learns the answer as a steer instead.
         let now = self.host.now_ms();
-        if let Err(error) = self.transaction(|protocol| {
+        let steered = match self.transaction(|protocol| {
             let late = journal::call(protocol, call, attempt)?
                 .is_some_and(|record| record.consumed && record.answer.is_none());
             journal::answer(protocol, call, attempt, &answer)?;
             match late.then(|| late_answer(call, attempt, &answer)).flatten() {
                 Some((command, text)) => {
-                    super::super::queue_line_steer(protocol, &command, &text, now)
+                    super::super::queue_line_steer(protocol, &command, &text, now)?;
+                    Ok(true)
                 }
-                None => Ok(()),
+                None => Ok(false),
             }
         }) {
-            return Sent::Failed(store_error(&error));
+            Ok(steered) => steered,
+            Err(error) => return Sent::Failed(store_error(&error)),
+        };
+        // A running turn injects the steer now; otherwise the next admitted
+        // turn takes it.
+        if steered {
+            self.wake_steers();
         }
         self.host.cut(LineCut::RunnerAnswered).await;
         // Only a retained result or error is held for an acknowledgement.

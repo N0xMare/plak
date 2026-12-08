@@ -1620,10 +1620,13 @@ pub fn settle_turn<S: Sql>(
     if let Some(turn_id) = turn {
         // Any steer admitted for this turn that was not dispatched before the turn ended
         // is promoted into a queued follow-up turn so the user's message is never dropped.
+        // A recovered runner answer was never admitted by the tree, so it never starts a
+        // turn: it stays queued for the next admitted turn.
         let mut undispatched = Vec::new();
         tx.visit(
             "SELECT command,text FROM line_steer
              WHERE applied=0 AND (target_turn='' OR target_turn=?1)
+             AND command NOT LIKE 'recovered:%'
              ORDER BY ord ASC",
             &[Text(turn_id)],
             |row| {
@@ -1638,7 +1641,11 @@ pub fn settle_turn<S: Sql>(
                 &[Text(&steer_cmd), Text(&steer_text)],
             )?;
         }
-        tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+        tx.run(
+            "UPDATE line_steer SET applied=1
+             WHERE applied=0 AND command NOT LIKE 'recovered:%'",
+            &[],
+        )?;
     }
     tx.run(
         "DELETE FROM line_steer WHERE applied=1 AND ord <=
@@ -1682,9 +1689,9 @@ pub fn pending_steers<S: Sql>(
     Ok(rows)
 }
 
-/// Queues `text` as a steer for whatever turn is active, or as a follow-up
-/// if none takes it before its turn settles. `command` keys it, so it is
-/// queued once.
+/// Queues a recovered runner answer as a steer for whatever turn is active,
+/// or for the next admitted turn if none takes it. `command`, prefixed
+/// `recovered:`, keys it, so it is queued once; it never starts a turn.
 ///
 /// # Errors
 /// Returns an error if SQL fails.

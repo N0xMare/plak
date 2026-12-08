@@ -885,10 +885,13 @@ fn a_reset_mid_call_delivers_the_retained_answer_to_the_model() {
                 .unwrap()
         };
         assert_eq!(steers(&successor), Vec::new());
+        assert!(!successor.steer_pending.get());
 
         // The reopened session's newer owner replays the call: the runner's
-        // retained answer reaches the turn as one steer, never a rerun.
+        // retained answer reaches the turn as one steer, never a rerun, and
+        // wakes a running turn's steer loop to inject it.
         successor.reconcile_runner(&owner(2)).await;
+        assert!(successor.steer_pending.get());
         successor.reconcile_runner(&owner(2)).await;
         let delivered = steers(&successor);
         assert_eq!(delivered.len(), 1, "{delivered:?}");
@@ -899,5 +902,15 @@ fn a_reset_mid_call_delivers_the_retained_answer_to_the_model() {
         );
         assert!(journal_calls(&successor)[0].acked);
         assert_eq!(fixture.runs(), 1);
+        // The steer starts no turn of its own.
+        let turns = successor
+            .transaction(|protocol| {
+                protocol
+                    .sql()
+                    .optional("SELECT count(*) FROM line_turn", &[], |row| row.i64(0))
+                    .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(turns, Some(0));
     });
 }
