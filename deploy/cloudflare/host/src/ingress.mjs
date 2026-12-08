@@ -190,7 +190,9 @@ function adminOperation(path, method) {
         return { allow: "GET, PUT" };
     }
     if (path === "/admin/gateway/status") {
-        return method === "GET" ? { kind: "gatewayStatus" } : { allow: "GET" };
+        if (method === "GET") return { kind: "gatewayStatus" };
+        if (method === "POST") return { kind: "refreshGatewayStatus" };
+        return { allow: "GET, POST" };
     }
     if (path === "/admin/import") return method === "POST" ? { kind: "import" } : { allow: "POST" };
     const runner = adminRunner.exec(path);
@@ -221,7 +223,7 @@ async function serveAdmin(request, env, identity, url) {
     }
     const reply = await home(env).admin(identity, operation, request.body);
     if (!(reply instanceof Response)) return stubStatus(reply);
-    if (operation.kind === "gatewayStatus") {
+    if (operation.kind === "gatewayStatus" || operation.kind === "refreshGatewayStatus") {
         if (reply.status !== 200 && reply.status !== 503) return refuse("home", 503);
         return secureResponse(reply, false, new Headers({ "content-type": "application/json" }));
     }
@@ -231,12 +233,14 @@ async function serveAdmin(request, env, identity, url) {
 }
 
 // Home answers 200 or a degraded 503, both with a JSON status body.
-async function serveGatewayStatus(env, identity, head) {
-    const reply = await home(env).gatewayStatus(identity);
+async function serveGatewayStatus(env, identity, method) {
+    const reply = method === "POST"
+        ? await home(env).refreshGatewayStatus(identity)
+        : await home(env).gatewayStatus(identity);
     if (!(reply instanceof Response)) return stubStatus(reply);
     if (reply.status !== 200 && reply.status !== 503) return refuse("home", 503);
     const headers = new Headers({ "content-type": "application/json" });
-    return secureResponse(reply, head, headers);
+    return secureResponse(reply, method === "HEAD", headers);
 }
 
 // Home's reply keeps only its JSON type and CAS tag; a refusal has no body.
@@ -292,10 +296,13 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
         const upgrade = request.headers.get("upgrade");
         const admin = path === "/admin" || path.startsWith("/admin/");
         if (!auth.configured(env, admin)) return refuse("config", 503);
-        // Only the browser settings document is writable outside /admin.
+        // Only browser settings (PUT) and gateway status refresh (POST) mutate outside /admin.
         const settings = path === settingsPath;
-        if (!admin && method !== "GET" && method !== "HEAD" && !(settings && method === "PUT")) {
-            return status(405, settings ? "GET, HEAD, PUT" : "GET, HEAD");
+        const gatewayStatus = path === gatewayStatusPath;
+        if (!admin && method !== "GET" && method !== "HEAD"
+            && !(settings && method === "PUT")
+            && !(gatewayStatus && method === "POST")) {
+            return status(405, settings ? "GET, HEAD, PUT" : gatewayStatus ? "GET, HEAD, POST" : "GET, HEAD");
         }
         const origin = request.headers.get("origin");
         const host = request.headers.get("host");
@@ -307,8 +314,8 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
                     || upgrade.toLowerCase() !== "websocket" || origin !== env.WEB_ORIGIN || query))
                 || (path === "/wire" && upgrade === null)
                 // A write must come from the app itself: Origin is required.
-                || (method === "PUT" && origin !== env.WEB_ORIGIN)
-                || ((settings || path === runnersStatusPath) && query)) return refuse("origin");
+                || ((method === "PUT" || method === "POST") && origin !== env.WEB_ORIGIN)
+                || ((settings || gatewayStatus || path === runnersStatusPath) && query)) return refuse("origin");
 
         category = "assertion";
         const identity = await auth.identify(request, env, admin, fetchKeys);
@@ -316,9 +323,9 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
             category = "home";
             return admin ? await serveAdmin(request, env, identity, url) : await serveWire(env, identity);
         }
-        if (path === gatewayStatusPath) {
+        if (gatewayStatus) {
             category = "home";
-            return await serveGatewayStatus(env, identity, method === "HEAD");
+            return await serveGatewayStatus(env, identity, method);
         }
         if (settings) {
             category = "home";

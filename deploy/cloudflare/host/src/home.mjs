@@ -222,7 +222,9 @@ export class Home extends DurableObject {
                 return response(204, etag(result.revision));
             }
             case "gatewayStatus":
-                return this.#gatewayStatusResponse();
+                return this.#gatewayStatusResponse(false);
+            case "refreshGatewayStatus":
+                return this.#gatewayStatusResponse(true);
             case "pair":
                 return this.#pairRunner(operation.runner, body, admission, verified, owner);
             case "unpair":
@@ -413,8 +415,10 @@ export class Home extends DurableObject {
         return { kind: "deltas", revision: latest.revision, deltas: latest.deltas, prefix: latest.prefix };
     }
 
-    async #gatewayStatusResponse() {
-        const { ok, body } = await readGatewayStatus(this.env.GATEWAY, this.env.GATEWAY_KEY);
+    async #gatewayStatusResponse(refreshDue = false) {
+        const { ok, body } = await readGatewayStatus(
+            this.env.GATEWAY, this.env.GATEWAY_KEY, Date.now, { refreshDue: Boolean(refreshDue) },
+        );
         let usage = null;
         try {
             usage = JSON.parse(this.#activation.usage_rollups(now()));
@@ -492,7 +496,18 @@ export class Home extends DurableObject {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
-        return this.#gatewayStatusResponse();
+        return this.#gatewayStatusResponse(false);
+    }
+
+    /**
+     * Explicit browser Refresh: renews due OAuth subscription credentials via
+     * fenced `if_due` refresh on the gateway and returns fresh status + live limits.
+     */
+    async refreshGatewayStatus(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        return this.#gatewayStatusResponse(true);
     }
 
     /** The settings document and its CAS revision, for an allowlisted browser principal. */

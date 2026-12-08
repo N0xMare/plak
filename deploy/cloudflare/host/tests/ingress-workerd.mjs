@@ -28,7 +28,11 @@ export class TestHome extends DurableObject {
     }
 
     gatewayStatus(identity) {
-        return Response.json({ gateway: "reachable", principal: identity.principal });
+        return Response.json({ gateway: "reachable", principal: identity.principal, refreshed: false });
+    }
+
+    refreshGatewayStatus(identity) {
+        return Response.json({ gateway: "reachable", principal: identity.principal, refreshed: true });
     }
 
     browserSettings(identity) {
@@ -68,6 +72,12 @@ export const ingress = {
         const status = await send("/api/gateway/status", browser, {}, env);
         check(status.status === 200 && (await status.json()).principal === human.email,
             "gateway status Response crossed RPC");
+        const statusRefresh = await send("/api/gateway/status", browser, { method: "POST", headers: { origin } }, env);
+        const statusRefreshBody = await statusRefresh.json();
+        check(statusRefresh.status === 200 && statusRefreshBody.principal === human.email && statusRefreshBody.refreshed === true,
+            "gateway status POST refresh crossed RPC");
+        check((await send("/api/gateway/status", browser, { method: "POST" }, env)).status === 403,
+            "gateway status POST needs Origin");
         check((await send("/api/gateway/status", null, {}, env)).status === 403, "gateway status needs Access");
         const read = await send("/api/settings", browser, {}, env);
         check(read.status === 200 && read.headers.get("etag") === '"7"'

@@ -101,6 +101,7 @@ export function abortGateway(exchange) {
 }
 
 const STATUS_TIMEOUT_MS = 5000;
+const REFRESH_TIMEOUT_MS = 15000;
 const STATUS_BODY_BYTES = 64 * 1024;
 const STATUS_ROWS = 64;
 const ACCOUNT = /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})?$/u;
@@ -108,11 +109,12 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/u;
 const CREDENTIAL_STATES = new Set(["signed_out", "ready", "refresh_required", "refreshing", "quarantined",
     "login_required", "profile_changed", "written_by_newer_build", "revoked"]);
 const CONSENT_STATES = new Set(["current", "required", "inactive"]);
+const NEEDS_REFRESH = new Set(["refresh-required", "refresh_required"]);
 
 // One bounded JSON call to the gateway with the deployment key.
-async function statusCall(binding, key, method, path, body) {
+async function statusCall(binding, key, method, path, body, timeoutMs = STATUS_TIMEOUT_MS) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
         const headers = new Headers({ [KEY]: key });
         if (body !== undefined) headers.set("content-type", "application/json");
@@ -281,14 +283,50 @@ async function readAccountAllowance(binding, key, row) {
         : sanitizeSubscriptionAllowance(observedAt, reply.value.view, unavail);
 }
 
+async function refreshAccountIfDue(binding, key, account) {
+    let factsReply;
+    try {
+        factsReply = await statusCall(binding, key, "POST", "/v3/facts", { accounts: [account] });
+    } catch {
+        return null;
+    }
+    if (factsReply.status !== 200 || !Array.isArray(factsReply.value?.facts)) return null;
+    const facts = factsReply.value.facts.find(row => row?.account === account);
+    const accountBinding = facts?.identity?.account_binding;
+    const generation = facts?.credential?.generation;
+    if (typeof accountBinding !== "string" || !accountBinding
+        || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) {
+        return null;
+    }
+    let refreshed;
+    try {
+        refreshed = await statusCall(binding, key, "POST", "/v3/refresh", {
+            account,
+            mode: {
+                mode: "if_due",
+                expected: { account_binding: accountBinding, generation },
+            },
+        }, REFRESH_TIMEOUT_MS);
+    } catch {
+        return null;
+    }
+    if (refreshed.status !== 200 || refreshed.value?.facts?.account !== account) return null;
+    return refreshed.value.facts;
+}
+
 /**
- * Read-only gateway status for Home: reachability, latency, each custodied
- * account's readiness, and live provider allowance meters/limits where supported.
- * It sends only `GET /versions` and v3 admin `status` / `allowance` reads.
+ * Gateway status for Home: reachability, latency, each custodied account's
+ * readiness, and live provider allowance meters/limits where supported.
+ * By default (`refreshDue: false`), sends only read-only `GET /versions` and
+ * v3 admin `status` / `allowance` reads. When `options.refreshDue` is true
+ * (explicit user Refresh), subscription accounts whose token is due or whose
+ * allowance reports `refresh-required` run a fenced `POST /v3/refresh`
+ * (`mode: "if_due"`) and re-read their allowance.
  * Without both the binding and the key it sends nothing.
  * @returns {Promise<{ok: boolean, body: object}>}
  */
-export async function readGatewayStatus(binding, key, now = Date.now) {
+export async function readGatewayStatus(binding, key, now = Date.now, options = {}) {
+    const refreshDue = Boolean(options?.refreshDue);
     if (typeof binding?.fetch !== "function" || typeof key !== "string" || !key) {
         return { ok: false, body: { gateway: "unconfigured" } };
     }
@@ -321,14 +359,31 @@ export async function readGatewayStatus(binding, key, now = Date.now) {
     } else if (reply?.response === "status" && Array.isArray(reply.rows)) {
         const accounts = reply.rows.slice(0, STATUS_ROWS).map(accountStatus).filter(row => row !== null);
         let budget = ALLOWANCE_ACCOUNTS;
-        const allowances = await Promise.all(accounts.map(row => {
-            if (budget <= 0) return Promise.resolve(null);
-            const eligible = row.ready && (row.credential === "subscription" || row.provider === "openrouter");
-            if (!eligible) return Promise.resolve(null);
+        body.accounts = await Promise.all(accounts.map(async row => {
+            if (budget <= 0) return row;
+            const consentOk = row.consent === null || row.consent === "current";
+            const subscription = row.credential === "subscription" && consentOk;
+            const dueBeforeRead = refreshDue && subscription && row.status === "refresh_required";
+            const eligible = (row.ready && (row.credential === "subscription" || row.provider === "openrouter"))
+                || dueBeforeRead;
+            if (!eligible) return row;
             budget--;
-            return readAccountAllowance(binding, key, row);
+            let current = row;
+            if (dueBeforeRead) {
+                const facts = await refreshAccountIfDue(binding, key, current.account);
+                if (facts) current = accountStatus({ facts }) ?? current;
+                if (!current.ready) return current;
+            }
+            let allowance = await readAccountAllowance(binding, key, current);
+            if (refreshDue && subscription && !dueBeforeRead && NEEDS_REFRESH.has(allowance?.unavailable)) {
+                const facts = await refreshAccountIfDue(binding, key, current.account);
+                if (facts) {
+                    current = accountStatus({ facts }) ?? current;
+                    allowance = await readAccountAllowance(binding, key, current);
+                }
+            }
+            return allowance ? { ...current, allowance } : current;
         }));
-        body.accounts = accounts.map((row, i) => (allowances[i] ? { ...row, allowance: allowances[i] } : row));
     } else {
         const reason = reply?.response === "refused" ? reply.refusal?.reason : undefined;
         body.accounts_error = typeof reason === "string" && CODE.test(reason) ? reason : "invalid_reply";

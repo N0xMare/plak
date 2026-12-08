@@ -105,6 +105,12 @@ export async function testIngress() {
                             headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
                         });
                     },
+                    refreshGatewayStatus(identity, ...rest) {
+                        calls.push(["refreshGatewayStatus", identity, rest.length]);
+                        return Response.json({ gateway: "reachable", accounts: [], refreshed: true }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
                     browserSettings(identity, ...rest) {
                         calls.push(["browserSettings", identity, rest.length]);
                         return Response.json({ revision: "3", document: { principals: [email] } }, {
@@ -226,12 +232,24 @@ export async function testIngress() {
     await expect(route(status, admin), 403, "admin token on gateway status");
     await expect(route(status, browser, { headers: { origin: "https://other.example.test" } }), 403,
         "gateway status from wrong Origin");
-    await expect(route(status, browser, { method: "POST" }), 405, "gateway status is read-only");
+    await expect(route(status + "?refresh=1", browser), 403, "gateway status rejects query");
+    await expect(route(status, browser, { method: "PUT" }), 405, "gateway status rejects PUT");
+    await expect(route(status, browser, { method: "POST" }), 403, "gateway status POST requires Origin");
+    await expect(route(status, browser, { method: "POST", headers: { origin: "https://other.example.test" } }), 403,
+        "gateway status POST rejects wrong Origin");
+    await expect(route(status + "?refresh=1", browser, { method: "POST", headers: { origin } }), 403,
+        "gateway status POST rejects query");
     check(calls.length === 0, "refused gateway status never reached Home");
     const assetCount = requests;
     const report = await expect(route(status, browser), 200, "authenticated gateway status");
     check(JSON.stringify(calls.shift()) === JSON.stringify(["gatewayStatus", { principal: email, exp }, 0]),
         "only the signed identity reaches gateway status");
+    const refreshed = await expect(route(status, browser, { method: "POST", headers: { origin } }), 200,
+        "authenticated gateway status refresh POST");
+    check(JSON.stringify(calls.shift()) === JSON.stringify(["refreshGatewayStatus", { principal: email, exp }, 0])
+        && (await refreshed.json()).refreshed === true
+        && !refreshed.headers.has("set-cookie") && !refreshed.headers.has("x-test-extra"),
+    "same-origin POST reaches refreshGatewayStatus with secured headers");
     check(requests === assetCount, "gateway status never falls back to assets");
     check((await report.json()).gateway === "reachable" && report.headers.get("content-type") === "application/json"
         && report.headers.get("cache-control") === "private, no-store" && !report.headers.has("set-cookie")
@@ -279,9 +297,15 @@ export async function testIngress() {
         405, "settings POST");
     check(settingsPost.headers.get("allow") === "GET, HEAD, PUT", "settings Allow header");
     await expect(route(settingsPath, browser, { method: "DELETE", headers: { origin } }), 405, "settings DELETE");
-    for (const path of ["/", status, "/api/runners/status", "/api/settings/", "/api/settings/x"]) {
+    for (const [path, allow] of [
+        ["/", "GET, HEAD"],
+        [status, "GET, HEAD, POST"],
+        ["/api/runners/status", "GET, HEAD"],
+        ["/api/settings/", "GET, HEAD"],
+        ["/api/settings/x", "GET, HEAD"],
+    ]) {
         const refused = await expect(settingsPut(cas, browser, path), 405, "PUT is only for settings: " + path);
-        check(refused.headers.get("allow") === "GET, HEAD", "only reads elsewhere: " + path);
+        check(refused.headers.get("allow") === allow, "expected Allow header on " + path);
     }
     check(calls.length === 0, "refused settings requests never reached Home");
     const settingsAssets = requests;
@@ -374,6 +398,7 @@ export async function testIngress() {
         ["/admin/settings", "GET", { kind: "getSettings" }],
         ["/admin/settings", "PUT", { kind: "putSettings", expectedRevision: revision }],
         ["/admin/gateway/status", "GET", { kind: "gatewayStatus" }],
+        ["/admin/gateway/status", "POST", { kind: "refreshGatewayStatus" }],
         ["/admin/runners/local-runner/pair", "POST", { kind: "pair", runner: "local-runner" }],
         ["/admin/runners/local-runner/unpair", "POST", { kind: "unpair", runner: "local-runner" }],
         ["/admin/import", "POST", { kind: "import" }],

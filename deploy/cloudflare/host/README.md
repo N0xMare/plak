@@ -39,10 +39,14 @@ remove the entire assets block.
 
 `GET /api/gateway/status` (browser Access and the Home allowlist) is a
 read-only view of the credential gateway. Home sends only `GET /versions`
-and a v3 admin `status` read over `GATEWAY` with `GATEWAY_KEY`, and answers
-`200` with `gateway: "reachable"`, the latency, the versions and one row per
-account the key may relay (`account`, `provider`, `credential`, `status`,
-`consent`, `ready`). Nothing else from the gateway is passed on: no key,
+and v3 admin `status` and `allowance` reads over `GATEWAY` with `GATEWAY_KEY`,
+and answers `200` with `gateway: "reachable"`, the latency, the versions and
+one row per account the key may relay (`account`, `provider`, `credential`,
+`status`, `consent`, `ready`, plus sanitized `allowance` meters where supported).
+`POST /api/gateway/status` (same-origin `Origin` required) additionally runs a
+fenced `POST /v3/refresh` (`mode: "if_due"`) for subscription accounts whose
+token is due or whose allowance reports `refresh-required`, then re-reads their
+live allowance. Nothing else from the gateway is passed on: no key,
 digest, email, plan, wire identity or fingerprint. Without the binding or
 the key it sends nothing and answers `503` `unconfigured`. It also answers
 `503` with `unreachable`, `refused` (with the gateway's error code) or

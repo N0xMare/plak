@@ -175,6 +175,89 @@ async function gatewayStatus(env, home) {
         && withAllowance.body.accounts[0].allowance?.meters?.[0]?.percent_left === 75
         && withAllowance.body.accounts[1].allowance?.remaining_usd === 42.5,
     "allowance meters and openrouter limits are projected without leaking account_email/plan_label", withAllowance.body);
+    // Explicit refreshDue: fenced POST /v3/facts + POST /v3/refresh (if_due)
+    // renews expired subscription tokens and reloads live limits; default GET never refreshes.
+    const seenRefreshCalls = [];
+    const renewed = new Set();
+    const refreshBinding = { fetch: async request => {
+        const path = new URL(request.url).pathname;
+        if (path === "/versions") return Response.json({ versions: [3] });
+        const body = await request.json();
+        if (path === "/v3/admin" && body.request === "status") {
+            return Response.json({
+                response: "status",
+                rows: [
+                    { facts: { account: "claude", credential: { status: "ready" }, profile: null, key: null } },
+                    { facts: { account: "grok", credential: { status: renewed.has("grok") ? "ready" : "refresh_required" }, profile: null, key: null } },
+                ],
+            });
+        }
+        if (path === "/v3/facts") {
+            const acct = body.accounts[0];
+            seenRefreshCalls.push(["facts", acct]);
+            return Response.json({
+                facts: [{
+                    account: acct,
+                    credential: { status: acct === "grok" ? "refresh_required" : "ready", generation: acct === "claude" ? 7 : 3 },
+                    identity: { account_binding: "secret-binding-" + acct },
+                    profile: null,
+                    key: null,
+                }],
+            });
+        }
+        if (path === "/v3/refresh") {
+            seenRefreshCalls.push(["refresh", body.account, body.mode?.mode, body.mode?.expected?.generation]);
+            check(body.mode?.mode === "if_due"
+                && body.mode?.expected?.account_binding === "secret-binding-" + body.account,
+            "refresh uses exact fenced if_due mode", body);
+            renewed.add(body.account);
+            return Response.json({
+                facts: {
+                    account: body.account,
+                    credential: { status: "ready", generation: body.mode.expected.generation + 1 },
+                    identity: { account_binding: "secret-binding-" + body.account, email: "leaked@example.com" },
+                    profile: null,
+                    key: null,
+                },
+            });
+        }
+        if (path === "/v3/admin" && body.request === "allowance") {
+            if (!renewed.has(body.account)) {
+                return Response.json({
+                    response: "allowance", account: body.account,
+                    observed_at_unix_ms: 1796667000000, view: null, unavailable: "refresh-required",
+                });
+            }
+            return Response.json({
+                response: "allowance", account: body.account,
+                observed_at_unix_ms: 1796667005000,
+                view: {
+                    state: { ready: { meters: [{ label: body.account === "claude" ? "5-hour limit" : "Monthly limit", reading: { percent: { floored_percent: 12, exact_percent: "12%", percent_left: 88 } } }] } },
+                    balances: [],
+                },
+            });
+        }
+        return Response.json({ response: "refused", refusal: { reason: "unknown" } }, { status: 400 });
+    } };
+    const readOnly = await readGatewayStatus(refreshBinding, key);
+    check(readOnly.ok && seenRefreshCalls.length === 0
+        && readOnly.body.accounts[0].allowance?.unavailable === "refresh-required"
+        && readOnly.body.accounts[1].status === "refresh_required" && !readOnly.body.accounts[1].allowance,
+    "read-only GET never triggers token refresh", { readOnly, seenRefreshCalls });
+    const afterRefresh = await readGatewayStatus(refreshBinding, key, Date.now, { refreshDue: true });
+    const afterJson = JSON.stringify(afterRefresh.body);
+    check(afterRefresh.ok
+        && !afterJson.includes("secret-binding") && !afterJson.includes("leaked@example.com")
+        && afterRefresh.body.accounts[0].allowance?.meters?.[0]?.percent_left === 88
+        && afterRefresh.body.accounts[1].ready === true
+        && afterRefresh.body.accounts[1].allowance?.meters?.[0]?.percent_left === 88
+        && seenRefreshCalls.some(c => c[0] === "refresh" && c[1] === "claude" && c[2] === "if_due" && c[3] === 7)
+        && seenRefreshCalls.some(c => c[0] === "refresh" && c[1] === "grok" && c[2] === "if_due" && c[3] === 3),
+    "explicit refreshDue renews both refresh-required allowance and refresh_required status without leaking identity",
+    { afterRefresh, seenRefreshCalls });
+    check((await home.refreshGatewayStatus({ principal: "stranger@example.invalid", exp: browser().exp })).kind
+        === "refused", "refreshGatewayStatus needs the Home allowlist");
+    check((await home.refreshGatewayStatus(browser())).status === 200, "refreshGatewayStatus succeeds for allowlisted browser");
     console.log("e2e: gateway status " + JSON.stringify(status));
 }
 
