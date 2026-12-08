@@ -56,7 +56,7 @@ use plakous::xai::{
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::codemode::{CellJournal, NestedTool};
+use crate::codemode::CellJournal;
 use crate::database::DoDatabase;
 use crate::gateway::GatewayBindingTransport;
 use crate::runner::RunnerConfig;
@@ -532,7 +532,10 @@ async fn configure(
     for registration in
         topology::topology_registrations(&binding.tools, topology).map_err(refused)?
     {
-        nested.push(NestedTool::topology(registration.definition(), topology));
+        nested.push(crate::codemode::topology_tool(
+            registration.definition(),
+            topology,
+        ));
         tools.register(registration).map_err(refused)?;
     }
     // Root lines may read the home's session history; spawned children stay

@@ -40,7 +40,9 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 # The in-process Code Mode engines (`plakous::codemode`): djs for JavaScript and
 # TypeScript, micro-monty for Python. Pure Rust, `wasm32-unknown-unknown`
 # compatible, with durable suspend and resume of a cell waiting on tool calls.
-codemode = ["dep:djs-core", "dep:djs-prelude", "dep:micro-monty", "dep:thiserror"]
+# `code_mode_registrations` packages them as the durable `code_js` and
+# `code_py` tools over an embedder's nested tools and suspended-cell store.
+codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:thiserror"]
 # Code Mode and JavaScript cells on the in-process engines; Python is
 # selected explicitly by composition-python. Neither carries credential,
 # subscription, or HTTP machinery.
@@ -117,6 +119,7 @@ all-features = true
 [dependencies]
 base64 = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["std"], optional = true }
+getrandom = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4"], optional = true }
 plakous-providers = { workspace = true, optional = true }

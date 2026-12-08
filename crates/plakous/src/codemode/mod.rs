@@ -14,9 +14,13 @@
 //! with [`Cell::restore`], and given the results there: the durable form a
 //! Durable Object keeps across slow tool calls. [`run_to_completion`] answers
 //! every request at once for hosts whose tools finish synchronously.
+//!
+//! [`code_mode_registrations`] packages both engines as the durable `code_js`
+//! and `code_py` tools over an embedder's nested tools and [`CellStore`].
 
 #![forbid(unsafe_code)]
 
+mod executor;
 mod javascript;
 mod python;
 mod suspend;
@@ -30,6 +34,10 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+pub use executor::{
+    CellStore, CellStoreError, CodeModeToolOptions, MemoryCellStore, NestedCall, NestedCallFuture,
+    NestedCallSite, NestedTool, code_mode_registrations,
+};
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
 pub use python::{PythonBinding, PythonBootstrap, PythonInput, PythonSession};
 pub use suspend::SuspendedCell;
