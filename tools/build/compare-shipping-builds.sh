@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Report only; two clean detached checkouts and separate Cargo homes and targets.
+# Report only: builds plak-gateway and plak-runner twice, from two clean detached
+# checkouts with separate Cargo homes and targets, and compares the manifests.
 set -euo pipefail
 if [[ $# != 1 || -z "$1" || "$1" == --help ]]; then
   echo "usage: $0 NEW_EVIDENCE_DIRECTORY"
@@ -37,9 +38,9 @@ trap 'exit 1' HUP INT TERM
 git worktree add --detach "$first" "$revision" >&2
 git worktree add --detach "$second" "$revision" >&2
 export CARGO_INCREMENTAL=0
-A="$(CARGO_HOME="$cargo_a" CARGO_TARGET_DIR="$evidence/target-a" bash "$first/tools/build/build-plakd.sh" --offline --artifacts)"
+A="$(CARGO_HOME="$cargo_a" CARGO_TARGET_DIR="$evidence/target-a" bash "$first/tools/build/shipping-artifacts.sh" --offline)"
 cp "$A/manifest.json" "$evidence/manifest-a.json"
-B="$(CARGO_HOME="$cargo_b" CARGO_TARGET_DIR="$evidence/target-b" bash "$second/tools/build/build-plakd.sh" --offline --artifacts)"
+B="$(CARGO_HOME="$cargo_b" CARGO_TARGET_DIR="$evidence/target-b" bash "$second/tools/build/shipping-artifacts.sh" --offline)"
 cp "$B/manifest.json" "$evidence/manifest-b.json"
 python3 - "$repo/tools/build" "$A" "$B" "$first" "$second" <<'PY'
 import json

@@ -1,4 +1,4 @@
-"""Emit a closed manifest for shipping builds."""
+"""Emit a closed manifest for the shipping executables, plak-gateway and plak-runner."""
 
 import argparse
 import hashlib
@@ -11,13 +11,12 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-NAMES = ("plakd",)
+NAMES = ("plak-gateway", "plak-runner")
 HEX = r"[0-9a-f]"
 REVISION = rf"(?:{HEX}{{40}}|{HEX}{{64}})"
 SHA256 = rf"{HEX}{{64}}"
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?"
 TRIPLE = r"[a-z0-9_]+(?:-[a-z0-9_]+){2,3}"
-STATE_KEY = r"r[0-9]+\.e[0-9]+\.p[0-9]+(?:\.t[0-9]+)?"
 
 
 def canonical(data):
@@ -59,40 +58,6 @@ def positive(value, field):
     require(type(value) is int and value > 0, f"invalid {field}")
 
 
-def versions(values, field):
-    require(isinstance(values, list) and values, f"missing {field} versions")
-    for value in values:
-        positive(value, field)
-    require(values == sorted(set(values)), f"{field} versions must be sorted and unique")
-
-
-def validate_build_info(info):
-    names = "export flavor gateway omitted_features product_version revision runner state_key test_hooks wire"
-    if isinstance(info, dict) and "binary_id" in info:
-        names += " binary_id"
-        matches(info["binary_id"], rf"{HEX}{{12}}", "binary id")
-    fields(info, names)
-    require(info["flavor"] == "release", "expected plain release build")
-    require(info["test_hooks"] is False, "shipping artifacts must not include test hooks")
-    require(info["omitted_features"] == [], "shipping artifacts must not omit product features")
-    matches(info["revision"], REVISION, "revision")
-    matches(info["product_version"], VERSION, "product version")
-    matches(info["state_key"], STATE_KEY, "state key")
-    fields(info["export"], "read write")
-    versions(info["export"]["read"], "export read")
-    positive(info["export"]["write"], "export write")
-    require(info["export"]["write"] in info["export"]["read"], "written export is not readable")
-    fields(info["wire"], "number schema_pin")
-    positive(info["wire"]["number"], "wire number")
-    matches(info["wire"]["schema_pin"], SHA256, "wire schema pin")
-    fields(info["runner"], "protocol retention")
-    positive(info["runner"]["protocol"], "runner protocol")
-    for label, facts in (("gateway", info["gateway"]), ("retention", info["runner"]["retention"])):
-        fields(facts, "served spoken")
-        for direction in ("served", "spoken"):
-            versions(facts[direction], f"{label} {direction}")
-
-
 def validate_toolchain(toolchain):
     fields(toolchain, "cargo rustc")
     fields(toolchain["rustc"], "release commit_hash host llvm_version")
@@ -112,12 +77,12 @@ def snapshot_id(files):
 def validate_manifest(data):
     fields(
         data,
-        "schema revision platform flavor product_version lock_sha256 toolchain files snapshot_id build_info",
+        "schema revision platform flavor product_version lock_sha256 toolchain files snapshot_id",
     )
-    require(type(data["schema"]) is int and data["schema"] == 1, "unknown manifest schema")
-    validate_build_info(data["build_info"])
-    for key in ("flavor", "revision", "product_version"):
-        require(data[key] == data["build_info"][key], f"manifest and build-info {key} differ")
+    require(type(data["schema"]) is int and data["schema"] == 2, "unknown manifest schema")
+    require(data["flavor"] == "release", "expected plain release build")
+    matches(data["revision"], REVISION, "revision")
+    matches(data["product_version"], VERSION, "product version")
     matches(data["platform"], TRIPLE, "platform")
     matches(data["lock_sha256"], SHA256, "lock digest")
     validate_toolchain(data["toolchain"])
@@ -127,11 +92,6 @@ def validate_manifest(data):
         positive(facts["length"], f"{name} length")
         matches(facts["sha256"], SHA256, f"{name} digest")
         require(facts["display_id"] == facts["sha256"][:12], f"{name} display id differs")
-    if "binary_id" in data["build_info"]:
-        require(
-            data["build_info"]["binary_id"] == data["files"]["plakd"]["display_id"],
-            "build-info binary id differs",
-        )
     require(data["snapshot_id"] == snapshot_id(data["files"]), "snapshot id differs")
 
 
@@ -175,14 +135,17 @@ def check_paths(directory, forbidden):
                 )
 
 
-def build_info(plakd):
-    return read_canonical(subprocess.check_output([plakd, "version", "--build-info"]))
+def check_versions(directory, product_version):
+    """Each executable reports this workspace's version: `<name> <version>`."""
+    for name in NAMES:
+        reported = subprocess.check_output([directory / name, "--version"], text=True).strip()
+        require(reported == f"{name} {product_version}", f"{name} reports {reported!r}")
 
 
-def make_manifest(directory, platform, revision, product_version, lock_sha256, toolchain, info):
+def make_manifest(directory, platform, revision, product_version, lock_sha256, toolchain):
     files = {name: file_facts(directory / name) for name in NAMES}
     document = {
-        "schema": 1,
+        "schema": 2,
         "revision": revision,
         "platform": platform,
         "flavor": "release",
@@ -191,7 +154,6 @@ def make_manifest(directory, platform, revision, product_version, lock_sha256, t
         "toolchain": toolchain,
         "files": files,
         "snapshot_id": snapshot_id(files),
-        "build_info": info,
     }
     validate_manifest(document)
     return document
@@ -204,14 +166,9 @@ def emit(directory, platform, revision, cargo_home, target):
     product_version = tomllib.loads((repo / "Cargo.toml").read_text())["workspace"]["package"][
         "version"
     ]
+    check_versions(directory, product_version)
     document = make_manifest(
-        directory,
-        platform,
-        revision,
-        product_version,
-        lock,
-        collect_toolchain(),
-        build_info(directory / "plakd"),
+        directory, platform, revision, product_version, lock, collect_toolchain()
     )
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as pending:
         path = Path(pending.name)

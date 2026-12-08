@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from tests.tooling.shipping_fixture import LINUX, REVISION, copy_emitter, executable
+from tests.tooling.shipping_fixture import LINUX, REVISION
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -149,8 +149,6 @@ class BuildPlakTests(unittest.TestCase):
             shutil.copy(ROOT / "tools/build/build-plakd.sh", repo / "tools/build/build-plakd.sh")
             (repo / "tools/musl").mkdir()
             shutil.copy(ROOT / "tools/musl/musl-toolchain.sh", repo / "tools/musl")
-            shutil.copy(ROOT / "install.sh", repo / "install.sh")
-            copy_emitter(repo)
             log = base / "calls.log"
             (repo / "tools/build/check-artifact-linkage.py").write_text(
                 f"import sys\nopen({str(log)!r}, 'a').write('linkage ' + sys.argv[1] + '\\n')\n"
@@ -178,10 +176,10 @@ class BuildPlakTests(unittest.TestCase):
                 (fake / name).chmod(0o755)
             # Fake cargo: record the invocation and write plakd with bytes
             # that depend on the build arguments.
-            probe = executable().replace(
-                '  *) exit 2 ;;',
-                f"""  "snapshot install "*) printf 'delegate %s\\n' "$*" >>{log} ;;
-  *) exit 2 ;;""",
+            probe = (
+                f'#!/bin/sh\ncase "$*" in\n'
+                f'  "snapshot install "*) printf \'delegate %s\\n\' "$*" >>{log} ;;\n'
+                "  *) exit 2 ;;\nesac\n"
             )
             (fake / "cargo").write_text(f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -237,7 +235,7 @@ fi
                     check=False,
                 )
 
-            for mode in ("--install", "--artifacts"):
+            for mode in ("--install",):
                 for overrides, message in (
                     ({"FAKE_DIRTY": "?? untracked"}, "not clean"),
                     ({"RUSTFLAGS": ""}, "not RUSTFLAGS"),
@@ -247,10 +245,6 @@ fi
                     self.assertIn(message, result.stderr)
                     self.assertEqual(log.read_text(), "")
                     self.assertFalse(lib.exists())
-            result = run("--artifacts", CARGO_BUILD_TARGET=gnu)
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn(f"Linux --artifacts requires {LINUX}", result.stderr)
-            self.assertEqual(log.read_text(), "")
             result = run("--install", PLAK_SOURCE_REVISION="spoofed")
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = base / "target" / gnu / "release"
@@ -267,31 +261,18 @@ fi
             self.assertIn("# stripped", (raw / "stripped/plakd").read_text())
             self.assertEqual(
                 sorted(path.name for path in (raw / "stripped").iterdir()),
-                ["manifest.json", "plakd"],
+                ["plakd"],
             )
             self.assertFalse(lib.exists())
 
-            result = run("--artifacts")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            shipping_dir = base / "target" / LINUX / "release/stripped"
-            self.assertEqual(result.stdout.strip(), str(shipping_dir))
-            self.assertNotIn("--features", log.read_text())
-            self.assertNotIn("delegate ", log.read_text())
-            for path in (repo, base / "cargo-home"):
-                with self.subTest(leaked_path=path):
-                    refused = run("--artifacts", FAKE_LEAK_FILE="plakd", FAKE_LEAK_PATH=str(path))
-                    self.assertEqual(refused.returncode, 1, refused.stderr)
-                    self.assertIn("plakd contains a physical build path", refused.stderr)
-                    self.assertIn(os.fsencode(path), (shipping_dir / "plakd").read_bytes())
-                    self.assertFalse((shipping_dir / "manifest.json").exists())
+            self.assertEqual(run("--artifacts").returncode, 2)
 
             checker = repo / "tools/build/check-artifact-linkage.py"
             checker_source = checker.read_text()
             checker.write_text(checker_source + "raise SystemExit(2)\n")
-            result = run("--artifacts")
+            result = run("--install")
             self.assertEqual(result.returncode, 2)
             self.assertNotIn("strip ", log.read_text())
-            self.assertEqual(result.stdout, "")
             checker.write_text(checker_source)
 
             # The unpublished maintainer build uses the same native entry point.

@@ -11,8 +11,9 @@
 # Install modes write an immutable snapshot and point PATH at it:
 #   --install             plain release, under the release snapshot root
 #   --install-maintainer  maintainer profile, under the maintainer snapshot root
-#   --artifacts           verified stripped release files and manifest; prints the directory
-# The modes are exclusive. Additive flags, not with install, artifacts or profiling:
+# Release shipping artifacts are plak-gateway and plak-runner, built by
+# tools/build/shipping-artifacts.sh.
+# The modes are exclusive. Additive flags, not with install or profiling:
 #   --features LIST  replace the plakd feature set
 #   --plakd-only     no linkage check
 #   --offline        pass Cargo --offline (any mode)
@@ -23,18 +24,17 @@ cd "$repo_root"
 profile=debug
 snapshot_flavor=
 plak_features=(--features plakd/maintainer)
-artifacts_only=
 install=
 mode=
 plak_only=0
 features_set=0
 offline=()
 usage() {
-  echo "usage: $0 [--offline] [--features LIST] [--plakd-only] [--release|--maintainer|--profiling|--install|--install-maintainer|--artifacts]" >&2
+  echo "usage: $0 [--offline] [--features LIST] [--plakd-only] [--release|--maintainer|--profiling|--install|--install-maintainer]" >&2
 }
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --release|--maintainer|--profiling|--install|--install-maintainer|--artifacts)
+    --release|--maintainer|--profiling|--install|--install-maintainer)
       if [[ -n "$mode" ]]; then
         usage
         exit 2
@@ -62,7 +62,7 @@ done
 # Install and profiling keep their own feature sets. --plakd-only cannot install.
 if [[ "$features_set" == 1 || "$plak_only" == 1 ]]; then
   case "$mode" in
-    --install|--install-maintainer|--artifacts|--profiling)
+    --install|--install-maintainer|--profiling)
       usage
       exit 2
       ;;
@@ -86,11 +86,6 @@ case "$mode" in
     profile=maintainer
     snapshot_flavor=maintainer
     install=1
-    ;;
-  --artifacts)
-    profile=release
-    plak_features=()
-    artifacts_only=1
     ;;
   "") ;;
 esac
@@ -129,7 +124,7 @@ clean_revision() {
   printf '%s\n' "$revision"
 }
 shipping=
-if [[ "$mode" == --install || "$mode" == --artifacts ]]; then
+if [[ "$mode" == --install ]]; then
   shipping=1
   if [[ "${RUSTFLAGS+x}" ]]; then
     echo "build-plakd: pass extra rustc flags in CARGO_ENCODED_RUSTFLAGS, not RUSTFLAGS" >&2
@@ -137,13 +132,6 @@ if [[ "$mode" == --install || "$mode" == --artifacts ]]; then
   fi
   PLAK_SOURCE_REVISION="$(clean_revision)"
   export PLAK_SOURCE_REVISION
-  if [[ -n "$artifacts_only" && "$(uname -s)" == Linux ]]; then
-    if [[ "${CARGO_BUILD_TARGET:-x86_64-unknown-linux-musl}" != x86_64-unknown-linux-musl ]]; then
-      echo "build-plakd: Linux --artifacts requires x86_64-unknown-linux-musl" >&2
-      exit 2
-    fi
-    source tools/musl/musl-toolchain.sh
-  fi
   # An explicit target applies Rust flags to shipping code, not host build
   # scripts and proc macros. Keep Cargo's native target when not overridden.
   rustc_facts="$(rustc -vV)"
@@ -190,12 +178,11 @@ if [[ "$plak_only" == 1 ]]; then
 fi
 
 # Inspect raw symbols on both ELF and Mach-O for the retired QuickJS engine.
-# Report on stderr: --artifacts prints only the output directory on stdout.
 python3 tools/build/check-artifact-linkage.py "$output_dir" >&2
 if [[ "$profile" == debug ]]; then
   echo "build-plakd: debug binary (slower startup); daily PATH CLI is just install release or just install maintainer" >&2
 fi
-if [[ -z "$install" && -z "$artifacts_only" ]]; then
+if [[ -z "$install" ]]; then
   exit 0
 fi
 if [[ "$profile" == release ]]; then
@@ -212,11 +199,6 @@ if [[ -n "$shipping" ]]; then
     echo "build-plakd: HEAD changed during the shipping build" >&2
     exit 2
   fi
-  python3 tools/build/artifact_manifest.py emit "$output_dir" "$triple" "$revision" "$cargo_home" "$target_dir"
-fi
-if [[ -n "$artifacts_only" ]]; then
-  printf '%s\n' "$output_dir"
-  exit 0
 fi
 
 exec "$bin" snapshot install --from "$output_dir" --source-build "$target_dir" --flavor "$snapshot_flavor"

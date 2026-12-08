@@ -1,7 +1,7 @@
-"""Release tarballs, the release build script and install.sh.
+"""Release tarballs, the release build scripts and install.sh.
 
 The suite does not compile Rust. One test reads the locked offline `cargo tree`
-closure of the release build; nothing here uses the network.
+closures of the release builds; nothing here uses the network.
 
 install.sh runs under /bin/sh against a local HTTP server laid out like GitHub
 Releases, with `uname` and `gh` stubbed so the selected triple and the
@@ -37,7 +37,7 @@ import release_tarball  # noqa: E402
 VERSION = "0.0.2"
 LINUX = "x86_64-unknown-linux-musl"
 DARWIN = "aarch64-apple-darwin"
-EXECUTABLES = ("plakd",)
+EXECUTABLES = ("plak-gateway", "plak-runner")
 
 
 def sha(data: bytes) -> str:
@@ -45,14 +45,7 @@ def sha(data: bytes) -> str:
 
 
 def executable_bytes(name: str, tag: str = "one") -> bytes:
-    return (
-        f"#!/bin/sh\n# {name} {tag}\n"
-        'test "$1 $2 $3" = "snapshot install --release-download" || exit 2\n'
-        'test "$4" = "--from" && test -f "$5/manifest.json" || exit 2\n'
-        'test "$#" -eq 5 || exit 2\n'
-        'printf "%s\\n" "$@" >"$FAKE_INSTALL_LOG"\n'
-        'printf "%s\\n" "$HOME/delegated-snapshot"\n'
-    ).encode()
+    return f'#!/bin/sh\necho "{name} {tag}"\n'.encode()
 
 
 def write_executables(directory: pathlib.Path, tag: str = "one") -> None:
@@ -64,7 +57,8 @@ def write_executables(directory: pathlib.Path, tag: str = "one") -> None:
 
 
 def fake_metadata(base: pathlib.Path) -> dict:
-    """plakd -> (vendored protocol, registry `left`); `left` -> `deep`.
+    """plak-gateway -> (plakous, vendored protocol); plak-runner -> registry
+    `left`; `left` -> `deep`.
 
     `testonly` is a dev edge and `buildonly` is a build edge; neither is linked.
     """
@@ -90,7 +84,8 @@ def fake_metadata(base: pathlib.Path) -> dict:
 
     registry = "registry+https://github.com/rust-lang/crates.io-index"
     packages = [
-        package("plakd", base / "ws/bin/plakd", None, "MIT", {"LICENSE": "ours"}),
+        package("plak-gateway", base / "ws/bin/plak-gateway", None, "MIT", {"LICENSE": "ours"}),
+        package("plak-runner", base / "ws/bin/plak-runner", None, "MIT", {"LICENSE": "ours"}),
         package(
             "plakous",
             base / "ws/crates/plakous",
@@ -130,13 +125,13 @@ def fake_metadata(base: pathlib.Path) -> dict:
 
     nodes = [
         node(
-            "plakd-id",
+            "plak-gateway-id",
             ("plakous-id", normal),
             ("vendored-protocol-id", normal),
-            ("left-id", normal),
             ("testonly-id", [{"kind": "dev", "target": None}]),
             ("buildonly-id", [{"kind": "build", "target": None}]),
         ),
+        node("plak-runner-id", ("left-id", normal)),
         node("plakous-id"),
         node("vendored-protocol-id"),
         node("left-id", ("deep-id", normal)),
@@ -145,7 +140,8 @@ def fake_metadata(base: pathlib.Path) -> dict:
         node("buildonly-id"),
     ]
     members = [
-        "plakd-id",
+        "plak-gateway-id",
+        "plak-runner-id",
         "plakous-id",
         "vendored-protocol-id",
     ]
@@ -208,11 +204,11 @@ class ReleaseTarballTests(unittest.TestCase):
 
     def test_tarball_layout_licenses_and_determinism(self) -> None:
         out = make_release(self.base)
-        tarball = out / f"plakd-{VERSION}-{LINUX}.tar.gz"
+        tarball = out / f"plak-{VERSION}-{LINUX}.tar.gz"
         first = tarball.read_bytes()
         make_release(self.base)
         self.assertEqual(tarball.read_bytes(), first)
-        stem = f"plakd-{VERSION}-{LINUX}"
+        stem = f"plak-{VERSION}-{LINUX}"
         with tarfile.open(tarball) as archive:
             members = {member.name: member for member in archive.getmembers()}
             self.assertEqual(
@@ -222,7 +218,8 @@ class ReleaseTarballTests(unittest.TestCase):
                         stem,
                         f"{stem}/LICENSE",
                         f"{stem}/THIRD-PARTY",
-                        f"{stem}/plakd",
+                        f"{stem}/plak-gateway",
+                        f"{stem}/plak-runner",
                         f"{stem}/manifest.json",
                         f"{stem}/licenses",
                         f"{stem}/licenses/deep-1.0.0",
@@ -271,7 +268,7 @@ class ReleaseTarballTests(unittest.TestCase):
         self.assertIn("left 1.0.0  MIT OR Apache-2.0  https://example.invalid/left", third_party)
         self.assertIn("plakous 1.0.0  MIT AND Apache-2.0", third_party)
         self.assertEqual(
-            (out / "SHA256SUMS").read_text(), f"{sha(first)}  plakd-{VERSION}-{LINUX}.tar.gz\n"
+            (out / "SHA256SUMS").read_text(), f"{sha(first)}  plak-{VERSION}-{LINUX}.tar.gz\n"
         )
 
     def test_sums_cover_every_tarball_and_wire_schema_in_the_directory(self) -> None:
@@ -280,9 +277,9 @@ class ReleaseTarballTests(unittest.TestCase):
         names = [line.split()[1] for line in (out / "SHA256SUMS").read_text().splitlines()]
         self.assertEqual(
             names,
-            [f"plakd-{VERSION}-aarch64-apple-darwin.tar.gz", f"plakd-{VERSION}-{LINUX}.tar.gz"],
+            [f"plak-{VERSION}-aarch64-apple-darwin.tar.gz", f"plak-{VERSION}-{LINUX}.tar.gz"],
         )
-        schema = out / f"plakd-{VERSION}-{LINUX}-wire-schema.json"
+        schema = out / f"plak-{VERSION}-{LINUX}-wire-schema.json"
         schema.write_text('{"wire_version":9,"binary_id":"release-fixture"}\n')
         release_tarball.write_sums(out)
         sums = (out / "SHA256SUMS").read_text()
@@ -300,10 +297,13 @@ class ReleaseTarballTests(unittest.TestCase):
         artifacts = self.base / "artifacts"
         write_executables(artifacts)
         metadata = fake_metadata(self.base / "meta")
-        (artifacts / "plakd").write_bytes(elf(False))
+        for name in EXECUTABLES:
+            (artifacts / name).write_bytes(elf(False))
         release_tarball.pack(VERSION, LINUX, artifacts, self.base / "ok", 0, metadata, static=True)
-        (artifacts / "plakd").write_bytes(elf(True))
-        with self.assertRaisesRegex(release_tarball.ReleaseError, "plakd: dynamically linked"):
+        (artifacts / "plak-runner").write_bytes(elf(True))
+        with self.assertRaisesRegex(
+            release_tarball.ReleaseError, "plak-runner: dynamically linked"
+        ):
             release_tarball.pack(
                 VERSION, LINUX, artifacts, self.base / "no", 0, metadata, static=True
             )
@@ -312,7 +312,7 @@ class ReleaseTarballTests(unittest.TestCase):
     def test_tree_lines_keep_name_and_version_and_drop_suffixes(self) -> None:
         text = "\n".join(
             [
-                "plakd v0.0.2 (/tmp/plakd)",
+                "plak-gateway v0.0.2 (/tmp/plak-gateway)",
                 "serde v1.0.229",
                 "serde v1.0.229 (*)",
                 "clap_derive v4.6.7 (proc-macro)",
@@ -324,7 +324,7 @@ class ReleaseTarballTests(unittest.TestCase):
         self.assertEqual(
             release_tarball.parse_tree_packages(text),
             {
-                ("plakd", "0.0.2"),
+                ("plak-gateway", "0.0.2"),
                 ("serde", "1.0.229"),
                 ("clap_derive", "4.6.7"),
                 ("toml", "1.1.8+spec-1.1.0"),
@@ -355,14 +355,15 @@ class ReleaseTarballTests(unittest.TestCase):
             )
             metadata["resolve"]["nodes"].append({"id": f"{name}-id", "deps": []})
             for node in metadata["resolve"]["nodes"]:
-                if node["id"] == "plakd-id":
+                if node["id"] == "plak-gateway-id":
                     node["deps"].append(
                         {"pkg": f"{name}-id", "dep_kinds": [{"kind": None, "target": None}]}
                     )
         unified = [package["name"] for package in release_tarball.third_party(metadata)]
         self.assertEqual(unified, ["deep", "gix", "jj-lib", "left", "plakous", "vendored-protocol"])
         linked = {
-            ("plakd", "1.0.0"),
+            ("plak-gateway", "1.0.0"),
+            ("plak-runner", "1.0.0"),
             ("plakous", "1.0.0"),
             ("vendored-protocol", "1.0.0"),
             ("left", "1.0.0"),
@@ -381,6 +382,7 @@ class ReleaseTarballTests(unittest.TestCase):
             release_tarball.release_tree_command(DARWIN, packages)
             for packages in release_tarball.RELEASE_RESOLUTIONS
         ]
+        # One Cargo resolution per executable, as shipping-artifacts.sh builds them.
         self.assertEqual(
             commands,
             [
@@ -400,8 +402,9 @@ class ReleaseTarballTests(unittest.TestCase):
                     "-f",
                     "{p}",
                     "-p",
-                    "plakd",
-                ],
+                    name,
+                ]
+                for name in ("plak-gateway", "plak-runner")
             ],
         )
         for command in commands:
@@ -460,7 +463,6 @@ class InstallScriptTests(unittest.TestCase):
         self.stubs = self.base / "stubs"
         self.stubs.mkdir()
         self.gh_log = self.base / "gh.log"
-        self.install_log = self.base / "installer.log"
         self.stub(
             "uname",
             'case "$1" in -s) echo "${FAKE_OS:-Linux}" ;; -m) echo "${FAKE_ARCH:-x86_64}" ;; esac',
@@ -476,10 +478,22 @@ class InstallScriptTests(unittest.TestCase):
             HOME=str(self.home),
             PLAK_RELEASE_BASE=self.server.url,
             TMPDIR=str(self.base),
-            FAKE_INSTALL_LOG=str(self.install_log),
             PATH=f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
         )
-        self.lib = self.home / ".local/lib/plak"
+        self.lib = self.home / ".local/lib/plak/release"
+        self.bin = self.home / ".local/bin"
+
+    def assert_installed(self, triple: str, tag: str) -> None:
+        directory = self.lib / f"{VERSION}-{triple}"
+        self.assertEqual(
+            sorted(path.name for path in directory.iterdir()), ["manifest.json", *EXECUTABLES]
+        )
+        self.assertEqual(sorted(path.name for path in self.bin.iterdir()), list(EXECUTABLES))
+        for name in EXECUTABLES:
+            link = self.bin / name
+            self.assertEqual(os.readlink(link), str(directory / name))
+            ran = subprocess.run([link], capture_output=True, text=True, check=True)
+            self.assertEqual(ran.stdout, f"{name} {tag}\n")
 
     def stub(self, name: str, body: str) -> None:
         path = self.stubs / name
@@ -508,29 +522,38 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no entry", result.stderr)
         self.assertFalse((self.home / ".local").exists())
-        self.assertFalse(self.install_log.exists())
 
-    def test_latest_install_delegates_to_the_checked_artifact(self) -> None:
+    def test_latest_install_unpacks_the_checked_release_and_links_both_executables(self) -> None:
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("attestation not checked", result.stderr)
-        verb, mode, release, source_flag, directory = self.install_log.read_text().splitlines()
-        self.assertEqual((verb, mode, release), ("snapshot", "install", "--release-download"))
-        self.assertEqual(source_flag, "--from")
-        self.assertTrue(directory.endswith(f"plakd-{VERSION}-{LINUX}"))
+        self.assert_installed(LINUX, "one")
+        # Reinstalling a rebuilt release replaces its directory whole.
+        make_release(self.base, LINUX, "two")
+        result = self.install(PLAK_VERSION=f"v{VERSION}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed(LINUX, "two")
+        self.assertEqual([path.name for path in self.lib.iterdir()], [f"{VERSION}-{LINUX}"])
 
-    def test_older_archive_names_the_matching_tagged_installer(self) -> None:
-        stem = f"plakd-{VERSION}-{LINUX}"
-        bundle = self.release / f"{stem}.tar.gz"
-        with tarfile.open(bundle, "w:gz") as archive:
-            for name in EXECUTABLES:
+    def test_a_release_lacking_an_executable_installs_nothing(self) -> None:
+        stem = f"plak-{VERSION}-{LINUX}"
+        with tarfile.open(self.release / f"{stem}.tar.gz", "w:gz") as archive:
+            for name in ("plak-gateway", "manifest.json"):
                 archive.add(self.base / f"artifacts-{LINUX}-one" / name, arcname=f"{stem}/{name}")
         release_tarball.write_sums(self.release)
         result = self.install()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("requires v0.0.5 or newer", result.stderr)
+        self.assertIn("cannot extract the release executables", result.stderr)
+        self.assertFalse((self.home / ".local").exists())
+
+    def test_a_plakd_release_names_its_own_tagged_installer(self) -> None:
+        for path in self.release.iterdir():
+            path.unlink()
+        (self.release / "SHA256SUMS").write_text(f"{'0' * 64}  plakd-{VERSION}-{LINUX}.tar.gz\n")
+        result = self.install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"release v{VERSION} ships plakd", result.stderr)
         self.assertIn(f"/v{VERSION}/install.sh", result.stderr)
-        self.assertFalse(self.install_log.exists())
         self.assertFalse((self.home / ".local").exists())
 
     def test_signed_in_gh_verifies_the_attestation(self) -> None:
@@ -538,14 +561,13 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("attestation verification failed", result.stderr)
         self.assertFalse((self.home / ".local").exists())
-        self.assertFalse(self.install_log.exists())
         self.gh_log.write_text("")
         result = self.install(FAKE_GH="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("attestation verified", result.stderr)
         verify = self.gh_log.read_text().splitlines()[-1].split()
         self.assertEqual(verify[:2], ["attestation", "verify"])
-        self.assertTrue(verify[2].endswith(f"plakd-{VERSION}-{LINUX}.tar.gz"))
+        self.assertTrue(verify[2].endswith(f"plak-{VERSION}-{LINUX}.tar.gz"))
         self.assertEqual(verify[3:], ["--repo", "N0xMare/plak"])
         self.gh_log.write_text("")
         result = self.install(FAKE_GH="1", PLAK_SKIP_ATTESTATION="1")
@@ -568,7 +590,7 @@ class InstallScriptTests(unittest.TestCase):
         self.stub("sysctl", "echo 1")  # an x86_64 shell under Rosetta
         result = self.install(FAKE_OS="Darwin", FAKE_ARCH="x86_64")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.install_log.read_text().endswith(f"plakd-{VERSION}-{DARWIN}\n"))
+        self.assert_installed(DARWIN, "mac")
 
 
 class PinInstallerTests(unittest.TestCase):
@@ -601,7 +623,7 @@ class PackageReleaseTests(unittest.TestCase):
         for path in (
             "tools/release/package-release.sh",
             "tools/release/release_tarball.py",
-            "tools/build/build-plakd.sh",
+            "tools/build/shipping-artifacts.sh",
             "tools/musl/musl-toolchain.sh",
             "LICENSE",
         ):
@@ -617,7 +639,7 @@ class PackageReleaseTests(unittest.TestCase):
         self.log = self.base / "calls.log"
         self.metadata = self.base / "metadata.json"
         # Workspace unification adds jj-lib as a normal edge. The cargo tree
-        # stub below is the git-only closure and does not report it.
+        # stub below is each executable's own closure and does not report it.
         metadata = fake_metadata(self.base / "meta")
         directory = self.base / "meta" / "registry" / "jj-lib"
         directory.mkdir(parents=True)
@@ -636,7 +658,7 @@ class PackageReleaseTests(unittest.TestCase):
         )
         metadata["resolve"]["nodes"].append({"id": "jj-lib-id", "deps": []})
         for node in metadata["resolve"]["nodes"]:
-            if node["id"] == "plakd-id":
+            if node["id"] == "plak-runner-id":
                 node["deps"].append(
                     {"pkg": "jj-lib-id", "dep_kinds": [{"kind": None, "target": None}]}
                 )
@@ -658,9 +680,11 @@ class PackageReleaseTests(unittest.TestCase):
             'case "$1" in status) printf "%s" "${FAKE_DIRTY:-}" ;; '
             f'tag) echo "${{FAKE_TAG:-}}" ;; log) echo 1700000000 ;; rev-parse) echo {REVISION} ;; esac',
         )
-        schema_script = executable(VERSION)
-        writer = "".join(
-            f"printf %s {shlex.quote(schema_script if name == 'plakd' else '#!/bin/sh' + chr(10))} >\"$out/{name}\"; chmod 755 \"$out/{name}\"; "
+        # Each `cargo build -p <name>` writes that executable, which reports
+        # the workspace version as clap prints it.
+        writer = "; ".join(
+            f'[[ "$*" != *"-p {name} "* ]] || {{ printf %s {shlex.quote(executable(name, VERSION))} '
+            f'>"$out/{name}"; chmod 755 "$out/{name}"; }}'
             for name in EXECUTABLES
         )
         self.stub(
@@ -671,11 +695,14 @@ printf 'cargo %s target=%s flags=%s cflags=%s\\n' "$*" "$CARGO_BUILD_TARGET" \
 case "$1" in
   -V) echo 'cargo 1.100.0 (aaaaaaaaa 2026-11-09)' ;;
   metadata)
-    case "$*" in *--no-deps*) echo '{{"packages":[{{"name":"plakd","version":"{VERSION}"}}]}}' ;;
+    case "$*" in *--no-deps*) echo '{{"packages":[{{"name":"plak-gateway","version":"{VERSION}"}}]}}' ;;
       *) cat {self.metadata} ;; esac ;;
   tree)
-    printf '%s\\n' 'plakd v1.0.0' 'plakous v1.0.0' 'vendored-protocol v1.0.0' \\
-      'left v1.0.0' 'deep v1.0.0' ;;
+    case "$*" in
+      *"-p plak-gateway"*) printf '%s\\n' 'plak-gateway v1.0.0' 'plakous v1.0.0' 'vendored-protocol v1.0.0' ;;
+      *) printf '%s\\n' 'plak-runner v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
+    esac ;;
+  run) echo '{{"wire_version":14,"binary_id":null}}' ;;
   build) out="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release"; mkdir -p "$out"; {writer};;
 esac""",
         )
@@ -730,34 +757,44 @@ esac""",
                 result = self.run_script(FAKE_TAG=f"v{VERSION}", FAKE_OS=os_name, FAKE_ARCH=arch)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 dist = self.base / "target/release-dist"
-                tarball = dist / f"plakd-{VERSION}-{triple}.tar.gz"
+                tarball = dist / f"plak-{VERSION}-{triple}.tar.gz"
                 self.assertEqual(result.stdout.strip(), str(tarball))
-                schema = dist / f"plakd-{VERSION}-{triple}-wire-schema.json"
-                artifact_manifest = dist / f"plakd-{VERSION}-{triple}-manifest.json"
+                schema = dist / f"plak-{VERSION}-{triple}-wire-schema.json"
+                artifact_manifest = dist / f"plak-{VERSION}-{triple}-manifest.json"
                 self.assertEqual(json.loads(artifact_manifest.read_bytes())["platform"], triple)
-                self.assertEqual(json.loads(schema.read_text())["binary_id"], "release-fixture")
+                self.assertEqual(
+                    json.loads(schema.read_text()), {"wire_version": 14, "binary_id": None}
+                )
                 self.assertIn(
                     f"{hashlib.sha256(schema.read_bytes()).hexdigest()}  {schema.name}",
                     (dist / "SHA256SUMS").read_text(),
                 )
                 with tarfile.open(tarball) as archive:
                     self.assertEqual(
-                        archive.extractfile(f"plakd-{VERSION}-{triple}/manifest.json").read(),
+                        archive.extractfile(f"plak-{VERSION}-{triple}/manifest.json").read(),
                         artifact_manifest.read_bytes(),
                     )
                     third_party = (
-                        archive.extractfile(f"plakd-{VERSION}-{triple}/THIRD-PARTY").read().decode()
+                        archive.extractfile(f"plak-{VERSION}-{triple}/THIRD-PARTY").read().decode()
                     )
                 listed = [line.split()[0] for line in third_party.splitlines()[3:]]
                 self.assertEqual(listed, ["deep", "left", "plakous", "vendored-protocol"])
                 self.assertNotIn("jj-lib", third_party)
-                builds = [
-                    line
-                    for line in self.log.read_text().splitlines()
-                    if line.startswith("cargo build")
-                ]
-                self.assertEqual(len(builds), 1)
-                maps = (f"{self.base}=/cargo", f"{self.repo}=/plakd", f"{self.base}/target=/target")
+                calls = self.log.read_text().splitlines()
+                builds = [line for line in calls if line.startswith("cargo build")]
+                self.assertEqual(len(builds), 2)
+                for name, line in zip(EXECUTABLES, builds):
+                    self.assertIn(f"cargo build --locked -p {name} --profile release ", line)
+                # The schema emitter runs for the host, without the shipping target or flags.
+                (emitter,) = [line for line in calls if line.startswith("cargo run")]
+                self.assertIn("-p plakd-wire-types --bin plak-wire-schema target= flags= ", emitter)
+                with tarfile.open(tarball) as archive:
+                    for name in EXECUTABLES:
+                        packed = archive.extractfile(f"plak-{VERSION}-{triple}/{name}").read()
+                        self.assertEqual(packed.decode(), executable(name, VERSION))
+                manifest = json.loads(artifact_manifest.read_bytes())
+                self.assertEqual(sorted(manifest["files"]), list(EXECUTABLES))
+                maps = (f"{self.base}=/cargo", f"{self.repo}=/plak", f"{self.base}/target=/target")
                 maps = sorted(maps, key=lambda mapping: len(mapping.split("=")[0]))
                 rust = " ".join(f"--remap-path-prefix={m}" for m in maps)
                 c = " ".join(f"-ffile-prefix-map={m}" for m in maps)
@@ -795,7 +832,7 @@ esac""",
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.strip(),
-            str(self.base / f"target/release-dist/plakd-{VERSION}-rc.2-{LINUX}.tar.gz"),
+            str(self.base / f"target/release-dist/plak-{VERSION}-rc.2-{LINUX}.tar.gz"),
         )
         for tag, head_tag, message in (
             (f"v{VERSION}-rc.0", f"v{VERSION}-rc.0", "is neither"),

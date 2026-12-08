@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Pack built release executables into `plakd-<version>-<triple>.tar.gz`.
+"""Pack built release executables into `plak-<version>-<triple>.tar.gz`.
 
-The tarball holds one top-level directory `plakd-<version>-<triple>/` with the
-`plakd` executable, the shipping manifest, the repository `LICENSE`,
-`THIRD-PARTY` (third-party material that `plakd` reaches through normal
-dependency edges for the target), and `licenses/<name>-<version>/` with the
-license and NOTICE files those packages ship, vendored code included. The
-closure is the release build's, not the workspace-unified resolve: the same
-Cargo resolution as `tools/build/build-plakd.sh --artifacts` (`plakd` at its
-default features), from `cargo tree -e normal`, with each package's license
-and repository taken from `cargo metadata`. One workspace `cargo metadata` unifies member defaults and
-dev-dependencies into those edges, which pulls in jj-lib (and the gix family)
-and test-support that the git-only release does not link. The archive is
+The tarball holds one top-level directory `plak-<version>-<triple>/` with the
+`plak-gateway` and `plak-runner` executables, the shipping manifest, the
+repository `LICENSE`, `THIRD-PARTY` (third-party material either executable
+reaches through normal dependency edges for the target), and
+`licenses/<name>-<version>/` with the license and NOTICE files those packages
+ship, vendored code included. The closure is the release builds', not the
+workspace-unified resolve: the same Cargo resolutions as
+`tools/build/shipping-artifacts.sh` (each executable alone, at its default
+features), from `cargo tree -e normal`, with each package's license and
+repository taken from `cargo metadata`. One workspace `cargo metadata` unifies
+member features and dev-dependencies into those edges, which pulls in crates
+neither executable links. The archive is
 deterministic: sorted entries, fixed owner and modes, and one modification
 time (the release commit's).
 `SHA256SUMS` in the output directory is rewritten over every release tarball and wire schema
@@ -37,10 +38,10 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-EXECUTABLES = ("plakd",)
-ROOT_PACKAGES = ("plakd",)
-# One resolution, matching `build-plakd.sh --artifacts`; never the whole workspace.
-RELEASE_RESOLUTIONS = (ROOT_PACKAGES,)
+EXECUTABLES = ("plak-gateway", "plak-runner")
+ROOT_PACKAGES = EXECUTABLES
+# One resolution per executable, matching `shipping-artifacts.sh`; never the whole workspace.
+RELEASE_RESOLUTIONS = tuple((name,) for name in EXECUTABLES)
 LICENSE_FILE = re.compile(
     r"(^|[-_.])(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICENSE|THIRD[-_]PARTY)", re.I
 )
@@ -209,7 +210,7 @@ def license_files(package: dict) -> list[Path]:
 
 def third_party_text(triple: str, packages: list[dict]) -> str:
     lines = [
-        f"Packages carrying third-party material linked into plakd for {triple}.",
+        f"Packages carrying third-party material linked into plak-gateway or plak-runner for {triple}.",
         "License and NOTICE files each package ships are under licenses/<name>-<version>/.",
         "",
     ]
@@ -255,7 +256,7 @@ def pack(
         if static:
             require_static(path)
     packages = third_party(metadata, linked)
-    stem = f"plakd-{version}-{triple}"
+    stem = f"plak-{version}-{triple}"
     files: dict[str, tuple[bytes, int]] = {}
     for name in EXECUTABLES:
         files[name] = ((artifacts / name).read_bytes(), 0o755)
@@ -312,7 +313,7 @@ def pack(
 
 
 def write_sums(out: Path) -> None:
-    assets = sorted([*out.glob("plakd-*.tar.gz"), *out.glob("plakd-*-wire-schema.json")])
+    assets = sorted([*out.glob("plak-*.tar.gz"), *out.glob("plak-*-wire-schema.json")])
     (out / "SHA256SUMS").write_text("".join(f"{sha256(path)}  {path.name}\n" for path in assets))
 
 

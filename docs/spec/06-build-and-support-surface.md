@@ -356,13 +356,14 @@ Distribute `plakd` as a release artifact through the installer (§6.6).
 Package clean tagged revisions only (untagged is rehearsal). A numbered
 RC suffix names the archive, not the executable version. Linux artifacts
 are x86_64 musl without an ELF interpreter; a source GNU install is not
-shipping evidence. Package the `plakd` executable, closed manifest and
+shipping evidence. Package the `plak-gateway` and `plak-runner`
+executables, each built in its own Cargo resolution, a closed manifest and
 complete third-party notices/licenses. Deterministic archive metadata
-and target-specific exact wire schema plus checksums bind deployment
+and the wire schema plus checksums bind deployment
 facts; no negotiation. The manifest binds clean revision, release flavor,
 target, product/toolchain/lock identity, file lengths/digests and the
-snapshot id. Read-only build-info pins format identities; require no
-test hooks or omitted features, paths or ambient values. Refuse unknown
+snapshot id; each executable must report the product version. Require no
+paths or ambient values. Refuse unknown
 or inconsistent facts. Override builds do not prove reproducibility.
 
 `release.yml` is the only workflow: check, build both targets, attest
