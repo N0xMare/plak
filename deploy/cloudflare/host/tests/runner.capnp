@@ -42,6 +42,7 @@ const config :Workerd.Config = (
                 (name = "gateway.mjs", esModule = embed "gateway.mjs"),
                 (name = "binary-id.mjs", esModule = embed "binary-id.mjs"),
                 (name = "src/ingress.mjs", esModule = embed "src/ingress.mjs"),
+                (name = "src/access.mjs", esModule = embed "src/access.mjs"),
                 (name = "src/home.mjs", esModule = embed "src/home.mjs"),
                 (name = "src/wire.mjs", esModule = embed "src/wire.mjs"),
                 (name = "plakd_cloudflare.js", esModule = embed "plakd_cloudflare.js"),
@@ -57,7 +58,10 @@ const config :Workerd.Config = (
                 (name = "ACCESS_ISSUER", text = "https://fixture.cloudflareaccess.com"),
                 (name = "LINK_POLICY", text = "{\"/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-0000000000aa\":{\"audience\":\"a\",\"host\":\"h\",\"runner\":\"r\",\"generation\":1,\"hosted\":true}}"),
             ],
-            modules = [(name = "relay-worker.mjs", esModule = embed "relay-worker.mjs")],
+            modules = [
+                (name = "runner-link/src/worker.mjs", esModule = embed "relay-worker.mjs"),
+                (name = "host/src/access.mjs", esModule = embed "src/access.mjs"),
+            ],
         )),
         (name = "gateway", worker = (
             compatibilityDate = "2026-11-29",

@@ -18,14 +18,14 @@ const tasks = new AbortController();
 let child;
 let exited;
 
-function assertion(role, opts = {}) {
+function assertion(role, opts = {}, jose = {}) {
     const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
     const now = Math.floor(Date.now() / 1000);
     const claims = {
         iss: "https://fixture.cloudflareaccess.com", aud: ["test-audience"],
         type: "app", common_name: "test-" + role, exp: now + 120, iat: now, ...opts,
     };
-    const body = b64({ alg: "RS256", kid: "fixture" }) + "." + b64(claims);
+    const body = b64({ alg: "RS256", kid: "fixture", ...jose }) + "." + b64(claims);
     return body + "." + sign("RSA-SHA256", Buffer.from(body), key.privateKey).toString("base64url");
 }
 
@@ -103,6 +103,8 @@ async function run(port) {
     await event(connect("host", 1, assertion("runner")), "error");
     await event(connect("host", 1, assertion("host", { aud: ["wrong"] })), "error");
     await event(connect("host", 1, assertion("host", { aud: "wrong" })), "error");
+    await event(connect("host", 1, assertion("host", {}, { crit: ["exp"] })), "error");
+    await event(connect("host", 1, assertion("host", { nbf: Math.floor(Date.now() / 1000) + 90 })), "error");
     await event(connect("host", 1, assertion("host"), route.replace("test/", "other/")), "error");
     assert.equal((await reset(1, assertion("runner"))).status, 403);
 
@@ -119,7 +121,8 @@ async function run(port) {
     assert.equal((await hostedStatus("", {}, { method: "POST" })).status, 403, "presence is read-only");
 
     // Access signs a single audience as a string.
-    let [host, runner] = await pair(1, assertion("runner", { aud: "test-audience" }));
+    // A string audience and an `nbf` inside the clock leeway are accepted.
+    let [host, runner] = await pair(1, assertion("runner", { aud: "test-audience", nbf: Math.floor(Date.now() / 1000) + 10 }));
     // Inspection, pairing and qualification use the same no-replace hint.
     const busy = await new Promise((resolve, reject) => {
         const request = get("http://" + base + route + "?" +
@@ -284,23 +287,28 @@ async function run(port) {
 
 try {
     await copyFile(new URL("../src/worker.mjs", import.meta.url), join(tmp, "worker.mjs"));
+    await copyFile(new URL("../../host/src/access.mjs", import.meta.url), join(tmp, "access.mjs"));
     await copyFile(new URL("fixture.mjs", import.meta.url), join(tmp, "fixture.mjs"));
     await mkdir(join(tmp, "relay-state"));
-    await writeFile(join(tmp, "access.mjs"),
+    await writeFile(join(tmp, "certs.mjs"),
         'export default { fetch() { return Response.json(' + JSON.stringify({ keys: [jwk] }) + '); } };');
     await writeFile(join(tmp, "local.capnp"), `
 using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
     services = [
         (name = "relay", worker = (
-            compatibilityDate = "2026-11-29", globalOutbound = "access",
-            modules = [(name = "fixture.mjs", esModule = embed "fixture.mjs"), (name = "worker.mjs", esModule = embed "worker.mjs")],
+            compatibilityDate = "2026-11-29", globalOutbound = "certs",
+            modules = [
+                (name = "runner-link/src/fixture.mjs", esModule = embed "fixture.mjs"),
+                (name = "runner-link/src/worker.mjs", esModule = embed "worker.mjs"),
+                (name = "host/src/access.mjs", esModule = embed "access.mjs"),
+            ],
             bindings = [(name = "RUNNER_LINK", durableObjectNamespace = "RunnerLink"), (name = "ROUTE", text = "${route}")],
             durableObjectNamespaces = [(className = "RunnerLink", uniqueKey = "runner-link-test")],
             durableObjectStorage = (localDisk = "relay-state")
         )),
         (name = "relay-state", disk = (path = "relay-state", writable = true)),
-        (name = "access", worker = (compatibilityDate = "2026-11-29", modules = [(name = "access.mjs", esModule = embed "access.mjs")]))
+        (name = "certs", worker = (compatibilityDate = "2026-11-29", modules = [(name = "certs.mjs", esModule = embed "certs.mjs")]))
     ],
     sockets = [(name = "relay", address = "127.0.0.1:0", http = (), service = "relay")]
 );

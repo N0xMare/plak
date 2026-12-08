@@ -1,3 +1,5 @@
+import { verifyAccess } from "../../host/src/access.mjs";
+
 const ROUTE = /^\/v1\/([a-z0-9-]{1,63})\/([a-f0-9]{64})\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const ROLE = "plak-runner-role";
 const PROBE = "edge-probe-v1";
@@ -15,48 +17,12 @@ const CHANNEL_LIMIT = 256;
 const HOSTED_TTL = 15 * 60 * 1000;
 const WINDOW = 8;
 const CHUNK = 32 * 1024;
-const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 
-function decode(value) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error("bad Access assertion");
-    return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
-}
-
+// The hosted Worker owns the Access verifier; wrangler bundles it from there.
 async function assertAccess(request, env, actor, audience) {
-    const token = request.headers.get("cf-access-jwt-assertion");
-    if (!token || token.length > 8192) throw new Error("missing Access assertion");
-    const [header, payload, signature, rest] = token.split(".");
-    if (!signature || rest !== undefined) throw new Error("bad Access assertion");
-    const jose = JSON.parse(decoder.decode(decode(header)));
-    const claims = JSON.parse(decoder.decode(decode(payload)));
-    const issuer = env.ACCESS_ISSUER;
-    const now = Math.floor(Date.now() / 1000);
-    // Access issues a single audience as a string, several as an array.
-    const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
-    if (!/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)
-        || jose.alg !== "RS256" || typeof jose.kid !== "string" || jose.kid.length > 128
-        || claims.iss !== issuer || claims.type !== "app"
-        || !Array.isArray(audiences) || !audiences.includes(audience)
-        || claims.common_name !== actor
-        || !Number.isSafeInteger(claims.exp) || claims.exp <= now
-        || !Number.isSafeInteger(claims.iat) || claims.iat > now + 30
-        || (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now))) {
-        throw new Error("Access assertion scope refused");
-    }
-    const response = await fetch(issuer + "/cdn-cgi/access/certs", {
-        redirect: "manual", signal: AbortSignal.timeout(5000),
-        cf: { cacheEverything: true, cacheTtl: 60 },
-    });
-    if (!response.ok) throw new Error("Access verification unavailable");
-    const { keys } = await response.json();
-    const jwk = keys.find(key => key.kid === jose.kid && key.kty === "RSA" && (key.alg ?? "RS256") === "RS256");
-    if (!jwk) throw new Error("Access signing key unavailable");
-    const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-    const key = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
-    if (!await crypto.subtle.verify(algorithm, key, decode(signature), encoder.encode(header + "." + payload))) {
-        throw new Error("Access signature refused");
-    }
+    const claims = await verifyAccess(request, env.ACCESS_ISSUER,
+        (claims, audiences) => audiences.includes(audience) && claims.common_name === actor);
     return claims.exp * 1000;
 }
 

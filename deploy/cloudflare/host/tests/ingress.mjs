@@ -56,11 +56,11 @@ export async function fixtures() {
         for (const [name, value] of Object.entries(init?.headers ?? {})) headers.set(name, value);
         return serveIngress(new Request(new URL(path, env.WEB_ORIGIN), { ...init, headers }), { ...env, ...bindings }, keys);
     }
-    return { browser, admin, human, service, exp, send, jwt, wrongKeys, origin: env.WEB_ORIGIN };
+    return { browser, admin, human, service, exp, send, jwt, wrongKeys, fetchKeys, origin: env.WEB_ORIGIN };
 }
 
 export async function testIngress() {
-    const { browser, admin, human, service, exp, send, jwt, wrongKeys, origin } = await fixtures();
+    const { browser, admin, human, service, exp, send, jwt, wrongKeys, fetchKeys, origin } = await fixtures();
     let requests = 0;
     const assetPaths = [];
     const calls = [];
@@ -193,6 +193,12 @@ export async function testIngress() {
     await expect(send("/", browser, get, bindings, () => new Response(null, { status: 503 })), 503, "JWKS HTTP failure");
     await expect(send("/", browser, get, bindings, () => { throw new Error("fixture"); }), 503, "JWKS network failure");
     await expect(send("/", browser, get, bindings, () => Response.json({})), 503, "JWKS malformed response");
+    let certReads = 0;
+    const counted = (url, init) => (++certReads, fetchKeys(url, init));
+    await expect(send("/", browser, get, bindings, counted), 200, "first verification");
+    await expect(send("/", browser, get, bindings, counted), 200, "warm verification");
+    await expect(send("/", await jwt(human, {}, wrongKeys.privateKey), get, bindings, counted), 403, "cached key still verifies");
+    check(certReads === 1, "a warm isolate reuses the imported signing key");
     const offOrigin = await expect(route("/off-origin", browser, get), 404, "off-origin redirect");
     check(!offOrigin.headers.has("location"), "redirect target is not exposed");
     const onOrigin = await expect(route("/on-origin", browser, get), 308, "same-origin redirect");

@@ -27,6 +27,7 @@ const config :Workerd.Config = (
                 (name = "gateway.mjs", esModule = embed "gateway.mjs"),
                 (name = "binary-id.mjs", esModule = embed "binary-id.mjs"),
                 (name = "src/ingress.mjs", esModule = embed "src/ingress.mjs"),
+                (name = "src/access.mjs", esModule = embed "src/access.mjs"),
                 (name = "src/home.mjs", esModule = embed "src/home.mjs"),
                 (name = "src/wire.mjs", esModule = embed "src/wire.mjs"),
                 (name = "plakd_cloudflare.js", esModule = embed "plakd_cloudflare.js"),

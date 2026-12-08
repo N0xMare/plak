@@ -1,15 +1,11 @@
 import { objectStub } from "../adapters.mjs";
+import { KeysUnavailable, accessIssuer, verifyAccess } from "./access.mjs";
 
-const decoder = new TextDecoder("utf-8", { fatal: true });
-const encoder = new TextEncoder();
-const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 const adminRunner = /^\/admin\/runners\/([a-z][a-z0-9-]{0,31})\/(pair|unpair)$/;
 // Preview only: Home refuses it unless HOME_TEST_HOOKS is enabled.
 const adminTestPin = /^\/admin\/test\/runner-pins\/([a-z][a-z0-9-]{0,31})$/;
 const revisionTag = /^"(0|[1-9][0-9]{0,19})"$/;
 const ticketId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const issuerUrl = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/;
-const clockLeeway = 30;
 const serviceWorkerPath = "/service-worker.js";
 const gatewayStatusPath = "/api/gateway/status";
 const settingsPath = "/api/settings";
@@ -36,73 +32,25 @@ const securityHeaders = {
     "cache-control": "private, no-store",
 };
 
-function decode(value) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error("bad Access assertion");
-    return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
-}
-
-class KeysUnavailable extends Error {}
-
-async function signingKey(issuer, kid, fetchKeys) {
-    const abort = new AbortController();
-    const timeout = setTimeout(() => abort.abort(), 5000);
-    try {
-        const response = await fetchKeys(issuer + "/cdn-cgi/access/certs", {
-            redirect: "manual", signal: abort.signal,
-            cf: { cacheEverything: true, cacheTtlByStatus: { "200": 60, "201-599": -1 } },
-        });
-        if (response.status !== 200) throw new Error();
-        const { keys } = await response.json();
-        const jwk = keys.find(key => key.kid === kid && key.kty === "RSA" && (key.alg ?? "RS256") === "RS256");
-        return jwk && await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]);
-    } catch {
-        throw new KeysUnavailable();
-    } finally {
-        clearTimeout(timeout);
-    }
-}
-
-// The issuer, JOSE and team certs checks follow the runner-link verifier.
+// The issuer, JOSE, clock and certs checks are shared with the runner-link Worker.
 async function assertAccess(request, env, admin, fetchKeys) {
-    const token = request.headers.get("cf-access-jwt-assertion");
-    if (!token || token.length > 8192) throw new Error("missing Access assertion");
-    const [header, payload, signature, rest] = token.split(".");
-    if (!signature || rest !== undefined) throw new Error("bad Access assertion");
-    const jose = JSON.parse(decoder.decode(decode(header)));
-    const claims = JSON.parse(decoder.decode(decode(payload)));
-    const issuer = env.ACCESS_ISSUER;
     const browserAudience = env.ACCESS_BROWSER_AUD;
     const adminAudience = env.ACCESS_ADMIN_AUD;
     const audience = admin ? adminAudience : browserAudience;
     const otherAudience = admin ? browserAudience : adminAudience;
-    const audiences = typeof claims.aud === "string" ? [claims.aud] : claims.aud;
-    // A preview deployment may name one service token that acts as a browser
-    // principal, for scripted wire clients. Production leaves it unset.
-    const serviceBrowser = !admin && !!env.ACCESS_BROWSER_SERVICE_CLIENT_ID
-        && claims.common_name === env.ACCESS_BROWSER_SERVICE_CLIENT_ID && !claims.email;
-    const principal = admin ? claims.common_name
-        : serviceBrowser ? "service:" + claims.common_name : claims.email;
-    const now = Math.floor(Date.now() / 1000);
-    if (jose.alg !== "RS256" || jose.crit !== undefined
-        || typeof jose.kid !== "string" || !jose.kid || jose.kid.length > 128
-        || claims.iss !== issuer || claims.type !== "app"
-        || !Array.isArray(audiences) || !audiences.includes(audience) || audiences.includes(otherAudience)
-        || typeof principal !== "string" || !principal || principal.length > 320
-        || (admin ? principal !== env.ACCESS_ADMIN_CLIENT_ID || claims.sub !== "" || !!claims.email
-            : claims.common_name !== undefined && !serviceBrowser)
-        || !Number.isSafeInteger(claims.exp) || claims.exp <= now
-        || !Number.isSafeInteger(claims.iat) || claims.iat > now + clockLeeway || claims.iat >= claims.exp
-        || (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf)
-            || claims.nbf > now + clockLeeway || claims.nbf >= claims.exp))) {
-        throw new Error("Access assertion scope refused");
-    }
-
-    const bytes = decode(signature);
-    const key = await signingKey(issuer, jose.kid, fetchKeys);
-    if (!key || !await crypto.subtle.verify(algorithm, key, bytes, encoder.encode(header + "." + payload))
-        || claims.exp <= Math.floor(Date.now() / 1000)) {
-        throw new Error("Access assertion refused");
-    }
+    let principal;
+    const claims = await verifyAccess(request, env.ACCESS_ISSUER, (claims, audiences) => {
+        // A preview deployment may name one service token that acts as a browser
+        // principal, for scripted wire clients. Production leaves it unset.
+        const serviceBrowser = !admin && !!env.ACCESS_BROWSER_SERVICE_CLIENT_ID
+            && claims.common_name === env.ACCESS_BROWSER_SERVICE_CLIENT_ID && !claims.email;
+        principal = admin ? claims.common_name
+            : serviceBrowser ? "service:" + claims.common_name : claims.email;
+        return audiences.includes(audience) && !audiences.includes(otherAudience)
+            && typeof principal === "string" && !!principal && principal.length <= 320
+            && (admin ? principal === env.ACCESS_ADMIN_CLIENT_ID && claims.sub === "" && !claims.email
+                : claims.common_name === undefined || serviceBrowser);
+    }, fetchKeys);
     return { principal, exp: claims.exp };
 }
 
@@ -111,7 +59,7 @@ async function assertAccess(request, env, admin, fetchKeys) {
 // `configured` refuses an incomplete deployment, `transport` checks the URL's
 // scheme and origin, and `identify` returns the request's identity or throws.
 const accessAuth = {
-    configured: (env, admin) => issuerUrl.test(env.ACCESS_ISSUER)
+    configured: (env, admin) => accessIssuer(env.ACCESS_ISSUER)
         && Boolean(env.ACCESS_BROWSER_AUD) && Boolean(env.ACCESS_ADMIN_AUD)
         && env.ACCESS_BROWSER_AUD !== env.ACCESS_ADMIN_AUD
         && Boolean(admin ? env.ACCESS_ADMIN_CLIENT_ID : env.WEB_ORIGIN),
