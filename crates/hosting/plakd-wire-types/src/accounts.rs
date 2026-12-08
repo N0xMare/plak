@@ -3,7 +3,6 @@
 //! uses for it. The neutral envelope carries the same shape with a string
 //! kind (`plakous_host_protocol::wire::AccountChoice`).
 
-use crate::console::Vertical;
 use plakous_host_protocol::wire::KindAccounts;
 use serde::{Deserialize, Serialize};
 
@@ -41,4 +40,18 @@ pub enum AccountChoiceRefusal {
     AlreadyContinued,
     /// The host could not apply it; the reason is operator-facing.
     Failed { reason: String },
+}
+
+/// A provider kind an account belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Vertical {
+    Claude,
+    Codex,
+    Grok,
+    Anthropic,
+    Openai,
+    #[serde(rename = "xai-api")]
+    XaiApi,
+    Openrouter,
 }

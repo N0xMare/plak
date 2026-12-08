@@ -4,13 +4,12 @@
 
 use plakous_host_protocol::observation::ObservationClass;
 use plakous_host_protocol::{
-    CompositionSelection, ObservationExtension, ProtocolExtension, ProtocolSelection,
+    CompositionSelection, Never, ObservationExtension, ProtocolExtension, ProtocolSelection,
 };
 use std::fmt;
 
 mod accounts;
-pub use accounts::{AccountChoice, AccountChoiceRefusal};
-pub mod console;
+pub use accounts::{AccountChoice, AccountChoiceRefusal, Vertical};
 pub mod hosted_settings;
 pub use hosted_settings::HostedSettings;
 pub mod lifecycle;
@@ -179,36 +178,12 @@ impl ProtocolExtension for PlakExtension {
     type HostLifecyclePhase = lifecycle::HostLifecyclePhase;
     type HostLifecycleReason = lifecycle::HostLifecycleReason;
     type HostLifecycleTarget = lifecycle::HostLifecycleTarget;
-    type HostStreamEvent = console::TerminalEvent;
-    fn host_request_size_allowed(line: &str) -> bool {
-        #[derive(serde::Deserialize)]
-        struct Frame {
-            op: Operation,
-        }
-        #[derive(serde::Deserialize)]
-        struct Operation {
-            request: Request,
-        }
-        #[derive(serde::Deserialize)]
-        struct Request {
-            request: String,
-        }
-        if line.len() <= 64 * 1024 {
-            return true;
-        }
-        // Ignored fields are skipped, not decoded into secret buffers.
-        serde_json::from_str::<Frame>(line).is_ok_and(|frame| {
-            matches!(
-                frame.op.request.request.as_str(),
-                "template_put" | "profile_put"
-            )
-        })
-    }
+    type HostStreamEvent = Never;
     type Intent = SurfaceIntent;
     type Observation = SurfaceObservation;
-    type HostRequest = console::HostRequest;
-    type HostResponse = console::HostResponse;
-    type WelcomeExtension = Option<console::HostWelcome>;
+    type HostRequest = Never;
+    type HostResponse = Never;
+    type WelcomeExtension = Option<Never>;
 
     fn reads_usage(intent: &SurfaceIntent) -> bool {
         matches!(
@@ -312,7 +287,7 @@ pub enum SurfaceIntent {
     /// updates the choice.
     ChooseAccount {
         /// Provider kind.
-        kind: console::Vertical,
+        kind: Vertical,
         /// Full account reference.
         account: String,
         /// Resubmit the failed root turn after the root kind moves.
@@ -571,4 +546,18 @@ impl ObservationExtension for SurfaceObservation {
             Self::LookupStatus { .. } => "lookup_status",
         }
     }
+}
+
+/// Deserializes a field that must be present, even when its value is null.
+pub(crate) fn required<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    T::deserialize(deserializer)
+}
+
+/// The schema of a required field whose value may be null.
+pub(crate) fn nullable<T: schemars::JsonSchema>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    <Option<T> as schemars::JsonSchema>::json_schema(generator)
 }

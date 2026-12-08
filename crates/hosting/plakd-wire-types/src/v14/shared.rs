@@ -6,7 +6,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::{PlakExtension, SurfaceObservation, console};
+use crate::{PlakExtension, SurfaceObservation};
 
 // Use the same set of tags in the decoder and schema. No unchecked constructor
 // is exposed: each constructor admits only the cases shared by protocol 14.
@@ -195,49 +195,6 @@ impl super::RequestRefusal {
     pub fn session_unavailable(detail: String) -> Self {
         Self::Shared(Shared(wire::RequestRefusal::SessionUnavailable { detail }))
     }
-}
-
-pub type SharedHostResponse = Shared<console::HostResponse>;
-impl Cases for console::HostResponse {
-    const NAME: &'static str = "SharedHostResponse";
-    const TAG: &'static str = "response";
-    const REPLACED: &'static [&'static str] = &[
-        "accounts_usage",
-        "refused",
-        "profiles_list",
-        "profiles_get",
-        "templates_list",
-        "templates_get",
-    ];
-}
-
-impl super::HostResponse {
-    pub fn unchanged(response: console::HostResponse) -> Option<Self> {
-        use console::HostResponse as R;
-        match response {
-            R::AccountsUsage { .. }
-            | R::Refused { .. }
-            | R::ProfilesList { .. }
-            | R::ProfilesGet { .. }
-            | R::TemplatesList { .. }
-            | R::TemplatesGet { .. } => None,
-            _ => Some(Self::Shared(Box::new(Shared(response)))),
-        }
-    }
-}
-
-pub type SharedHostRequest = Shared<console::HostRequest>;
-impl Cases for console::HostRequest {
-    const NAME: &'static str = "SharedHostRequest";
-    const TAG: &'static str = "request";
-    const REPLACED: &'static [&'static str] = &["template_put"];
-}
-
-pub type SharedTemplateChange = Shared<console::TemplateChange>;
-impl Cases for console::TemplateChange {
-    const NAME: &'static str = "SharedTemplateChange";
-    const TAG: &'static str = "field";
-    const REPLACED: &'static [&'static str] = &["fast_mode"];
 }
 
 pub type SharedSurfaceObservation = Shared<SurfaceObservation>;

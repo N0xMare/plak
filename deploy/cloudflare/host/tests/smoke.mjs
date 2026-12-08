@@ -744,8 +744,6 @@ export const wire = {
         const before = await home.admission();
         check(welcome.proto === 14 && /^[a-f0-9]{12}$/.test(welcome.binary_id) && welcome.state_key === "hosted:" + before.homeId
             && BigInt(welcome.host_generation) === before.generation, "hosted welcome identity");
-        client.req(7, { op: "host", request: { request: "terminal_list" } });
-        check((await client.read(frame => frame.id === 7)).outcome.refused?.refusal === "unsupported", "terminal is unsupported");
 
         const request_id = crypto.randomUUID();
         client.req(2, { op: "new_session", ...request, request_id });

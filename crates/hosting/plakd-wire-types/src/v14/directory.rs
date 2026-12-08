@@ -11,7 +11,7 @@ use plakous_host_protocol::wire::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::console::{nullable, required};
+use crate::{nullable, required};
 
 use super::shared::SharedPlacementReason;
 use super::{ProfileDifference, ProfilesView, SESSION_PREVIEW_BYTES, TemplateRow};

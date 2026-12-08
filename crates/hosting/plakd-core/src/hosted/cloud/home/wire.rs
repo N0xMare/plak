@@ -275,7 +275,6 @@ pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
             offset,
         },
         Op::Draft(OpV14::AttachmentStatus { attachment }) => Action::Status { attachment },
-        Op::Draft(OpV14::Host { .. }) => unsupported(id)?,
         Op::Shared(op) => operation(id, op.into_inner())?,
     };
     Ok(Dispatch {

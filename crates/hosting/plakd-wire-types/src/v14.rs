@@ -54,9 +54,6 @@ pub enum Op {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OpV14 {
-    Host {
-        request: Box<HostRequest>,
-    },
     Attach {
         node: NodeAddress,
         /// Resume only an exact retained viewport for this node in this host generation.
@@ -241,9 +238,6 @@ pub enum AnswerV14 {
     },
     Options {
         options: Box<SessionOptions>,
-    },
-    Host {
-        response: Box<HostResponse>,
     },
 }
 

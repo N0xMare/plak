@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, reason = "contract-owned codec values")]
 
-use plakd_wire_types::console::Vertical;
+use plakd_wire_types::Vertical;
 use plakd_wire_types::{
     AccountChoice, AccountChoiceRefusal, ProfileApply, SurfaceIntent, SurfaceObservation,
 };
