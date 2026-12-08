@@ -141,6 +141,8 @@ async function operationId(conn, id) {
 
 export class WireSockets {
     #tickets = new Map();
+    // Identities the current settings admit; a settings write clears it.
+    #admitted = new Set();
     #work = new WeakMap();
     #blobs = new WeakMap();
 
@@ -340,8 +342,24 @@ export class WireSockets {
         }
     }
 
+    // Every outbound frame rechecks admission. Within one settings revision
+    // an admitted identity stays admitted until its assertion expires, so
+    // only a miss reads SQLite.
     #allows(verified) {
-        return this.activation.allows(encode(verified), BigInt(Date.now()));
+        const now = Date.now();
+        const key = verified.principal + "\n" + verified.exp;
+        if (this.#admitted.has(key) && now < verified.exp * 1000) return true;
+        const allowed = this.activation.allows(encode(verified), BigInt(now));
+        if (allowed) {
+            if (this.#admitted.size >= MAX_CONNECTIONS) this.#admitted.clear();
+            this.#admitted.add(key);
+        }
+        return allowed;
+    }
+
+    /** Called after a committed settings write. */
+    settingsChanged() {
+        this.#admitted.clear();
     }
 
     #send(socket, state, frames) {
@@ -480,7 +498,12 @@ export class WireSockets {
         }
         const sameSegment = prefix.start === attached.liveStart;
         const offset = sameSegment && !woke ? attached.liveOffset : 0;
-        const text = decoder.decode(encoder.encode(prefix.text).subarray(offset));
+        // A segment only grows by appending, so the unsent suffix starts at
+        // the UTF-16 length already sent; the prefix is not re-encoded.
+        const sent = offset === 0 ? 0 : attached.liveChars;
+        const text = sent === undefined
+            ? decoder.decode(encoder.encode(prefix.text).subarray(offset))
+            : prefix.text.slice(sent);
         const delta = { kind: "text", turn: prefix.turn, text };
         if (woke || !sameSegment || attached.liveBytes === null) {
             const view = await this.#read(state, attached, { seed: delta });
@@ -495,6 +518,7 @@ export class WireSockets {
         }
         attached.liveStart = prefix.start;
         attached.liveOffset = prefix.bytes;
+        attached.liveChars = prefix.text.length;
     }
 
     async #message(socket, state, queued) {

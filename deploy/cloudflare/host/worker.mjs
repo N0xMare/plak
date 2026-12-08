@@ -65,17 +65,32 @@ export class Tree extends DurableObject {
 
     /** @param {Stream} stream @param {Envelope[]} batch @param {number} ack */
     async deliver(stream, batch, ack = 0) {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") return { kind: "retry_later" };
-        if (!Number.isSafeInteger(ack) || ack < 0 ||
-            batch.some(frame => !Number.isSafeInteger(frame.seq))) {
+        if (batch.some(frame => !Number.isSafeInteger(frame.seq))) {
             throw new Error("invalid tree delivery sequence");
         }
-        if (batch.length === 0) return [];
+        const replies = await this.#deliver(stream, JSON.stringify(batch), ack);
+        return typeof replies === "string" ? JSON.parse(replies) : replies;
+    }
+
+    /**
+     * A Line's facts: the batch and its replies stay the JSON text Rust
+     * encoded on both sides.
+     * @param {Stream} stream @param {string} batch @param {number} ack
+     */
+    async deliverFacts(stream, batch, ack) {
+        if (typeof batch !== "string") throw new Error("invalid tree delivery batch");
+        return this.#deliver(stream, batch, ack);
+    }
+
+    async #deliver(stream, batch, ack) {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") return { kind: "retry_later" };
+        if (!Number.isSafeInteger(ack) || ack < 0) throw new Error("invalid tree delivery sequence");
+        if (batch === "[]") return "[]";
         const outcome = await this.ctx.blockConcurrencyWhile(async () => {
             await this.#armFallback();
             try {
-                return { replies: JSON.parse(tree.deliver(JSON.stringify(stream), JSON.stringify(batch), BigInt(ack), BigInt(Date.now()))) };
+                return { replies: tree.deliver(JSON.stringify(stream), batch, BigInt(ack), BigInt(Date.now())) };
             } catch (error) {
                 return { error };
             } finally {
@@ -225,10 +240,13 @@ export class Tree extends DurableObject {
         }
     }
 
+    // The alarm read is cached by the object; only a changed alarm is written.
     async #schedule(tree) {
         const deadline = tree.next_alarm();
-        if (deadline === undefined) await this.#alarm.clear();
-        else await this.#alarm.set(Math.max(Date.now(), Number(deadline)));
+        const at = deadline === undefined ? null : Math.max(Date.now(), Number(deadline));
+        if (await this.#alarm.get() === at) return;
+        if (at === null) await this.#alarm.clear();
+        else await this.#alarm.set(at);
     }
 }
 
@@ -346,10 +364,10 @@ export class Line extends DurableObject {
         const { ctx, env } = this;
         return {
             deliver: async (dst, batch, ack) => {
-                const reply = await treeStub(env, dst).deliver({ src: this.#id, dst }, JSON.parse(batch), ack);
+                const reply = await treeStub(env, dst).deliverFacts({ src: this.#id, dst }, batch, ack);
                 if (reply?.kind === "retry_later") return JSON.stringify([{ kind: "retry_later" }]);
-                if (!Array.isArray(reply)) throw new Error("tree did not accept line facts");
-                return JSON.stringify(reply);
+                if (typeof reply !== "string") throw new Error("tree did not accept line facts");
+                return reply;
             },
             settingsAt: async revision => JSON.stringify(
                 await objectStub(env.HOME, "home").settingsAt(revision) ?? null),

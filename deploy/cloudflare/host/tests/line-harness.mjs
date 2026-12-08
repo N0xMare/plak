@@ -145,6 +145,10 @@ export class TreeDriver extends DurableObject {
             PRIMARY KEY(dst, seq))`);
     }
 
+    deliverFacts(stream, batch, ack) {
+        return JSON.stringify(this.deliver(stream, JSON.parse(batch), ack));
+    }
+
     // The Line's committed facts, applied once per sequence with a stored receipt.
     deliver(stream, batch, ack) {
         const { sql } = this.ctx.storage;

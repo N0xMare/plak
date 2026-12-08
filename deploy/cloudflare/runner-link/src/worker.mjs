@@ -142,7 +142,7 @@ export class RunnerLink {
             const peer = current[0];
             const peerTag = peer?.deserializeAttachment();
             const tag = { role, channel: null, generation, leg: crypto.randomUUID(), peer: peerTag?.leg ?? null, expires, pending: [] };
-            this.ctx.acceptWebSocket(server);
+            this.ctx.acceptWebSocket(server, [tag.leg]);
             server.serializeAttachment(tag);
             if (peer) {
                 if (peerTag.peer !== null) {
@@ -214,7 +214,7 @@ export class RunnerLink {
         }
         const [client, server] = Object.values(new WebSocketPair());
         const leg = crypto.randomUUID();
-        this.ctx.acceptWebSocket(server);
+        this.ctx.acceptWebSocket(server, [leg]);
         try {
             if (role === "host") {
                 server.serializeAttachment({ role, channel, generation, leg, peer: null, expires, pending: [] });
@@ -240,10 +240,14 @@ export class RunnerLink {
         return socket.readyState === WebSocket.OPEN && tag !== null;
     }
 
+    // Each leg is accepted under its own id as its socket tag, so a relayed
+    // chunk reads only its peer's attachment.
     peer(tag) {
-        return this.ctx.getWebSockets().find(socket => {
+        if (tag.peer === null) return undefined;
+        return this.ctx.getWebSockets(tag.peer).find(socket => {
             const candidate = socket.deserializeAttachment();
-            return this.live(socket) && candidate.generation === tag.generation
+            return socket.readyState === WebSocket.OPEN && candidate !== null
+                && candidate.generation === tag.generation
                 && candidate.leg === tag.peer && candidate.peer === tag.leg
                 && candidate.role !== tag.role;
         });

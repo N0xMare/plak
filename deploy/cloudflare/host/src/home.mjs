@@ -218,6 +218,7 @@ export class Home extends DurableObject {
                 const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document));
                 if (result.kind === "stale") return response(412);
                 if (result.kind === "invalid") return response(400);
+                this.#wire?.settingsChanged();
                 for (const principal of result.removed) this.closePrincipal(principal);
                 return response(204, etag(result.revision));
             }
@@ -547,6 +548,7 @@ export class Home extends DurableObject {
         const result = JSON.parse(this.#activation.put_settings(expectedRevision, text));
         if (result.kind === "stale") return response(412);
         if (result.kind === "invalid") return response(400);
+        this.#wire?.settingsChanged();
         return settingsReply(JSON.parse(this.#activation.settings()));
     }
 
