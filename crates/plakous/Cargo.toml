@@ -171,6 +171,7 @@ futures-core.workspace = true
 futures-util.workspace = true
 plakous-providers = { path = "../providers/plakous-providers", default-features = false, features = ["anthropic", "fault-injection", "openai", "openai-native-auth", "openai-test-support", "transport", "xai"] }
 plakous-test-support = { path = "../../tests/support/plakous-test-support" }
+plakous-tools = { path = "../core/tools", features = ["test-support"] }
 rusqlite = { workspace = true, features = ["hooks", "trace"] }
 rustix = { workspace = true, features = ["pty", "termios"] }
 serde_json = { workspace = true, features = ["raw_value"] }

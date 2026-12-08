@@ -18,6 +18,7 @@ use host::HostService;
 #[cfg(unix)]
 pub(super) use host::spawn_host_service;
 
+#[cfg(any(test, feature = "test-support"))]
 use super::deterministic::FakeProcessGuard;
 use super::{
     EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackendError,
@@ -288,6 +289,7 @@ impl PreparedServiceProcess {
 
     /// The child's non-secret environment: inherited delegations, then
     /// declared values replacing any inherited value of the same name.
+    #[cfg(any(unix, test, feature = "test-support"))]
     pub(super) fn child_environment(
         &self,
     ) -> Vec<(EnvironmentVariableName, EnvironmentVariableValue)> {
@@ -405,6 +407,7 @@ pub(super) enum ServiceOwner {
     /// A service on a runner, terminated through its link.
     Runner(super::runner::RunnerServiceOwner),
     /// A deterministic fake's live-resource guard; dropping it releases it.
+    #[cfg(any(test, feature = "test-support"))]
     Fake(FakeProcessGuard),
 }
 
@@ -444,6 +447,7 @@ impl ServiceHandle {
             #[cfg(unix)]
             ServiceOwner::Host(host) => host.terminate(grace).await,
             ServiceOwner::Runner(runner) => runner.terminate(grace, &self.stderr_tail).await,
+            #[cfg(any(test, feature = "test-support"))]
             ServiceOwner::Fake(guard) => {
                 drop(guard);
                 Ok(())
@@ -458,6 +462,7 @@ impl fmt::Debug for ServiceHandle {
             #[cfg(unix)]
             ServiceOwner::Host(_) => "host",
             ServiceOwner::Runner(_) => "runner",
+            #[cfg(any(test, feature = "test-support"))]
             ServiceOwner::Fake(_) => "deterministic",
         };
         formatter

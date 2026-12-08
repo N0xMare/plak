@@ -10,9 +10,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::IsolationLevel;
 
+#[cfg(any(test, feature = "test-support"))]
+use super::backend::DeterministicExecutionBackend;
 use super::backend::{
-    DeterministicExecutionBackend, ExecutionBackend, HostProcessContext, JoinedProcessServiceCache,
-    LineOwner, host_execution_backend,
+    ExecutionBackend, HostProcessContext, JoinedProcessServiceCache, LineOwner,
+    host_execution_backend,
 };
 use super::{
     Arc, ExecutionBackendDescriptor, ExecutionBackendIdentity, ExecutionEnvironmentError,
@@ -785,6 +787,7 @@ impl ExecutionEnvironment {
     /// # Errors
     ///
     /// Returns a workspace or backend identity error.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn deterministic(
         scope: ExecutionEnvironmentScope,
         root: impl AsRef<Path>,
@@ -796,6 +799,7 @@ impl ExecutionEnvironment {
         Self::with_operation_backend(scope, root, cwd, config, backend)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn with_operation_backend(
         scope: ExecutionEnvironmentScope,
         root: impl AsRef<Path>,

@@ -28,6 +28,7 @@ const HOST_BACKEND_AUTHORITY_REVISION: u64 = 1;
 
 const DETERMINISTIC_BACKEND_SEMANTIC_REVISION: u64 = 4;
 
+#[cfg(any(test, feature = "test-support"))]
 const DETERMINISTIC_BACKEND_AUTHORITY_REVISION: u64 = 1;
 
 pub(super) const HOST_SNAPSHOT_SOURCE_AUTHORITY: &str = "source.environment.host-snapshot";
@@ -206,6 +207,7 @@ impl ExecutionBackendAuthorityRevision {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) const fn deterministic_fake() -> Self {
         match NonZeroU64::new(DETERMINISTIC_BACKEND_AUTHORITY_REVISION) {
             Some(revision) => Self(revision),
@@ -443,6 +445,7 @@ impl ExecutionBackendDescriptor {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn deterministic_fake() -> Self {
         Self {
             kind: ExecutionBackendKind::DeterministicFake,
@@ -635,6 +638,7 @@ impl ExecutionBackendIdentity {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn deterministic_fake() -> Result<Self, ExecutionEnvironmentError> {
         Ok(Self {
             descriptor: ExecutionBackendDescriptor::deterministic_fake(),

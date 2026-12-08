@@ -17,9 +17,11 @@ pub use workspace_types::{
     WorkspaceMutationResultItem, WorkspaceMutationTransaction, WorkspaceMutationTransactionResult,
     WorkspaceReadCursor, WorkspaceReadSlice, WorkspaceReadSliceRequest, WorkspaceReplacement,
 };
+#[cfg(any(test, feature = "test-support"))]
 mod deterministic;
 #[cfg(test)]
 mod read_observation_tests;
+#[cfg(any(test, feature = "test-support"))]
 pub use deterministic::{
     DeterministicBackendStatus, DeterministicExecutionBackend, DeterministicProcessPolicy,
     DeterministicProcessStep, DeterministicServiceEndpoint, DeterministicServiceStep,
@@ -33,12 +35,14 @@ pub use text_search::{
 };
 #[cfg(unix)]
 mod workspace;
-#[cfg(not(unix))]
+// Off unix only the deterministic test backend reads workspaces.
+#[cfg(all(not(unix), any(test, feature = "test-support")))]
 mod workspace_unsupported;
+#[cfg(any(unix, test, feature = "test-support"))]
 use workspace::{
     WorkspaceSnapshotCache, mutate_workspace_sync, query_repository_sync, read_workspace_sync,
 };
-#[cfg(not(unix))]
+#[cfg(all(not(unix), any(test, feature = "test-support")))]
 use workspace_unsupported as workspace;
 #[cfg(unix)]
 mod job_output;
@@ -69,6 +73,7 @@ use process::execute_host_literal_process;
 pub(super) use process::{HostProcessContext, JoinedProcessServiceCache, PrefixFact, ProcessFacts};
 pub use process::{JoinedProcessHostCapacity, JoinedProcessSessions};
 use process::{validate_absolute_program, validate_process_value, validate_process_values};
+#[cfg(any(unix, test, feature = "test-support"))]
 use workspace::resolve_existing_no_symlink;
 mod operation;
 pub use operation::{LineOwner, OperationClass, OperationContext};
@@ -399,6 +404,7 @@ impl PreparedLiteralProcess {
         &self.request
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn environment_names(&self) -> Vec<EnvironmentVariableName> {
         self.environment
             .iter()
@@ -910,6 +916,7 @@ fn recovery_required_error(message: &'static str) -> ExecutionBackendError {
     backend_error(ExecutionBackendErrorKind::RecoveryRequired, message)
 }
 
+#[cfg(any(unix, test, feature = "test-support"))]
 fn workspace_error(message: &'static str) -> ExecutionBackendError {
     backend_error(ExecutionBackendErrorKind::WorkspacePolicy, message)
 }
