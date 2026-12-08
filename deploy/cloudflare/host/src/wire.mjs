@@ -20,15 +20,38 @@ const revoked = socket => socket.close(1008, "access revoked");
 const identity = ({ principal, exp }) => ({ principal, exp });
 const encode = JSON.stringify;
 
-class IncomingUploadBlobs {
-    #held = new Map();
-    #totalBytes = 0;
+// How long an upload chunk or upgrade ticket outlives its last write.
+const UPLOAD_TTL_MS = 10 * 60 * 1000;
 
-    get totalBytes() {
-        return this.#totalBytes;
+const bytesOf = text => Uint8Array.from(text, c => c.charCodeAt(0));
+
+function base64(parts) {
+    let text = "";
+    for (const part of parts) {
+        const bytes = new Uint8Array(part);
+        for (let at = 0; at < bytes.length; at += 0x8000) {
+            text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+        }
+    }
+    return btoa(text);
+}
+
+// Image uploads in Home SQLite, by connection and blob, one row per chunk,
+// so a Home that hibernates mid-upload keeps them. A connection's rows go
+// when it closes; any left behind expire after `UPLOAD_TTL_MS`.
+class UploadBlobs {
+    #sql;
+
+    constructor(sql) {
+        this.#sql = sql;
     }
 
-    push({ blob_id: id, offset, data, last }, otherSocketBytes = 0) {
+    #held(conn, id) {
+        return this.#sql.exec(`SELECT count(*) AS parts, coalesce(sum(length(bytes)),0) AS bytes,
+            coalesce(max(complete),0) AS complete FROM home_wire_upload WHERE conn=? AND blob=?`, conn, id).one();
+    }
+
+    push(conn, { blob_id: id, offset, data, last }, now) {
         if (typeof id !== "string" || !id || id.length > 128 || !Number.isSafeInteger(offset) || offset < 0) {
             return [{ id: String(id ?? ""), reason: "malformed" }];
         }
@@ -39,61 +62,58 @@ class IncomingUploadBlobs {
         } catch {
             return [{ id, reason: "malformed" }];
         }
-        const existing = this.#held.get(id);
-        if (existing?.complete || offset !== (existing?.bytes.length ?? 0)) {
-            if (existing) {
-                this.#totalBytes -= existing.bytes.length;
-                this.#held.delete(id);
-            }
+        this.sweep(now);
+        const existing = this.#held(conn, id);
+        if (existing.complete || offset !== existing.bytes) {
+            this.discard(conn, [id]);
             return [{ id, reason: "malformed" }];
         }
-        const nextLen = (existing?.bytes.length ?? 0) + part.length;
-        if (nextLen > MAX_BLOB_BYTES) {
-            if (existing) {
-                this.#totalBytes -= existing.bytes.length;
-                this.#held.delete(id);
-            }
+        if (existing.bytes + part.length > MAX_BLOB_BYTES) {
+            this.discard(conn, [id]);
             return [{ id, reason: "too_large" }];
         }
-        if (
-            (!existing && this.#held.size >= MAX_PENDING_BLOBS)
-            || this.#totalBytes + part.length > MAX_PENDING_BLOB_BYTES
-            || otherSocketBytes + this.#totalBytes + part.length > MAX_GLOBAL_PENDING_BLOB_BYTES
-        ) {
+        const ours = this.#sql.exec(`SELECT count(DISTINCT blob) AS blobs, coalesce(sum(length(bytes)),0) AS bytes
+            FROM home_wire_upload WHERE conn=?`, conn).one();
+        const all = this.#sql.exec("SELECT coalesce(sum(length(bytes)),0) AS bytes FROM home_wire_upload").one();
+        if ((!existing.parts && ours.blobs >= MAX_PENDING_BLOBS)
+            || ours.bytes + part.length > MAX_PENDING_BLOB_BYTES
+            || all.bytes + part.length > MAX_GLOBAL_PENDING_BLOB_BYTES) {
             const rejected = [{ id, reason: "pending_limit" }];
-            for (const key of this.#held.keys()) {
-                if (key !== id) rejected.push({ id: key, reason: "pending_limit" });
+            for (const { blob } of this.#sql.exec("SELECT DISTINCT blob FROM home_wire_upload WHERE conn=?", conn)) {
+                if (blob !== id) rejected.push({ id: blob, reason: "pending_limit" });
             }
-            this.#held.clear();
-            this.#totalBytes = 0;
+            this.forget(conn);
             return rejected;
         }
-        this.#held.set(id, { bytes: (existing?.bytes ?? "") + part, complete: Boolean(last) });
-        this.#totalBytes += part.length;
+        this.#sql.exec("INSERT INTO home_wire_upload VALUES(?,?,?,?,?,?)",
+            conn, id, offset, bytesOf(part).buffer, last ? 1 : 0, now);
         return [];
     }
 
-    discard(ids) {
-        if (!Array.isArray(ids) || !ids.length) return;
-        for (const id of ids) {
-            const entry = this.#held.get(id);
-            if (entry) {
-                this.#totalBytes -= entry.bytes.length;
-                this.#held.delete(id);
-            }
-        }
+    discard(conn, ids) {
+        if (!Array.isArray(ids)) return;
+        for (const id of ids) this.#sql.exec("DELETE FROM home_wire_upload WHERE conn=? AND blob=?", conn, id);
     }
 
-    take(ids) {
+    take(conn, ids) {
         if (new Set(ids).size !== ids.length) return null;
         const out = [];
         for (const id of ids) {
-            const entry = this.#held.get(id);
-            if (!entry?.complete) return null;
-            out.push(btoa(entry.bytes));
+            if (!this.#held(conn, id).complete) return null;
+            out.push(base64(this.#sql.exec("SELECT bytes FROM home_wire_upload WHERE conn=? AND blob=? ORDER BY start",
+                conn, id).toArray().map(row => row.bytes)));
         }
-        this.discard(ids);
+        this.discard(conn, ids);
         return out;
+    }
+
+    forget(conn) {
+        this.#sql.exec("DELETE FROM home_wire_upload WHERE conn=?", conn);
+    }
+
+    sweep(now) {
+        this.#sql.exec(`DELETE FROM home_wire_upload WHERE (conn,blob) IN (SELECT conn,blob FROM home_wire_upload
+            GROUP BY conn,blob HAVING max(at) <= ?)`, now - UPLOAD_TTL_MS);
     }
 }
 
@@ -140,11 +160,10 @@ async function operationId(conn, id) {
 }
 
 export class WireSockets {
-    #tickets = new Map();
     // Identities the current settings admit; a settings write clears it.
     #admitted = new Set();
     #work = new WeakMap();
-    #blobs = new WeakMap();
+    #blobs;
 
     constructor(ctx, env, home, activation, generation, Binding, arm) {
         this.ctx = ctx;
@@ -154,6 +173,7 @@ export class WireSockets {
         this.generation = String(generation);
         this.Binding = Binding;
         this.arm = arm;
+        this.#blobs = new UploadBlobs(ctx.storage.sql);
         // Protocol Ping requests retain their v14 request id. This separate
         // transport keepalive can be handled without waking the object.
         ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -162,19 +182,25 @@ export class WireSockets {
     open(verified) {
         if (typeof verified.principal !== "string" || encoder.encode(encode(verified.principal)).byteLength > 322
             || !this.#allows(verified)) return { kind: "refused" };
+        // Tickets are in SQLite so the upgrade finds one across hibernation.
         const now = Date.now();
-        for (const [key, entry] of this.#tickets) if (entry.until <= now) this.#tickets.delete(key);
-        if (this.#tickets.size >= MAX_TICKETS) return { kind: "retry_later" };
+        const sql = this.ctx.storage.sql;
+        sql.exec("DELETE FROM home_wire_ticket WHERE until<=?", now);
+        if (sql.exec("SELECT count(*) AS count FROM home_wire_ticket").one().count >= MAX_TICKETS) {
+            return { kind: "retry_later" };
+        }
         const ticket = crypto.randomUUID();
-        this.#tickets.set(ticket, { verified, until: now + HELLO_MS });
+        sql.exec("INSERT INTO home_wire_ticket VALUES(?,?,?)", ticket, encode(identity(verified)), now + HELLO_MS);
         return { kind: "upgrade", ticket };
     }
 
     async fetch(request, arm) {
         const path = new URL(request.url).pathname;
         const ticket = path.slice("/wire/".length);
-        const entry = this.#tickets.get(ticket);
-        this.#tickets.delete(ticket);
+        const sql = this.ctx.storage.sql;
+        const row = sql.exec("SELECT verified,until FROM home_wire_ticket WHERE ticket=?", ticket).toArray()[0];
+        sql.exec("DELETE FROM home_wire_ticket WHERE ticket=?", ticket);
+        const entry = row && { verified: JSON.parse(row.verified), until: row.until };
         const now = Date.now();
         if (!path.startsWith("/wire/") || request.method !== "GET"
             || request.headers.get("upgrade")?.toLowerCase() !== "websocket"
@@ -210,8 +236,16 @@ export class WireSockets {
         return { expiry, deadline };
     }
 
+    /** A closed socket's uploads go with it. */
+    closed(socket) {
+        const conn = socket.deserializeAttachment()?.conn;
+        if (conn) this.#blobs.forget(conn);
+    }
+
     sweep() {
         const now = Date.now();
+        this.ctx.storage.sql.exec("DELETE FROM home_wire_ticket WHERE until<=?", now);
+        this.#blobs.sweep(now);
         for (const socket of this.ctx.getWebSockets()) {
             if (socket.readyState !== WebSocket.OPEN) continue;
             const state = socket.deserializeAttachment();
@@ -573,16 +607,7 @@ export class WireSockets {
                 }
                 return;
             case "blob": {
-                let blobs = this.#blobs.get(socket);
-                if (!blobs) {
-                    blobs = new IncomingUploadBlobs();
-                    this.#blobs.set(socket, blobs);
-                }
-                let otherBytes = 0;
-                for (const peer of this.ctx.getWebSockets()) {
-                    if (peer !== socket) otherBytes += this.#blobs.get(peer)?.totalBytes ?? 0;
-                }
-                const rejected = blobs.push(op, otherBytes);
+                const rejected = this.#blobs.push(state.conn, op, Date.now());
                 if (rejected.length) {
                     send(...rejected.map(({ id, reason }) => this.Binding.wire_blob_refused(id, reason)));
                 }
@@ -590,7 +615,7 @@ export class WireSockets {
             }
             case "reply":
                 if (Array.isArray(op.discard_blobs) && op.discard_blobs.length > 0) {
-                    this.#blobs.get(socket)?.discard(op.discard_blobs);
+                    this.#blobs.discard(state.conn, op.discard_blobs);
                     send(...op.discard_blobs.map(id => this.Binding.wire_blob_refused(id, "discarded")));
                 }
                 send(op.text);
@@ -713,7 +738,7 @@ export class WireSockets {
         }
         if (!attached || attached.attachment !== op.attachment) {
             if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-                this.#blobs.get(socket)?.discard(op.blobs);
+                this.#blobs.discard(state.conn, op.blobs);
                 send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, "discarded")));
             }
             reply("not_attached");
@@ -844,7 +869,7 @@ export class WireSockets {
     async #submit(socket, state, attached, op, reply, send) {
         const discardBlobs = (reason = "discarded") => {
             if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-                this.#blobs.get(socket)?.discard(op.blobs);
+                this.#blobs.discard(state.conn, op.blobs);
                 send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, reason)));
             }
         };
@@ -867,8 +892,7 @@ export class WireSockets {
         }
         let staged = null;
         if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-            const blobs = this.#blobs.get(socket);
-            const taken = blobs?.take(op.blobs) ?? null;
+            const taken = this.#blobs.take(state.conn, op.blobs);
             if (!taken || taken.length !== (op.images?.length ?? 0)) {
                 discardBlobs("discarded");
                 reply("malformed");

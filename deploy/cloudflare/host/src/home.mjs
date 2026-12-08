@@ -166,7 +166,9 @@ export class Home extends DurableObject {
     async webSocketClose(socket, code) {
         if (socket.readyState !== WebSocket.CLOSED) socket.close(code === 1005 || code === 1006 ? 1000 : code, "");
         const admission = await this.#ready;
-        if (admission.kind === "admitted") await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
+        if (admission.kind !== "admitted") return;
+        this.#wire.closed(socket);
+        await this.ctx.blockConcurrencyWhile(() => this.#publishAlarm());
     }
 
     webSocketError(socket) {

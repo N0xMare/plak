@@ -70,6 +70,10 @@ export class Home extends inspectable(WorkerHome) {
 
     alarmDeadline() { return this.ctx.storage.getAlarm(); }
 
+    uploadParts() {
+        return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_wire_upload").one().count;
+    }
+
     /** Turns this store back into a live revision-2 Home: no history yet. */
     downgradeHistory() {
         const sql = this.ctx.storage.sql;
@@ -913,10 +917,13 @@ export const wire = {
         check((await client.read(frame => frame.id === 28)).outcome.ok?.archived === false, "unarchive_session works");
 
         // Blob upload + image-bearing prompt staging.
-        const pngHeader = btoa("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR");
+        // The two chunks are held in Home SQLite, not the isolate.
         const blobId = crypto.randomUUID();
         const imgDraft = crypto.randomUUID();
-        client.socket.send(JSON.stringify({ frame: "blob", id: blobId, offset: 0, data: pngHeader, last: true }));
+        client.socket.send(JSON.stringify({ frame: "blob", id: blobId, offset: 0, data: btoa("\x89PNG\r\n\x1a\n"), last: false }));
+        client.socket.send(JSON.stringify({ frame: "blob", id: blobId, offset: 8, data: btoa("\x00\x00\x00\rIHDR"), last: true }));
+        for (let n = 0; n < 50 && await home.uploadParts() < 2; n++) await new Promise(resolve => setTimeout(resolve, 10));
+        check(await home.uploadParts() === 2, "upload chunks persist in Home SQLite");
         client.req(29, {
             op: "intent",
             attachment,
@@ -940,6 +947,7 @@ export const wire = {
                 && atob(stagedImages[0].bytes).length === 16,
             "Home staged and reassembled base64 image bytes for Line",
         );
+        check(await home.uploadParts() === 0, "a taken upload leaves no chunks");
         await home.deleteCommandImages(imgDraft);
         check(JSON.parse(await home.commandImages(imgDraft)).length === 0, "deleteCommandImages reclaims staged blobs");
 
