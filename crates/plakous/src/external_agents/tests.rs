@@ -1270,3 +1270,159 @@ fn gateway_pins_admit_exactly_the_six_threads_calls_at_ampcode() {
         );
     }
 }
+
+#[tokio::test]
+async fn external_agent_wait_polls_to_idle_and_returns_last_reply() {
+    const FAST: &[std::time::Duration] = &[std::time::Duration::from_millis(1)];
+    let fake = Fake::new(vec![
+        // First poll: still working.
+        ok(
+            200,
+            json!({ "id": THREAD, "creatorUserID": "u",
+            "agentState": { "state": "working", "updatedAt": "2026-12-08T00:00:01Z" } }),
+        ),
+        // Second poll: transient 503 should be retried cleanly.
+        Reply::Answer(503, Vec::new(), br#"{"error":"overloaded"}"#.to_vec()),
+        // Third poll: settled idle.
+        ok(
+            200,
+            json!({ "id": THREAD, "title": "Fix bug", "creatorUserID": "u",
+            "stats": { "messageCount": 3 },
+            "agentState": { "state": "idle", "updatedAt": "2026-12-08T00:00:05Z" } }),
+        ),
+        // Page 1 of messages (with nextCursor).
+        ok(
+            200,
+            json!({
+                "messages": [
+                    { "messageID": "m1", "role": "user", "content": "Check tests" },
+                    { "messageID": "m2", "role": "assistant", "content": [{ "type": "text", "text": "Working on it." }] }
+                ],
+                "nextCursor": "c2"
+            }),
+        ),
+        // Page 2 of messages (final assistant reply).
+        ok(
+            200,
+            json!({
+                "messages": [
+                    { "messageID": "m3", "role": "assistant", "content": [{ "type": "text", "text": "All 12 tests pass now." }] }
+                ]
+            }),
+        ),
+    ]);
+    let mut builder = ToolRegistryBuilder::default();
+    let pack = ExternalAgentsPack::new(vec![Arc::new(agent(&fake))])
+        .unwrap()
+        .with_wait_schedule(FAST);
+    for registration in pack.registrations().unwrap() {
+        builder.register(registration).unwrap();
+    }
+    let reg = builder.freeze();
+    let (kind, out) = call(
+        &reg,
+        "external_agent_wait",
+        json!({ "thread_ids": [THREAD, THREAD], "wait_for": "all", "timeout_seconds": 10 }),
+    )
+    .await;
+    assert_eq!(kind, ToolOutcomeKind::Success, "{out}");
+    assert_eq!(out["timed_out"], false);
+    assert_eq!(out["pending"], json!([]));
+    assert_eq!(out["settled"].as_array().unwrap().len(), 1);
+    assert_eq!(out["settled"][0]["thread"]["state"], "idle");
+    assert_eq!(out["settled"][0]["last_reply"], "All 12 tests pass now.");
+    assert_eq!(out["settled"][0]["message_count"], 3);
+}
+
+#[tokio::test]
+async fn external_agent_wait_supports_any_and_read_latest_and_default_mode() {
+    const FAST: &[std::time::Duration] = &[std::time::Duration::from_millis(1)];
+    let second = "T-00000000-0000-4000-8000-000000000002";
+    let fake = Fake::new(vec![
+        // Spawn with omitted agent_mode -> default mode filled in.
+        ok(
+            201,
+            json!({ "thread": { "id": THREAD,
+            "url": format!("https://ampcode.com/threads/{THREAD}"),
+            "agentMode": "anthropic/claude-opus-5-5" } }),
+        ),
+        // Wait(any) poll: first still working, second awaiting_approval -> returns immediately!
+        ok(
+            200,
+            json!({ "id": THREAD, "creatorUserID": "u", "agentState": { "state": "working" } }),
+        ),
+        ok(
+            200,
+            json!({ "id": second, "creatorUserID": "u", "agentState": { "state": "awaiting_approval" } }),
+        ),
+        // Read(latest: true) across two pages, limit 2.
+        ok(
+            200,
+            json!({
+                "messages": [
+                    { "messageID": "m1", "role": "user", "content": "one" },
+                    { "messageID": "m2", "role": "assistant", "content": [{ "type": "text", "text": "two" }] }
+                ],
+                "nextCursor": "p2"
+            }),
+        ),
+        ok(
+            200,
+            json!({
+                "messages": [
+                    { "messageID": "m3", "role": "user", "content": "three" },
+                    { "messageID": "m4", "role": "assistant", "content": [{ "type": "text", "text": "four" }] }
+                ]
+            }),
+        ),
+    ]);
+    let mut builder = ToolRegistryBuilder::default();
+    let pack = ExternalAgentsPack::new(vec![Arc::new(agent(&fake))])
+        .unwrap()
+        .with_default_agent_mode("anthropic/claude-opus-5-5")
+        .with_wait_schedule(FAST);
+    for registration in pack.registrations().unwrap() {
+        builder.register(registration).unwrap();
+    }
+    let reg = builder.freeze();
+
+    let (kind, spawned) = call(&reg, "external_agent_spawn", json!({ "message": "Hi" })).await;
+    assert_eq!(kind, ToolOutcomeKind::Success, "{spawned}");
+    let spawn_req: Value = serde_json::from_str(&fake.seen()[0].body).unwrap();
+    assert_eq!(spawn_req["agentMode"], "anthropic/claude-opus-5-5");
+
+    let (kind, waited) = call(
+        &reg,
+        "external_agent_wait",
+        json!({ "thread_ids": [THREAD, second], "wait_for": "any" }),
+    )
+    .await;
+    assert_eq!(kind, ToolOutcomeKind::Success, "{waited}");
+    assert_eq!(waited["timed_out"], false);
+    assert_eq!(waited["settled"][0]["thread"]["id"], second);
+    assert!(waited["settled"][0]["action_required"].is_string());
+    assert_eq!(waited["pending"][0]["id"], THREAD);
+
+    let (kind, latest) = call(
+        &reg,
+        "external_agent_read",
+        json!({ "thread_id": THREAD, "limit": 2, "latest": true }),
+    )
+    .await;
+    assert_eq!(kind, ToolOutcomeKind::Success, "{latest}");
+    assert_eq!(latest["latest"], true);
+    assert_eq!(latest["pages_scanned"], 2);
+    assert_eq!(latest["last_assistant_reply"], "four");
+    assert_eq!(latest["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(latest["messages"][0]["id"], "m3");
+    assert_eq!(latest["messages"][1]["id"], "m4");
+
+    let (kind, bad) = call(
+        &reg,
+        "external_agent_read",
+        json!({ "thread_id": THREAD, "latest": true, "cursor": "c1" }),
+    )
+    .await;
+    assert_eq!(kind, ToolOutcomeKind::Failure);
+    assert_eq!(bad["error"]["code"], "invalid_request");
+}

@@ -708,6 +708,18 @@ export const external_agents = {
         check(sent.receipt?.thread === "T-fixture-1" && sent.receipt.message_id === "m3"
             && sent.receipt.steered === true, "send", sent);
 
+        const waited = await call("external_agent_wait",
+            { thread_ids: ["T-fixture-1"], timeout_seconds: 5 });
+        check(waited.timed_out === false && waited.settled?.[0]?.thread?.state === "awaiting_approval"
+            && waited.settled[0].action_required?.includes("https://ampcode.com/threads/T-fixture-1"),
+            "wait settles on awaiting_approval", waited);
+
+        const latest = await call("external_agent_read",
+            { thread_id: "T-fixture-1", limit: 1, latest: true });
+        check(latest.latest === true && latest.messages?.length === 1
+            && latest.last_assistant_reply?.includes("Fixture agent wants to run a command."),
+            "read latest returns trailing message and last assistant reply", latest);
+
         const root = await counts();
         // A spawned child, and a root line whose template does not opt in,
         // have no Amp tools: the model's call names a tool the line never
@@ -745,6 +757,8 @@ export const external_agents = {
             "GET https://ampcode.com/api/v2/threads/T-fixture-1/metadata",
             "GET https://ampcode.com/api/v2/threads/T-fixture-1/messages?limit=5",
             "POST https://ampcode.com/api/v2/threads/T-fixture-1/messages",
+            "GET https://ampcode.com/api/v2/threads/T-fixture-1/metadata",
+            "GET https://ampcode.com/api/v2/threads/T-fixture-1/messages?limit=50",
         ]), "relayed amp calls", relayed);
         const [spawnBody, , , sendBody] = final.amp.map(entry => entry.body);
         check(spawnBody.message === "Fix the flaky test" && spawnBody.title === "Flaky test"

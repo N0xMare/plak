@@ -55,6 +55,14 @@ const RESERVED: [&str; 16] = [
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
+    /// Enable external cloud agents (Amp) on every root line unless its
+    /// template explicitly sets `"external_agents": false`. Default false.
+    #[serde(default)]
+    root_external_agents: bool,
+    /// Optional default `agent_mode` for `external_agent_spawn` when omitted
+    /// by the model (for example `anthropic/claude-opus-5-5`).
+    #[serde(default)]
+    external_agent_default_mode: Option<String>,
     #[serde(default)]
     templates: BTreeMap<String, TemplateTools>,
     #[serde(default)]
@@ -67,7 +75,7 @@ struct TemplateTools {
     #[serde(default)]
     code_mode: bool,
     #[serde(default)]
-    external_agents: bool,
+    external_agents: Option<bool>,
     #[serde(default)]
     mcp: Vec<String>,
 }
@@ -97,6 +105,8 @@ struct Server {
 /// names a missing server or secret refuses the activation.
 #[wasm_bindgen]
 pub struct LineTools {
+    root_external_agents: bool,
+    external_agent_default_mode: Option<String>,
     templates: BTreeMap<String, TemplateTools>,
     servers: BTreeMap<String, Arc<Server>>,
 }
@@ -155,7 +165,13 @@ impl LineTools {
         {
             return Err(invalid(format!("mcp server {missing} is not configured")));
         }
+        let external_agent_default_mode = document
+            .external_agent_default_mode
+            .map(|mode| mode.trim().to_owned())
+            .filter(|mode| !mode.is_empty());
         Ok(Self {
+            root_external_agents: document.root_external_agents,
+            external_agent_default_mode,
             templates: document.templates,
             servers,
         })
@@ -164,11 +180,18 @@ impl LineTools {
 
 impl LineTools {
     /// Whether `template` offers the external agent tools, which spend the
-    /// gateway's Amp account; off unless the template opts in.
+    /// gateway's Amp account; off unless `root_external_agents` or the
+    /// template opts in.
     pub(crate) fn external_agents(&self, template: Option<&str>) -> bool {
-        template
+        let override_flag = template
             .and_then(|template| self.templates.get(template))
-            .is_some_and(|tools| tools.external_agents)
+            .and_then(|tools| tools.external_agents);
+        override_flag.unwrap_or(self.root_external_agents)
+    }
+
+    /// Optional default `agent_mode` for `external_agent_spawn`.
+    pub(crate) fn external_agent_default_mode(&self) -> Option<&str> {
+        self.external_agent_default_mode.as_deref()
     }
 
     /// Connects to the MCP servers `template` enables and registers their

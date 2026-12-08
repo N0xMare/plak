@@ -5,7 +5,9 @@
 //! contract. Outputs are JSON objects of at most [`MAX_TOOL_OUTPUT_BYTES`]:
 //! a page that does not fit drops its last items and says so.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use plakous_model::{
@@ -20,8 +22,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    ExternalAgentError, ExternalAgentProvider, ExternalAgentState, ExternalThreadId, ListRequest,
-    ReadRequest, SendMessageRequest, SpawnRequest, detached,
+    ExternalAgentError, ExternalAgentProvider, ExternalAgentState, ExternalMessage,
+    ExternalThreadId, ExternalThreadSummary, ListRequest, ReadRequest, SendMessageRequest,
+    SpawnRequest, detached,
 };
 
 /// Most bytes of one tool output.
@@ -29,13 +32,30 @@ pub const MAX_TOOL_OUTPUT_BYTES: usize = OUTPUT_BOUND as usize;
 const OUTPUT_BOUND: u32 = 64 * 1024;
 /// Messages one read returns when the model names no limit.
 const DEFAULT_READ_LIMIT: u32 = 20;
+/// Most threads one `external_agent_wait` call may watch at once.
+const MAX_WAIT_THREADS: usize = 10;
+/// Default and upper bound for `external_agent_wait` timeout, in seconds.
+const DEFAULT_WAIT_TIMEOUT_SECS: u32 = 60;
+const MAX_WAIT_TIMEOUT_SECS: u32 = 120;
+/// Most pages walked by `external_agent_read(latest: true)` or `external_agent_wait`.
+const MAX_TAIL_PAGES: usize = 10;
+const TAIL_PAGE_LIMIT: u32 = 50;
+/// Most bytes of `last_reply` embedded per settled thread in `external_agent_wait`.
+const MAX_WAIT_REPLY_BYTES: usize = 12 * 1024;
+/// Default poll backoff schedule for `external_agent_wait`.
+const DEFAULT_WAIT_SCHEDULE: &[Duration] = &[
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+];
 /// The tool-facing bound on a message; the API admits more.
 const MAX_TOOL_MESSAGE_BYTES: u64 = 100_000;
 const ISSUER: &[u8] = b"plakous.external-agents.v1";
 
-/// The five tools, in registration order.
-pub const EXTERNAL_AGENT_TOOL_NAMES: [&str; 5] = [
+/// The six tools, in registration order.
+pub const EXTERNAL_AGENT_TOOL_NAMES: [&str; 6] = [
     "external_agent_spawn",
+    "external_agent_wait",
     "external_agent_list",
     "external_agent_status",
     "external_agent_read",
@@ -45,6 +65,7 @@ pub const EXTERNAL_AGENT_TOOL_NAMES: [&str; 5] = [
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Tool {
     Spawn,
+    Wait,
     List,
     Status,
     Read,
@@ -52,8 +73,9 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Spawn,
+        Self::Wait,
         Self::List,
         Self::Status,
         Self::Read,
@@ -63,10 +85,11 @@ impl Tool {
     const fn name(self) -> &'static str {
         match self {
             Self::Spawn => EXTERNAL_AGENT_TOOL_NAMES[0],
-            Self::List => EXTERNAL_AGENT_TOOL_NAMES[1],
-            Self::Status => EXTERNAL_AGENT_TOOL_NAMES[2],
-            Self::Read => EXTERNAL_AGENT_TOOL_NAMES[3],
-            Self::Send => EXTERNAL_AGENT_TOOL_NAMES[4],
+            Self::Wait => EXTERNAL_AGENT_TOOL_NAMES[1],
+            Self::List => EXTERNAL_AGENT_TOOL_NAMES[2],
+            Self::Status => EXTERNAL_AGENT_TOOL_NAMES[3],
+            Self::Read => EXTERNAL_AGENT_TOOL_NAMES[4],
+            Self::Send => EXTERNAL_AGENT_TOOL_NAMES[5],
         }
     }
 
@@ -74,35 +97,43 @@ impl Tool {
     const fn effect(self) -> ToolEffect {
         match self {
             Self::Spawn | Self::Send => ToolEffect::Mutating,
-            Self::List | Self::Status | Self::Read => ToolEffect::ReadOnly,
+            Self::Wait | Self::List | Self::Status | Self::Read => ToolEffect::ReadOnly,
         }
     }
 
     fn description(self) -> &'static str {
         match self {
             Self::Spawn => {
-                "Start a remote cloud agent thread (such as an Amp orb thread) on a task. The \
-                 agent starts working at once and keeps working after this call returns; poll \
-                 external_agent_status until its state is idle, then read the result with \
-                 external_agent_read. Spends the remote account's credits."
+                "Spawn a cloud-based sub-agent (an isolated Amp cloud sandbox thread) on a \
+                 self-contained task. It starts working at once in parallel with your local work; \
+                 omit agent_mode to use the configured default (Claude Opus 5.5 medium), pass \
+                 project as namespace/name (or omit for a projectless orb), then call \
+                 external_agent_wait to await completion and receive its final reply automatically."
+            }
+            Self::Wait => {
+                "Wait for one or more cloud sub-agent threads to settle (idle, awaiting_approval \
+                 or error). Polls with backoff without spending model turns and automatically \
+                 includes the latest assistant reply for idle threads. If timed_out is true, call \
+                 external_agent_wait again with the pending thread_ids to keep waiting."
             }
             Self::List => {
-                "List the remote agent threads visible to the configured account, newest first. \
+                "List the cloud sub-agent threads visible to the configured account, newest first. \
                  Page with cursor while next_cursor is set."
             }
             Self::Status => {
-                "Read one remote agent thread's state: pending (not reported yet), working, \
-                 idle (finished its turn), awaiting_approval (a person must approve a tool \
-                 call at the thread's url) or error, with its title, labels and sub-threads."
+                "Check one cloud sub-agent thread's current state without waiting: pending, \
+                 working, idle, awaiting_approval (a person must approve a tool call at its url) \
+                 or error, with its title, labels and sub-threads."
             }
             Self::Read => {
-                "Read one remote agent thread's messages, oldest first, reduced to text. Page \
-                 with cursor while next_cursor is set; truncated is true when the output bound \
-                 dropped the last messages."
+                "Read one cloud sub-agent thread's messages reduced to text. Pass latest: true to \
+                 jump straight to the trailing messages and final assistant reply; otherwise reads \
+                 oldest first and pages with cursor while next_cursor is set."
             }
             Self::Send => {
-                "Send a follow-up message to a remote agent thread. By default it is answered \
-                 after the current turn; steer: true delivers it into the running turn."
+                "Send a follow-up message or steering instruction to an existing cloud sub-agent \
+                 thread. Queued after the current turn by default; steer: true delivers it into \
+                 the running turn. Call external_agent_wait afterwards to receive its reply."
             }
         }
     }
@@ -128,13 +159,41 @@ impl Tool {
                     "provider": provider,
                     "message": message,
                     "project": text(256, "Project to run in: its id or namespace/name. Omit for a projectless orb."),
-                    "agent_mode": text(128, "Agent mode, such as smart. Omit for the default."),
+                    "agent_mode": text(128, "Model/mode key, such as anthropic/claude-opus-5-5 (default medium effort). Omit for the configured default."),
                     "title": text(256, "Thread title. Omit to let the platform name it."),
                     "labels": { "type": "array", "maxItems": 20, "items": {
                         "type": "string", "minLength": 1, "maxLength": 64,
                         "description": "Letters, digits or hyphens; lowercased." } }
                 }),
                 &["message"],
+            ),
+            Self::Wait => (
+                json!({
+                    "provider": provider,
+                    "thread_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_WAIT_THREADS,
+                        "items": thread,
+                        "description": "One to ten thread ids to wait on."
+                    },
+                    "wait_for": {
+                        "type": "string",
+                        "enum": ["any", "all"],
+                        "description": "Return as soon as any thread settles (default) or wait until all settle."
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_WAIT_TIMEOUT_SECS,
+                        "description": format!("Maximum seconds to wait (1-{MAX_WAIT_TIMEOUT_SECS}). Default {DEFAULT_WAIT_TIMEOUT_SECS}.")
+                    },
+                    "include_last_reply": {
+                        "type": "boolean",
+                        "description": "Fetch and include the final assistant reply for each idle thread. Default true."
+                    }
+                }),
+                &["thread_ids"],
             ),
             Self::List => (
                 json!({ "provider": provider, "limit": limit("Default 20."), "cursor": cursor }),
@@ -145,8 +204,16 @@ impl Tool {
                 &["thread_id"],
             ),
             Self::Read => (
-                json!({ "provider": provider, "thread_id": thread,
-                    "limit": limit("Default 20."), "cursor": cursor }),
+                json!({
+                    "provider": provider,
+                    "thread_id": thread,
+                    "limit": limit("Default 20."),
+                    "cursor": cursor,
+                    "latest": {
+                        "type": "boolean",
+                        "description": "Return the trailing messages and last assistant reply instead of starting from message 1. Cannot be combined with cursor."
+                    }
+                }),
                 &["thread_id"],
             ),
             Self::Send => (
@@ -171,6 +238,8 @@ impl Tool {
 #[derive(Clone)]
 pub struct ExternalAgentsPack {
     providers: Arc<[Arc<dyn ExternalAgentProvider>]>,
+    default_agent_mode: Option<String>,
+    wait_schedule: &'static [Duration],
 }
 
 impl std::fmt::Debug for ExternalAgentsPack {
@@ -178,6 +247,7 @@ impl std::fmt::Debug for ExternalAgentsPack {
         formatter
             .debug_struct("ExternalAgentsPack")
             .field("providers", &self.ids())
+            .field("default_agent_mode", &self.default_agent_mode)
             .finish()
     }
 }
@@ -203,7 +273,29 @@ impl ExternalAgentsPack {
         }
         Ok(Self {
             providers: providers.into(),
+            default_agent_mode: None,
+            wait_schedule: DEFAULT_WAIT_SCHEDULE,
         })
+    }
+
+    /// Sets the `agent_mode` used when a spawn call omits one.
+    #[must_use]
+    pub fn with_default_agent_mode(mut self, mode: impl Into<String>) -> Self {
+        let mode = mode.into();
+        let trimmed = mode.trim();
+        self.default_agent_mode = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self
+    }
+
+    /// Overrides the poll backoff schedule used by `external_agent_wait`.
+    #[must_use]
+    pub fn with_wait_schedule(mut self, schedule: &'static [Duration]) -> Self {
+        self.wait_schedule = if schedule.is_empty() {
+            DEFAULT_WAIT_SCHEDULE
+        } else {
+            schedule
+        };
+        self
     }
 
     fn ids(&self) -> Vec<&'static str> {
@@ -258,6 +350,8 @@ impl ToolPack for ExternalAgentsPack {
                     Arc::new(ExternalAgentTool {
                         tool,
                         providers: Arc::clone(&self.providers),
+                        default_agent_mode: self.default_agent_mode.clone(),
+                        wait_schedule: self.wait_schedule,
                     }),
                 );
                 // A program may poll and read; only the model starts or
@@ -283,6 +377,8 @@ impl ToolPack for ExternalAgentsPack {
 struct ExternalAgentTool {
     tool: Tool,
     providers: Arc<[Arc<dyn ExternalAgentProvider>]>,
+    default_agent_mode: Option<String>,
+    wait_schedule: &'static [Duration],
 }
 
 #[derive(Deserialize)]
@@ -295,6 +391,25 @@ struct SpawnArgs {
     title: Option<String>,
     #[serde(default)]
     labels: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum WaitFor {
+    #[default]
+    Any,
+    All,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitArgs {
+    provider: Option<String>,
+    thread_ids: Vec<String>,
+    #[serde(default)]
+    wait_for: WaitFor,
+    timeout_seconds: Option<u32>,
+    include_last_reply: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -312,6 +427,8 @@ struct ThreadArgs {
     thread_id: String,
     limit: Option<u32>,
     cursor: Option<String>,
+    #[serde(default)]
+    latest: bool,
 }
 
 #[derive(Deserialize)]
@@ -324,12 +441,26 @@ struct SendArgs {
     steer: bool,
 }
 
+struct WaitCall {
+    threads: Vec<ExternalThreadId>,
+    wait_for: WaitFor,
+    timeout: Duration,
+    include_last_reply: bool,
+    schedule: &'static [Duration],
+}
+
+struct ReadCall {
+    request: ReadRequest,
+    latest: bool,
+}
+
 /// One call's arguments, checked and bound to its provider.
 enum Call {
     Spawn(SpawnRequest),
+    Wait(WaitCall),
     List(ListRequest),
     Status(ExternalThreadId),
-    Read(ReadRequest),
+    Read(ReadCall),
     Send(SendMessageRequest),
 }
 
@@ -370,12 +501,44 @@ impl ExternalAgentTool {
                     Call::Spawn(SpawnRequest {
                         message: args.message,
                         project: args.project,
-                        agent_mode: args.agent_mode,
+                        agent_mode: args.agent_mode.or_else(|| self.default_agent_mode.clone()),
                         title: args.title,
                         labels: args.labels,
                         // Where and how the orb runs is the operator's choice,
                         // not the model's.
                         ..SpawnRequest::default()
+                    }),
+                )
+            }
+            Tool::Wait => {
+                let args: WaitArgs = arguments(value)?;
+                if args.thread_ids.is_empty() || args.thread_ids.len() > MAX_WAIT_THREADS {
+                    return Err(ExternalAgentError::InvalidRequest(format!(
+                        "thread_ids must contain 1-{MAX_WAIT_THREADS} thread ids"
+                    )));
+                }
+                let timeout_secs = args.timeout_seconds.unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS);
+                if !(1..=MAX_WAIT_TIMEOUT_SECS).contains(&timeout_secs) {
+                    return Err(ExternalAgentError::InvalidRequest(format!(
+                        "timeout_seconds must be 1-{MAX_WAIT_TIMEOUT_SECS}"
+                    )));
+                }
+                let mut seen = BTreeSet::new();
+                let mut threads = Vec::with_capacity(args.thread_ids.len());
+                for raw in args.thread_ids {
+                    let id = ExternalThreadId::new(raw)?;
+                    if seen.insert(id.clone()) {
+                        threads.push(id);
+                    }
+                }
+                (
+                    self.provider(args.provider.as_deref())?,
+                    Call::Wait(WaitCall {
+                        threads,
+                        wait_for: args.wait_for,
+                        timeout: Duration::from_secs(u64::from(timeout_secs)),
+                        include_last_reply: args.include_last_reply.unwrap_or(true),
+                        schedule: self.wait_schedule,
                     }),
                 )
             }
@@ -394,19 +557,27 @@ impl ExternalAgentTool {
                 let thread = ExternalThreadId::new(args.thread_id)?;
                 let provider = self.provider(args.provider.as_deref())?;
                 if self.tool == Tool::Status {
-                    if args.limit.is_some() || args.cursor.is_some() {
+                    if args.limit.is_some() || args.cursor.is_some() || args.latest {
                         return Err(ExternalAgentError::InvalidRequest(
                             "external_agent_status takes only provider and thread_id".to_owned(),
                         ));
                     }
                     (provider, Call::Status(thread))
                 } else {
+                    if args.latest && args.cursor.is_some() {
+                        return Err(ExternalAgentError::InvalidRequest(
+                            "latest and cursor cannot be combined".to_owned(),
+                        ));
+                    }
                     (
                         provider,
-                        Call::Read(ReadRequest {
-                            thread,
-                            limit: Some(args.limit.unwrap_or(DEFAULT_READ_LIMIT)),
-                            cursor: args.cursor,
+                        Call::Read(ReadCall {
+                            request: ReadRequest {
+                                thread,
+                                limit: Some(args.limit.unwrap_or(DEFAULT_READ_LIMIT)),
+                                cursor: args.cursor,
+                            },
+                            latest: args.latest,
                         }),
                     )
                 }
@@ -448,9 +619,10 @@ async fn run(
             let thread = provider.spawn(request).await?;
             json!({
                 "provider": id, "thread": thread,
-                "next": "The agent is working. Poll external_agent_status until its state is idle, then call external_agent_read."
+                "next": "Cloud sub-agent started. Call external_agent_wait with its thread id to await completion and receive its final reply, or spawn more threads in parallel first."
             })
         }
+        Call::Wait(wait) => wait_threads(provider, wait).await,
         Call::List(request) => {
             let page = provider.list(request).await?;
             json!({ "provider": id, "threads": page.threads, "next_cursor": page.next_cursor })
@@ -463,8 +635,25 @@ async fn run(
             }
             value
         }
-        Call::Read(request) => {
-            let page = provider.read(request).await?;
+        Call::Read(read) if read.latest => {
+            let keep = read.request.limit.unwrap_or(DEFAULT_READ_LIMIT) as usize;
+            let tail = fetch_tail_messages(provider.as_ref(), &read.request.thread, keep).await?;
+            let mut value = json!({
+                "provider": id,
+                "thread_id": read.request.thread,
+                "messages": tail.messages,
+                "next_cursor": Value::Null,
+                "latest": true,
+                "pages_scanned": tail.pages_scanned,
+                "truncated_history": tail.truncated_history,
+            });
+            if let Some(reply) = tail.last_assistant_reply {
+                value["last_assistant_reply"] = Value::from(reply);
+            }
+            value
+        }
+        Call::Read(read) => {
+            let page = provider.read(read.request).await?;
             json!({
                 "provider": id, "thread_id": page.thread, "messages": page.messages,
                 "next_cursor": page.next_cursor
@@ -472,9 +661,227 @@ async fn run(
         }
         Call::Send(request) => {
             let receipt = provider.send(request).await?;
-            json!({ "provider": id, "receipt": receipt })
+            json!({
+                "provider": id,
+                "receipt": receipt,
+                "next": "Message accepted. Call external_agent_wait with this thread id to await its reply."
+            })
         }
     })
+}
+
+struct TailMessages {
+    messages: Vec<ExternalMessage>,
+    last_assistant_reply: Option<String>,
+    pages_scanned: usize,
+    truncated_history: bool,
+}
+
+/// Walks up to `MAX_TAIL_PAGES` pages of a thread's messages and keeps the
+/// last `keep` messages plus the latest non-empty assistant reply seen.
+async fn fetch_tail_messages(
+    provider: &dyn ExternalAgentProvider,
+    thread: &ExternalThreadId,
+    keep: usize,
+) -> Result<TailMessages, ExternalAgentError> {
+    let mut cursor: Option<String> = None;
+    let mut ring: Vec<ExternalMessage> = Vec::new();
+    let mut last_assistant_reply: Option<String> = None;
+    let mut pages_scanned = 0;
+    let mut truncated_history = false;
+    while pages_scanned < MAX_TAIL_PAGES {
+        let page = provider
+            .read(ReadRequest {
+                thread: thread.clone(),
+                limit: Some(TAIL_PAGE_LIMIT),
+                cursor: cursor.take(),
+            })
+            .await?;
+        pages_scanned += 1;
+        for msg in page.messages {
+            if msg.role.eq_ignore_ascii_case("assistant") && !msg.text.trim().is_empty() {
+                last_assistant_reply = Some(msg.text.clone());
+            }
+            ring.push(msg);
+        }
+        if keep > 0 && ring.len() > keep {
+            let drop = ring.len() - keep;
+            ring.drain(..drop);
+        } else if keep == 0 {
+            ring.clear();
+        }
+        if let Some(next) = page.next_cursor {
+            if pages_scanned == MAX_TAIL_PAGES {
+                truncated_history = true;
+                break;
+            }
+            cursor = Some(next);
+        } else {
+            break;
+        }
+    }
+    Ok(TailMessages {
+        messages: ring,
+        last_assistant_reply,
+        pages_scanned,
+        truncated_history,
+    })
+}
+
+fn is_settled(state: ExternalAgentState) -> bool {
+    matches!(
+        state,
+        ExternalAgentState::Idle | ExternalAgentState::AwaitingApproval | ExternalAgentState::Error
+    )
+}
+
+fn is_transient_wait_error(error: &ExternalAgentError) -> bool {
+    matches!(
+        error,
+        ExternalAgentError::RateLimited { .. }
+            | ExternalAgentError::Upstream {
+                status: 500..=599,
+                ..
+            }
+            | ExternalAgentError::Transport { .. }
+    )
+}
+
+fn trim_utf8(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
+}
+
+fn now_portable() -> Duration {
+    #[cfg(target_arch = "wasm32")]
+    {
+        plakous_model::local_runtime::current().now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
+    }
+}
+
+async fn sleep_portable(duration: Duration) {
+    if duration.is_zero() {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        plakous_model::local_runtime::sleep(duration).await;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokio::time::sleep(duration).await;
+    }
+}
+
+async fn wait_threads(provider: Arc<dyn ExternalAgentProvider>, wait: WaitCall) -> Value {
+    let id = provider.id();
+    let deadline = now_portable().saturating_add(wait.timeout);
+    let mut pending: Vec<(ExternalThreadId, Option<ExternalThreadSummary>)> =
+        wait.threads.into_iter().map(|t| (t, None)).collect();
+    let mut settled: Vec<Value> = Vec::new();
+    let mut step = 0usize;
+    let reply_budget = (48 * 1024 / pending.len().max(1)).min(MAX_WAIT_REPLY_BYTES);
+
+    loop {
+        let mut still_pending = Vec::with_capacity(pending.len());
+        let mut retry_after: Option<Duration> = None;
+        for (thread_id, last_summary) in pending {
+            match provider.status(thread_id.clone()).await {
+                Ok(status) if is_settled(status.thread.state) => {
+                    let mut entry = json!({
+                        "thread": status.thread,
+                        "state_updated_at": status.state_updated_at,
+                        "message_count": status.message_count,
+                    });
+                    if let Some(act) = action(status.thread.state, &status.thread.url) {
+                        entry["action_required"] = Value::from(act);
+                    }
+                    if wait.include_last_reply && status.thread.state == ExternalAgentState::Idle {
+                        match fetch_tail_messages(provider.as_ref(), &thread_id, 0).await {
+                            Ok(tail) => {
+                                if let Some(reply) = tail.last_assistant_reply {
+                                    let (trimmed, cut) = trim_utf8(&reply, reply_budget);
+                                    entry["last_reply"] = Value::from(trimmed);
+                                    if cut {
+                                        entry["last_reply_truncated"] = Value::Bool(true);
+                                    }
+                                }
+                                if tail.truncated_history {
+                                    entry["reply_history_truncated"] = Value::Bool(true);
+                                }
+                            }
+                            Err(err) => {
+                                entry["last_reply_error"] = Value::from(err.to_string());
+                            }
+                        }
+                    }
+                    settled.push(entry);
+                }
+                Ok(status) => {
+                    still_pending.push((thread_id, Some(status.thread)));
+                }
+                Err(error) if is_transient_wait_error(&error) => {
+                    if let ExternalAgentError::RateLimited {
+                        retry_after_seconds: Some(secs),
+                    } = error
+                    {
+                        let d = Duration::from_secs(secs);
+                        retry_after = Some(retry_after.map_or(d, |cur| cur.max(d)));
+                    }
+                    still_pending.push((thread_id, last_summary));
+                }
+                Err(error) => {
+                    settled.push(json!({
+                        "thread_id": thread_id,
+                        "error": { "code": error.code(), "message": error.to_string() },
+                    }));
+                }
+            }
+        }
+        pending = still_pending;
+        let done = pending.is_empty() || (wait.wait_for == WaitFor::Any && !settled.is_empty());
+        let now = now_portable();
+        if done || now >= deadline {
+            let timed_out = !done;
+            let pending_views: Vec<Value> = pending
+                .into_iter()
+                .map(|(thread_id, summary)| match summary {
+                    Some(summary) => json!(summary),
+                    None => json!({ "id": thread_id, "state": "pending" }),
+                })
+                .collect();
+            let mut result = json!({
+                "provider": id,
+                "settled": settled,
+                "pending": pending_views,
+                "timed_out": timed_out,
+            });
+            if timed_out {
+                result["next"] = Value::from(
+                    "Still working. Call external_agent_wait again with the pending thread ids to keep waiting.",
+                );
+            }
+            return result;
+        }
+        let base_delay = wait.schedule[step.min(wait.schedule.len() - 1)];
+        step = step.saturating_add(1);
+        let delay = retry_after
+            .map_or(base_delay, |r| r.max(base_delay))
+            .min(deadline.saturating_sub(now));
+        sleep_portable(delay).await;
+    }
 }
 
 /// What the model should tell a person, or do next, for a thread in `state`.

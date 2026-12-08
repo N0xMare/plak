@@ -547,10 +547,11 @@ async fn configure(
     // ready token answers that call alone and the line starts as before.
     if !binding.spawned_child && line_tools.external_agents(binding.template.as_deref()) {
         let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
-        for registration in ExternalAgentsPack::new(vec![Arc::new(amp)])
-            .and_then(|pack| pack.registrations())
-            .map_err(refused)?
-        {
+        let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
+        if let Some(mode) = line_tools.external_agent_default_mode() {
+            pack = pack.with_default_agent_mode(mode);
+        }
+        for registration in pack.registrations().map_err(refused)? {
             // The line's menu presents nested-eligible tools; cells reach only
             // the `nested` list, which holds no Amp tool.
             tools
