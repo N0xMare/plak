@@ -488,8 +488,7 @@ pub mod gateway;
 pub mod sessions;
 
 #[cfg(all(feature = "store", feature = "test-support"))]
-#[doc(hidden)]
-pub mod test_session_lease;
+mod test_session_lease;
 #[cfg(all(feature = "store", not(feature = "test-support")))]
 mod test_session_lease {
     pub(crate) fn session_lease_seconds_override() -> Option<String> {
@@ -1115,23 +1114,6 @@ pub mod openrouter {
             )
         }
 
-        /// Connects with explicit retention restrictions. Under gateway
-        /// custody, every exchange relays and the key source's
-        /// fields are custodied.
-        ///
-        /// # Errors
-        ///
-        /// Returns a safe connection error when the route or transport is invalid.
-        #[cfg(not(target_arch = "wasm32"))]
-        #[doc(hidden)]
-        pub fn connect_with_retention_in(
-            custody: &crate::custody::Custody,
-            key_source: Arc<OpenRouterKeySource>,
-            retention: OpenRouterRetentionPolicy,
-        ) -> Result<Self, OpenRouterChatConnectionError> {
-            Self::connect_inner(custody, key_source, Some(retention))
-        }
-
         /// Connects the production OpenRouter route for discovery and all three
         /// model families through the host's v3 credential gateway.
         ///
@@ -1675,8 +1657,6 @@ pub mod tools {
             feature = "xai"
         ))]
         pub use crate::packs::web::ImageGenPack;
-        #[doc(hidden)]
-        pub use crate::packs::web::current_executor_bindings;
         pub use crate::packs::web::{
             DEFAULT_FETCH_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_SECONDS, FetchUrlLimits,
             MAX_FETCH_MAX_BYTES, MAX_FETCH_REDIRECTS, MAX_FETCH_TIMEOUT_SECONDS,

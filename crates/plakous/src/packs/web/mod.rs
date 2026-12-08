@@ -40,8 +40,6 @@ mod text;
 mod web_fetch;
 mod x_search;
 #[doc(hidden)]
-pub use binding::current_executor_bindings;
-
 #[cfg(feature = "web-fetch")]
 pub use fetch::FetchUrlPack;
 pub use fetch_limits::{
