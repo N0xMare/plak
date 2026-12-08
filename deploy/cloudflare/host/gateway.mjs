@@ -150,9 +150,15 @@ const refusalCode = value => {
     return typeof code === "string" && CODE.test(code) ? code : "refused";
 };
 
-// The non-secret view of one status row. Only these enumerated fields leave:
-// never identity digests, email, plan, wire identity, key fingerprints or
-// environment names, and never anything the gateway adds later.
+const EMAIL_TEXT = /^[^\x00-\x1f\x7f]{1,320}$/u;
+const PLAN_TEXT = /^[^\x00-\x1f\x7f]{1,64}$/u;
+const presentation = (value, pattern) =>
+    typeof value === "string" && pattern.test(value.trim()) ? value.trim() : null;
+
+// The non-secret view of one status row. Only these enumerated fields leave,
+// with the signed-in email and plan as bounded presentation text: never
+// identity digests, wire identity, key fingerprints or environment names, and
+// never anything the gateway adds later.
 function accountStatus(row) {
     const facts = row?.facts;
     const account = facts?.account;
@@ -170,6 +176,8 @@ function accountStatus(row) {
     return {
         account, provider: account.split("/")[0], credential, status, consent,
         ready: status === "ready" && (consent === null || consent === "current"),
+        email: presentation(facts.identity?.email, EMAIL_TEXT),
+        plan: presentation(facts.identity?.plan, PLAN_TEXT),
     };
 }
 
@@ -258,9 +266,14 @@ function sanitizeOpenRouterAllowance(observedAt, view, unavailable) {
     };
 }
 
+// The sanitized allowance plus the view's signed-in email and plan, which
+// fill only an account row that status left without them.
 async function readAccountAllowance(binding, key, row) {
     const isOpenRouter = row.provider === "openrouter";
-    if (!row.ready || (!isOpenRouter && row.credential !== "subscription")) return null;
+    if (!row.ready || (!isOpenRouter && row.credential !== "subscription")) return { allowance: null };
+    const failed = unavailable => ({
+        allowance: { kind: isOpenRouter ? "openrouter" : "meters", observed_at: null, unavailable },
+    });
     let reply;
     try {
         reply = await statusCall(binding, key, "POST", "/v3/admin", {
@@ -268,19 +281,22 @@ async function readAccountAllowance(binding, key, row) {
             account: row.account,
         });
     } catch {
-        return { kind: isOpenRouter ? "openrouter" : "meters", observed_at: null, unavailable: "unreachable" };
+        return failed("unreachable");
     }
     if (reply.status !== 200 || reply.value?.response !== "allowance") {
-        const code = reply.value?.response === "refused"
+        return failed(reply.value?.response === "refused"
             ? unavailableCode(reply.value?.refusal?.reason) ?? "refused"
-            : refusalCode(reply.value);
-        return { kind: isOpenRouter ? "openrouter" : "meters", observed_at: null, unavailable: code };
+            : refusalCode(reply.value));
     }
     const observedAt = reply.value.observed_at_unix_ms ?? null;
     const unavail = unavailableCode(reply.value.unavailable);
-    return isOpenRouter
-        ? sanitizeOpenRouterAllowance(observedAt, reply.value.view, unavail)
-        : sanitizeSubscriptionAllowance(observedAt, reply.value.view, unavail);
+    const view = reply.value.view;
+    if (isOpenRouter) return { allowance: sanitizeOpenRouterAllowance(observedAt, view, unavail) };
+    return {
+        allowance: sanitizeSubscriptionAllowance(observedAt, view, unavail),
+        email: presentation(view?.account_email, EMAIL_TEXT),
+        plan: presentation(view?.plan_label, PLAN_TEXT),
+    };
 }
 
 async function refreshAccountIfDue(binding, key, account) {
@@ -313,6 +329,13 @@ async function refreshAccountIfDue(binding, key, account) {
     if (refreshed.status !== 200 || refreshed.value?.facts?.account !== account) return null;
     return refreshed.value.facts;
 }
+
+// Refreshed facts may omit what the status row or the allowance view named.
+const withIdentity = (current, row, read) => ({
+    ...current,
+    email: current.email ?? row.email ?? read?.email ?? null,
+    plan: current.plan ?? row.plan ?? read?.plan ?? null,
+});
 
 /**
  * Gateway status for Home: reachability, latency, each custodied account's
@@ -372,25 +395,26 @@ export async function readGatewayStatus(binding, key, now = Date.now, options = 
             if (dueBeforeRead) {
                 const facts = await refreshAccountIfDue(binding, key, current.account);
                 if (facts) current = accountStatus({ facts }) ?? current;
-                if (!current.ready) return current;
+                if (!current.ready) return withIdentity(current, row);
             }
-            let allowance = await readAccountAllowance(binding, key, current);
-            if (dueBeforeRead && allowance?.unavailable === "busy") {
+            let read = await readAccountAllowance(binding, key, current);
+            if (dueBeforeRead && read.allowance?.unavailable === "busy") {
                 await new Promise(resolve => setTimeout(resolve, 250));
-                allowance = await readAccountAllowance(binding, key, current);
+                read = await readAccountAllowance(binding, key, current);
             }
-            if (refreshDue && subscription && !dueBeforeRead && NEEDS_REFRESH.has(allowance?.unavailable)) {
+            if (refreshDue && subscription && !dueBeforeRead && NEEDS_REFRESH.has(read.allowance?.unavailable)) {
                 const facts = await refreshAccountIfDue(binding, key, current.account);
                 if (facts) {
                     current = accountStatus({ facts }) ?? current;
-                    allowance = await readAccountAllowance(binding, key, current);
-                    if (allowance?.unavailable === "busy") {
+                    read = await readAccountAllowance(binding, key, current);
+                    if (read.allowance?.unavailable === "busy") {
                         await new Promise(resolve => setTimeout(resolve, 250));
-                        allowance = await readAccountAllowance(binding, key, current);
+                        read = await readAccountAllowance(binding, key, current);
                     }
                 }
             }
-            return allowance ? { ...current, allowance } : current;
+            const shown = withIdentity(current, row, read);
+            return read.allowance ? { ...shown, allowance: read.allowance } : shown;
         }));
     } else {
         const reason = reply?.response === "refused" ? reply.refusal?.reason : undefined;

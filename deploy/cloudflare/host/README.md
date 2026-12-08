@@ -42,16 +42,20 @@ read-only view of the credential gateway. Home sends only `GET /versions`
 and v3 admin `status` and `allowance` reads over `GATEWAY` with `GATEWAY_KEY`,
 and answers `200` with `gateway: "reachable"`, the latency, the versions and
 one row per account the key may relay (`account`, `provider`, `credential`,
-`status`, `consent`, `ready`, plus sanitized `allowance` meters where supported).
+`status`, `consent`, `ready`, `email`, `plan`, plus sanitized `allowance`
+meters where supported). `email` and `plan` are non-secret presentation text
+from the account's gateway identity, or from its allowance view when the
+identity omits them, trimmed and bounded to 320 and 64 characters without
+control characters, else `null`.
 `POST /api/gateway/status` (same-origin `Origin` required) additionally runs a
 fenced `POST /v3/refresh` (`mode: "if_due"`) for subscription accounts whose
 token is due or whose allowance reports `refresh-required`, then re-reads their
-live allowance. Nothing else from the gateway is passed on: no key,
-digest, email, plan, wire identity or fingerprint. Without the binding or
-the key it sends nothing and answers `503` `unconfigured`. It also answers
-`503` with `unreachable`, `refused` (with the gateway's error code) or
-`incompatible` when it gets no usable reply. A refused status read leaves
-`accounts` null with `accounts_error`.
+live allowance. Nothing else from the gateway is passed on: no key, identity
+digest, wire identity, fingerprint, environment name or repair URL. Without
+the binding or the key it sends nothing and answers `503` `unconfigured`. It
+also answers `503` with `unreachable`, `refused` (with the gateway's error
+code) or `incompatible` when it gets no usable reply. A refused status read
+leaves `accounts` null with `accounts_error`.
 
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID

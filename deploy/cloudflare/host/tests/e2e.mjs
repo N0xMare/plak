@@ -94,12 +94,13 @@ async function gatewayStatus(env, home) {
     check(reply.status === 200 && status.gateway === "reachable" && Number.isSafeInteger(status.latency_ms)
         && status.versions.includes(3) && Number.isSafeInteger(status.checked_at), "gateway reachable", status);
     check(JSON.stringify(status.accounts) === JSON.stringify([
-        { account: "openai", provider: "openai", credential: "api_key", status: "ready", consent: null, ready: true },
+        { account: "openai", provider: "openai", credential: "api_key", status: "ready", consent: null, ready: true,
+            email: null, plan: null },
         { account: "claude/work", provider: "claude", credential: "subscription", status: "ready",
-            consent: "required", ready: false },
+            consent: "required", ready: false, email: "owner@example.invalid", plan: "max" },
     ]), "account readiness projection", status.accounts);
-    for (const secret of ["offline-e2e-gateway", "plak-gateway-key", "owner@example.invalid", "fixture-not-a-token",
-        "max", "fixture.profile", "11".repeat(8), "22".repeat(8), "33".repeat(8), "44".repeat(8), "55".repeat(8),
+    for (const secret of ["offline-e2e-gateway", "plak-gateway-key", "fixture-not-a-token", "account_binding",
+        "credential_authority", "wire_identity", "fingerprint", "env_var", "environment", "fixture.profile", "11".repeat(8), "22".repeat(8), "33".repeat(8), "44".repeat(8), "55".repeat(8),
         "66".repeat(8), "77".repeat(8), "88".repeat(8), "instance", "Not An Account"]) {
         check(!text.includes(secret), "gateway status leaks nothing: " + secret);
     }
@@ -142,7 +143,14 @@ async function gatewayStatus(env, home) {
                 response: "status",
                 rows: [
                     { facts: { account: "claude", credential: { status: "ready" }, profile: null, key: null } },
-                    { facts: { account: "openrouter", credential: { status: "ready" }, key: { fingerprint: "sha256:secret" } } },
+                    { facts: { account: "openrouter", credential: { status: "ready" },
+                        key: { fingerprint: "sha256:secret", env_var: "SECRET_ENV_NAME" } } },
+                    { facts: { account: "codex/alt", credential: { status: "ready" }, profile: null, key: null,
+                        identity: { account_binding: "secret-binding-codex", credential_authority: "secret-authority",
+                            email: "  alt@example.com\n", plan: "P".repeat(65) },
+                        wire_identity: { codex_account: "secret-wire" } } },
+                    { facts: { account: "grok", credential: { status: "ready" }, profile: null, key: null,
+                        identity: { email: "grok\u0007@example.com", plan: "  SuperGrok  " } } },
                 ],
             });
         }
@@ -152,11 +160,19 @@ async function gatewayStatus(env, home) {
                 account: "claude",
                 observed_at_unix_ms: 1796667000000,
                 view: {
-                    account_email: "private-email@example.com",
-                    plan_label: "Secret Max Plan",
+                    account_email: " work-email@example.com ",
+                    plan_label: "Claude Max",
+                    repair: { url: "https://claude.ai/secret-repair" },
                     state: { ready: { meters: [{ label: "5-hour limit", reading: { percent: { floored_percent: 25, exact_percent: "25%", percent_left: 75 } }, resets_at: "2026-12-08T00:00:00Z" }] } },
                     balances: [{ label: "Extra usage", value: "$1.25 / $50.00" }],
                 },
+            });
+        }
+        if (body.request === "allowance" && (body.account === "codex/alt" || body.account === "grok")) {
+            return Response.json({
+                response: "allowance", account: body.account, observed_at_unix_ms: 1796667000000,
+                view: { account_email: "bad\u001f@example.com", plan_label: "Pro", state: { ready: { meters: [] } },
+                    balances: [] },
             });
         }
         if (body.request === "allowance" && body.account === "openrouter") {
@@ -171,10 +187,19 @@ async function gatewayStatus(env, home) {
     } };
     const withAllowance = await readGatewayStatus(allowanceBinding, key);
     const serialized = JSON.stringify(withAllowance.body);
-    check(withAllowance.ok && !serialized.includes("private-email") && !serialized.includes("Secret Max Plan")
-        && withAllowance.body.accounts[0].allowance?.meters?.[0]?.percent_left === 75
-        && withAllowance.body.accounts[1].allowance?.remaining_usd === 42.5,
-    "allowance meters and openrouter limits are projected without leaking account_email/plan_label", withAllowance.body);
+    const [claude, openrouter, codexAlt, grok] = withAllowance.body.accounts ?? [];
+    check(withAllowance.ok && withAllowance.body.accounts.length === 4
+        && claude.email === "work-email@example.com" && claude.plan === "Claude Max"
+        && claude.allowance?.meters?.[0]?.percent_left === 75
+        && openrouter.email === null && openrouter.plan === null && openrouter.allowance?.remaining_usd === 42.5
+        && codexAlt.email === "alt@example.com" && codexAlt.plan === "Pro"
+        && grok.email === null && grok.plan === "SuperGrok",
+    "email and plan come from identity, else the allowance view, trimmed and bounded", withAllowance.body);
+    for (const leaked of ["account_email", "plan_label", "repair", "secret-repair", "secret-binding", "secret-authority",
+        "secret-wire", "account_binding", "credential_authority", "wire_identity", "fingerprint", "sha256:secret",
+        "env_var", "SECRET_ENV_NAME", "\\u0007", "\\u001f", "bad", "PPPP"]) {
+        check(!serialized.includes(leaked), "allowance status leaks nothing: " + leaked, withAllowance.body);
+    }
     // Explicit refreshDue: fenced POST /v3/facts + POST /v3/refresh (if_due)
     // renews expired subscription tokens and reloads live limits; default GET never refreshes.
     const seenRefreshCalls = [];
@@ -216,7 +241,8 @@ async function gatewayStatus(env, home) {
                 facts: {
                     account: body.account,
                     credential: { status: "ready", generation: body.mode.expected.generation + 1 },
-                    identity: { account_binding: "secret-binding-" + body.account, email: "leaked@example.com" },
+                    identity: { account_binding: "secret-binding-" + body.account, credential_authority: "secret-authority",
+                        email: body.account + "@example.com", plan: body.account === "grok" ? "SuperGrok" : null },
                     profile: null,
                     key: null,
                 },
@@ -254,13 +280,18 @@ async function gatewayStatus(env, home) {
     const afterRefresh = await readGatewayStatus(refreshBinding, key, Date.now, { refreshDue: true });
     const afterJson = JSON.stringify(afterRefresh.body);
     check(afterRefresh.ok
-        && !afterJson.includes("secret-binding") && !afterJson.includes("leaked@example.com")
+        && !afterJson.includes("secret-binding") && !afterJson.includes("secret-authority")
+        && !afterJson.includes("account_binding") && !afterJson.includes("credential_authority")
+        && afterRefresh.body.accounts[0].email === "claude@example.com" && afterRefresh.body.accounts[0].plan === null
+        && afterRefresh.body.accounts[1].email === "grok@example.com"
+        && afterRefresh.body.accounts[1].plan === "SuperGrok"
         && afterRefresh.body.accounts[0].allowance?.meters?.[0]?.percent_left === 88
         && afterRefresh.body.accounts[1].ready === true
         && afterRefresh.body.accounts[1].allowance?.meters?.[0]?.percent_left === 88
         && seenRefreshCalls.some(c => c[0] === "refresh" && c[1] === "claude" && c[2] === "if_due" && c[3] === 7)
         && seenRefreshCalls.some(c => c[0] === "refresh" && c[1] === "grok" && c[2] === "if_due" && c[3] === 3),
-    "explicit refreshDue renews both refresh-required allowance and refresh_required status without leaking identity",
+    "explicit refreshDue renews both refresh-required allowance and refresh_required status, keeping email and plan"
+        + " without leaking identity digests",
     { afterRefresh, seenRefreshCalls });
     check((await home.refreshGatewayStatus({ principal: "stranger@example.invalid", exp: browser().exp })).kind
         === "refused", "refreshGatewayStatus needs the Home allowlist");
