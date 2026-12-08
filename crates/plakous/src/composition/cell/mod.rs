@@ -1,6 +1,6 @@
 //! Cell presentations, their single compiler, and host API text generators.
 
-#[cfg(any(test, feature = "composition"))]
+#[cfg(feature = "composition")]
 pub mod codex_exec;
 mod compile;
 mod descriptor;

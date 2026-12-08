@@ -44,7 +44,7 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 [dev-dependencies]
 # Test-only: the composition presentations and coding packs the agent hosts
 # are compiled above it, so only its tests name them.
-plakous = { path = "../../plakous", default-features = false }
+plakous = { path = "../../plakous", default-features = false, features = ["coding-tools"] }
 futures = { workspace = true, features = ["async-await", "executor", "std"] }
 plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 proptest = { workspace = true, features = ["std"] }

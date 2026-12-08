@@ -57,7 +57,7 @@ pub mod codemode;
 #[cfg(feature = "composition")]
 mod local_composition;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
 mod composition;
 #[cfg(all(test, feature = "composition"))]
 extern crate self as plakous;
@@ -1632,7 +1632,7 @@ pub mod openrouter {
 /// );
 /// ```
 pub mod tools {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
     pub use crate::composition::{
         CellDescriptor, CodexMinimalLocalCodeModeDescriptorV1, CodexMinimalLocalCodeModeV1,
         CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1, CodingPresentationExt,
@@ -1643,12 +1643,12 @@ pub mod tools {
         standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
         validate_process_presentation_candidate_v2,
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
     pub use crate::packs::files::{
         FilesToolPack, InMemoryPlanState, PlanItem, PlanItemStatus, PlanReplacement, PlanSnapshot,
         PlanState, PlanStateFuture, PlanToolPack, SearchToolPack, plan_restoration_note,
     };
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
     pub use crate::packs::process::{
         PROCESS_PROJECTION_FAMILY, ProcessPackConfig, ProcessSessionTools, ProcessToolPack,
         ProcessToolProjectionKind,

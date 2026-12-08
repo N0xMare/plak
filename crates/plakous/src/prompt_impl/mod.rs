@@ -37,7 +37,7 @@ pub mod profiles;
 pub mod ptc;
 pub mod vocabulary;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "coding-tools"))]
 #[path = "surface_fixture_tests.rs"]
 mod surface_fixture;
 #[cfg(test)]

@@ -51,6 +51,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "anthropic",
         "auth",
         "codemode",
+        "coding-tools",
         "composition",
         "composition-python",
         "default",
@@ -2395,7 +2396,7 @@ def dependency_cycle_errors(packages: dict[str, Package]) -> list[str]:
     # implementation. They are never part of a normal dependency closure.
     fixture_backedges = {
         ("plakous-tools", "plakous-runner"): [],
-        ("plakous-agent", "plakous"): [],
+        ("plakous-agent", "plakous"): ["coding-tools"],
         ("plakous-providers", "plakous"): ["store", "test-support"],
     }
     adjacency = {

@@ -199,6 +199,6 @@ fn catalog_bound_family_base(base: &str, surface: &CompiledSurface) -> String {
     base
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "coding-tools"))]
 #[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
 mod tests;

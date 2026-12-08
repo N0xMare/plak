@@ -207,6 +207,6 @@ pub static IDENTITY_PROMPT_PINS: &[PromptPin] = &[
     ),
 ];
 
-#[cfg(test)]
+#[cfg(all(test, feature = "coding-tools"))]
 #[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
 mod tests;

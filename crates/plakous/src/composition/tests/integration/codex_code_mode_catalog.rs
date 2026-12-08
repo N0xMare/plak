@@ -412,6 +412,7 @@ fn the_presented_wait_contract_is_unchanged_by_the_accepted_superset() -> Result
     Ok(())
 }
 
+#[cfg(feature = "composition")]
 #[test]
 fn production_exec_preamble_advertises_enrolled_helpers_only() -> Result<(), TestError> {
     let minimal = CodexMinimalLocalCodeModeV1::compile(
