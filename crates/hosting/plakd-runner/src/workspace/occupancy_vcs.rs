@@ -31,7 +31,6 @@ mod namespace;
 mod ops;
 mod pins;
 mod refresh;
-pub mod stage;
 mod transfer;
 
 pub use git::git_query;
@@ -712,19 +711,6 @@ pub fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> Option<(
 /// Parent observations shared only within one occupancy-probe run, by path and base.
 pub type ParentBehindCache = BTreeMap<(PathBuf, String), Option<u64>>;
 
-pub fn ahead_behind_cached(
-    child: &Path,
-    parent: &Path,
-    base: Option<&str>,
-    cache: &mut ParentBehindCache,
-) -> Option<(u64, u64)> {
-    if copy_layout_kind(child) == Some(SessionVcs::Git) {
-        git::git_ahead_behind_cached(child, parent, base, cache)
-    } else {
-        ahead_behind(child, parent, base)
-    }
-}
-
 fn detect_target_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
     detect_vcs(path).or_else(|_| detect_parent_vcs(path))
 }
@@ -811,14 +797,6 @@ pub fn digest_text(value: &str) -> String {
     }
     hex
 }
-
-/// A recording [`VcsOps`] double for tree tests: no subprocess, no repo. Every
-/// call is logged. Minted copies are plain directories under
-/// `<launch>/.plak/fake/<agent_id>`; seals diverge by default, and a seal, an
-/// adopt, or a hook can be pointed at an explicit answer for one call.
-/// Compiled for unit tests and for integration fixtures under `test-support`.
-#[cfg(any(test, feature = "test-support"))]
-pub mod fake;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]

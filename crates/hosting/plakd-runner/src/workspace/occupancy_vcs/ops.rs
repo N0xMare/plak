@@ -92,60 +92,6 @@ pub struct RevertRange {
 /// fallible, and an `Err` is never an "absent" answer: a port that cannot
 /// reach the workspace answers `Err`, and the caller fails closed.
 pub trait VcsOps: Send + Sync {
-    /// Current placement admission for `path`, without I/O. `None` denotes
-    /// an in-process port. A closed barrier defers unstarted seals and new
-    /// turns, never retries a dispatched stage.
-    fn placement_ready(&self, path: &Path) -> Option<bool> {
-        let _ = path;
-        None
-    }
-
-    /// Whether `path` is temporarily held, excluding a permanent refusal.
-    fn placement_held(&self, path: &Path) -> bool {
-        self.placement_ready(path) == Some(false)
-    }
-
-    /// The runner this port's effects run on when it is not this process:
-    /// its effects are then recorded as tree stages before they run, and
-    /// each runs under its stage's key (see [`super::stage`]). `None`, the
-    /// default, is a port that works in this process.
-    fn stage_runner(&self) -> Option<&str> {
-        None
-    }
-
-    /// Runner that owns this path (which need not be the launch runner).
-    fn path_runner(&self, _path: &Path) -> Option<String> {
-        self.stage_runner().map(str::to_owned)
-    }
-
-    /// Read the target's mirror and register it before a cross-runner mint.
-    fn prepare_transfer<'a>(&'a self, runner: &'a str) -> VcsFuture<'a, Result<(), VcsError>> {
-        ready(self.transfer_port(runner).map(|_| ()).ok_or_else(|| {
-            VcsError::mint_unavailable("the tree's port does not reach that runner")
-        }))
-    }
-
-    /// The port of `runner`, another runner this tree's port reaches for a
-    /// copy that crosses runners; `None` when it reaches no such runner.
-    fn transfer_port(&self, runner: &str) -> Option<std::sync::Arc<dyn VcsOps>> {
-        let _ = runner;
-        None
-    }
-
-    /// The target mirror already registered for this tree, without a runner call.
-    fn transfer_mirror(&self, _runner: &str) -> Option<PathBuf> {
-        None
-    }
-
-    /// The tree's mirror repository on this port's runner, where copies
-    /// that crossed runners are minted from.
-    fn transfer_root<'a>(&'a self, tree_id: &'a str) -> VcsFuture<'a, Result<PathBuf, VcsError>> {
-        let _ = tree_id;
-        ready(Err(VcsError::mint_unavailable(
-            "this runner keeps no copies from other runners",
-        )))
-    }
-
     /// Pins the parent's state as a base snapshot to carry to a copy on
     /// another runner.
     fn snapshot_base<'a>(
@@ -362,16 +308,6 @@ pub trait VcsOps: Send + Sync {
         parent: &'a Path,
         base: Option<&'a str>,
     ) -> VcsFuture<'a, Option<(u64, u64)>>;
-    /// Reuses parent observations for one render, never across probe runs.
-    fn ahead_behind_cached<'a>(
-        &'a self,
-        child: &'a Path,
-        parent: &'a Path,
-        base: Option<&'a str>,
-        _cache: &'a mut super::ParentBehindCache,
-    ) -> VcsFuture<'a, Option<(u64, u64)>> {
-        self.ahead_behind(child, parent, base)
-    }
     /// The copy's branch or revision, for presentation only.
     fn label<'a>(&'a self, path: &'a Path) -> VcsFuture<'a, Option<String>>;
     /// jj only: whether `path`'s chain carries anything beyond its base.
@@ -721,16 +657,6 @@ impl SystemVcs {
         ahead_behind(child, parent, base)
     }
 
-    pub(in crate::workspace) fn ahead_behind_cached(
-        self,
-        child: &Path,
-        parent: &Path,
-        base: Option<&str>,
-        cache: &mut super::ParentBehindCache,
-    ) -> Option<(u64, u64)> {
-        super::ahead_behind_cached(child, parent, base, cache)
-    }
-
     pub(in crate::workspace) fn label(self, path: &Path) -> Option<String> {
         workspace_label(path)
     }
@@ -1068,32 +994,6 @@ impl VcsOps for SystemVcs {
             move || Self.ahead_behind(&child, &parent, base.as_deref()),
             || None,
         )
-    }
-
-    fn ahead_behind_cached<'a>(
-        &'a self,
-        child: &'a Path,
-        parent: &'a Path,
-        base: Option<&'a str>,
-        cache: &'a mut super::ParentBehindCache,
-    ) -> VcsFuture<'a, Option<(u64, u64)>> {
-        let (child, parent, base) = (child.to_owned(), parent.to_owned(), base.map(str::to_owned));
-        let mut owned = std::mem::take(cache);
-        Box::pin(async move {
-            // The cache travels with the work and comes back with its answer;
-            // a lost worker loses only this render's reuse.
-            let (answer, owned) = blocking(
-                move || {
-                    let answer =
-                        Self.ahead_behind_cached(&child, &parent, base.as_deref(), &mut owned);
-                    (answer, owned)
-                },
-                || (None, super::ParentBehindCache::new()),
-            )
-            .await;
-            *cache = owned;
-            answer
-        })
     }
 
     fn label<'a>(&'a self, path: &'a Path) -> VcsFuture<'a, Option<String>> {

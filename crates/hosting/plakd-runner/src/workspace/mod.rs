@@ -45,6 +45,3 @@ pub mod workspace;
     reason = "test fixtures panic on a broken repository rather than typing an error"
 )]
 pub mod vcs_fixtures;
-
-/// Tested external CLI minor range, inclusive, for major zero.
-pub const JJ_CLI_SUPPORTED: std::ops::RangeInclusive<u32> = 45..=47;

@@ -14,12 +14,6 @@ fn jj_command() -> Command {
     Command::new(executable)
 }
 
-/// Installs the current managed fence in an explicitly constructed Git copy.
-#[cfg(any(test, feature = "test-support"))]
-pub fn install_git_copy_fence(path: &Path) {
-    crate::workspace::git_redirect_fence::install_for_copy(path, None).unwrap();
-}
-
 /// A seeded git repository on `main` with one commit and a local identity.
 pub fn git_repo() -> tempfile::TempDir {
     let root = tempdir().unwrap();
@@ -73,29 +67,6 @@ pub fn git_repo() -> tempfile::TempDir {
             .success()
     );
     root
-}
-
-/// Stages `paths` and commits them with `message`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn git_commit(cwd: &Path, paths: &[&str], message: &str) {
-    let mut args = vec!["add"];
-    args.extend(paths.iter().copied());
-    assert!(
-        Command::new("git")
-            .args(&args)
-            .current_dir(cwd)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        Command::new("git")
-            .args(["commit", "-m", message])
-            .current_dir(cwd)
-            .status()
-            .unwrap()
-            .success()
-    );
 }
 
 /// Whether a usable `jj` is on this machine; VCS-backed jj tests skip without one.
@@ -169,80 +140,4 @@ pub fn jj_repo() -> tempfile::TempDir {
         "jj seed commit failed"
     );
     root
-}
-
-/// Describes and commits `paths` in a jj working copy.
-#[cfg(any(test, feature = "test-support"))]
-pub fn jj_commit(cwd: &Path, paths: &[&str], message: &str) {
-    for path in paths {
-        assert!(
-            jj_command()
-                .args(["--no-pager", "file", "track", path])
-                .args([
-                    "--config",
-                    "user.name=plak",
-                    "--config",
-                    "user.email=plak@local"
-                ])
-                .env("JJ_CONFIG", "/dev/null")
-                .current_dir(cwd)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-    assert!(
-        jj_command()
-            .args(["--no-pager", "commit", "-m", message])
-            .args([
-                "--config",
-                "user.name=plak",
-                "--config",
-                "user.email=plak@local"
-            ])
-            .env("JJ_CONFIG", "/dev/null")
-            .current_dir(cwd)
-            .status()
-            .unwrap()
-            .success()
-    );
-}
-
-/// The repository's current `HEAD` commit id.
-#[cfg(any(test, feature = "test-support"))]
-pub fn git_head(cwd: &Path) -> String {
-    let output = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(cwd)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
-
-/// `git status --porcelain` for the copy, verbatim.
-#[cfg(any(test, feature = "test-support"))]
-pub fn git_porcelain(cwd: &Path) -> String {
-    let output = Command::new("git")
-        .args(["status", "--porcelain", "-uall"])
-        .current_dir(cwd)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-/// Every path recorded in `tree_id`, sorted.
-#[cfg(any(test, feature = "test-support"))]
-pub fn git_tree_paths(cwd: &Path, tree_id: &str) -> Vec<String> {
-    let output = Command::new("git")
-        .args(["ls-tree", "-r", "--name-only", tree_id])
-        .current_dir(cwd)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect()
 }

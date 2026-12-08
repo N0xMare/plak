@@ -81,58 +81,6 @@ fn tree_prefix_collision_refuses_mint_without_changing_existing_artifacts() {
 }
 
 #[test]
-fn prefix_evidence_lives_until_both_branches_and_pins_are_gone() {
-    let repo = git_repo();
-    let digest = digest_text("prefix-evidence");
-    let common = pins::common(repo.path()).unwrap();
-    drop(reserve_copy_namespace(&common, &digest).unwrap());
-    let names = copy_names(&digest[..8], "c1");
-    assert!(
-        git_run(repo.path(), &["branch", &names.branch])
-            .unwrap()
-            .status
-            .success()
-    );
-    let pin = copy_base_ref(&digest, "c1");
-    assert!(
-        git_run(repo.path(), &["update-ref", &pin, "HEAD"])
-            .unwrap()
-            .status
-            .success()
-    );
-    namespace::cleanup(&common, &digest[..16]).unwrap();
-    let evidence = common.join("plak-namespaces");
-    assert!(evidence.join(&digest[..8]).exists());
-    assert!(
-        git_run(repo.path(), &["update-ref", "-d", &pin])
-            .unwrap()
-            .status
-            .success()
-    );
-    namespace::cleanup(&common, &digest[..16]).unwrap();
-    assert!(
-        evidence.join(&digest[..8]).exists(),
-        "branch still owns the prefix"
-    );
-    assert!(
-        git_run(repo.path(), &["branch", "-D", &names.branch])
-            .unwrap()
-            .status
-            .success()
-    );
-    namespace::cleanup(&common, &digest[..16]).unwrap();
-    assert!(!evidence.join(&digest[..8]).exists());
-    assert!(!evidence.join(&digest[..16]).exists());
-
-    // Both a cut before the short claim's publication and a cut after its
-    // deletion leave only the long witness. Cleanup must finish either one.
-    drop(reserve_copy_namespace(&common, &digest).unwrap());
-    std::fs::remove_file(evidence.join(&digest[..8])).unwrap();
-    namespace::cleanup(&common, &digest[..16]).unwrap();
-    assert!(!evidence.join(&digest[..16]).exists());
-}
-
-#[test]
 fn adoption_pin_failure_after_apply_requires_explicit_recovery() {
     assert_adoption_pin_failure(false);
 }
@@ -978,73 +926,6 @@ fn parent_commit_plus_mint_dirt_counts_one_behind() {
     git_in(repo.path(), &["commit", "-qm", "new file"]);
     assert_eq!(
         ahead_behind(&minted.path, repo.path(), Some(&minted.base.commit)),
-        Some((0, 1))
-    );
-}
-
-#[test]
-fn parent_behind_cache_is_scoped_to_one_probe_and_keyed_by_base() {
-    let repo = git_repo();
-    let first = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c1",
-
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: None,
-            namespace: &fixture_namespace("c1"),
-        })
-        .unwrap();
-    let second = SystemVcs
-        .mint_from(&MintRequest {
-            launch: repo.path(),
-            agent_id: "c2",
-
-            parent_cwd: repo.path(),
-            mode: WorkspaceMode::Fork,
-            base: Some(&first.base),
-            namespace: &fixture_namespace("c2"),
-        })
-        .unwrap();
-    let mut cache = ParentBehindCache::new();
-    assert_eq!(
-        SystemVcs.ahead_behind_cached(
-            &first.path,
-            repo.path(),
-            Some(&first.base.commit),
-            &mut cache
-        ),
-        Some((0, 0))
-    );
-    std::fs::write(repo.path().join("later"), "later\n").unwrap();
-    assert_eq!(
-        SystemVcs.ahead_behind_cached(
-            &second.path,
-            repo.path(),
-            Some(&first.base.commit),
-            &mut cache
-        ),
-        Some((0, 0))
-    );
-    assert_eq!(cache.len(), 1);
-    let changed_base = SystemVcs
-        .seal(repo.path(), &digest_text("cache"), "parent", "HEAD")
-        .unwrap();
-    SystemVcs.ahead_behind_cached(
-        &second.path,
-        repo.path(),
-        Some(&changed_base.commit),
-        &mut cache,
-    );
-    assert_eq!(cache.len(), 2);
-    assert_eq!(
-        SystemVcs.ahead_behind_cached(
-            &second.path,
-            repo.path(),
-            Some(&first.base.commit),
-            &mut ParentBehindCache::new()
-        ),
         Some((0, 1))
     );
 }

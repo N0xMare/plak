@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub use super::{candidate_ref, candidate_refs, copy_base_ref, digest_text};
 
-use super::{ReclamationRefusal, VcsError, git_query, git_run};
+use super::{ReclamationRefusal, VcsError, git_query};
 
 /// A normal seal omits secrets and ignored content. Never delete those bytes
 /// merely because a checkout is idle. Only exact minted fences and the local
@@ -206,40 +206,6 @@ fn git(launch: &Path, args: &[&str]) -> Result<Vec<u8>, VcsError> {
     Ok(output.stdout)
 }
 
-/// Whether a recorded candidate pin still exists; explicit discard may have
-/// removed it without removing the historical candidate row.
-pub fn reference_exists(launch: &Path, reference: &str) -> Result<bool, VcsError> {
-    let output = git_query(launch, &["show-ref", "--verify", "--quiet", reference])
-        .map_err(|error| VcsError::mint_unavailable(error.to_string()))?;
-    if output.status.success() {
-        Ok(true)
-    } else if output.status.code() == Some(1) {
-        Ok(false)
-    } else {
-        Err(VcsError::mint_unavailable("cannot inspect owned reference"))
-    }
-}
-
-/// Resolve a retained Plak pin without refreshing a checkout or its index.
-pub fn reference_target(launch: &Path, reference: &str) -> Result<Option<String>, VcsError> {
-    if !reference.starts_with("refs/plak/") {
-        return Err(VcsError::mint_unavailable("not a retained Plak pin"));
-    }
-    let output = git_query(launch, &["rev-parse", "--verify", "--quiet", reference])
-        .map_err(|_| VcsError::mint_unavailable("cannot resolve retained pin"))?;
-    if output.status.code() == Some(1) {
-        return Ok(None);
-    }
-    let target = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !output.status.success()
-        || !matches!(target.len(), 40 | 64)
-        || !target.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(VcsError::mint_unavailable("invalid retained pin target"));
-    }
-    Ok(Some(target))
-}
-
 /// Validates exact registered worktrees and refs; returns whether each copy
 /// has uncommitted changes. No repository mutation occurs here.
 pub fn inspect(
@@ -382,62 +348,6 @@ fn inspect_references(
                     "reference is checked out outside the selected worktrees; retained: {reference}"
                 )));
             }
-        }
-    }
-    Ok(())
-}
-
-/// Removes only the supplied owned artifacts. Dirty copies are retained even
-/// with explicit confirmation; every copy is checked before the first write.
-pub fn remove(launch: &Path, worktrees: &[PathBuf], references: &[String]) -> Result<(), VcsError> {
-    let dirty = inspect(launch, worktrees, references)?;
-    if let Some((path, _)) = worktrees.iter().zip(dirty).find(|(_, dirty)| *dirty) {
-        return Err(VcsError::mint_unavailable(format!(
-            "uncommitted changes; worktree retained: {}",
-            path.display()
-        )));
-    }
-    let registrations = git(launch, &["worktree", "list", "--porcelain", "-z"])?;
-    for path in worktrees {
-        if registrations
-            .split(|byte| *byte == 0)
-            .any(|field| field == format!("worktree {}", path.display()).as_bytes())
-        {
-            // Maintenance never overrides Git's final refusal (e.g. submodules
-            // or changes arriving after inspection). Explicit discard is separate.
-            let output = git_run(launch, &["worktree", "remove", &path.display().to_string()])
-                .map_err(|error| VcsError::mint_unavailable(error.to_string()))?;
-            if !output.status.success() {
-                return Err(VcsError::mint_unavailable(format!(
-                    "worktree removal refused; retained: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                )));
-            }
-        }
-    }
-    for reference in references {
-        let output = git_run(launch, &["update-ref", "-d", reference])
-            .map_err(|error| VcsError::mint_unavailable(error.to_string()))?;
-        if !output.status.success() {
-            return Err(VcsError::mint_unavailable(
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ));
-        }
-    }
-    let common = git(
-        launch,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let common = PathBuf::from(String::from_utf8_lossy(&common).trim());
-    for reference in references {
-        let Some(prefix) = reference
-            .strip_prefix("refs/plak/")
-            .and_then(|rest| rest.split('/').next())
-        else {
-            continue;
-        };
-        if prefix.len() == 16 && prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            super::namespace::cleanup(&common, prefix)?;
         }
     }
     Ok(())

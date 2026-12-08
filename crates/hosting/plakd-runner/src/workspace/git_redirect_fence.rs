@@ -138,22 +138,6 @@ fn write_executable(path: &Path, body: &str) -> std::io::Result<()> {
     }
 }
 
-/// Writes `{copy}/.plak/bin/git` or `{copy}/.plak/bin/jj` for the minted copy kind.
-///
-/// Jj copies also install the git-redirect shim when `git` is on PATH so
-/// colocated `jj git init` checkouts cannot basename-`git` into the parent.
-pub fn install_for_copy(copy: &Path, base: Option<&str>) -> Result<PathBuf, String> {
-    if is_minted_jj_copy(copy) {
-        let base = base.ok_or("jj copy has no recorded tree row; launch from its owning session, or discard or close it and respawn")?;
-        super::occupancy_vcs::validate_jj_copy_base(copy, base).map_err(|error| error.detail)?;
-        let shim = install_jj(copy, base)?;
-        install(copy)?;
-        Ok(shim)
-    } else {
-        install(copy)
-    }
-}
-
 /// Writes `{copy}/.plak/bin/jj` so process PATH can intercept basename `jj`.
 pub fn install_jj(copy: &Path, base: &str) -> Result<PathBuf, String> {
     if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {

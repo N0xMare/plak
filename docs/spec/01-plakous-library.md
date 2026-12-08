@@ -3479,9 +3479,8 @@ Ready only while connected on that revision and with no invalidating debt.
 Even loss after the last reply and before link watching blocks publication.
 Redial coalesces needed connections; rebinding repeats the ordered barrier.
 Ready does not prove later reachability or replace dispatch checks. Direct
-local placement does not use the daemon barrier. The schedules and backoffs
-live in `crates/runtimes/runner/src/registry.rs` and hosting's runner
-registry.
+local placement does not use the daemon barrier. The redial schedule and
+backoff live in the runner's edge uplink, `crates/hosting/plakd-runner/src/edge.rs`.
 
 Serving hosts serialize lease-only readoption and root open per line and
 runtime database, including fresh workflow and storage-interrupt views, keyed
@@ -4431,7 +4430,7 @@ and across slices; a change refuses the entire page. The call keeps its owner,
 class, budget, cancellation and preempt controls without changing the
 instruction verb. Stop cancels the in-flight read without waiting for an
 unavailable peer. There is no local fallback. The extension's hex field codecs
-are in `crates/hosting/plakd-core/src/hosted/runner_reader.rs`. Every probe and
+are in `crates/hosting/plakd-runner/src/runner_reader.rs`. Every probe and
 reader answer is fallible with a distinct `Unavailable` error
 (`ProbeError::Unavailable`, `SourceReadError::Unavailable`, or
 `SourceReadError::UnavailableBecause` carrying the runner's bounded reason, at
@@ -4468,7 +4467,7 @@ owner-only, SHA-256-named and Git-only. The routing port selects by mirror.
 Register paired targets before mint and restore saved routes without requiring
 each Ready. The per-node backend, not the launch port, owns placed
 execution/reopen. Wire shapes and transfer inventories are in
-`crates/hosting/plakd-core/src/orchestration/remote_vcs.rs`; tree custody and
+`crates/hosting/plakd-runner/src/remote_vcs.rs`; tree custody and
 cross-runner staging are in chapter 03 Sections 14 and 16.
 Run-stable facts bind the backend's runner and OS, not the agent's. Decode
 requires a Runner descriptor with a runner ID and supported linux/macos tag,

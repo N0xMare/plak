@@ -7,6 +7,8 @@ use plakous::tools::{
 };
 
 use super::*;
+use crate::workspace::occupancy_vcs::VcsErrorKind;
+use plakous::tools::runner::{RunnerCall, RunnerFailure, RunnerLink};
 
 /// A loopback runner serving the tree's version control for the paths
 /// `admits` accepts, and its link.
@@ -99,10 +101,25 @@ fn the_runner_answers_only_about_admitted_paths() {
         root.path(),
         Arc::new(move |path: &Path| path.starts_with(&inside)),
     );
-    let vcs = RemoteVcs::new(Arc::clone(&link), "loopback".into(), "tree1".into());
+    let exists = |path: &Path| {
+        let link = Arc::clone(&link);
+        let call = VcsCall::PathExists {
+            path: path.to_owned(),
+        };
+        async move {
+            let answer = link
+                .call(RunnerCall::unkeyed(
+                    RunnerVerb::VcsRead,
+                    serde_json::to_value(call).unwrap(),
+                ))
+                .await
+                .unwrap();
+            serde_json::from_value::<Result<bool, VcsError>>(answer).unwrap()
+        }
+    };
     runtime.block_on(async {
-        assert_eq!(vcs.path_exists(root.path()).await, Ok(true));
-        let refused = vcs.path_exists(Path::new("/etc")).await.unwrap_err();
+        assert_eq!(exists(root.path()).await, Ok(true));
+        let refused = exists(Path::new("/etc")).await.unwrap_err();
         assert_eq!(refused.kind, VcsErrorKind::MintUnavailable);
         assert!(refused.detail.contains("does not serve"), "{refused}");
         // A path that walks out of a root, or a relative one, never reaches
@@ -112,15 +129,26 @@ fn the_runner_answers_only_about_admitted_paths() {
             .join("..")
             .join(outside.path().file_name().unwrap());
         for path in [walked.as_path(), Path::new("relative")] {
-            let refused = vcs.path_exists(path).await.unwrap_err();
+            let refused = exists(path).await.unwrap_err();
             assert_eq!(refused.kind, VcsErrorKind::MintUnavailable, "{path:?}");
         }
-        let hook = stage::unstaged(
-            "a test probe",
-            vcs.run_mint_hook(outside.path(), "touch ran", &BTreeMap::new()),
-        )
-        .await
-        .unwrap_err();
+        let hook = link
+            .call(RunnerCall::tree(
+                RunnerVerb::VcsEffect,
+                serde_json::to_value(VcsCall::MintHook {
+                    cwd: outside.path().to_owned(),
+                    command: "touch ran".to_owned(),
+                    env: BTreeMap::new(),
+                })
+                .unwrap(),
+                "tree1",
+                "plak:vcs:hook",
+            ))
+            .await
+            .unwrap();
+        let hook = serde_json::from_value::<Result<(), VcsError>>(hook)
+            .unwrap()
+            .unwrap_err();
         assert_eq!(hook.kind, VcsErrorKind::MintUnavailable);
         let question = link
             .call(RunnerCall::tree(
@@ -139,5 +167,4 @@ fn the_runner_answers_only_about_admitted_paths() {
         !outside.path().join("ran").exists(),
         "nothing ran outside the roots"
     );
-    assert_eq!(vcs.stage_runner(), Some("loopback"));
 }

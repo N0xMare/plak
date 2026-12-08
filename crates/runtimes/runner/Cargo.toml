@@ -80,7 +80,3 @@ required-features = ["native"]
 [[test]]
 name = "sessions"
 required-features = ["native"]
-
-[[test]]
-name = "ssh_smoke"
-required-features = ["native"]

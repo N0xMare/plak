@@ -28,23 +28,11 @@ mod loopback;
 mod machine;
 #[cfg(feature = "native")]
 pub mod operator;
-#[cfg(feature = "native")]
-mod overlap;
-#[cfg(feature = "native")]
-mod registry;
 #[cfg(all(feature = "native", unix))]
 mod retention;
 
 #[cfg(feature = "native")]
-pub use overlap::{AdmissionSnapshot, MachineOverlapGuard, RunnerPin};
-
-#[cfg(feature = "native")]
 pub use plakous_tools::internal::runner::RunnerServices;
-#[cfg(feature = "native")]
-pub use registry::{
-    BoundWorkspace, ConfiguredRunner, PlacementFailure, ProbePhase, RunnerCatalog, RunnerProbe,
-    RunnerProbeFuture, RunnerProgress, RunnerRegistry, RunnerRow, RunnerStatus,
-};
 #[cfg(feature = "native")]
 mod service;
 #[cfg(feature = "native")]
