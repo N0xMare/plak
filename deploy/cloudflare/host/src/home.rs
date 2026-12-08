@@ -213,6 +213,27 @@ impl HomeActivation {
         })?)
     }
 
+    /// Removes runner `name`'s pin with the hosted terminal-job evidence:
+    /// `{"kind":"unpaired"}`, `{"kind":"unknown"}` without a pin, or
+    /// `{"kind":"busy"}` while a session placed on it has live work.
+    pub fn unpair_runner(&self, name: &str) -> std::result::Result<String, JsError> {
+        let kind = self.run(|home| {
+            let Some(pin) = home.runner_pin(name)? else {
+                return Ok("unknown");
+            };
+            if home.runner_has_live_sessions(name)? {
+                return Ok("busy");
+            }
+            let removed = home.apply_pairing_proof(
+                PairingChange::Unpair(name),
+                Some(&pin),
+                &PairingProof::TerminalJobs(pin.clone()),
+            )?;
+            Ok(if removed { "unpaired" } else { "busy" })
+        })?;
+        encode(&json!({ "kind": kind }))
+    }
+
     pub fn directory(&self) -> std::result::Result<String, JsError> {
         encode(&self.run(|home| home.directory())?)
     }

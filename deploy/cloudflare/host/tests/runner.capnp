@@ -12,6 +12,7 @@ const config :Workerd.Config = (
                 (className = "SettingsHome", uniqueKey = "test-runner-home", enableSql = true),
                 (className = "TreeDriver", uniqueKey = "test-runner-tree", enableSql = true),
                 (className = "FakeRunner", uniqueKey = "test-fake-runner", enableSql = true),
+                (className = "Home", uniqueKey = "test-pair-home", enableSql = true),
             ],
             bindings = [
                 (name = "LINE", durableObjectNamespace = "TestLine"),
@@ -26,6 +27,11 @@ const config :Workerd.Config = (
                 (name = "RUNNER_EDGE_KEY", text = "@HOST_KEY@"),
                 (name = "HOST_PUBLIC_KEY", text = "@HOST_PUBLIC@"),
                 (name = "FAKE_RUNNER_KEY", text = "@RUNNER_KEY@"),
+                (name = "FAKE_RUNNER_KEY_2", text = "@RUNNER_KEY_2@"),
+                (name = "FAKE_RUNNER_PUBLIC", text = "@RUNNER_PUBLIC@"),
+                (name = "FAKE_RUNNER_PUBLIC_2", text = "@RUNNER_PUBLIC_2@"),
+                (name = "PAIR_HOME", durableObjectNamespace = "Home"),
+                (name = "ACCESS_ADMIN_CLIENT_ID", text = "pair-owner"),
                 (name = "RUNNERS", text = "{\"fake\":{\"relay\":\"wss://relay.test/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-0000000000aa\",\"runner_key\":\"@RUNNER_PUBLIC@\",\"runner_id\":\"fake-runner\",\"machine_id\":\"fixture-machine\"}}"),
             ],
             modules = [

@@ -162,6 +162,30 @@ pub fn audit_text(
     Ok(lines.join("\n"))
 }
 
+/// The scopes `caller add` grants: one `relay:<accounts>` per `--relay`
+/// (every account without one) and one `admin:<accounts>` per `--admin`.
+/// Each names `*`, `<kind>/*` or one exact account, as the gateway's own
+/// scope grammar does.
+fn caller_scopes(relay: &[String], admin: &[String]) -> Result<ScopeSet, String> {
+    let every = ["*".to_owned()];
+    let relay = if relay.is_empty() { &every[..] } else { relay };
+    let mut scopes = Vec::with_capacity(relay.len() + admin.len());
+    for (capability, accounts) in relay
+        .iter()
+        .map(|accounts| ("relay", accounts))
+        .chain(admin.iter().map(|accounts| ("admin", accounts)))
+    {
+        // One flag grants one scope; a comma would smuggle in another.
+        if accounts.contains(',') {
+            return Err(format!(
+                "--{capability} {accounts:?} names more than one scope"
+            ));
+        }
+        scopes.push(format!("{capability}:{accounts}"));
+    }
+    ScopeSet::parse(&scopes.join(",")).map_err(|error| error.to_string())
+}
+
 pub fn caller_add(
     address: &GatewayAddress,
     id: &str,
@@ -172,20 +196,7 @@ pub fn caller_add(
     stdout: &mut dyn Write,
 ) -> Result<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
-    let mut relay_scopes = Vec::new();
-    for account in relay {
-        let account = GatewayAccount::new(account.as_str()).map_err(|error| error.to_string())?;
-        relay_scopes.push(format!("relay:{account}"));
-    }
-    if relay_scopes.is_empty() {
-        relay_scopes.push("relay:*".to_owned());
-    }
-    let mut scope_text = relay_scopes.join(",");
-    for account in admin {
-        scope_text.push_str(",admin:");
-        scope_text.push_str(account);
-    }
-    let scopes = ScopeSet::parse(&scope_text).map_err(|error| error.to_string())?;
+    let scopes = caller_scopes(relay, admin)?;
     let sources = sources
         .iter()
         .map(|source| SourceNet::parse(source).map_err(|error| error.to_string()))

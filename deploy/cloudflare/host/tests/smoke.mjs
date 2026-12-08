@@ -319,9 +319,9 @@ async function homeInitial(env) {
     check(adminGateway.status === 503 && adminGatewayBody.gateway === "unconfigured",
         "admin gateway status fails closed", adminGatewayBody);
     check((await home.admin(owner(), { kind: "pair", runner: "remote" }, null)).kind === "unsupported", "pair proof stub");
+    check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).status === 404, "unpair without a pin");
+    check((await home.admin(owner(), { kind: "import" }, null)).status === 404, "no import operation");
     await home.primeRunner();
-    check((await home.admin(owner(), { kind: "unpair", runner: "remote" }, null)).kind === "unsupported", "unpair proof stub");
-    check((await home.admin(owner(), { kind: "import" }, null)).kind === "unsupported", "W21 import stub");
     const mutate = settings([browser().principal]);
     mutate.runner_pins = { remote: { ...pin, runner_key: "different-public" } };
     check((await put("1", mutate)).status === 400, "settings cannot change the runner pin");

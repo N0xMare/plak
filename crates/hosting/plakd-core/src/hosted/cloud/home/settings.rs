@@ -182,6 +182,29 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .collect()
     }
 
+    /// Whether a session placed on runner `name` has a running turn or an
+    /// undelivered Home request. Without such a session, the runner's pin
+    /// is the hosted terminal-job evidence for an unpair; idle sessions keep
+    /// their placement, and new sessions need a new pin.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub fn runner_has_live_sessions(&self, name: &str) -> Result<bool> {
+        Ok(self
+            .object
+            .sql()
+            .optional(
+                "SELECT tree FROM home_directory WHERE row IS NOT NULL
+                 AND json_extract(row,'$.runner.name')=?1
+                 AND (json_extract(row,'$.busy')=1
+                   OR EXISTS (SELECT 1 FROM object_protocol_outbox WHERE dst=home_directory.tree))
+                 LIMIT 1",
+                &[Text(name)],
+                |_| Ok(()),
+            )?
+            .is_some())
+    }
+
     /// Settle the operation only with the corresponding proof, and only if the
     /// pin still matches the one observed when proof acquisition began.
     pub fn apply_pairing_proof(

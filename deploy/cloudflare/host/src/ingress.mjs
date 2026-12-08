@@ -194,9 +194,11 @@ function adminOperation(path, method) {
         if (method === "POST") return { kind: "refreshGatewayStatus" };
         return { allow: "GET, POST" };
     }
-    if (path === "/admin/import") return method === "POST" ? { kind: "import" } : { allow: "POST" };
     const runner = adminRunner.exec(path);
-    if (runner) return method === "POST" ? { kind: runner[2], runner: runner[1] } : { allow: "POST" };
+    if (runner?.[2] === "unpair") {
+        return method === "POST" || method === "DELETE" ? { kind: "unpair", runner: runner[1] } : { allow: "POST, DELETE" };
+    }
+    if (runner) return method === "POST" ? { kind: "pair", runner: runner[1] } : { allow: "POST" };
     const staged = adminTestPin.exec(path);
     if (staged) return method === "PUT" ? { kind: "testRunnerPin", runner: staged[1] } : { allow: "PUT" };
     return null;

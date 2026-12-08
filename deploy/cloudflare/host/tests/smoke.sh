@@ -68,3 +68,6 @@ keys=$(workerd test "$runner/keys.capnp" "config:keys:keys" 2>&1 | sed -n 's/^RU
 [ -n "$keys" ] || { echo "runner test keys were not generated" >&2; exit 1; }
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/runner.capnp" "$keys"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner"
+# The owner pairs, unpairs and re-pairs a rotated runner key through the real Home and relay.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:pairing"

@@ -8,11 +8,14 @@ export const keys = {
         initSync({ module: wasm });
         const host = fixture_generate_key();
         const runner = fixture_generate_key();
+        const rotated = fixture_generate_key();
         console.log("RUNNER-KEYS " + JSON.stringify({
             HOST_KEY: host,
             HOST_PUBLIC: fixture_public_key(host),
             RUNNER_KEY: runner,
             RUNNER_PUBLIC: fixture_public_key(runner),
+            RUNNER_KEY_2: rotated,
+            RUNNER_PUBLIC_2: fixture_public_key(rotated),
         }));
     },
 };

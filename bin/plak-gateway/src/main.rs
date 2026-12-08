@@ -109,10 +109,12 @@ enum CallerAction {
         id: String,
         #[arg(long = "source", required = true)]
         sources: Vec<String>,
-        /// Allow relay only for this account; repeat for additional accounts.
-        #[arg(long = "relay", value_name = "ACCOUNT")]
+        /// Allow relay only for these accounts: an exact account, `<kind>/*`
+        /// or `*`; repeat for more. Without one, relay covers every account.
+        #[arg(long = "relay", value_name = "ACCOUNTS")]
         relay: Vec<String>,
-        #[arg(long = "admin")]
+        /// Allow admin for these accounts, in the same form as `--relay`.
+        #[arg(long = "admin", value_name = "ACCOUNTS")]
         admin: Vec<String>,
         #[arg(long)]
         key_out: Option<PathBuf>,
@@ -380,11 +382,17 @@ mod tests {
                     "anthropic",
                     "--relay",
                     "openai/work",
+                    "--relay",
+                    "claude/*",
                 ]),
                 GatewayCommand::CallerAdd {
                     id: "fixture".to_owned(),
                     sources: vec!["127.0.0.1/32".to_owned()],
-                    relay: vec!["anthropic".to_owned(), "openai/work".to_owned()],
+                    relay: vec![
+                        "anthropic".to_owned(),
+                        "openai/work".to_owned(),
+                        "claude/*".to_owned(),
+                    ],
                     admin: Vec::new(),
                     key_out: None,
                 }

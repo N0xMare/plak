@@ -227,10 +227,10 @@ export class Home extends DurableObject {
                 return this.#gatewayStatusResponse(true);
             case "pair":
                 return this.#pairRunner(operation.runner, body, admission, verified, owner);
-            case "unpair":
-                return { kind: "unsupported" };
-            case "import": // The settled-session import transition belongs to W21.
-                return { kind: "unsupported" };
+            case "unpair": {
+                const { kind } = JSON.parse(this.#activation.unpair_runner(operation.runner));
+                return response(kind === "unpaired" ? 204 : kind === "unknown" ? 404 : 409);
+            }
             case "testRunnerPin":
                 return this.#stageRunnerPin(operation.runner, body);
             default:

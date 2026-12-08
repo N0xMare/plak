@@ -9,6 +9,7 @@ import { FixtureCarrier, fixture_version, initSync, line_for_operation } from ".
 import wasm from "./plakd_cloudflare_bg.wasm";
 
 export { SettingsHome, TestLine, TreeDriver } from "./line-harness.mjs";
+export { Home } from "./src/home.mjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -32,11 +33,18 @@ export class FakeRunner extends DurableObject {
     #state = { accepted: null, holder: null, leaseUntil: 0, journal: new Map(), executions: [],
         jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0 };
     #primary;
+    #key;
 
     constructor(ctx, env) {
         super(ctx, env);
         initSync({ module: wasm });
         this.version = JSON.parse(fixture_version());
+        this.#key = env.FAKE_RUNNER_KEY;
+    }
+
+    /** Later channels present the second runner key, as after a key rotation. */
+    rekey() {
+        this.#key = this.env.FAKE_RUNNER_KEY_2;
     }
 
     #admit(channel) {
@@ -76,7 +84,7 @@ export class FakeRunner extends DurableObject {
         socket.binaryType = "arraybuffer";
         const conn = { socket, channel, ready: false, outstanding: 0, queue: [], buffered: new Uint8Array(),
             intent: false, bound: null, dead: false,
-            carrier: new FixtureCarrier(this.env.FAKE_RUNNER_KEY, this.env.HOST_PUBLIC_KEY, this.env.RELAY_URL) };
+            carrier: new FixtureCarrier(this.#key, this.env.HOST_PUBLIC_KEY, this.env.RELAY_URL) };
         socket.addEventListener("message", event => {
             try {
                 this.#message(conn, event.data);
@@ -455,5 +463,44 @@ export const runner = {
         check(state.runner.calls.every(call => call.answered || call.call === undefined), "journal settled", state.runner);
         console.log("runner link passed: " + JSON.stringify({ executions: report.executions.length,
             binds: report.binds.length, transfers: report.transfers.length, closed: report.closed }));
+    },
+};
+
+// The owner pairs the fake runner through the real Home and relay, unpairs
+// it once no session placed on it is busy, and pairs its rotated key.
+export const pairing = {
+    async test(_ctrl, env) {
+        const home = env.PAIR_HOME.getByName("home");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const owner = { principal: "pair-owner", exp: Math.floor(Date.now() / 1000) + 300 };
+        const relay = env.RELAY_URL;
+        const admin = (kind, runner, body) => home.admin(owner, { kind, runner },
+            body === undefined ? null : new Response(JSON.stringify(body)).body);
+        const pair = async runner_key => {
+            const reply = await admin("pair", "fake", { relay, runner_key });
+            return { status: reply.status, body: reply.status === 200 ? await reply.json() : await reply.text() };
+        };
+        const project = (revision, busy) => home.projectDirectory({ proto: 1,
+            stream: { src: "tree:00000000-0000-4000-8000-0000000000b1", dst: "home" }, revision,
+            body: { session: "on-fake", runner: { name: "fake", runner_id: "fake-runner" }, busy } });
+        await fake.start();
+
+        const first = await pair(env.FAKE_RUNNER_PUBLIC);
+        check(first.status === 200 && first.body.pin.runner_key === env.FAKE_RUNNER_PUBLIC
+            && first.body.pin.machine === MACHINE, "paired the runner's first key", first);
+        await fake.rekey();
+        const stale = await pair(env.FAKE_RUNNER_PUBLIC_2);
+        check(stale.status === 409, "a rotated key needs an unpair first", stale);
+
+        check((await project(1, true)).kind === "applied", "a busy session on the runner");
+        check((await admin("unpair", "fake")).status === 409, "unpair waits for the busy session");
+        check((await project(2, false)).kind === "applied", "the session went idle");
+        check((await admin("unpair", "fake")).status === 204, "unpaired");
+        check((await admin("unpair", "fake")).status === 404, "a second unpair finds no pin");
+
+        const second = await pair(env.FAKE_RUNNER_PUBLIC_2);
+        check(second.status === 200 && second.body.pin.runner_key === env.FAKE_RUNNER_PUBLIC_2,
+            "re-paired with the rotated key", second);
+        console.log("runner pairing passed: pair, unpair and re-pair with a new key");
     },
 };

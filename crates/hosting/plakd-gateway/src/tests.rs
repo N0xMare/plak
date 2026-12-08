@@ -1845,3 +1845,46 @@ async fn the_amp_token_relays_only_to_pinned_threads_urls() {
         .unwrap_err();
     assert_eq!(refusal, GatewayRefusal::EnvelopeInvalid {});
 }
+
+#[test]
+fn caller_add_grants_kind_wildcards_and_refuses_malformed_scopes() {
+    use plakous::gateway::protocol::scope::Capability;
+
+    let owned = |values: &[&str]| values.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let granted = |relay: &[&str], admin: &[&str]| {
+        super::caller_scopes(&owned(relay), &owned(admin)).map(|scopes| {
+            scopes
+                .scopes()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(granted(&[], &[]).unwrap(), ["relay:*"]);
+    assert_eq!(granted(&["claude/*"], &[]).unwrap(), ["relay:claude/*"]);
+    assert_eq!(
+        granted(&["openai/work", "*"], &["codex/*"]).unwrap(),
+        ["relay:*", "relay:openai/work", "admin:codex/*"]
+    );
+    let claude = super::caller_scopes(&owned(&["claude/*"]), &[]).unwrap();
+    let account = |name: &str| GatewayAccount::new(name).unwrap();
+    assert!(claude.allows(Capability::Relay, &account("claude")));
+    assert!(claude.allows(Capability::Relay, &account("claude/work")));
+    assert!(!claude.allows(Capability::Relay, &account("openai")));
+    assert!(!claude.allows(Capability::Admin, &account("claude")));
+    for malformed in [
+        "",
+        "claude/",
+        "Claude/*",
+        "*/*",
+        "claude/*/x",
+        "claude/*,admin:*",
+    ] {
+        assert!(granted(&[malformed], &[]).is_err(), "relay {malformed:?}");
+        assert!(granted(&[], &[malformed]).is_err(), "admin {malformed:?}");
+    }
+    assert!(
+        granted(&["claude/*", "claude/*"], &[]).is_err(),
+        "a repeated scope"
+    );
+}

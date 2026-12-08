@@ -942,3 +942,61 @@ fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
         4
     );
 }
+
+#[test]
+fn unpair_waits_for_live_sessions_and_frees_the_name_for_a_new_key() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let rekeyed = RunnerPin {
+        runner_key: "rekeyed-public".into(),
+        ..pin()
+    };
+    let project = |tx: &HomeTransaction<'_, NativeTransaction<'_>>, revision, busy| {
+        tx.project_directory(&DirectoryProjection {
+            proto: 1,
+            stream: Stream {
+                src: format!("tree:{TREE}"),
+                dst: "home".into(),
+            },
+            revision,
+            body: Some(json!({ "session": SESSION, "runner": { "name": "remote" }, "busy": busy })),
+        })
+    };
+    operation(&db, &home, |tx| {
+        assert!(tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin())
+        )?);
+        // A different key cannot replace a live pin without an unpair.
+        assert!(!tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            Some(&pin()),
+            &PairingProof::Bound(rekeyed.clone())
+        )?);
+        project(&tx, 1, true)?;
+        assert!(tx.runner_has_live_sessions("remote")?);
+        assert!(!tx.runner_has_live_sessions("other")?);
+        project(&tx, 2, false)?;
+        assert!(!tx.runner_has_live_sessions("remote")?);
+        // Unpair evidence names the exact current pin.
+        assert!(!tx.apply_pairing_proof(
+            PairingChange::Unpair("remote"),
+            Some(&pin()),
+            &PairingProof::TerminalJobs(rekeyed.clone())
+        )?);
+        assert!(tx.apply_pairing_proof(
+            PairingChange::Unpair("remote"),
+            Some(&pin()),
+            &PairingProof::TerminalJobs(pin())
+        )?);
+        assert_eq!(tx.runner_pin("remote")?, None);
+        assert!(tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(rekeyed.clone())
+        )?);
+        assert_eq!(tx.runner_pin("remote")?, Some(rekeyed));
+        Ok(())
+    });
+}

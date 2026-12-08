@@ -401,7 +401,7 @@ export async function testIngress() {
         ["/admin/gateway/status", "POST", { kind: "refreshGatewayStatus" }],
         ["/admin/runners/local-runner/pair", "POST", { kind: "pair", runner: "local-runner" }],
         ["/admin/runners/local-runner/unpair", "POST", { kind: "unpair", runner: "local-runner" }],
-        ["/admin/import", "POST", { kind: "import" }],
+        ["/admin/runners/local-runner/unpair", "DELETE", { kind: "unpair", runner: "local-runner" }],
     ]) {
         const body = method === "GET" ? null : "{}";
         await expect(route(path, admin, { method, body, headers: { "if-match": '"' + revision + '"' } }), 501, method + " " + path);
@@ -409,6 +409,11 @@ export async function testIngress() {
             ["admin", { principal: env.ACCESS_ADMIN_CLIENT_ID, exp }, operation, body],
         ), "typed admin call with no request headers: " + path);
     }
+    const unpairGet = await expect(route("/admin/runners/local-runner/unpair", admin), 405, "unpair method");
+    check(unpairGet.headers.get("allow") === "POST, DELETE", "unpair allows POST and DELETE");
+    await expect(route("/admin/runners/local-runner/pair", admin, { method: "DELETE" }), 405, "pair is POST only");
+    await expect(route("/admin/import", admin, { method: "POST", body: "{}" }), 403, "no import route");
+    check(calls.length === 0, "unrouted admin requests never reached Home");
     await expect(send("/admin/settings", admin, {}, {
         HOME: { getByName: () => ({ admin: () => ({ kind: "retry_later" }) }) },
     }), 503, "Home retry later");
