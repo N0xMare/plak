@@ -3564,9 +3564,11 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   `crates/runtimes/runner/src/protocol/frame.rs` owns the bound.
 - The runner speaks first. Hello names the version triple (protocol, source
   revision and build flavor), binary ID, runner, fresh process instance, boot
-  and machine identities, descriptor, capabilities and environment facts. The
-  bind triple is exact except for a home-local protocol-only bind; the binary
-  ID is evidence, never compared. An unset source revision is `unknown`. The
+  and machine identities, descriptor, capabilities and environment facts.
+  Paired and home-local binds match on the protocol version; the source
+  revision, flavor and binary ID are diagnostic and audit evidence, never
+  compared. Authentication stays with the pinned raw-key carrier and the
+  runner and machine pin. An unset source revision is `unknown`. The
   runner descriptor is never `local`; the home-local client instead presents
   its own local descriptor and run-stable facts. The runner refuses pre-bind
   traffic other than qualification, the wrong version and an unpaired host.
@@ -3615,8 +3617,8 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   entries. Neither query nor forget changes retention or reopen. Schemas and
   bounds are in `crates/runtimes/runner/src/service/owner_floors.rs` and
   `crates/runtimes/runner/src/protocol/message.rs`.
-- A paired host may qualify instead of binding, with the exact version
-  triple and allowlisted host. Home-local daemons do not qualify. Only
+- A paired host may qualify instead of binding, with the same protocol
+  version and allowlisted host. Home-local daemons do not qualify. Only
   ping and the closed ownerless, non-replay `BuildRead` allowlist are
   admitted, with a valid operation digest. Workspace and instruction
   reads use ordinary runner consent and protected paths but transient
@@ -3815,9 +3817,9 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   An evicted idle object sends no renewal, so its lease may lapse; the line
   is then orphaned and its floors and promoted jobs are kept as above.
 - One service listens on a same-user socket (0600) under a private directory
-  (0700), keyed by version and triple hash. Close connections from a peer with
+  (0700), keyed by protocol version. Close connections from a peer with
   another user credential before reading its hello. Take the exclusive lifetime
-  lock and record the PID before touching the socket. A second same-triple
+  lock and record the PID before touching the socket. A second same-protocol
   daemon cannot unlink or replace the incumbent's socket; under the lock, a
   stale socket is replaceable. After its idle grace, exit only with no
   connection with active work, live service or stream, running or orphaned
@@ -3849,16 +3851,17 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   required PATH prefix and captured device/inode, and the repository
   discovery ceiling. It accepts no other or delegated variable, and
   the runner revalidates the prefix. Other runners reject that context
-  and use their own environment. Product builds select exact-triple
-  sockets and do not reuse an incumbent's floors, journal or unit;
-  those layouts do not change the encodings or holder rules.
+  and use their own environment. Product builds select the protocol's
+  socket, so a newer build of the same protocol binds the incumbent
+  daemon until it exits; those layouts do not change the encodings or
+  holder rules.
 
-  Because home-local binds can cross builds, any change to shared
-  native payloads or semantics, including holder, fence, key, refusal,
-  journal, floors or frame meaning, bumps `PROTOCOL_VERSION`. An
-  independently advertised exact-triple extension can add a frame
-  without a bump. `CarryLines` requires advertised `carry-lines` and the
-  complete matching bind triple, checked by both ends. It includes
+  Because binds cross builds, any change to shared native payloads or
+  semantics, including holder, fence, key, refusal, journal, floors or
+  frame meaning, bumps `PROTOCOL_VERSION`. An independently advertised
+  capability can add a frame without a bump. `CarryLines` requires
+  advertised `carry-lines` and a matching bind protocol, checked by both
+  ends. It includes
   unadopted retention candidates and refuses incomplete inventory.
   Ordinary Lines, including protocol-only embedded inspection, never
   probes foreign endpoints.
@@ -3886,8 +3889,8 @@ The at-most-once law depends on which process restarted.
   floors. While holding its exclusive native socket lock, the daemon reloads
   its own floors, holders and retention-only roles before binding either
   endpoint. It refuses failed reloads, not using a construction-time cache.
-  This includes same-triple and protocol-shared home-local replacements.
-  Cross-triple retention reads and compares/transfers against the original
+  This includes same-protocol replacements.
+  Cross-protocol retention reads and compares/transfers against the original
   worker, never foreign floor files. Outstanding effects on the old instance
   are unknown and require recovery; the process might still finish. Do not
   resend an unknown invocation; a later attempt has a new key. Transfer each
@@ -3977,12 +3980,12 @@ The host reuses one connection per pinned identity; aliases are labels.
 `SessionRuntimeBinding::with_runner_services` pins each node's backend and
 executor.
 
-Floors, socket, lock and log are exact-triple scoped; no floors
-migration crosses protocol, revision or flavor.
+Floors, socket, lock and log are scoped by protocol version; no floors
+migration crosses protocols.
 
-**Job-retention endpoint (version 1).** Native runner protocol 10 is an
-exact-triple protocol. Separately, each daemon serves the frozen same-user,
-same-machine `builds/<triple>/retention-v1.sock` endpoint. The next build speaks
+**Job-retention endpoint (version 1).** Native runner protocol 10 binds by
+protocol version. Separately, each daemon serves the frozen same-user,
+same-machine `builds/<protocol>/retention-v1.sock` endpoint. The next build speaks
 its current and immediately previous endpoint versions (initially only v1).
 Native adoption of retained jobs works only within the same native protocol.
 For obsolete native builds the endpoint provides inspection, not adoption;
@@ -4046,7 +4049,7 @@ This alias check applies only to discovery before transfer. For an already
 transferred allocation, a refused connection and a still-held shared legacy
 lock leave loss unproven in the absence of independent original-instance or
 socket-identity evidence. The receiver keeps its reference and occupancy.
-The exact-triple CarryLines read
+The CarryLines read
 lists lines with retained allocations in the same host namespace as
 candidates for readoption. Such a candidate is not a native owner or a
 terminal fact. The host must hold the line's durable head lease, transfer
@@ -4932,8 +4935,8 @@ select terminal cleanup; an embedded agent stays direct and its release remains
 terminal. Selecting a runner backend alone does not select Transfer: the
 agent must also have a `JobHost`, including for an in-process loopback runner.
 The daemon, not an in-process registry, keeps promoted work through
-host loss. Remote continuation requires the unchanged exact runner triple;
-the host-upgrade changed-triple process gate remains chapter 02 Section 4.6.
+host loss. Remote continuation requires the unchanged runner protocol;
+the host-upgrade process gate remains chapter 02 Section 4.6.
 
 The host decides release disposition. Before that decision a driver that exits
 itself (including RecoveryRequired, fatal error or panic) closes admission for

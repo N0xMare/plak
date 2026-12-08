@@ -53,8 +53,10 @@ extern "C" {
     );
 }
 
-/// The protocol version triple of this build. Runners bind only an exact
-/// match; an unset revision pairs with no runner.
+/// The version triple of this build. Runners bind on its protocol; the
+/// revision and flavor are evidence. A runner built before protocol binding
+/// compares the whole triple, so `PLAK_SOURCE_REVISION` and
+/// `PLAK_HOSTED_FLAVOR` stamp those runners' values until they upgrade.
 #[must_use]
 pub fn version() -> VersionTriple {
     VersionTriple::current(

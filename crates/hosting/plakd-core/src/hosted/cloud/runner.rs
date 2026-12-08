@@ -70,7 +70,7 @@ pub struct RunnerRoute {
     pub host: Rc<dyn RunnerHost>,
     /// The home identity: the Bind host ID.
     pub home: String,
-    /// The exact version triple this build speaks.
+    /// The version triple this build speaks; only its protocol binds.
     pub version: VersionTriple,
     /// Lowercase hex SHA-256 of the machine identity the relay route names.
     pub machine: String,
@@ -99,7 +99,8 @@ pub struct Expected {
     pub home: String,
     /// This object's host instance, `<object key>:<generation>`.
     pub instance: String,
-    /// The exact version triple both ends must speak.
+    /// The version triple this build speaks; the runner's protocol must
+    /// match it, and its revision and flavor are evidence.
     pub version: VersionTriple,
     /// Lowercase hex SHA-256 of the machine identity the relay route names.
     pub machine: String,
@@ -223,8 +224,9 @@ impl HostSession {
     }
 
     fn verify(&self, hello: &Hello) -> Result<(), LinkError> {
-        if hello.version != self.expected.version {
-            return Err(LinkError::Refused("runner version triple differs"));
+        // Protocol binds; the runner's revision and flavor are evidence.
+        if hello.version.protocol != self.expected.version.protocol {
+            return Err(LinkError::Refused("runner protocol version differs"));
         }
         let Some(machine) = hello.machine_id.as_deref() else {
             return Err(LinkError::Refused("runner has no machine identity"));

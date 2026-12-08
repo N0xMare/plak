@@ -1,6 +1,6 @@
-//! Native runner protocol (spec 01 §8.4). Pairing matches the exact
-//! [`VersionTriple`]; home-local binds match the protocol version regardless
-//! of revision or flavor. Older protocols get only minimal read-only `Lines`
+//! Native runner protocol (spec 01 §8.4). Paired and home-local binds both
+//! match the [`VersionTriple`]'s protocol version regardless of revision or
+//! flavor. Older protocols get only minimal read-only `Lines`
 //! inspection, not pairing. Job retention uses a separate versioned endpoint
 //! ([`retention`]).
 //!
@@ -42,9 +42,9 @@ pub fn foreground_report_id(line: &str, report: &StoppedForeground) -> String {
     )
 }
 
-/// The exact identity two ends compare before any request: the protocol
-/// version, the source revision and the build flavor. A binary id is
-/// evidence only (spec 01 §8.4).
+/// The build identity two ends exchange before any request: the protocol
+/// version, which binds, and the source revision and build flavor, which,
+/// like a binary id, are evidence only (spec 01 §8.4).
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionTriple {

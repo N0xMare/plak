@@ -1327,7 +1327,7 @@ async fn a_call_without_a_link_is_unavailable_with_no_effect() {
 async fn a_runner_of_another_version_is_refused_before_any_request() {
     let root = tempfile::tempdir().unwrap();
     let mut other = bind("instance-1");
-    other.version = VersionTriple::current("other-revision", "debug");
+    other.version.protocol += 1;
     let Err(plakous_runner::LoopbackError::Connect(error)) =
         Loopback::join(service(root.path()), other, windows()).await
     else {

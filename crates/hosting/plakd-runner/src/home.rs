@@ -89,11 +89,12 @@ impl RunnerHome {
     pub fn build_directory(&self) -> PathBuf {
         self.root
             .join("builds")
-            .join(plakous::runner::daemon::triple_key(&self.version))
+            .join(plakous::runner::daemon::protocol_key(&self.version))
     }
 
-    /// Pins the full triple before opening any mutable state. A shortened
-    /// filesystem-key collision fails closed rather than sharing owner floors.
+    /// Pins the protocol before opening any mutable state: builds of one
+    /// protocol share it, and a shortened filesystem-key collision fails
+    /// closed rather than sharing owner floors.
     pub fn prepare_build(&self) -> crate::Result<()> {
         prepare_build(&self.build_directory(), &self.version)
     }
@@ -121,9 +122,9 @@ fn prepare_build(directory: &Path, version: &VersionTriple) -> crate::Result<()>
         }
         Ok(bytes) => {
             let recorded = serde_json::from_slice::<VersionTriple>(&bytes).ok();
-            if recorded.as_ref() != Some(version) {
+            if recorded.map(|recorded| recorded.protocol) != Some(version.protocol) {
                 return Err(Failure::new(
-                    "runner build directory belongs to another triple or has incomplete identity; inspect and drain that build before repairing its state",
+                    "runner build directory belongs to another protocol or has incomplete identity; inspect and drain that build before repairing its state",
                 ));
             }
         }
@@ -264,7 +265,7 @@ impl LocalRunnerHome {
     /// The local runner home under the product home `home`, as the build
     /// `version` keys its state.
     pub fn of(home: &Path, version: &VersionTriple) -> Self {
-        let key = plakous::runner::daemon::triple_key(version);
+        let key = plakous::runner::daemon::protocol_key(version);
         let identity = home.join("host/runner");
         Self {
             root: identity.join(&key),

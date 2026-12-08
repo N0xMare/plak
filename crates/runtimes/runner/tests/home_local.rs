@@ -389,31 +389,31 @@ async fn a_start_carries_the_hosts_process_context_and_no_value_of_its_environme
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_home_local_runner_binds_its_home_across_revisions_of_one_protocol() {
+async fn runners_bind_every_revision_of_one_protocol() {
     let root = tempfile::tempdir().unwrap();
     let local = service(root.path(), "rev-a", true);
-    // Another revision of the same protocol binds the home-local runner.
-    let client = connect(&local, bind(HOME_HOST, revision("rev-b"), false), true)
+    // Another revision of the same protocol binds the home-local runner,
+    // through the home-local and the ordinary client alike.
+    for home_local in [true, false] {
+        let client = connect(
+            &local,
+            bind(HOME_HOST, revision("rev-b"), false),
+            home_local,
+        )
         .await
         .unwrap();
-    assert_eq!(client.lines().await.unwrap(), Vec::new());
-    assert_eq!(client.refusal(), None);
-    // An ordinary client keeps the exact triple, and so does a runner for
-    // paired hosts.
-    assert!(matches!(
-        connect(&local, bind(HOME_HOST, revision("rev-b"), false), false).await,
-        Err(ConnectError::VersionMismatch { .. })
-    ));
+        assert_eq!(client.lines().await.unwrap(), Vec::new());
+        assert_eq!(client.refusal(), None);
+        client.disconnect();
+    }
+    // So does a runner for paired hosts.
     let paired = service(root.path(), "rev-a", false);
-    let refused = connect(&paired, bind(HOME_HOST, revision("rev-b"), false), true)
+    let bound = connect(&paired, bind(HOME_HOST, revision("rev-b"), false), true)
         .await
         .unwrap();
-    assert!(refused.lines().await.is_err());
-    assert!(matches!(
-        refused.refusal(),
-        Some(Refusal::VersionMismatch { .. })
-    ));
-    // Another protocol is another home-local runner.
+    assert_eq!(bound.lines().await.unwrap(), Vec::new());
+    assert_eq!(bound.refusal(), None);
+    // Another protocol is another runner.
     let mut other = revision("rev-a");
     other.protocol += 1;
     assert!(matches!(

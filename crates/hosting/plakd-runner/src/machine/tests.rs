@@ -193,7 +193,7 @@ fn an_overlong_retention_endpoint_is_refused_before_a_daemon_starts() {
 }
 
 /// `connect --stdio`, which a host's ssh runs, bridges only to the machine
-/// runner; the home-local runner has a separate exact-build namespace.
+/// runner; the home-local runner has a separate per-protocol namespace.
 #[test]
 fn connect_never_reaches_the_home_local_runner() {
     let home = tempfile::tempdir().unwrap();
@@ -206,7 +206,7 @@ fn connect_never_reaches_the_home_local_runner() {
         local.socket_path(),
         home.path()
             .join("host/runner")
-            .join(daemon::triple_key(&version()))
+            .join(daemon::protocol_key(&version()))
             .join("run/r.sock")
     );
 }
@@ -236,8 +236,12 @@ fn machine_build_identity_is_atomic_and_cannot_be_reinterpreted() {
     let home = RunnerHome::of(&paths, &version());
     home.prepare_build().unwrap();
     home.prepare_build().unwrap();
+    // Another build of the protocol shares the directory.
+    let mut rebuilt = version();
+    rebuilt.source_revision.push_str("-different");
+    RunnerHome::of(&paths, &rebuilt).prepare_build().unwrap();
     let mut other = version();
-    other.source_revision.push_str("-different");
+    other.protocol += 1;
     std::fs::write(
         home.build_directory().join("version.json"),
         serde_json::to_vec(&other).unwrap(),

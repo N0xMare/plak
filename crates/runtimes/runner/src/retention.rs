@@ -75,9 +75,15 @@ impl Endpoint {
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         let identity = std::fs::symlink_metadata(&path)?;
+        // The build is the directory the endpoint lives in, which siblings
+        // discover; a daemon of an older triple-keyed layout names its own.
+        let build = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| build_key(name))
+            .ok_or_else(|| invalid("retention endpoint outside a build directory"))?;
         let origin = Origin {
-            build: wire::Id::try_from(crate::daemon::triple_key(&service.hello().version))
-                .map_err(invalid)?,
+            build: wire::Id::try_from(build.to_owned()).map_err(invalid)?,
             version: wire::VERSION,
             instance: wire::Id::try_from(service.hello().instance.clone()).map_err(invalid)?,
         };

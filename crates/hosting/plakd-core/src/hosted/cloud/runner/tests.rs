@@ -41,7 +41,11 @@ fn binds_the_object_instance_after_a_matching_hello() {
         machine_id: "machine-a".into(),
     })));
     assert_eq!(session.take_output(), vec![1]);
-    let bytes = hello(Some("machine-a"), version());
+    // The runner's revision and flavor are evidence; its protocol binds.
+    let bytes = hello(
+        Some("machine-a"),
+        VersionTriple::current("runner-rev", "debug"),
+    );
     // Split delivery is reassembled.
     assert!(matches!(session.receive(&bytes[..3]), Ok(frames) if frames.is_empty()));
     assert!(matches!(session.receive(&bytes[3..]), Ok(frames) if frames.is_empty()));
@@ -64,7 +68,10 @@ fn refuses_another_machine_version_or_runner() {
             expected(None),
             hello(
                 Some("machine-a"),
-                VersionTriple::current("other", "release"),
+                VersionTriple {
+                    protocol: version().protocol + 1,
+                    ..version()
+                },
             ),
         ),
         (

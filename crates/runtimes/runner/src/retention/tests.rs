@@ -20,7 +20,7 @@ fn fixture() -> (
     let directory = root
         .path()
         .join("r/b")
-        .join(crate::daemon::triple_key(&version));
+        .join(crate::daemon::protocol_key(&version));
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

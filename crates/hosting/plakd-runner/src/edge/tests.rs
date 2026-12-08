@@ -274,7 +274,7 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
 }
 
 #[tokio::test]
-async fn carrier_does_not_bypass_the_exact_native_triple() {
+async fn carrier_does_not_bypass_the_native_protocol_version() {
     use plakous::runner::protocol::{Hello, VersionTriple};
     use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
     let [host, runner] = two_keys();
@@ -285,7 +285,8 @@ async fn carrier_does_not_bypass_the_exact_native_triple() {
         carrier::authenticate(b, &route, Role::Runner, runner, pin(&host)),
     );
     let mut runner_tls = runner_tls.unwrap();
-    let actual = VersionTriple::current("fixture", "other");
+    let mut actual = VersionTriple::current("fixture", "test");
+    actual.protocol += 1;
     let hello = RunnerFrame::Hello(Hello {
         version: actual.clone(),
         binary_id: None,

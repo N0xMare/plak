@@ -24,7 +24,7 @@ impl RunnerService {
         host: &str,
         version: &VersionTriple,
     ) -> Option<Refusal> {
-        if *version != self.inner.hello.version {
+        if version.protocol != self.inner.hello.version.protocol {
             return Some(Refusal::VersionMismatch {
                 runner: self.inner.hello.version.clone(),
             });

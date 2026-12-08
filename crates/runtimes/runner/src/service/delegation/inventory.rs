@@ -11,11 +11,13 @@ impl RunnerService {
         request_id: String,
         sender: &mpsc::UnboundedSender<RunnerFrame>,
     ) {
-        if bind.version != self.hello().version || self.retention_context().is_none() {
+        if bind.version.protocol != self.hello().version.protocol
+            || self.retention_context().is_none()
+        {
             let _ = sender.send(super::super::refused(
                 Some(request_id),
                 Refusal::Unsupported {
-                    what: "carry inventory requires an exact-triple bind to a retention-enabled daemon".into(),
+                    what: "carry inventory requires a bind to a retention-enabled daemon".into(),
                 },
             ));
             return;

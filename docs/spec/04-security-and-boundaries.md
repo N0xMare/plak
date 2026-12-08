@@ -266,8 +266,10 @@ credits; reconnect authenticates and binds anew, using existing exact
 runner-instance and owner-fenced reconciliation. Raw streams and input
 do not replay. A failed edge link never falls back to SSH.
 
-Pair exact version triples and pin machine identity after runner consent
-for the home ID. Unknown source revisions do not pair remotely. Unpaired
+Pair on the runner protocol version and pin the runner key and machine
+identity after runner consent for the home ID; the source revision and
+flavor are audit evidence only and authorize nothing. Unknown source
+revisions do not pair remotely. Unpaired
 work refuses unsent; Lines/Ping inspection never dispatches and sees only
 own host's redacted lines, except runner-home inspection across hosts.
 Unpair requires terminal job evidence and doesn't edit runner consent.
@@ -302,7 +304,7 @@ primary leg to dial a channel leg and pairs only that leg with the
 object's leg, under the same per-leg bounds; a channel that overruns
 them, or fails authentication, closes without affecting other channels.
 A Home saves a hosted pin only after such a channel proves the runner
-key, machine and exact triple and the runner admits the bound home. Only the
+key, machine and protocol version and the runner admits the bound home. Only the
 actual L0 lease owner can mint authority, not anyone who knows the owner.
 Fence effects, controls, key answers/transfers and acknowledgements by
 exact holder/key instance. Durable runner owner floors precede acceptance.
@@ -314,7 +316,7 @@ daemon-held live lines including held children before recovery. Obsolete
 protocols inspect only; unknown jobs are not transferred or adopted.
 Probe before starting; ambiguous supervisor result is not permission to start.
 
-Paired qualification is exact-triple, ownerless, read-only BuildRead with
+Paired qualification is same-protocol, ownerless, read-only BuildRead with
 verified digest; allowed workspace/skill/config inspection only. No lines,
 control/stream, owner registration, sweep or durable records. Unpaired
 inspection is separate. Only normal Bind admits host-scoped exact OwnerFloors

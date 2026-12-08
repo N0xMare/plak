@@ -80,9 +80,9 @@ pub enum ConnectError {
     Closed,
     /// The runner's first frame was not a hello.
     Malformed(String),
-    /// The runner speaks another version triple.
+    /// The runner speaks another protocol version.
     VersionMismatch {
-        /// The runner's triple.
+        /// The runner's version triple.
         runner: VersionTriple,
     },
     /// The keyed calls a previous host process left could not be read.
@@ -156,9 +156,8 @@ struct Inner {
     bind: Bind,
     qualification: bool,
     windows: ClientWindows,
-    /// Bound to this home's home-local runner (spec 01 §8.4): any build of
-    /// the same protocol version is bound, and only process-session calls
-    /// are sent.
+    /// Bound to this home's home-local runner (spec 01 §8.4): only
+    /// process-session calls are sent.
     home_local: bool,
     /// Where keyed calls are recorded before they are sent.
     journal: Option<Arc<dyn CallJournal>>,
@@ -348,10 +347,9 @@ impl RunnerClient {
         Self::connect_with(stream, bind, windows, journal, false, false).await
     }
 
-    /// [`Self::connect_journaled`] to this home's home-local runner: a
-    /// runner of the bind's protocol version is bound whatever its build's
-    /// revision or flavor, and only process-session calls are sent; any
-    /// other call is refused here, with no effect.
+    /// [`Self::connect_journaled`] to this home's home-local runner: only
+    /// process-session calls are sent; any other call is refused here, with
+    /// no effect.
     ///
     /// # Errors
     ///
@@ -370,11 +368,11 @@ impl RunnerClient {
     }
 
     /// Opens paired read-only qualification without binding a host instance.
-    /// Only exact-triple workspace/configuration reads are allowed; no journal,
-    /// owner transfer, stream or effect is admitted.
+    /// Only workspace/configuration reads are allowed; no journal, owner
+    /// transfer, stream or effect is admitted.
     ///
     /// # Errors
-    /// The peer does not answer Hello or its exact version triple differs.
+    /// The peer does not answer Hello or speaks another protocol version.
     /// Pairing is confirmed by the first answered workspace read.
     pub async fn connect_qualification<S>(
         stream: S,
@@ -661,12 +659,7 @@ impl RunnerClient {
             Some(Ok(_)) => return Err(ConnectError::Malformed("not a hello".into())),
             Some(Err(error)) => return Err(ConnectError::Malformed(error.to_string())),
         };
-        let bound = if self.inner.home_local {
-            hello.version.protocol == self.inner.bind.version.protocol
-        } else {
-            hello.version == self.inner.bind.version
-        };
-        if !bound {
+        if hello.version.protocol != self.inner.bind.version.protocol {
             return Err(ConnectError::VersionMismatch {
                 runner: hello.version,
             });
@@ -691,7 +684,6 @@ impl RunnerClient {
             state.lose(|request| restarted || !replayable(request), restarted);
             state.instance.clone_from(&hello.instance);
             state.carry_lines = !self.inner.bind.inspect
-                && hello.version == self.inner.bind.version
                 && hello
                     .capabilities
                     .iter()

@@ -59,7 +59,7 @@ impl From<io::Error> for DaemonError {
 /// paths are short (about 100 bytes), so the triple is hashed.
 #[must_use]
 pub fn socket_path(run_directory: &Path, version: &VersionTriple) -> PathBuf {
-    run_directory.join(format!("{}.sock", triple_key(version)))
+    run_directory.join(format!("{}.sock", protocol_key(version)))
 }
 
 /// The frozen job-retention endpoint a daemon serves in its build directory.
@@ -73,17 +73,12 @@ pub fn retention_socket_path(build_directory: &Path) -> PathBuf {
     ))
 }
 
-/// Filesystem key of one exact protocol/revision/flavor triple. Mutable daemon
-/// floors, lock, socket and log must all live beneath this same key.
+/// Filesystem key of one protocol version: any build of it binds the same
+/// daemon (spec 01 §8.4). Mutable daemon floors, lock, socket and log must all
+/// live beneath this same key.
 #[must_use]
-pub fn triple_key(version: &VersionTriple) -> String {
-    let digest = Sha256::digest(
-        format!(
-            "{}\0{}\0{}",
-            version.protocol, version.source_revision, version.flavor
-        )
-        .as_bytes(),
-    );
+pub fn protocol_key(version: &VersionTriple) -> String {
+    let digest = Sha256::digest(format!("protocol\0{}", version.protocol).as_bytes());
     let mut name = format!("v{}-", version.protocol);
     for byte in &digest[..6] {
         use std::fmt::Write as _;
@@ -138,7 +133,22 @@ mod triple_tests {
     use crate::{FileOwnerFloors, Floor, OwnerFloors};
 
     #[test]
-    fn each_triple_component_isolates_floors_socket_lock_and_log() {
+    fn builds_of_one_protocol_share_a_daemon_key() {
+        let current = VersionTriple::current("current", "debug");
+        let rebuilt = VersionTriple::current("other", "release");
+        assert_eq!(protocol_key(&current), protocol_key(&rebuilt));
+        assert_eq!(
+            socket_path(Path::new("run"), &current),
+            socket_path(Path::new("run"), &rebuilt)
+        );
+        assert_eq!(
+            crate::retention::NativeBuild::parse(&protocol_key(&current)).map(|b| b.protocol),
+            Some(current.protocol)
+        );
+    }
+
+    #[test]
+    fn each_protocol_isolates_floors_socket_lock_and_log() {
         let home = tempfile::tempdir().unwrap();
         let current = VersionTriple::current("current", "debug");
         let versions = [
@@ -147,20 +157,12 @@ mod triple_tests {
                 protocol: current.protocol + 1,
                 ..current.clone()
             },
-            VersionTriple {
-                source_revision: "other".into(),
-                ..current.clone()
-            },
-            VersionTriple {
-                flavor: "release".into(),
-                ..current.clone()
-            },
         ];
         let mut keys = std::collections::BTreeSet::new();
         let mut live = Vec::new();
         private_directory(&home.path().join("builds")).unwrap();
         for (number, version) in versions.iter().enumerate() {
-            let directory = home.path().join("builds").join(triple_key(version));
+            let directory = home.path().join("builds").join(protocol_key(version));
             assert!(keys.insert(directory.clone()));
             private_directory(&directory).unwrap();
             let floors = FileOwnerFloors::open(directory.join("owners.json")).unwrap();

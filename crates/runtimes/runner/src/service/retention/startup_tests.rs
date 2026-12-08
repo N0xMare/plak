@@ -65,7 +65,7 @@ async fn late_floor(home_local: bool) {
     let build = root
         .path()
         .join("builds")
-        .join(crate::daemon::triple_key(&version));
+        .join(crate::daemon::protocol_key(&version));
     let native = if home_local {
         root.path()
             .join("host/runner")
@@ -222,7 +222,7 @@ async fn retention_startup_unreadable_late_floors_refuse_both_endpoints() {
         let build = root
             .path()
             .join("builds")
-            .join(crate::daemon::triple_key(&service.hello().version));
+            .join(crate::daemon::protocol_key(&service.hello().version));
         assert!(matches!(
             crate::daemon::serve_socket_with_retention(service, &socket, &build, Duration::ZERO)
                 .await,

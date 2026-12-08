@@ -181,7 +181,7 @@ async fn paired_qualification_reads_under_root_admission_without_persisting_any_
 }
 
 #[tokio::test]
-async fn qualification_requires_pairing_and_the_exact_revision_flavor_and_protocol() {
+async fn qualification_requires_pairing_and_the_protocol_version() {
     let fixture = Fixture::new();
     let mut peer = Peer::connect(&fixture, fixture.first("unpaired")).await;
     assert!(matches!(
@@ -192,29 +192,45 @@ async fn qualification_requires_pairing_and_the_exact_revision_flavor_and_protoc
         }
     ));
     peer.close().await;
-    for part in ["protocol", "revision", "flavor"] {
+    let mut version = fixture.service.hello().version.clone();
+    version.protocol += 1;
+    let mut peer = Peer::connect(
+        &fixture,
+        HostFrame::Qualify {
+            host_id: "paired".into(),
+            version,
+        },
+    )
+    .await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::Refused {
+            refusal: Refusal::VersionMismatch { .. },
+            ..
+        }
+    ));
+    peer.close().await;
+    // Another revision or flavor of the protocol qualifies.
+    for part in ["revision", "flavor"] {
         let mut version = fixture.service.hello().version.clone();
         match part {
-            "protocol" => version.protocol += 1,
             "revision" => version.source_revision.push_str("-other"),
             _ => version.flavor.push_str("-other"),
         }
-        let mut peer = Peer::connect(
-            &fixture,
-            HostFrame::Qualify {
-                host_id: "paired".into(),
-                version,
-            },
+        let (host, runner) = tokio::io::duplex(64 * 1024);
+        let service = fixture.service.clone();
+        let task = tokio::spawn(async move { service.serve_connection(runner).await });
+        let (client, _) = crate::RunnerClient::connect_qualification(
+            host,
+            "paired".into(),
+            version,
+            crate::ClientWindows::default(),
         )
-        .await;
-        assert!(matches!(
-            peer.next().await,
-            RunnerFrame::Refused {
-                refusal: Refusal::VersionMismatch { .. },
-                ..
-            }
-        ));
-        peer.close().await;
+        .await
+        .unwrap();
+        assert!(client.workspace_options().await.is_ok(), "{part}");
+        client.disconnect();
+        task.await.unwrap();
     }
     fixture.untouched();
 }

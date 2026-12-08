@@ -79,9 +79,7 @@ struct Daemon {
 impl Daemon {
     fn spawn(root: &Path, revision: &str) -> Self {
         let version = VersionTriple::current(revision, "retention-fixture");
-        let directory = root
-            .join("builds")
-            .join(crate::daemon::triple_key(&version));
+        let directory = root.join("builds").join(build_directory(&version));
         let child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

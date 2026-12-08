@@ -21,6 +21,12 @@ use std::time::{Duration, Instant};
 mod loss;
 mod review;
 
+/// Each fixture worker is a daemon of its own build of one protocol, in a
+/// directory of its own, as the triple-keyed layout placed them.
+fn build_directory(version: &VersionTriple) -> String {
+    format!("v{}-{}", version.protocol, version.source_revision)
+}
+
 struct Worker {
     service: RunnerService,
     directory: PathBuf,
@@ -34,9 +40,7 @@ impl Worker {
 
     fn service_version(root: &Path, version: VersionTriple) -> (RunnerService, PathBuf) {
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let directory = root
-            .join("builds")
-            .join(crate::daemon::triple_key(&version));
+        let directory = root.join("builds").join(build_directory(&version));
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -250,7 +254,7 @@ fn command() -> JoinedProcessStartRequest {
 }
 
 #[tokio::test]
-async fn incomplete_carry_inventory_refuses_only_the_exact_triple_extension() {
+async fn incomplete_carry_inventory_refuses_carry_to_every_build_of_the_protocol() {
     let root = tempfile::tempdir().unwrap();
     let (mut service, directory) = Worker::service(root.path(), "current");
     Arc::get_mut(&mut service.inner).unwrap().home_local = Some("home".into());
@@ -264,15 +268,13 @@ async fn incomplete_carry_inventory_refuses_only_the_exact_triple_extension() {
         .unwrap();
     std::fs::write(broken.join("retention-v1.sock"), "").unwrap();
     let exact = service.hello().version.clone();
-    for (version, sees_carry) in [
-        (exact.clone(), true),
-        (
-            VersionTriple {
-                source_revision: "another".into(),
-                ..exact
-            },
-            false,
-        ),
+    // Another revision of the protocol carries lines like the same build.
+    for version in [
+        exact.clone(),
+        VersionTriple {
+            source_revision: "another".into(),
+            ..exact
+        },
     ] {
         let (host, runner) = tokio::io::duplex(8192);
         let service = service.clone();
@@ -291,7 +293,7 @@ async fn incomplete_carry_inventory_refuses_only_the_exact_triple_extension() {
         .await
         .unwrap();
         assert_eq!(client.lines().await.unwrap(), Vec::new());
-        assert_eq!(client.recovery_lines().await.is_err(), sees_carry);
+        assert!(client.recovery_lines().await.is_err());
         client.disconnect();
         serving.await.unwrap();
     }

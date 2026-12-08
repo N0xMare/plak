@@ -530,15 +530,12 @@ impl RunnerService {
         closer.cancel();
     }
 
-    /// A home-local runner admits any build of its own protocol, but never
-    /// another home. Paired runners always require the exact triple.
+    /// A runner admits any build of its own protocol; the revision and
+    /// flavor are evidence, like the binary id (spec 01 §8.4). A home-local
+    /// runner never admits another home.
     fn bind_refusal(&self, bind: &Bind) -> Option<Refusal> {
         let ours = &self.inner.hello.version;
-        let version_bound = match &self.inner.home_local {
-            Some(_) => bind.version.protocol == ours.protocol,
-            None => bind.version == *ours,
-        };
-        if !version_bound {
+        if bind.version.protocol != ours.protocol {
             return Some(Refusal::VersionMismatch {
                 runner: ours.clone(),
             });

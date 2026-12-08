@@ -329,12 +329,14 @@ Configure:
   `{"relay": <the runner's exact relay URL>, "runner_key", "runner_id",
   "machine_id"}`.
 
-Runners bind only an exact version triple: build with
-`PLAK_SOURCE_REVISION` (and `PLAK_HOSTED_FLAVOR` when the runners are not
-`release` builds) set to the runners' values. `prove_runner_pairing` is the
+Runners bind on the protocol version; the source revision and flavor in
+the Bind are evidence only. `PLAK_SOURCE_REVISION` and `PLAK_HOSTED_FLAVOR`
+stamp that evidence, and a runner built before protocol binding still
+compares the exact triple: until every paired runner is upgraded, build the
+host with both set to those runners' values. `prove_runner_pairing` is the
 Home pairing hook: it binds over a fresh channel with a candidate key and
-returns the pin to save only if the runner's key, machine, triple and bind
-admission all check out. Building the module needs a Clang with the wasm32
+returns the pin to save only if the runner's key, machine, protocol and
+bind admission all check out. Building the module needs a Clang with the wasm32
 target for ring.
 
 The cloudflare gate runs `tests/runner-harness.mjs` against the real relay
