@@ -19,12 +19,13 @@ use plakous::sessions::{
     SessionEffectEvidence, SessionLocator, SessionOperationId, SessionRecoveryAction,
 };
 use plakous::tools::{ToolExecutorId, ToolOutcome, ToolRuntimeError, ToolRuntimeErrorKind};
+use sha2::{Digest as _, Sha256};
 
 use super::super::runner::{self as journal, CallRecord};
 use super::super::shell::{self, RunnerTools, SHELL_EXECUTOR, ToolJob};
 use super::{Error, LineActor, LineCut, LineHost, Result, failure};
 use crate::hosted::cloud::runner::{
-    CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, RunnerHost, digest,
+    CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, RunnerHost, digest, hex,
 };
 
 /// Send attempts of one claimed call: one replay on a fresh channel after
@@ -70,6 +71,26 @@ fn answer_outcome(answer: &RunnerFrame) -> std::result::Result<ToolOutcome, Tool
         RunnerFrame::NotSeen { .. } => Err(no_effect("the runner never ran this call")),
         _ => Err(unknown("the runner's outcome for this call is unknown")),
     }
+}
+
+/// What tells the model the late answer of a call that recovery already
+/// finalized as unknown: a steer, keyed by the call, with its outcome.
+fn late_answer(call: &str, attempt: &str, answer: &RunnerFrame) -> Option<(String, String)> {
+    let outcome = match answer {
+        RunnerFrame::Result { payload, .. } => shell::result_text(payload).ok()?.0,
+        RunnerFrame::Error { error, .. } => {
+            format!("the runner refused or failed the command: {}", error.error)
+        }
+        RunnerFrame::NotSeen { .. } => "the runner never ran it".to_owned(),
+        _ => return None,
+    };
+    let key = Sha256::digest(format!("{call}\0{attempt}").as_bytes());
+    let command = format!("recovered:{}", hex(&key[..16]));
+    let text = format!(
+        "The shell call {call} was reported with an unknown outcome when this \
+         line restarted. The runner has since returned its result:\n{outcome}"
+    );
+    Some((command, text))
 }
 
 /// How a send of a claimed call ended.
@@ -417,9 +438,20 @@ impl<H: LineHost> LineActor<H> {
         if !terminal(&answer) {
             return Sent::Answer(Box::new(answer));
         }
-        if let Err(error) =
-            self.transaction(|protocol| journal::answer(protocol, call, attempt, &answer))
-        {
+        // A call recovery already finalized as unknown cannot change its
+        // tool result: the model learns the answer as a steer instead.
+        let now = self.host.now_ms();
+        if let Err(error) = self.transaction(|protocol| {
+            let late = journal::call(protocol, call, attempt)?
+                .is_some_and(|record| record.consumed && record.answer.is_none());
+            journal::answer(protocol, call, attempt, &answer)?;
+            match late.then(|| late_answer(call, attempt, &answer)).flatten() {
+                Some((command, text)) => {
+                    super::super::queue_line_steer(protocol, &command, &text, now)
+                }
+                None => Ok(()),
+            }
+        }) {
             return Sent::Failed(store_error(&error));
         }
         self.host.cut(LineCut::RunnerAnswered).await;
@@ -488,11 +520,9 @@ impl<H: LineHost> LineActor<H> {
     /// the obligation finalizes it; a mismatch changes nothing. With no
     /// matching claim the executor never sent the call. A recorded answer is
     /// the call's outcome; a claim without one finalizes as unknown and is
-    /// replayed once the session reopens. Returns the head to reopen.
-    ///
-    /// TODO: the retained answer a later replay records never reaches the
-    /// model; that needs an L0 path for a reopened turn to take a retained
-    /// executor outcome.
+    /// replayed once the session reopens under a newer owner, which the
+    /// runner requires: the answer that replay records reaches the model as
+    /// a steer. Returns the head to reopen.
     pub(in crate::hosted::cloud::line) async fn recover_effect(
         &self,
         recovery: &RecoveryRequiredReport,

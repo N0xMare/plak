@@ -1682,6 +1682,26 @@ pub fn pending_steers<S: Sql>(
     Ok(rows)
 }
 
+/// Queues `text` as a steer for whatever turn is active, or as a follow-up
+/// if none takes it before its turn settles. `command` keys it, so it is
+/// queued once.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn queue_line_steer<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    command: &str,
+    text: &str,
+    now: i64,
+) -> Result<()> {
+    protocol.sql().run(
+        "INSERT OR IGNORE INTO line_steer
+         SELECT ?1,coalesce(max(ord),0)+1,'',?2,0 FROM line_steer",
+        &[Text(command), Text(text)],
+    )?;
+    arm_drive(protocol, now)
+}
+
 /// Marks one mid-turn steer as dispatched to the agent runtime.
 pub fn mark_steer_applied<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,

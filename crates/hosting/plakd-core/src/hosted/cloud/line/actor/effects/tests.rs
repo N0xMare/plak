@@ -848,3 +848,56 @@ fn an_unknown_outcome_stays_offerable_until_recovery_finalizes_it() {
         );
     });
 }
+
+#[test]
+fn a_reset_mid_call_delivers_the_retained_answer_to_the_model() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, signal) = fixture.activate();
+        let (mut job, _) = fixture.job(1, "call-1");
+        let claimed = claim_digest(b"interrupted");
+        job.claim = Some(claimed);
+        // The object resets after the call is sent, while the runner runs it.
+        run_until_cut(&actor, "runner_sent", signal, &job).await;
+        drop(actor);
+        settle(&fixture, 1).await;
+
+        // The reopened object finalizes the call from its claim: no answer
+        // is journaled yet, so the turn is told the outcome is unknown.
+        let (successor, _) = fixture.activate();
+        let ledger = Ledger {
+            claim: Some(claimed),
+            offers: RefCell::new(Vec::new()),
+        };
+        let finalized = RefCell::new(Vec::new());
+        successor
+            .offer_claims(7, |key, evidence, outcome| {
+                finalized.borrow_mut().push(text(&Ok(outcome)));
+                std::future::ready(ledger.offer(key, evidence))
+            })
+            .await
+            .unwrap();
+        assert!(finalized.borrow()[0].contains("outcome is unknown"));
+        assert!(consumed(&successor, "call-1"));
+        let steers = |actor: &LineActor<Host>| {
+            actor
+                .transaction(|protocol| line::pending_steers(protocol, "turn"))
+                .unwrap()
+        };
+        assert_eq!(steers(&successor), Vec::new());
+
+        // The reopened session's newer owner replays the call: the runner's
+        // retained answer reaches the turn as one steer, never a rerun.
+        successor.reconcile_runner(&owner(2)).await;
+        successor.reconcile_runner(&owner(2)).await;
+        let delivered = steers(&successor);
+        assert_eq!(delivered.len(), 1, "{delivered:?}");
+        assert!(
+            delivered[0].text.contains("exit code: 0\nstdout:\n1"),
+            "{}",
+            delivered[0].text
+        );
+        assert!(journal_calls(&successor)[0].acked);
+        assert_eq!(fixture.runs(), 1);
+    });
+}

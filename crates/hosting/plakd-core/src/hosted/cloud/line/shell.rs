@@ -206,6 +206,17 @@ fn bounded(bytes: &[u8]) -> String {
 /// # Errors
 /// Returns an error for a payload outside the process result schema.
 pub fn result_outcome(payload: &Value) -> Result<ToolOutcome, ToolRuntimeError> {
+    let (text, succeeded) = result_text(payload)?;
+    if succeeded {
+        ToolOutcome::success_text(text)
+    } else {
+        ToolOutcome::failure_text(text)
+    }
+}
+
+/// The model-facing text of a runner process result, and whether it
+/// exited 0.
+pub fn result_text(payload: &Value) -> Result<(String, bool), ToolRuntimeError> {
     let malformed = || {
         ToolRuntimeError::new(
             ToolRuntimeErrorKind::Execution,
@@ -229,9 +240,5 @@ pub fn result_outcome(payload: &Value) -> Result<ToolOutcome, ToolRuntimeError> 
         bounded(&stdout),
         bounded(&stderr),
     );
-    if code == Some(0) {
-        ToolOutcome::success_text(text)
-    } else {
-        ToolOutcome::failure_text(text)
-    }
+    Ok((text, code == Some(0)))
 }

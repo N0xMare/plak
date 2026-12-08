@@ -3816,6 +3816,9 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   re-adopts its line by newer-owner transfer only when it has runner work.
   An evicted idle object sends no renewal, so its lease may lapse; the line
   is then orphaned and its floors and promoted jobs are kept as above.
+  A successor finalizes a call its predecessor sent but never learned as
+  unknown, then replays it after the newer-owner transfer; the runner's
+  retained answer reaches the turn once as a steer, never as a rerun.
 - One service listens on a same-user socket (0600) under a private directory
   (0700), keyed by protocol version. Close connections from a peer with
   another user credential before reading its hello. Take the exclusive lifetime
