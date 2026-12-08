@@ -11,21 +11,7 @@
 //! here, so every store applies the same law; a store only reads and writes
 //! the record atomically.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::hash::{BuildHasher as _, Hasher as _};
-
 use super::TreeStoreError;
-
-#[cfg(not(target_arch = "wasm32"))]
-mod custodian;
-#[cfg(not(target_arch = "wasm32"))]
-mod liveness;
-#[cfg(not(target_arch = "wasm32"))]
-pub use custodian::{
-    CustodyHold, acquire_custody, bind_custody_host, custody_holder_gone, custody_host,
-    holder_elsewhere, holder_runs_here, machine_name, process_instance, release_custody_hold,
-    with_custody,
-};
 
 /// One host process image: its process id and a nonce drawn at start, so a
 /// reused process id is still another instance. Text form `<pid>-<16 hex>`.
@@ -36,22 +22,6 @@ pub struct HostInstance {
 }
 
 impl HostInstance {
-    /// A fresh identity for this process.
-    #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn generate() -> Self {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u128(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos()),
-        );
-        Self {
-            pid: std::process::id(),
-            nonce: hasher.finish(),
-        }
-    }
-
     /// Admits exactly the text form [`Self::generate`] writes.
     ///
     /// # Errors

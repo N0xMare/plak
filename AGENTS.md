@@ -1,4 +1,4 @@
-# plakd / Plakous
+# Plak / Plakous
 
 **Plakous** is an embeddable single-agent, multi-provider harness. It owns the
 loop, providers, profiles, auth, admission and revalidation. L0 is exactly
@@ -10,13 +10,14 @@ reusable composition, and prompt/profile primitives. Product composition and
 prompt selection stay in the core and shell.
 The MCP client and file, process, and web packs live in the facade; portable
 tool contracts remain in `plakous-tools`.
-**plakd** is the host server and operator/batch CLI. It consumes only the facade
-and higher host-layer crates, owns product policy and wire UX, and has no
-second runtime. No application client or UI is shipped here. Wire DTOs belong
-in `plakd-wire-types`; product handlers, settings, credential resolution and
-the product and telemetry stores belong to the shell. Its repository-only
-`plakd-core` dependency (under `crates/hosting/`) owns hosted and
-orchestration modules, including the tree store, with no supported Rust API.
+**The host** is one actor host: the `Home`, `Tree`, `Line` and runner-link
+Durable Objects in `deploy/cloudflare/host`, built to wasm32 over the
+repository-only `plakd-core` crate (under `crates/hosting/`), which owns the
+hosted object protocol, the actors and the tree store with no supported Rust
+API and builds natively for its tests. It runs on Cloudflare or self-hosted
+under `workerd` (`deploy/cloudflare/host/local`); there is no second runtime
+and no native host binary. Wire DTOs belong in `plakd-wire-types`. No
+application client or UI is shipped here.
 The repository-only `plakd-runner` host crate owns the runner machine: its
 home, daemon, edge uplink and `git`/`jj` workspaces. `bin/plak-runner` is the
 standalone runner binary over it, with no provider or Code Mode crate.
@@ -63,8 +64,6 @@ and a whole chapter. The spec owns rules, code owns values, and
 applies when editing specs.
 The tree carries no decision history; commit messages and external notes
 are not prerequisites or authority for current behavior.
-
-`.ignore` hides the hosted binding fixtures from `rg` and Plakous search; use `git grep` or `rg -uu` when changing binding identities.
 
 | Work | Owning spec sections |
 | --- | --- |

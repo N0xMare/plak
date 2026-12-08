@@ -10,7 +10,9 @@ use crate::hosted::cloud::sql::{self, Bind, Database as _, NativeDatabase, Sql};
 use crate::hosted::sessions::SessionNode;
 use crate::hosted::sessions::projector::{Lane, RowKey, SubmissionKind};
 use crate::orchestration::epoch::OrchestrationSnapshot;
-use crate::orchestration::tree::{AgentCommand, NodeLineId, PersistedTree, TreeStore};
+use crate::orchestration::tree::{
+    AgentCommand, NodeLineId, NodePlacement, PersistedTree, TreeStore,
+};
 
 use super::*;
 
@@ -112,16 +114,19 @@ fn receipt(delivery: Delivery) -> Receipt {
     }
 }
 
-async fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
-    let root = ProductAgentTree::bootstrap_root(
-        ROOT,
-        ROOT,
-        "fixture",
+fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
+    let root = ProductAgentTree::bootstrap_root_at(
+        ROOT.to_owned(),
+        ROOT.to_owned(),
+        "fixture".to_owned(),
         path.to_path_buf(),
-        "initial",
+        "initial".to_owned(),
         WriterMode::SingleLease,
+        NodePlacement {
+            runner_id: None,
+            workspace: None,
+        },
     )
-    .await
     .unwrap();
     let mut nodes = root.nodes().clone();
     let root_node = nodes.get_mut(ROOT).unwrap();
@@ -233,7 +238,7 @@ async fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, Stri
 async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("coordinator.sqlite3");
-    let (tree, row, submission, _) = fixture(directory.path()).await;
+    let (tree, row, submission, _) = fixture(directory.path());
     let (store, object) = open(&path);
     let (_, staged) = store
         .save_product_with(&tree, store.claim(), |product| {
@@ -374,7 +379,7 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
 async fn an_unknown_effect_receipt_is_terminal() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("coordinator.sqlite3");
-    let (mut tree, row, submission, _) = fixture(directory.path()).await;
+    let (mut tree, row, submission, _) = fixture(directory.path());
     let (store, _) = open(&path);
     let (revision, effect) = store
         .save_product_with(&tree, store.claim(), |product| {
@@ -411,7 +416,7 @@ async fn an_unknown_effect_receipt_is_terminal() {
 async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conflicts() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("coordinator.sqlite3");
-    let (mut tree, row, submission, child) = fixture(directory.path()).await;
+    let (mut tree, row, submission, child) = fixture(directory.path());
     let (store, _) = open(&path);
     let mut view = SessionViews::empty();
     view.cursor = FeedSeq::new(9_007_199_254_740_993);

@@ -313,62 +313,19 @@ class NextestLaneTests(unittest.TestCase):
 
         no_retry_setting(tomllib.loads(CONFIG.read_text()))
 
-    def test_durability_weights_protect_internal_workers_and_pilot_isolation(self) -> None:
-        (first,) = profiles()["durability"]["overrides"]
-        late, isolated, image, ledger, install_first = profiles()["install"]["overrides"]
-        self.assertEqual(late["threads-required"], "num-test-threads")
-        self.assertEqual(late["priority"], -50)
-        for campaign in ("crash_sweep::durability_subset", "crash_sweep::durability_twin_pilots"):
-            selector = f"={campaign}"
-            self.assertIn(selector, predicates("install"))
-            self.assertIn(selector, PREDICATE.findall(late["filter"]))
-            self.assertFalse(any(test_match(term, campaign) for term in predicates("durability")))
-        self.assertEqual(
-            isolated,
-            {
-                "filter": "test(=crash_sweep::durability_ledger_retirement_closed_cells)",
-                "threads-required": "num-test-threads",
-                "priority": 100,
-            },
-        )
-        self.assertEqual(ledger["threads-required"], 4)
-        self.assertEqual(ledger["priority"], 95)
-        self.assertIn("image_residency_crash_cuts", image["filter"])
-        self.assertEqual(image["threads-required"], "num-test-threads")
-        self.assertEqual(first["priority"], 90)
-        self.assertEqual(first["threads-required"], 4)
-        self.assertIn("host_crash_cuts_of_the_start_scan_continue_once_or_hold", first["filter"])
-        for override in (late, first, isolated, image, ledger, install_first):
-            self.assertLessEqual(-100, override.get("priority", 0))
-            self.assertLessEqual(override.get("priority", 0), 100)
-        for family, rule in (
-            ("wire_host_restart", first),
-            ("wire_host_restart_switch", install_first),
-        ):
-            pattern = rf"::{family}::(root|child)_[0-7]$"
-            self.assertIn(f"test(/{pattern}/)", rule["filter"])
-            self.assertEqual(rule["priority"], 90)
-            self.assertEqual(rule["threads-required"], 4)
-            for role in ("root", "child"):
-                for group in range(8):
-                    self.assertRegex(f"prefix::{family}::{role}_{group}", pattern)
-            self.assertNotRegex(f"prefix::{family}", pattern)
-            self.assertNotRegex(f"prefix::{family}::root_8", pattern)
-
-    def test_restart_families_cover_every_macro_generated_group(self) -> None:
-        directory = ROOT / "bin/plakd/tests/integration/host_skeleton/crash"
-        groups = exact_test_paths(
-            Path("restart_matrix.rs"), (directory / "restart_matrix.rs").read_text(), ()
-        )
-        expected = {f"{role}_{group}" for role in ("root", "child") for group in range(8)}
-        self.assertEqual({name for name in groups if re.match(r"^(root|child)_", name)}, expected)
-        modules = (directory / "wire/cuts.rs").read_text()
-        for family in ("wire_host_restart", "wire_host_restart_switch"):
-            self.assertRegex(modules, rf"mod {family} \{{[^}}]*restart_matrix::matrix_tests!")
-            lane = "install" if family.endswith("_switch") else "durability"
-            for group in expected:
-                name = f"host_skeleton::crash::wire::cuts::{family}::{group}"
-                self.assertTrue(any(test_match(term, name) for term in predicates(lane)), name)
+    def test_isolated_install_families_take_the_whole_pool(self) -> None:
+        (isolated,) = profiles()["install"]["overrides"]
+        self.assertEqual(isolated["threads-required"], "num-test-threads")
+        self.assertEqual(isolated["priority"], -50)
+        families = [row for row in install_catalog().values() if row.get("isolated")]
+        self.assertTrue(families)
+        for row in families:
+            for term in PREDICATE.findall(row["filter"]):
+                self.assertIn(term, PREDICATE.findall(isolated["filter"]))
+        for name in SPECIAL_LANES:
+            for override in profiles()[name].get("overrides", []):
+                self.assertLessEqual(-100, override.get("priority", 0))
+                self.assertLessEqual(override.get("priority", 0), 100)
 
     def test_each_mac_filter_clause_has_a_test_in_its_selected_target(self) -> None:
         inventory = target_inventory(ROOT)

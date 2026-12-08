@@ -106,7 +106,7 @@ function frames(bytes) {
 }
 
 test("private gateway binding to the real loopback service", { timeout: 90_000 }, async (t) => {
-    assert.ok(process.env.PLAK_TEST_BINARY, "a plakd test-support build is required");
+    assert.ok(process.env.PLAK_TEST_BINARY, "a plak-gateway test-support build is required");
     const binary = resolve(process.env.PLAK_TEST_BINARY);
     const root = await mkdtemp(join(tmpdir(), "gw-vpc-"));
     const home = join(root, "home");
@@ -147,7 +147,6 @@ test("private gateway binding to the real loopback service", { timeout: 90_000 }
                 throw new Error("gateway fixture command failed");
             }
         };
-        assert.equal(JSON.parse(await cli("version", "--build-info")).test_hooks, true);
         await mkdir(home, { mode: 0o700 });
         await writeFile(join(home, "gateway.toml"),
             `socket = "${socket}"\nlisten_tcp = "127.0.0.1:0"\n`, { mode: 0o600 });

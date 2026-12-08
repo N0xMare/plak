@@ -242,7 +242,7 @@ class TestProcessGuardTests(unittest.TestCase):
         triple = f'v{protocol}-' + 'f' * width
         # Read literal directory components from the production layout so an
         # added intermediate directory increases the computed budget too.
-        paths = (ROOT / 'bin/plakd/src/commands/runner/home.rs').read_text()
+        paths = (ROOT / 'crates/hosting/plakd-runner/src/home.rs').read_text()
         runner = paths.split('impl RunnerHome {', 1)[1]
 
         def joins(source, name):
@@ -255,15 +255,11 @@ class TestProcessGuardTests(unittest.TestCase):
         runner_root = joins(runner, 'of')
         builds = joins(runner, 'build_directory')
         run_directory = joins(runner, 'run_directory')
-        command = (ROOT / 'bin/plakd/src/commands/runner.rs').read_text()
+        command = (ROOT / 'crates/hosting/plakd-runner/src/machine.rs').read_text()
         socket_file = joins(command, 'checked_socket')
         machine_socket = f'{runner_root}/{builds}/{triple}/{run_directory}/{socket_file}'
-        offline = (ROOT / 'bin/plakd/tests/integration/support/offline.rs').read_text()
-        home = f'{fixture}/{joins(offline, "home")}'
         suffixes = [
-            f'{home}/{machine_socket}',
-            f'{home}/host/runner/{triple}/run/r.sock',
-            f'{home}/host/run/r00.e00.p00.t00.sock',
+            f'{fixture}/{machine_socket}',
             f'{fixture}/web/plak.sock',
             f'rh-{fixture}/{machine_socket}',
             f'{fixture}/run/runner.sock',

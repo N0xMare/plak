@@ -1,4 +1,5 @@
 import { serveIngress } from "../src/ingress.mjs";
+import { localAuth, localSignIn } from "../local/local-auth.mjs";
 
 const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
 const encoder = new TextEncoder();
@@ -389,4 +390,153 @@ export async function testIngress() {
     await expect(send("/wire", browser, wire(origin), {
         HOME: { getByName: () => ({ openWire: () => { throw new Error("fixture"); } }) },
     }), 503, "Home RPC failure");
+    await testLocalIngress(browser);
+}
+
+// The local entry's authenticator admits loopback HTTP without Access only when
+// its configuration is complete and unmixed; everything else stays fail-closed.
+// The Worker's own entry, which passes no authenticator, never admits it.
+async function testLocalIngress(accessToken) {
+    const origin = "http://127.0.0.1:8788";
+    const token = "local-owner-token-0123456789abcdefghij";
+    const browserToken = "local-browser-token-0123456789abcdefgh";
+    const local = {
+        PLAK_LOCAL_MODE: "loopback", WEB_ORIGIN: origin, LOCAL_PRINCIPAL: "local@localhost",
+        ACCESS_ADMIN_CLIENT_ID: "local-owner", LOCAL_ADMIN_TOKEN: token, LOCAL_BROWSER_TOKEN: browserToken,
+    };
+    const calls = [];
+    const home = {
+        getByName(key) {
+            check(key === "home", "fixed Home object");
+            return {
+                async admin(identity, operation) {
+                    calls.push(["admin", identity.principal, operation.kind]);
+                    return Response.json(null, { headers: { etag: '"0"' } });
+                },
+                browserSettings(identity) {
+                    calls.push(["browserSettings", identity.principal]);
+                    return Response.json({ principals: [identity.principal] }, { headers: { etag: '"1"' } });
+                },
+            };
+        },
+    };
+    const noKeys = () => { throw new Error("local mode never fetches Access keys"); };
+    const send = (path, init = {}, bindings = {}, base = origin, auth = localAuth) => serveIngress(
+        new Request(new URL(path, base), init), { ...local, HOME: home, ...bindings }, noKeys, auth);
+    const expect = async (promise, code, message) => {
+        const response = await promise;
+        check(response.status === code, `${message}: expected ${code}, got ${response.status}`);
+        return response;
+    };
+    const bearer = value => ({ headers: { authorization: "Bearer " + value } });
+    const cookie = value => ({ headers: { cookie: "theme=dark; plak_local=" + value } });
+
+    const settings = await expect(send("/api/settings", bearer(browserToken)), 200, "local browser bearer");
+    check((await settings.json()).principals[0] === "local@localhost", "local browser principal");
+    await expect(send("/api/settings", cookie(browserToken)), 200, "local browser cookie");
+    await expect(send("/admin/settings", bearer(token)), 200, "local owner settings");
+    check(JSON.stringify(calls) === JSON.stringify([
+        ["browserSettings", "local@localhost"], ["browserSettings", "local@localhost"],
+        ["admin", "local-owner", "getSettings"],
+    ]), "local identities reach Home");
+
+    for (const [init, message] of [
+        [{}, "no token"], [bearer(browserToken + "x"), "wrong token"], [bearer(token), "owner token"],
+        [cookie(browserToken + "x"), "wrong cookie"],
+        [{ headers: { cookie: `plak_local=${browserToken}; plak_local=${browserToken}` } }, "two cookies"],
+        [{ headers: { authorization: "Bearer wrong", cookie: "plak_local=" + browserToken } },
+            "a wrong bearer beside a good cookie"],
+        [{ headers: { "cf-access-jwt-assertion": accessToken } }, "Access assertion"],
+    ]) {
+        await expect(send("/api/settings", init), 403, "local browser " + message);
+        await expect(send("/wire", { headers: { upgrade: "websocket", origin, ...init.headers } }), 403,
+            "local socket " + message);
+    }
+    for (const [init, message] of [
+        [{}, "no token"], [bearer(token + "x"), "wrong token"], [bearer("short"), "short token"],
+        [bearer(browserToken), "browser token"], [cookie(token), "owner token as a cookie"],
+        [{ headers: { authorization: token } }, "token without scheme"],
+        [{ headers: { "cf-access-jwt-assertion": accessToken } }, "Access assertion is not a local token"],
+    ]) {
+        await expect(send("/admin/settings", init), 403, "local admin " + message);
+    }
+    const signedIn = bearer(browserToken).headers;
+    await expect(send("/admin/settings", { headers: { origin, ...bearer(token).headers } }), 403,
+        "local admin from a browser origin");
+    await expect(send("/api/settings", bearer(browserToken), {}, "http://localhost:8788"), 403,
+        "other loopback spelling");
+    await expect(send("/api/settings", { headers: { host: "attacker.example", ...signedIn } }), 403, "rebound host");
+    await expect(send("/api/settings", { method: "PUT", body: "{}", headers: signedIn }), 403,
+        "local write without Origin");
+    await expect(send("/wire", { headers: { upgrade: "websocket", origin: "http://evil.example", ...signedIn } }),
+        403, "local socket from another origin");
+
+    // The one-click sign-in sets the browser token as a strict HttpOnly cookie
+    // and drops it from the URL; anything else is refused or not a sign-in.
+    const signIn = (path, init = {}, bindings = {}) => localSignIn(
+        new Request(new URL(path, origin), init), { ...local, ...bindings });
+    const redirect = await signIn("/?token=" + browserToken);
+    check(redirect.status === 302 && redirect.headers.get("location") === "/", "sign-in redirects to /");
+    check(redirect.headers.get("set-cookie")
+        === `plak_local=${browserToken}; Path=/; Max-Age=604800; HttpOnly; SameSite=Strict`, "sign-in cookie");
+    for (const [path, init, message] of [
+        ["/?token=" + token, {}, "owner token"],
+        ["/?token=" + browserToken + "x", {}, "wrong token"],
+        ["/?token=", {}, "empty token"],
+        [`/?token=${browserToken}&next=/admin`, {}, "extra parameter"],
+        [`/?token=${browserToken}&token=${browserToken}`, {}, "repeated token"],
+        ["/?token=" + browserToken, { method: "HEAD" }, "HEAD"],
+        ["/?token=" + browserToken, { headers: { host: "attacker.example" } }, "rebound host"],
+        ["/?token=" + browserToken, { headers: { origin: "http://evil.example" } }, "foreign origin"],
+    ]) {
+        const reply = await signIn(path, init);
+        check(reply?.status === 403 && !reply.headers.has("set-cookie"), "sign-in refuses " + message);
+    }
+    check(await signIn("/s/session?token=" + browserToken) === null, "sign-in is only at /");
+    check(await signIn("/") === null, "the app root without a token is not a sign-in");
+    check(await signIn("/?token=" + browserToken, {}, { PLAK_LOCAL_MODE: undefined }) === null,
+        "sign-in needs a complete local configuration");
+
+    for (const [bindings, message] of [
+        [{ PLAK_LOCAL_MODE: undefined }, "no mode"],
+        [{ PLAK_LOCAL_MODE: "1" }, "unknown mode"],
+        [{ PLAK_LOCAL_MODE: "" }, "empty mode"],
+        [{ ACCESS_ISSUER: "https://test-team.cloudflareaccess.com" }, "mixed with Access issuer"],
+        [{ ACCESS_BROWSER_AUD: "browser" }, "mixed with Access audience"],
+        [{ ACCESS_ADMIN_AUD: "admin" }, "mixed with Access admin audience"],
+        [{ ACCESS_BROWSER_SERVICE_CLIENT_ID: "svc" }, "mixed with Access service browser"],
+        [{ WEB_ORIGIN: "https://host.example.test" }, "public origin"],
+        [{ WEB_ORIGIN: "http://192.168.1.2:8788" }, "LAN origin"],
+        [{ WEB_ORIGIN: "http://127.0.0.1" }, "origin without port"],
+        [{ LOCAL_PRINCIPAL: undefined }, "no browser principal"],
+        [{ LOCAL_PRINCIPAL: "local-owner" }, "browser principal is the owner"],
+        [{ ACCESS_ADMIN_CLIENT_ID: undefined }, "no owner"],
+        [{ LOCAL_ADMIN_TOKEN: undefined }, "no owner token"],
+        [{ LOCAL_ADMIN_TOKEN: "too-short" }, "weak owner token"],
+        [{ LOCAL_BROWSER_TOKEN: undefined }, "no browser token"],
+        [{ LOCAL_BROWSER_TOKEN: "too-short" }, "weak browser token"],
+        [{ LOCAL_BROWSER_TOKEN: token }, "browser token is the owner token"],
+    ]) {
+        const base = bindings.WEB_ORIGIN ?? origin;
+        await expect(send("/api/settings", bearer(browserToken), bindings, base), 503, "local config " + message);
+        await expect(send("/admin/settings", bearer(token), bindings, base), 503, "local admin config " + message);
+    }
+
+    // The Worker's entry passes no authenticator: a complete local
+    // configuration alone is unconfigured, and with Access set up, plain
+    // HTTP and the local tokens are refused.
+    for (const [path, init] of [["/api/settings", bearer(browserToken)], ["/admin/settings", bearer(token)]]) {
+        await expect(serveIngress(new Request(origin + path, init), { ...local, HOME: home }, noKeys), 503,
+            "the Worker entry has no local mode: " + path);
+    }
+    const access = {
+        PLAK_LOCAL_MODE: undefined, ACCESS_ISSUER: "https://test-team.cloudflareaccess.com",
+        ACCESS_BROWSER_AUD: "browser", ACCESS_ADMIN_AUD: "admin",
+    };
+    const production = (path, init, bindings) => serveIngress(
+        new Request(new URL(path, bindings.WEB_ORIGIN ?? origin), init), { ...local, HOME: home, ...bindings }, noKeys);
+    await expect(production("/api/settings", bearer(browserToken), access), 403,
+        "Access deployment refuses loopback HTTP");
+    await expect(production("/admin/settings", bearer(token), { ...access, WEB_ORIGIN: "https://host.example.test" }),
+        403, "Access deployment ignores the local owner token");
 }

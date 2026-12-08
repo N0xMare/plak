@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUPS = (
@@ -37,17 +36,16 @@ BATCH_GROUPS = (
     'cloudflare',
 )
 INSTALL_GROUPS = ('builds', 'rustdoc', 'tooling', 'tests-parallel', 'tests-install')
-SUPPORTED = ('plakous', 'plakous-agent', 'plakous-model', 'plakous-tools', 'plakd')
+SUPPORTED = ('plakous', 'plakous-agent', 'plakous-model', 'plakous-tools')
 CLIPPIES = ['clippy']
 BUILDS = [
-    ['build', '--locked', '-p', 'plakd', '--bins', '--target', 'host-triple'],
     [
         'build',
         '--locked',
         '-p',
-        'plakd',
-        '--features',
-        'maintainer',
+        'plak-gateway',
+        '-p',
+        'plak-runner',
         '--bins',
         '--target',
         'host-triple',
@@ -56,8 +54,6 @@ BUILDS = [
 
 
 class DevCheckWorkerTests(unittest.TestCase):
-    predecessor_count = 1
-
     def test_batch_and_install_reuse_distinct_subsets_of_full(self):
         for tier, groups in (
             (('--install',), INSTALL_GROUPS),
@@ -75,14 +71,9 @@ class DevCheckWorkerTests(unittest.TestCase):
                     [
                         line.split()[2]
                         for line in result.stdout.splitlines()
-                        if line.startswith('== group:')
-                        and line.split()[2] not in ('test-build', 'predecessor-build')
+                        if line.startswith('== group:') and line.split()[2] != 'test-build'
                     ],
                     list(groups),
-                )
-                calls = [s for s in scripts if s[0].endswith('build_predecessor.py')]
-                self.assertEqual(
-                    len(calls), 2 * self.predecessor_count if 'tests-install' in groups else 0
                 )
                 for checker in (
                     'check_workspace.py',
@@ -140,9 +131,7 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "calls.jsonl"
-        self.worker = self.root / "custom target" / "host-triple" / "debug" / "plakd"
-        self.predecessor = self.root / 'predecessor images'
-        self.predecessor.mkdir()
+        self.worker = self.root / "custom target" / "host-triple" / "debug" / "plak-gateway"
         # The gate probes the wasm target in the sysroot; other rustc calls are real.
         self.sysroot = self.root / 'sysroot'
         (self.sysroot / 'lib/rustlib/wasm32-unknown-unknown/lib').mkdir(parents=True)
@@ -152,7 +141,6 @@ class DevCheckWorkerTests(unittest.TestCase):
             PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
             GATE_CALLS=str(self.log),
             GATE_WORKER=str(self.worker),
-            GATE_PREDECESSOR=str(self.predecessor),
             CARGO_TARGET_DIR=str(self.root / 'custom target'),
             CARGO_BUILD_TARGET='host-triple',
             GATE_SYSROOT=str(self.sysroot),
@@ -160,7 +148,6 @@ class DevCheckWorkerTests(unittest.TestCase):
         )
         self.env.pop('PLAK_MCP_SERVER', None)
         self.env.pop('PLAK_TEST_BINARY', None)
-        self.env.pop('PLAK_INSTALL_PREDECESSOR', None)
         self.env.pop('PLAK_NEXTEST_PARTITION', None)
         self.env.pop('PLAK_BATCH_BASE', None)
         self.env.pop('GATE_REAL_PROCESS_GUARD', None)
@@ -192,7 +179,6 @@ if args[:2] == ['nextest', 'list']:
 with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(args=args,
                              jobs=os.environ.get('CARGO_BUILD_JOBS'),
-                             predecessor=os.environ.get('PLAK_INSTALL_PREDECESSOR'),
                              mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                              test_binary=os.environ.get('PLAK_TEST_BINARY'),
                              target=os.environ.get('CARGO_BUILD_TARGET'),
@@ -221,12 +207,6 @@ if test_build and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
         if time.monotonic() > deadline:
             raise SystemExit('test build ran alone')
         time.sleep(0.02)
-if phases := os.environ.get('GATE_PREDECESSOR_PHASES'):
-    phases = Path(phases)
-    if test_build:
-        (phases / 'test-build-started').touch()
-    if args[:2] == ['nextest', 'run'] and not (phases / 'predecessor-finished').exists():
-        raise SystemExit('test lane started before the predecessor build finished')
 if phases := os.environ.get('GATE_OVERLAP_PHASES'):
     phases = Path(phases)
     if test_build:
@@ -251,7 +231,7 @@ if test_build:
     worker.write_text('#!/bin/sh\nexit 0\n')
     worker.chmod(0o700)
     print(json.dumps(dict(reason='compiler-artifact', executable=str(worker) + '-harness',
-                         target=dict(name='plakd', kind=['bin']), profile=dict(test=True))))
+                         target=dict(name='plak-gateway', kind=['bin']), profile=dict(test=True))))
     if '--bin' not in args:
         mcp_server = worker.with_name('mcp-fake-server')
         mcp_server.write_text('#!/bin/sh\nexit 0\n')
@@ -259,7 +239,7 @@ if test_build:
         print(json.dumps(dict(reason='compiler-artifact', executable=str(mcp_server),
                              target=dict(name='mcp-fake-server', kind=['bin']), profile=dict(test=False))))
         print(json.dumps(dict(reason='compiler-artifact', executable=str(worker),
-                             target=dict(name='plakd', kind=['bin']), profile=dict(test=False))))
+                             target=dict(name='plak-gateway', kind=['bin']), profile=dict(test=False))))
 ''',
         )
         self.executable(
@@ -290,32 +270,12 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
                               mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                               test_binary=os.environ.get('PLAK_TEST_BINARY'),
                               tooling_binary=os.environ.get('PLAK_TOOLING_BINARY'),
-                              inventory_env=os.environ.get('PLAK_INSTALL_INVENTORY'),
                               target_dir=os.environ.get('CARGO_TARGET_DIR'),
                               rustflags=os.environ.get('RUSTFLAGS'),
                               encoded_rustflags=os.environ.get('CARGO_ENCODED_RUSTFLAGS'),
                               rustc_wrapper=os.environ.get('RUSTC_WRAPPER'),
                               target_rustflags=os.environ.get('CARGO_TARGET_HOST_TRIPLE_RUSTFLAGS'),
                               git_nosystem=os.environ.get('GIT_CONFIG_NOSYSTEM'))) + '\n')
-if sys.argv[1].endswith('install_shards.py'):
-    print('test(=fixture)' if sys.argv[2] == 'filter' else 'fixture-pin:fixture-digest')
-    raise SystemExit(0)
-if sys.argv[1].endswith('build_predecessor.py'):
-    mode = os.environ.get('GATE_PREDECESSOR_MODE', 'miss')
-    if '--check' in sys.argv and mode != 'hit':
-        raise SystemExit(1)
-    if phases := os.environ.get('GATE_PREDECESSOR_PHASES'):
-        phases = Path(phases)
-        (phases / 'predecessor-started').touch()
-        deadline = time.monotonic() + 5
-        while not (phases / 'test-build-started').exists():
-            if time.monotonic() > deadline:
-                raise SystemExit('predecessor build did not overlap test-build')
-            time.sleep(0.02)
-        (phases / 'predecessor-finished').touch()
-    if mode != 'empty':
-        print(os.environ['GATE_PREDECESSOR'])
-    raise SystemExit(23 if mode == 'fail' else 0)
 if sys.argv[1].endswith('check_public_compile.py') and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
     open(os.environ['GATE_TEST_BUILD_WAITS_FOR'], 'w').close()
 if phases := os.environ.get('GATE_OVERLAP_PHASES'):
@@ -454,20 +414,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         return call['args'][0] == 'test' and '--no-run' in call['args']
 
     @staticmethod
-    def is_contract_doctest(call):
-        args = call['args']
-        return args[:8] == [
-            'test',
-            '--locked',
-            '--offline',
-            '--doc',
-            '-p',
-            'plakd',
-            '--features',
-            'test-support',
-        ]
-
-    @staticmethod
     def is_wasm_check(call):
         return call['args'][0] == 'check' and 'wasm32-unknown-unknown' in call['args']
 
@@ -488,7 +434,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         result, calls, _ = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [c for c in calls if self.is_test_build(c)]
-        self.assertEqual(len([c for c in calls if self.is_contract_doctest(c)]), 1)
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0]['target'], 'host-triple')
         self.assertEqual(builds[0]['target_dir'], self.env['CARGO_TARGET_DIR'])
@@ -550,8 +495,9 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertFalse(any(c['args'][0] == 'test' for c in calls))
         tooling = [c for c in self.python_calls if c['python'][0].endswith('run_tooling_tests.py')]
         self.assertEqual(len(tooling), 1)
-        for key in ('mcp_server', 'test_binary', 'tooling_binary'):
+        for key in ('mcp_server', 'test_binary'):
             self.assertEqual(tooling[0][key], str(product.resolve()))
+        self.assertIsNone(tooling[0]['tooling_binary'])
 
     def test_invalid_product_fixture_override_fails_before_any_test_lane(self):
         self.worker.parent.mkdir(parents=True)
@@ -605,11 +551,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         )
         result, calls, scripts = self.run_gate('--steps', 'static,contracts,tooling')
         self.assertEqual(result.returncode, 1)
-        phases = [
-            c['args'][0]
-            for c in calls
-            if c['args'][0] != 'nextest' and not self.is_contract_doctest(c)
-        ]
+        phases = [c['args'][0] for c in calls if c['args'][0] != 'nextest']
         self.assertEqual(phases[0], 'fetch')
         self.assertCountEqual(phases[1:-1], ['fmt', *CLIPPIES])
         self.assertEqual(phases[-1], 'test')
@@ -719,107 +661,12 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         )
         self.assertLess(contracts, lane)
 
-    def test_predecessor_miss_builds_once_with_candidate_then_joins_before_all_lanes(self):
-        self.env['GATE_PREDECESSOR_PHASES'] = str(self.root)
-        self.env['GATE_TEST_BUILD_WAITS_FOR'] = str(self.root / 'predecessor-started')
-        archive = str(self.root / 'predecessor source.tar')
-        self.env['PLAK_PREDECESSOR_SOURCE_ARCHIVE'] = archive
-        result, calls, _ = self.run_gate('--steps', 'tests-parallel,tests-durability,tests-install')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.profiles(calls), ['offline', 'durability', 'install'])
-        checks, builds = self.predecessor_calls()
-        self.assertEqual(len(checks), self.predecessor_count)
-        self.assertEqual(len(builds), self.predecessor_count)
-        for call in checks + builds:
-            self.assertEqual(call['python'][-2:], ['--source-archive', archive])
-        self.assertEqual([call['jobs'] for call in builds], ['4'] * self.predecessor_count)
-        self.assertEqual(next(c['jobs'] for c in calls if c['args'][0] == 'test'), '4')
-        self.assertEqual(
-            [c['predecessor'] for c in self.lanes(calls)], [None, None, str(self.predecessor)]
-        )
-
-    def test_predecessor_hit_needs_no_build_or_candidate_jobs(self):
-        self.env['GATE_PREDECESSOR_MODE'] = 'hit'
-        result, calls, _ = self.run_gate('--steps', 'tests-install')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        checks, builds = self.predecessor_calls()
-        self.assertEqual(len(checks), self.predecessor_count)
-        self.assertEqual(builds, [])
-        self.assertNotIn('== group: predecessor-build ==', result.stdout)
-        self.assertEqual(next(c['jobs'] for c in calls if c['args'][0] == 'test'), '8')
-        self.assertEqual([c['predecessor'] for c in self.lanes(calls)], [str(self.predecessor)])
-
-    def test_install_shard_requires_an_unscoped_standalone_install_step(self):
-        self.env['PLAK_INSTALL_SHARD'] = 'restart'
-        for args, env_override in (
-            (('--install',), {}),
-            (('--steps', 'tests-install,tooling'), {}),
-            (('--steps', 'tests-install'), {'PLAK_BATCH_BASE': 'base'}),
-            (('--steps', 'tests-install'), {'PLAK_NEXTEST_PARTITION': 'count:1/2'}),
-        ):
-            with self.subTest(args=args, env=env_override), patch.dict(self.env, env_override):
-                result, calls, _ = self.run_gate(*args)
-                self.assertEqual(result.returncode, 2)
-                self.assertIn(
-                    'PLAK_INSTALL_SHARD requires unscoped --steps tests-install', result.stderr
-                )
-                self.assertEqual(calls, [])
-        self.env['GATE_PREDECESSOR_MODE'] = 'hit'
-        result, calls, _ = self.run_gate('--steps', 'tests-install')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (lane,) = self.lanes(calls)
-        self.assertEqual(lane['args'][-3:], ['-E', 'test(=fixture)', '--no-tests=fail'])
-        self.assertIn(
-            '== install shard: restart predecessor=fixture-pin:fixture-digest ==',
-            result.stdout,
-        )
-
-    def test_install_preparation_lists_install_without_exporting_gate_selection(self):
-        self.env['PLAK_INSTALL_INVENTORY'] = '1'
-        result, calls, _ = self.run_gate('--steps', 'builds,rustdoc,tooling,tests-parallel')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        (listing,) = (call['args'] for call in calls if call['args'][:2] == ['nextest', 'list'])
-        self.assertEqual(listing[listing.index('--profile') + 1], 'install')
-        self.assertEqual(listing[listing.index('--message-format') + 1], 'json')
-        self.assertIn('== install inventory: {"rust-suites":{}}', result.stdout)
-        (tooling,) = (
-            call for call in self.python_calls if call['python'][0].endswith('run_tooling_tests.py')
-        )
-        self.assertIsNone(tooling['inventory_env'])
-
-    def test_a_cold_shard_prepares_its_predecessor_before_candidate_build(self):
-        self.env['PLAK_INSTALL_SHARD'] = 'restart'
-        result, _, _ = self.run_gate('--steps', 'tests-install')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertLess(
-            result.stdout.index('== time: predecessor-build '),
-            result.stdout.index('== group: test-build =='),
-        )
-
-    def test_missing_predecessor_result_fails_install_without_running_it(self):
-        for mode, status in (('fail', 23), ('empty', 1)):
-            with self.subTest(mode=mode):
-                self.log.unlink(missing_ok=True)
-                self.env['GATE_PREDECESSOR_MODE'] = mode
-                result, calls, _ = self.run_gate('--steps', 'tests-serial,tests-install')
-                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                self.assertIn('tests-install requires the pinned predecessor build', result.stderr)
-                self.assertEqual(self.profiles(calls), ['serial'])
-
-    def predecessor_calls(self):
-        calls = [c for c in self.python_calls if c['python'][0].endswith('build_predecessor.py')]
-        return (
-            [c for c in calls if '--check' in c['python']],
-            [c for c in calls if '--check' not in c['python']],
-        )
-
     def test_failed_test_lanes_do_not_skip_contracts_or_tooling(self):
         self.env['GATE_CARGO_FAILURES'] = json.dumps({'nextest': 8})
         result, calls, scripts = self.run_gate()
         self.assertEqual(result.returncode, 8)
         self.assertEqual(len(self.lanes(calls)), 3)
         self.assertEqual(sum(self.is_test_build(c) for c in calls), 1)
-        self.assertEqual(sum(self.is_contract_doctest(c) for c in calls), 1)
         for name in ('check_public_compile.py', 'run_tooling_tests.py'):
             self.assertTrue(any(s[0].endswith(name) for s in scripts))
         self.assertIn('failed groups: tests-parallel tests-durability tests-serial', result.stdout)
@@ -827,7 +674,9 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
 
     def test_batch_uses_scope_without_install_builds(self):
         self.env['PLAK_BATCH_BASE'] = 'test-base'
-        self.env['GATE_BATCH_FILTER'] = 'rdeps(=plakd) | package(=plakous-offline-crash-harness)'
+        self.env['GATE_BATCH_FILTER'] = (
+            'rdeps(=plak-gateway) | package(=plakous-offline-crash-harness)'
+        )
         result, calls, scripts = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(
@@ -841,7 +690,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 'check',
                 'check',
                 'check',
-                'test',
                 'test',
             ],
         )
@@ -891,13 +739,6 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.profiles(calls), profiles)
                 self.assertEqual(self.filtersets(calls), [None] * len(profiles))
-                checks, builds = self.predecessor_calls()
-                self.assertEqual(
-                    (len(checks), len(builds)),
-                    (self.predecessor_count, self.predecessor_count)
-                    if 'install' in profiles
-                    else (0, 0),
-                )
 
     def test_feature_builds_deny_warnings_on_the_flags_cargo_will_use(self):
         self.env['RUSTFLAGS'] = '-C link-arg=-fuse-ld=mold'
@@ -1095,9 +936,10 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             package = tomllib.loads((ROOT / member / 'Cargo.toml').read_text())['package']
             if package.get('metadata', {}).get('plakous', {}).get('class') == 'supported':
                 supported.add(package['name'])
-        self.assertEqual(supported, set(SUPPORTED) - {'plakd'})
-        product = tomllib.loads((ROOT / 'bin/plakd/Cargo.toml').read_text())['package']
-        self.assertEqual(product['metadata']['plakous']['class'], 'repository-only')
+        self.assertEqual(supported, set(SUPPORTED))
+        for binary in ('plak-gateway', 'plak-runner'):
+            product = tomllib.loads((ROOT / 'bin' / binary / 'Cargo.toml').read_text())['package']
+            self.assertEqual(product['metadata']['plakous']['class'], 'repository-only')
         self.assertIn(
             f"supported_packages=({' '.join(SUPPORTED)})",
             (ROOT / 'tools/gate/dev-check.sh').read_text(),
@@ -1218,11 +1060,11 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(summary, [self.WASM_SKIP, '== ok: steps gate passed =='])
 
     def test_fast_tier_defaults_to_touched_package_tests(self):
-        self.env['GATE_CHANGED'] = 'plakous-model\nplakd\n'
+        self.env['GATE_CHANGED'] = 'plakous-model\nplak-gateway\n'
         result, calls, scripts = self.run_gate('--fast')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(['tools/gate/changed_packages.py'], scripts)
-        scope = 'package(=plakous-model) | package(=plakd)'
+        scope = 'package(=plakous-model) | package(=plak-gateway)'
         self.assertEqual(self.profiles(calls), ['offline'])
         self.assertEqual(self.filtersets(calls), [scope])
         self.assertIn('--no-tests=pass', self.lanes(calls)[0]['args'])
@@ -1252,7 +1094,12 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(self.lanes(calls), [])
 
     def test_unknown_argument_is_refused(self):
-        for args in (('--quick',), ('--changed',), ('--full', 'plakd'), ('--platform', 'plakd')):
+        for args in (
+            ('--quick',),
+            ('--changed',),
+            ('--full', 'plak-gateway'),
+            ('--platform', 'plak-gateway'),
+        ):
             with self.subTest(args=args):
                 result = subprocess.run(
                     ['bash', str(self.root / 'tools/gate/dev-check.sh'), *args],
@@ -1362,13 +1209,13 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.env['PLAK_NEXTEST_PARTITION'] = 'count:2/3'
         self.env['GATE_AVAILABLE_PARALLELISM'] = '12'
         self.env['PLAK_BATCH_BASE'] = 'test-base'
-        self.env['GATE_BATCH_FILTER'] = 'rdeps(=plakd)'
+        self.env['GATE_BATCH_FILTER'] = 'rdeps(=plak-gateway)'
         result, calls, _ = self.run_gate('--steps', 'tests-parallel,tests-serial,tests-durability')
         self.assertEqual(result.returncode, 0, result.stderr)
         offline, durability, serial = [call['args'] for call in self.lanes(calls)]
         for args in (offline, durability):
             self.assertEqual(args[args.index('--partition') + 1], 'count:2/3')
-        self.assertEqual(offline[offline.index('-E') + 1], 'rdeps(=plakd)')
+        self.assertEqual(offline[offline.index('-E') + 1], 'rdeps(=plak-gateway)')
         self.assertNotIn('-E', durability)
         self.assertNotIn('--partition', serial)
         self.assertIn('--test-threads=12', durability)
@@ -1385,7 +1232,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
 
     def test_mac_batch_runs_platform_clippy_and_filtered_lanes(self):
         self.env['PLAK_BATCH_BASE'] = 'test-base'
-        self.env['GATE_BATCH_FILTER'] = 'rdeps(=plakd)'
+        self.env['GATE_BATCH_FILTER'] = 'rdeps(=plak-gateway)'
         result, calls, scripts = self.run_gate('--batch-mac')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.profiles(calls), ['offline', 'durability', 'serial'])
@@ -1394,7 +1241,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertNotEqual(parallel, serial)
         self.assertIn('package(=plakous-mcp-fake-server)', parallel)
         for expression in (parallel, serial):
-            self.assertTrue(expression.endswith(' & (rdeps(=plakd))'), expression)
+            self.assertTrue(expression.endswith(' & (rdeps(=plak-gateway))'), expression)
         self.assertEqual(
             [call['args'][0] for call in calls if call['args'][0] != 'nextest'],
             ['clippy', 'test'],
@@ -1432,7 +1279,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertEqual(calls, [])
 
     def test_worker_scope_lints_reverse_dependencies_and_keeps_global_checkers(self):
-        self.env['GATE_DEPENDENTS'] = 'plakd\nplakous\n'
+        self.env['GATE_DEPENDENTS'] = 'plak-gateway\nplakous\n'
         result, calls, scripts = self.run_gate('--fast', 'plakous')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lint = [call['args'] for call in calls if call['args'][0] == 'clippy']
@@ -1442,7 +1289,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertNotIn('--workspace', lint[0])
         self.assertEqual(
             [lint[0][i + 1] for i, arg in enumerate(lint[0]) if arg == '-p'],
-            ['plakd', 'plakous'],
+            ['plak-gateway', 'plakous'],
         )
         self.assertIn(['tools/gate/check_workspace.py'], scripts)
         self.assertFalse(any(s[0].endswith('check_features.py') for s in scripts))

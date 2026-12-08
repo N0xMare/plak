@@ -323,8 +323,6 @@ DOCUMENTATION_NEGATIVE = (
     ),
 )
 AUTHORITY_NEGATIVE_BINS = (
-    "hosted_runtime_factory",
-    "hosted_registered_authority",
     "tools_runtime",
     "tools_internal_process_dispatch",
     "facade_tools_runtime",
@@ -434,134 +432,6 @@ for binary, argument, operation in (
     )
     AUTHORITY_NEGATIVE_MARKERS[binary] = operation.split("(", maxsplit=1)[0]
 AUTHORITY_NEGATIVE_SOURCES[
-    "hosted_runtime_factory"
-] = """#![allow(dead_code, unused_variables, unused_imports)]
-use plakd_core::hosted::agent::{
-    AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory,
-};
-use plakd_core::hosted::error::CliResult;
-use plakd_core::hosted::runtime::{HostConfig, RuntimeFactory, RuntimeRole, Sender};
-use plakd_core::hosted::sessions::SessionRecord;
-use plakd_core::orchestration::hub::TopologyHubAttach;
-use plakous::sessions::{SessionInputWindow, SessionLocator, SessionRuntimeBinding};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-type RuntimeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
-
-struct ExternalFactory;
-impl RuntimeFactory<plakous_host_protocol::Core> for ExternalFactory {
-    fn runtime<'a>(
-        &'a self,
-        config: &'a HostConfig<plakous_host_protocol::Core>,
-        role: RuntimeRole,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> {
-        unreachable!()
-    }
-    fn open_head<'a>(
-        &'a self,
-        config: &'a mut HostConfig<plakous_host_protocol::Core>,
-        head: SessionLocator,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, Result<AttachedCodingSession, CodingSessionOpenFailure>> {
-        unreachable!()
-    }
-    fn verify_head<'a>(
-        &'a self,
-        config: &'a mut HostConfig<plakous_host_protocol::Core>,
-        head: SessionLocator,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, Result<(), CodingSessionOpenFailure>> {
-        unreachable!()
-    }
-    fn create<'a>(
-        &'a self,
-        config: &'a mut HostConfig<plakous_host_protocol::Core>,
-        seed: Option<SeededHistory>,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, CliResult<AttachedCodingSession>> {
-        unreachable!()
-    }
-    fn open<'a>(
-        &'a self,
-        config: &'a HostConfig<plakous_host_protocol::Core>,
-        record: &'a SessionRecord,
-        head: SessionLocator,
-        role: RuntimeRole,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, Result<AttachedCodingSession, CodingSessionOpenFailure>> {
-        unreachable!()
-    }
-    fn open_rebind_target<'a>(
-        &'a self,
-        config: &'a HostConfig<plakous_host_protocol::Core>,
-        record: &'a SessionRecord,
-        spec: Option<&'a ProductAgentSpec>,
-        locator: SessionLocator,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, Result<AttachedCodingSession, CodingSessionOpenFailure>> {
-        unreachable!()
-    }
-    fn fork_runtime<'a>(
-        &'a self,
-        config: &'a HostConfig<plakous_host_protocol::Core>,
-        tree_id: &'a str,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> {
-        unreachable!()
-    }
-    fn rebind_runtime<'a>(
-        &'a self,
-        config: &'a HostConfig<plakous_host_protocol::Core>,
-        spec: Option<&'a ProductAgentSpec>,
-        attach: TopologyHubAttach,
-        native_target: bool,
-        stderr: &'a mut Vec<u8>,
-    ) -> RuntimeFuture<'a, (CliResult<SessionRuntimeBinding>, Option<String>)> {
-        unreachable!()
-    }
-    fn input_window(
-        &self,
-        config: &HostConfig<plakous_host_protocol::Core>,
-    ) -> CliResult<SessionInputWindow> {
-        unreachable!()
-    }
-    fn clear<'a>(
-        &'a self,
-        config: &'a mut HostConfig<plakous_host_protocol::Core>,
-        opened: &'a AttachedCodingSession,
-        target_product_session_id: &'a str,
-        create_operation_id: &'a str,
-        stderr_buf: &'a mut Vec<u8>,
-        events: &'a Sender<plakous_host_protocol::Core>,
-        started: std::time::Instant,
-    ) -> RuntimeFuture<
-        'a,
-        CliResult<(
-            AttachedCodingSession,
-            Option<Arc<plakous::subscriptions::ResolvedProvider>>,
-        )>,
-    > {
-        unreachable!()
-    }
-    fn api_runtime<'a>(
-        &'a self,
-        config: &'a HostConfig<plakous_host_protocol::Core>,
-        record: &'a SessionRecord,
-        opening_durable_session: bool,
-        topology_attach: TopologyHubAttach,
-        tree_id: Option<&'a str>,
-        attached_tree: &'a mut Option<String>,
-    ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> {
-        unreachable!()
-    }
-}
-
-fn main() {}
-"""
-AUTHORITY_NEGATIVE_MARKERS["hosted_runtime_factory"] = "ExternalFactory"
-AUTHORITY_NEGATIVE_SOURCES[
     "tree_custody_liveness"
 ] = """use plakd_core::orchestration::tree::{CustodyHost, CustodyLiveness};
 
@@ -575,31 +445,16 @@ impl CustodyLiveness for FabricatedLiveness {
 fn main() {}
 """
 AUTHORITY_NEGATIVE_MARKERS["tree_custody_liveness"] = "FabricatedLiveness"
-AUTHORITY_NEGATIVE_SOURCES[
-    "hosted_registered_authority"
-] = """use plakd_core::hosted::runtime::RegisteredRuntimeAuthority;
-
-fn main() {
-    let _ = RegisteredRuntimeAuthority(());
-}
-"""
-AUTHORITY_NEGATIVE_MARKERS["hosted_registered_authority"] = "RegisteredRuntimeAuthority"
 AUTHORITY_NEGATIVE_ERROR_CODES = {binary: "E0432" for binary in AUTHORITY_NEGATIVE_BINS}
-AUTHORITY_NEGATIVE_ERROR_CODES["hosted_runtime_factory"] = "E0277"
 AUTHORITY_NEGATIVE_ERROR_CODES["tree_custody_liveness"] = "E0277"
-AUTHORITY_NEGATIVE_ERROR_CODES["hosted_registered_authority"] = "E0423"
 AUTHORITY_NEGATIVE_ERROR_CODES["component_checkpoint"] = "E0603"
 AUTHORITY_NEGATIVE_ERROR_CODES["issued_invocation"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["terminal_result"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["credential_bytes"] = "E0599"
 AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
-    "hosted_runtime_factory": (
-        "the trait bound `ExternalFactory: plakd_core::hosted::runtime::factory::sealed::Sealed` is not satisfied"
-    ),
     "tree_custody_liveness": (
         "the trait bound `FabricatedLiveness: plakd_core::orchestration::tree::custody::sealed::Sealed` is not satisfied"
     ),
-    "hosted_registered_authority": "cannot initialize a tuple struct which contains private fields",
     "issued_invocation": (
         "cannot construct `ToolInvocation` with struct literal syntax due to private fields"
     ),
@@ -608,9 +463,7 @@ AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
     ),
 }
 AUTHORITY_NEGATIVE_ERROR_LINES = {binary: 1 for binary in AUTHORITY_NEGATIVE_BINS}
-AUTHORITY_NEGATIVE_ERROR_LINES["hosted_runtime_factory"] = 16
 AUTHORITY_NEGATIVE_ERROR_LINES["tree_custody_liveness"] = 4
-AUTHORITY_NEGATIVE_ERROR_LINES["hosted_registered_authority"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["issued_invocation"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["terminal_result"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["credential_bytes"] = 5

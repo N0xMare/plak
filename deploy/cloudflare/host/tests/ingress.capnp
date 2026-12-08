@@ -10,6 +10,7 @@ const config :Workerd.Config = (
             (name = "tests/ingress-workerd.mjs", esModule = embed "ingress-workerd.mjs"),
             (name = "tests/ingress.mjs", esModule = embed "ingress.mjs"),
             (name = "src/ingress.mjs", esModule = embed "../src/ingress.mjs"),
+            (name = "local/local-auth.mjs", esModule = embed "../local/local-auth.mjs"),
             (name = "adapters.mjs", esModule = embed "../adapters.mjs"),
         ],
     ))],

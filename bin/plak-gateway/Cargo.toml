@@ -29,6 +29,10 @@ plakd-accounts.workspace = true
 clap = { workspace = true, features = ["derive"] }
 zeroize.workspace = true
 
+[features]
+# The service's loopback test hooks (spec 05): never in a release build.
+test-support = ["plakd-gateway/test-support"]
+
 [dev-dependencies]
 tempfile.workspace = true
 

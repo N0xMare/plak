@@ -18,7 +18,9 @@ sh "$host/tests/ingress.sh"
 bundle=$(mktemp -d)
 trap 'rm -rf -- "$bundle"' EXIT
 sh "$host/build.sh" "$bundle"
-cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$root/bin/plakd/src/web/socket/fixtures/wire-native-v14.json" "$bundle/"
+# The self-hosted local host over this bundle: settings persist across a restart.
+sh "$host/local/test.sh" "$bundle"
+cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$host/tests/wire-native-v14.json" "$bundle/"
 mkdir "$bundle/durable"
 for stage in initial reopen newer treeCreate treeSpawn treeMail treeWait treeInterrupt treeClose wire historyPrep history; do
     workerd test -d "disk=$bundle/durable" "$bundle/smoke.capnp" "config:host:$stage"

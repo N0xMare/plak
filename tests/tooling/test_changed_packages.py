@@ -23,7 +23,7 @@ SPEC.loader.exec_module(CHANGED)
 from run_tooling_tests import TREE_READERS, selected_modules  # noqa: E402
 
 DIRS = {
-    "bin/plakd": "plakd",
+    "bin/plak-gateway": "plak-gateway",
     "crates/core/model": "plakous-model",
     "crates/runtimes/runner": "plakous-runner",
 }
@@ -122,10 +122,10 @@ class TouchedPackagesTests(unittest.TestCase):
         self.assertEqual(
             self.touched(
                 "crates/core/model/src/lib.rs",
-                "bin/plakd/tests/goldens/a.frame",
+                "bin/plak-gateway/tests/a.rs",
                 "crates/core/model/Cargo.toml",
             ),
-            ["plakd", "plakous-model"],
+            ["plak-gateway", "plakous-model"],
         )
 
     def test_sibling_directory_prefixes_do_not_match(self):
@@ -151,24 +151,6 @@ class TouchedPackagesTests(unittest.TestCase):
                 self.assertFalse(CHANGED.batch_cloudflare(["docs/x.md", "tools/gate/other.py"]))
         cargo.assert_not_called()
 
-    def test_files_a_package_reads_outside_it_select_that_package(self):
-        for path in (
-            "docs/spec/07-config-reference.md",
-            "docs/reference-config/config.toml",
-            "docs/reference-config/agents/worker.toml",
-        ):
-            with self.subTest(path=path):
-                self.assertEqual(
-                    self.touched(path, "crates/core/model/src/lib.rs"), ["plakd", "plakous-model"]
-                )
-        self.assertEqual(
-            self.touched(
-                "docs/reference-configs/config.toml",
-                "docs/spec/05-testing-and-evidence.md",
-            ),
-            [],
-        )
-
     def test_workspace_inputs_select_the_whole_workspace(self):
         for path in (
             "Cargo.toml",
@@ -184,7 +166,9 @@ class TouchedPackagesTests(unittest.TestCase):
             "tools/gate/dev-tools.pins",
         ):
             with self.subTest(path=path):
-                self.assertEqual(self.touched("bin/plakd/src/lib.rs", path), ["--workspace"])
+                self.assertEqual(
+                    self.touched("bin/plak-gateway/src/main.rs", path), ["--workspace"]
+                )
 
     def test_vendored_patch_sources_select_the_whole_workspace(self):
         self.assertEqual(
@@ -209,34 +193,29 @@ class TouchedPackagesTests(unittest.TestCase):
                 "name": "plakous-mcp-fake-server",
                 "dependencies": [{"name": "dependency"}],
             },
-            *({"name": name, "dependencies": []} for name in ("plakd", "plakous-model")),
+            *({"name": name, "dependencies": []} for name in ("plak-gateway", "plakous-model")),
         ]
-        crash_harness = "package(=plakous-offline-crash-harness)"
-        fixture_consumers = (
-            f"package(=plakd) | package(=plakd-core) | package(=plakous) | {crash_harness}"
-        )
         for producer, consumers in (
-            ("dependency", fixture_consumers),
-            ("plakd", crash_harness),
-            ("plakous-mcp-fake-server", fixture_consumers),
+            ("dependency", " | package(=plakous)"),
+            ("plak-gateway", ""),
+            ("plakous-mcp-fake-server", " | package(=plakous)"),
         ):
             with self.subTest(producer=producer):
                 self.assertEqual(
-                    CHANGED.batch_filter([producer], packages), f"rdeps(={producer}) | {consumers}"
+                    CHANGED.batch_filter([producer], packages), f"rdeps(={producer}){consumers}"
                 )
         self.assertEqual(CHANGED.batch_filter(["plakous-model"], packages), "rdeps(=plakous-model)")
         self.assertEqual(CHANGED.batch_filter(["--workspace"], packages), "all()")
         self.assertEqual(CHANGED.batch_filter([], packages), "none()")
 
     def test_rust_only_batches_keep_tree_readers_and_inputs_trigger_full_tooling(self):
-        scoped = selected_modules(["bin/plakd/src/lib.rs", "toolshed/unrelated.py"])
+        scoped = selected_modules(["bin/plak-gateway/src/main.rs", "toolshed/unrelated.py"])
         self.assertEqual({module.stem for module in scoped}, TREE_READERS)
         full = selected_modules(None)
         self.assertGreater(len(full), len(scoped))
         for path in (
             "tools/gate/changed_packages.py",
             "tests/tooling/test_changed_packages.py",
-            "tests/live/driver.py",
             "eval/adapter.py",
             "Justfile",
             ".config/nextest.toml",
@@ -247,7 +226,7 @@ class TouchedPackagesTests(unittest.TestCase):
 
     def test_the_real_workspace_maps_every_manifest_to_its_package(self):
         dirs = CHANGED.package_dirs()
-        self.assertEqual(dirs["bin/plakd"], "plakd")
+        self.assertEqual(dirs["bin/plak-gateway"], "plak-gateway")
         for directory, name in dirs.items():
             vendor_path = "crates/plakous/vendor/codex-code-mode-protocol"
             expected = ["--workspace"] if directory == vendor_path else [name]

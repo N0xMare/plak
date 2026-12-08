@@ -106,6 +106,19 @@ async function assertAccess(request, env, admin, fetchKeys) {
     return { principal, exp: claims.exp };
 }
 
+// How ingress authenticates a request. The Worker's own entry always uses
+// Cloudflare Access; a separate entry module may pass another authenticator.
+// `configured` refuses an incomplete deployment, `transport` checks the URL's
+// scheme and origin, and `identify` returns the request's identity or throws.
+const accessAuth = {
+    configured: (env, admin) => issuerUrl.test(env.ACCESS_ISSUER)
+        && Boolean(env.ACCESS_BROWSER_AUD) && Boolean(env.ACCESS_ADMIN_AUD)
+        && env.ACCESS_BROWSER_AUD !== env.ACCESS_ADMIN_AUD
+        && Boolean(admin ? env.ACCESS_ADMIN_CLIENT_ID : env.WEB_ORIGIN),
+    transport: url => url.protocol === "https:",
+    identify: assertAccess,
+};
+
 function secureResponse(response, head = false, headers = new Headers(response.headers)) {
     for (const name of [...headers.keys()]) {
         if (name.startsWith("access-control-") || name === "set-cookie") headers.delete(name);
@@ -269,7 +282,7 @@ async function serveWire(env, identity) {
     return refuse("home", response.status >= 500 ? 503 : 403);
 }
 
-export async function serveIngress(request, env, fetchKeys = fetch) {
+export async function serveIngress(request, env, fetchKeys = fetch, auth = accessAuth) {
     let category = "config";
     try {
         const url = new URL(request.url);
@@ -278,9 +291,7 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
         const method = request.method;
         const upgrade = request.headers.get("upgrade");
         const admin = path === "/admin" || path.startsWith("/admin/");
-        if (!issuerUrl.test(env.ACCESS_ISSUER)
-            || !env.ACCESS_BROWSER_AUD || !env.ACCESS_ADMIN_AUD || env.ACCESS_BROWSER_AUD === env.ACCESS_ADMIN_AUD
-            || (admin ? !env.ACCESS_ADMIN_CLIENT_ID : !env.WEB_ORIGIN)) return refuse("config", 503);
+        if (!auth.configured(env, admin)) return refuse("config", 503);
         // Only the browser settings document is writable outside /admin.
         const settings = path === settingsPath;
         if (!admin && method !== "GET" && method !== "HEAD" && !(settings && method === "PUT")) {
@@ -288,7 +299,7 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
         }
         const origin = request.headers.get("origin");
         const host = request.headers.get("host");
-        if (url.protocol !== "https:" || (host !== null && host.toLowerCase() !== url.host)) return refuse("origin");
+        if (!auth.transport(url, env) || (host !== null && host.toLowerCase() !== url.host)) return refuse("origin");
         if (admin ? origin !== null || query || upgrade !== null
             : url.origin !== env.WEB_ORIGIN
                 || (origin !== null && origin !== env.WEB_ORIGIN)
@@ -300,7 +311,7 @@ export async function serveIngress(request, env, fetchKeys = fetch) {
                 || ((settings || path === runnersStatusPath) && query)) return refuse("origin");
 
         category = "assertion";
-        const identity = await assertAccess(request, env, admin, fetchKeys);
+        const identity = await auth.identify(request, env, admin, fetchKeys);
         if (admin || upgrade !== null) {
             category = "home";
             return admin ? await serveAdmin(request, env, identity, url) : await serveWire(env, identity);

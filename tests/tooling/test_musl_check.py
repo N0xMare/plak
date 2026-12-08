@@ -26,11 +26,6 @@ class MuslCheckTests(unittest.TestCase):
             "assert sys.argv[1:] == ['--check']\n"
             "sys.exit(int(os.environ.get('MUSL_INVENTORY_EXIT', '0')))\n"
         )
-        (self.root / 'tools/gate/build_predecessor.py').write_text(
-            "import sys\nfrom pathlib import Path\n"
-            "assert sys.argv[1:-1] == ['--write-archive']\n"
-            "Path(sys.argv[-1]).write_text('archived predecessor')\n"
-        )
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.tools = self.root / 'musl tools'
@@ -61,15 +56,9 @@ from pathlib import Path
 args = sys.argv[1:]
 source = next(arg[:-len(':/qual/src')] for arg in args if arg.endswith(':/qual/src'))
 root = Path(source)
-archives = {}
-for name in ('predecessor',):
-    suffix = f':/qual/{name}.tar:ro'
-    archives[name] = [Path(arg[:-len(suffix)]).read_text()
-                      for arg in args if arg.endswith(suffix)]
 Path(os.environ['MUSL_CALLS']).write_text(json.dumps(dict(
     args=args, files=sorted(str(path.relative_to(root)) for path in root.rglob('*')
-                           if path.is_file()), payload=(root / 'payload').read_text(),
-    archives=archives)))
+                           if path.is_file()), payload=(root / 'payload').read_text())))
 raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
 ''',
         )
@@ -150,34 +139,9 @@ raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
         )
 
     def test_requested_tier_is_forwarded(self):
-        result, call = self.run_gate('--fast', 'plakd')
+        result, call = self.run_gate('--fast', 'plak-gateway')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(call['args'][-3:], ['sh', '--fast', 'plakd'])
-
-    def test_pinned_archives_are_mounted_read_only_only_for_install_families(self):
-        for tier, install in (
-            ((), True),
-            (('--full',), True),
-            (('--install',), True),
-            (('--install-checks',), True),
-            (('--steps', 'static,tests-install,tooling'), True),
-            (('--steps', 'tests-parallel'), False),
-            (('--batch',), False),
-            (('--fast', 'plakd'), False),
-        ):
-            with self.subTest(tier=tier):
-                result, call = self.run_gate(*tier)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                for name, env, contents in (
-                    ('predecessor', 'PLAK_PREDECESSOR_SOURCE_ARCHIVE', 'archived predecessor'),
-                ):
-                    mounts = [arg for arg in call['args'] if f':/qual/{name}.tar' in arg]
-                    self.assertEqual(f'{env}=/qual/{name}.tar' in call['args'], install)
-                    self.assertEqual(call['archives'][name], [contents] if install else [])
-                    self.assertEqual(len(mounts), int(install))
-                    for mount in mounts:
-                        self.assertTrue(mount.endswith(f':/qual/{name}.tar:ro'))
-                        self.assertFalse(Path(mount.split(':/qual/', 1)[0]).exists())
+        self.assertEqual(call['args'][-3:], ['sh', '--fast', 'plak-gateway'])
 
     def test_container_uses_host_identity_and_writable_offline_home(self):
         result, call = self.run_gate()

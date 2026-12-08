@@ -7,8 +7,7 @@ the workspace.
 A file belongs to the package whose
 directory is its longest prefix. A change to a workspace-wide Cargo input
 (the root manifest, the lockfile, toolchain, lint or nextest config) touches
-every package, as does a change to the vendored renderer snapshot. A file outside
-every package that a package's tests read (PACKAGE_INPUTS) touches that package. The
+every package, as does a change to the vendored renderer snapshot. The
 batch filter adds consumers of runtime binaries beyond Cargo's graph. Other
 files outside any package, such as docs and Python tooling, touch none.
 
@@ -53,20 +52,11 @@ WORKSPACE_INPUTS = {
 WORKSPACE_PREFIXES = (".cargo/", "crates/plakous/vendor/codex-code-mode-protocol/")
 # A fixture crate is a normal package input; loose shared fixtures are not.
 SHARED_TEST_PREFIX = "tests/fixtures/"
-# Files and directories outside every package that the named package's tests
-# read: plakd compares its config key table and reference config with these.
-PACKAGE_INPUTS = {
-    ".config/install-predecessor": "plakd",
-    "docs/spec/07-config-reference.md": "plakd",
-    "docs/reference-config": "plakd",
-}
-
 # These binaries and protocols can affect tests without a Cargo dependency
 # edge. Keep the consumer list aligned with the fixture env injection in
-# dev-check.sh (PLAK_MCP_SERVER, PLAK_TEST_BINARY).
+# dev-check.sh (PLAK_MCP_SERVER).
 RUNTIME_EDGES = {
-    "plakd": ("plakous-offline-crash-harness",),
-    "plakous-mcp-fake-server": ("plakous", "plakd", "plakd-core"),
+    "plakous-mcp-fake-server": ("plakous",),
 }
 
 
@@ -132,13 +122,8 @@ def touched_packages(paths: list[str], dirs: dict[str, str]) -> list[str]:
             owner = dirs.get(parent.as_posix())
             if owner is not None:
                 break
-        if owner is None:
-            if path.startswith(SHARED_TEST_PREFIX):
-                return [WORKSPACE]
-            for parent in (PurePosixPath(path), *PurePosixPath(path).parents):
-                owner = PACKAGE_INPUTS.get(parent.as_posix())
-                if owner is not None:
-                    break
+        if owner is None and path.startswith(SHARED_TEST_PREFIX):
+            return [WORKSPACE]
         if owner is not None:
             touched.add(owner)
     return sorted(touched)

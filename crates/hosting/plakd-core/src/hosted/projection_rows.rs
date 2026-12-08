@@ -6,8 +6,6 @@ use super::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
 pub(crate) enum CanonicalPart<'a> {
     Text(&'a str),
     Reasoning(&'a str),
-    #[cfg(not(target_arch = "wasm32"))]
-    Hidden,
     Boundary,
 }
 
@@ -51,8 +49,6 @@ pub(crate) fn canonical_rows<'a>(
                     ))));
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            CanonicalPart::Hidden => {}
             CanonicalPart::Boundary => {
                 flush(&mut rows, &mut text, actor, harness_authored, sent_at_ms);
                 rows.push(CanonicalRow::Boundary(block));

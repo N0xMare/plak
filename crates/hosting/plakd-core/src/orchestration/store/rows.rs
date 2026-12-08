@@ -61,16 +61,6 @@ fn decode_id_list(value: &str) -> Result<Vec<String>, String> {
     serde_json::from_str(value).map_err(|_| "agent grant id list is invalid".to_owned())
 }
 
-/// Clears every row of one tree, child tables first, so the foreign keys
-/// never see a parent disappear under a child.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn delete_agent_tree_rows(
-    tx: &rusqlite::Transaction<'_>,
-    tree_id: &str,
-) -> Result<(), TreeStoreError> {
-    delete_tree(tx, tree_id)
-}
-
 pub(super) fn delete_tree(tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
     for statement in [
         "DELETE FROM agent_retired_children WHERE tree_id=?1",
@@ -95,21 +85,6 @@ pub(super) fn delete_tree(tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreE
             .map_err(|error| write_error(error, "could not replace agent tree rows".to_owned()))?;
     }
     Ok(())
-}
-
-/// Writes every row of one tree: the header, then nodes, grants, attempts,
-/// candidates, workspaces, mail, the operation ledger, commands, feed
-/// cursors, successor epochs and runner ancestors.
-///
-/// Each insert asserts it changed exactly one row, so a constraint that
-/// silently dropped a write fails the save instead of persisting a tree the
-/// reopen would read back short.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn insert_agent_tree_rows(
-    tx: &rusqlite::Transaction<'_>,
-    tree: &ProductAgentTree,
-) -> Result<(), TreeStoreError> {
-    insert_tree(tx, tree)
 }
 
 pub(super) fn insert_tree(tx: &impl Sql, tree: &ProductAgentTree) -> Result<(), TreeStoreError> {
@@ -268,20 +243,6 @@ pub(crate) fn delete_row<R: Row>(
             .map_err(|error| write_error(error, "could not delete node head cells".to_owned()))?;
     }
     Ok(())
-}
-
-/// Reads one tree back as the rows the store holds, or `None` when the file
-/// carries no such tree.
-///
-/// The result is deliberately [`PersistedTree`] and not a live tree: the
-/// reopen law — paused admission, no restored turn — is the tree's to apply,
-/// not the store's.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn load_agent_tree(
-    tx: &rusqlite::Transaction<'_>,
-    tree_id: &str,
-) -> Result<Option<PersistedTree>, String> {
-    load_tree(tx, tree_id).map_err(|error| error.detail)
 }
 
 fn read_error(error: sql::Error, detail: &'static str) -> TreeStoreError {

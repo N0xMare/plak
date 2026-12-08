@@ -2,9 +2,8 @@
 //! resolve to at session bind.
 //!
 //! A template's `tools` list is parsed once into a [`TemplateToolSelection`].
-//! Hosted binding checks the exact gateway route's capabilities. Native
-//! binding also resolves the MCP listings and builds the execution ports.
-//! Both emit the optional tools in the same deterministic order.
+//! Hosted binding checks the exact gateway route's capabilities and emits the
+//! optional tools in a deterministic order.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,18 +11,9 @@ use std::fmt;
 use plakous::model::HostedRetrievalTool;
 use plakous::tools::McpServerName;
 
-#[cfg(not(target_arch = "wasm32"))]
-use plakous::tools::web::WebTool;
-#[cfg(not(target_arch = "wasm32"))]
-mod native;
 mod route;
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::NodeToolSelection;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{
-    DeferredImagePort, DeferredRetrievalPort, PlannedTool, ToolPlan, ToolRoute, bind_tool_plan,
-    check_retrieval_options,
-};
+#[cfg(test)]
+mod tests;
 pub(crate) use route::unsupported_web_search_option;
 
 /// Maximum byte length of the MCP tool part of `mcp:<id>/<tool>`.
@@ -67,18 +57,6 @@ impl OptionalTool {
             Self::XSearch => "x_search",
             Self::FetchUrl => "fetch_url",
             Self::ImageGen => "image_gen",
-        }
-    }
-
-    /// The local wrapper of the hosted retrieval, when this tool is one.
-    #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
-    pub const fn web_tool(self) -> Option<WebTool> {
-        match self {
-            Self::WebSearch => Some(WebTool::WebSearch),
-            Self::WebFetch => Some(WebTool::WebFetch),
-            Self::XSearch => Some(WebTool::XSearch),
-            Self::FetchUrl | Self::ImageGen => None,
         }
     }
 

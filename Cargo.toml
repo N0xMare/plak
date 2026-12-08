@@ -1,5 +1,5 @@
 [workspace]
-default-members = ["bin/plakd"]
+default-members = ["bin/plak-gateway", "bin/plak-runner", "crates/hosting/plakd-core"]
 exclude = [
     ".plak",
     "tests/fixtures/agent-consumer",
@@ -8,7 +8,6 @@ exclude = [
 members = [
     "bin/plak-gateway",
     "bin/plak-runner",
-    "bin/plakd",
     "deploy/cloudflare/host",
     "crates/hosting/host-protocol",
     "crates/hosting/plakd-wire-types",
@@ -95,7 +94,6 @@ subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
-tokio-util = "0.7"
 toml = "1.1.6"
 toml_edit = "0.25.15"
 tokio-rustls = { version = "0.26", default-features = false }
@@ -161,10 +159,9 @@ plakous = ["plakous-codex-code-mode-protocol"]
 # The one image sniffer is portable and runtime-free, so the tool contracts
 # re-export it rather than own a second one.
 plakous-tools = ["plakous-image"]
-plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
 plakd-cloudflare = ["plakd-core", "plakd-wire-types"]
 plakd-wire-types = ["plakous-host-protocol"]
-plakd-core = ["plakd-wire-types", "plakous-host-protocol", "plakous-image"]
+plakd-core = ["plakd-wire-types", "plakous-host-protocol"]
 # The runner machine's VCS workspaces name the canonical copy-shape vocabulary.
 plakd-runner = ["plakous-host-protocol"]
 # The `usage` projection builds the host's Usage view of one allowance read.

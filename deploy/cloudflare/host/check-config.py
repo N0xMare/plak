@@ -19,6 +19,9 @@ def check_assets(config: dict) -> None:
 
 
 PREVIEW_ONLY = ("HOME_TEST_HOOKS", "ACCESS_BROWSER_SERVICE_CLIENT_ID")
+# The self-hosted local host's bindings (local/plak-local.capnp). No Cloudflare
+# environment may name them, even though its entry ignores them.
+LOCAL_ONLY = ("PLAK_LOCAL_MODE", "LOCAL_PRINCIPAL", "LOCAL_ADMIN_TOKEN", "LOCAL_BROWSER_TOKEN")
 
 
 def check_vars(config: dict, preview: bool = False) -> None:
@@ -27,6 +30,9 @@ def check_vars(config: dict, preview: bool = False) -> None:
     variables = config.get("vars", {})
     if "LINE_TEST_HOOKS" in variables:
         raise ValueError("LINE_TEST_HOOKS is a test-only setting")
+    for name in LOCAL_ONLY:
+        if name in variables:
+            raise ValueError(f"{name} is a self-hosted local setting, never a Cloudflare one")
     for name in PREVIEW_ONLY:
         if name in variables and not preview:
             raise ValueError(f"{name} is allowed only in the preview environment")

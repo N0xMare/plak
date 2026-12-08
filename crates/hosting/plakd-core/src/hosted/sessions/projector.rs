@@ -34,15 +34,11 @@ pub use project::{
     NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, ProjectedTurnUsage, Projection, project,
     rebuild_behind_retention,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub use reads::load_reads_sqlite;
 pub use reads::{
     CallRead, CallTarget, JobEnd, ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart,
     ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, plan_reads, read_item,
     record_checkpoint,
 };
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use reads::{TranscriptPart, TranscriptRead, transcript_cell_id, transcript_tail};
 pub use views::{
     Anchored, CallView, Counters, Delivery, DirectoryAttention, Lane, LastRootOutcome,
     LastRootTurn, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey, SessionViewState,
@@ -51,9 +47,6 @@ pub use views::{
 
 use plakous::sessions::AgentSessions;
 use plakous::sessions::feed::FeedRecord;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use join::new_session_completion;
 
 pub(crate) const ROOT_LOSS_RESUME_PREFIX: &str = "plak:resume-loss:root:";
 

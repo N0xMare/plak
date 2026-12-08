@@ -156,7 +156,9 @@ def main(argv: list[str]) -> int:
     common = ["--locked", "--workspace", "--all-features", "--config-file", str(config), *target]
 
     # A layout filter that matches nothing has lost its test to a rename.
-    reservations = tomllib.loads(config.read_text())["profile"]["weighted-durability"]["overrides"]
+    reservations = tomllib.loads(config.read_text())["profile"]["weighted-durability"].get(
+        "overrides", []
+    )
     for index, reservation in enumerate(reservations):
         name, expression = f"reservation-{index}", reservation["filter"]
         listed = json.loads(

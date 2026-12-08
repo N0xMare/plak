@@ -10,7 +10,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 import unittest.mock
 
@@ -141,20 +140,14 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         for path in (
             "tools/gate/dev-check.sh",
             "tools/perf/perf-smoke.sh",
-            "tools/dev/crash-sweep.py",
             "tools/dev/jj-tools.py",
             "tools/dev/coverage.sh",
             "tools/dev/weighted-lanes.py",
-            "tests/live/live.py",
         ):
             with self.subTest(path=path):
                 self.assertIn("test-env.sh", (ROOT / path).read_text())
         dev = (ROOT / "tools/dev/dev.just").read_text()
         self.assertIn("tools/dev/coverage.sh", dev)
-        self.assertIn(
-            "tools/gate/test-env.sh -- python3 tools/gate/test-processes.py -- tools/dev/crash-sweep.py",
-            dev,
-        )
         self.assertNotIn('TMPDIR="$PWD/target/plak-test-tmp"', dev)
         justfile = (ROOT / "Justfile").read_text()
         self.assertNotIn('TMPDIR="$PWD/target/plak-test-tmp"', justfile)
@@ -368,7 +361,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
 
     def test_json_drivers_drop_what_test_env_unsets(self):
         for path in (
-            "tools/dev/crash-sweep.py",
             "tools/dev/jj-tools.py",
             "tools/dev/weighted-lanes.py",
         ):
@@ -376,18 +368,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                 source = (ROOT / path).read_text()
                 self.assertIn("--unset-names", source)
                 self.assertNotIn("PLAK_TEST_SESSION_LEASE_SECONDS", source)
-
-    def test_weighted_durability_trial_scales_core_restart_reservations(self):
-        spec = importlib.util.spec_from_file_location(
-            "weighted_lanes", ROOT / "tools/dev/weighted-lanes.py"
-        )
-        lanes = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(lanes)
-        profile = tomllib.loads(lanes.weighted_config(4, 8))["profile"]["weighted-durability"]
-        self.assertEqual(profile["test-threads"], 8)
-        (restarts,) = profile["overrides"]
-        self.assertIn("::wire_host_restart::(root|child)_[0-7]$/)", restarts["filter"])
-        self.assertEqual(restarts["threads-required"], 2)
 
     def test_weighted_lanes_select_both_non_test_fixture_artifacts(self):
         spec = importlib.util.spec_from_file_location(
@@ -398,7 +378,7 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         records, expected = [], {}
         for variable, binary in (
             ("PLAK_MCP_SERVER", "mcp-fake-server"),
-            ("PLAK_TEST_BINARY", "plakd"),
+            ("PLAK_TEST_BINARY", "plak-gateway"),
         ):
             executable = self.base / binary
             executable.touch()
@@ -416,7 +396,7 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                     )
                 )
         self.assertEqual(lanes.fixture_paths("\n".join(records)), expected)
-        with self.assertRaisesRegex(SystemExit, "plakd executable"):
+        with self.assertRaisesRegex(SystemExit, "plak-gateway executable"):
             lanes.fixture_paths("\n".join(records[:-2]))
 
     def test_coverage_requires_and_forwards_both_fixture_paths(self):
@@ -555,7 +535,6 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         for relative in (
             "Justfile",
             "tools/musl/musl.just",
-            "tests/live/live.just",
             "tools/perf/perf.just",
             "tools/prompts/prompts.just",
             "tools/dev/dev.just",

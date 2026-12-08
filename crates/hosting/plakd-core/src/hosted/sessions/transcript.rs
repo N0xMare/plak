@@ -46,22 +46,6 @@ pub(crate) fn image_chip(
     )
 }
 
-/// [`image_chip`] of attached image bytes, as history will show it, plus
-/// the dimensions it was attached at when it was downscaled:
-/// `[image: png 2048x1324 1.9 MB, downscaled from 3456x2234]`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn draft_image_chip(image: &plakous_host_protocol::DraftImage) -> String {
-    labelled_chip(
-        image
-            .media_type
-            .strip_prefix("image/")
-            .unwrap_or(&image.media_type),
-        image.bytes.len(),
-        sniffed_dimensions(&image.bytes),
-        image.source_dimensions,
-    )
-}
-
 /// The chip of an attached image under its file name, for surfaces that
 /// still hold the attachment: `[image: shot.png 1280x720 412 KB]`.
 #[must_use]
@@ -78,19 +62,6 @@ fn sniffed_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     plakous::tools::sniff_image(bytes)
         .ok()
         .and_then(|header| header.dimensions())
-}
-
-/// A user or steer row's text: the prompt, then one chip line per image.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn with_image_chips(text: &str, chips: impl IntoIterator<Item = String>) -> String {
-    let mut row = text.to_owned();
-    for chip in chips {
-        if !row.is_empty() {
-            row.push('\n');
-        }
-        row.push_str(&chip);
-    }
-    row
 }
 
 /// The product transcript: bounded typed rows, their tool-row identities, and
@@ -295,17 +266,6 @@ impl ProductTranscript {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn record_named_notice(&mut self, id: String, row: TranscriptRow) {
-        self.record_notice_item(
-            TranscriptItem {
-                key: provisional_key(),
-                row,
-            },
-            Some(id),
-        );
-    }
-
     /// Pending operator intents, with a stable identity when their producer
     /// derives one from durable state. Stores must deduplicate those identities.
     pub fn pending_notice_entries(&self) -> impl Iterator<Item = (Option<&str>, &TranscriptRow)> {
@@ -313,28 +273,6 @@ impl ProductTranscript {
             .iter()
             .zip(&self.notices)
             .map(|(key, row)| (self.notice_ids.get(key).map(String::as_str), row))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn pending_notice_keys(&self) -> impl Iterator<Item = (RowKey, &str)> {
-        self.notice_ids.iter().map(|(&key, id)| (key, id.as_str()))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn pending_notice_items(&self) -> Vec<(TranscriptItem, Option<String>)> {
-        self.notice_keys
-            .iter()
-            .zip(&self.notices)
-            .map(|(key, row)| {
-                (
-                    TranscriptItem {
-                        key: *key,
-                        row: row.clone(),
-                    },
-                    self.notice_ids.get(key).cloned(),
-                )
-            })
-            .collect()
     }
 
     /// Shows `item` as its own row, never as an update of an earlier row with
@@ -354,28 +292,6 @@ impl ProductTranscript {
         self.notice_keys.push(key);
         if is_line(&row) {
             self.push_row(bound_row(row), key);
-        }
-    }
-
-    /// Shows `pending` (this projection's unsaved notices) on a projection
-    /// just rebuilt from the store, after its committed rows in key order. A
-    /// named notice `intents` already holds is shown once, at its committed
-    /// key, and is no longer pending.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn restore_pending_notices(
-        &mut self,
-        mut pending: Vec<(TranscriptItem, Option<String>)>,
-        intents: &ProductIntents,
-    ) {
-        let committed: HashSet<&str> = intents
-            .notices
-            .iter()
-            .map(|notice| notice.notice_id.as_str())
-            .collect();
-        pending.retain(|(_, id)| id.as_deref().is_none_or(|id| !committed.contains(id)));
-        pending.sort_by_key(|(item, _)| item.key);
-        for (item, id) in pending {
-            self.record_notice_item(item, id);
         }
     }
 
@@ -433,11 +349,6 @@ impl ProductTranscript {
         let mut transcript = Self::stored(views.transcript(intents));
         transcript.applied = Some(views.cursor);
         transcript
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) const fn applied(&self) -> Option<FeedSeq> {
-        self.applied
     }
 
     /// Append one row, bounding the projection. A tool row goes through

@@ -189,11 +189,6 @@ impl SessionWorkflowKind {
             Self::Switch(_) => "switch",
         }
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) const fn branches(&self) -> bool {
-        matches!(self, Self::Fork | Self::Rebind(_) | Self::Switch(_))
-    }
 }
 
 /// Origin of a paid compaction admission, not permission to dispatch it again.

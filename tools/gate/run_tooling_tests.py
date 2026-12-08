@@ -31,11 +31,9 @@ EARLY_MODULES = (
     "test_nextest_lanes",
 )
 TREE_READERS = {
-    "test_agent_kind_docs",
     "test_artifact_linkage",
     "test_check_workspace",
     "test_host_client",
-    "test_live_jobs",
     "test_nextest_lanes",
     "test_pinned_callback_ports",
     "test_runner_link",
@@ -45,7 +43,6 @@ TREE_READERS = {
 FULL_TOOLING_PREFIXES = (
     "tools/",
     "tests/tooling/",
-    "tests/live/",
     "eval/",
     ".config/",
     "tests/fixtures/",

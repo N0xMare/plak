@@ -8,9 +8,9 @@ use plakd_wire_types::v14::{
 use plakous_host_protocol::topology::NodeStatus;
 use plakous_host_protocol::views::ReadyCatalog;
 use plakous_host_protocol::wire::{
-    AttachmentId, NodeAddress, PlacementReason as SharedPlacementReason, RecentWorkspace, RequestId,
-    RunnerLabel, SessionActivity, SessionEnvironment, SessionResidency, WireError, WorkspaceProbe,
-    WorkspaceRefusalKind,
+    AttachmentId, NodeAddress, PlacementReason as SharedPlacementReason, RecentWorkspace,
+    RequestId, RunnerLabel, SessionActivity, SessionEnvironment, SessionResidency, WireError,
+    WorkspaceProbe, WorkspaceRefusalKind,
 };
 use serde::Deserialize;
 

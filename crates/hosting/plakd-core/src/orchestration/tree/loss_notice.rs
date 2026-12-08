@@ -4,19 +4,6 @@
 //! stored: which children this process already named is held by the tree's
 //! driver, so the next host generation names them again.
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::{ContinuationCause, LossContinuationState, ProductAgentTree};
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
-
-/// One child a parent's loss notice named: `(agent id, attempt id)`.
-#[cfg(not(target_arch = "wasm32"))]
-pub type LossNoticeKey = (String, String);
-
-/// How many children one notice names before it counts the rest.
-#[cfg(not(target_arch = "wasm32"))]
-const NOTICE_NAMED: usize = 16;
-
 /// Opens a loss notice after the command's text and mail.
 const MARKER: &str = "\n\n[harness]\n";
 const HELD: &str = "held";
@@ -98,56 +85,3 @@ fn parse_notice(mut rest: &str) -> Option<LossNoticeSummary> {
     (!summary.named.is_empty() && rest == more_line(more))
         .then_some(LossNoticeSummary { more, ..summary })
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-impl ProductAgentTree {
-    /// `parent`'s loss notice: each child of `parent` a lost host interrupted
-    /// (cause `owner_lost`) whose continuation still stands and which
-    /// `noticed` does not hold yet, with the keys to hold once it is
-    /// delivered. A handed-off child continues by itself and is not named.
-    /// `None` when there is nothing new to say.
-    #[must_use]
-    pub fn loss_notice(
-        &self,
-        parent: &str,
-        noticed: &BTreeSet<LossNoticeKey>,
-    ) -> Option<(String, Vec<LossNoticeKey>)> {
-        let lost = self
-            .nodes
-            .values()
-            .filter(|node| node.parent_agent_id.as_deref() == Some(parent))
-            .filter_map(|node| {
-                let continuation = self.loss_continuation(&node.agent_id)?;
-                let key = (node.agent_id.clone(), continuation.attempt_id.to_string());
-                (continuation.cause == ContinuationCause::OwnerLost && !noticed.contains(&key))
-                    .then_some((key, continuation.state))
-            })
-            .collect::<Vec<_>>();
-        if lost.is_empty() {
-            return None;
-        }
-        let mut elements = lost
-            .iter()
-            .take(NOTICE_NAMED)
-            .map(|((agent_id, _), state)| {
-                notice_element(
-                    agent_id,
-                    match state {
-                        LossContinuationState::Held => HELD,
-                        LossContinuationState::Pending | LossContinuationState::Running => {
-                            CONTINUING
-                        }
-                    },
-                )
-            })
-            .collect::<Vec<_>>();
-        if lost.len() > NOTICE_NAMED {
-            elements.push(more_line(lost.len() - NOTICE_NAMED));
-        }
-        let text = format!("{MARKER}{}", elements.join("\n"));
-        Some((text, lost.into_iter().map(|(key, _)| key).collect()))
-    }
-}
-
-#[cfg(test)]
-mod tests;

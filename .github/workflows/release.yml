@@ -59,7 +59,7 @@ jobs:
       - name: Static checks, policy, deny and clippy
         run: |
           cargo fmt --all --check
-          ruff check tools tests/tooling tests/live eval
+          ruff check tools tests/tooling eval
           python3 tools/gate/check_workspace.py
           tools/gate/dev-tools.sh deny
           cargo clippy --locked --workspace --all-features --all-targets -- -D warnings

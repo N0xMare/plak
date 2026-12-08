@@ -5,7 +5,6 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 mod musl 'tools/musl/musl.just'
-mod live 'tests/live/live.just'
 mod perf 'tools/perf/perf.just'
 mod prompts 'tools/prompts/prompts.just'
 mod dev 'tools/dev/dev.just'
@@ -78,7 +77,7 @@ fmt:
     source tools/gate/dev-tools-prefix.sh; \
     export PATH="$(plak_dev_tools_prefix "$root")/bin:$PATH"; \
     cargo fmt --all; \
-    ruff format tools tests/tooling tests/live eval
+    ruff format tools tests/tooling eval
 
 [doc("workspace all-features clippy, warnings denied")]
 clippy:
@@ -99,7 +98,7 @@ nextest *ARGS:
     td="${CARGO_TARGET_DIR:-$root/target}"; \
     bin_dir="$td/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug"; \
     [[ -n "${PLAK_MCP_SERVER:-}" || ! -x "$bin_dir/mcp-fake-server" ]] || export PLAK_MCP_SERVER="$bin_dir/mcp-fake-server"; \
-    [[ -n "${PLAK_TEST_BINARY:-}" || ! -x "$bin_dir/plakd" ]] || export PLAK_TEST_BINARY="$bin_dir/plakd"; \
+    [[ -n "${PLAK_TEST_BINARY:-}" || ! -x "$bin_dir/plak-gateway" ]] || export PLAK_TEST_BINARY="$bin_dir/plak-gateway"; \
     tools/gate/test-env.sh -- python3 tools/gate/test-processes.py -- cargo nextest "$@"
 
 # Build plakd without installing a snapshot or touching PATH.

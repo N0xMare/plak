@@ -12,8 +12,6 @@
 //! implementation the conformance suite runs alongside it.
 
 use std::collections::BTreeMap;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Mutex;
 
 use plakous_host_protocol::topology::CandidateId;
 
@@ -21,8 +19,6 @@ use super::{
     CustodyClaim, CustodyRecord, ProductAgentTree, TopologyError, TopologyErrorCode, TreeCustody,
     TreeHostedElsewhere,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{CustodyError, CustodyHost, CustodyTake, HolderGone, HostInstance};
 
 /// Why a [`TreeStore`] call failed. The kinds are distinguished because
 /// they need different answers: retry, fail closed, or reload and re-apply.
@@ -280,23 +276,6 @@ impl PersistedTree {
 }
 
 impl ProductAgentTree {
-    /// The reopen law: a new host generation, and
-    /// `apply_reopen_law` to fence work that was in flight when the last
-    /// process ended.
-    #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn reopen(persisted: PersistedTree) -> Self {
-        let mut tree = persisted.0;
-        tree.host_generation = tree.host_generation.saturating_add(1);
-        // The per-prompt attempt bound is the root's epoch state, not a row:
-        // re-derive it from the current epoch, as an install does.
-        tree.max_attempts = super::MAX_TREE_ATTEMPTS;
-        let bound = usize::from(tree.current_epoch().max_attempts);
-        tree.lower_max_attempts(bound);
-        tree.apply_reopen_law();
-        tree
-    }
-
     /// The durable rows of this tree, exactly as a store would hand them
     /// back: process-local state (queued effects, fault reasons, the VCS
     /// port, the wait notifier) is not part of them.
@@ -419,49 +398,6 @@ pub trait TreeStore: Send + Sync {
 
     /// The custody records of this store's trees, which every write proves.
     fn custody_port(&self) -> &dyn TreeCustody;
-
-    /// A whole-tree publish outside any tree driver (a headless flow, a
-    /// bootstrap before the hub attaches): under this process's custody
-    /// claim when it holds one, otherwise under one taken for this save and
-    /// released after it.
-    ///
-    /// # Errors
-    ///
-    /// The custody refusal or the store's refusal of the save.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn save_in_custody(&self, tree: &ProductAgentTree) -> Result<Revision, TreeStoreError> {
-        super::with_custody(self.custody_port(), &tree.tree_id, |claim| {
-            self.save(tree, claim)
-        })
-    }
-    /// [`Self::delete`] outside any tree driver (a session deletion, a fork
-    /// seed's cleanup): under this process's custody claim when it holds
-    /// one, otherwise under one taken for this delete. The record goes with
-    /// the rows, so a delete that lands forgets its share.
-    ///
-    /// # Errors
-    ///
-    /// The custody refusal or the store's refusal of the delete.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn delete_in_custody(
-        &self,
-        tree_id: &str,
-        expected_revision: u64,
-    ) -> Result<(), TreeStoreError> {
-        let hold = super::acquire_custody(self.custody_port(), tree_id)?;
-        match self.delete(tree_id, expected_revision, hold.claim()) {
-            Ok(()) => {
-                hold.forget();
-                Ok(())
-            }
-            Err(error) => {
-                // A release this store refuses leaves the record naming this
-                // live process, which its next take joins.
-                let _ = super::release_custody_hold(self.custody_port(), hold);
-                Err(error)
-            }
-        }
-    }
 }
 
 /// The revision a store acknowledged for one published tree.
@@ -508,117 +444,6 @@ pub fn fence_revision(
     }
 }
 
-/// An in-process [`TreeStore`]: the rows of each tree, keyed by id. Runs the
-/// same conformance suite as the SQLite store.
-#[cfg(not(target_arch = "wasm32"))]
-pub struct MemoryTreeStore {
-    pub(super) trees: Mutex<BTreeMap<String, ProductAgentTree>>,
-    pub(super) custody: Mutex<BTreeMap<String, CustodyRecord>>,
-    scope: u64,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Default for MemoryTreeStore {
-    fn default() -> Self {
-        static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        Self {
-            trees: Mutex::default(),
-            custody: Mutex::default(),
-            scope: NEXT_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl MemoryTreeStore {
-    /// An empty in-process store.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl TreeStore for MemoryTreeStore {
-    fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
-        let trees = self
-            .trees
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        Ok(trees.contains_key(tree_id))
-    }
-
-    fn ids(&self) -> Result<Vec<String>, TreeStoreError> {
-        let trees = self
-            .trees
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        Ok(trees.keys().cloned().collect())
-    }
-
-    fn save(
-        &self,
-        tree: &ProductAgentTree,
-        claim: &CustodyClaim,
-    ) -> Result<Revision, TreeStoreError> {
-        // Custody first, then rows, for every write: the proof and the write
-        // are one step.
-        let custody = self
-            .custody
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        prove_write(custody.get(&tree.tree_id), &tree.tree_id, claim)?;
-        let mut trees = self
-            .trees
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        fence_revision(
-            trees.get(&tree.tree_id).map(|stored| stored.revision),
-            tree.stored_revision,
-            tree.revision,
-        )?;
-        trees.insert(tree.tree_id.clone(), tree.to_persisted().0);
-        Ok(Revision::published(tree.revision))
-    }
-
-    fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
-        let trees = self
-            .trees
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        Ok(trees.get(tree_id).map(ProductAgentTree::to_persisted))
-    }
-
-    fn delete(
-        &self,
-        tree_id: &str,
-        expected_revision: u64,
-        claim: &CustodyClaim,
-    ) -> Result<(), TreeStoreError> {
-        let mut custody = self
-            .custody
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        prove_write(custody.get(tree_id), tree_id, claim)?;
-        let mut trees = self
-            .trees
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        if let Some(stored) = trees.get(tree_id).map(|tree| tree.revision)
-            && stored != expected_revision
-        {
-            return Err(TreeStoreError::stale(stored, expected_revision));
-        }
-        trees.remove(tree_id);
-        custody.remove(tree_id);
-        Ok(())
-    }
-
-    fn custody_port(&self) -> &dyn TreeCustody {
-        self
-    }
-}
-
 /// The custody fence of one write: `claim` must name `tree_id` and hold its
 /// stored record `current`.
 ///
@@ -639,108 +464,4 @@ pub fn prove_write(
     CustodyRecord::prove(current, claim)
         .map(|_| ())
         .map_err(TreeStoreError::from)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl MemoryTreeStore {
-    fn with_custody<T>(
-        &self,
-        work: impl FnOnce(&mut BTreeMap<String, CustodyRecord>) -> Result<T, CustodyError>,
-    ) -> Result<T, CustodyError> {
-        let mut custody = self
-            .custody
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        work(&mut custody)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl TreeCustody for MemoryTreeStore {
-    fn custody_scope(&self) -> String {
-        format!("memory:{}", self.scope)
-    }
-
-    fn custody(&self, tree_id: &str) -> Result<Option<CustodyRecord>, TreeStoreError> {
-        let custody = self
-            .custody
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        Ok(custody.get(tree_id).cloned())
-    }
-
-    fn held_custody_instances(
-        &self,
-    ) -> Result<std::collections::BTreeSet<HostInstance>, TreeStoreError> {
-        let custody = self
-            .custody
-            .lock()
-            .map_err(|_| TreeStoreError::unavailable("memory tree store is poisoned"))?;
-        Ok(custody
-            .values()
-            .filter(|record| !record.released)
-            .map(|record| record.holding.host.instance)
-            .collect())
-    }
-
-    fn take_custody(
-        &self,
-        tree_id: &str,
-        host: &CustodyHost,
-        takeover: Option<&HolderGone>,
-    ) -> Result<CustodyClaim, CustodyError> {
-        self.with_custody(|custody| {
-            match CustodyRecord::take(
-                custody.get(tree_id),
-                tree_id,
-                host,
-                takeover,
-                plakous::model::now_unix_millis(),
-            )? {
-                CustodyTake::Held(claim) => Ok(claim),
-                CustodyTake::Claimed { record, claim } => {
-                    custody.insert(tree_id.to_owned(), record);
-                    Ok(claim)
-                }
-            }
-        })
-    }
-
-    fn renew_custody(&self, claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.with_custody(|custody| {
-            let record = CustodyRecord::renew(
-                custody.get(&claim.tree_id),
-                claim,
-                plakous::model::now_unix_millis(),
-            )?;
-            custody.insert(claim.tree_id.clone(), record);
-            Ok(())
-        })
-    }
-
-    fn release_custody(&self, claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.with_custody(|custody| {
-            if let Some(record) = CustodyRecord::release(custody.get(&claim.tree_id), claim)? {
-                custody.insert(claim.tree_id.clone(), record);
-            }
-            Ok(())
-        })
-    }
-
-    fn prove_custody(&self, claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.with_custody(|custody| {
-            CustodyRecord::prove(custody.get(&claim.tree_id), claim).map(|_| ())
-        })
-    }
-
-    fn break_custody(&self, tree_id: &str) -> Result<Option<CustodyRecord>, CustodyError> {
-        self.with_custody(|custody| {
-            let held = custody.get(tree_id).cloned();
-            let Some(broken) = CustodyRecord::broken(held.as_ref()) else {
-                return Ok(None);
-            };
-            custody.insert(tree_id.to_owned(), broken);
-            Ok(held)
-        })
-    }
 }

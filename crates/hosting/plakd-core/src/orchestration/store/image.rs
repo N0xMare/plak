@@ -11,8 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::sql::Sql;
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{AttemptId, CandidateId, TopologyGrant};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::orchestration::tree::CustodyClaim;
 use crate::orchestration::tree::{
     AgentCommand, AttemptRecord, CandidateRecord, MailRecord, NodeRecord, OperationRecord,
     ProductAgentTree, RetiredChild, TreeStoreError, WorkspaceRecord,
@@ -23,13 +21,6 @@ use crate::orchestration::store::rows::{Row, delete_row, write_row};
 /// One persisted tree's maps at this revision and grant.
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct TreeImage {
-    /// Diagnostic only; validity always comes from the revision and grant.
-    #[cfg(not(target_arch = "wasm32"))]
-    data_version: i64,
-    #[cfg(not(target_arch = "wasm32"))]
-    revision: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    grant: Option<CustodyClaim>,
     nodes: BTreeMap<String, NodeRecord>,
     grants: BTreeMap<String, TopologyGrant>,
     attempts: BTreeMap<AttemptId, AttemptRecord>,
@@ -45,26 +36,8 @@ pub(crate) struct TreeImage {
 }
 
 impl TreeImage {
-    /// The persisted tree at this revision and grant, read or written inside
-    /// the transaction. `data_version` is diagnostic only.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn of(tree: &ProductAgentTree, data_version: i64, grant: &CustodyClaim) -> Self {
-        Self {
-            data_version,
-            revision: tree.revision,
-            grant: Some(grant.clone()),
-            ..Self::hosted(tree)
-        }
-    }
-
     pub(crate) fn hosted(tree: &ProductAgentTree) -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            data_version: 0,
-            #[cfg(not(target_arch = "wasm32"))]
-            revision: tree.revision,
-            #[cfg(not(target_arch = "wasm32"))]
-            grant: None,
             nodes: tree.nodes().clone(),
             grants: tree.grants().clone(),
             attempts: tree.attempts().clone(),
@@ -78,36 +51,6 @@ impl TreeImage {
             epochs: tree.epochs().successors.clone(),
             runner_ancestors: tree.runner_ancestors().clone(),
         }
-    }
-
-    /// The revision is read under the write transaction even when the
-    /// database-wide version did not move. A fresh grant may publish receipts
-    /// at the same revision, so it also invalidates the old baseline.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn validate(
-        &mut self,
-        data_version: i64,
-        revision: Option<u64>,
-        grant: &CustodyClaim,
-    ) -> bool {
-        if revision != Some(self.revision()) || Some(grant) != self.grant.as_ref() {
-            return false;
-        }
-        if self.data_version != data_version {
-            self.data_version = data_version;
-        }
-        true
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) const fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn acknowledge(&mut self, revision: u64, data_version: i64) {
-        self.revision = revision;
-        self.data_version = data_version;
     }
 
     /// Writes the rows of `tree` that differ from this image, after the

@@ -58,22 +58,6 @@ for group in "${requested[@]}"; do
 done
 
 nextest_partition=()
-install_filter=()
-if [[ -n "${PLAK_INSTALL_SHARD:-}" ]]; then
-  if [[ "$tier:$selection" != steps:tests-install || -n "${PLAK_BATCH_BASE:-}" || -n "${PLAK_NEXTEST_PARTITION:-}" ]]; then
-    echo 'PLAK_INSTALL_SHARD requires unscoped --steps tests-install' >&2; exit 2
-  fi
-  expression="$(python3 tools/gate/install_shards.py filter "$PLAK_INSTALL_SHARD")"
-  install_filter=(-E "$expression" --no-tests=fail)
-fi
-install_inventory=${PLAK_INSTALL_INVENTORY:-0}
-unset PLAK_INSTALL_INVENTORY
-if [[ $install_inventory != 0 ]]; then
-  if [[ "$install_inventory:$tier:$selection" != 1:steps:builds,rustdoc,tooling,tests-parallel ||
-        -n "${PLAK_BATCH_BASE:-}${PLAK_NEXTEST_PARTITION:-}" ]]; then
-    echo 'PLAK_INSTALL_INVENTORY requires unscoped install preparation' >&2; exit 2
-  fi
-fi
 if [[ -n "${PLAK_NEXTEST_PARTITION:-}" ]]; then
   case "$tier:,$selection," in
     steps:*,tests-parallel,*|steps:*,tests-durability,*) ;;
@@ -102,7 +86,7 @@ unset PLAK_HOME
 
 # Supported libraries and the product (spec 06 §3) lint all targets standalone and have
 # a separate default-resolution doc build at release.
-supported_packages=(plakous plakous-agent plakous-model plakous-tools plakd)
+supported_packages=(plakous plakous-agent plakous-model plakous-tools)
 
 # Fast lints reverse dependencies but defaults to the changed packages' own
 # tests. Keep the main test build shared with batch and the real fixtures.
@@ -188,28 +172,6 @@ case "$target_dir" in
   /*) ;;
   *) target_dir="$PWD/$target_dir" ;;
 esac
-predecessor_source=()
-if [[ -n "${PLAK_PREDECESSOR_SOURCE_ARCHIVE:-}" ]]; then
-  predecessor_source=(--source-archive "$PLAK_PREDECESSOR_SOURCE_ARCHIVE")
-fi
-
-prepare_predecessor() {
-  local name=$1
-  shift
-  nice -n 5 python3 tools/gate/build_predecessor.py --target-dir "$target_dir" "$@" \
-    >"$group_spool/$name.build" && mv "$group_spool/$name.build" "$group_spool/$name.path"
-}
-
-check_predecessor() {
-  local name=$1
-  shift
-  if python3 tools/gate/build_predecessor.py --target-dir "$target_dir" --check "$@" \
-    >"$group_spool/$name.path" && [[ -s "$group_spool/$name.path" ]]; then
-    return 0
-  fi
-  rm -f "$group_spool/$name.path"
-  return 1
-}
 jobs="${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}"
 if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=1; fi
 mcp_server=''
@@ -238,7 +200,7 @@ import sys
 mode, manifest = sys.argv[1:]
 records = ([json.loads(line) for line in Path(manifest).read_text().splitlines() if line.strip()]
            if mode == "built" else [])
-executables = [("PLAK_MCP_SERVER", "mcp-fake-server"), ("PLAK_TEST_BINARY", "plakd")]
+executables = [("PLAK_MCP_SERVER", "mcp-fake-server"), ("PLAK_TEST_BINARY", "plak-gateway")]
 for variable, binary in executables:
     if variable in os.environ:
         value = os.environ[variable]
@@ -625,8 +587,8 @@ run_static_tree_checks() {
   cargo fmt --all --check || failed=fmt
   # Ruff covers the maintainer Python trees, excluding vendor and Harbor fixtures.
   echo "== ruff =="
-  ruff check tools tests/tooling tests/live eval || failed="${failed:+$failed }ruff"
-  ruff format --check tools tests/tooling tests/live eval || failed="${failed:+$failed }ruff-format"
+  ruff check tools tests/tooling eval || failed="${failed:+$failed }ruff"
+  ruff format --check tools tests/tooling eval || failed="${failed:+$failed }ruff-format"
   echo "== structure: workspace =="
   python3 tools/gate/check_workspace.py || failed="${failed:+$failed }workspace"
   echo "== structure: Mac-sensitive paths =="
@@ -730,10 +692,8 @@ run_group() {
         || standalone_failed=1
       return "$standalone_failed" ;;
     builds)
-      echo "== release resolution (default plakd features) =="
-      run_build_denying_warnings cargo build --locked -p plakd --bins ${target_args[@]+"${target_args[@]}"}
-      echo "== maintainer features =="
-      run_build_denying_warnings cargo build --locked -p plakd --features maintainer --bins ${target_args[@]+"${target_args[@]}"}
+      echo "== release resolution (default gateway and runner features) =="
+      run_build_denying_warnings cargo build --locked -p plak-gateway -p plak-runner --bins ${target_args[@]+"${target_args[@]}"}
       python3 tools/build/check-artifact-linkage.py "$target_dir/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug" ;;
     rustdoc)
       echo "== rustdoc =="
@@ -745,12 +705,6 @@ run_group() {
         RUSTDOCFLAGS="-D warnings" cargo doc -p "$package" --no-deps --locked ${target_args[@]+"${target_args[@]}"}
       done ;;
     tests-parallel)
-      if [[ $install_inventory == 1 ]]; then
-        local inventory
-        inventory=$(cargo nextest list --locked --workspace --all-features --profile install \
-          --message-format json ${target_args[@]+"${target_args[@]}"}) || return
-        printf '== install inventory: %s\n' "$inventory"
-      fi
       echo "-- nextest: parallel lane (profile offline) --"
       if [[ -n "${mac_scope:-$scope}" ]]; then
         run_lane offline --no-tests=pass -E "${mac_scope:-$scope}"
@@ -787,33 +741,16 @@ run_group() {
       fi
       return "$durability_status" ;;
     tests-install)
-      local predecessor
-      if [[ ! -s "$group_spool/predecessor.path" ]] \
-        || ! read -r predecessor <"$group_spool/predecessor.path" || [[ ! -d "$predecessor" ]]; then
-        echo 'tests-install requires the pinned predecessor build' >&2
-        return 1
-      fi
-      if [[ ${#install_filter[@]} -gt 0 ]]; then
-        local digest
-        digest="$(python3 tools/gate/install_shards.py predecessor "$predecessor/manifest.json")" || return
-        echo "== install shard: $PLAK_INSTALL_SHARD predecessor=$digest =="
-      fi
-      PLAK_INSTALL_PREDECESSOR="$predecessor" \
-        run_weighted_lane install ${install_filter[@]+"${install_filter[@]}"} ;;
-    predecessor-build)
-      if [[ ! -s "$group_spool/predecessor.path" ]]; then
-        prepare_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"}
-      fi ;;
+      run_weighted_lane install ;;
     contracts)
       echo "== crates.io cohort packaging rehearsal =="
       nice -n 5 python3 tools/release/crates_registry.py
       echo "== positive/negative public compile contracts =="
-      nice -n 5 python3 tools/gate/check_public_compile.py
-      nice -n 5 cargo test --locked --offline --doc -p plakd --features test-support "${target_args[@]}" ;;
+      nice -n 5 python3 tools/gate/check_public_compile.py ;;
     tooling)
       local tooling_status=0 binding_status=0
-      echo "== structure: checker tests and real-host reference client =="
-      PLAK_TOOLING_BINARY="$plak_host" PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
+      echo "== structure: checker tests =="
+      PLAK_MCP_SERVER="$mcp_server" PLAK_TEST_BINARY="$plak_host" \
         python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" || tooling_status=$?
       PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
       return "$((tooling_status ? tooling_status : binding_status))" ;;
@@ -920,17 +857,6 @@ if selected standalone && [[ "$standalone_started" != true ]]; then
   compile_only+=(standalone)
 fi
 if selected contracts; then compile_only+=(contracts); fi
-if selected tests-install; then
-  missing_predecessor=false
-  check_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"} || missing_predecessor=true
-  if [[ "$missing_predecessor" == true ]]; then
-    if ((${#install_filter[@]} > 0)); then
-      run_timed predecessor-build
-    else
-      compile_only+=(predecessor-build)
-    fi
-  fi
-fi
 
 # Install/RC link and doc commands use the main target before test preparation.
 # In particular a later build must not overwrite the selected host binary.
@@ -953,11 +879,6 @@ if [[ "$compile_count" -gt 0 && "$test_jobs" -gt "$compile_count" ]]; then
   if [[ "$compile_jobs" -lt 1 ]]; then compile_jobs=1; fi
   for group in ${compile_only[@]+"${compile_only[@]}"}; do
     group_jobs=$compile_jobs
-    if [[ "$group" == predecessor-build ]]; then
-      # The historical graph is a full build, not a small compile contract.
-      group_jobs=$((test_jobs / 2))
-      if [[ "$group_jobs" -lt 1 ]]; then group_jobs=1; fi
-    fi
     test_jobs=$((test_jobs - group_jobs))
     start_group "$group" "$group_jobs"
     background+=("$group_pid")

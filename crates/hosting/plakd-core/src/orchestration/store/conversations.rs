@@ -27,24 +27,6 @@ impl std::fmt::Display for NodeHeadError {
     }
 }
 
-/// Writes a selected node head and retains the preceding child segment. A
-/// checkpoint advance is not a new conversation. The root's topology head
-/// is a separate frontier from the immutable root record's create binding.
-///
-/// This is also used by offline transfer after it has copied the node row.
-#[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn write_node_head(
-    tx: &rusqlite::Transaction<'_>,
-    tree: &str,
-    agent: &str,
-    child: bool,
-    locator: Option<&str>,
-    line: Option<&str>,
-) -> Result<(), NodeHeadError> {
-    write_head(tx, tree, agent, child, locator, line)
-}
-
 pub(super) fn write_head(
     tx: &impl Sql,
     tree: &str,
@@ -185,81 +167,6 @@ pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> sql::Re
                 "DELETE FROM tree_cell_chunks WHERE owner=?1 OR substr(owner,1,length(?2))=?2",
                 params![owner, prefix],
             )?;
-        }
-    }
-    Ok(())
-}
-
-/// The settled child conversations whose saved views still hold an open
-/// turn, optionally of one tree.
-#[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn settled_child_open_turns(
-    connection: &rusqlite::Connection,
-    tree: Option<&str>,
-) -> rusqlite::Result<Vec<String>> {
-    let mut statement = connection.prepare(SETTLED_CHILD_OPEN_TURNS)?;
-    statement
-        .query_map([tree], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()
-}
-
-/// Whether the child conversation `id` belongs to a settled node.
-#[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn child_node_settled(connection: &rusqlite::Connection, id: &str) -> rusqlite::Result<bool> {
-    connection.query_row(
-        concat!(
-            "SELECT EXISTS(SELECT 1 FROM child_conversations c
-             LEFT JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
-             WHERE c.id=?1 AND ",
-            settled_node!(),
-            ")"
-        ),
-        [id],
-        |row| row.get(0),
-    )
-}
-
-/// Deletes the saved views of settled child conversations that still hold an
-/// open turn (spec 03 section 14), and returns the conversations cleared. A
-/// later read folds them again from the feed.
-#[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn discard_settled_child_views(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<usize> {
-    let stale = settled_child_open_turns(tx, None)?;
-    discard_views(tx, &stale)?;
-    Ok(stale.len())
-}
-
-/// [`discard_settled_child_views`] for one tree whose saved nodes the
-/// caller already holds: `settled` answers for an agent id, and the save
-/// reads no node rows.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn discard_settled_tree_child_views(
-    tx: &rusqlite::Transaction<'_>,
-    tree: &str,
-    settled: impl Fn(&str) -> bool,
-) -> rusqlite::Result<()> {
-    let mut statement = tx.prepare(
-        "SELECT DISTINCT c.id,c.agent_id FROM session_open_turn_views o
-         JOIN child_conversations c ON c.id=o.session_id WHERE c.tree_id=?1",
-    )?;
-    let stale = statement
-        .query_map([tree], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .filter(|row| row.as_ref().map_or(true, |(_, agent)| settled(agent)))
-        .map(|row| row.map(|(id, _)| id))
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    discard_views(tx, &stale)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn discard_views(tx: &rusqlite::Transaction<'_>, ids: &[String]) -> rusqlite::Result<()> {
-    for id in ids {
-        for table in VIEW_TABLES {
-            tx.execute(&format!("DELETE FROM {table} WHERE session_id=?1"), [id])?;
         }
     }
     Ok(())

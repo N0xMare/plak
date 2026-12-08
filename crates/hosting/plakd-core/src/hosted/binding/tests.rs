@@ -1,6 +1,6 @@
 use super::{
     CompositionSelection, OpenRouterRoutingSelection, ProtocolSelection, ResolvedProtocol,
-    TargetSelection, WIRE_RESOLUTION_REVISION, WireBinding, account_target, admit_account_model,
+    TargetSelection, WIRE_RESOLUTION_REVISION, WireBinding, account_target,
 };
 use plakous::subscriptions::NativeProvider;
 use plakous_host_protocol::notice_remedy::AccountTarget;
@@ -12,83 +12,6 @@ fn a_native_provider_maps_to_its_account_without_the_string_table() {
     assert_eq!(
         account_target(NativeProvider::Claude),
         AccountTarget::Claude
-    );
-}
-
-#[test]
-fn account_model_admission_reads_the_account_catalog() {
-    for (account, model) in [
-        ("codex", "gpt-5.6-luna"),
-        ("chatgpt", "gpt-5.6-luna"),
-        ("grok", "grok-4.5"),
-        ("supergrok", "grok-4.5"),
-        ("claude", "claude-sonnet-5"),
-        ("openrouter", "anything/at-all"),
-    ] {
-        assert_eq!(
-            admit_account_model(account, model),
-            Ok(()),
-            "{account} {model}"
-        );
-    }
-    // A plausible name is not an admission: only catalog rows are.
-    for (account, model) in [
-        ("codex", "gpt-3"),
-        ("codex", "grok-4.5"),
-        ("grok", "gpt-5.6-luna"),
-        ("grok", "grok-legacy"),
-        ("claude", "claude-instant-1"),
-        ("claude", "grok-4.5"),
-        ("openai", "grok-4.5"),
-        ("xai-api", "claude-sonnet-5"),
-    ] {
-        let refusal = admit_account_model(account, model).unwrap_err();
-        assert!(
-            refusal.message().contains(&format!("`{model}`")),
-            "{refusal}"
-        );
-        assert!(
-            refusal.message().contains(&format!("account `{account}`")),
-            "{refusal}"
-        );
-        assert!(refusal.message().contains("catalog"), "{refusal}");
-        assert!(
-            matches!(refusal.advice(), Some(plakous_host_protocol::refusal::RefusalAdvice::UnknownModel { account: original, .. }) if original == account)
-        );
-    }
-    assert_eq!(
-        admit_account_model("grok", "gpt-5.6-luna")
-            .unwrap_err()
-            .message(),
-        "model `gpt-5.6-luna` is not in the SuperGrok subscription catalog of account `grok`; inspect the account's available models"
-    );
-    // An account with no catalog is refused, not guessed at.
-    assert!(
-        admit_account_model("mystery", "gpt-5.6-luna")
-            .unwrap_err()
-            .message()
-            .contains("account `mystery` requires")
-    );
-}
-
-#[test]
-fn composition_selection_has_one_outer_marker_vocabulary() {
-    assert_eq!(CompositionSelection::Direct.outer_marker_names(), None);
-    assert_eq!(
-        CompositionSelection::FollowCatalog.outer_marker_names(),
-        None
-    );
-    assert_eq!(
-        CompositionSelection::NativePtc.outer_marker_names(),
-        Some(["exec", "wait"].as_slice())
-    );
-    assert_eq!(
-        CompositionSelection::JsPtc.outer_marker_names(),
-        Some(["exec_js", "wait_js"].as_slice())
-    );
-    assert_eq!(
-        CompositionSelection::PyPtc.outer_marker_names(),
-        Some(["exec_py", "wait_py"].as_slice())
     );
 }
 
@@ -230,20 +153,4 @@ fn target_selection_persists_its_exact_serde_shape() {
     assert_eq!(decoded, openrouter);
     assert!(decoded.validate().is_ok());
     assert!(serde_json::from_str::<TargetSelection>(r#"{"open_router":{"wire":{"selection":"auto","resolved":"chat","resolution_revision":"plak-openrouter-wire-resolution-v1"},"routing":"gateway_managed","extra":1}}"#).is_err());
-}
-
-#[test]
-fn native_ultrafast_refuses_the_current_catalog_when_only_fast_is_offered() {
-    let target = TargetSelection::NativeUltrafast;
-    let failure = target
-        .admit_native_service_tier("codex/work", "gpt-6.2-astra", ["priority"])
-        .unwrap_err();
-    assert_eq!(failure.exit_code(), 2);
-    assert!(failure.message().contains("Ultrafast"));
-    assert!(failure.message().contains("gpt-6.2-astra"));
-    assert!(failure.message().contains("plakd models codex/work"));
-    target
-        .admit_native_service_tier("codex/work", "gpt-6.2-sol", ["priority", "ultrafast"])
-        .unwrap();
-    assert_eq!(target.native_service_tier(), Some("ultrafast"));
 }

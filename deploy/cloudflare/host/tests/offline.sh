@@ -11,8 +11,8 @@ if ! command -v "$node" >/dev/null || ! "$node" -e '
 fi
 
 if [ -z "${PLAK_TEST_BINARY:-}" ]; then
-    cargo build --locked --offline -p plakd --bin plakd --features test-support
-    PLAK_TEST_BINARY="${CARGO_TARGET_DIR:-target}/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug/plakd"
+    cargo build --locked --offline -p plak-gateway --bin plak-gateway --features test-support
+    PLAK_TEST_BINARY="${CARGO_TARGET_DIR:-target}/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug/plak-gateway"
     export PLAK_TEST_BINARY
 fi
 exec "$node" --test "$(dirname -- "$0")/gateway.test.mjs"

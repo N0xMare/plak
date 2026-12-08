@@ -4,15 +4,11 @@
 use crate::hosted::cloud::sql::{self as hosted, Bind as Parameter};
 
 mod hosted_rows;
-#[cfg(not(target_arch = "wasm32"))]
-mod native;
 pub(crate) use hosted_rows::{CHUNK_SCHEMA, HostedRows};
 
 #[derive(Debug)]
 pub enum Error {
     NoRows,
-    #[cfg(not(target_arch = "wasm32"))]
-    Native(rusqlite::Error),
     Shape,
     Hosted(hosted::Error),
 }
@@ -25,9 +21,6 @@ impl From<hosted::Error> for Error {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use rusqlite::types::Type;
-#[cfg(target_arch = "wasm32")]
 pub(crate) enum Type {
     Text,
     Integer,
@@ -35,31 +28,13 @@ pub(crate) enum Type {
 }
 
 pub(crate) fn invalid_column(index: usize, column: &str, kind: Type) -> Error {
-    #[cfg(not(target_arch = "wasm32"))]
-    return Error::Native(rusqlite::Error::InvalidColumnType(
-        index,
-        column.to_owned(),
-        kind,
-    ));
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (index, column, kind);
-        Error::Shape
-    }
+    let _ = (index, column, kind);
+    Error::Shape
 }
 
 pub(crate) fn invalid_json(index: usize, error: serde_json::Error) -> Error {
-    #[cfg(not(target_arch = "wasm32"))]
-    return Error::Native(rusqlite::Error::FromSqlConversionFailure(
-        index,
-        Type::Text,
-        Box::new(error),
-    ));
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (index, error);
-        Error::Shape
-    }
+    let _ = (index, error);
+    Error::Shape
 }
 
 pub(crate) trait OptionalExtension<T> {
@@ -146,8 +121,6 @@ macro_rules! params {
 pub(crate) use params;
 
 pub(crate) enum Row<'a> {
-    #[cfg(not(target_arch = "wasm32"))]
-    Native(&'a rusqlite::Row<'a>),
     Hosted(&'a hosted::Row, &'a dyn Fn(&[u8]) -> Result<String>),
 }
 
@@ -165,8 +138,6 @@ pub(crate) trait Decode: Sized {
 impl Decode for String {
     fn decode(row: &Row<'_>, index: usize) -> Result<Self> {
         match row {
-            #[cfg(not(target_arch = "wasm32"))]
-            Row::Native(row) => row.get(index).map_err(Error::Native),
             Row::Hosted(row, resolve) => {
                 if let Ok(reference) = row.blob(index) {
                     resolve(reference)
@@ -181,8 +152,6 @@ impl Decode for String {
 impl Decode for i64 {
     fn decode(row: &Row<'_>, index: usize) -> Result<Self> {
         match row {
-            #[cfg(not(target_arch = "wasm32"))]
-            Row::Native(row) => row.get(index).map_err(Error::Native),
             Row::Hosted(row, _) => Ok(row.i64(index)?),
         }
     }
@@ -191,11 +160,6 @@ impl Decode for i64 {
 impl<T: Decode> Decode for Option<T> {
     fn decode(row: &Row<'_>, index: usize) -> Result<Self> {
         let null = match row {
-            #[cfg(not(target_arch = "wasm32"))]
-            Row::Native(row) => matches!(
-                row.get_ref(index).map_err(Error::Native)?,
-                rusqlite::types::ValueRef::Null
-            ),
             Row::Hosted(row, _) => row.is_null(index)?,
         };
         if null {
@@ -277,15 +241,5 @@ macro_rules! projection {
     ($($part:tt),+ $(,)?) => { concat!($(projection!(@ $part)),+) };
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-macro_rules! integer_projection {
-    ($column:literal) => {
-        $column
-    };
-}
-
-#[cfg(target_arch = "wasm32")]
 pub(crate) use crate::hosted::cloud::sql::sql_i64 as integer_projection;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use integer_projection;
 pub(crate) use projection;

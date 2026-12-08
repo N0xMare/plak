@@ -1,8 +1,5 @@
 //! Exact SQLite shape shared by the product session and agent-tree ports.
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::admission::Schema;
-
 pub(super) const COORDINATOR_PRODUCT_OBJECTS: &[&str] = &[
     "conversation_ids",
     "sessions",
@@ -22,10 +19,6 @@ pub(super) const COORDINATOR_PRODUCT_OBJECTS: &[&str] = &[
     "transcript_rows",
     "transcript_rows_call",
 ];
-
-/// The product component of the native state key.
-#[cfg(not(target_arch = "wasm32"))]
-pub const GENERATION: i64 = 40;
 
 /// Base objects in creation and fingerprint order.
 pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
@@ -234,22 +227,3 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE TABLE agent_child_archive_receipts(tree_id TEXT NOT NULL REFERENCES agent_trees(tree_id) ON DELETE CASCADE,agent_id TEXT NOT NULL,attempt_id TEXT NOT NULL,head TEXT NOT NULL,runtime_revision INTEGER NOT NULL CHECK(runtime_revision>=0),receipt_id TEXT NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(tree_id,agent_id,attempt_id,head,runtime_revision))",
     ),
 ];
-
-/// Native product descriptor without test revisions.
-#[cfg(not(target_arch = "wasm32"))]
-pub const SCHEMA: Schema = Schema {
-    noun: "product",
-    stem: "product",
-    archive: "product.sqlite3 and runtime.sqlite3 together",
-    generation: GENERATION,
-    objects: SCHEMA_OBJECTS,
-    base_fingerprint: "32fba8b7a3167067c21b98499bb42a7debb63c28ab47fdb0d7b1c0512118b35f",
-    revisions: &[],
-};
-
-/// Admission for either port of the product database.
-#[must_use]
-#[cfg(not(target_arch = "wasm32"))]
-pub fn schema() -> Schema {
-    super::test_support::schema(SCHEMA)
-}

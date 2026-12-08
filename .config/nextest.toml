@@ -1,6 +1,5 @@
-# Product core unit suites in the plakd-core lib target select test(/^hosted::/),
-# test(/^workspace::/), test(/^orchestration::/) or test(/^orchestration::store::/).
-# The tree_store and topology_resources binaries are separate integration targets.
+# Hosted actor unit suites in the plakd-core lib target select test(/^hosted::/),
+# test(/^orchestration::/) or test(/^orchestration::store::/).
 # Facade MCP and pack unit suites select test(/^mcp::/) and test(/^packs::(files|process|web)::/).
 # nextest profiles for Plak / Plakous
 #
@@ -8,10 +7,6 @@
 
 [store]
 dir = "target/nextest"
-
-# CLI contract tests serialize where they assert process-wide contract invariants.
-[test-groups]
-cli-contract-serial = { max-threads = 1 }
 
 # The four lane profiles partition the default suite:
 #   offline     parallel lane: everything not assigned to another lane
@@ -41,10 +36,6 @@ platform = 'cfg(target_os = "macos")'
 filter = 'all()'
 leak-timeout = { period = "1s", result = "pass" }
 
-[[profile.default.overrides]]
-filter = 'package(=plakd) & binary(=integration) & test(/^cli_contract::/)'
-test-group = 'cli-contract-serial'
-
 # Each store's long-turn fixture executes real nested calls.
 [[profile.default.overrides]]
 filter = 'test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_memory) | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_sqlite)'
@@ -53,10 +44,6 @@ slow-timeout = { period = "60s", terminate-after = 60 }
 [[profile.default.overrides]]
 filter = '''
 test(ledger_retirement_5000_direct_batch_calls)
-| test(crash_sweep::soak_ledger_retirement_closed_cells)
-| test(crash_sweep::soak_ledger_retirement_interrupted_batch)
-| test(crash_sweep::soak_ledger_retirement_live_child_process)
-| test(crash_sweep::soak_ledger_retirement_yielded_cell)
 '''
 slow-timeout = { period = "60s", terminate-after = 60 }
 
@@ -78,16 +65,8 @@ slow-timeout = { period = "240s", terminate-after = 2 }
 
 # The live-child retirement cuts belong to the install lane. Keep its budget
 # when a focused run uses the default profile.
-[[profile.default.overrides]]
-filter = 'test(=crash_sweep::durability_ledger_retirement_live_child_process)'
-slow-timeout = { period = "240s", terminate-after = 2 }
-
 # The root-stop test still iterates cuts and may wait for lease expiry at each.
 # Child-stop cuts are separate tests with the normal per-test watchdog.
-[[profile.default.overrides]]
-filter = 'test(a_crash_around_the_root_stop_record)'
-slow-timeout = { period = "300s", terminate-after = 2 }
-
 [profile.offline]
 # BEGIN generated offline (tools/gate/nextest_layout.py)
 default-filter = '''
@@ -99,11 +78,9 @@ not (
   | test(retention_lifetime_never_expires_a_running_job_and_uses_original_terminal_time)
   |
   test(retention_native_job_ack_keeps_running_and_consumes_terminal_once)
-  | test(operator_console_pty_wire_small_chunk_stall_keeps_stream_live_and_closes_admission)
   | test(operator_pty_signal_groups_rejects_forged_members_and_continues_valid_groups)
   | test(operator_stream_full_bulk_channel_gates_input_and_preserves_ack_sequence)
   | test(operator_stream_congested_read_gate_honors_read_deadline)
-  | test(operator_console_pty_wire_consent_takeover_disconnect_and_loss)
   | test(environment::backend::changes::tests::process_stops::)
   | test(operator_pty_exited_before_first_observation_retains_only_unreaped_anchor)
   | test(operator_pty_fast_double_fork_escape_is_not_a_descendant_containment_claim)
@@ -120,26 +97,10 @@ not (
   | test(operator_pty_setsid_escape_is_termination_unknown_even_after_master_hangup)
   | test(operator_pty_detached_terminal_alone_prevents_daemon_idle_exit)
   | test(operator_pty_wire_and_home_local_have_no_agent_jobs_or_lines)
-  | test(await_claim_waits_for_an_unclaimed_child_to_exit)
   |
   test(foreground_awake_clock_excludes_suspend_then_expires_once)
   |
   test(a_daemon_exits_when_its_endpoint_disappears_or_is_replaced)
-  |
-  test(a_committed_reopen_joins_a_late_idle_quit_before_opening)
-  |
-  test(a_reopen_ack_timeout_cancels_the_fence_and_keeps_the_actor)
-  |
-  test(a_reload_signal_without_web_keeps_serving)
-  | test(a_reload_signal_during_runner_startup_is_retained)
-  |
-  test(an_unattached_stop_stops_a_busy_root_and_live_children)
-  |
-  test(host_binding_requests_preserve_history_without_another_paid_turn)
-  | test(host_plain_attach_reopens_after_a_failed_placement_is_fixed)
-  |
-  test(a_dormant_directory_stop_never_opens_or_dispatches_its_continuation)
-  | test(ui_reload_preserves_a_live_session_socket_and_rejects_an_invalid_replacement)
   | test(=foreground_owner_lease_expiry_stops_without_a_successor)
   | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_memory)
   | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_sqlite)
@@ -147,38 +108,19 @@ not (
   | test(ledger_retirement_nested_refusal_cell_finishes_and_next_cell_succeeds)
   | test(explicit_leftover_disown_is_released_and_reopen_is_read_only)
   | test(dropping_the_last_pooled_hyper_h1_client_closes_its_socket)
-  | test(jj_cli_doctor_kills_hanging_process_group_at_the_deadline)
-  | test(lookup_progress_does_not_wait_for_cli_stderr_lock)
   | test(a_stuck_worker_request_is_killed_and_reported_as_session_loss)
   | test(a_stuck_worker_request_after_nested_reply_is_killed)
   | test(real_python_sdk_driver_foreground_stop)
-  | test(product_runtime_e2e_tests::)
-  | test(product_compaction_runtime_e2e_tests::)
-  | test(real_composition_jsonl_quit_releases_nested_process_and_reopens_exactly)
-  | test(real_promoted_jsonl_quit_stops_its_job_and_reopens_exactly)
-  | test(real_process_jsonl_quit_releases_and_resumes_exact_session)
-  | test(a_busy_turn_takes_an_intent_without_waiting_for_the_coalesce_tick)
-  | test(a_busy_turn_rereads_allowances_only_while_the_usage_tab_is_open)
-  | test(interactive_exit_batches_real_root_and_child_leases_without_settling)
-  | test(thinking_settle_tests::)
-  | test(quit_projection_stages_share_the_original_deadline)
-  | test(escalated_quit_records_the_stopped_job_when_projection_stalls)
-  | test(interactive_observation_timeout_releases_gate_and_joins_without_masking_failure)
-  | test(failed_interactive_publication_recovers_in_place_on_the_next_prompt)
-  | test(deferred_startup_never_claims_attachment_before_failed_open_falls_back)
   | test(exec_command_with_zero_yield_returns_the_joined_output)
   | test(leftover_jobs_leader_exit_wakes_an_already_held_quiet_poll)
   | test(leftover_jobs_unreaped_leader_pins_the_owned_group)
   | test(leftover_jobs_disowned_writer_keeps_pipe_and_spools_until_eof)
   | test(leftover_jobs_budget_promotion_converts_and_wait_reports_leader_exit)
   | test(leftover_jobs_pty_output_after_leader_exit_is_platform_specific)
-  | test(leftover_jobs_unredirected_http_writer_survives_run_exit)
   | test(leftover_jobs_return_promptly_and_stop_the_live_group)
   | test(leftover_jobs_report_group_empty_and_keep_spooling)
   | test(leftover_jobs_release_and_attempt_end_stop_but_explicit_disown_does_not)
   | test(leftover_jobs_raise_leader_status_and_handle_in_every_shell_vocabulary)
-  | test(leftover_jobs_run_exits_without_waiting_and_stops_by_default)
-  | test(leftover_jobs_transfer_live_but_cold_reopen_has_no_process_authority)
   | test(host_process_bounds_live_output_and_enforces_timeout)
   | test(joined_process_pty_cancellation_and_timeout_join_the_group)
   | test(joined_process_pty_captures_output_written_immediately_before_leader_exit)
@@ -192,16 +134,7 @@ not (
   | test(slow_allowed_write_does_not_spend_response_head_budget)
   | test(asymmetric_write_and_head_timeouts_are_sequential)
   | test(cancelling_claimed_refresh_after_request_observation_restores_ready)
-  | test(completed_terminal_outcome_remains_authoritative_when_exit_was_requested)
-  | test(scheduled_compaction_failure_keeps_host_worker_alive)
-  | test(interrupt_then_quit_publishes_the_cancelled_terminal)
-  | test(quit_during_active_turn_waits_for_cancelled_terminal_projection)
-  | test(product_session_facade_create_turn_shutdown_and_reopen)
-  | test(retiring_a_live_child_advances_its_session_locator)
-  | test(a_held_lease_is_refused_as_recovery_lease_held)
   | test(lost_model_workspace_read_is_held_reissued_and_never_journaled_or_acked)
-  | test(real_session_late_start_ack_releases_after_deadline_without_redispatch)
-  | test(observation_parity_tests::)
   | test(local_browser_rejects_wrong_host_without_dispatch_and_returns_no_store)
   | test(terminal_hint_drains_more_than_one_record_batch_without_waiting)
   | test(contended_observation_does_not_block_the_async_worker)
@@ -211,15 +144,11 @@ not (
   | test(process_session_executor_rejects_stale_poll_cursor_as_model_failure)
   | test(host_cancel_and_future_drop_join_the_owned_process_group)
   | test(joined_process_sessions_join_cancelled_group)
-  | test(a_slow_jsonl_reader_does_not_make_the_writer_fail_the_stream)
-  | test(unread_mail_yields_are_bounded_within_one_tool_batch)
   | test(terminate_contention_is_bounded_and_preserves_correlated_owner)
   | test(join_all_handles_free_children_and_retains_contended_child_for_retry)
   | test(running_children_still_count_against_the_session_limit)
   | test(the_session_limit_fits_a_256_descriptor_soft_limit)
   | test(an_unknown_group_scan_does_not_publish_leftover_job_evidence)
-  | test(isolated_jsonl_startups_and_reopens_preserve_product_revision)
-  | test(isolated_idle_jsonl_quits_and_reopens_preserve_product_revision)
   | test(expired_commit_and_stalled_callback_writer_are_fail_closed_and_bounded)
   | test(last_handle_drop_is_bounded_when_the_writer_is_stalled)
   | test(executor_drop_does_not_wait_out_spawn_blocking)
@@ -234,162 +163,33 @@ not (
   | test(a_refusal_raised_before_any_spawn_reaches_the_model_as_a_tool_failure)
   | test(sixty_fifth_running_start_is_refused_before_spawn)
   | test(host_capacity_refuses_the_129th_start_across_services_before_spawn)
-  | test(sweep_shapes_without_core_view_pilots_obey_both_sqlite_laws)
-  | test(the_idle_wait_wakes_on_an_intent_and_not_before)
   | test(host_service_ignoring_sigterm_is_killed_after_the_grace)
   | test(an_exited_session_reports_its_joined_status_while_active_and_after_retirement)
   | test(codex_observations_accumulate_one_bound_and_resume_exactly)
   | test(the_whole_fetch_deadline_bounds_a_stalled_peer)
-  | test(deadline_bounds_the_wait_behind_an_in_flight_fetch)
-  | test(disconnected_control_plane_abandons_unsettled_cancel_within_quit_budget)
-  | test(disconnected_control_plane_keeps_a_settled_interrupted_terminal)
-  | test(ordinary_quit_abandons_unsettled_cancel_and_reopens_the_projected_head)
-  | test(ordinary_quit_keeps_a_settled_interrupted_terminal_and_publishes_locator)
-  | test(ordinary_quit_with_settled_cancel_reports_a_stuck_child_release)
-  | test(process_exit_quit_with_settled_cancel_reports_a_stuck_child_release)
-  | test(quit_grace_abandons_unsettled_cancel_and_reopens_the_projected_head)
-  | test(quit_grace_keeps_a_settled_interrupted_terminal_and_publishes_locator)
-  | test(a_recycling_waiter_is_an_owner_that_recovery_never_waits_on)
-  | test(user_stop_grants_the_term_grace_without_blocking_the_caller)
-  | test(jj_cli_doctor_bounds_output_wait_after_leader_exit)
-  | test(offline_e2e::durability::))
-| (test(host_skeleton::runner::placement::durability::)
-  |
-  test(host_skeleton::root_wake::)
-  |
-  test(service::delegation::tests::loss::)
-  |
-  test(operator_host_loss_sigkill_cuts_retain_pins_and_first_bind_waits_for_proof)
+  | test(deadline_bounds_the_wait_behind_an_in_flight_fetch))
+| (test(service::delegation::tests::loss::)
   | test(operator_runner_loss_with_a_real_orphaned_shell_reports_lost_not_dead)
   | test(operator_runner_loss_pid_reuse_never_authorizes_a_signal)
   | test(operator_runner_loss_sigkill_does_not_recover_or_recreate_shell)
-  | test(host_skeleton::revision_cuts::)
-  | test(web_endpoint::lifecycle::)
-  | test(host_skeleton::continuation_identity::)
-  |
-  test(console_publication_process_loss_is_old_or_complete_new)
-  |
-  test(host_skeleton::runner::foreground::)
-  | test(host_skeleton::runner::hold::)
-  | test(host_skeleton::runner::pending_stop::)
-  |
-  test(host_binding_request_crash_cuts_keep_one_owner_and_never_redispatch)
-  | test(lifecycle_commit_crash_cuts_reopen_exactly_before_or_after)
-  | test(lifecycle_deletion_crash_cuts_finish_without_recovery_or_cascade)
-  | test(wire_host_restart::)
-  | test(released_leftover_terminal_recording_sigkill_cuts_preserve_no_signal_authority)
   | test(endpoint_fallback_receipt_cuts_recover_the_same_unpaid_target)
-  | test(approval_resume::)
-  | test(account_continue_crash_cuts::)
-  | test(spawn_account_receipt_replays_after_relaunch)
-  | test(in_place_recovery_drives_a_retained_approval_after_owner_loss)
-  | test(session_switch_drives_a_retained_approval_without_idle_or_ready)
-  | test(crash_sweep::soak_ledger_retirement_closed_cells)
-  | test(crash_sweep::soak_ledger_retirement_interrupted_batch)
-  | test(crash_sweep::soak_ledger_retirement_live_child_process)
-  | test(crash_sweep::soak_ledger_retirement_yielded_cell)
-  | test(host_crash_cuts_of_create_materialize_and_release_recover)
-  | test(host_crash_sigkill_mid_handoff_continues_each_handed_off_turn_once)
-  | test(host_crash_cuts_of_the_start_scan_continue_once_or_hold)
-  | test(=host_skeleton::runner::host_crash_mid_readopt_converges_after_every_transfer_boundary)
-  | test(=host_skeleton::runner::a_foreground_host_cut_stops_at_transfer_and_records_unknown_once)
-  | test(=host_skeleton::runner::a_runner_restart_leaves_an_unpromoted_call_unknown_without_restarting_it)
-  | test(=host_skeleton::runner::host_crash_mid_stop_finishes_the_recorded_stop_once_after_retransfer)
-  | test(=host_skeleton::runner::host_crash_mid_child_stop_finishes_the_recorded_intent_once)
-  | test(=host_skeleton::runner::runner_job_survives_host_loss_and_is_readopted_before_attach)
-  | test(=host_skeleton::runner::host_handoff_keeps_jobs_and_continues_the_busy_turn_once)
-  | test(=host_skeleton::runner::an_idle_handoff_does_not_resurrect_a_previously_cancelled_root)
-  | test(=host_skeleton::runner::an_embedded_open_refuses_an_idle_root_with_a_daemon_child_job)
-  | test(=host_skeleton::runner::an_embedded_open_refuses_a_busy_root_with_a_daemon_child_job)
-  | test(=host_skeleton::runner::recovery::a_startup_stop_never_takes_a_line_the_sweep_did_not_readopt)
-  | test(=host_skeleton::runner::recovery::an_embedded_open_refuses_a_daemon_held_line_without_recording_a_terminal)
-  | test(=host_skeleton::runner::recovery::a_lost_daemon_is_redialed_while_the_host_serves)
-  | test(=host_skeleton::runner::recovery::journal::startup_acknowledges_answered_keys_and_empties_its_journal)
-  | test(=host_skeleton::runner::recovery::journal::a_recorded_stop_of_a_predecessor_never_dispatches_on_its_successor_head)
-  | test(=host_skeleton::runner::recovery::restored::a_sigterm_during_a_restored_admitted_turn_records_its_own_handoff)
-  | test(=host_skeleton::runner::an_old_stop_never_stops_a_job_of_a_later_admitted_turn)
-  | test(host_crash_cuts_of_a_busy_release_lose_no_answered_turn)
-  | test(host_skeleton::crash::compaction_queue::)
-  | test(host_crash_cuts_of_a_custody_release_hand_the_tree_to_the_next_host)
-  | test(actual_host_sigkill_relaunch_matrix_uses_real_handlers_and_reconcilers)
-  | test(account_continue_sigkill_cuts_reopen_without_resubmitting)
-  | test(host_creation_commit_crash_cuts_replay_only_durable_facts)
-  | test(product_carry_cuts_relaunch_to_one_successor_at_the_line_head)
-  | test(switch_cuts_reconcile_onto_one_line_head)
-  | test(a_switch_cut_after_publication_reopens_onto_the_settled_successor)
-  | test(child_sigkill_wake_and_mid_turn_recover_once_without_redispatch)
-  | test(an_owed_childs_restored_tool_batch_is_abandoned_with_its_owners_cause)
-  | test(child_retirement_sigkill_cuts_recover_closed_once_without_redispatch)
-  | test(finished_child_retirement_sigkill_cuts_preserve_the_result_and_parent)
-  | test(root_startup_rejoins_certified_decision_once_and_settles_waits)
-  | test(operator_recover_waits_for_a_still_held_child_lease)
-  | test(owner_reopen_polls_a_reinstated_lease_with_a_new_operation_id)
-  | test(child_wake_admitted_before_dispatch_is_abandoned_without_duplicate_admission)
-  | test(gc_after_a_compaction_cut_before_projection_prunes_at_the_compacted_head)
   | test(working_prune_waits_out_a_compaction_between_identity_and_receipt)
   | test(sqlite_paid_compaction_sigkill_reopens_exactly_once)
   | test(sqlite_no_locator_paid_compaction_sigkill_is_never_redispatched)
   | test(complete_run_is_one_exact_new_state_and_probe_is_inert)
   | test(every_runtime_commit_cut_reopens_without_redispatch)
-  | test(live_fork_refresh_crash_cuts_reconcile_only_exact_git_states)
   | test(=sessions::store::sqlite::tests::bounded_async_sigkill_campaign_accepts_only_exact_old_or_new_commit)
   | test(=sessions::store::sqlite::gc_tests::sigkill_gc_cuts_preserve_queue_counters_and_oracle)
   | test(=sessions::store::sqlite::tests::epochs::sigkill_bootstrap_and_first_epoch_publication_keep_exact_authority)
   | test(=sessions::store::sqlite::tests::epochs::sigkill_additive_admission_revision_preserves_the_current_store)
-  | test(jsonl_face_cut_before_the_turn_reopens_exactly)
-  | test(jsonl_face_cut_inside_the_model_request_is_abandoned_with_the_billing_note)
-  | test(jsonl_face_cut_inside_a_running_tool_is_abandoned_with_the_workspace_note)
-  | test(jsonl_face_cut_after_the_answer_reopens_exactly)
-  | test(jsonl_face_cut_inside_an_approval_is_asked_again_on_reopen)
   | test(runner_killed_mid_job_restarts_with_its_owner_floor)
   | test(host_killed_mid_call_is_recovered_and_readopted_by_its_host_id)
   | test(host_crash_with_a_sibling_connected_orphans_only_its_lines)
   | test(runner_restart_sibling_races_floor_owner)
   | test(crash_after_takeover_before_transfer)
-  | test(a_returning_host_readopts_its_line_under_a_lease_only_head)
-  | test(a_runner_daemon_pairs_bridges_lists_and_exits_idle)
-  | test(cross_runner_fork_stages)
-  | test(mcp_on_a_runner_runs_there_and_restarts_after_the_runner_does)
-  | test(mcp_on_a_runner_ends_with_its_host)
   | test(gateway::durability::)
   | test(subscriptions::custody::tests::durability::))
-| ((test(host_skeleton::restart::))
-| (test(host_skeleton::predecessor::))
-| (test(crash_sweep::durability_ledger_retirement_closed_cells)
-| test(crash_sweep::durability_ledger_retirement_live_child_process)
-| test(crash_sweep::durability_ledger_retirement_yielded_cell)
-| test(crash_sweep::durability_ledger_retirement_interrupted_batch))
-| (test(=crash_sweep::durability_subset)
-| test(=crash_sweep::durability_twin_pilots))
-| (test(image_residency_crash_cuts_recover_without_redispatch))
-| (test(=host_skeleton::runner::a_childs_daemon_job_survives_host_loss_and_handoff)
-| test(=host_skeleton::runner::recovery::a_broken_daemon_blocks_local_placement_without_terminating_the_host)
-| test(=host_skeleton::runner::recovery::a_transient_daemon_failure_keeps_the_redial_bound)
-| test(=host_skeleton::runner::recovery::a_refusing_obsolete_daemon_does_not_block_host_startup)
-| test(=host_skeleton::runner::recovery::a_slow_user_manager_is_started_once_without_a_detached_fallback)
-| test(=host_skeleton::runner::recovery::detached_daemon_and_piped_job_do_not_ignore_interrupt_or_quit)
-| test(=host_skeleton::runner::recovery::a_busy_roots_child_job_survives_attach_after_host_loss))
-| (test(wire_host_restart_switch::))
-| (test(an_auto_started_host_exits_after_its_idle_window_but_a_foreground_host_persists)
-| test(a_log_lock_without_a_host_retries_past_the_discovery_window)
-| test(bridge_refusal_startup_timeout_and_stopping_are_distinct))
-| (test(operator_host_same_instance_inventory_repins_a_live_terminal_and_residency)
-| test(operator_host_acknowledged_unbound_loss_waits_for_deadline_and_resets_on_rebind)
-| test(operator_host_acknowledged_removed_runner_releases_pin_without_claiming_cleanup)
-| test(operator_host_inventory_import_ignores_receipt_fence_exhaustion)
-| test(operator_host_shutdown_cleans_healthy_runner_while_another_operation_stalls)
-| test(operator_host_renewal_keeps_controller_and_unreachable_close_keeps_pin)
-| test(operator_host_operation_locks_isolate_runners_and_principal_namespaces)
-| test(operator_host_runner_restart_retains_surviving_memory_pins_without_global_barrier)
-| test(operator_host_controller_principal_fences_disconnect_reattach_and_shutdown_join)
-| test(operator_host_same_generation_reconciliation_fences_old_stream_before_input)
-| test(operator_console_four_terminals_typing_tree_and_overrun_keep_connection_alive))
-| (test(lifecycle_keepalive_scan_survives_expiry_and_refuses_renewal_loss)
-| test(lifecycle_archive_refuses_running_process_without_a_turn)
-| test(lifecycle_archive_refuses_expired_working_root_and_finished_child)
-| test(lifecycle_archive_refuses_expired_working_finished_child)
-| test(lifecycle_renewal_loss_before_metadata_write_and_during_commit_refuses))
-| (test(placement_hold_cut_)))
+| ((test(placement_hold_cut_)))
 )
 '''
 # END generated offline
@@ -405,11 +205,9 @@ default-filter = '''
   | test(retention_lifetime_never_expires_a_running_job_and_uses_original_terminal_time)
   |
   test(retention_native_job_ack_keeps_running_and_consumes_terminal_once)
-  | test(operator_console_pty_wire_small_chunk_stall_keeps_stream_live_and_closes_admission)
   | test(operator_pty_signal_groups_rejects_forged_members_and_continues_valid_groups)
   | test(operator_stream_full_bulk_channel_gates_input_and_preserves_ack_sequence)
   | test(operator_stream_congested_read_gate_honors_read_deadline)
-  | test(operator_console_pty_wire_consent_takeover_disconnect_and_loss)
   | test(environment::backend::changes::tests::process_stops::)
   | test(operator_pty_exited_before_first_observation_retains_only_unreaped_anchor)
   | test(operator_pty_fast_double_fork_escape_is_not_a_descendant_containment_claim)
@@ -426,26 +224,10 @@ default-filter = '''
   | test(operator_pty_setsid_escape_is_termination_unknown_even_after_master_hangup)
   | test(operator_pty_detached_terminal_alone_prevents_daemon_idle_exit)
   | test(operator_pty_wire_and_home_local_have_no_agent_jobs_or_lines)
-  | test(await_claim_waits_for_an_unclaimed_child_to_exit)
   |
   test(foreground_awake_clock_excludes_suspend_then_expires_once)
   |
   test(a_daemon_exits_when_its_endpoint_disappears_or_is_replaced)
-  |
-  test(a_committed_reopen_joins_a_late_idle_quit_before_opening)
-  |
-  test(a_reopen_ack_timeout_cancels_the_fence_and_keeps_the_actor)
-  |
-  test(a_reload_signal_without_web_keeps_serving)
-  | test(a_reload_signal_during_runner_startup_is_retained)
-  |
-  test(an_unattached_stop_stops_a_busy_root_and_live_children)
-  |
-  test(host_binding_requests_preserve_history_without_another_paid_turn)
-  | test(host_plain_attach_reopens_after_a_failed_placement_is_fixed)
-  |
-  test(a_dormant_directory_stop_never_opens_or_dispatches_its_continuation)
-  | test(ui_reload_preserves_a_live_session_socket_and_rejects_an_invalid_replacement)
   | test(=foreground_owner_lease_expiry_stops_without_a_successor)
   | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_memory)
   | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_sqlite)
@@ -453,38 +235,19 @@ default-filter = '''
   | test(ledger_retirement_nested_refusal_cell_finishes_and_next_cell_succeeds)
   | test(explicit_leftover_disown_is_released_and_reopen_is_read_only)
   | test(dropping_the_last_pooled_hyper_h1_client_closes_its_socket)
-  | test(jj_cli_doctor_kills_hanging_process_group_at_the_deadline)
-  | test(lookup_progress_does_not_wait_for_cli_stderr_lock)
   | test(a_stuck_worker_request_is_killed_and_reported_as_session_loss)
   | test(a_stuck_worker_request_after_nested_reply_is_killed)
   | test(real_python_sdk_driver_foreground_stop)
-  | test(product_runtime_e2e_tests::)
-  | test(product_compaction_runtime_e2e_tests::)
-  | test(real_composition_jsonl_quit_releases_nested_process_and_reopens_exactly)
-  | test(real_promoted_jsonl_quit_stops_its_job_and_reopens_exactly)
-  | test(real_process_jsonl_quit_releases_and_resumes_exact_session)
-  | test(a_busy_turn_takes_an_intent_without_waiting_for_the_coalesce_tick)
-  | test(a_busy_turn_rereads_allowances_only_while_the_usage_tab_is_open)
-  | test(interactive_exit_batches_real_root_and_child_leases_without_settling)
-  | test(thinking_settle_tests::)
-  | test(quit_projection_stages_share_the_original_deadline)
-  | test(escalated_quit_records_the_stopped_job_when_projection_stalls)
-  | test(interactive_observation_timeout_releases_gate_and_joins_without_masking_failure)
-  | test(failed_interactive_publication_recovers_in_place_on_the_next_prompt)
-  | test(deferred_startup_never_claims_attachment_before_failed_open_falls_back)
   | test(exec_command_with_zero_yield_returns_the_joined_output)
   | test(leftover_jobs_leader_exit_wakes_an_already_held_quiet_poll)
   | test(leftover_jobs_unreaped_leader_pins_the_owned_group)
   | test(leftover_jobs_disowned_writer_keeps_pipe_and_spools_until_eof)
   | test(leftover_jobs_budget_promotion_converts_and_wait_reports_leader_exit)
   | test(leftover_jobs_pty_output_after_leader_exit_is_platform_specific)
-  | test(leftover_jobs_unredirected_http_writer_survives_run_exit)
   | test(leftover_jobs_return_promptly_and_stop_the_live_group)
   | test(leftover_jobs_report_group_empty_and_keep_spooling)
   | test(leftover_jobs_release_and_attempt_end_stop_but_explicit_disown_does_not)
   | test(leftover_jobs_raise_leader_status_and_handle_in_every_shell_vocabulary)
-  | test(leftover_jobs_run_exits_without_waiting_and_stops_by_default)
-  | test(leftover_jobs_transfer_live_but_cold_reopen_has_no_process_authority)
   | test(host_process_bounds_live_output_and_enforces_timeout)
   | test(joined_process_pty_cancellation_and_timeout_join_the_group)
   | test(joined_process_pty_captures_output_written_immediately_before_leader_exit)
@@ -498,16 +261,7 @@ default-filter = '''
   | test(slow_allowed_write_does_not_spend_response_head_budget)
   | test(asymmetric_write_and_head_timeouts_are_sequential)
   | test(cancelling_claimed_refresh_after_request_observation_restores_ready)
-  | test(completed_terminal_outcome_remains_authoritative_when_exit_was_requested)
-  | test(scheduled_compaction_failure_keeps_host_worker_alive)
-  | test(interrupt_then_quit_publishes_the_cancelled_terminal)
-  | test(quit_during_active_turn_waits_for_cancelled_terminal_projection)
-  | test(product_session_facade_create_turn_shutdown_and_reopen)
-  | test(retiring_a_live_child_advances_its_session_locator)
-  | test(a_held_lease_is_refused_as_recovery_lease_held)
   | test(lost_model_workspace_read_is_held_reissued_and_never_journaled_or_acked)
-  | test(real_session_late_start_ack_releases_after_deadline_without_redispatch)
-  | test(observation_parity_tests::)
   | test(local_browser_rejects_wrong_host_without_dispatch_and_returns_no_store)
   | test(terminal_hint_drains_more_than_one_record_batch_without_waiting)
   | test(contended_observation_does_not_block_the_async_worker)
@@ -517,15 +271,11 @@ default-filter = '''
   | test(process_session_executor_rejects_stale_poll_cursor_as_model_failure)
   | test(host_cancel_and_future_drop_join_the_owned_process_group)
   | test(joined_process_sessions_join_cancelled_group)
-  | test(a_slow_jsonl_reader_does_not_make_the_writer_fail_the_stream)
-  | test(unread_mail_yields_are_bounded_within_one_tool_batch)
   | test(terminate_contention_is_bounded_and_preserves_correlated_owner)
   | test(join_all_handles_free_children_and_retains_contended_child_for_retry)
   | test(running_children_still_count_against_the_session_limit)
   | test(the_session_limit_fits_a_256_descriptor_soft_limit)
   | test(an_unknown_group_scan_does_not_publish_leftover_job_evidence)
-  | test(isolated_jsonl_startups_and_reopens_preserve_product_revision)
-  | test(isolated_idle_jsonl_quits_and_reopens_preserve_product_revision)
   | test(expired_commit_and_stalled_callback_writer_are_fail_closed_and_bounded)
   | test(last_handle_drop_is_bounded_when_the_writer_is_stalled)
   | test(executor_drop_does_not_wait_out_spawn_blocking)
@@ -540,25 +290,11 @@ default-filter = '''
   | test(a_refusal_raised_before_any_spawn_reaches_the_model_as_a_tool_failure)
   | test(sixty_fifth_running_start_is_refused_before_spawn)
   | test(host_capacity_refuses_the_129th_start_across_services_before_spawn)
-  | test(sweep_shapes_without_core_view_pilots_obey_both_sqlite_laws)
-  | test(the_idle_wait_wakes_on_an_intent_and_not_before)
   | test(host_service_ignoring_sigterm_is_killed_after_the_grace)
   | test(an_exited_session_reports_its_joined_status_while_active_and_after_retirement)
   | test(codex_observations_accumulate_one_bound_and_resume_exactly)
   | test(the_whole_fetch_deadline_bounds_a_stalled_peer)
   | test(deadline_bounds_the_wait_behind_an_in_flight_fetch)
-  | test(disconnected_control_plane_abandons_unsettled_cancel_within_quit_budget)
-  | test(disconnected_control_plane_keeps_a_settled_interrupted_terminal)
-  | test(ordinary_quit_abandons_unsettled_cancel_and_reopens_the_projected_head)
-  | test(ordinary_quit_keeps_a_settled_interrupted_terminal_and_publishes_locator)
-  | test(ordinary_quit_with_settled_cancel_reports_a_stuck_child_release)
-  | test(process_exit_quit_with_settled_cancel_reports_a_stuck_child_release)
-  | test(quit_grace_abandons_unsettled_cancel_and_reopens_the_projected_head)
-  | test(quit_grace_keeps_a_settled_interrupted_terminal_and_publishes_locator)
-  | test(a_recycling_waiter_is_an_owner_that_recovery_never_waits_on)
-  | test(user_stop_grants_the_term_grace_without_blocking_the_caller)
-  | test(jj_cli_doctor_bounds_output_wait_after_leader_exit)
-  | test(offline_e2e::durability::)
 '''
 
 # This is the reviewed 16-slot reference layout. The gate renders a copy for
@@ -568,216 +304,44 @@ default-filter = '''
 test-threads = 16
 slow-timeout = { period = "240s", terminate-after = 2 }
 default-filter = '''
-  test(host_skeleton::runner::placement::durability::)
-  |
-  test(host_skeleton::root_wake::)
-  |
   test(service::delegation::tests::loss::)
-  |
-  test(operator_host_loss_sigkill_cuts_retain_pins_and_first_bind_waits_for_proof)
   | test(operator_runner_loss_with_a_real_orphaned_shell_reports_lost_not_dead)
   | test(operator_runner_loss_pid_reuse_never_authorizes_a_signal)
   | test(operator_runner_loss_sigkill_does_not_recover_or_recreate_shell)
-  | test(host_skeleton::revision_cuts::)
-  | test(web_endpoint::lifecycle::)
-  | test(host_skeleton::continuation_identity::)
-  |
-  test(console_publication_process_loss_is_old_or_complete_new)
-  |
-  test(host_skeleton::runner::foreground::)
-  | test(host_skeleton::runner::hold::)
-  | test(host_skeleton::runner::pending_stop::)
-  |
-  test(host_binding_request_crash_cuts_keep_one_owner_and_never_redispatch)
-  | test(lifecycle_commit_crash_cuts_reopen_exactly_before_or_after)
-  | test(lifecycle_deletion_crash_cuts_finish_without_recovery_or_cascade)
-  | test(wire_host_restart::)
-  | test(released_leftover_terminal_recording_sigkill_cuts_preserve_no_signal_authority)
   | test(endpoint_fallback_receipt_cuts_recover_the_same_unpaid_target)
-  | test(approval_resume::)
-  | test(account_continue_crash_cuts::)
-  | test(spawn_account_receipt_replays_after_relaunch)
-  | test(in_place_recovery_drives_a_retained_approval_after_owner_loss)
-  | test(session_switch_drives_a_retained_approval_without_idle_or_ready)
-  | test(crash_sweep::soak_ledger_retirement_closed_cells)
-  | test(crash_sweep::soak_ledger_retirement_interrupted_batch)
-  | test(crash_sweep::soak_ledger_retirement_live_child_process)
-  | test(crash_sweep::soak_ledger_retirement_yielded_cell)
-  | test(host_crash_cuts_of_create_materialize_and_release_recover)
-  | test(host_crash_sigkill_mid_handoff_continues_each_handed_off_turn_once)
-  | test(host_crash_cuts_of_the_start_scan_continue_once_or_hold)
-  | test(=host_skeleton::runner::host_crash_mid_readopt_converges_after_every_transfer_boundary)
-  | test(=host_skeleton::runner::a_foreground_host_cut_stops_at_transfer_and_records_unknown_once)
-  | test(=host_skeleton::runner::a_runner_restart_leaves_an_unpromoted_call_unknown_without_restarting_it)
-  | test(=host_skeleton::runner::host_crash_mid_stop_finishes_the_recorded_stop_once_after_retransfer)
-  | test(=host_skeleton::runner::host_crash_mid_child_stop_finishes_the_recorded_intent_once)
-  | test(=host_skeleton::runner::runner_job_survives_host_loss_and_is_readopted_before_attach)
-  | test(=host_skeleton::runner::host_handoff_keeps_jobs_and_continues_the_busy_turn_once)
-  | test(=host_skeleton::runner::an_idle_handoff_does_not_resurrect_a_previously_cancelled_root)
-  | test(=host_skeleton::runner::an_embedded_open_refuses_an_idle_root_with_a_daemon_child_job)
-  | test(=host_skeleton::runner::an_embedded_open_refuses_a_busy_root_with_a_daemon_child_job)
-  | test(=host_skeleton::runner::recovery::a_startup_stop_never_takes_a_line_the_sweep_did_not_readopt)
-  | test(=host_skeleton::runner::recovery::an_embedded_open_refuses_a_daemon_held_line_without_recording_a_terminal)
-  | test(=host_skeleton::runner::recovery::a_lost_daemon_is_redialed_while_the_host_serves)
-  | test(=host_skeleton::runner::recovery::journal::startup_acknowledges_answered_keys_and_empties_its_journal)
-  | test(=host_skeleton::runner::recovery::journal::a_recorded_stop_of_a_predecessor_never_dispatches_on_its_successor_head)
-  | test(=host_skeleton::runner::recovery::restored::a_sigterm_during_a_restored_admitted_turn_records_its_own_handoff)
-  | test(=host_skeleton::runner::an_old_stop_never_stops_a_job_of_a_later_admitted_turn)
-  | test(host_crash_cuts_of_a_busy_release_lose_no_answered_turn)
-  | test(host_skeleton::crash::compaction_queue::)
-  | test(host_crash_cuts_of_a_custody_release_hand_the_tree_to_the_next_host)
-  | test(actual_host_sigkill_relaunch_matrix_uses_real_handlers_and_reconcilers)
-  | test(account_continue_sigkill_cuts_reopen_without_resubmitting)
-  | test(host_creation_commit_crash_cuts_replay_only_durable_facts)
-  | test(product_carry_cuts_relaunch_to_one_successor_at_the_line_head)
-  | test(switch_cuts_reconcile_onto_one_line_head)
-  | test(a_switch_cut_after_publication_reopens_onto_the_settled_successor)
-  | test(child_sigkill_wake_and_mid_turn_recover_once_without_redispatch)
-  | test(an_owed_childs_restored_tool_batch_is_abandoned_with_its_owners_cause)
-  | test(child_retirement_sigkill_cuts_recover_closed_once_without_redispatch)
-  | test(finished_child_retirement_sigkill_cuts_preserve_the_result_and_parent)
-  | test(root_startup_rejoins_certified_decision_once_and_settles_waits)
-  | test(operator_recover_waits_for_a_still_held_child_lease)
-  | test(owner_reopen_polls_a_reinstated_lease_with_a_new_operation_id)
-  | test(child_wake_admitted_before_dispatch_is_abandoned_without_duplicate_admission)
-  | test(gc_after_a_compaction_cut_before_projection_prunes_at_the_compacted_head)
   | test(working_prune_waits_out_a_compaction_between_identity_and_receipt)
   | test(sqlite_paid_compaction_sigkill_reopens_exactly_once)
   | test(sqlite_no_locator_paid_compaction_sigkill_is_never_redispatched)
   | test(complete_run_is_one_exact_new_state_and_probe_is_inert)
   | test(every_runtime_commit_cut_reopens_without_redispatch)
-  | test(live_fork_refresh_crash_cuts_reconcile_only_exact_git_states)
   | test(=sessions::store::sqlite::tests::bounded_async_sigkill_campaign_accepts_only_exact_old_or_new_commit)
   | test(=sessions::store::sqlite::gc_tests::sigkill_gc_cuts_preserve_queue_counters_and_oracle)
   | test(=sessions::store::sqlite::tests::epochs::sigkill_bootstrap_and_first_epoch_publication_keep_exact_authority)
   | test(=sessions::store::sqlite::tests::epochs::sigkill_additive_admission_revision_preserves_the_current_store)
-  | test(jsonl_face_cut_before_the_turn_reopens_exactly)
-  | test(jsonl_face_cut_inside_the_model_request_is_abandoned_with_the_billing_note)
-  | test(jsonl_face_cut_inside_a_running_tool_is_abandoned_with_the_workspace_note)
-  | test(jsonl_face_cut_after_the_answer_reopens_exactly)
-  | test(jsonl_face_cut_inside_an_approval_is_asked_again_on_reopen)
   | test(runner_killed_mid_job_restarts_with_its_owner_floor)
   | test(host_killed_mid_call_is_recovered_and_readopted_by_its_host_id)
   | test(host_crash_with_a_sibling_connected_orphans_only_its_lines)
   | test(runner_restart_sibling_races_floor_owner)
   | test(crash_after_takeover_before_transfer)
-  | test(a_returning_host_readopts_its_line_under_a_lease_only_head)
-  | test(a_runner_daemon_pairs_bridges_lists_and_exits_idle)
-  | test(cross_runner_fork_stages)
-  | test(mcp_on_a_runner_runs_there_and_restarts_after_the_runner_does)
-  | test(mcp_on_a_runner_ends_with_its_host)
   | test(gateway::durability::)
   | test(subscriptions::custody::tests::durability::)
 '''
-
-[[profile.durability.overrides]]
-filter = '''
-test(/::wire_host_restart::(root|child)_[0-7]$/)
-| test(=host_skeleton::crash::host_crash_cuts_of_the_start_scan_continue_once_or_hold)
-'''
-priority = 90
-threads-required = 4
 
 [profile.install]
 test-threads = 16
 slow-timeout = { period = "240s", terminate-after = 2 }
 # BEGIN generated install (tools/gate/nextest_layout.py)
 default-filter = '''
-(test(host_skeleton::restart::))
-| (test(host_skeleton::predecessor::))
-| (test(crash_sweep::durability_ledger_retirement_closed_cells)
-| test(crash_sweep::durability_ledger_retirement_live_child_process)
-| test(crash_sweep::durability_ledger_retirement_yielded_cell)
-| test(crash_sweep::durability_ledger_retirement_interrupted_batch))
-| (test(=crash_sweep::durability_subset)
-| test(=crash_sweep::durability_twin_pilots))
-| (test(image_residency_crash_cuts_recover_without_redispatch))
-| (test(=host_skeleton::runner::a_childs_daemon_job_survives_host_loss_and_handoff)
-| test(=host_skeleton::runner::recovery::a_broken_daemon_blocks_local_placement_without_terminating_the_host)
-| test(=host_skeleton::runner::recovery::a_transient_daemon_failure_keeps_the_redial_bound)
-| test(=host_skeleton::runner::recovery::a_refusing_obsolete_daemon_does_not_block_host_startup)
-| test(=host_skeleton::runner::recovery::a_slow_user_manager_is_started_once_without_a_detached_fallback)
-| test(=host_skeleton::runner::recovery::detached_daemon_and_piped_job_do_not_ignore_interrupt_or_quit)
-| test(=host_skeleton::runner::recovery::a_busy_roots_child_job_survives_attach_after_host_loss))
-| (test(wire_host_restart_switch::))
-| (test(an_auto_started_host_exits_after_its_idle_window_but_a_foreground_host_persists)
-| test(a_log_lock_without_a_host_retries_past_the_discovery_window)
-| test(bridge_refusal_startup_timeout_and_stopping_are_distinct))
-| (test(operator_host_same_instance_inventory_repins_a_live_terminal_and_residency)
-| test(operator_host_acknowledged_unbound_loss_waits_for_deadline_and_resets_on_rebind)
-| test(operator_host_acknowledged_removed_runner_releases_pin_without_claiming_cleanup)
-| test(operator_host_inventory_import_ignores_receipt_fence_exhaustion)
-| test(operator_host_shutdown_cleans_healthy_runner_while_another_operation_stalls)
-| test(operator_host_renewal_keeps_controller_and_unreachable_close_keeps_pin)
-| test(operator_host_operation_locks_isolate_runners_and_principal_namespaces)
-| test(operator_host_runner_restart_retains_surviving_memory_pins_without_global_barrier)
-| test(operator_host_controller_principal_fences_disconnect_reattach_and_shutdown_join)
-| test(operator_host_same_generation_reconciliation_fences_old_stream_before_input)
-| test(operator_console_four_terminals_typing_tree_and_overrun_keep_connection_alive))
-| (test(lifecycle_keepalive_scan_survives_expiry_and_refuses_renewal_loss)
-| test(lifecycle_archive_refuses_running_process_without_a_turn)
-| test(lifecycle_archive_refuses_expired_working_root_and_finished_child)
-| test(lifecycle_archive_refuses_expired_working_finished_child)
-| test(lifecycle_renewal_loss_before_metadata_write_and_during_commit_refuses))
-| (test(placement_hold_cut_))
+(test(placement_hold_cut_))
 '''
 
 [[profile.install.overrides]]
 filter = '''
-(test(=crash_sweep::durability_subset)
-| test(=crash_sweep::durability_twin_pilots))
-| (test(an_auto_started_host_exits_after_its_idle_window_but_a_foreground_host_persists)
-| test(a_log_lock_without_a_host_retries_past_the_discovery_window)
-| test(bridge_refusal_startup_timeout_and_stopping_are_distinct))
-| (test(operator_host_same_instance_inventory_repins_a_live_terminal_and_residency)
-| test(operator_host_acknowledged_unbound_loss_waits_for_deadline_and_resets_on_rebind)
-| test(operator_host_acknowledged_removed_runner_releases_pin_without_claiming_cleanup)
-| test(operator_host_inventory_import_ignores_receipt_fence_exhaustion)
-| test(operator_host_shutdown_cleans_healthy_runner_while_another_operation_stalls)
-| test(operator_host_renewal_keeps_controller_and_unreachable_close_keeps_pin)
-| test(operator_host_operation_locks_isolate_runners_and_principal_namespaces)
-| test(operator_host_runner_restart_retains_surviving_memory_pins_without_global_barrier)
-| test(operator_host_controller_principal_fences_disconnect_reattach_and_shutdown_join)
-| test(operator_host_same_generation_reconciliation_fences_old_stream_before_input)
-| test(operator_console_four_terminals_typing_tree_and_overrun_keep_connection_alive))
-| (test(lifecycle_keepalive_scan_survives_expiry_and_refuses_renewal_loss)
-| test(lifecycle_archive_refuses_running_process_without_a_turn)
-| test(lifecycle_archive_refuses_expired_working_root_and_finished_child)
-| test(lifecycle_archive_refuses_expired_working_finished_child)
-| test(lifecycle_renewal_loss_before_metadata_write_and_during_commit_refuses))
-| (test(placement_hold_cut_))
+(test(placement_hold_cut_))
 '''
 threads-required = "num-test-threads"
 priority = -50
 # END generated install
-
-[[profile.install.overrides]]
-filter = 'test(=crash_sweep::durability_ledger_retirement_closed_cells)'
-threads-required = "num-test-threads"
-priority = 100
-
-[[profile.install.overrides]]
-filter = 'test(image_residency_crash_cuts_recover_without_redispatch)'
-threads-required = "num-test-threads"
-priority = -50
-
-[[profile.install.overrides]]
-filter = 'test(/^crash_sweep::durability_ledger_retirement_/)'
-threads-required = 4
-priority = 95
-
-[[profile.install.overrides]]
-filter = '''
-test(/::wire_host_restart_switch::(root|child)_[0-7]$/)
-| test(=host_skeleton::runner::recovery::a_transient_daemon_failure_keeps_the_redial_bound)
-| test(=host_skeleton::runner::recovery::a_busy_roots_child_job_survives_attach_after_host_loss)
-'''
-priority = 90
-threads-required = 4
-
-[[profile.default.overrides]]
-filter = 'test(wire_host_restart)'
-slow-timeout = { period = "600s", terminate-after = 2 }
 
 # Per-test timing: each lane writes target/nextest/<profile>/junit.xml
 # (gitignored). `just dev test-timing` summarizes them; nothing gates on it.

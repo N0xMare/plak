@@ -63,13 +63,6 @@ class MacSensitiveTests(unittest.TestCase):
             write("platform_arch.rs", "let arch = std::env::consts::ARCH;\n")
             write("tests/harnesses/offline-crash/driver.rs", "fn fixture() {}\n")
             supervision = [
-                "bin/plakd/src/commands/runner/local/start.rs",
-                "bin/plakd/src/gateway/continuity_tests.rs",
-                "bin/plakd/src/host/child_shutdown.rs",
-                "bin/plakd/src/signals/tests.rs",
-                "bin/plakd/src/terminal_application.rs",
-                "bin/plakd/src/terminal_registry/tests/loss.rs",
-                "bin/plakd/src/test_hooks/image.rs",
                 "crates/core/tools/src/environment/backend/changes/process.rs",
                 "crates/core/tools/src/environment/backend/owned_child.rs",
                 "crates/core/tools/src/environment/backend/process/cleanup/reaper.rs",

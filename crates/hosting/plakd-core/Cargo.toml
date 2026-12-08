@@ -1,7 +1,7 @@
 [package]
 name = "plakd-core"
 publish = false
-description = "Internal workspace, orchestration, and hosted coordinator for plakd"
+description = "Hosted actor host: Home, Tree, Line and runner-link objects and their shared tree store"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -34,52 +34,22 @@ sha2.workspace = true
 uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-plakd-accounts = { workspace = true, features = ["usage"] }
-plakous = { workspace = true, features = [
-    "anthropic", "auth", "claude", "codex", "composition", "composition-python",
-    "gateway", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner", "sessions-sqlite",
-    "web-fetch", "xai",
-] }
-plakous-image = { workspace = true, features = ["normalize"] }
-plakd-runner.workspace = true
-plakd-gateway.workspace = true
-nix = { workspace = true, features = ["signal"] }
-rusqlite = { workspace = true, features = ["backup", "hooks"] }
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "system", "termios", "time"] }
-url.workspace = true
-tracing = { workspace = true }
-sha2.workspace = true
-shell-words = "1.1"
-toml.workspace = true
-subtle.workspace = true
-getrandom.workspace = true
-zeroize.workspace = true
-tempfile = { workspace = true }
-time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util = { workspace = true, features = ["rt"] }
 futures-util = { workspace = true, features = ["std"] }
-uuid = { workspace = true, features = ["v4", "v7"] }
+plakous = { workspace = true, features = ["anthropic", "openai", "openrouter", "runner-protocol", "sessions-sqlite", "store", "xai"] }
+rusqlite.workspace = true
+sha2.workspace = true
+uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-plakd-runner = { workspace = true, features = ["test-support"] }
-tokio = { workspace = true, features = ["test-util"] }
-plakous = { workspace = true, features = ["test-support"] }
+plakous = { workspace = true, features = ["runner", "test-support"] }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
-plakous-providers = { workspace = true, features = ["anthropic", "anthropic-test-clock", "chat-completions", "messages", "openai", "openrouter", "openrouter-test-clock", "responses", "transport"] }
-plakous-model.workspace = true
-plakous-tools.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
-rustls = { workspace = true, features = ["ring", "std", "tls12"] }
-tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
-portable-pty.workspace = true
 proptest = { workspace = true, features = ["std"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [features]
-maintainer = []
-test-support = ["plakous/test-support", "plakous-host-protocol/test-support", "plakd-runner/test-support"]
+test-support = ["plakous/test-support", "plakous-host-protocol/test-support"]
 
 [lints]
 workspace = true

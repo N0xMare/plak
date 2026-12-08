@@ -1,4 +1,5 @@
-//! Internal runtime and workspace assembly for the Plak product.
+//! The hosted actor host shared by the Cloudflare and self-hosted `workerd`
+//! deployments: object protocol, Home, Tree and Line actors, and the tree store.
 //!
 //! This published-internal crate has no supported Rust API.
 
@@ -33,5 +34,3 @@
 
 pub mod hosted;
 pub mod orchestration;
-#[cfg(not(target_arch = "wasm32"))]
-pub use plakd_runner::workspace;

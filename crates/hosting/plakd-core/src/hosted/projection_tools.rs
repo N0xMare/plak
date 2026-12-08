@@ -173,23 +173,6 @@ fn process_action_label(label: &str, completed: bool) -> &'static str {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn process_action_subject(label: &str, subject: &str, completed: bool) -> String {
-    let verb = process_action_label(label, completed);
-    if verb.is_empty() {
-        return subject.to_owned();
-    }
-    let subject = if subject.is_empty() {
-        "(unknown)"
-    } else {
-        subject
-    };
-    format!(
-        "{verb} {}",
-        crate::hosted::sessions::bound_subject_to(subject, 240 - verb.len() - 1)
-    )
-}
-
 /// One §5.2 collapsed header subject, built from the tool's own arguments.
 ///
 /// The header formats are normative: `Run {command}`, `Read {path} ({a}-{b})`,

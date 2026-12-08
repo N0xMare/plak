@@ -98,10 +98,6 @@ class BuildPlakTests(unittest.TestCase):
                     self.assertIn("linked worktree", result.stderr)
 
     def test_product_build_builds_only_plakd(self) -> None:
-        import tomllib
-
-        manifest = tomllib.loads((ROOT / "Cargo.toml").read_text())
-        self.assertEqual(manifest["workspace"]["default-members"], ["bin/plakd"])
         source = (ROOT / "tools/build/build-plakd.sh").read_text()
         builds = [line for line in source.splitlines() if line.startswith("cargo build ")]
         self.assertEqual(len(builds), 1)

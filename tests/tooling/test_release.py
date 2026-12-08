@@ -410,12 +410,8 @@ class ReleaseTarballTests(unittest.TestCase):
             self.assertNotIn("--no-default-features", command)
 
 
-def _jj_or_gix(name: str) -> bool:
-    return name == "jj" or name.startswith("jj-") or name == "gix" or name.startswith("gix-")
-
-
 class ReleaseClosureTests(unittest.TestCase):
-    """The git-only release closure matches `cargo tree` and omits jj and gix."""
+    """Published package lists omit fixture data and keep the facade notices."""
 
     def test_package_lists_exclude_fixture_data_and_keep_facade_notices(self) -> None:
         def files(package):
@@ -437,7 +433,6 @@ class ReleaseClosureTests(unittest.TestCase):
             )
 
         for package, fixture in (
-            ("plakd-core", "src/hosted/agent/fixtures/codex-reference-catalog.json"),
             ("plakous-providers", "src/gateway/protocol/pinned/v1.jsonl"),
             ("plakous-runner", "src/protocol/pinned/v10.jsonl"),
             ("plakous-tools", "src/environment/backend/changes/pinned/v10.jsonl"),
@@ -445,71 +440,12 @@ class ReleaseClosureTests(unittest.TestCase):
                 "plakous-agent",
                 "src/runtime/durable/tests/pending_decisions/base_files_descriptions.json",
             ),
-            ("plakd", "src/carry/history/trace-v1-blocks.json"),
         ):
             self.assertNotIn(fixture, files(package), package)
         facade = files("plakous")
         self.assertTrue(
             {"NOTICE", "vendor/codex-prompt/LICENSE", "vendor/codex-prompt/NOTICE"} <= facade
         )
-
-    def test_both_targets_match_cargo_tree_without_jj_or_gix(self) -> None:
-        for triple in (DARWIN, LINUX):
-            with self.subTest(triple=triple):
-                metadata = json.loads(
-                    subprocess.check_output(
-                        [
-                            "cargo",
-                            "metadata",
-                            "--locked",
-                            "--offline",
-                            "--format-version=1",
-                            "--filter-platform",
-                            triple,
-                        ],
-                        cwd=ROOT,
-                    )
-                )
-                linked = release_tarball.release_closure(triple)
-                listed = release_tarball.third_party(metadata, linked)
-                names = [package["name"] for package in listed]
-                self.assertEqual(names, sorted(names))
-                forbidden = [name for name in names if _jj_or_gix(name)]
-                self.assertEqual(forbidden, [])
-                unified = release_tarball.third_party(metadata)
-                unified_names = {package["name"] for package in unified}
-                self.assertEqual([name for name in unified_names if _jj_or_gix(name)], [])
-                self.assertLessEqual(
-                    {(package["name"], package["version"]) for package in listed},
-                    {(package["name"], package["version"]) for package in unified},
-                )
-                members = set(metadata["workspace_members"])
-                workspace = pathlib.Path(metadata["workspace_root"])
-                vendor_root = workspace / "crates/plakous/vendor"
-                by_key = {
-                    (package["name"], package["version"]): package
-                    for package in metadata["packages"]
-                }
-                expected = set()
-                for key in linked:
-                    package = by_key[key]
-                    directory = pathlib.Path(package["manifest_path"]).parent
-                    vendored = vendor_root in directory.parents
-                    if package["id"] not in members or vendored or package["name"] == "plakous":
-                        expected.add(key)
-                self.assertEqual(
-                    {(package["name"], package["version"]) for package in listed}, expected
-                )
-                self.assertIn("plakous-codex-code-mode-protocol", names)
-                self.assertIn("micro-monty", names)
-                python = next(package for package in listed if package["name"] == "micro-monty")
-                self.assertEqual(python["license"], "MIT AND PSF-2.0 AND Unicode-3.0")
-                self.assertIn(
-                    "THIRD_PARTY.md", {path.name for path in release_tarball.license_files(python)}
-                )
-                # pack() adds these full license texts beside micro-monty's own.
-                for name in ("NOTICE", "LICENSE-PSF-2.0", "LICENSE-Unicode-3.0"):
-                    self.assertTrue((release_tarball.PYTHON_NOTICE_DIR / name).is_file(), name)
 
 
 class InstallScriptTests(unittest.TestCase):

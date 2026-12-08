@@ -257,13 +257,6 @@ impl HostPauseCause {
     // diagnostic for a command, not a new pause or continuation record kind.
     const ROOT_PREPARATION_REFUSAL: &str = "root continuation could not be prepared: ";
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn root_preparation_refusal(command: &str) -> Self {
-        Self::UnrecordedRefusal {
-            reason: format!("{}{command}", Self::ROOT_PREPARATION_REFUSAL),
-        }
-    }
-
     /// The root continuation named by a preparation-refusal diagnostic.
     #[must_use]
     pub fn root_preparation_refusal_command(&self) -> Option<&str> {

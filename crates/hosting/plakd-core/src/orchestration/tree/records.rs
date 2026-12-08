@@ -1,11 +1,6 @@
 use plakous_host_protocol::selection::CompositionSelection;
 
 use super::lineage::{NodeLineId, NodePlacement};
-#[cfg(not(target_arch = "wasm32"))]
-use super::{
-    AdoptOutcome, BTreeMap, InterruptCause, LossContinuationState, RefreshReport,
-    SpawnAgentRequest, TopologyError, WaitingOn,
-};
 use super::{
     AttemptId, AttemptStatus, BTreeSet, CandidateId, Deserialize, MessagePriority, MessagePurpose,
     NodeStatus, PathBuf, Serialize, SpawnIdentity, SubmitNudgeBudget, TemplateName, Tier,
@@ -454,27 +449,6 @@ pub struct WorkspaceReceipt {
     pub base: Option<String>,
 }
 
-/// What `send_agent_message` returns: the id to reply against, and what the
-/// message did to the recipient's turn.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SendMessageOutput {
-    /// Explicit recovery consent never claims that uncertain workspace effects did not run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_warning: Option<String>,
-    /// Automatic catch-up before a follow-up; omitted for unchanged/ineligible copies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refresh: Option<RefreshReport>,
-    /// The accepted message's durable id; a reply cites it as `in_reply_to`.
-    pub message_id: String,
-    /// Whether it started, steered, or queued behind the recipient's turn.
-    pub disposition: MailDisposition,
-    /// Set when this follow-up recompiled provider configuration onto the
-    /// current catalog at the child's quiescent checkpoint. Not failover.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub configuration_notice: Option<String>,
-}
-
 /// One inbox row of `list_agents`. A caller with no session
 /// delivery — the root, or a hub between turns — reads mail only here, so the
 /// row carries a bounded `body`; a host-authored `result` additionally carries
@@ -504,22 +478,6 @@ pub struct InboxMail {
     /// `result` envelope: the candidate the attempt sealed, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate: Option<String>,
-}
-
-/// What `list_agents` returns: the caller's subtree as projected rows, plus
-/// its own inbox.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct ListAgentsOutput {
-    /// The tree revision these rows were read at; it advances on every
-    /// mutation, so a caller can tell a stale projection from a fresh one.
-    pub revision: u64,
-    /// One projected row per node the caller may see, in preorder.
-    pub agents: Vec<serde_json::Value>,
-    /// Messages addressed to the caller. Parents need `message_id` here to
-    /// send `purpose=reply` (`in_reply_to`). `list_agents` does not otherwise
-    /// project the mailbox.
-    pub inbox: Vec<InboxMail>,
 }
 
 /// What settling retained await receipts against canonical commit evidence
@@ -552,51 +510,6 @@ pub enum WaitWakeReason {
     Timeout,
 }
 
-/// One settled (or still-running) agent as `wait_agent` reports it: the only
-/// channel through which a spawner reads a delegated result.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct WaitAgentRow {
-    /// The agent this row is about.
-    pub agent_id: String,
-    /// Its node status.
-    pub status: NodeStatus,
-    /// The attempt the row reports, when the node has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attempt_id: Option<AttemptId>,
-    /// That attempt's status; a wait settles on this reaching a terminal one.
-    pub attempt: AttemptStatus,
-    /// The sealed candidate, when the attempt has one; may exist without a
-    /// submission.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub candidate: Option<CandidateId>,
-    /// The child's `submit_result` payload once it has one. This is the only
-    /// channel a spawner has to the delegated result; without it a root that
-    /// waited had to redo the work itself.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_json: Option<String>,
-    /// Why the attempt is blocked, when it is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocked: Option<BlockedReason>,
-    /// Why the attempt failed, when it did.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure: Option<AttemptFailure>,
-    /// What the attempt spent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<UsageRow>,
-    /// What a parked child waits on; absent unless it is parked.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub waiting_on: Option<WaitingOn>,
-    /// Why an interrupted child stopped (`owner_lost`, `handoff`,
-    /// `operator`, `parent`, `cascade` or `stopped`); absent otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cause: Option<InterruptCause>,
-    /// Where its continuation after a lost or handed-off host stands
-    /// (`held`, `pending` or `running`); absent when it has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub continuation: Option<LossContinuationState>,
-}
-
 /// What a child's own `submit_result` returns to it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubmitResultOutput {
@@ -622,30 +535,6 @@ pub struct DiscardWorkspaceOutput {
     pub discarded_candidates: Vec<CandidateId>,
 }
 
-/// The template's `on_mint` hook for one freshly minted copy.
-/// Carries no tree reference: the command runs with the tree mutex released,
-/// through [`crate::workspace::occupancy_vcs::VcsOps::run_mint_hook`].
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MintHook {
-    /// The node whose copy was minted.
-    pub agent_id: String,
-    /// The template's `on_mint` command, as written.
-    pub command: String,
-    /// The template environment plus authoritative tree-supplied copy context.
-    pub env: BTreeMap<String, String>,
-    /// The new copy; the hook's working directory.
-    pub cwd: PathBuf,
-    /// The spawn that minted the copy, so a failed hook can rewrite its
-    /// operation to the refusal.
-    pub caller_id: String,
-    /// The spawn request, kept so the rewritten operation replays the same
-    /// refusal rather than a fresh one.
-    pub request: SpawnAgentRequest,
-    /// That spawn's operation id, when the caller gave one.
-    pub operation_id: Option<String>,
-}
-
 /// One owned copy removal, acknowledged only after the VCS reports success.
 #[derive(Clone, Debug)]
 pub struct UnmintTicket {
@@ -664,22 +553,6 @@ pub struct UnmintTicket {
     pub candidate_ids: Vec<String>,
     /// Full tree digest owning these candidate pins.
     pub namespace: String,
-}
-
-/// What [`super::ProductAgentTree::complete`] recorded: the adopt receipts in the
-/// order their tickets were queued, and the hooks that failed.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Default)]
-pub struct Settled {
-    /// One receipt per queued adopt, in ticket order, so a caller that
-    /// queued several knows which landed.
-    pub adopts: Vec<Result<AdoptOutcome, TopologyError>>,
-    /// Hooks that failed; their spawns were rewritten to the refusal.
-    pub hook_failures: Vec<TopologyError>,
-    /// Seal failures, recorded on their attempts before they are reported.
-    pub seal_failures: Vec<TopologyError>,
-    /// Copy removal failures; no affected operation is acknowledged.
-    pub cleanup_failures: Vec<TopologyError>,
 }
 
 /// Why a rebind or roster apply is refused for this epoch.

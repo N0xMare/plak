@@ -25,9 +25,7 @@ mod session;
 mod tests;
 mod views;
 
-/// Native row adapters for the product's file store.
-#[cfg(not(target_arch = "wasm32"))]
-pub mod native;
+/// The coordinator's product rows, read and written through `ProductTransaction`.
 pub use effects::{CommandEffect, EffectOutcome, RootCommandSubmission, line_object};
 pub use session::SessionRow;
 
@@ -69,7 +67,7 @@ fn tree_error(error: sql::Error) -> TreeStoreError {
         sql::Error::Shape | sql::Error::NoRows => {
             TreeStoreError::corrupt("product row is invalid or missing")
         }
-        error => crate::orchestration::store::write_error(
+        error @ sql::Error::Hosted(_) => crate::orchestration::store::write_error(
             error,
             "could not access coordinator product rows".to_owned(),
         ),

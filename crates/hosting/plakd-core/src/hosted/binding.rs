@@ -113,25 +113,6 @@ impl RootTemplateFact {
         account.is_some_and(|account| account_runs_template(&self.account, account))
             && model == Some(self.model.as_str())
     }
-
-    /// The root's tool selection: the `[root] agent` template's list when
-    /// the session runs exactly that template's tuple, and none for a root
-    /// bound by explicit `--account` / `--model` or with no `[root] agent`.
-    #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn root_tool_selection(
-        configured: Option<&Self>,
-        account: Option<&str>,
-        model: Option<&str>,
-    ) -> crate::hosted::tool_plan::NodeToolSelection {
-        configured
-            .filter(|fact| fact.binds(account, model))
-            .map_or_default(|fact| crate::hosted::tool_plan::NodeToolSelection {
-                selection: fact.tools.clone(),
-                tool_sections: fact.tool_sections.clone(),
-                mcp_tools: None,
-            })
-    }
 }
 
 /// Identity of the one product wire-resolution rule used by binding resolution.
@@ -344,57 +325,6 @@ impl TargetSelection {
         }
     }
 
-    /// The processing tier carried into native provider configuration.
-    ///
-    /// # Errors
-    ///
-    /// Refuses an API target or an invalid provider tier id.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn native_processing_tier(
-        &self,
-    ) -> crate::hosted::CliResult<plakous::model::ProcessingTierDisposition> {
-        use plakous::model::{ProcessingTierDisposition, ProviderServiceTierId};
-        if self.is_api() {
-            return Err(crate::hosted::CliFailure::new(
-                "API target has no native subscription processing tier",
-            ));
-        }
-        self.native_service_tier()
-            .map_or(Ok(ProcessingTierDisposition::Standard), |id| {
-                ProviderServiceTierId::new(id)
-                    .map(ProcessingTierDisposition::ProviderNamed)
-                    .map_err(|_| {
-                        crate::hosted::CliFailure::new("native service tier identity is invalid")
-                    })
-            })
-    }
-
-    /// Checks the selected tier against the exact account and model's catalog row.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a named tier absent from the row, without substituting a tier.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn admit_native_service_tier<'a>(
-        &self,
-        account: &str,
-        model: &str,
-        tier_ids: impl IntoIterator<Item = &'a str>,
-    ) -> crate::hosted::CliResult<()> {
-        if let Some(id) = self.native_service_tier()
-            && !tier_ids.into_iter().any(|tier| tier == id)
-        {
-            let label = self.native_service_tier_label().unwrap_or(id);
-            return Err(crate::hosted::CliFailure::classified(
-                crate::hosted::error::CliFailureKind::Usage,
-                format!(
-                    "{label} (`{id}`) is not advertised for `{model}` on `{account}`; run `plakd models {account}` and choose an offered tier or omit service_tier for Standard"
-                ),
-            ));
-        }
-        Ok(())
-    }
-
     /// Whether construction uses API-key rather than subscription authority.
     #[must_use]
     pub const fn is_api(&self) -> bool {
@@ -559,50 +489,6 @@ pub fn oauth_provider_for_account(account: &str) -> Option<NativeProvider> {
     }
 }
 
-/// Admits `model` on `account` only when the account's catalog lists it: the
-/// provider's enrollment table on an OAuth subscription, the usable API
-/// catalog on a platform account. `OpenRouter` ids are dynamic gateway
-/// selections with no product catalog, so its own discovery decides. An
-/// account with neither is refused rather than guessed at.
-///
-/// # Errors
-/// The refusal names the account and the catalog the model is absent from,
-/// with the command that lists the catalog.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn admit_account_model(account: &str, model: &str) -> crate::hosted::CliResult<()> {
-    let (catalog, listing) = if let Some(provider) = oauth_provider_for_account(account) {
-        if provider.enrolls(model) {
-            return Ok(());
-        }
-        let route = crate::hosted::capabilities::for_account(account)
-            .ok_or_else(|| RouteRefusal::NotOauth.message(account))?;
-        (route.catalog_label, account)
-    } else if let Some(provider) = PlatformProvider::for_account(account) {
-        if provider.is_configured_chat() {
-            return plakous::model::ModelId::new(model)
-                .map(|_| ())
-                .map_err(|_| {
-                    crate::hosted::CliFailure::new("openai-compat requires an exact model literal")
-                });
-        }
-        if crate::hosted::platform::platform_model(provider, model).is_some() {
-            return Ok(());
-        }
-        let route = crate::hosted::capabilities::for_platform(provider);
-        (route.catalog_label, account)
-    } else if account
-        .parse::<crate::hosted::account::AccountRef>()
-        .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
-    {
-        return Ok(());
-    } else {
-        return Err(RouteRefusal::NotOauth.message(account).into());
-    };
-    Err(crate::hosted::CliFailure::new(format!(
-        "model `{model}` is not in the {catalog} catalog of account `{account}`; inspect the account's available models"
-    )).with_advice(plakous_host_protocol::refusal::RefusalAdvice::UnknownModel { model: model.to_owned(), account: listing.to_owned(), catalog: catalog.to_owned() }))
-}
-
 /// Refusal for an explicit `native-ptc` on a subscription row that enrolls no
 /// native programmatic tool calling. Only Codex Code Mode is enrolled, and only
 /// on `CodeModeOnly` rows.
@@ -702,37 +588,6 @@ pub enum CompositionSelection {
 }
 
 impl CompositionSelection {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn admit_role(self, spawned_child: bool) -> crate::hosted::CliResult<()> {
-        if self == Self::PySdk && spawned_child {
-            return Err(crate::hosted::CliFailure::new(
-                "py-sdk is root-only and has no child result channel",
-            ));
-        }
-        Ok(())
-    }
-
-    /// The program runtime this selection runs under; `None` is Direct.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) const fn runtime(self) -> Option<plakous::tools::CompositionRuntime> {
-        use plakous::tools::CompositionRuntime;
-        match self {
-            Self::Direct | Self::FollowCatalog => None,
-            Self::NativePtc => Some(CompositionRuntime::CodexNative),
-            Self::JsPtc => Some(CompositionRuntime::ProductJavaScript),
-            Self::PyPtc => Some(CompositionRuntime::PythonPtc),
-            Self::PySdk => Some(CompositionRuntime::PythonHarnessSdk),
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) const fn outer_marker_names(self) -> Option<&'static [&'static str]> {
-        match self.runtime() {
-            Some(runtime) => Some(runtime.marker_names()),
-            None => None,
-        }
-    }
-
     /// Stable explicit operator/config token, not the resolved runtime profile.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

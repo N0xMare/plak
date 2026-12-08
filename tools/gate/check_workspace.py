@@ -54,6 +54,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "composition",
         "composition-python",
         "default",
+        "external-agents",
         "full",
         "gateway",
         "gateway-client",
@@ -209,6 +210,7 @@ PORTABLE_FEATURE_LIBRARIES = (
     ("plakous", "gateway-client"),
     ("plakous-providers", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
     ("plakous", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
+    ("plakous", "external-agents,gateway-client"),
     ("plakous", "mcp"),
 )
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
@@ -364,7 +366,7 @@ INCLUDED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*(?:concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*)?"([^"]+)"'
 )
 
-PRODUCT_EXECUTABLES = ("plakd",)
+PRODUCT_EXECUTABLES = ("plak-gateway", "plak-runner")
 # Each standalone deployment binary and the crates its normal closure, under
 # its own feature resolution, must never reach: the runner machine holds no
 # provider, credential store, Code Mode engine, session store or agent tree;
@@ -1494,7 +1496,8 @@ def validate_product_update_hook_sources(
     tokens_by_file: dict[str, list[RustToken]] | None = None,
     package: str = "plakd",
 ) -> list[str]:
-    """Allow only the submission invalidator and its exclusive trace alternative."""
+    """Refuse SQLite update hooks and the product commit trace: the shared
+    product writer that owned them retired with the native host."""
     update_hooks: list[str] = []
     trace_hooks: list[str] = []
     update = RustToken("identifier", "update_hook")
@@ -1508,17 +1511,12 @@ def validate_product_update_hook_sources(
             path for index in range(len(tokens)) if tokens[index : index + len(trace)] == trace
         )
     errors: list[str] = []
-    expected_hooks = ["src/orchestration/store/writer.rs"] if package == "plakd-core" else []
-    if update_hooks != expected_hooks:
+    if update_hooks:
         errors.append(
-            f"{package}: only the shared product writer owns the submission update hook, "
-            f"found {update_hooks!r}"
+            f"{package}: no package owns a submission update hook, found {update_hooks!r}"
         )
-    if trace_hooks != expected_hooks:
-        errors.append(
-            f"{package}: only the shared product writer may install the product trace, "
-            f"found {trace_hooks!r}"
-        )
+    if trace_hooks:
+        errors.append(f"{package}: no package installs the product trace, found {trace_hooks!r}")
     return errors
 
 
@@ -2643,7 +2641,11 @@ def _check_workspace(root: Path = ROOT) -> int:
         standalone = packages.get(name)
         if standalone is None:
             continue
-        targets = standalone.metadata.get("targets", [])
+        targets = [
+            target
+            for target in standalone.metadata.get("targets", [])
+            if not set(target["kind"]).issubset({"test", "bench", "example"})
+        ]
         kinds = sorted(kind for target in targets for kind in target["kind"])
         if [target["name"] for target in targets] != [name] or kinds != ["bin"]:
             errors.append(f"{name} must expose exactly one binary named {name} and no library")

@@ -1,8 +1,8 @@
 """Tests for the built-artifact linkage gate in `check_workspace.py`.
 
 The gate can only run where a release build exists, so the decision itself is
-exercised here on fabricated symbol listings: a clean `plakd` that links the
-in-process Code Mode engines, and a `plakd` that links the retired QuickJS
+exercised here on fabricated symbol listings: a clean `plak-gateway` that links the
+in-process Code Mode engines, and a `plak-gateway` that links the retired QuickJS
 engine.
 """
 
@@ -62,20 +62,22 @@ class ArtifactLinkageFindings(unittest.TestCase):
     """The linkage rules, applied to listings that need no release build."""
 
     def test_a_clean_product_build_with_in_process_engines_reports_no_finding(self) -> None:
-        self.assertEqual(workspace_policy.artifact_linkage_findings({"plakd": PRODUCT_SYMBOLS}), [])
+        self.assertEqual(
+            workspace_policy.artifact_linkage_findings({"plak-gateway": PRODUCT_SYMBOLS}), []
+        )
 
     def test_the_quickjs_engine_is_refused_on_both_platforms(self) -> None:
         for label, symbols in (("mach-o", MACH_O_QUICKJS_SYMBOLS), ("elf", ELF_QUICKJS_SYMBOLS)):
             with self.subTest(platform=label):
                 findings = workspace_policy.artifact_linkage_findings(
-                    {"plakd": PRODUCT_SYMBOLS + symbols}
+                    {"plak-gateway": PRODUCT_SYMBOLS + symbols}
                 )
                 self.assertEqual(len(findings), 1, findings)
-                self.assertIn("plakd links the retired QuickJS engine", findings[0])
+                self.assertIn("plak-gateway links the retired QuickJS engine", findings[0])
 
     def test_a_listing_that_could_not_be_read_is_a_violation(self) -> None:
-        findings = workspace_policy.artifact_linkage_findings({"plakd": None}, "llvm-nm")
-        self.assertEqual(findings, ["plakd: could not list symbols with llvm-nm"])
+        findings = workspace_policy.artifact_linkage_findings({"plak-gateway": None}, "llvm-nm")
+        self.assertEqual(findings, ["plak-gateway: could not list symbols with llvm-nm"])
 
     def test_product_names_alone_are_not_engine_markers(self) -> None:
         self.assertEqual(workspace_policy.engine_symbol_markers(PRODUCT_SYMBOLS), set())
@@ -96,19 +98,19 @@ class StaleReleaseBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             artifacts = {
-                "plakd": self.build(root, "plakd", -1, newest),
+                "plak-gateway": self.build(root, "plak-gateway", -1, newest),
                 "fresh": self.build(root, "fresh", 10, newest),
             }
             with patch.object(
                 workspace_policy, "newest_tracked_source_mtime", lambda _root: newest
             ):
                 stale = workspace_policy.stale_release_artifacts(root, artifacts)
-        self.assertEqual(stale, ["plakd"])
+        self.assertEqual(stale, ["plak-gateway"])
 
     def test_an_undecidable_source_stamp_calls_nothing_stale(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            artifacts = {"plakd": self.build(root, "plakd", -10_000, 1_700_000_000.0)}
+            artifacts = {"plak-gateway": self.build(root, "plak-gateway", -10_000, 1_700_000_000.0)}
             with patch.object(workspace_policy, "newest_tracked_source_mtime", lambda _root: None):
                 stale = workspace_policy.stale_release_artifacts(root, artifacts)
         self.assertEqual(stale, [])
@@ -150,7 +152,7 @@ class MandatoryArtifactLinkage(unittest.TestCase):
                 ("", 2, False),
             ):
                 nm.write_text(
-                    f'#!/bin/sh\ncase "$1" in\n */plakd) echo "{listing}"; exit {status} ;;\nesac\n'
+                    f'#!/bin/sh\ncase "$1" in\n */plak-gateway|*/plak-runner) echo "{listing}"; exit {status} ;;\nesac\n'
                 )
                 nm.chmod(0o700)
                 result = subprocess.run(
@@ -166,11 +168,12 @@ class MandatoryArtifactLinkage(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode == 0, success, result.stderr)
                 if success:
-                    self.assertIn("plakd sha256", result.stdout)
+                    self.assertIn("plak-gateway sha256", result.stdout)
+                    self.assertIn("plak-runner sha256", result.stdout)
 
     def test_missing_artifacts_fail_closed(self):
         errors, _ = workspace_policy.verify_artifact_linkage({})
-        self.assertEqual(errors, ["missing product artifacts: plakd"])
+        self.assertEqual(errors, ["missing product artifacts: plak-gateway, plak-runner"])
 
     def test_missing_symbol_tool_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

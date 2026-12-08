@@ -210,6 +210,79 @@ lets one Access service token act as the browser principal
 `service:<client id>` for a scripted wire client. Both still require the
 Access assertion and, for the wire, the Home allowlist.
 
+## Self-hosted local mode
+
+`local/run.sh` serves the same Worker bundle and the same SQLite Durable
+Objects (`Home`, `Tree`, `Line` and the `RunnerLink` relay) on this machine
+under the pinned workerd, with no Cloudflare account and no Access setup.
+workerd runs on macOS and glibc Linux:
+
+    just dev-tools install
+    sh deploy/cloudflare/host/local/run.sh            # http://127.0.0.1:8788
+
+It builds the bundle into the state directory on first start (`--rebuild`
+rebuilds it, `--bundle DIR` uses one built by `build.sh`). The state directory
+(`--state`, default `$XDG_STATE_HOME/plak-local`) keeps each object's SQLite
+storage under `durable/`, so sessions, settings and history survive restarts
+and rebuilds; back up that directory with workerd stopped. One host serves a
+state directory at a time: a second `run.sh` on the same directory is refused
+while the first runs.
+
+The local host has its own entry module, `local/worker-local.mjs`, which
+exports the Worker's objects unchanged and passes `local/local-auth.mjs` to
+ingress in place of Cloudflare Access. The Cloudflare bundle's `worker.mjs`
+never imports either, so a deployment has no local authentication path, and
+`check-config.py` refuses the local bindings in every environment.
+
+Ingress admits plain HTTP from exactly `http://127.0.0.1:<port>`. A browser
+request acts as one local principal (`--principal`, default `local@localhost`)
+when it presents the random `browser-token` from the state directory, as the
+`plak_local` cookie or as `Authorization: Bearer <token>`. `run.sh` prints the
+one-click sign-in URL `http://127.0.0.1:<port>/?token=<browser-token>`: it
+sets the token as an `HttpOnly`, `SameSite=Strict` cookie and redirects to
+`/`, so the token leaves the address bar and history. `/admin/*` acts as the
+Home owner only with `Authorization: Bearer <owner-token>`, the other random
+file in the state directory. Both files are `0600`. Host, origin, socket and
+write-origin checks are unchanged. The local authenticator is fail-closed:
+ingress refuses every request (`503`) unless `PLAK_LOCAL_MODE` is
+`loopback`, no Access binding (`ACCESS_ISSUER`, either audience or
+`ACCESS_BROWSER_SERVICE_CLIENT_ID`) is set, the origin is a loopback HTTP
+origin with a port, and the principal and two distinct tokens (32 or more
+URL-safe characters each) are present.
+
+A first start has no settings. Push a settings document whose `principals`
+name the local principal, as the owner. `curl -K -` reads the header from
+standard input, so the token stays out of the process list:
+
+    state=~/.local/state/plak-local
+    printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/owner-token")" |
+        curl -K - -X PUT -H 'If-Match: "0"' --data @settings.json http://127.0.0.1:8788/admin/settings
+
+Model calls go through a local `plak-gateway` over loopback HTTP. Initialize
+it with a TCP listener, issue this host a caller key, and pass both:
+
+    plak-gateway init --tcp 127.0.0.1:7878
+    plak-gateway caller add local-host --source 127.0.0.1/32 --relay anthropic --key-out ~/host-key
+    sh deploy/cloudflare/host/local/run.sh --gateway 7878 --gateway-key-file ~/host-key
+
+Without `--gateway`, `/api/gateway/status` answers `unconfigured` and lines
+refuse admission. `--web DIR` serves a web client build behind the same
+ingress checks: a path with a file extension is an asset file, and any other
+path gets `index.html` for client routes. The relay object runs locally, but
+its runner edge admits runners only through Access, so local runner pairing
+is not offered: the host binds no `HOME_ID` or `RUNNER_EDGE_KEY`, runner
+presence reads unknown, and pairing answers `501`.
+
+`sh deploy/cloudflare/host/local/test.sh [BUNDLE]` is the offline proof. It
+starts a real loopback `plak-gateway` (`PLAK_TEST_BINARY`, when set, instead
+of a fresh build) and the local host on a temporary state directory, checks
+HTTP and v14 wire readiness, the browser sign-in and the refusal of requests
+without a token, pushes and reads Home settings (including a stale
+`If-Match` refusal and the owner-token refusals), checks that a second host
+on the same state is refused, restarts workerd, and verifies that the
+settings, their revision and the Home identity persisted with a newer object
+generation. `smoke.sh` runs it on its bundle.
+
 ## Runners
 
 A line whose node places it on a runner registers one `shell` tool. Each

@@ -10,7 +10,7 @@ def fixture_paths(manifest: str) -> dict[str, str]:
     found = {}
     for variable, binary in (
         ("PLAK_MCP_SERVER", "mcp-fake-server"),
-        ("PLAK_TEST_BINARY", "plakd"),
+        ("PLAK_TEST_BINARY", "plak-gateway"),
     ):
         paths = {
             row["executable"]

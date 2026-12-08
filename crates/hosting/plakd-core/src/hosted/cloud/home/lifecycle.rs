@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::sql::Bind::{Blob, I64, Null, Text};
-use super::super::sql::Sql;
+use super::super::sql::{Sql, sql_i64};
 use super::super::{Error, Result};
 use super::HomeTransaction;
 
@@ -260,11 +260,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
         self.object.sql().visit(
             concat!(
                 "SELECT tree,title,",
-                crate::sql_i64!("title_set"),
+                sql_i64!("title_set"),
                 ",",
-                crate::sql_i64!("archived"),
+                sql_i64!("archived"),
                 ",",
-                crate::sql_i64!("deleted"),
+                sql_i64!("deleted"),
                 " FROM home_session_override"
             ),
             &[],
@@ -295,11 +295,11 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(self.object.sql().optional(
             concat!(
                 "SELECT title,",
-                crate::sql_i64!("title_set"),
+                sql_i64!("title_set"),
                 ",",
-                crate::sql_i64!("archived"),
+                sql_i64!("archived"),
                 ",",
-                crate::sql_i64!("deleted"),
+                sql_i64!("deleted"),
                 " FROM home_session_override WHERE tree=?1"
             ),
             &[Text(&key)],
@@ -525,21 +525,21 @@ impl<S: Sql> HomeTransaction<'_, S> {
         self.object.sql().visit(
             concat!(
                 "SELECT account,",
-                crate::sql_i64!("recorded_at"),
+                sql_i64!("recorded_at"),
                 ",",
-                crate::sql_i64!("input_tokens"),
+                sql_i64!("input_tokens"),
                 ",",
-                crate::sql_i64!("output_tokens"),
+                sql_i64!("output_tokens"),
                 ",",
-                crate::sql_i64!("reasoning_tokens"),
+                sql_i64!("reasoning_tokens"),
                 ",",
-                crate::sql_i64!("cached_input_tokens"),
+                sql_i64!("cached_input_tokens"),
                 ",",
-                crate::sql_i64!("cache_write_tokens"),
+                sql_i64!("cache_write_tokens"),
                 ",",
-                crate::sql_i64!("model_calls"),
+                sql_i64!("model_calls"),
                 ",",
-                crate::sql_i64!("cost_micros"),
+                sql_i64!("cost_micros"),
                 " FROM home_usage_event WHERE recorded_at >= ?1"
             ),
             &[I64(c30)],
@@ -628,7 +628,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .optional(
                 concat!(
                     "SELECT ",
-                    crate::sql_i64!("COALESCE(SUM(length(data)),0)"),
+                    sql_i64!("COALESCE(SUM(length(data)),0)"),
                     " FROM home_blob"
                 ),
                 &[],
@@ -682,7 +682,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         self.object.sql().visit(
             concat!(
                 "SELECT ",
-                crate::sql_i64!("ord"),
+                sql_i64!("ord"),
                 ",name,media_type,data FROM home_blob WHERE command_id=?1 ORDER BY ord ASC, chunk_idx ASC"
             ),
             &[Text(command_id)],

@@ -347,8 +347,6 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
                 return Err(TreeStoreError::stale(stored, tree.revision));
             }
             image.write_changes(&rows, tree)?.fold_into(&mut image);
-            #[cfg(not(target_arch = "wasm32"))]
-            image.acknowledge(tree.revision, 0);
             image
         } else {
             if identity(tx)?.1 {

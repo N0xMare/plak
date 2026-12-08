@@ -117,10 +117,6 @@ pub const PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE: &str = "Spawn a child from a
 /// `send_agent_message` tool description on hub roots with topology granted.
 pub const PLAK_TOPOLOGY_SEND_DESCRIPTION: &str = "Send agent mail (default purpose=coordinate). Set priority=urgent to steer a running child; that is the default from its parent, otherwise deferred. Reply with purpose=reply and in_reply_to from list_agents inbox. purpose=followup starts a new attempt on a finished, unretired child; output_schema_json replaces its result schema if given. A direct parent may pass the current attempt_id as acknowledge_recovery to acknowledge uncertain workspace effects without replay; unresolved ownership or evidence still refuses. A clean live fork merges your current state unless refresh=false; a candidate fork keeps its pinned base.";
 
-/// Explicit consent preserves uncertainty instead of claiming prior effects did not run.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const PARENT_RECOVERY_WARNING: &str = "Recovery acknowledged: a tool may have changed this workspace. Inspect the child's workspace or candidate before continuing; the uncertain turn and its effects are not replayed.";
-
 /// `list_agents` tool description on hub roots with topology granted.
 pub const PLAK_TOPOLOGY_LIST_DESCRIPTION: &str = "List visible agents, descriptions and prompt byte counts, not prompt text. inbox lists unread mail to you; include_read adds the latest 64 acknowledged messages per recipient. Bodies here are previews; await the child for full mail and results. Reply using message_id. Sealed rows name candidate_commit and candidate_base for VCS review. Retained candidates name their id, kind, source, conflict target and paths, resolver and adoption where applicable.";
 

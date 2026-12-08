@@ -1,86 +1,59 @@
-# plakd and Plakous
+# Plak and Plakous
 
-plakd is a host daemon/server and operator CLI for software-engineering agents.
-Plakous is the embeddable Rust harness library underneath it. The repository
-ships no terminal or web application client: integrators build and maintain
-their own against the host wire protocol.
-
-The supported product package is `plakd`; its library target and executable
-use the same name. This repository provides no `plak` executable shim or
-package alias.
+Plak hosts software-engineering agents on one actor host: `Home`, `Tree` and
+`Line` SQLite Durable Objects built from `plakd-core`'s hosted modules into
+one WebAssembly bundle under [`deploy/cloudflare/host/`](deploy/cloudflare/host/).
+The same bundle deploys to Cloudflare Workers or runs on your own machine
+under `workerd`. Plakous is the embeddable Rust harness library underneath
+it. The repository ships no terminal or web application client: integrators
+build and maintain their own against the host wire protocol.
 
 Plakous owns the single-agent loop, tools, providers, admission, persistence
-and recovery. plakd adds product configuration, hosted sessions, paired runners
+and recovery. The host adds product settings, hosted sessions, paired runners
 and recursive orchestration above the public facade. Responses, Messages and
 Chat Completions have separate protocol kernels so provider-specific behavior
 does not disappear behind a lowest-common-denominator interface.
 
 This is a rapidly changing pre-release prototype, not a hardened coding-agent
-product. Agents execute commands and change files with the host user's full
-authority, without an OS sandbox or tool-approval gates. Use a container or VM
-when you need an isolation boundary. See the
+product. Agents execute commands and change files with the authority of the
+runner they are placed on, without an OS sandbox or tool-approval gates. Use a
+container or VM when you need an isolation boundary. See the
 [security model](docs/user-guide/known-limits-and-security-model.md).
 
-## Install and operate
+## Run a host
 
-Supported platforms are Apple Silicon macOS and Linux x86_64 musl. The release
-installer installs the single `plakd` executable, with its in-process
-JavaScript and Python evaluators, under `~/.local/lib/plak`, with a link in
-`~/.local/bin`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.5/install.sh | PLAK_VERSION=0.0.5 sh
-```
-
-For a source checkout with Rust 1.100.0 and the documented build prerequisites,
-use `just install release`. Detailed installation, source builds and
-updates belong in [getting started](docs/user-guide/getting-started.md).
+Supported platforms are Apple Silicon macOS and Linux x86_64. The standalone
+`plak-gateway` and `plak-runner` binaries build for musl; the local host runs
+under the pinned workerd, which needs macOS or glibc Linux. With Rust 1.100.0
+and `just dev-tools install`, self-host locally with no Cloudflare account;
+state persists in SQLite under `~/.local/state/plak-local`:
 
 ```sh
-plakd help
-plakd login codex
-plakd models codex
-plakd doctor
-plakd host
+sh deploy/cloudflare/host/local/run.sh            # http://127.0.0.1:8788
 ```
 
-Bare `plakd` prints help and exits successfully; it starts no host or session.
-The host serves sessions over its private control socket and can optionally
-serve an external web build. It owns accounts/auth, settings, catalogs,
-session operations, runner placement and upgrade authority.
+Open the sign-in URL it prints; the token in it is in the state directory.
 
-The operator CLI also provides `plakd run` for bounded batch tasks and
-`plakd agent` for the long-lived JSONL session projection. Resume is explicit
-through run, agent or wire operations, not a terminal launcher.
+Model calls go through `plak-gateway`, the standalone credential gateway that
+holds provider logins and API keys; `plak-runner` is the standalone runner
+machine agents execute on. The [host README](deploy/cloudflare/host/README.md)
+covers the local mode, gateway wiring and the Cloudflare deployment.
 
 Subscription accounts are `codex`, `grok` and `claude`; API-key accounts
 are `openai`, `xai-api`, `anthropic` and `openrouter`. Direct API accounts
 have separate credentials and billing. Claude OAuth remains a first-class
 route; use it at your own risk. See
 [providers and accounts](docs/user-guide/providers-and-accounts.md) for login,
-review notices, exact model selection and supported compositions, and
-[live status](tests/live/STATUS.md) for current qualification evidence.
-
-Each built-in provider pin carries an advisory review due date. `plakd doctor`
-and `plakd status` warn when a review is near or past due. The date does not
-disable OAuth or API routes, and a re-review that changes no pinned contract
-does not ask you to accept the notice again.
+review notices, exact model selection and supported compositions.
 
 ## Build your own client
 
-Use `plakd wire schema` to obtain the exact build's schema. Spawn
-`plakd host connect --stdio` from your application and exchange wire frames on
-its pipes, or connect to the host's control socket or authenticated WebSocket.
-The stdio bridge handles discovery; only explicit local `--auto-start`
-permits it to start a missing host. It has no embedded-session fallback.
-
-The current wire protocol is exactly 14, with no version negotiation.
-Clients own rendering, navigation, input and local preferences; settings
-metadata, credential operations, admission and durable authority remain on
-the host. Start with [Integrating](docs/user-guide/integrating.md) for a
-handshake/attach transcript and client implementation responsibilities, and
-[host service setup](docs/user-guide/host-service.md) for installation as a
-user service. There is no bundled application-client SDK.
+The host serves wire protocol 14 on its authenticated `/wire` WebSocket, with
+no version negotiation. Clients own rendering, navigation, input and local
+preferences; settings, credential operations, admission and durable authority
+remain on the host. Start with [Integrating](docs/user-guide/integrating.md)
+for a handshake/attach transcript and client responsibilities. There is no
+bundled application-client SDK.
 
 ## Embed Plakous
 
@@ -109,8 +82,10 @@ the versioned export document, not another build's native stores.
 - [Changelog](CHANGELOG.md), [contributing](.github/CONTRIBUTING.md) and
   [security policy](.github/SECURITY.md).
 
-Product code lives in [`bin/plakd/`](bin/plakd/); libraries in
-[`crates/`](crates/), with the public facade in
+The host lives in [`deploy/cloudflare/host/`](deploy/cloudflare/host/) over
+[`crates/hosting/plakd-core/`](crates/hosting/plakd-core/); the gateway and
+runner binaries in [`bin/`](bin/); libraries in [`crates/`](crates/), with the
+public facade in
 [`crates/plakous/`](crates/plakous/). [`tests/`](tests/) contains offline
 integration and consumer contracts. [`tools/`](tools/) supplies build, gate,
 release and profiling entrypoints. [`eval/`](eval/) is an opt-in Harbor

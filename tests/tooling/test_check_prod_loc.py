@@ -82,18 +82,11 @@ class ResponsibilityReportTests(unittest.TestCase):
         )
         self.assertEqual(report["library"], scopes["l0"] + scopes["below_facade"])
         self.assertNotIn("crates/plakous/src/test_model.rs", set(paths))
-        self.assertNotIn("bin/plakd/src/test_support.rs", set(paths))
 
     def test_registered_external_test_source_is_exactly_cfg_test_only(self):
         self.assertEqual(
             LOC.TEST_ONLY_EXTERNAL_SOURCES,
             {
-                ("plakd", "src/product_crash_tests/actual_host.rs"),
-                ("plakd", "src/product_crash_tests/fixture.rs"),
-                ("plakd", "src/product_crash_tests/mod.rs"),
-                ("plakd", "src/product_crash_tests/product_release.rs"),
-                ("plakd", "src/product_crash_tests/protocol.rs"),
-                ("plakd", "src/test_support.rs"),
                 ("plakous", "src/test_model.rs"),
                 ("plakous-providers", "src/native_auth_fixture.rs"),
                 ("plakous-providers", "src/native_auth_fixture/custody.rs"),
@@ -103,9 +96,6 @@ class ResponsibilityReportTests(unittest.TestCase):
         declaration = (ROOT / facade.relative("src/lib.rs")).read_text(encoding="utf-8")
         self.assertEqual(declaration.count("mod test_model;"), 1)
         self.assertRegex(declaration, r"#\[cfg\(test\)\]\s*mod test_model;")
-        plakd = (ROOT / self.package("plakd").relative("src/lib.rs")).read_text(encoding="utf-8")
-        self.assertRegex(plakd, r"#\[cfg\(test\)\]\s*mod product_crash_tests;")
-        self.assertRegex(plakd, r"#\[cfg\(test\)\]\s*mod test_support;")
         providers = self.package("plakous-providers")
         provider_root = (ROOT / providers.relative("src/lib.rs")).read_text(encoding="utf-8")
         self.assertRegex(
@@ -130,8 +120,7 @@ class ResponsibilityReportTests(unittest.TestCase):
             ("plakous-providers", "src/openai/native_auth/manager.rs"): "auth",
             ("plakous-providers", "src/anthropic/native_auth/manager.rs"): "auth",
             ("plakous-providers", "src/xai/native_auth/manager.rs"): "auth",
-            ("plakd", "src/lib.rs"): "product",
-            ("plakd", "src/hosted/runtime.rs"): "product",
+            ("plakd-core", "src/hosted/cloud/mod.rs"): "product",
             ("plakous-host-protocol", "src/lib.rs"): "product",
         }
         for (name, relative), expected in cases.items():

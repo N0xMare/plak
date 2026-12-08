@@ -161,9 +161,8 @@ class FeatureClosureCacheTests(unittest.TestCase):
                 ),
                 mock.patch.object(feature_gate, "check_facade_profiles", return_value=[]) as facade,
                 mock.patch.object(
-                    feature_gate, "check_product_profiles", return_value=[]
+                    feature_gate, "check_library_profiles", return_value=[]
                 ) as hosted,
-                mock.patch.object(feature_gate, "check_library_profiles", return_value=[]),
                 mock.patch.object(feature_gate.sys, "stdout", new_callable=io.StringIO) as output,
             ):
                 self.assertEqual(feature_gate.main(), 0)
@@ -315,18 +314,18 @@ class FacadeProfileTests(unittest.TestCase):
             ["plakous: package missing from workspace metadata"],
         )
 
-    def test_product_profiles_are_default_and_all_features(self):
+    def test_hosted_library_profiles_are_default_and_all_features(self):
         clean = subprocess.CompletedProcess([], 0, "", "")
-        manifests = {"plakd": self.MANIFESTS["plakous"]}
+        manifests = {"plakd-core": self.MANIFESTS["plakous"]}
         with mock.patch.object(feature_gate.subprocess, "run", return_value=clean) as run:
-            self.assertEqual(feature_gate.check_product_profiles(manifests, ROOT), [])
+            self.assertEqual(feature_gate.check_library_profiles(manifests, "plakd-core", ROOT), [])
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(len(commands), 2)
-        self.assertEqual(commands[0][commands[0].index("-p") + 1], "plakd")
+        self.assertEqual(commands[0][commands[0].index("-p") + 1], "plakd-core")
         self.assertNotIn("--no-default-features", commands[0])
         self.assertNotIn("--features", commands[0])
         self.assertNotIn("--all-features", commands[0])
-        self.assertEqual(commands[1][commands[1].index("-p") + 1], "plakd")
+        self.assertEqual(commands[1][commands[1].index("-p") + 1], "plakd-core")
         self.assertIn("--all-features", commands[1])
         self.assertNotIn("--no-default-features", commands[1])
 
@@ -478,11 +477,7 @@ class PublicCompileGateTests(unittest.TestCase):
     def test_product_authority_pins_require_the_exact_seal_error(
         self,
     ) -> None:
-        for binary, code, line in (
-            ("hosted_runtime_factory", "E0277", 16),
-            ("hosted_registered_authority", "E0423", 4),
-            ("tree_custody_liveness", "E0277", 4),
-        ):
+        for binary, code, line in (("tree_custody_liveness", "E0277", 4),):
             with self.subTest(binary=binary):
                 self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], code)
                 self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_LINES[binary], line)
@@ -756,7 +751,7 @@ class FeatureGateTests(unittest.TestCase):
         def planted(package, selected):
             return (
                 {"ratatui", "syntect", "plakous-mcp-fake-server"}
-                if (package, selected) == ("plakd", ("default",))
+                if (package, selected) == ("plak-gateway", ())
                 else set()
             )
 
@@ -764,7 +759,7 @@ class FeatureGateTests(unittest.TestCase):
             self.assertEqual(
                 feature_gate.validate_excluded_closures(),
                 [
-                    "plakd [default]: closure reaches ['plakous-mcp-fake-server', 'ratatui', "
+                    "plak-gateway []: closure reaches ['plakous-mcp-fake-server', 'ratatui', "
                     "'syntect'], which this profile must not link"
                 ],
             )
@@ -817,7 +812,7 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_a_default_build_enabling_fault_injection_is_an_error(self) -> None:
         def tree(command, **_):  # type: ignore[no-untyped-def]
-            if command[command.index("-p") + 1] == "plakd":
+            if command[command.index("-p") + 1] == "plak-gateway":
                 return "plakous-providers v0.1.0 (/repo/crates/providers/plakous-providers) fault-injection\n"
             return ""
 
@@ -825,7 +820,7 @@ class FeatureGateTests(unittest.TestCase):
             mock.patch.object(feature_gate.subprocess, "check_output", side_effect=tree),
             mock.patch.dict(
                 feature_gate.TEST_ONLY_DEPENDENCY_FEATURES,
-                {("plakd", "test-support"): (("plakous-providers", "fault-injection"),)},
+                {("plak-gateway", "test-support"): (("plakous-providers", "fault-injection"),)},
                 clear=True,
             ),
         ):
@@ -833,9 +828,7 @@ class FeatureGateTests(unittest.TestCase):
         self.assertEqual(
             errors,
             [
-                "plakd [default]: enables plakous-providers/fault-injection, which only "
-                "`test-support` may enable",
-                "plakd [maintainer]: enables plakous-providers/fault-injection, which only "
+                "plak-gateway [default]: enables plakous-providers/fault-injection, which only "
                 "`test-support` may enable",
             ],
         )
@@ -852,7 +845,7 @@ class FeatureGateTests(unittest.TestCase):
             errors = feature_gate.validate_test_only_dependency_features()
         for seam in ("openai-test-support", "openrouter-test-clock"):
             self.assertTrue(any(f"plakous-providers/{seam}" in error for error in errors))
-        self.assertTrue(any("plakd [maintainer]" in error for error in errors))
+        self.assertTrue(any("plak-gateway [default]" in error for error in errors))
         self.assertTrue(any("plakous [full]" in error for error in errors))
         self.assertIn("plakous-providers [default]: anthropic-test-clock is test-only", errors)
         self.assertNotIn(
@@ -886,7 +879,7 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_no_plak_build_resolves_the_binding_fixture_clock(self) -> None:
         def features(package, profile, dependency):
-            if (package, profile) != ("plakd", ("test-support",)):
+            if (package, profile) != ("plak-gateway", ("test-support",)):
                 return set()
             if dependency == "plakous-providers":
                 return {
@@ -900,12 +893,12 @@ class FeatureGateTests(unittest.TestCase):
         with mock.patch.object(feature_gate, "resolved_dependency_features", side_effect=features):
             errors = feature_gate.validate_test_only_dependency_features()
         self.assertIn(
-            "plakd [test-support]: enables plakous-providers/anthropic-test-clock, which only offline test builds may enable",
+            "plak-gateway [test-support]: enables plakous-providers/anthropic-test-clock, which only offline test builds may enable",
             errors,
         )
         self.assertEqual(
             feature_gate.PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK,
-            ((), ("maintainer",), ("test-support",), ("test-support", "maintainer")),
+            ((), ("test-support",)),
         )
 
     def test_the_real_plak_gates_fault_injection_behind_test_hooks(self) -> None:
@@ -913,16 +906,16 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_commit_trace_inventory_is_test_only(self) -> None:
         pins = feature_gate.TEST_ONLY_DEPENDENCY_FEATURES
-        self.assertIn(("plakous", "test-support"), pins[("plakd", "test-support")])
-        self.assertIn(("plakous-host-protocol", "test-support"), pins[("plakd", "test-support")])
+        self.assertIn(("plakous", "test-support"), pins[("plak-gateway", "test-support")])
+        self.assertIn(
+            ("plakous-providers", "fault-injection"), pins[("plak-gateway", "test-support")]
+        )
 
     def test_commit_trace_is_absent_from_default_and_release_feature_closures(self) -> None:
-        for profile in ((), ("maintainer",)):
-            with self.subTest(profile=profile):
-                self.assertNotIn(
-                    "test-support",
-                    feature_gate.resolved_dependency_features("plakd", profile, "plakous"),
-                )
+        self.assertNotIn(
+            "test-support",
+            feature_gate.resolved_dependency_features("plak-gateway", (), "plakous"),
+        )
 
     def test_expected_native_closure_includes_non_plakous_internal_packages(self) -> None:
         manifests = feature_gate.load_workspace_manifests()
@@ -967,15 +960,6 @@ class FeatureGateTests(unittest.TestCase):
                 profiles,
             )
         self.assertEqual(feature_gate.feature_sets(features)[-1], ("full", ("full",), False))
-
-    def test_maintainer_feature_has_no_jj_library(self) -> None:
-        manifests = feature_gate.load_workspace_manifests()
-        self.assertNotIn("maintainer", manifests["plakous"]["features"])
-        self.assertNotIn("jj", manifests["plakd"]["features"])
-        self.assertEqual(
-            manifests["plakd"]["features"]["maintainer"], ["web", "plakd-core/maintainer"]
-        )
-        self.assertIn("maintainer", feature_gate.optional_features(manifests["plakd"]))
 
 
 if __name__ == "__main__":

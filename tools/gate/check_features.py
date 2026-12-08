@@ -189,7 +189,6 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "test-support", "plakous-providers?/openrouter-test-clock"),
     ("plakous", "test-support", "plakous-agent/test-hooks"),
     ("plakous", "test-support", "plakous-tools/test-support"),
-    ("plakd", "test-support", "plakous/test-support"),
     ("plakous", "claude", "plakous-providers/anthropic-native-auth"),
     ("plakous", "codex", "plakous-providers/openai-native-auth"),
     ("plakous", "grok", "plakous-providers/xai-native-auth"),
@@ -205,12 +204,8 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "openrouter", "plakous-providers/openrouter"),
     ("plakous", "openai-compat", "plakous-providers/openai-compat"),
     ("plakous", "runner", "plakous-runner/native"),
-    ("plakd", "test-support", "plakous-host-protocol/test-support"),
-    ("plakd", "test-support", "plakd-core/test-support"),
-    ("plakd", "test-support", "plakd-gateway/test-support"),
+    ("plak-gateway", "test-support", "plakd-gateway/test-support"),
     ("plakd-gateway", "test-support", "plakous/test-support"),
-    ("plakd", "maintainer", "plakd-core/maintainer"),
-    ("plakd-core", "test-support", "plakd-runner/test-support"),
     ("plakd-core", "test-support", "plakous/test-support"),
     ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
 }
@@ -225,7 +220,7 @@ REPOSITORY_ONLY_PACKAGES = (
 MCP_SERVER_FIXTURE_DEPS = ("rmcp", "sse-stream")
 EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ()): ("plakous-runner",),
-    ("plakd", ("default",)): (
+    ("plak-gateway", ()): (
         "jj-lib",
         "jj-core",
         "jj-git-backend",
@@ -243,12 +238,6 @@ EXCLUDED_CLOSURE_PACKAGES = {
         "syntect",
         "arboard",
         "pulldown-cmark",
-        *REPOSITORY_ONLY_PACKAGES,
-        *MCP_SERVER_FIXTURE_DEPS,
-    ),
-    ("plakd", ("maintainer",)): (
-        "jj-lib",
-        "gix",
         *REPOSITORY_ONLY_PACKAGES,
         *MCP_SERVER_FIXTURE_DEPS,
     ),
@@ -285,17 +274,16 @@ EXCLUDED_CLOSURE_PACKAGES = {
 
 # Repository-only capabilities of a dependency, keyed by the product and the
 # product feature that alone may turn them on. `PLAK_TEST_FAULTS` transport
-# fault injection must be inert in every default and release `plakd`, and live
-# under `plakd/test-support`, where the live smoke depends on it.
+# fault injection must be inert in every default `plak-gateway`, and live
+# under `plak-gateway/test-support`, where the loopback binding test needs it.
 TEST_ONLY_DEPENDENCY_FEATURES = {
-    ("plakd", "test-support"): (
+    ("plak-gateway", "test-support"): (
         ("plakous-providers", "fault-injection"),
         ("plakous", "test-support"),
         ("plakous-agent", "test-hooks"),
         ("plakous-tools", "test-support"),
         ("plakous-providers", "openai-test-support"),
         ("plakous-providers", "openrouter-test-clock"),
-        ("plakous-host-protocol", "test-support"),
     ),
 }
 
@@ -363,8 +351,7 @@ def validate_test_only_dependency_features() -> list[str]:
     errors: list[str] = []
     for (package, gate), pins in sorted(TEST_ONLY_DEPENDENCY_FEATURES.items()):
         for dependency, feature in pins:
-            profiles = ((), ("maintainer",)) if package == "plakd" else ((),)
-            for profile in profiles:
+            for profile in ((),):
                 if feature in resolved_dependency_features(package, profile, dependency):
                     name = ",".join(profile) or "default"
                     errors.append(
@@ -390,21 +377,16 @@ def validate_test_only_dependency_features() -> list[str]:
     # profile (including the test-support live smoke build).
     for profile in PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK:
         if "anthropic-test-clock" in resolved_dependency_features(
-            "plakd", profile, "plakous-providers"
+            "plak-gateway", profile, "plakous-providers"
         ):
             errors.append(
-                f"plakd [{','.join(profile) or 'default'}]: enables plakous-providers/anthropic-test-clock, "
+                f"plak-gateway [{','.join(profile) or 'default'}]: enables plakous-providers/anthropic-test-clock, "
                 "which only offline test builds may enable"
             )
     return errors
 
 
-PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK = (
-    (),
-    ("maintainer",),
-    ("test-support",),
-    ("test-support", "maintainer"),
-)
+PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK = ((), ("test-support",))
 
 
 def full_closure(package: str, selected: tuple[str, ...]) -> set[str]:
@@ -875,7 +857,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
                 ("web-fetch", ("web-fetch",)),
             )
         ]
-    if package in {"plakd", "plakd-core"}:
+    if package == "plakd-core":
         return [
             ("default", cargo_command("check", (), True, package) + lib),
             (
@@ -898,11 +880,6 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
 def check_facade_profiles(manifests: dict[str, dict[str, object]], root: Path = ROOT) -> list[str]:
     """Compile the facade's standalone feature profiles."""
     return check_library_profiles(manifests, FACADE, root)
-
-
-def check_product_profiles(manifests: dict[str, dict[str, object]], root: Path = ROOT) -> list[str]:
-    """Compile the product with its default and all-features selections."""
-    return check_library_profiles(manifests, "plakd", root)
 
 
 def check_library_profiles(
@@ -1046,8 +1023,6 @@ def main() -> int:
     if not args.build:
         if args.library_packages is None or FACADE in args.library_packages:
             errors.extend(check_facade_profiles(manifests))
-        if args.library_packages is None or "plakd" in args.library_packages:
-            errors.extend(check_product_profiles(manifests))
         if args.library_packages is None or "plakd-core" in args.library_packages:
             errors.extend(check_library_profiles(manifests, "plakd-core"))
     if errors:

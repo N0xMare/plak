@@ -13,10 +13,6 @@ fn faults() -> &'static Mutex<BTreeMap<SessionId, FeedSeq>> {
     FAULTS.get_or_init(Mutex::default)
 }
 
-pub(crate) fn arm(session: SessionId, after: FeedSeq) {
-    faults().lock().unwrap().insert(session, after);
-}
-
 pub(super) fn session_for_read(session: SessionId, cursor: FeedSeq, has_reads: bool) -> SessionId {
     let mut faults = faults().lock().unwrap();
     if has_reads && faults.get(&session).is_some_and(|after| cursor >= *after) {

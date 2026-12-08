@@ -14,7 +14,7 @@ import nextest_layout as layout  # noqa: E402
 class NextestLayoutTests(unittest.TestCase):
     def test_supported_pool_sizes_preserve_every_non_resource_setting(self):
         source = (ROOT / ".config/nextest.toml").read_text()
-        for available, width, quarter in [
+        for available, width, _quarter in [
             (0, 1, 1),
             (1, 1, 1),
             (2, 2, 1),
@@ -27,8 +27,8 @@ class NextestLayoutTests(unittest.TestCase):
         ]:
             whole = "num-test-threads"
             for profile, weights, priorities in (
-                ("durability", [quarter], [90]),
-                ("install", [whole, whole, whole, quarter, quarter], [-50, 100, -50, 95, 90]),
+                ("durability", [], []),
+                ("install", [whole], [-50]),
             ):
                 with self.subTest(profile=profile, available=available):
                     rendered, actual_width = layout.render(source, available, profile)
@@ -41,11 +41,12 @@ class NextestLayoutTests(unittest.TestCase):
                     self.assertEqual(sized["test-threads"], width)
                     for key in ["default-filter", "slow-timeout", "junit"]:
                         self.assertEqual(sized[key], baseline[key])
-                    rules = sized["overrides"]
+                    rules = sized.get("overrides", [])
                     self.assertEqual([r["threads-required"] for r in rules], weights)
                     self.assertEqual([r.get("priority", 0) for r in rules], priorities)
                     self.assertEqual(
-                        [r["filter"] for r in rules], [r["filter"] for r in baseline["overrides"]]
+                        [r["filter"] for r in rules],
+                        [r["filter"] for r in baseline.get("overrides", [])],
                     )
 
     def test_unrecognized_rewrite_fails_instead_of_using_the_wrong_width(self):

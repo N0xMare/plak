@@ -75,24 +75,9 @@
     )
 )]
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod call_facts;
 pub mod cell_budget;
 pub mod epoch;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod hub;
-#[cfg(not(target_arch = "wasm32"))]
-pub use plakd_runner::remote_vcs;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod routed_vcs;
 pub mod store;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod task_set;
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub use task_set::TaskSet;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod tools;
 pub mod tree;
 
 // The tree implements the canonical host-protocol vocabulary.

@@ -16,8 +16,6 @@ use plakous::sessions::{AgentSessions, AgentSessionsError, SessionTranscriptItem
 
 mod transcript;
 pub(crate) use transcript::TranscriptPart;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use transcript::{TranscriptRead, transcript_cell_id, transcript_tail};
 
 /// What a call read names.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -540,111 +538,6 @@ fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
         return TerminalRead::Truncated(result.wire_output_limit());
     }
     TerminalRead::Other
-}
-
-/// Read-only SQLite twin of [`load_reads`], using the same presentation
-/// conversions and bounded read plan without constructing runtime ownership.
-///
-/// # Errors
-/// Returns the facade's typed inspection refusal.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn load_reads_sqlite(
-    path: &std::path::Path,
-    session: plakous::model::SessionId,
-    requests: impl IntoIterator<Item = ReadRequest>,
-    cache: &mut ReadCache,
-) -> Result<(), AgentSessionsError> {
-    for request in requests {
-        if cache.read(&request).is_some() {
-            continue;
-        }
-        let value = match request {
-            ReadRequest::Items {
-                branch,
-                checkpoint,
-                first_ordinal,
-                count,
-                first_entry,
-                last_entry,
-            } => ReadValue::Items(
-                match AgentSessions::inspect_feed_items_sqlite(
-                    path,
-                    &FeedItemsRequest {
-                        session,
-                        branch,
-                        checkpoint,
-                        first_ordinal,
-                        count,
-                        first_entry,
-                        last_entry,
-                    },
-                )? {
-                    FeedItemsOutcome::Items { items, .. } => {
-                        Some(items.iter().map(read_item).collect())
-                    }
-                    _ => None,
-                },
-            ),
-            ReadRequest::Call {
-                branch,
-                checkpoint,
-                target,
-            } => ReadValue::Call(
-                match AgentSessions::inspect_feed_call_sqlite(
-                    path,
-                    &FeedCallRequest {
-                        session,
-                        branch,
-                        checkpoint,
-                        call: match target {
-                            CallTarget::Operation(operation) => {
-                                FeedCallTarget::Operation(operation)
-                            }
-                            CallTarget::Call(call_id) => FeedCallTarget::Call(call_id),
-                        },
-                    },
-                )? {
-                    FeedCallOutcome::Call { call, .. } => call_read(call),
-                    _ => CallRead::NotRetained,
-                },
-            ),
-            ReadRequest::Terminal {
-                branch,
-                checkpoint,
-                turn_id,
-            } => ReadValue::Terminal(
-                match AgentSessions::inspect_feed_terminal_sqlite(
-                    path,
-                    &FeedTerminalRequest {
-                        session,
-                        branch,
-                        checkpoint,
-                        turn_id,
-                    },
-                )? {
-                    FeedTerminalOutcome::Terminal(terminal) => terminal_read(terminal.result()),
-                    _ => TerminalRead::NotRetained,
-                },
-            ),
-            ReadRequest::Abandoned {
-                branch,
-                checkpoint,
-                turn_id,
-            } => ReadValue::Abandoned(abandoned_read(
-                AgentSessions::inspect_feed_terminal_sqlite(
-                    path,
-                    &FeedTerminalRequest {
-                        session,
-                        branch,
-                        checkpoint,
-                        turn_id,
-                    },
-                ),
-            )?),
-        };
-        cache.insert(request, value);
-    }
-    Ok(())
 }
 
 /// One history item as the projector reads it.
