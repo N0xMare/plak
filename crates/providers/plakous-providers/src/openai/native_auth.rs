@@ -335,7 +335,6 @@ fn map_oauth_workflow_error(error: OAuthWorkflowError) -> NativeCodexAuthError {
         | OAuthWorkflowError::InvalidJson
         | OAuthWorkflowError::InvalidUrl
         | OAuthWorkflowError::InvalidForm => NativeCodexAuthError::Validation,
-        _ => NativeCodexAuthError::Validation,
     }
 }
 
