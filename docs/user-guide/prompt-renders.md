@@ -1,83 +1,35 @@
 # Prompt renders
 
-Prompt renders show what a model actually sees on each product route: the
-harness costume, identity, enrolled `AGENTS.md`, every tool name and
-description, and the first-turn HTTP request body.
+The prompt modules render what a model sees and pin each model-visible string
+with a sha256 in code: the facade's `crates/plakous/src/prompt_impl` (family
+bases, identity, PTC harness, skills and content filter) and the hosted child
+prompts in `crates/hosting/plakd-core/src/hosted/child_prompts.rs`. The tests
+render in memory and write no artifacts; a fresh clone passes with nothing
+generated.
 
-They are **local review artifacts**, not committed goldens and not runtime
-inputs. Correctness lives in code: `crates/hosting/plakd-core/tests/hosted/common/rendered_prompts.rs`
-and `rendered_lifecycle.rs` pin a sha256 per route/surface, and the tests
-assert the render's structure in memory without reading generated render
-artifacts; instruction enrollment reads a temporary workspace fixture. A fresh
-clone passes with no artifacts present.
-
-## Render
+## Run the render tests
 
 ```text
 just prompts render
 ```
 
-Equivalent: `PLAK_UPDATE_GOLDENS=1 cargo test -p plakd-core --lib hosted::agent::rendered_`.
-
-Output goes to `target/prompt-renders/` (git-ignored). Override the root with
-`PLAK_PROMPT_ARTIFACT_DIR=/some/dir`.
-
-Without `PLAK_UPDATE_GOLDENS`, the same `cargo test` invocation still
-performs the full render and checks it against the in-code pins — it just
-writes nothing.
-
-## What the artifact contains
-
-| Path | Contents |
-| --- | --- |
-| `target/prompt-renders/rendered/<route>.md` | One-file view of a first-turn agent: harness footprint (UTF-8 bytes and bytes÷4 tokens for costume, family/product/PTC instructions and compact `tools[]`, excluding enrolled `AGENTS.md`, the skills listing and the scenario user/assignment message), scenario summary, headers table (authorization `[redacted]`), and the pretty-printed request body in a `jsonc` fence |
-| `target/prompt-renders/rendered/wire/<route>.request.json` | Strict, parseable first-turn body as the protocol kernel serializes it (Responses / Chat Completions / Messages) |
-| `target/prompt-renders/rendered/wire/<route>.headers.json` | Dialect-pinned headers and approximate body size |
-| `target/prompt-renders/rendered/lifecycle/*.md` | Post-first-turn surfaces: `tool-results`, `compaction`, `child-mail`, `mid-session` |
-| the gitignored local capture directory | Gitignored vendor CLI captures (`claude` / `codex` / `grok` / `opencode`) from `just prompts native-compare`; witnesses for comparison, not plakd runtime |
-
-95 routes: the existing 76 subscription and OpenRouter routes (providers × compositions ×
-topology, minus `native-ptc` where no native PTC is enrolled) and 10 direct API routes, rendered as
-the single-agent root only. The API routes go through the production API
-profile and each route's Platform wire: the OpenAI API (`openai-api.*`) in
-`direct`, `native-ptc`, `js-ptc` and `py-ptc`, and the xAI (`xai-api.*`) and
-Anthropic (`anthropic-api.*`) APIs in `direct`, `js-ptc` and `py-ptc`, plus nine
-single-agent `py-sdk` roots: `codex`, `grok`, `claude`, `openrouter-chat`,
-`openrouter-responses`, `openrouter-messages`, `openai-api`, `xai-api` and
-`anthropic-api` (each named `<route>.py-sdk.root.single-agent`).
-`native-ptc` is the vertical's own PTC system; today only Codex Code Mode is
-enrolled, on Codex and on the OpenAI API, whose models plakd enrolls as
-`CodeModeOnly`. The Markdown `## Request`
-block and the matching `wire/*.request.json` describe the same kernel-lowered
-body; prefer the wire JSON when you need strict JSON.
-
-## Diff a change
-
-```text
-just prompts diff
-```
-
-That copies the current render to `target/prompt-renders.prev`, re-renders, and
-prints `diff -ru` between them. Run it once before your prompt edit and once
-after to see exactly which model-visible sentences moved.
+This runs the `prompt_impl::` unit tests of `plakous` and the
+`hosted::child_prompts::` unit tests of `plakd-core` through `just nextest`,
+one package at a time with `--no-tests=fail`, so a filter that matches no test
+fails instead of passing empty.
 
 ## Update the pins
 
-A prompt change makes the test fail with the list of routes whose digest
-moved. That failure is the point: model-visible text changes deliberately.
-After reviewing the diff, re-pin:
+A prompt change makes its pin test fail, naming each drifted pin id with its
+new digest. That failure is the point: model-visible text changes
+deliberately. Review the change, copy the reported digest into the pin table
+beside the text, and rerun:
 
 ```text
-just regenerate prompts
+just prompts pins
 ```
 
-This updates the route, lifecycle, and compaction-wire digest tables. Review
-the diff and re-run the tests. Use `just prompts pins` to print the rows
-without updating the tables.
-
 ## Where to change what the model sees
-
-Never edit a rendered artifact — `just prompts render` overwrites it from Rust.
 
 | What the model sees | Where to change it |
 | --- | --- |
@@ -88,21 +40,6 @@ Never edit a rendered artifact — `just prompts render` overwrites it from Rust
 | Spawn, mail, wait, submit, merge, discard | `crates/hosting/plakd-core/src/orchestration/tree/text/mod.rs`, with the argument descriptions in `crates/hosting/plakd-core/src/orchestration/tools/registrations.rs` |
 | Child Start / reminder / force | `crates/hosting/plakd-core/src/hosted/child_prompts.rs` |
 | Coding tool descriptions | the file and process packs’ `crates/plakous/src/packs/{files,process}/text.rs` and `crates/plakous/src/composition/text.rs`; Claude Bash in `crates/plakous/src/packs/process/projection.rs`; pi `read`/`edit`/`write` in `crates/plakous/src/packs/files/mod.rs` and pi `bash`/`wait`/`stop` in `crates/plakous/src/packs/process/text.rs` (schemas in `pi.rs`) |
-
-## What the tests assert without files
-
-- The route matrix is exactly 95 included routes plus two documented
-  exclusions, and every API route is a composition the API table admits.
-- Rendered wire JSON equals the kernel-lowered request, and the Markdown
-  `## Request` fence equals the jsonc formatter's output.
-- The harness footprint excludes enrolled `AGENTS.md`, the skills listing and the scenario
-  assignment, subtracts enrolled source bytes, and keeps the Claude costume
-  identity on Claude routes.
-- Every product tool extension's **name and description** appear verbatim to
-  the model, either as a lowered `tools[]` entry or in the harness instruction
-  text (the code-mode presentations describe the same tools in prose).
-- Each route's rendered Markdown, and each lifecycle surface, matches its
-  pinned sha256.
 
 ## Native CLI captures
 
@@ -120,9 +57,7 @@ just prompts native-compare codex grok
 
 Each vendor directory contains `hello.md`, the strict `hello.request.json`,
 redacted `hello.headers.json`, and `pin.json` identifying the installed binary
-version and capture conditions. plakd's matching render remains under
-`target/prompt-renders/rendered/`; run `just prompts render` to regenerate it.
-These are **private local request artifacts**, not shareable fixtures: even
+version and capture conditions. These are **private local request artifacts**, not shareable fixtures: even
 with secret and identifier redaction, they contain full prompt and tool content,
 local paths and host metadata. Never commit or attach them; manually review
 only safe structural facts extracted from them before publication.

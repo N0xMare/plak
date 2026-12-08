@@ -1,23 +1,21 @@
-# Local prompt renders. Never committed. Runs from the repository root.
+# Prompt render and pin tests, and native request captures. Runs from the
+# repository root.
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set working-directory := '../..'
 
-# Render prompt/wire/lifecycle artifacts into target/prompt-renders (git-ignored).
-# Correctness is pinned in code (sha256 tables in rendered_prompts.rs /
-# rendered_lifecycle.rs); this target only writes the human-readable render.
-# Markdown files open with a harness-environment footprint (instructions + tools;
-# excludes enrolled AGENTS.md, the skills listing and the scenario user/assignment message).
-[doc("render prompt, wire and lifecycle artifacts into target/prompt-renders")]
+# The prompt modules own their renders and sha256 pin tables in code: the
+# facade's `prompt_impl` and the hosted child prompts. Each package runs
+# separately with `--no-tests=fail`, so a filter that matches nothing fails.
+[doc("run the facade and hosted child prompt render tests; fails when a filter matches none")]
 render:
-    PLAK_UPDATE_GOLDENS=1 cargo test -p plakd-core --lib hosted::agent::rendered_
+    just --justfile "{{justfile()}}" nextest run -p plakous --lib --no-tests=fail -E 'test(/^prompt_impl::/)'
+    just --justfile "{{justfile()}}" nextest run -p plakd-core --lib --no-tests=fail -E 'test(/^hosted::child_prompts::/)'
 
-# Diff a fresh render against the previous one (target/prompt-renders.prev).
-diff:
-    tools/prompts/diff-renders.sh
-
-# Print the in-code prompt/lifecycle sha256 pin tables for re-pinning.
+# A drifted pin fails and names its id and new digest for re-pinning.
+[doc("check every prompt pin table; a drifted pin fails with its new digest")]
 pins:
-    PLAK_PRINT_PROMPT_PINS=1 cargo test -p plakd-core --lib hosted::agent::rendered_ -- --nocapture
+    just --justfile "{{justfile()}}" nextest run -p plakous --lib --no-tests=fail -E 'test(/^prompt_impl::pins::/)'
+    just --justfile "{{justfile()}}" nextest run -p plakd-core --lib --no-tests=fail -E 'test(=hosted::child_prompts::tests::child_prompt_pins_match_unchanged_text)'
 
 # Capture native request shapes into target/prompt-captures/native/.
 # Local mock responses; not live provider qualification.
