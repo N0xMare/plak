@@ -61,32 +61,6 @@ fn decode_id_list(value: &str) -> Result<Vec<String>, String> {
     serde_json::from_str(value).map_err(|_| "agent grant id list is invalid".to_owned())
 }
 
-pub(super) fn delete_tree(tx: &impl Sql, tree_id: &str) -> Result<(), TreeStoreError> {
-    for statement in [
-        "DELETE FROM agent_retired_children WHERE tree_id=?1",
-        "DELETE FROM agent_move_seeds WHERE tree_id=?1",
-        "DELETE FROM agent_tree_runner_ancestors WHERE tree_id=?1",
-        "DELETE FROM agent_tree_epochs WHERE tree_id=?1",
-        "DELETE FROM agent_feed_cursors WHERE tree_id=?1",
-        "DELETE FROM agent_commands WHERE tree_id=?1",
-        "DELETE FROM agent_messages WHERE tree_id=?1",
-        "DELETE FROM agent_operations WHERE tree_id=?1",
-        "DELETE FROM agent_candidates WHERE tree_id=?1",
-        "DELETE FROM agent_attempts WHERE tree_id=?1",
-        "DELETE FROM agent_grants WHERE tree_id=?1",
-        "DELETE FROM agent_workspaces WHERE tree_id=?1",
-        "DELETE FROM agent_nodes WHERE tree_id=?1",
-        "DELETE FROM agent_trees WHERE tree_id=?1",
-    ] {
-        if tx.hosted() && statement == "DELETE FROM agent_move_seeds WHERE tree_id=?1" {
-            continue;
-        }
-        tx.run(statement, params![tree_id])
-            .map_err(|error| write_error(error, "could not replace agent tree rows".to_owned()))?;
-    }
-    Ok(())
-}
-
 pub(super) fn insert_tree(tx: &impl Sql, tree: &ProductAgentTree) -> Result<(), TreeStoreError> {
     let header = Header::of(tree)?;
     let changed = tx

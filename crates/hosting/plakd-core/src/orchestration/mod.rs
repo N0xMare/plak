@@ -7,7 +7,7 @@
 //! It runs **no** inference loop and never opens a session. What a session is,
 //! how a child binds to one, what a turn costs, where the rows are persisted,
 //! and what the operator sees are all the host's, reached through the ports
-//! here and nowhere else: [`tree::TreeStore`] for durability,
+//! here and nowhere else: [`store::DoTreeStore`] for durability,
 //! [`tree::TopologyObserver`] for telemetry, [`hub::LiveChildHandle`] for a
 //! live child turn, and `tools`' binder, deliverer, and canceller for a spawn's
 //! session lifecycle. The tree's own subprocess needs — minting a copy,

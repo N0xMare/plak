@@ -1,84 +1,5 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-#[test]
-fn stored_transcript_keeps_projector_keys_through_tool_updates_and_live_notices() {
-    use super::projector::{Lane, RowKey};
-    let mut tool = ToolItem {
-        wire_operation: None,
-        call_id: "call".into(),
-        name: "read_file".into(),
-        exposed_name: None,
-        kind: plakous_host_protocol::views::ActivityKind::Tool,
-        state: "running".into(),
-        subject: None,
-        detail: None,
-        started_at_ms: None,
-        finished_at_ms: None,
-        parent_call_id: None,
-        cell_id: None,
-        wait: None,
-    };
-    let keys = [
-        RowKey::new(7, Lane::Runtime, 2),
-        RowKey::new(13, Lane::Runtime, 0),
-    ];
-    let mut transcript = ProductTranscript::stored(vec![
-        (RowKey::TRUNCATION, TranscriptRow::Truncated),
-        (keys[0], TranscriptRow::user("prompt")),
-        (keys[1], TranscriptRow::Tool(tool.clone())),
-    ]);
-    tool.state = "succeeded".into();
-    transcript.upsert_tool(&tool);
-    transcript.record_notice(TranscriptRow::info(NoticeScope::Tree, "notice"));
-    let items = transcript.items();
-    assert_eq!(items[0].key, RowKey::new(0, Lane::Runtime, 1));
-    assert_eq!(items[1].key, keys[0]);
-    assert_eq!(items[2].key, keys[1]);
-    assert_eq!(items[2].row, TranscriptRow::Tool(tool));
-    assert!(items[3].key > keys[1]);
-    assert!(items.windows(2).all(|items| items[0].key < items[1].key));
-}
-
-fn child_result(subject: &str) -> TranscriptRow {
-    TranscriptRow::Tool(ToolItem {
-        wire_operation: None,
-        call_id: "child-result:m1".into(),
-        name: "child_result".into(),
-        exposed_name: None,
-        kind: crate::hosted::activity::tool_activity_kind("child_result"),
-        state: "done".into(),
-        subject: Some(subject.into()),
-        detail: None,
-        started_at_ms: None,
-        finished_at_ms: None,
-        parent_call_id: None,
-        cell_id: None,
-        wait: None,
-    })
-}
-
-#[test]
-fn a_document_with_rows_sharing_a_call_id_keeps_every_row() {
-    let lines = vec![
-        TranscriptRow::user("before the carry"),
-        child_result("m1 · c1 completed"),
-        TranscriptRow::assistant("carried answer"),
-        child_result("m1 · c2 completed"),
-    ];
-    let transcript = ProductTranscript::from_lines(lines.clone());
-    assert_eq!(transcript.to_vec(), lines);
-    assert!(
-        transcript
-            .items()
-            .windows(2)
-            .all(|items| items[0].key < items[1].key)
-    );
-    assert_eq!(
-        ProductTranscript::from_lines(transcript.to_vec()).to_vec(),
-        lines
-    );
-}
-
 use super::*;
 
 fn running_activity(call_id: &str) -> ToolItem {
@@ -200,10 +121,9 @@ proptest::proptest! {
 
 /// A stored projector row an older bound wrote is shown as this build
 /// bounds it: a process row's heredoc token, kept by the subject bound
-/// alone, is redacted on read. A row this build bounded is shown as stored.
+/// alone, is redacted. A row this build bounded is a fixed point.
 #[test]
 fn stored_rows_are_bounded_again_on_read() {
-    use super::projector::{Lane, RowKey};
     let stale = TranscriptRow::Process(plakous_host_protocol::views::transcript::ProcessNotice {
         job_id: "p1".to_owned(),
         outcome: plakous_host_protocol::views::transcript::ProcessOutcome::Exited { code: Some(0) },
@@ -214,16 +134,8 @@ fn stored_rows_are_bounded_again_on_read() {
         ),
     });
     let current = bound_row(TranscriptRow::user("kept as stored"));
-    let transcript = ProductTranscript::stored(vec![
-        (RowKey::new(3, Lane::Runtime, 0), stale.clone()),
-        (RowKey::new(4, Lane::Runtime, 0), current.clone()),
-    ]);
-    let shown: Vec<TranscriptRow> = transcript
-        .items()
-        .iter()
-        .map(|item| item.row.clone())
-        .collect();
-    assert_eq!(shown, vec![bound_row(stale), current]);
+    assert_eq!(bound_row(current.clone()), current);
+    let shown = [bound_row(stale)];
     let TranscriptRow::Process(process) = &shown[0] else {
         panic!("the process row keeps its kind");
     };
@@ -232,84 +144,6 @@ fn stored_rows_are_bounded_again_on_read() {
     assert!(
         subject.starts_with("gh auth login --with-token <<EOF\\n"),
         "{subject}"
-    );
-}
-
-#[test]
-fn a_tool_row_update_is_a_replace_addressed_by_call_id() {
-    let mut transcript = ProductTranscript::default();
-    for index in 0..1_000 {
-        assert!(transcript.upsert_tool(&running_activity(&format!("call-{index}"))));
-    }
-    transcript.mark_committed();
-
-    for index in 0..200 {
-        let mut done = running_activity(&format!("call-{index}"));
-        "succeeded".clone_into(&mut done.state);
-        assert!(
-            !transcript.upsert_tool(&done),
-            "a known call id is a replace"
-        );
-    }
-    assert_eq!(transcript.len(), 1_000);
-
-    assert_eq!(
-        transcript.tool_activity("call-150").map(|row| row.state),
-        Some("succeeded".to_owned())
-    );
-    assert!(transcript.tool_activity("call-absent").is_none());
-}
-
-#[test]
-fn a_bounded_transcript_drops_in_batches_and_keeps_call_rows_addressable() {
-    let mut transcript = ProductTranscript::default();
-    for index in 0..MAX_TRANSCRIPT_LINES {
-        transcript.upsert_tool(&running_activity(&format!("call-{index}")));
-    }
-    transcript.mark_committed();
-    assert_eq!(transcript.len(), MAX_TRANSCRIPT_LINES);
-
-    transcript.append(TranscriptRow::assistant("newest"));
-    let kept = MAX_TRANSCRIPT_LINES - MAX_TRANSCRIPT_LINES / 8;
-    assert_eq!(transcript.len(), kept);
-    assert_eq!(transcript[0], TranscriptRow::Truncated);
-    assert_eq!(transcript.last(), Some(&TranscriptRow::assistant("newest")));
-    let dropped = MAX_TRANSCRIPT_LINES + 1 - (kept - 1);
-    assert!(transcript.tool_activity("call-0").is_none());
-    let survivor = format!("call-{dropped}");
-    let mut done = running_activity(&survivor);
-    "succeeded".clone_into(&mut done.state);
-    assert!(!transcript.upsert_tool(&done));
-    assert_eq!(
-        transcript.tool_activity(&survivor).map(|row| row.state),
-        Some("succeeded".to_owned())
-    );
-    assert_eq!(transcript[1], TranscriptRow::Tool(done));
-
-    // The next append under the bound drops nothing: batches, not churn.
-    transcript.mark_committed();
-    transcript.append(TranscriptRow::assistant("after"));
-    assert_eq!(transcript.len(), kept + 1);
-}
-
-#[test]
-fn stored_rows_rebuild_the_same_projection_and_identities() {
-    let mut live = ProductTranscript::default();
-    live.append(TranscriptRow::user("go"));
-    live.upsert_tool(&running_activity("call-a"));
-    live.append(TranscriptRow::assistant("done"));
-    let rows = live
-        .rows()
-        .into_iter()
-        .map(|(row, call_id)| (row.clone(), call_id.map(str::to_owned)))
-        .collect::<Vec<_>>();
-    assert_eq!(rows[1].1.as_deref(), Some("call-a"));
-    let restored = ProductTranscript::from_rows(rows);
-    assert_eq!(restored, live);
-    assert_eq!(restored.pending_notices(), []);
-    assert_eq!(
-        restored.tool_activity("call-a").map(|row| row.call_id),
-        Some("call-a".to_owned())
     );
 }
 

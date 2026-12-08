@@ -274,17 +274,11 @@ mod tree_store;
 #[cfg(test)]
 pub use commands::MAX_TREE_COMMANDS;
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
-pub use custody::{
-    CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyLiveness, CustodyRecord,
-    CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere,
-};
+pub use custody::{CustodyClaim, CustodyHost, HostInstance};
 use lineage::TreeLineage;
 pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
 pub use loss_notice::{LossNoticeSummary, split_loss_notice};
-pub use tree_store::{
-    PersistedTree, Revision, TreeStore, TreeStoreError, TreeStoreErrorKind, fence_revision,
-    prove_write,
-};
+pub use tree_store::{PersistedTree, Revision, TreeStoreError, TreeStoreErrorKind, fence_revision};
 
 impl ProductAgentTree {
     /// One persisted message by id, for a deliverer that holds only the id.

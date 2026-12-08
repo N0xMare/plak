@@ -10,8 +10,6 @@ pub static ANTHROPIC: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::Anthropic),
     presentation: CodingPresentation::Claude,
     protocol: Some(ResolvedProtocol::Messages),
-    native_ptc_refusal: "the Anthropic API has no native programmatic tool calling (native-ptc) enrolled; \
-                 use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::Anthropic.usage_label(),
 };

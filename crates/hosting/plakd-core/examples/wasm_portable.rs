@@ -63,16 +63,18 @@ mod portable {
         sessions::projector::{ProductIntents, ReadCache, SessionViews, ViewWrites, project},
     };
     use plakd_core::orchestration::{
-        cell_budget::CellAgentBudget,
-        epoch::OrchestrationSnapshot,
-        store::DoTreeStore,
-        tree::{ProductAgentTree, TreeStore},
+        cell_budget::CellAgentBudget, epoch::OrchestrationSnapshot, store::DoTreeStore,
+        tree::ProductAgentTree,
     };
 
     fn tree_store<D: Database + Send + Sync>(database: D) {
-        fn tree_port(_: &dyn TreeStore) {}
-        if let Ok(store) = DoTreeStore::open("tree".to_owned(), database, 0) {
-            tree_port(&store);
+        if let Ok((store, _)) = DoTreeStore::open_object(
+            "tree".to_owned(),
+            database,
+            "tree:tree".to_owned(),
+            RevisionCodec::initial(1),
+            0,
+        ) {
             let _ = store.product_session("root");
             let _ = store.product_views("root");
             let _ = store.product_intents("root");

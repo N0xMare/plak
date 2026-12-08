@@ -347,7 +347,6 @@ AUTHORITY_NEGATIVE_BINS = (
     "openrouter_model_lane",
     "xai_platform_authority",
     "local_composition_session",
-    "tree_custody_liveness",
 )
 AUTHORITY_NEGATIVE_IMPORTS = {
     "tools_runtime": "use plakous_tools::{ToolRuntime, ToolScheduler};",
@@ -430,30 +429,12 @@ for binary, argument, operation in (
         f"fn forbidden(value: &{argument}) {{\n    let _ = value.{operation};\n}}\n\nfn main() {{}}\n"
     )
     AUTHORITY_NEGATIVE_MARKERS[binary] = operation.split("(", maxsplit=1)[0]
-AUTHORITY_NEGATIVE_SOURCES[
-    "tree_custody_liveness"
-] = """use plakd_core::orchestration::tree::{CustodyHost, CustodyLiveness};
-
-struct FabricatedLiveness;
-impl CustodyLiveness for FabricatedLiveness {
-    fn holder_gone(&self, _: &CustodyHost) -> bool {
-        true
-    }
-}
-
-fn main() {}
-"""
-AUTHORITY_NEGATIVE_MARKERS["tree_custody_liveness"] = "FabricatedLiveness"
 AUTHORITY_NEGATIVE_ERROR_CODES = {binary: "E0432" for binary in AUTHORITY_NEGATIVE_BINS}
-AUTHORITY_NEGATIVE_ERROR_CODES["tree_custody_liveness"] = "E0277"
 AUTHORITY_NEGATIVE_ERROR_CODES["component_checkpoint"] = "E0603"
 AUTHORITY_NEGATIVE_ERROR_CODES["issued_invocation"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["terminal_result"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["credential_bytes"] = "E0599"
 AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
-    "tree_custody_liveness": (
-        "the trait bound `FabricatedLiveness: plakd_core::orchestration::tree::custody::sealed::Sealed` is not satisfied"
-    ),
     "issued_invocation": (
         "cannot construct `ToolInvocation` with struct literal syntax due to private fields"
     ),
@@ -462,7 +443,6 @@ AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
     ),
 }
 AUTHORITY_NEGATIVE_ERROR_LINES = {binary: 1 for binary in AUTHORITY_NEGATIVE_BINS}
-AUTHORITY_NEGATIVE_ERROR_LINES["tree_custody_liveness"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["issued_invocation"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["terminal_result"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["credential_bytes"] = 5

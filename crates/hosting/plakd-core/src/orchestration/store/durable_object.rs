@@ -1,8 +1,6 @@
 //! One hosted tree's SQLite authority. Its instance generation is its only
 //! custody fence; native file custody is not part of the hosted format.
 
-use std::collections::BTreeSet;
-
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -12,13 +10,12 @@ use crate::hosted::cloud::sql::{
     Admission, Bind, Database, SchemaStep, Sql as HostedSql, admit_in,
 };
 use crate::orchestration::tree::{
-    CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyRecord, HolderGone,
-    HostInstance, PersistedTree, ProductAgentTree, Revision, TreeCustody, TreeStore,
+    CustodyClaim, CustodyHost, HostInstance, PersistedTree, ProductAgentTree, Revision,
     TreeStoreError, fence_revision,
 };
 
 use super::image::TreeImage;
-use super::rows::{delete_tree, insert_tree, load_tree, swap_agent_tree_header};
+use super::rows::{insert_tree, load_tree, swap_agent_tree_header};
 use super::schema::{COORDINATOR_PRODUCT_OBJECTS, SCHEMA_OBJECTS};
 use super::sql::{self, CHUNK_SCHEMA, HostedRows, integer_projection, projection};
 
@@ -52,7 +49,6 @@ pub struct DoTreeStore<D> {
     database: D,
     admission: Admission,
     claim: CustodyClaim,
-    admitted_at_ms: u64,
     baseline: Mutex<Option<Baseline>>,
     invalidate: AtomicBool,
 }
@@ -65,20 +61,6 @@ struct Baseline {
 }
 
 impl<D: Database + Send + Sync> DoTreeStore<D> {
-    /// Opens one tree and advances its durable generation. Call once on
-    /// activation, with the SQL database from that exact object.
-    pub fn open(tree_id: String, database: D, admitted_at_ms: u64) -> Result<Self, TreeStoreError> {
-        Self::open_with(
-            tree_id,
-            database,
-            admitted_at_ms,
-            &[],
-            |_, _| Ok(()),
-            |_, _| Ok(()),
-        )
-        .map(|(store, ())| store)
-    }
-
     /// Opens the tree and a coordinator-local transport under one admission.
     /// The transport owns its named objects and takes part in each schema
     /// step; the tree still refuses any unclaimed objects or a different
@@ -86,7 +68,6 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     pub fn open_with<T>(
         tree_id: String,
         database: D,
-        admitted_at_ms: u64,
         transport_objects: &[&str],
         mut transport_schema: impl FnMut(&D::Tx<'_>, SchemaStep) -> Result<(), TreeStoreError>,
         transport: impl FnOnce(&D::Tx<'_>, &Admission) -> Result<T, TreeStoreError>,
@@ -105,7 +86,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             Ok::<_, TreeStoreError>((admission, component))
         })?;
         Ok((
-            Self::with_admission(tree_id, database, admission, admitted_at_ms)?,
+            Self::with_admission(tree_id, database, admission)?,
             component,
         ))
     }
@@ -114,11 +95,10 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         tree_id: String,
         database: D,
         admission: Admission,
-        admitted_at_ms: u64,
     ) -> Result<Self, TreeStoreError> {
         let fence = admission.generation();
-        // The TreeStore protocol also carries native custody claims. This
-        // identity is only a local claim; runner binds have their own identity.
+        // This identity is only a local claim; runner binds have their own
+        // identity.
         let host = CustodyHost {
             host_id: tree_id.clone(),
             instance: HostInstance::parse(&format!("0-{fence:016x}"))
@@ -134,7 +114,6 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
                 host,
                 fence,
             },
-            admitted_at_ms,
             baseline: Mutex::new(None),
             invalidate: AtomicBool::new(false),
         })
@@ -152,7 +131,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         self.admission.schema_revision()
     }
 
-    /// Local tree authority used with the shared TreeStore interface.
+    /// This coordinator generation's claim over its tree.
     #[must_use]
     pub fn claim(&self) -> &CustodyClaim {
         &self.claim
@@ -193,6 +172,18 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             return Err(TreeStoreError::not_in_custody("stale tree custody claim"));
         }
         Ok(())
+    }
+
+    /// Whether the store already holds this tree, without decoding it.
+    pub(crate) fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
+        self.transaction(tree_id, |tx, _| Ok(revision(tx, tree_id)?.is_some()))
+    }
+
+    /// Raw rows; the caller applies the reopen law.
+    pub(crate) fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
+        self.transaction(tree_id, |tx, cached| {
+            self.load_baseline(tx, tree_id, cached)
+        })
     }
 
     pub(crate) fn read_with<T>(
@@ -379,131 +370,6 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         });
         Ok(())
     }
-}
-
-impl<D: Database + Send + Sync> TreeStore for DoTreeStore<D> {
-    fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
-        self.transaction(tree_id, |tx, _| Ok(revision(tx, tree_id)?.is_some()))
-    }
-
-    fn ids(&self) -> Result<Vec<String>, TreeStoreError> {
-        let id = &self.claim.tree_id;
-        Ok(self.exists(id)?.then(|| id.clone()).into_iter().collect())
-    }
-
-    fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
-        self.transaction(tree_id, |tx, cached| {
-            self.load_baseline(tx, tree_id, cached)
-        })
-    }
-
-    fn save(
-        &self,
-        tree: &ProductAgentTree,
-        claim: &CustodyClaim,
-    ) -> Result<Revision, TreeStoreError> {
-        self.save_with(tree, claim, |_| Ok(()))
-            .map(|(revision, ())| revision)
-    }
-
-    fn delete(
-        &self,
-        tree_id: &str,
-        expected_revision: u64,
-        claim: &CustodyClaim,
-    ) -> Result<(), TreeStoreError> {
-        self.transaction(tree_id, |tx, cached| {
-            self.require_claim(claim)?;
-            if let Some(stored) = revision(tx, tree_id)? {
-                fence_revision(Some(stored), expected_revision, expected_revision)?;
-                // All product conversations belong to this coordinator.
-                tx.run("DELETE FROM sessions", &[])?;
-                tx.run("DELETE FROM conversation_ids", &[])?;
-                tx.run("DELETE FROM identity_bindings", &[])?;
-                delete_tree(&HostedRows(tx), tree_id)?;
-                tx.run("DELETE FROM tree_cell_chunks", &[])?;
-                if tx.run(
-                    "UPDATE coordinator_tree SET deleted='yes' WHERE singleton=1 AND deleted='no'",
-                    &[],
-                )? != 1
-                {
-                    return Err(bad_schema());
-                }
-            }
-            *cached = None;
-            Ok(())
-        })
-    }
-
-    fn custody_port(&self) -> &dyn TreeCustody {
-        self
-    }
-}
-
-impl<D: Database + Send + Sync> TreeCustody for DoTreeStore<D> {
-    fn custody_scope(&self) -> String {
-        format!("do:{}", self.claim.tree_id)
-    }
-
-    fn custody(&self, tree_id: &str) -> Result<Option<CustodyRecord>, TreeStoreError> {
-        self.transaction(tree_id, |_, _| {
-            Ok(Some(CustodyRecord {
-                fence: self.claim.fence,
-                holding: CustodyHolding {
-                    host: self.claim.host.clone(),
-                    claimed_at_ms: self.admitted_at_ms,
-                    renewed_at_ms: self.admitted_at_ms,
-                },
-                released: false,
-            }))
-        })
-    }
-
-    fn held_custody_instances(&self) -> Result<BTreeSet<HostInstance>, TreeStoreError> {
-        self.transaction(&self.claim.tree_id, |_, _| {
-            Ok(BTreeSet::from([self.claim.host.instance]))
-        })
-    }
-
-    fn take_custody(
-        &self,
-        tree_id: &str,
-        host: &CustodyHost,
-        _takeover: Option<&HolderGone>,
-    ) -> Result<CustodyClaim, CustodyError> {
-        self.transaction(tree_id, |_, _| {
-            if *host != self.claim.host {
-                return Err(TreeStoreError::not_in_custody(
-                    "tree custody belongs to its coordinator generation",
-                ));
-            }
-            Ok(self.claim.clone())
-        })
-        .map_err(CustodyError::from)
-    }
-
-    fn renew_custody(&self, claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.prove_custody(claim)
-    }
-
-    fn release_custody(&self, _claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.transaction(&self.claim.tree_id, |_, _| Err(object_custody()))
-            .map_err(CustodyError::from)
-    }
-
-    fn prove_custody(&self, claim: &CustodyClaim) -> Result<(), CustodyError> {
-        self.transaction(&claim.tree_id, |_, _| self.require_claim(claim))
-            .map_err(CustodyError::from)
-    }
-
-    fn break_custody(&self, _tree_id: &str) -> Result<Option<CustodyRecord>, CustodyError> {
-        self.transaction(&self.claim.tree_id, |_, _| Err(object_custody()))
-            .map_err(CustodyError::from)
-    }
-}
-
-fn object_custody() -> TreeStoreError {
-    TreeStoreError::unavailable("tree custody changes only on coordinator activation")
 }
 
 fn admit_tree(

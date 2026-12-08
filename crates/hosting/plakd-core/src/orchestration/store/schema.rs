@@ -23,10 +23,6 @@ pub(super) const COORDINATOR_PRODUCT_OBJECTS: &[&str] = &[
 /// Base objects in creation and fingerprint order.
 pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
     (
-        "product_schema",
-        "CREATE TABLE product_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),instance_id TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL)",
-    ),
-    (
         "conversation_ids",
         "CREATE TABLE conversation_ids(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN('root','child')))",
     ),
@@ -35,36 +31,12 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE TABLE sessions(id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>0),create_operation_id TEXT NOT NULL UNIQUE,workspace_root TEXT NOT NULL,workspace_identity TEXT NOT NULL,created_at INTEGER NOT NULL CHECK(created_at>=0),updated_at INTEGER NOT NULL CHECK(updated_at>=0),account TEXT,model TEXT,effort TEXT,title TEXT,source_session_id TEXT,source_operation_id TEXT,locator TEXT, composition TEXT NOT NULL DEFAULT 'plakous-default' CHECK(composition IN('direct','plakous-default','native-ptc','js-ptc','py-ptc','py-sdk')), target_selection TEXT NOT NULL DEFAULT '\"native\"', frozen_tools TEXT CHECK(frozen_tools IS NULL OR json_valid(frozen_tools)), carry_intent TEXT CHECK(carry_intent IS NULL OR (json_valid(carry_intent) AND locator IS NULL)), node_tree_id TEXT NOT NULL CHECK(length(node_tree_id) BETWEEN 1 AND 128), node_agent_id TEXT NOT NULL CHECK(length(node_agent_id) BETWEEN 1 AND 128), root_profile TEXT CHECK(root_profile IS NULL OR json_valid(root_profile)), runner_display TEXT CHECK(runner_display IS NULL OR json_valid(runner_display)), title_override TEXT, archived INTEGER NOT NULL CHECK(archived IN (0,1)), account_choices TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(account_choices) AND json_type(account_choices)='object'))",
     ),
     (
-        "sessions_workspace_updated",
-        "CREATE INDEX sessions_workspace_updated ON sessions(workspace_identity,updated_at DESC,id)",
-    ),
-    (
-        "sessions_carry_source",
-        "CREATE INDEX sessions_carry_source ON sessions(source_session_id,source_operation_id)",
-    ),
-    (
         "sessions_node",
         "CREATE INDEX sessions_node ON sessions(node_tree_id,node_agent_id)",
     ),
     (
         "identity_bindings",
         "CREATE TABLE identity_bindings(identity TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('create','queue','delivery','command','workflow')),owner_session_id TEXT NOT NULL,binding_digest TEXT NOT NULL,terminal_disposition TEXT,terminal_outcome TEXT,CHECK((kind='create' AND terminal_disposition IS NULL AND terminal_outcome IS NULL) OR (kind='queue' AND ((terminal_disposition IS NULL AND terminal_outcome IS NULL) OR (terminal_disposition='consumed' AND terminal_outcome IS NOT NULL) OR (terminal_disposition='deleted' AND terminal_outcome IS NULL))) OR (kind IN('delivery','command') AND terminal_disposition IN('rejected','product_committed') AND terminal_outcome IS NULL) OR (kind='workflow' AND ((terminal_disposition IS NULL AND terminal_outcome IS NULL) OR (terminal_disposition='product_committed' AND terminal_outcome IS NOT NULL) OR (terminal_disposition IN('terminal_no_change','discarded') AND terminal_outcome IS NULL)))))",
-    ),
-    (
-        "session_move_seeds",
-        "CREATE TABLE session_move_seeds(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,operation TEXT NOT NULL,capsule_digest TEXT NOT NULL CHECK(length(capsule_digest)=64),seed_digest TEXT NOT NULL CHECK(length(seed_digest)=64),seed TEXT NOT NULL CHECK(json_valid(seed)))",
-    ),
-    (
-        "queue_items",
-        "CREATE TABLE queue_items(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,item_id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>0),position INTEGER NOT NULL CHECK(position>=0),text TEXT NOT NULL,submitted_at INTEGER NOT NULL CHECK(submitted_at>=0),UNIQUE(session_id,position))",
-    ),
-    (
-        "queue_attachments",
-        "CREATE TABLE queue_attachments(item_id TEXT NOT NULL REFERENCES queue_items(item_id) ON DELETE CASCADE,ordinal INTEGER NOT NULL CHECK(ordinal>=0),name TEXT NOT NULL,media_type TEXT NOT NULL,bytes BLOB NOT NULL,PRIMARY KEY(item_id,ordinal))",
-    ),
-    (
-        "prompt_history",
-        "CREATE TABLE prompt_history(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,position INTEGER NOT NULL CHECK(position>=0),prompt TEXT NOT NULL,PRIMARY KEY(session_id,position))",
     ),
     (
         "submissions",
@@ -119,14 +91,6 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE UNIQUE INDEX transcript_rows_call ON transcript_rows(session_id,call_id) WHERE call_id IS NOT NULL",
     ),
     (
-        "agent_acknowledgements",
-        "CREATE TABLE agent_acknowledgements(tree_id TEXT NOT NULL,agent_id TEXT NOT NULL,attempt_id TEXT NOT NULL,attention TEXT NOT NULL,ended_at INTEGER,acknowledged_at INTEGER NOT NULL CHECK(acknowledged_at>=0),CHECK(ended_at IS NULL OR ended_at>=0),PRIMARY KEY(tree_id,agent_id,attempt_id,attention,ended_at))",
-    ),
-    (
-        "transcript_rows_preview",
-        "CREATE INDEX transcript_rows_preview ON transcript_rows(session_id,json_extract(row,'$.kind'),anchor,ordinal) WHERE json_extract(row,'$.kind') IN ('assistant','user') AND json_extract(row,'$.text') <> ''",
-    ),
-    (
         "agent_trees",
         "CREATE TABLE agent_trees(tree_id TEXT PRIMARY KEY,root_agent_id TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),host_generation INTEGER NOT NULL CHECK(host_generation>0),state TEXT NOT NULL CHECK(state IN('live','interrupted','restored_paused','tree_terminal','closed')),writer_mode TEXT NOT NULL CHECK(writer_mode IN('single_lease')),selected_tuple TEXT NOT NULL,launch_checkout TEXT NOT NULL,snapshot_json TEXT NOT NULL,current_epoch INTEGER NOT NULL CHECK(current_epoch>=0),forked_from TEXT CHECK(forked_from IS NULL OR json_valid(forked_from)))",
     ),
@@ -167,10 +131,6 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE TABLE agent_commands(tree_id TEXT NOT NULL,command_id TEXT NOT NULL,recipient_agent_id TEXT NOT NULL,attempt_id TEXT,kind TEXT NOT NULL CHECK(kind IN('root_batch','start','wake','mail_start','followup','corrective','resume')),canonical_text TEXT NOT NULL,message_ids TEXT NOT NULL,withdrawn INTEGER NOT NULL CHECK(withdrawn IN(0,1)),fact TEXT CHECK(fact IS NULL OR fact IN('accepted','rejected','returned')),turn_id TEXT CHECK(turn_id IS NULL OR fact IS NOT NULL),accepted_seq INTEGER CHECK(accepted_seq IS NULL OR accepted_seq>=1),PRIMARY KEY(tree_id,command_id),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))",
     ),
     (
-        "agent_move_seeds",
-        "CREATE TABLE agent_move_seeds(tree_id TEXT PRIMARY KEY REFERENCES agent_trees(tree_id) ON DELETE CASCADE,operation TEXT NOT NULL,capsule_digest TEXT NOT NULL CHECK(length(capsule_digest)=64),seed_digest TEXT NOT NULL CHECK(length(seed_digest)=64),seed TEXT NOT NULL CHECK(json_valid(seed)))",
-    ),
-    (
         "agent_feed_cursors",
         "CREATE TABLE agent_feed_cursors(tree_id TEXT NOT NULL,runtime_session_id TEXT NOT NULL,applied_seq INTEGER NOT NULL CHECK(applied_seq>=0),PRIMARY KEY(tree_id,runtime_session_id),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))",
     ),
@@ -187,26 +147,6 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE TABLE node_session_heads(tree_id TEXT NOT NULL,agent_id TEXT NOT NULL,line_id TEXT UNIQUE CHECK(line_id IS NULL OR length(line_id)=36),root_locator TEXT,child_id TEXT,CHECK(root_locator IS NULL OR child_id IS NULL),CHECK(root_locator IS NOT NULL OR child_id IS NOT NULL OR line_id IS NOT NULL),PRIMARY KEY(tree_id,agent_id),FOREIGN KEY(tree_id,agent_id) REFERENCES agent_nodes(tree_id,agent_id) ON DELETE CASCADE,FOREIGN KEY(tree_id,agent_id,child_id) REFERENCES child_conversations(tree_id,agent_id,id))",
     ),
     (
-        "product_conversations",
-        "CREATE VIEW product_conversations AS SELECT s.id,s.node_tree_id AS tree_id,s.node_agent_id AS agent_id,'root' AS role,CASE WHEN v.session_id IS NULL THEN s.locator ELSE v.head_locator END AS locator,s.account,s.model,s.effort,s.composition,NULL AS template FROM sessions s LEFT JOIN session_views v ON v.session_id=s.id UNION ALL SELECT c.id,c.tree_id,c.agent_id,'child',COALESCE(v.head_locator,c.locator),n.account,n.tuple_id,n.effort,n.parent_composition,n.template FROM child_conversations c JOIN node_session_heads h ON h.child_id=c.id JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id LEFT JOIN session_views v ON v.session_id=c.id",
-    ),
-    (
-        "root_conversation_identity_insert",
-        "CREATE TRIGGER root_conversation_identity_insert AFTER INSERT ON sessions BEGIN INSERT INTO conversation_ids VALUES(NEW.id,'root'); END",
-    ),
-    (
-        "root_conversation_identity_delete",
-        "CREATE TRIGGER root_conversation_identity_delete AFTER DELETE ON sessions BEGIN DELETE FROM conversation_ids WHERE id=OLD.id; END",
-    ),
-    (
-        "child_conversation_identity_insert",
-        "CREATE TRIGGER child_conversation_identity_insert AFTER INSERT ON child_conversations BEGIN INSERT INTO conversation_ids VALUES(NEW.id,'child'); END",
-    ),
-    (
-        "child_conversation_identity_delete",
-        "CREATE TRIGGER child_conversation_identity_delete AFTER DELETE ON child_conversations BEGIN DELETE FROM conversation_ids WHERE id=OLD.id; END",
-    ),
-    (
         "agent_tree_epochs",
         "CREATE TABLE agent_tree_epochs(tree_id TEXT NOT NULL,epoch_no INTEGER NOT NULL CHECK(epoch_no>=1),snapshot_json TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(tree_id,epoch_no),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))",
     ),
@@ -215,15 +155,7 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE TABLE agent_tree_runner_ancestors(tree_id TEXT NOT NULL,runner_id TEXT NOT NULL CHECK(length(runner_id)>0),commits TEXT NOT NULL CHECK(json_valid(commits) AND json_type(commits)='array'),PRIMARY KEY(tree_id,runner_id),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))",
     ),
     (
-        "agent_tree_custody",
-        "CREATE TABLE agent_tree_custody(tree_id TEXT PRIMARY KEY,fence INTEGER NOT NULL CHECK(fence>=1),host_id TEXT NOT NULL CHECK(length(host_id)>0),host_instance TEXT NOT NULL CHECK(length(host_instance)>0),host_binary TEXT CHECK(host_binary IS NULL OR length(host_binary)>0),host_name TEXT NOT NULL CHECK(length(host_name)>0),claimed_at INTEGER NOT NULL CHECK(claimed_at>=0),renewed_at INTEGER NOT NULL CHECK(renewed_at>=0),released INTEGER NOT NULL CHECK(released IN(0,1)))",
-    ),
-    (
         "agent_retired_children",
         "CREATE TABLE agent_retired_children(tree_id TEXT NOT NULL REFERENCES agent_trees(tree_id) ON DELETE CASCADE,agent_id TEXT NOT NULL,summary TEXT NOT NULL CHECK(json_valid(summary) AND length(CAST(summary AS BLOB))<=2097152),PRIMARY KEY(tree_id,agent_id))",
-    ),
-    (
-        "agent_child_archive_receipts",
-        "CREATE TABLE agent_child_archive_receipts(tree_id TEXT NOT NULL REFERENCES agent_trees(tree_id) ON DELETE CASCADE,agent_id TEXT NOT NULL,attempt_id TEXT NOT NULL,head TEXT NOT NULL,runtime_revision INTEGER NOT NULL CHECK(runtime_revision>=0),receipt_id TEXT NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(tree_id,agent_id,attempt_id,head,runtime_revision))",
     ),
 ];

@@ -23,8 +23,6 @@ pub use plakous_host_protocol::views::transcript::{
 };
 pub(crate) use transcript::bound_row;
 pub(crate) use transcript::image_chip;
-pub use transcript::named_image_chip;
-pub use transcript::{ProductTranscript, TRANSCRIPT_TRUNCATION_MARKER};
 
 /// Product transcript is a bounded UI/read-model projection, never canonical
 /// conversation or recovery authority.

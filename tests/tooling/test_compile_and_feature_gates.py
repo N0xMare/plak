@@ -474,37 +474,6 @@ class PublicCompileGateTests(unittest.TestCase):
         self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], "E0599")
         self.assertTrue(compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary))
 
-    def test_product_authority_pins_require_the_exact_seal_error(
-        self,
-    ) -> None:
-        for binary, code, line in (("tree_custody_liveness", "E0277", 4),):
-            with self.subTest(binary=binary):
-                self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], code)
-                self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_LINES[binary], line)
-                self.assertTrue(
-                    compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary)
-                )
-                self.assertFalse(
-                    compile_gate.has_authority_diagnostic(
-                        self.diagnostic(binary, code="E0432"),
-                        binary,
-                    )
-                )
-                self.assertFalse(
-                    compile_gate.has_authority_diagnostic(
-                        self.diagnostic(binary, line=line + 1),
-                        binary,
-                    )
-                )
-                unrelated = json.loads(self.diagnostic(binary))
-                unrelated["message"]["message"] = "an unrelated error with the same code"
-                self.assertFalse(
-                    compile_gate.has_authority_diagnostic(
-                        json.dumps(unrelated),
-                        binary,
-                    )
-                )
-
     def test_xai_public_credentials_cannot_invoke_private_execution_methods(self) -> None:
         for binary in ("xai_platform_authority",):
             with self.subTest(binary=binary):

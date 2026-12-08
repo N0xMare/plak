@@ -1,60 +1,7 @@
 use super::{
     CompositionSelection, OpenRouterRoutingSelection, ProtocolSelection, ResolvedProtocol,
-    TargetSelection, WIRE_RESOLUTION_REVISION, WireBinding, account_target,
+    TargetSelection, WIRE_RESOLUTION_REVISION, WireBinding,
 };
-use plakous::subscriptions::NativeProvider;
-use plakous_host_protocol::notice_remedy::AccountTarget;
-
-#[test]
-fn a_native_provider_maps_to_its_account_without_the_string_table() {
-    assert_eq!(account_target(NativeProvider::Codex), AccountTarget::Codex);
-    assert_eq!(account_target(NativeProvider::Xai), AccountTarget::Grok);
-    assert_eq!(
-        account_target(NativeProvider::Claude),
-        AccountTarget::Claude
-    );
-}
-
-#[test]
-fn api_targets_reconstruct_without_crossing_account_or_oauth_authority() {
-    use super::{AttachRoute, PlatformProvider};
-    for provider in [
-        PlatformProvider::OpenAi,
-        PlatformProvider::Anthropic,
-        PlatformProvider::Xai,
-    ] {
-        let target = TargetSelection::Platform { provider };
-        let encoded = serde_json::to_vec(&target).unwrap();
-        let restored: TargetSelection = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(restored, target);
-        assert_eq!(
-            restored.route(provider.account()),
-            Ok(AttachRoute::Platform { provider })
-        );
-        for other in [
-            "codex",
-            "grok",
-            "claude",
-            "openrouter",
-            "openai",
-            "anthropic",
-            "xai-api",
-        ] {
-            if other != provider.account() {
-                assert!(restored.route(other).is_err());
-            }
-        }
-        assert!(TargetSelection::Native.route(provider.account()).is_err());
-        assert_eq!(
-            restored
-                .api_target(&provider.account().parse().unwrap())
-                .unwrap()
-                .unwrap()
-                .protocol(),
-            provider.protocol()
-        );
-    }
-}
 
 const COMPOSITIONS: [CompositionSelection; 6] = [
     CompositionSelection::Direct,

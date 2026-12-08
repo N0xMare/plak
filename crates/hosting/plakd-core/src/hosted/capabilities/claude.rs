@@ -10,8 +10,6 @@ pub static CLAUDE: RouteCapability = RouteCapability {
     kind: RouteKind::Native(NativeProvider::Claude),
     presentation: CodingPresentation::Claude,
     protocol: Some(ResolvedProtocol::Messages),
-    native_ptc_refusal: "Claude has no native programmatic tool calling (native-ptc) enrolled; \
-             use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: true,
     usage_label: crate::hosted::account::Vertical::Claude.usage_label(),
 };

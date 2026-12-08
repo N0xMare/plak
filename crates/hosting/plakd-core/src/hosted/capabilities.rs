@@ -36,7 +36,6 @@ pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::OpenAiCompat),
     presentation: CodingPresentation::Pi,
     protocol: Some(ResolvedProtocol::Chat),
-    native_ptc_refusal: "openai-compat supports only direct tools",
     native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::OpenAiCompat.usage_label(),
 };
@@ -65,7 +64,6 @@ pub struct RouteCapability {
     pub presentation: CodingPresentation,
     /// `OpenRouter` resolves its wire from the explicit selection instead.
     pub(crate) protocol: Option<ResolvedProtocol>,
-    pub(crate) native_ptc_refusal: &'static str,
     /// Whether `native-ptc` belongs to the route's binding vocabulary at all;
     /// model enrollment is a separate admission check.
     pub(crate) native_protocol_vocabulary: bool,
@@ -152,22 +150,6 @@ pub const fn for_native(provider: NativeProvider) -> Option<&'static RouteCapabi
         index += 1;
     }
     None
-}
-
-pub(crate) const fn for_platform(provider: PlatformProvider) -> &'static RouteCapability {
-    let mut index = 0;
-    while index < ROUTES.len() {
-        let route = ROUTES[index];
-        if let RouteKind::Platform(candidate) = route.kind
-            && candidate as u8 == provider as u8
-        {
-            return route;
-        }
-        index += 1;
-    }
-    // PlatformProvider is a closed, ungated identity vocabulary. Missing an
-    // identity is a registry programming error, not a fallback to another API.
-    unreachable!()
 }
 
 /// Native subscription routes in registry order; API routes are never included.
@@ -280,7 +262,13 @@ mod tests {
             PlatformProvider::Anthropic,
             PlatformProvider::Xai,
         ] {
-            assert_eq!(for_platform(provider).platform_provider(), Some(provider));
+            assert_eq!(
+                ROUTES
+                    .iter()
+                    .filter(|route| route.platform_provider() == Some(provider))
+                    .count(),
+                1
+            );
         }
     }
 }

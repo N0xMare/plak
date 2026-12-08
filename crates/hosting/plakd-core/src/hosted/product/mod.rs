@@ -514,7 +514,6 @@ impl<D: crate::hosted::cloud::sql::Database + Send + Sync> DoTreeStore<D> {
     pub fn open_object(
         tree_id: String,
         database: D,
-        admitted_at_ms: u64,
         object_id: String,
         codec: RevisionCodec,
         now: i64,
@@ -523,7 +522,6 @@ impl<D: crate::hosted::cloud::sql::Database + Send + Sync> DoTreeStore<D> {
         Self::open_with(
             tree_id,
             database,
-            admitted_at_ms,
             &tables,
             |tx, step| Object::schema(tx, step).map_err(protocol_error),
             |tx, admission| {

@@ -1,26 +1,20 @@
-//! The tree's persistence port.
+//! The tree's persistence contract.
 //!
 //! One durable tree per root session, saved whole: the revision is tree-wide,
-//! so the atom is the tree. `save` is a compare-and-swap on that revision —
+//! so the atom is the tree. A save is a compare-and-swap on that revision —
 //! the tree carries the revision the store last acknowledged
-//! (`stored_revision`), and a store publishes only over exactly that
-//! revision, so two handles of one tree cannot overwrite each other — and
-//! `load` hands back raw rows
-//! that [`ProductAgentTree::reopen`] applies the reopen law to, so the law
-//! lives in the tree, not in SQL. The SQLite implementation shares the
-//! product database and writer; [`MemoryTreeStore`] is the in-process
-//! implementation the conformance suite runs alongside it.
+//! (`stored_revision`), and the store publishes only over exactly that
+//! revision, so two handles of one tree cannot overwrite each other — and a
+//! load hands back raw rows that [`ProductAgentTree::reopen`] applies the
+//! reopen law to, so the law lives in the tree, not in SQL.
 
 use std::collections::BTreeMap;
 
 use plakous_host_protocol::topology::CandidateId;
 
-use super::{
-    CustodyClaim, CustodyRecord, ProductAgentTree, TopologyError, TopologyErrorCode, TreeCustody,
-    TreeHostedElsewhere,
-};
+use super::{ProductAgentTree, TopologyError, TopologyErrorCode};
 
-/// Why a [`TreeStore`] call failed. The kinds are distinguished because
+/// Why a tree store call failed. The kinds are distinguished because
 /// they need different answers: retry, fail closed, or reload and re-apply.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TreeStoreErrorKind {
@@ -54,8 +48,6 @@ pub enum TreeStoreErrorKind {
         /// Maximum supported format revision.
         readable: u64,
     },
-    /// Another host process holds the tree's custody; nothing was written.
-    HostedElsewhere(Box<TreeHostedElsewhere>),
     /// The write's custody claim no longer holds the tree: it was released or
     /// superseded. Nothing was written.
     NotInCustody,
@@ -105,15 +97,6 @@ impl TreeStoreError {
         Self {
             kind: TreeStoreErrorKind::Corrupt,
             detail: detail.into(),
-        }
-    }
-
-    /// Another host process holds the tree's custody.
-    #[must_use]
-    pub fn hosted_elsewhere(refusal: TreeHostedElsewhere) -> Self {
-        Self {
-            detail: refusal.to_string(),
-            kind: TreeStoreErrorKind::HostedElsewhere(Box::new(refusal)),
         }
     }
 
@@ -307,102 +290,9 @@ impl ProductAgentTree {
     }
 }
 
-/// Durability for one tree. The tree knows nothing about where
-/// its rows live; this is the whole surface between them.
-pub trait TreeStore: Send + Sync {
-    /// The immutable archive attestation for one exact pre-retirement child revision.
-    ///
-    /// # Errors
-    /// Refuses to prove coverage if the durable store cannot be read.
-    fn child_archive_receipt(
-        &self,
-        _tree_id: &str,
-        _child: &str,
-        _attempt: &super::AttemptId,
-        _head: &str,
-        _revision: u64,
-    ) -> Result<Option<super::ChildArchiveReceipt>, TreeStoreError> {
-        Ok(None)
-    }
-
-    /// Retry a capacity-blocked store with a minimal authoritative write,
-    /// without changing tree revisions or dispatching effects.
-    fn recover_storage(&self) -> Result<(), TreeStoreError> {
-        Ok(())
-    }
-
-    /// A live capacity refusal not yet followed by an authoritative save.
-    fn storage_unavailable(&self) -> bool {
-        false
-    }
-
-    /// Whether the store already holds a tree under this id, without paying
-    /// to decode it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TreeStoreErrorKind::Unavailable`] when the store cannot be
-    /// reached.
-    fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError>;
-    /// Every persisted tree id, in ascending id order.
-    fn ids(&self) -> Result<Vec<String>, TreeStoreError>;
-    /// Atomic whole-tree publish as a compare-and-swap on the revision: the
-    /// store must hold exactly `tree.stored_revision` (no row at all when
-    /// that is 0) or the save is refused with `StaleRevision` and the rows
-    /// are left alone. See [`fence_revision`].
-    ///
-    /// The save is fenced by custody too: `claim` is proved against the
-    /// tree's custody record in the same atomic step as the write, so a
-    /// released or superseded claim writes nothing
-    /// ([`TreeStoreErrorKind::NotInCustody`],
-    /// [`TreeStoreErrorKind::HostedElsewhere`]).
-    ///
-    /// The published revision comes back rather than being written into the
-    /// argument: a durability port persists a tree, it does not edit one.
-    /// Applying it is [`ProductAgentTree::acknowledge_revision`]'s job, and a
-    /// caller that forgets leaves its handle looking stale, which the next
-    /// save refuses — the failure mode is loud.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a stale revision, an unreachable store, and rows that do not
-    /// encode.
-    fn save(
-        &self,
-        tree: &ProductAgentTree,
-        claim: &CustodyClaim,
-    ) -> Result<Revision, TreeStoreError>;
-    /// Raw rows; the caller applies the reopen law.
-    fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError>;
-
-    /// Deletes every row of one tree, compare-and-swapped on the revision the
-    /// caller saw and fenced by `claim`, which must hold the tree's custody;
-    /// the custody record goes with the rows. An absent tree is not an
-    /// error. A store that cannot delete refuses.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a claim that does not hold the tree, a moved revision, an
-    /// unreachable store, and a store without deletion.
-    fn delete(
-        &self,
-        tree_id: &str,
-        expected_revision: u64,
-        claim: &CustodyClaim,
-    ) -> Result<(), TreeStoreError> {
-        let _ = (tree_id, expected_revision, claim);
-        Err(TreeStoreError::unavailable(
-            "this tree store does not delete trees",
-        ))
-    }
-
-    /// The custody records of this store's trees, which every write proves.
-    fn custody_port(&self) -> &dyn TreeCustody;
-}
-
 /// The revision a store acknowledged for one published tree.
 ///
-/// Only a [`TreeStore::save`] mints one, so the only way a handle's
+/// Only a store publish mints one, so the only way a handle's
 /// `stored_revision` can move is a publish that actually happened.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[must_use = "a published revision the caller does not acknowledge leaves its handle stale"]
@@ -442,26 +332,4 @@ pub fn fence_revision(
         Some(stored) if stored == expected => Ok(()),
         _ => Err(TreeStoreError::stale(stored.unwrap_or(0), offered)),
     }
-}
-
-/// The custody fence of one write: `claim` must name `tree_id` and hold its
-/// stored record `current`.
-///
-/// # Errors
-///
-/// Refuses a claim for another tree and one the record does not prove.
-pub fn prove_write(
-    current: Option<&CustodyRecord>,
-    tree_id: &str,
-    claim: &CustodyClaim,
-) -> Result<(), TreeStoreError> {
-    if claim.tree_id != tree_id {
-        return Err(TreeStoreError::not_in_custody(format!(
-            "a custody claim of agent tree {} cannot write agent tree {tree_id}",
-            claim.tree_id
-        )));
-    }
-    CustodyRecord::prove(current, claim)
-        .map(|_| ())
-        .map_err(TreeStoreError::from)
 }

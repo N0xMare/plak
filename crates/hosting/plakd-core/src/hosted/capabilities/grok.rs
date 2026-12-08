@@ -10,8 +10,6 @@ pub static GROK: RouteCapability = RouteCapability {
     kind: RouteKind::Native(NativeProvider::Xai),
     presentation: CodingPresentation::Grok,
     protocol: Some(ResolvedProtocol::Responses),
-    native_ptc_refusal: "Grok has no native programmatic tool calling (native-ptc) enrolled; \
-             use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: true,
     usage_label: crate::hosted::account::Vertical::Grok.usage_label(),
 };

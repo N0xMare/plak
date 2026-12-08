@@ -10,9 +10,7 @@ use crate::hosted::cloud::sql::{self, Bind, Database as _, NativeDatabase, Sql};
 use crate::hosted::sessions::SessionNode;
 use crate::hosted::sessions::projector::{Lane, RowKey, SubmissionKind};
 use crate::orchestration::epoch::OrchestrationSnapshot;
-use crate::orchestration::tree::{
-    AgentCommand, NodeLineId, NodePlacement, PersistedTree, TreeStore,
-};
+use crate::orchestration::tree::{AgentCommand, NodeLineId, NodePlacement, PersistedTree};
 
 use super::*;
 
@@ -33,7 +31,6 @@ fn open(path: &Path) -> (DoTreeStore<NativeDatabase>, Object) {
     DoTreeStore::open_object(
         ROOT.to_owned(),
         NativeDatabase::new(connection),
-        10,
         format!("tree:{ROOT}"),
         RevisionCodec::initial(1),
         10,

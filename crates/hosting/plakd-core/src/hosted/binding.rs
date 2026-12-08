@@ -10,7 +10,6 @@
 //! the CLI/config parse rules and the resolution the wire binding records.
 
 use crate::hosted::account::VerticalRoute as _;
-use plakous::subscriptions::NativeProvider;
 use serde::{Deserialize, Serialize};
 
 /// Product-owned user selection. `Auto` is a construction-time choice, never
@@ -68,51 +67,6 @@ pub enum ResolvedProtocol {
     Responses,
     /// Messages request and stream contract.
     Messages,
-}
-
-/// The `[root] agent` template name and the tuple it binds, captured when a
-/// session is hosted so the runtime names the template only when the session
-/// is actually running it (spec 02 §5.5).
-///
-/// A binding fact, not configuration: `config.rs` parses `[root] agent` into
-/// one and the hosted session compares its bound tuple against it. It lives
-/// here so `runtime/**` can hold it without reading the product's TOML schema.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RootTemplateFact {
-    /// Template name as `[root] agent` spells it.
-    pub name: String,
-    /// Account the template binds.
-    pub account: String,
-    /// Exact model id the template binds.
-    pub model: String,
-    /// The optional tools the template selects.
-    pub tools: crate::hosted::tool_plan::TemplateToolSelection,
-    /// The canonical `[tools.*]` / `[mcp_servers.*]` tables those tools
-    /// reach, keyed `tools.<name>` / `mcp_servers.<id>`.
-    pub tool_sections: std::collections::BTreeMap<String, String>,
-}
-
-/// Whether a session bound to `account` runs a template naming `template`:
-/// the template names a provider kind and the session holds a full account
-/// of that kind (spec 02 §4.4.1), so the kinds are compared.
-#[must_use]
-pub fn account_runs_template(template: &str, account: &str) -> bool {
-    match (
-        template.parse::<crate::hosted::account::AccountRef>(),
-        account.parse::<crate::hosted::account::AccountRef>(),
-    ) {
-        (Ok(template), Ok(account)) => template.vertical() == account.vertical(),
-        _ => template == account,
-    }
-}
-
-impl RootTemplateFact {
-    /// Whether a session bound to (`account`, `model`) runs this template.
-    #[must_use]
-    pub fn binds(&self, account: Option<&str>, model: Option<&str>) -> bool {
-        account.is_some_and(|account| account_runs_template(&self.account, account))
-            && model == Some(self.model.as_str())
-    }
 }
 
 /// Identity of the one product wire-resolution rule used by binding resolution.
@@ -185,88 +139,6 @@ pub enum PlatformProvider {
     OpenAiCompat,
 }
 
-impl PlatformProvider {
-    /// Whether the account binds an operator-supplied literal rather than a reviewed catalog row.
-    #[must_use]
-    pub const fn is_configured_chat(self) -> bool {
-        matches!(self, Self::OpenAiCompat)
-    }
-
-    /// Canonical default-account prefix for this exact API route.
-    #[must_use]
-    pub const fn account(self) -> &'static str {
-        crate::hosted::capabilities::for_platform(self).account
-    }
-
-    /// Refusal for an explicit `native-ptc` on an API model that enrolls no
-    /// native programmatic tool calling.
-    #[must_use]
-    pub const fn native_ptc_refusal(self) -> &'static str {
-        crate::hosted::capabilities::for_platform(self).native_ptc_refusal
-    }
-
-    /// Parse a default or named direct-API account; gateway, subscription and
-    /// invalid account identities return `None` rather than being coerced.
-    #[must_use]
-    pub fn for_account(account: &str) -> Option<Self> {
-        crate::hosted::capabilities::for_account(account)
-            .and_then(crate::hosted::capabilities::RouteCapability::platform_provider)
-    }
-
-    /// The route's fixed wire family, independent of optional runtime features.
-    #[must_use]
-    pub const fn protocol(self) -> ResolvedProtocol {
-        match crate::hosted::capabilities::for_platform(self).protocol {
-            Some(protocol) => protocol,
-            None => unreachable!(),
-        }
-    }
-}
-
-/// Resolved API route used by a hosted root or child.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ApiTarget {
-    /// Gateway selection with an already resolved wire and exact account.
-    OpenRouter {
-        /// Wire frozen at binding construction, not selected per request.
-        wire: ResolvedProtocol,
-        /// Exact gateway credential scope, including a named suffix when present.
-        account: crate::hosted::account::AccountRef,
-    },
-    /// Direct API selection, with no gateway or subscription fallback.
-    Platform {
-        /// Provider whose catalog and authentication contract govern the model.
-        provider: PlatformProvider,
-        /// Exact credential scope that must agree with the provider.
-        account: crate::hosted::account::AccountRef,
-    },
-}
-
-impl ApiTarget {
-    /// Canonical account reference, preserving any named-account suffix.
-    #[must_use]
-    pub fn account(&self) -> &str {
-        self.selection().as_str()
-    }
-
-    /// Parsed exact account identity, without credential resolution.
-    #[must_use]
-    pub fn selection(&self) -> &crate::hosted::account::AccountRef {
-        match self {
-            Self::OpenRouter { account, .. } | Self::Platform { account, .. } => account,
-        }
-    }
-
-    /// Exact request/stream wire; direct routes use their fixed protocol.
-    #[must_use]
-    pub const fn protocol(&self) -> ResolvedProtocol {
-        match self {
-            Self::OpenRouter { wire, .. } => *wire,
-            Self::Platform { provider, .. } => provider.protocol(),
-        }
-    }
-}
-
 /// Exact product target persisted on every session record.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -305,53 +177,10 @@ impl TargetSelection {
         }
     }
 
-    /// The exact named provider tier id; Standard and API targets have none.
-    #[must_use]
-    pub const fn native_service_tier(&self) -> Option<&'static str> {
-        match self {
-            Self::NativePriority => Some("priority"),
-            Self::NativeUltrafast => Some("ultrafast"),
-            _ => None,
-        }
-    }
-
-    /// The human label of an explicitly selected native processing tier.
-    #[must_use]
-    pub const fn native_service_tier_label(&self) -> Option<&'static str> {
-        match self {
-            Self::NativePriority => Some("Fast"),
-            Self::NativeUltrafast => Some("Ultrafast"),
-            _ => None,
-        }
-    }
-
     /// Whether construction uses API-key rather than subscription authority.
     #[must_use]
     pub const fn is_api(&self) -> bool {
         matches!(self, Self::Platform { .. } | Self::OpenRouter { .. })
-    }
-
-    /// Resolve an API target only after validating the exact account's route.
-    /// Native targets return `None`; the account is never rewritten.
-    ///
-    /// # Errors
-    /// Returns an account-target mismatch when the selected route disagrees.
-    pub fn api_target(
-        &self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> Result<Option<ApiTarget>, crate::hosted::capabilities::AccountAdmissionError> {
-        self.validate_account(account)?;
-        Ok(match self {
-            Self::OpenRouter { wire, .. } => Some(ApiTarget::OpenRouter {
-                wire: wire.resolved,
-                account: account.clone(),
-            }),
-            Self::Platform { provider } => Some(ApiTarget::Platform {
-                provider: *provider,
-                account: account.clone(),
-            }),
-            Self::Native | Self::NativePriority | Self::NativeUltrafast => None,
-        })
     }
 
     /// Check route agreement without resolving credentials or build admission.
@@ -397,170 +226,6 @@ impl TargetSelection {
                 Ok(())
             }
         }
-    }
-}
-
-/// Which authority resolves a bound session's model.
-///
-/// Every attach — the client's deferred preparation, `plakd agent`, the attached
-/// one-shot verbs, `plakd run --session` — used to re-derive this from a
-/// `matches!(target, OpenRouter { .. })` plus an `account == "openrouter"`
-/// string test plus an [`oauth_provider_for_account`] lookup, and the three
-/// spellings could disagree. [`TargetSelection::route`] is the one decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttachRoute<'a> {
-    /// An API key with a distinct billing and credential authority from OAuth.
-    Platform {
-        /// Exact direct API provider; subscription identity is not interchangeable.
-        provider: PlatformProvider,
-    },
-    /// The `OpenRouter` gateway on the `openrouter` account.
-    OpenRouter {
-        /// Saved wire choice whose revision is validated before construction.
-        wire: &'a WireBinding,
-        /// Saved gateway routing policy, not a local endpoint fallback list.
-        routing: &'a OpenRouterRoutingSelection,
-    },
-    /// A native OAuth subscription.
-    NativeOauth {
-        /// Native subscription identity selected by the exact account.
-        provider: NativeProvider,
-    },
-}
-
-/// Why an account and a target do not name a route.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RouteRefusal {
-    /// An `OpenRouter` target on some other account, or the reverse.
-    AccountMismatch,
-    /// A native target on an account that holds no OAuth subscription.
-    NotOauth,
-}
-
-impl RouteRefusal {
-    /// The message the attach paths have always printed for this refusal.
-    #[must_use]
-    pub fn message(&self, account: &str) -> String {
-        match self {
-            Self::AccountMismatch => "target/account binding is inconsistent".to_owned(),
-            Self::NotOauth => {
-                let accounts = crate::hosted::capabilities::ROUTES
-                    .iter()
-                    .filter(|route| route.native_provider().is_some())
-                    .map(|route| route.account)
-                    .collect::<Vec<_>>()
-                    .join("|");
-                format!(
-                    "account `{account}` requires an exact API target or a supported OAuth account ({accounts})"
-                )
-            }
-        }
-    }
-}
-
-/// The notice account for a compiled native provider.
-///
-/// String aliases stay on [`plakous_host_protocol::notice_remedy::AccountTarget::from_account`]
-/// for persisted and foreign identifiers. A value that is already a
-/// [`NativeProvider`] does not go through that table.
-#[must_use]
-pub const fn account_target(
-    provider: NativeProvider,
-) -> plakous_host_protocol::notice_remedy::AccountTarget {
-    use plakous_host_protocol::notice_remedy::AccountTarget;
-    match provider {
-        NativeProvider::Codex => AccountTarget::Codex,
-        NativeProvider::Xai => AccountTarget::Grok,
-        NativeProvider::Claude => AccountTarget::Claude,
-        _ => AccountTarget::Unspecified,
-    }
-}
-
-/// Map product account id to native OAuth provider (if any).
-///
-/// The account vocabulary is wider than the provider set: `supergrok` and
-/// `xai-oauth` are the same subscription as `grok`, and `openrouter` (or an
-/// API-key account) has none.
-#[must_use]
-pub fn oauth_provider_for_account(account: &str) -> Option<NativeProvider> {
-    match crate::hosted::capabilities::for_account(account) {
-        Some(route) => route.native_provider(),
-        None => None,
-    }
-}
-
-/// Refusal for an explicit `native-ptc` on a subscription row that enrolls no
-/// native programmatic tool calling. Only Codex Code Mode is enrolled, and only
-/// on `CodeModeOnly` rows.
-#[must_use]
-pub const fn native_ptc_refusal(provider: NativeProvider) -> &'static str {
-    match crate::hosted::capabilities::for_native(provider) {
-        Some(route) => route.native_ptc_refusal,
-        None => unreachable!(),
-    }
-}
-
-/// Refusal for an explicit `native-ptc` on `OpenRouter`, which enrolls no
-/// native programmatic tool calling.
-pub const OPENROUTER_NATIVE_PTC_REFUSAL: &str =
-    crate::hosted::capabilities::OPENROUTER.native_ptc_refusal;
-
-impl TargetSelection {
-    /// The route this target takes on `account`, or why it takes none.
-    ///
-    /// # Errors
-    /// [`RouteRefusal::AccountMismatch`] when the target and the account
-    /// disagree about the gateway; [`RouteRefusal::NotOauth`] when a native
-    /// target names an account with no OAuth subscription.
-    pub fn route<'a>(&'a self, account: &str) -> Result<AttachRoute<'a>, RouteRefusal> {
-        let selected: crate::hosted::account::AccountRef = account.parse().map_err(|_| {
-            if self.is_api() {
-                RouteRefusal::AccountMismatch
-            } else {
-                RouteRefusal::NotOauth
-            }
-        })?;
-        self.validate_account(&selected).map_err(|_| {
-            if self.is_api() {
-                RouteRefusal::AccountMismatch
-            } else {
-                RouteRefusal::NotOauth
-            }
-        })?;
-        match self {
-            Self::Platform { provider } => {
-                if selected.vertical().capability().platform_provider() == Some(*provider) {
-                    Ok(AttachRoute::Platform {
-                        provider: *provider,
-                    })
-                } else {
-                    Err(RouteRefusal::AccountMismatch)
-                }
-            }
-            Self::OpenRouter { wire, routing } => {
-                if selected.vertical() == crate::hosted::account::Vertical::OpenRouter {
-                    Ok(AttachRoute::OpenRouter { wire, routing })
-                } else {
-                    Err(RouteRefusal::AccountMismatch)
-                }
-            }
-            // A native target on any account without an OAuth subscription —
-            // `openrouter` included — is `NotOauth`, the refusal the attach
-            // paths have always reported for it.
-            Self::Native | Self::NativePriority | Self::NativeUltrafast => selected
-                .vertical()
-                .capability()
-                .native_provider()
-                .map_or(Err(RouteRefusal::NotOauth), |provider| {
-                    Ok(AttachRoute::NativeOauth { provider })
-                }),
-        }
-    }
-
-    /// Whether this target routes through the `OpenRouter` gateway.
-    #[must_use]
-    pub const fn is_openrouter(&self) -> bool {
-        matches!(self, Self::OpenRouter { .. })
     }
 }
 

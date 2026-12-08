@@ -10,8 +10,6 @@ pub static XAI: RouteCapability = RouteCapability {
     kind: RouteKind::Platform(PlatformProvider::Xai),
     presentation: CodingPresentation::Grok,
     protocol: Some(ResolvedProtocol::Responses),
-    native_ptc_refusal: "the xAI API has no native programmatic tool calling (native-ptc) enrolled; \
-                 use js-ptc, py-ptc or direct",
     native_protocol_vocabulary: false,
     usage_label: crate::hosted::account::Vertical::XaiApi.usage_label(),
 };

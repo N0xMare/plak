@@ -5,7 +5,7 @@ use crate::hosted::product::{self, ProductTransaction, line_object};
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::DoTreeStore;
 use crate::orchestration::tree::{
-    AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStore, TreeStoreError,
+    AgentCommand, AgentCommandKind, NodeLineId, ProductAgentTree, TreeStoreError,
 };
 
 use super::{
@@ -43,7 +43,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let (store, object) = DoTreeStore::open_object(
             tree_id.clone(),
             database,
-            now.max(0).unsigned_abs(),
             format!("tree:{tree_id}"),
             RevisionCodec::initial(1),
             now,

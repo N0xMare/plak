@@ -3182,36 +3182,23 @@ fn a_rejected_call_takes_its_subject_from_its_call_block() {
     assert_eq!(stored, views.rows);
 }
 
-/// The transcript a store restores without bounding projector rows again
-/// equals the one bounding every row rebuilds. Only the restored projector
-/// rows keep live call identities: rows a document imports carry none.
-fn assert_restore_equals_rebuild(views: &SessionViews, intents: &ProductIntents) {
+/// Every projected row is already bounded: bounding it again on read is a
+/// fixed point.
+fn assert_rows_are_fixed_points(views: &SessionViews) {
     for row in views.rows.values() {
         assert_eq!(&crate::hosted::sessions::bound_row(row.clone()), row);
     }
-    let merged = views.transcript(intents);
-    let rebuilt = crate::hosted::sessions::ProductTranscript::from_lines(
-        merged.iter().map(|(_, row)| row.clone()).collect(),
-    );
-    let restored = crate::hosted::sessions::ProductTranscript::stored(merged);
-    assert_eq!(restored.to_vec(), rebuilt.to_vec());
-    for (row, call_id) in restored.rows() {
-        if let Some(call_id) = call_id {
-            assert_eq!(row.call_id(), Some(call_id));
-        }
-    }
-    assert_eq!(restored.pending_notices(), []);
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
-    fn stored_rows_are_fixed_points_and_restore_equals_rebuild(
+    fn stored_rows_are_fixed_points(
         steps in prop::collection::vec(step(), 1..7),
     ) {
         let feed = feed_of(&steps);
-        assert_restore_equals_rebuild(&project_all(&feed).views, &feed.intents);
+        assert_rows_are_fixed_points(&project_all(&feed).views);
     }
 }
 
@@ -3278,15 +3265,7 @@ fn bounded_stored_rows_restore_as_rebuilt_and_product_rows_are_bounded() {
         "{detail:?}"
     );
     assert!(!tool.subject.as_deref().unwrap().contains(secret));
-    assert_restore_equals_rebuild(&views, &feed.intents);
-    let restored =
-        crate::hosted::sessions::ProductTranscript::stored(views.transcript(&feed.intents));
-    let imported = restored
-        .iter()
-        .filter_map(TranscriptRow::as_tool)
-        .find(|tool| tool.call_id == "imported-call")
-        .unwrap();
-    assert!(!imported.detail.as_deref().unwrap().contains(secret));
+    assert_rows_are_fixed_points(&views);
 }
 
 /// A web call's projected row keeps the host's own subject (the quoted

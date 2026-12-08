@@ -314,11 +314,9 @@ Resolve a generated conflict by taking either generated side, merging
 its inputs and running `just regenerate <part>`. Review and commit the
 result, never hand-merge digests. Regeneration does not approve prompt
 or binding changes. For `shard_inventory.json` wire-count conflicts, use
-`tools/dev/crash-sweep.py --update-wire-inventory` instead. Do not
-regenerate the predecessor SQLite seed to resolve a merge; use its
-[fixture instructions](../../crates/hosting/plakd-core/tests/hosted/fixtures/current-bindings/README.md)
-only for format/presentation changes. Historical witnesses are not
-regenerations of current behavior.
+`tools/dev/crash-sweep.py --update-wire-inventory` instead. Historical
+witnesses, such as the frozen epoch-39 runtime store, are not
+regenerations of current behavior; never regenerate one to resolve a merge.
 
 The contracts gate's public compile contracts verify that external
 callers can use the supported facade APIs. The standalone Worker build
