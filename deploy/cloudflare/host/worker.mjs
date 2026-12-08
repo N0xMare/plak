@@ -225,7 +225,10 @@ export class Tree extends DurableObject {
                 // Retried below.
             }
             if (reply?.kind !== "forgotten") {
-                await this.#alarm.set(Date.now() + FORGET_RETRY_MS);
+                // A line that never reports ended is retried with the
+                // shared redelivery backoff, up to five minutes apart.
+                const failures = await this.#failures.failed(FORGET);
+                await this.#alarm.set(Date.now() + redeliveryDelay(FORGET_RETRY_MS, failures));
                 return false;
             }
         }

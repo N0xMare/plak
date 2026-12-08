@@ -37,7 +37,6 @@ EXPLICIT = {
     "crates/hosting/plakd-gateway/src/service.rs": "gateway Unix listener and peer credentials",
     "crates/hosting/plakd-runner/src/workspace/": "native workspace and process handling",
     "crates/hosting/plakd-runner/src/machine.rs": "detached runner launch and login shell probe",
-    "bin/plakd/tests/integration/support/": "shared host and runner test fixtures",
 }
 
 MAC_SOURCE = (

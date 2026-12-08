@@ -268,10 +268,10 @@ do not replay. A failed edge link never falls back to SSH.
 
 Pair on the runner protocol version and pin the runner key and machine
 identity after runner consent for the home ID; the source revision and
-flavor are audit evidence only and authorize nothing. Unknown source
-revisions do not pair remotely. Unpaired
-work refuses unsent; Lines/Ping inspection never dispatches and sees only
-own host's redacted lines, except runner-home inspection across hosts.
+flavor are audit evidence only and authorize nothing. A runner on another
+protocol version does not pair. Unpaired work refuses unsent; Lines/Ping
+inspection never dispatches and sees only own host's redacted lines,
+except runner-home inspection across hosts.
 Unpair requires terminal job evidence and doesn't edit runner consent.
 Home-local is only its own home, process-only, without pairing, service
 spawn, credential or delegated-env fields; SSH never reaches it. Use
