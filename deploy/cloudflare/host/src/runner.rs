@@ -5,6 +5,9 @@
 
 pub mod carrier;
 pub mod leg;
+// One edge policy for both carrier ends; the native runner owns the file.
+#[path = "../../../../crates/hosting/plakd-runner/src/edge/policy.rs"]
+mod policy;
 
 #[cfg(target_arch = "wasm32")]
 mod channel;

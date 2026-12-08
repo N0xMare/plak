@@ -36,7 +36,7 @@ async fn fake_relay() -> (
 #[tokio::test(start_paused = true)]
 async fn backpressure_consumption_and_close() {
     let (mut local, mut server, bridge) = fake_relay().await;
-    for _ in 0..CREDIT_WINDOW {
+    for _ in 0..WINDOW {
         local.write_all(b"x").await.unwrap();
         assert_eq!(
             server.next().await.unwrap().unwrap(),
@@ -63,7 +63,7 @@ async fn backpressure_consumption_and_close() {
     assert_eq!(local.read_u8().await.unwrap(), b'z');
     assert_eq!(
         server.next().await.unwrap().unwrap(),
-        Message::Text(format!("{CONSUMED}{receipt}").into())
+        Message::Text(format!("{READ}{receipt}").into())
     );
 
     server.send(Message::Close(None)).await.unwrap();
@@ -75,7 +75,7 @@ async fn backpressure_consumption_and_close() {
 async fn spurious_credit_and_bad_receipt_close_without_delivering_data() {
     for message in [
         Message::Text(CREDIT.into()),
-        Message::Binary(vec![b'x'; RECEIPT_BYTES + 1].into()),
+        Message::Binary(vec![b'x'; RECEIPT + 1].into()),
     ] {
         let (mut local, mut server, bridge) = fake_relay().await;
         server.send(message).await.unwrap();

@@ -1,5 +1,6 @@
 mod carrier;
 mod keys;
+mod policy;
 mod relay;
 
 use std::collections::BTreeMap;
@@ -202,6 +203,18 @@ pub fn key_command(path: &Path, generate: Option<bool>, stdout: &mut dyn io::Wri
     }
     .map_err(|error| Failure::new(format!("runner edge key: {error}")))?;
     writeln!(stdout, "{public}").map_err(|_| Failure::new("stdout failed"))
+}
+
+/// The runner end of the edge carrier over `wire`, so the hosted object's
+/// host end is tested against this exact handshake.
+#[cfg(feature = "test-support")]
+pub async fn runner_carrier<S: AsyncRead + AsyncWrite + Unpin>(
+    wire: S,
+    relay_url: &str,
+    key: std::sync::Arc<rustls::sign::CertifiedKey>,
+    host_key: Vec<u8>,
+) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
+    carrier::authenticate(wire, &Relay::parse(relay_url)?, Role::Runner, key, host_key).await
 }
 
 /// What a host's edge link is for.

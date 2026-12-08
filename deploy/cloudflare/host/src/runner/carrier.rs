@@ -9,25 +9,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, Resumption, UnbufferedClientConnection};
-use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
-use rustls::pki_types::{
-    CertificateDer, PrivatePkcs8KeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
-};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::{
     AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage, UnbufferedServerConnection,
 };
 use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, UnbufferedStatus};
-use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
 
-/// The carrier label; the SHA-256 of the relay URL follows it in the ALPN.
-const LABEL: &[u8] = b"plak-runner-edge/v1;runner=client;host=server;";
-/// The DER prefix of an Ed25519 `SubjectPublicKeyInfo`.
-const ED25519_SPKI: &[u8] = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00";
+use super::policy::alpn;
+use super::policy::{ED25519_SPKI, Pin, SERVER_NAME};
 /// Ciphertext held before the next record completes.
 const MAX_BUFFERED: usize = 256 * 1024;
 
@@ -42,13 +35,6 @@ impl fmt::Display for CarrierError {
 }
 
 impl std::error::Error for CarrierError {}
-
-/// The authenticated ALPN for one relay route URL.
-#[must_use]
-pub fn alpn(relay_url: &str) -> Vec<u8> {
-    let digest = ring::digest::digest(&ring::digest::SHA256, relay_url.as_bytes());
-    [LABEL, digest.as_ref()].concat()
-}
 
 /// Decodes a public endpoint key in its printed form (base64url SPKI).
 ///
@@ -232,10 +218,7 @@ impl Carrier {
     ) -> Result<Self, CarrierError> {
         distinct(&key, &runner)?;
         let provider = provider();
-        let pin = Arc::new(Pin {
-            peer: runner,
-            provider: provider.clone(),
-        });
+        let pin = Arc::new(Pin::new(runner, provider.clone()));
         let mut config = rustls::ServerConfig::builder_with_details(provider, Arc::new(Clock))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| CarrierError("TLS 1.3 unavailable"))?
@@ -261,10 +244,7 @@ impl Carrier {
     ) -> Result<Self, CarrierError> {
         distinct(&key, &host)?;
         let provider = provider();
-        let pin = Arc::new(Pin {
-            peer: host,
-            provider: provider.clone(),
-        });
+        let pin = Arc::new(Pin::new(host, provider.clone()));
         let mut config = rustls::ClientConfig::builder_with_details(provider, Arc::new(Clock))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| CarrierError("TLS 1.3 unavailable"))?
@@ -275,8 +255,7 @@ impl Carrier {
         config.alpn_protocols = vec![alpn.clone()];
         config.resumption = Resumption::disabled();
         config.enable_sni = false;
-        let name =
-            ServerName::try_from("runner-edge.invalid").map_err(|_| CarrierError("server name"))?;
+        let name = ServerName::try_from(SERVER_NAME).map_err(|_| CarrierError("server name"))?;
         let conn = UnbufferedClientConnection::new(Arc::new(config), name)
             .map_err(|_| CarrierError("client configuration refused"))?;
         let mut carrier = Self::new(Conn::Runner(conn), alpn);
@@ -410,125 +389,6 @@ const fn encrypt_size(error: &EncryptError) -> Option<usize> {
     match error {
         EncryptError::InsufficientSize(size) => Some(size.required_size),
         EncryptError::EncryptExhausted => None,
-    }
-}
-
-#[derive(Debug)]
-struct Pin {
-    peer: Vec<u8>,
-    provider: Arc<CryptoProvider>,
-}
-
-impl Pin {
-    fn check_cert(
-        &self,
-        cert: &CertificateDer<'_>,
-        chain: &[CertificateDer<'_>],
-    ) -> Result<(), Error> {
-        if cert.as_ref() != self.peer || !chain.is_empty() {
-            return Err(Error::InvalidCertificate(CertificateError::UnknownIssuer));
-        }
-        Ok(())
-    }
-
-    fn signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        self.check_cert(cert, &[])?;
-        if signature.scheme != SignatureScheme::ED25519 {
-            return Err(Error::InvalidCertificate(CertificateError::BadSignature));
-        }
-        verify_tls13_signature_with_raw_key(
-            message,
-            &SubjectPublicKeyInfoDer::from(cert.as_ref()),
-            signature,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-}
-
-impl ServerCertVerifier for Pin {
-    fn verify_server_cert(
-        &self,
-        cert: &CertificateDer<'_>,
-        chain: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, Error> {
-        self.check_cert(cert, chain)?;
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _: &[u8],
-        _: &CertificateDer<'_>,
-        _: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        Err(Error::InvalidCertificate(CertificateError::BadSignature))
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        self.signature(message, cert, signature)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ED25519]
-    }
-
-    fn requires_raw_public_keys(&self) -> bool {
-        true
-    }
-}
-
-impl ClientCertVerifier for Pin {
-    fn verify_client_cert(
-        &self,
-        cert: &CertificateDer<'_>,
-        chain: &[CertificateDer<'_>],
-        _: UnixTime,
-    ) -> Result<ClientCertVerified, Error> {
-        self.check_cert(cert, chain)?;
-        Ok(ClientCertVerified::assertion())
-    }
-
-    fn root_hint_subjects(&self) -> &[DistinguishedName] {
-        &[]
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        ServerCertVerifier::verify_tls12_signature(self, message, cert, signature)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        self.signature(message, cert, signature)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![SignatureScheme::ED25519]
-    }
-
-    fn requires_raw_public_keys(&self) -> bool {
-        true
     }
 }
 

@@ -29,6 +29,11 @@ rustls = { workspace = true, features = ["ring"] }
 [dev-dependencies]
 rustls = { workspace = true, features = ["ring", "std"] }
 
+# The native runner carrier, for the hosted carrier's interop test.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+plakd-runner = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "time"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
 js-sys = "=0.3.106"

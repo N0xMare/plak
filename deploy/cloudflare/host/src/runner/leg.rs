@@ -6,18 +6,10 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-/// Largest chunk the relay forwards.
-pub const CHUNK: usize = 32 * 1024;
-/// Chunks in flight before the relay returns credit.
-pub const WINDOW: usize = 8;
-/// The relay's receipt prefix on each delivered chunk.
-const RECEIPT: usize = 36;
+use super::policy::{CHUNK, CREDIT, IDLE, READ, READY, RECEIPT, WINDOW};
+
 /// Unsent bytes this leg queues before it fails the channel.
 pub const QUEUE_BYTES: usize = 512 * 1024;
-const READY: &str = "edge-ready-v1";
-const IDLE: &str = "edge-idle-v1";
-const CREDIT: &str = "edge-credit-v1";
-const READ: &str = "edge-read-v1:";
 
 /// Why the leg failed. The channel closes and nothing is replayed.
 #[derive(Clone, Debug, Eq, PartialEq)]

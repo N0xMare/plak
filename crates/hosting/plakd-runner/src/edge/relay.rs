@@ -17,17 +17,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 
+use super::policy::{CHUNK, CREDIT, IDLE, READ, READY, RECEIPT, WINDOW};
 use super::{Relay, Role, failed, keys};
 
-const CHUNK: usize = 32 * 1024;
-const CREDIT_WINDOW: usize = 8;
 const PROBE: &str = "edge-probe-v1";
-const PROBE_REPLY: &str = "edge-idle-v1";
-const READY: &str = "edge-ready-v1";
-const CONSUMED: &str = "edge-read-v1:";
-const CREDIT: &str = "edge-credit-v1";
 const OPEN: &str = "edge-open-v2:";
-const RECEIPT_BYTES: usize = 36;
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const DEAD: Duration = Duration::from_secs(45);
 const IO_WAIT: Duration = Duration::from_secs(10);
@@ -132,7 +126,7 @@ pub(super) async fn open_leg(
             }
             message = socket.next() => match message {
                 Some(Ok(Message::Text(text))) if text == READY => break,
-                Some(Ok(Message::Text(text))) if text == PROBE_REPLY => heard = Instant::now(),
+                Some(Ok(Message::Text(text))) if text == IDLE => heard = Instant::now(),
                 Some(Ok(Message::Text(text))) if channels.is_some() && channel_id(&text).is_some() => {
                     heard = Instant::now();
                     if let (Some(channels), Some(id)) = (&channels, channel_id(&text)) {
@@ -205,8 +199,8 @@ async fn dial(
         .read_buffer_size(CHUNK)
         .write_buffer_size(0)
         .max_write_buffer_size(CHUNK + 4096)
-        .max_frame_size(Some(CHUNK + RECEIPT_BYTES))
-        .max_message_size(Some(CHUNK + RECEIPT_BYTES));
+        .max_frame_size(Some(CHUNK + RECEIPT))
+        .max_message_size(Some(CHUNK + RECEIPT));
     let mut request = relay
         .url
         .as_str()
@@ -263,12 +257,12 @@ async fn bridge(
 ) -> io::Result<()> {
     let (mut sink, mut source) = socket.split();
     let (mut output, mut input) = tokio::io::split(wire);
-    let (notify, mut events) = mpsc::channel(CREDIT_WINDOW * 2);
+    let (notify, mut events) = mpsc::channel(WINDOW * 2);
     let receive = async {
         loop {
             let event = match timeout(DEAD, source.next()).await.map_err(|_| failed())? {
-                Some(Ok(Message::Binary(bytes))) if bytes.len() > RECEIPT_BYTES => {
-                    let (receipt, payload) = bytes.split_at(RECEIPT_BYTES);
+                Some(Ok(Message::Binary(bytes))) if bytes.len() > RECEIPT => {
+                    let (receipt, payload) = bytes.split_at(RECEIPT);
                     let receipt = std::str::from_utf8(receipt).map_err(|_| failed())?;
                     if uuid::Uuid::parse_str(receipt).is_err() {
                         return Err(failed());
@@ -279,7 +273,7 @@ async fn bridge(
                     RelayEvent::Consumed(receipt.to_owned())
                 }
                 Some(Ok(Message::Text(text))) if text == CREDIT => RelayEvent::Credit,
-                Some(Ok(Message::Text(text))) if text == PROBE_REPLY => continue,
+                Some(Ok(Message::Text(text))) if text == IDLE => continue,
                 Some(Ok(Message::Text(text)))
                     if channels.is_some() && channel_id(&text).is_some() =>
                 {
@@ -300,14 +294,14 @@ async fn bridge(
         loop {
             let message = tokio::select! {
                 event = events.recv() => match event {
-                    Some(RelayEvent::Consumed(receipt)) => Message::Text(format!("{CONSUMED}{receipt}").into()),
+                    Some(RelayEvent::Consumed(receipt)) => Message::Text(format!("{READ}{receipt}").into()),
                     Some(RelayEvent::Credit) if outstanding > 0 => {
                         outstanding -= 1;
                         continue;
                     }
                     _ => return Err(failed()),
                 },
-                read = output.read(&mut bytes), if outstanding < CREDIT_WINDOW => {
+                read = output.read(&mut bytes), if outstanding < WINDOW => {
                     let n = read?;
                     if n == 0 {
                         return Ok(());
