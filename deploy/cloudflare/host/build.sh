@@ -17,11 +17,20 @@ bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' tools/gate/dev-too
 
 triple=wasm32-unknown-unknown
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
-cargo rustc --locked -p plakd-cloudflare --lib --target "$triple" --target-dir "$target_dir" --release \
+# A release-flavored build (what deploy.py ships) optimizes the module for
+# size; any other build keeps the faster thin-LTO `release` profile.
+if [ "${PLAK_HOSTED_FLAVOR:-}" = release ]; then
+    profile=wasm-release
+    opt=-Oz
+else
+    profile=release
+    opt=-Os
+fi
+cargo rustc --locked -p plakd-cloudflare --lib --target "$triple" --target-dir "$target_dir" --profile "$profile" \
     ${PLAK_CLOUDFLARE_FEATURES:+--features "$PLAK_CLOUDFLARE_FEATURES"} -- -D warnings
 wasm-bindgen --target web --omit-default-module-path --out-dir "$bundle" \
-    "$target_dir/$triple/release/plakd_cloudflare.wasm"
-wasm-opt -Os --all-features "$bundle/plakd_cloudflare_bg.wasm" \
+    "$target_dir/$triple/$profile/plakd_cloudflare.wasm"
+wasm-opt "$opt" --all-features "$bundle/plakd_cloudflare_bg.wasm" \
     -o "$bundle/plakd_cloudflare_bg.wasm"
 cp "$host/worker.mjs" "$host/adapters.mjs" "$host/gateway.mjs" "$bundle/"
 mkdir -p "$bundle/src"

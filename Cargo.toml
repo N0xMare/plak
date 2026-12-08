@@ -278,6 +278,15 @@ incremental = true
 debug = "line-tables-only"
 strip = "none"
 
+# The hosted Worker's wasm32 module (`deploy/cloudflare/host/build.sh`):
+# Cloudflare bounds the compressed upload, so it optimizes for size with one
+# fat-LTO codegen unit. Native release binaries keep `release`.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
 [profile.profiling]
 inherits = "release"
 debug = "full"

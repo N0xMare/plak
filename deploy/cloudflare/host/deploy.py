@@ -216,6 +216,8 @@ def main() -> None:
             )
         return
     env = dict(os.environ, PLAK_CLOUDFLARE_CONFIG=str(args.config))
+    # A deployed module is release-flavored, which build.sh sizes for upload.
+    env.setdefault("PLAK_HOSTED_FLAVOR", "release")
     if args.prebuilt:
         if subprocess.run([sys.executable, str(HOST / "check-config.py"), str(args.config)], check=False).returncode:
             sys.exit("rendered config refused")
