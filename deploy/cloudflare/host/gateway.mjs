@@ -375,11 +375,19 @@ export async function readGatewayStatus(binding, key, now = Date.now, options = 
                 if (!current.ready) return current;
             }
             let allowance = await readAccountAllowance(binding, key, current);
+            if (dueBeforeRead && allowance?.unavailable === "busy") {
+                await new Promise(resolve => setTimeout(resolve, 250));
+                allowance = await readAccountAllowance(binding, key, current);
+            }
             if (refreshDue && subscription && !dueBeforeRead && NEEDS_REFRESH.has(allowance?.unavailable)) {
                 const facts = await refreshAccountIfDue(binding, key, current.account);
                 if (facts) {
                     current = accountStatus({ facts }) ?? current;
                     allowance = await readAccountAllowance(binding, key, current);
+                    if (allowance?.unavailable === "busy") {
+                        await new Promise(resolve => setTimeout(resolve, 250));
+                        allowance = await readAccountAllowance(binding, key, current);
+                    }
                 }
             }
             return allowance ? { ...current, allowance } : current;

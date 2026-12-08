@@ -179,6 +179,7 @@ async function gatewayStatus(env, home) {
     // renews expired subscription tokens and reloads live limits; default GET never refreshes.
     const seenRefreshCalls = [];
     const renewed = new Set();
+    const busyOnce = new Set(["claude"]);
     const refreshBinding = { fetch: async request => {
         const path = new URL(request.url).pathname;
         if (path === "/versions") return Response.json({ versions: [3] });
@@ -226,6 +227,12 @@ async function gatewayStatus(env, home) {
                 return Response.json({
                     response: "allowance", account: body.account,
                     observed_at_unix_ms: 1796667000000, view: null, unavailable: "refresh-required",
+                });
+            }
+            if (busyOnce.delete(body.account)) {
+                return Response.json({
+                    response: "allowance", account: body.account,
+                    observed_at_unix_ms: 1796667002000, view: null, unavailable: "busy",
                 });
             }
             return Response.json({
