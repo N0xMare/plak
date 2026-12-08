@@ -263,7 +263,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "runner": session.runner,
                     "profile": context.profile_name,
                     "status": root.status,
-                    "busy": tree.hosted_active_turn(&root.agent_id).is_some(),
+                    // A child's turn keeps the session busy too, so its
+                    // runner cannot be unpaired under it.
+                    "busy": tree.nodes().values().any(|node| node.active_turn),
                     "archived": session.archived,
                     "created_at": session.created_at,
                     "updated_at": session.updated_at,

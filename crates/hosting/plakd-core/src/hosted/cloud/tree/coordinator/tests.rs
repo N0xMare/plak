@@ -270,6 +270,10 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     })).unwrap(), facts)
     };
     let command = CommandId::new(command.command.command_id).unwrap();
+    let busy = |tree: &TreeCoordinator<NativeDatabase>| {
+        tree.directory().unwrap().unwrap().projection.body.unwrap()["busy"].clone()
+    };
+    assert_eq!(busy(&tree), json!(false));
     let admission = frame(
         1,
         vec![FeedFact::CommandAccepted {
@@ -293,6 +297,8 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         130,
     );
     let tree = reopen(dir, 140);
+    // Only the child runs a turn, and the session reads busy.
+    assert_eq!(busy(&tree), json!(true));
     let TopologyTool::SendAgentMessage(mut mail) = mail else {
         unreachable!()
     };
@@ -363,6 +369,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 3, terminal.clone(), 150);
     let tree = reopen(dir, 160);
+    assert_eq!(busy(&tree), json!(false));
     let before = tree.attach("c1", None).unwrap().unwrap();
     send(&tree, &line_object(&line), 4, terminal, 160);
     assert!(tree.attach("c1", Some(before.sequence)).unwrap().is_none());
