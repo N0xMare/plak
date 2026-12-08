@@ -72,7 +72,7 @@ the versioned export document, not another build's native stores.
 
 ## Documentation and development
 
-- [User guide](docs/user-guide/README.md): setup, configuration, operator commands,
+- [User guide](docs/user-guide/README.md): setup, configuration, the gateway and runner,
   client integration, orchestration and troubleshooting.
 - [Behavioral specification](docs/spec/README.md): normative architecture,
   persistence, security and supported surfaces. Begin with the

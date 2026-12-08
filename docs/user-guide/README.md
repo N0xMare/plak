@@ -1,45 +1,53 @@
-# plakd user guide
+# Plak user guide
 
-plakd is a host server and operator/batch CLI built on Plakous. No application
-client is shipped. This guide covers operating the host, integrating your own
-client and embedding the libraries.
+Plak is a hosted agent product built on the Plakous library. It ships three
+parts:
+
+- **The Plak host**: the `Home`, `Tree` and `Line` Durable Objects in
+  [`deploy/cloudflare/host`](../../deploy/cloudflare/host/README.md). The same
+  bundle runs on Cloudflare Workers or self-hosted on one machine under the
+  pinned `workerd`.
+- **`plak-gateway`**: the credential gateway. It holds provider logins and API
+  keys and relays model calls for the host, which never sees a credential.
+- **`plak-runner`**: the runner machine. Hosted lines run their `shell` tool
+  there, in a workspace you consent to.
+
+No application client ships. Clients speak wire protocol 14 over the host's
+authenticated `/wire` WebSocket.
 
 Start here:
 
-- **[Getting started](getting-started.md)** — install or build, connect an account,
-  run your first turn, and start a host for your client.
-- **[Integrating](integrating.md)** - build your client against the stdio bridge,
-  wire schema and host protocol; see the handshake and attach examples.
-- **[Embedding](embedding.md)** - build a Rust application on the Plakous facade,
-  with explicit features, worker artifacts and lifecycle ownership.
-- **[CLI reference](cli.md)** — every command, its flags, its output shape, and
-  the exit codes.
-- **[Run plakd host as a service](host-service.md)** -- Linux user units and macOS LaunchAgents,
-  Tailscale Serve, upgrades and logs.
-- **[Agents and orchestration](agents-and-orchestration.md)** — agent templates,
-  the working set, tiers, spawning children, candidates and adoption, and the
-  `plakd agent` JSONL protocol.
-- **[Providers and accounts](providers-and-accounts.md)** — the seven accounts,
-  OAuth versus API keys, refresh behaviour, compositions, and which models need
-  `--effort`.
-- **[Credential gateway](gateway.md)** — one process holding the credential
-  store, caller keys, the kill switch and the client `[gateway]` settings.
-- **[Configuration](configuration.md)** — every `config.toml` and agent-template
-  key, with defaults, and the environment variables plakd reads.
-- **[Troubleshooting](troubleshooting.md)** — the errors you are most likely to
-  hit first and what to do about them.
-- **[Prompt renders](prompt-renders.md)** -- what plakd actually sends to each
-  provider.
-- **[Known limits and security model](known-limits-and-security-model.md)** —
-  what plakd does and does not protect: host authority, credential files, the
-  Claude OAuth disclosure, and the absence of approval gates.
+- **[Getting started](getting-started.md)**: install the gateway and runner,
+  run the local host, wire the gateway, push settings and sign in.
+- **[Credential gateway](gateway.md)**: `plak-gateway` verbs, listeners,
+  caller keys, the kill switch, `gateway.toml` and the private Workers VPC
+  binding.
+- **[Runners](runners.md)**: `plak-runner`, `runner.toml`, edge keys and
+  pairing a runner with a Cloudflare host.
+- **[Configuration](configuration.md)**: the hosted settings document, the
+  deployment variables, `gateway.toml` and `runner.toml`.
+- **[Providers and accounts](providers-and-accounts.md)**: the accounts the
+  gateway holds and the routes hosted lines use.
+- **[Agents and orchestration](agents-and-orchestration.md)**: templates,
+  profiles, the working set and the topology tools.
+- **[Integrating](integrating.md)**: writing a client for wire protocol 14.
+- **[Embedding](embedding.md)**: building a Rust application on the Plakous
+  facade.
+- **[Troubleshooting](troubleshooting.md)**: the refusals the host, gateway and
+  runner produce, and what to do about them.
+- **[Prompt renders](prompt-renders.md)**: where model-visible text lives and
+  how its pins are checked.
+- **[Known limits and security model](known-limits-and-security-model.md)**:
+  what the product does and does not protect.
 
-Ready-made configuration shapes you can copy into your plakd home live in
-[`docs/reference-config/`](../reference-config/) (the annotated every-key home),
-[`bin/plakd/presets/`](../../bin/plakd/presets/) (the four roles pinned to one account each)
-and [`tests/fixtures/config-scenarios/`](../../tests/fixtures/config-scenarios/) (complete
-single-agent and tree examples).
+The normative contracts are in [spec 02](../spec/02-plak-product.md):
+[operator surfaces](../spec/02-plak-product.md#3-operator-surfaces),
+[wire protocol 14](../spec/02-plak-product.md#44-wire-protocol-14),
+[ingress](../spec/02-plak-product.md#45-ingress),
+[host lifecycle and upgrades](../spec/02-plak-product.md#46-host-lifecycle-and-upgrades),
+[the credential gateway](../spec/02-plak-product.md#47-the-credential-gateway)
+and [the hosted host](../spec/02-plak-product.md#48-the-hosted-host).
 
-> Agents run with full coding tools and no approval gates. Process tools run
-> with your full host authority; there is no OS sandbox. If you need a real boundary around
-> your machine, run plakd in a container or a VM.
+> A runner's `shell` tool runs with the full authority of the user who runs
+> `plak-runner`, with no approval gate and no OS sandbox. Run the runner as a
+> dedicated user, in a container or in a VM if you need a boundary.

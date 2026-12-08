@@ -1,7 +1,7 @@
 # Embedding Plakous in your own Rust program
 
-Plakous is an embeddable single-agent library. plakd is the host and operator CLI built
-on it. Depend on `plakous` from crates.io, or on a source checkout by path.
+Plakous is an embeddable single-agent library. The Plak host, `plak-gateway` and
+`plak-runner` are built on it. Depend on `plakous` from crates.io, or on a source checkout by path.
 Use Rust **1.100.0** or later and edition **2024**. Supported platforms are Linux
 x86_64 musl and Apple Silicon macOS.
 
@@ -44,7 +44,7 @@ need `store`, which includes the SQLite engine on native targets.
 
 The always-on `application::run_once_until_signal` takes your cancellation
 future. It does not install Ctrl-C handling, open browsers or read terminal
-secrets; those are plakd product adapters.
+secrets; those are product adapters.
 
 ## Your manifest
 
@@ -100,7 +100,7 @@ cargo run --locked -p plakous --example mcp_tools --features mcp \
 `provider_direct` uses a caller-supplied key-file path and one exact model
 literal. With no arguments it prints what it needs and dispatches nothing. Its
 live path is opt-in, not an offline test. Other embedders must not use
-`with_plak_attribution`: those headers identify plakd product traffic.
+`with_plak_attribution`: those headers identify Plak product traffic.
 
 `mcp_tools` starts an explicit stdio server, freezes one named tool and
 registers its pack without calling the tool or a model. Use the frozen
@@ -171,8 +171,8 @@ hibernation. Python suspends on a single synchronous call and on
 
 The SDK is an explicit embedding choice through `composition-python`. It uses the
 same in-process micro-monty engine, but exposes only `run_py` and starts each cell
-with fresh globals. plakd selects it with `--composition py-sdk` or the root
-settings picker, on a Direct-capable single-agent route.
+with fresh globals. Select it on a Direct-capable route. The Plak host does
+not offer it: hosted lines use the `direct` composition only.
 
 Register the coding packs and SDK extensions with the same process service:
 
@@ -230,8 +230,7 @@ Invalid state keys/values raise `ValueError`, capacity refusals raise
 by their encoded representation (1 MiB per result, 16 MiB per cell); the
 foreground budget is 300 seconds. There is no wait tool: use `proc.start` for
 long jobs. Processes have the user's full authority and are not sandboxed.
-plakd restricts its `py-sdk` selection to a single-agent root: product child
-tiers and optional tool namespaces cannot select it. The library has no tree
+The library has no tree
 or root/child distinction; an embedder can attach the SDK to any isolated
 single agent with the required fixed catalog and authority. Output over
 16 KiB carries a `Ref` that `ctx.read` can page when available;

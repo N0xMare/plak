@@ -1,318 +1,246 @@
 # Getting started
 
-plakd ships through GitHub Releases and the installer, not crates.io.
-There is no `plakd update`: updating means installing again.
+This page sets up a self-hosted Plak host on one machine: install
+`plak-gateway` and `plak-runner`, start the gateway, sign in to an account, run
+the local host against the gateway and push a settings document. For a
+Cloudflare deployment, follow the
+[host README](../../deploy/cloudflare/host/README.md#deploying) and then
+[Runners](runners.md) to pair a runner.
 
-## Install
+> The local host cannot pair runners yet: its pairing route answers `501`.
+> A hosted session needs a paired runner, so on the local host you can
+> configure settings, check the gateway and connect a wire client, but you
+> cannot create a session. Sessions need the Cloudflare deployment.
 
-The installer supports `aarch64-apple-darwin` and `x86_64-unknown-linux-musl`:
+## Install the gateway and runner
+
+`install.sh` installs `plak-gateway` and `plak-runner` from GitHub Releases for
+`aarch64-apple-darwin` and `x86_64-unknown-linux-musl`. It refuses every other
+platform. Use the script from the release tag you install. Set `PLAK_VERSION`
+to that release (for example `PLAK_VERSION=1.2.3`) and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.5/install.sh | PLAK_VERSION=0.0.5 sh
+curl -fsSL "https://raw.githubusercontent.com/N0xMare/plak/v$PLAK_VERSION/install.sh" | PLAK_VERSION="$PLAK_VERSION" sh
 ```
 
-Use the installer from the same tag as the release you want. The command
-above downloads that release's tarball and `SHA256SUMS` from GitHub Releases,
-refuses a checksum mismatch, and checks
-the build attestation when `gh` is installed and signed in. It installs the
-single `plakd` executable into the same snapshot layout as `just install release`
-below, with a link in `~/.local/bin`, and never needs `sudo`. Any other platform
-is refused; a source build does not make it a supported target.
+Without `PLAK_VERSION` the script resolves the latest release. It downloads
+the release tarball and `SHA256SUMS`, refuses a checksum mismatch, and verifies
+the GitHub build attestation when `gh` is installed and signed in
+(`PLAK_SKIP_ATTESTATION=1` skips that check). A release that still ships
+`plakd` instead of these executables is refused with the URL of that release's
+own installer.
 
-## Build from source
+Each release unpacks into `~/.local/lib/plak/release/<version>-<triple>`, with
+`plak-gateway` and `plak-runner` links in `~/.local/bin`. Nothing needs `sudo`.
+Put `~/.local/bin` on your `PATH`. Updating means running the installer again
+with the new version.
 
-### Before you start
+To remove the links and the unpacked releases, run from a checkout or the
+release tag's script:
 
-- **Rust 1.100.0**, pinned by `rust-toolchain.toml`, so rustup installs it on the
-  first build. That is also the MSRV.
-- **[`just`](https://github.com/casey/just)**, to run `just install release` and the
-  other recipes in the `Justfile`. Without it, use the Cargo commands below.
-- A platform C/C++ compiler and linker for native dependencies such as SQLite.
-  Cargo builds these dependencies; no Python interpreter is needed
-  for ordinary Cargo builds or to run plakd. `just install release` and the maintainer
-  build recipes additionally require Python 3.11+ and `nm` (or `llvm-nm`) for
-  linkage checks.
-- Supported targets: `x86_64-unknown-linux-musl` and `aarch64-apple-darwin`.
-  Intel macOS is not supported — process tools and Code Mode fail closed there.
-  Anything else may compile, and compiling is not support.
-- `grep`, `rg` or `find` on `PATH` for Claude sessions: the Claude tool set is
-  Claude Code's native `Bash`, `Read`, `Edit`, `Write` and `TaskStop`, with no
-  search tool, so the model searches through the shell. `Read` returns PNG,
-  JPEG, GIF and WebP as images when the model can accept them. Codex adds
-  `view_image` for one workspace image.
-- Session stores need access to the operating system's boot and clock-domain
-  identity. Restricted access fails closed; see the
-  [store contract](../spec/01-plakous-library.md#51-the-store-port).
-- To run the test gate: `just dev-tools install` puts the pinned cargo-nextest,
-  cargo-deny and ruff into the repository-local `.dev-tools/bin`, adds the
-  `wasm32-unknown-unknown` rustc target to the pinned toolchain (the gate
-  compiles the portable crates for it; it is not a supported product target)
-  and prefetches the locked public compile-contract dependencies. Installation
-  needs network access; subsequent compile-contract gates stay offline. A
-  checkout set up before the gate checked that target re-runs
-  `just dev-tools install`; without the target the `builds` group fails and
-  says so. The gate also needs jj: `PLAK_TEST_JJ` naming one, else `jj` on
-  `PATH`, else the newest pinned jj that install puts under `.dev-tools/jj`;
-  without one the gate stops before it runs anything.
+```sh
+sh install.sh uninstall --dry-run
+sh install.sh uninstall
+```
 
-### Build
+Uninstall removes only links that point into `~/.local/lib/plak` (including
+links an older install made for `plakd` and its retired evaluators) and the
+`release`, `maintainer` and `sidecars` roots there. It never deletes the
+product home or credentials.
+
+### Build from source
+
+With Rust 1.100.0 (pinned by `rust-toolchain.toml`) and a C toolchain:
 
 ```sh
 git clone https://github.com/N0xMare/plak.git
 cd plak
-just install release
+cargo build --release --locked -p plak-gateway -p plak-runner
 ```
 
-`just install release` builds a plain release `plakd`, checks its linkage, and
-installs it as an immutable snapshot under `~/.local/lib/plak/release` with a
-`plakd` link in `~/.local/bin`. Code Mode's JavaScript (djs) and Python
-(micro-monty) evaluators run inside `plakd`; there are no separate evaluator
-executables. Installing also removes the stale evaluator links an older install
-left in `~/.local/bin`. Put
-`~/.local/bin` on your PATH. It refuses to replace
-non-plakd files or links there, and refuses to run from a linked Git worktree.
-It also refuses a dirty tree, including untracked, nonignored files, and any
-setting of `RUSTFLAGS`, even an empty one. Commit or remove those changes and
-unset `RUSTFLAGS` before building.
-Rebuilding never rewrites an executable a running session uses.
-Both this source recipe and `install.sh` use the same snapshot installer
-inside `plakd`. An authenticated shipping artifact does not need Python on the
-installing machine. The source recipe still uses Python for build-time checks.
+The executables are `target/release/plak-gateway` and
+`target/release/plak-runner`.
 
-Without `just`, build the same executable with Cargo:
+## Start the gateway
+
+The gateway keeps its files in the product home (`$PLAK_HOME`, default
+`~/.plak`) and its subscription logins under `$XDG_STATE_HOME/plak/`
+(default `~/.local/state/plak/`). The local host reaches it over loopback TCP,
+so initialize it with a TCP listener:
 
 ```sh
-cargo build --release --locked -p plakd
+plak-gateway init --tcp 127.0.0.1:7878
 ```
 
-This produces `target/release/plakd`, which is the complete product; run it
-directly or copy it anywhere. Cargo's standard `--target`, `--target-dir`, and
-`CARGO_TARGET_DIR` options apply.
-
-For the bare `plakd` commands below after a Cargo build, add the build directory
-to this shell's PATH:
+This writes `~/.plak/gateway.toml` and refuses to replace an existing one.
+Then serve it in its own terminal, or under your own service manager. `serve`
+stays in the foreground until a signal or `plak-gateway drain`:
 
 ```sh
-export PATH="$PWD/target/release:$PATH"
+plak-gateway serve
 ```
 
-Cargo defaults to the installed host target. For the supported Linux musl build,
-install Rust's `x86_64-unknown-linux-musl` target and a musl C toolchain, then use:
+In another terminal, check it:
 
 ```sh
-CC_x86_64_unknown_linux_musl=musl-gcc \
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-  cargo build --release --locked -p plakd --target x86_64-unknown-linux-musl
+plak-gateway check
 ```
 
-The binary is then `target/x86_64-unknown-linux-musl/release/plakd`.
-Use the corresponding compiler path if your musl toolchain has a different name.
-Rustc finds its own `rust-lld`; this links static PIE. Nix's `musl-gcc` wrapper
-is for C dependencies, not linking Rust static PIE (its specs inject a dynamic
-loader). For complete native musl platform evidence, run `just musl native`;
-`just musl container` (maintainer-only: it needs the unpublished pinned container
-image, spec 06 §6.1) remains the full pinned-container qualification.
+## Sign in to an account
 
-For maintainer development, `just build release` and `just build debug` build
-with the `maintainer` product feature (maintainer-only verbs and always-on file
-logging) into `target/release/` and `target/debug/`. They do not install a
-snapshot or change PATH. `just install maintainer` builds the dogfood profile
-(release codegen, no LTO, incremental, line tables) and installs an immutable
-snapshot under `~/.local/lib/plak/maintainer`, with the same `plakd` link in
-`~/.local/bin` as `just install release` and the same refusals. The debug
-binary is large and has a visible cold-start cost.
+Subscription accounts sign in through the running gateway. Each login first
+asks you to accept that account's compatibility notice:
 
 ```sh
-$ plakd version
-plakd 0.0.5 (release; binary 0123456789ab)
+plak-gateway login codex
+plak-gateway login claude
+plak-gateway login grok
 ```
 
-The binary ID is the executable identity used by build checks and host upgrades.
+Codex prints a URL and a one-time code and waits for you to approve it in a
+browser. Claude and Grok print a URL and read the provider's response, which
+you paste with echo off.
 
-To update later, pull the source and repeat `just install release` (or the Cargo
-commands). Existing processes keep their immutable installed image until
-restarted or upgraded through the host. Every build
-supports Git and JJ checkouts:
+API-key accounts store a key you type with echo off:
 
 ```sh
-cargo build --locked --release -p plakd
+plak-gateway key set openai
 ```
 
-Code Mode evaluators are linked into `plakd`; there are no separate
-workers to build. Git checkouts require `git`; JJ checkouts require `jj`
-0.45 through 0.47 on PATH.
+`plak-gateway accounts` lists every account the gateway holds and its
+credential state. See [Providers and accounts](providers-and-accounts.md).
 
-## Uninstall
+## Run the local host
 
-To uninstall an `install.sh` or `just install` installation, run
-`sh install.sh uninstall` from a source checkout. This removes plakd-owned links
-from `~/.local/bin` and `${CARGO_HOME:-~/.cargo}/bin` (including Cargo entries
-relinked by `just install`), including stale evaluator links from older
-installs, and the release and maintainer roots in `~/.local/lib/plak` (plus
-the evaluator root an older install created). Preview these removals with
-`sh install.sh uninstall --dry-run`. Unrelated links and files stay in place. It never deletes
-the product home (`~/.plak` or `PLAK_HOME`) or credentials; there is no
-home-deletion flag. For a legacy crates.io installation, use
-`cargo uninstall plakd` instead.
-
-## Connect an account
-
-First start a separate [credential gateway](gateway.md). For a web host,
-`plakd host install` installs both services and writes the gateway configuration.
-For a foreground host or CLI-only setup, run `plakd gateway install` and follow
-its start instructions. Copy the socket from `plakd gateway status --dry-run`
-into the product home's `config.toml` as `[gateway] address = "unix:<socket>"`
-(on separate TOML lines). Run `plakd gateway check` before connecting an account.
-
-plakd supports three subscription accounts and four separately billed API accounts. See [providers and accounts](providers-and-accounts.md) for their exact names and enrolled models.
+The local host serves the same Worker bundle under the pinned `workerd`, with
+no Cloudflare account. It runs on macOS and glibc Linux. From a checkout,
+install the pinned tools (they go into the checkout's `.dev-tools/bin`) and
+put them on `PATH`:
 
 ```sh
-plakd login codex     # ChatGPT / Codex subscription
-plakd login grok      # SuperGrok (also answers to `supergrok`)
-plakd login claude    # Claude subscription
-plakd key set openrouter
+just dev-tools install
+export PATH="$PWD/.dev-tools/bin:$PATH"
 ```
 
-The gateway runs the provider login. Codex supplies a device-login URL and
-code, then waits for authorization; Grok and Claude ask you to paste back the
-provider response. Add `--remote` to avoid opening a local browser.
-See [OAuth login](providers-and-accounts.md#oauth).
-
-`plakd key set` prompts for the key and writes it to `~/.plak/secrets/` with
-mode `0600` in the gateway's home. Its environment variables (`OPENAI_API_KEY`, `XAI_API_KEY`,
-`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`) override the files, and plakd never
-loads a `.env` file.
-
-Host clients can also implement the confirmed Accounts operations for login
-and masked key entry. Only the gateway resolves provider credentials.
-
-## Check the setup
-
-`plakd status` asks the gateway for credential state -- no provider request and
-no secrets printed. An unreadable account is reported without hiding other rows:
-
-```
-$ plakd status
-via gateway unix:/run/user/1000/plak/gateway.sock
-claude: credential=ready
-codex: credential=ready
-grok: credential=ready
-openai: credential=signed-out source=missing
-```
-
-`plakd doctor` checks everything else -- plakd home, databases, Code Mode evaluators, config
-validity, each OAuth credential — with a FIX column for anything wrong:
-
-```
-$ plakd doctor
-plakd doctor
-
-CHECK              RESULT   DETAIL                                       FIX
-Version            OK       available · 0.0.5                            —
-Home               OK       available · /home/you/.plak                  —
-Config             OK       valid · /home/you/.plak/config.toml          —
-Product db         OK       available · /home/you/.plak/state/r28.e39.p40/product.sqlite3 —
-Composition host   OK       included · in-process djs (JavaScript) and … —
-Oauth codex        OK       ready · generation 13 · record 22h old …     —
-
-Result: 20 passed · 0 warnings · 0 failures
-Provider credentials: run `plakd status`
-```
-
-The checks depend on the build, configuration and configured runners; the
-example is illustrative. `doctor` exits 5 if any row is ERROR. Warnings alone
-do not fail it.
-
-## Your first run
-
-`plakd run` runs non-interactively until idle, including continuation turns,
-bounded by `--max-turns` (default 25). Shell `&` leftovers become jobs but do not
-hold `run` open; they are stopped at exit. `--leave-jobs-running` leaves only
-those jobs alive and unowned for an external verifier or CI caller, which must
-clean them up. Redirect service output to a file or `/dev/null`. Budget-promoted
-commands hold the run open while their shell leaders remain alive. Each turn can be billable. Name an exact model id — there is no
-inference and no fuzzy matching — and, for a reasoning model, an effort:
+Issue the host a caller key. Without `--relay` the key may relay every account
+the gateway holds; repeat `--relay <account>` to narrow it:
 
 ```sh
-plakd run --account codex --model gpt-5.6-luna --effort low -- 'summarise src/'
+plak-gateway caller add local-host --source 127.0.0.1/32 --key-out ~/host-key
 ```
 
-`plakd models codex` lists exactly which ids that account accepts. `--effort` is
-**required** for a reasoning model and **refused** for the rest; there is no
-default, the catalog row decides.
+Start the host with that gateway port and key:
 
-> Agents run with full coding tools and no approval gates, in your current
-> directory. Process tools and Code Mode cells are not isolated from your
-> workspace or the host; the in-process evaluators bound resources only. If
-> you want a real boundary, run plakd in a container or a VM.
+```sh
+sh deploy/cloudflare/host/local/run.sh --gateway 7878 --gateway-key-file ~/host-key
+```
 
-## Connect your client
+The first start builds the bundle into the state directory. `run.sh` takes:
 
-With the gateway running, start `plakd host`, then connect your own client through
-`plakd host connect --stdio`. A missing host does not start automatically;
-local startup requires the bridge's explicit `--auto-start` option. There is
-no public terminal application, `resume` picker or bare interactive launch.
-See [Integrating](integrating.md) for schema export and the wire contract.
-
-The host refreshes native catalogs at startup. If you log in to Codex after
-the host has started, run `plakd models codex` with the same Plak home and
-gateway, or restart the host. The listing saves the authenticated catalog
-without running inference. A gateway restart alone does not clear that
-snapshot from the Plak home.
-
-## Where things live
-
-| Path | What |
+| Flag | Meaning |
 | --- | --- |
-| `~/.plak/` | plakd home, mode `0700`. Override with an absolute `$PLAK_HOME`. |
-| `~/.plak/config.toml` | Product configuration |
-| `~/.plak/agents/<name>.toml` | One agent template per file |
-| `~/.plak/secrets/<account>.key` | API keys, mode `0600` |
-| `~/.plak/state/<format key>/` | This build's state; another build's state sits beside it untouched |
-| `~/.plak/state/<format key>/sessions/<uuid>.events.jsonl` | Agent-readable session event logs |
-| `~/.plak/state/<format key>/product.sqlite3`, `runtime.sqlite3` | Product and runtime state |
-| `~/.plak/state/<format key>/jobs/<session>/<branch>-p<N>-<service>.log` | Background process output, mode `0600` (`0400` once the job was reported); the model's file-read tool may read exactly the paths its own process tools printed in the same plakd process; removed 24 h after the job was reported, when all such files would exceed 1 GiB (reported files first, then files untouched for 7 days, oldest first; new jobs get no file when the rest alone would exceed it), after 7 days untouched, or by session delete |
-| `~/.plak/telemetry/telemetry-v<schema>.sqlite3` | Local analytics, isolated per schema; nothing leaves the machine |
-| `~/.plak/logs/plak.log` | Log file, written when `PLAK_LOG` is set, or always in a maintainer build |
-| `<project>/.plak/agents/` | Project templates; they win over user templates of the same name |
-| `$XDG_STATE_HOME/plak/subscriptions/` | OAuth credentials and catalogs, mode `0700` (falls back to `~/.local/state`) |
+| `--state DIR` | State directory, default `$XDG_STATE_HOME/plak-local` (`~/.local/state/plak-local`). |
+| `--port PORT` | Loopback HTTP port, default `8788`. Port 80 is refused. |
+| `--bundle DIR` | Serve a bundle built by `deploy/cloudflare/host/build.sh` instead of building one. |
+| `--rebuild` | Rebuild the state directory's bundle from this checkout before serving. Not with `--bundle`. |
+| `--web DIR` | Serve a web client build after the ingress checks. A path with a file extension is a file; any other path gets `index.html`. |
+| `--gateway PORT` | The gateway's loopback TCP port. Needs `--gateway-key-file`. |
+| `--gateway-key-file FILE` | The caller key the gateway issued for this host. |
+| `--principal NAME` | The browser principal, default `local@localhost`. |
 
-OAuth credentials deliberately do **not** live in `~/.plak`: wiping your plakd
-home does not log you out.
+The state directory keeps each object's SQLite storage under `durable/`, so
+settings and history survive restarts and rebuilds. Back it up with `workerd`
+stopped. A second `run.sh` on the same state directory is refused while the
+first runs. Without `--gateway`, the gateway status reads `unconfigured` and
+lines refuse admission.
 
-## The config in one glance
+`run.sh` prints a sign-in URL of the form
+`http://127.0.0.1:8788/?token=<browser-token>`. Opening it sets the browser
+token as an `HttpOnly`, `SameSite=Strict` cookie and redirects to `/`. The
+token and the separate owner token are `0600` files in the state directory:
+`browser-token` and `owner-token`.
 
-`config.toml` names a root template and a working set; each agent is its own
-file:
+## Push settings
 
-```toml
-# ~/.plak/config.toml
-[root]
-agent = "hub"
+A first start has no settings, and the host admits no browser principal until
+the settings document names it. Write a settings document to `settings.json`.
+This minimal one has one root template on the OpenAI API account:
 
-[roster]
-working_set = ["hub", "implement-grok", "review-claude"]
-
-[orchestration]
-subagents = true
+```json
+{
+  "revision": 1,
+  "default_profile": { "root": "lead", "working_set": [], "root_composition": null },
+  "profiles": {},
+  "templates": {
+    "lead": {
+      "account": "openai",
+      "model": "gpt-5.6-luna",
+      "effort": "low",
+      "processing_tier": null,
+      "composition": "direct",
+      "protocol": "auto",
+      "description": "Lead",
+      "max_tier": "mutate",
+      "tools": [],
+      "spawns": [],
+      "runner": null,
+      "may_adopt": false,
+      "delegation": "explicit",
+      "cost_tier": null,
+      "max_turns": null,
+      "compaction_trigger_percent": null,
+      "requires_native_mint": false,
+      "show_model": false
+    }
+  },
+  "prompts": { "variant": "parity" },
+  "tools": {
+    "web_search_max_uses": 1,
+    "web_search_allowed_domains": [],
+    "web_search_blocked_domains": [],
+    "x_search_allowed_handles": []
+  },
+  "principals": ["local@localhost"],
+  "subagents": false,
+  "max_model_rounds": 16,
+  "compaction_enabled": false,
+  "compaction_trigger_percent": null
+}
 ```
 
-```toml
-# ~/.plak/agents/hub.toml
-account = "codex"
-model = "gpt-5.6-luna"
-effort = "low"
-description = "Codex Luna hub"
-# Only where hub runs as a child; the root spawns the working set.
-spawns = ["implement-grok", "review-claude"]
+Push it as the owner. `curl -K -` reads the header from standard input, so the
+owner token stays out of the process list. `If-Match: "0"` is the revision
+before the first push:
+
+```sh
+state=~/.local/state/plak-local
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/owner-token")" |
+    curl -K - -X PUT -H 'If-Match: "0"' --data @settings.json http://127.0.0.1:8788/admin/settings
 ```
 
-`plakd config show` prints the resolved config with `config_path=<file>` on its
-first line, `plakd config edit` opens it in `$EDITOR`, and `plakd config init`
-creates it if missing. `[roster]` and `[orchestration]` are config-only.
+A successful push answers `204` with the new revision as its `ETag`. Read the
+current document and its `ETag` with `GET /admin/settings`; send that tag as
+`If-Match` on the next push. A stale tag answers `412` and an invalid document
+`400`. Every key is described in [Configuration](configuration.md).
 
-Every key is documented in [configuration](configuration.md). Complete,
-tested example homes you can copy live in [`docs/reference-config/`](../reference-config/) and [`tests/fixtures/config-scenarios/`](../../tests/fixtures/config-scenarios/).
+## Check the gateway from the host
 
-Next: [integrate your client](integrating.md), use the [CLI reference](cli.md),
-or configure [agents and orchestration](agents-and-orchestration.md).
+With settings pushed, the browser principal can read the gateway view:
+
+```sh
+state=~/.local/state/plak-local
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/browser-token")" |
+    curl -K - http://127.0.0.1:8788/api/gateway/status
+```
+
+It answers `200` with `"gateway": "reachable"` and one row per account the
+host's caller key may relay, or `503` with `unconfigured`, `unreachable`,
+`refused` or `incompatible`. The owner can read the same view before any
+settings exist at `GET /admin/gateway/status` with the owner token.
+
+## Next
+
+- Connect a client: [Integrating](integrating.md).
+- Deploy on Cloudflare: the [host README](../../deploy/cloudflare/host/README.md#deploying).
+- Pair a runner with a Cloudflare host: [Runners](runners.md).
+- Configure templates and spawning: [Agents and orchestration](agents-and-orchestration.md).

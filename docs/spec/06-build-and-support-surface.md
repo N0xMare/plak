@@ -2,15 +2,18 @@
 
 ## 1. Distribution
 
-plakd and Plakous release as one exact cohort. Workspace packages inherit
+Plak and Plakous release as one exact cohort. Workspace packages inherit
 the workspace version and internal dependencies; each packaged manifest
 selects its exact cohort. The vendored Code Mode protocol keeps its upstream
 version and is pinned exactly. The registry cohort is defined in §6.5;
 a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
-Each release tag carries one tarball per supported target and
-`SHA256SUMS` (§6.6). There is no self-update or `plakd update` verb (§6.3).
+Three things ship. The `plak-gateway` and `plak-runner` executables ship
+as release artifacts: each release tag carries one tarball per supported
+target and `SHA256SUMS` (§6.6). The host ships as source: the owner builds
+the `deploy/cloudflare/host` bundle and deploys it to Cloudflare or runs
+it under the pinned workerd (§6.2). There is no self-update (§6.3).
 Provider feature selection grants neither retry nor credential authority;
 the header-free exchange observer is shared across those routes.
 
@@ -24,23 +27,22 @@ toolchain file, so offline toolchain entry does not try to download it.
 
 | Target | Status |
 | --- | --- |
-| `x86_64-unknown-linux-musl` | Supported target; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
-| `aarch64-apple-darwin` | Supported for daily maintainer builds and the product |
-| `x86_64-apple-darwin` | Not supported. Process tools and Code Mode fail closed |
-| `wasm32-unknown-unknown` on Cloudflare Workers | Preview hosted host (`plakd-cloudflare`); not supported |
+| `x86_64-unknown-linux-musl` | Supported for `plak-gateway` and `plak-runner`; musl evidence comes from an explicit `--target x86_64-unknown-linux-musl` build |
+| `aarch64-apple-darwin` | Supported for `plak-gateway`, `plak-runner`, the local host and daily development builds |
+| `x86_64-apple-darwin` | Not supported. Process tools fail closed |
+| `wasm32-unknown-unknown` on Cloudflare Workers or workerd | The host (`plakd-cloudflare`), in preview |
 
 Anything else is unsupported: it may compile, and compiling is not support.
-`wasm32-unknown-unknown` is not a supported product target. The `standalone` group
-checks it for the portable crates and the external Worker example. The
-example is not a product target or an install artifact.
+The `standalone` group checks `wasm32-unknown-unknown` for the portable
+crates; that check does not make them a product target.
 
-The hosted host on Cloudflare Workers and Durable Objects (chapter 02
-§4.8) is a **preview**: it carries no support, compatibility or
-production-install promise and is not a release artifact. Its evidence
-is the cloudflare gate group (chapter 05 §1) plus one real-deployment
-check per hosted milestone; local workerd numbers do not
-qualify Cloudflare limits. Native Linux and macOS hosts remain the
-production authority.
+The host on Cloudflare Workers and Durable Objects (chapter 02 §4.8) is a
+**preview**: it carries no compatibility promise across format cuts and
+is not a release artifact. Its evidence is the cloudflare gate group
+(chapter 05 §1) plus one real-deployment check per hosted milestone;
+local workerd numbers do not qualify Cloudflare limits. The self-hosted
+local mode runs the same bundle under the pinned workerd, which needs
+macOS or glibc Linux.
 
 The ordinary release commands use the selected Cargo target (the host target
 by default); a Linux build without `--target` produces GNU/Linux binaries, and
@@ -50,8 +52,8 @@ results from it establish GNU/Linux behavior only.
 
 Publication and Rust nameability do not confer support. L0 has supported
 Rust inventories; published-internal packages only complete the registry
-cohort. Repository-only packages do not publish to crates.io. The product,
-host libraries are repository-only and retain their
+cohort. Repository-only packages do not publish to crates.io. The
+executables and host libraries are repository-only and retain their
 release artifact roles; test packages do not enter production. Retired
 packages are not yanked. No retired `plak` alias or shim ships.
 
@@ -63,14 +65,14 @@ composition compiler may use packs; its prompt module depends on neither
 packs nor composition. Product selection stays in the
 product. The facade re-exports no host
 authority. The host layer includes protocol contracts and `plakd-core`,
-which owns hosted execution, workspaces, orchestration and the tree store.
-The core has no supported Rust API or dependency on the binary package.
+which owns hosted execution, orchestration and the tree store.
+The core has no supported Rust API or dependency on an executable package.
 
 `plakd-wire-types` owns product DTOs over neutral host protocol without
 runtime, store or configuration dependencies. DTO placement alone does
 not change wire bytes; typed and extension-free Core fixtures prove
-nameability, not support. Executable probes stay in the product. Runner
-implementation lives behind the doc-hidden facade.
+nameability, not support. Runner implementation lives behind the
+doc-hidden facade.
 
 Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.
@@ -98,9 +100,9 @@ by their external consumer fixtures. The facade pins its curated SDK;
 agent pins typed construction, turns, control and observations, not
 store/host authority; model and tools pin Custom construction and
 registration. Being public outside these inventories is not support.
-The product pins executable CLI, exit and wire behavior, not its
-direct Rust library. See the separate CLI contract and real-host tooling
-client rather than inferring output behavior from parser grammar.
+The host pins its wire protocol 14 schema; `plak-gateway` and
+`plak-runner` pin their command lines and exit behavior, not their
+direct Rust libraries.
 
 ### 3.2 Withheld authority
 
@@ -121,9 +123,8 @@ notice and provenance.
 
 Features are additive; add a feature only for an independently useful
 capability or cost boundary. Build flags do not change serialized
-capability vocabulary or supply account readiness. Hosted owns route
-metadata; plakd adds presentation and operator probes. Native routes do
-not imply composition. Composition witnesses link no provider or credential;
+capability vocabulary or supply account readiness. The host owns route
+metadata and presentation. Native routes do not imply composition. Composition witnesses link no provider or credential;
 the `codemode` feature links the in-process evaluator engines, which also
 build for `wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
@@ -139,29 +140,25 @@ The facade's optional `runner` integration selects `plakous-runner/native`
 and is included in `full`. Without that native feature, `plakous-runner`
 has empty defaults and exposes only the portable `protocol` module.
 
-Git and JJ support are always present in the product; each drives its own
-CLI.
-Source builds without web reject the web host capability.
-No product terminal UI, clipboard, or application client ships.
+Git and JJ support are always present in `plak-runner`; each drives its
+own CLI. No terminal UI, clipboard, or application client ships.
 Each package declares its own features, including UUID uses in tests;
 workspace unification does not prove standalone builds.
 
-Test seams never enter default/full shipping closure, release or
-maintainer builds. Only reviewed test features enable clock/deadline,
+Test seams never enter default/full shipping closure or release
+builds. Only reviewed test features enable clock/deadline,
 fault, scripted factory/enrollment and worker cut seams; no credential
-or enrollment fence is relaxed. All-store tracing requires
-`plakd/test-support`; the dev edge alone traces only runtime (§2.6 in
-chapter 05). No test seam is a supported embedder authority.
+or enrollment fence is relaxed. No test seam is a supported embedder
+authority.
 
 Only OpenAI/xAI native auth requests JWT; auth, MCP and Anthropic
-closures exclude it. No-web excludes the host's inbound web endpoint,
-not the outbound runner edge transport.
+closures exclude it.
 The reviewed optional-feature ceiling is 24 per package. Ceilings are not
 raised without review. Use 2n+3 closure witnesses (none, single,
 all-minus-single, default, full/public union), not a cross-product.
 Repository-only seam features are excluded. Verify named transitive
 exclusions and actual standalone compile profiles, including minimal
-composition and default and all-features product builds; a Cargo graph is not a
+composition and default and all-features executable builds; a Cargo graph is not a
 compile result. Cache hits still validate checkout-specific inputs;
 without a Git inventory bypass the cache. Build/no-cache selections
 query Cargo directly.
@@ -172,31 +169,16 @@ reads, and file-specific exceptions. No ambient environment iteration,
 cwd mutation, delegated login or competing session authority. Only the
 composition root constructs services from ambient state; environment and
 presentation remain at the product edge. Hosted startup uses typed Start
-and recovers via the authoritative feed; product read models and private
-carry codecs do not authorize store/runtime mutation. The pinned public
+and recovers via the authoritative feed; product read models do not
+authorize store/runtime mutation. The pinned public
 names and exceptions live in the checker; see [05 §2.4](05-testing-and-evidence.md#derived-pins-and-fixtures)
 for regeneration.
 
-To count linkage evidence, check the release `plakd` symbols against the
-engine markers in `tools/gate/check_workspace.py`. Missing or stale
-artifacts, or an unreadable symbol listing, are not proof.
+To count linkage evidence, check the release `plak-gateway` and
+`plak-runner` symbols against the Code Mode engine markers in
+`tools/gate/check_workspace.py`: neither executable links an evaluator.
+Missing or stale artifacts, or an unreadable symbol listing, are not proof.
 Inspect the release selection, not all-features test output.
-
-### 4.1 The `maintainer` feature
-
-Only the maintainer build accepts its gated verbs and processing-tier
-selection; their help entries are absent otherwise. It selects web
-and JJ. `models` is ordinary product. There is no separate web verb.
-
-Offline `session rehearse` inspects exact bound root/selected child heads
-and their recorded workspaces without writes or credentials. Closed or
-unbound nodes skip; bound recovery-required nodes are eligible. Check
-config, evaluator, process budget and the exact reopen recovery verdict;
-fold feed lag into in-memory views, with only the first bounded child
-history page. A refused head fails, projection lag alone does not.
-Report identities, counts and categories, never paths, credentials or
-content. Success does not prove credentialed compilation, descriptor
-comparison, provider revalidation or live resume.
 
 ## 5. Unsafe surface
 
@@ -220,22 +202,19 @@ local installation. The isolated gate makes that same jj visible to
 name-based tests without changing other tools' precedence. Cloud setup and
 resume install/check the same prerequisites, including the appropriate targets.
 
-### 6.1 Cargo-native product build
+### 6.1 Cargo-native executable build
 
-Build `plakd`, the product's only executable, in one locked Cargo
-invocation with product features; the Code Mode evaluators are linked into
-it in process. No build script invokes Cargo or downloads dependencies.
-Use separate target dirs for simultaneous worktrees and a stable
-compiler-cache scratch root.
+Build `plak-gateway` and `plak-runner` each in its own locked Cargo
+resolution with the `release` profile. Neither links a Code Mode evaluator;
+`plak-runner` links no provider crate and `plak-gateway` no runner crate.
+No build script invokes Cargo or downloads dependencies. Use separate target
+dirs for simultaneous worktrees and a stable compiler-cache scratch root.
 
-Shipping install/artifact recipes require a clean Git tree, derive revision
-only from Git, recheck it before emission, remap physical Rust/native
-paths, reject ambient `RUSTFLAGS` and scan stripped artifacts. Staging
-allows clean linked worktrees; source install does not. Prove linkage on
-raw symbols before stripping copies.
-Ordinary dev builds and maintainer install select maintainer; the shipping
-and parent-only profiling resolutions use product defaults. Cargo owns
-profile options and their symbol/size trade-offs.
+Shipping artifact recipes (`tools/build/shipping-artifacts.sh`) require a
+clean Git tree, derive revision only from Git, recheck it before emission,
+remap physical Rust/native paths, reject ambient `RUSTFLAGS` and scan
+stripped artifacts. Prove linkage on raw symbols before stripping copies.
+Cargo owns profile options and their symbol/size trade-offs.
 
 Native x86_64 musl validates target/compiler/linker before Cargo and
 uses static PIE without a dynamic loader. Caller selections win and
@@ -247,39 +226,9 @@ stable synthetic machine identity and a matching named account, not the
 operator's machine identity. Report source, image and lane results;
 only qualification mode may record a missing wasm-target skip (§7.5).
 
-Read-only reload rehearsal uses an offline staged maintainer build and
-private copies of committed state. For the same key, rehearse copied
-stores and inspect live reopen read-only, without a lease. For a new
-key, the installed source exports from its copy at the recorded workspace;
-the staged build validates config, imports and rehearses separately.
-Missing workspace refuses, not cwd fallback. Only isolated-home missing
-credential/acceptance evidence permits explicitly partial success.
-Never copy credentials, XDG subscription state, holder locks or logs;
-validate non-secret inputs and reject links/special files. Busy exports
-retry only for admitted idle-wait categories via fresh backups; staging/backup
-failures are categorical and bounded. A detached wait requires private
-exclusive logging. Optional install follows passing rehearsal and
-disposal of copies; no live state or serving process is changed.
-
-Snapshots are immutable and content-addressed by their digests. Verify
-owned non-writable-by-others physical ancestors, owner-only digest
-directories, and exact bytes/modes; refuse
-unsafe entries, symlinked digest dirs or overwrite. Staged publish is
-atomic; identical concurrent installs retain one copy. Move only owned
-links into recognized roots, repairing but not creating Cargo links
-where applicable. Service units name the stable link, never a snapshot;
-unit installation is separate and does not start/enable it (02 §4.6).
-Installation removes owned links to retired evaluator executables and
-publishes no separate evaluator files.
-
-The target computes private `binary-id`, state-key and export-version
-markers; a stat match avoids startup hashing, not signature checks.
-No manifest falls back to hashing; the dev cache is stat-fenced and
-written only by state-using commands. State-key/export-version locate a
-retained trusted old producer, not reopen authority for the candidate.
-If none exists, carry/reference creation refuses untouched. No automatic
-pruning: preserve immutable producers and staged history required by live
-sessions, reopen or carry.
+The host bundle builds with `deploy/cloudflare/host/build.sh` under the
+`wasm-release` profile with the pinned worker-build and wasm-bindgen
+tools. It needs a Clang with the wasm32 target (§7.1).
 
 ### Embeddable library build
 
@@ -305,32 +254,31 @@ GNU/Linux size and launch rehearsals establish neither musl nor macOS
 qualification. Instrumented offline tests are not measurements of shipped
 artifacts. Use the qualifying release target and selection for such claims.
 
-### 6.2 Isolated playground
+### 6.2 Self-hosted local host
 
-Use the separate development home and scratch cwd, not the checkout.
-The wrapper preserves argv/cwd/signals, pins the user's HOME and
-removes API-key and explicit capture overrides. Reset affects only
-its data/secret roots, retaining config and agents. Passive and required
-capture differ as specified in chapter 05; unsupported explicit capture
-refuses rather than being ignored.
+`deploy/cloudflare/host/local/run.sh` serves the same bundle and the same
+SQLite Durable Objects under the pinned workerd, with no Cloudflare
+account. Its state directory holds every object's storage; one host
+serves a state directory at a time. Back it up with workerd stopped.
+Local authentication admits only loopback HTTP with the state
+directory's tokens and fails closed otherwise; a Cloudflare deployment
+imports no local authentication path.
 
 ### 6.3 Updating
 
-Install a new immutable snapshot with the matching installer or source
-recipe; there is no in-product updater. New launches follow the stable
-link; existing processes retain their images. Installation is not migration
-or restart; remove obsolete launch links only if owned.
+There is no in-product updater. Install a new `plak-gateway` and
+`plak-runner` with the matching tagged installer (§6.6): new launches
+follow the stable link and running processes keep their images.
+Installation is not migration or restart. Drain and restart the gateway
+to adopt a new one; restart the runner's uplink the same way.
 
-A planned host restart is same-key only. Before stopping, qualify the
-candidate against the serving home read-only (doctor, gateway, exact
-binding/reopen and store rehearsal if needed); take no session authority,
-start no runner, dispatch no turn. Apply revisions/bootstrap only on
-stopped stores with synced pre-change copies. A declared incompatible
-format cut settles work and uses the retained source to export offline,
-then imports before destination start. Keep both snapshots.
-For product changes use a tested maintainer snapshot and report both IDs;
-advance the paired runner's dedicated stable link before the host stop.
-Ordinary installation does not move it.
+Deploy a new host bundle with deferred Durable Object code updates:
+existing objects keep the old code while new instances start with the new
+one, so every hosted store and the object protocol change revision in two
+phases (chapter 02 §4.8). An immediate code update is an incident action.
+Rolling back below a written revision requires a fresh hosted home. A
+local host updates by rebuilding its bundle and restarting workerd on the
+same state directory.
 
 ### 6.4 Linkers
 
@@ -347,8 +295,9 @@ the cohort in dependency order and reuse the already-indexed vendor pin.
 Dev-dependencies between publishable packages are path-only so Cargo
 omits them from the registry manifests. Verify the packaged cohort
 against a local registry overlay before publication.
-The host layer and product binary are not published to the registry.
-Distribute `plakd` as a release artifact through the installer (§6.6).
+The host layer and executables are not published to the registry.
+Distribute `plak-gateway` and `plak-runner` as release artifacts through
+the installer (§6.6).
 
 ### 6.6 Release artifacts and the installer
 
@@ -380,28 +329,17 @@ Pin actions by full SHA and repin the stable installer before final
 release checks, not for a prerelease.
 
 Use the matching tagged installer, unprivileged, on either supported
-target (including Rosetta on Apple Silicon). Download HTTPS by default;
-verify checksum and available attestation before installation (explicit
-mirror/skip overrides are not default trust). A legacy archive without
-manifest requires its own installer. Local imports verify a trusted
-manifest and hash the private bootstrap before executing; hashes do not
-authenticate provenance. The native tool verifies platform and the
-executable's length and digest before publishing (§6.1), without Python on the
-installing host. No-link stages only; explicit link revalidates the staged
-snapshot and changes only owned links (download installs leave Cargo
-links alone). No install/link changes a service or paired command link.
-Uninstall validates physical ownership and removes only managed links and
-snapshots, never home or credentials.
+target. Download HTTPS by default; verify checksum and available
+attestation before installation (explicit mirror/skip overrides are not
+default trust). The installer refuses a release that predates the
+standalone executables. It publishes one immutable snapshot per version
+and target under `~/.local/lib/plak/release` and moves only owned links in
+`~/.local/bin`. Uninstall validates ownership and removes only managed
+links and snapshots, never the product home or credentials.
 
 Fleet orchestration is external and grants no extra platform support.
-Rollback is an operator restart, not automatic restore. A successful reverse
-restart cannot prove prior-root reopen after a runner namespace loses
-native authority; even job completion does not remove its retention fence.
-Prove reversible operation by running a pre-existing root used on the new
-build on every affected placement, not fresh canaries, PID or history.
-If fenced, return to the compatible exact-triple snapshot and matching
-runner links on the intact home; never restore old runner files to fake
-reversibility.
+Rollback of the executables is reinstalling the previous tag; rollback of
+the host follows §6.3.
 
 ## 7. Dependency and supply-chain policy
 
@@ -473,13 +411,10 @@ exactly in Cargo.
 
 ### 7.5 Portable crates
 
-The portable wasm library selections and the locked external Worker's default
-and gateway-custody configurations are checked standalone. The Worker check
-includes the repository-only SQL fixture seam, which is not part of the public
-API profiles. Static fences portable closures against native-only dependencies.
-The Worker example supplies its own scheduling and time and does not require a
-native Tokio runtime. Missing wasm support fails except a recorded
-qualification-container skip. Wasm is not a product platform.
+The portable wasm library selections, including `plakd-core` and its
+`wasm_portable` example, are checked standalone. Static fences portable
+closures against native-only dependencies. Missing wasm support fails
+except a recorded qualification-container skip.
 
 ## 8. Repository settings
 
@@ -503,31 +438,15 @@ Production install requires exact-tree Linux batch and complete Linux
 install tier on shipped musl, including artifact linkage and the whole
 install profile. A merged receipt is equivalent only when it verifies
 complete disjoint profile coverage and unscoped install preparation on
-the same tree, with the same verified predecessor images across
-shards. Mac deployment or RC also requires exact-tree
-`install-checks`. An offline Mac runner stays disconnected until
-qualified and deployed. No prior-tree install evidence. Detached Mac
-gate checkout is dedicated, clean and exclusive; separate checkout,
-target and scratch for independent runners. Compile and test overlap
-only as allowed by chapter 05 §1.
+the same tree. Mac deployment or RC also requires exact-tree
+`install-checks`. No prior-tree install evidence. Detached Mac gate
+checkout is dedicated, clean and exclusive; separate checkout, target and
+scratch for independent runners. Compile and test overlap only as allowed
+by chapter 05 §1.
 
-Pin the deployed predecessor in `.config/install-predecessor` before
-gating; advance it after the cut to the revision actually deployed, not
-an evidence commit. Build the predecessor's host
-with the candidate toolchain and predecessor lockfile. Offline container archive and caches
-must verify source and dependencies even on a hit; require matching
-revision/target/toolchain/recipe/executable digests. Missing input fails.
-Keep the pinned image and the most recent unpinned revision.
-
-Require strict full/merged crash-sweep evidence on the shipped target
-for the candidate, or main first-parent ancestor within 24 hours with
-identical stored-format identities. Otherwise run strict on the candidate.
-This is the sole prior-tree evidence exception. RC additionally requires
-the full offline bar, live smoke and review (05 §3.4). Changelog is
-cut-only from landed commits; deploy main's passing tip. Qualification may
-run on main before the cut; select only a passing main revision qualified
-against the deployed predecessor. A pass after a failed row requires
-triage (05 §5).
+RC additionally requires the full offline bar, live smoke and review
+(05 §3.4). Changelog is cut-only from landed commits; deploy main's
+passing tip. A pass after a failed row requires triage (05 §5).
 
 Desired remote settings are not evidence: full-SHA reviewed actions,
 read-only workflow tokens, security alerts/updates and private reports,

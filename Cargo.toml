@@ -267,17 +267,6 @@ codegen-units = 16
 lto = "thin"
 strip = "symbols"
 
-# Dogfood profile (`just build maintainer`, installed by `just install maintainer`):
-# release codegen without LTO so rebuilds stay incremental, with line tables
-# for panics and backtraces.
-[profile.maintainer]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
-debug = "line-tables-only"
-strip = "none"
-
 # The hosted Worker's wasm32 module (`deploy/cloudflare/host/build.sh`):
 # Cloudflare bounds the compressed upload, so it optimizes for size with one
 # fat-LTO codegen unit. Native release binaries keep `release`.

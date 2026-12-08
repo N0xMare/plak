@@ -323,8 +323,8 @@ Configure:
 - `HOME_ID`: the home ID runners consent to with `runner allow <home-id>
   --edge-key <host public key>`.
 - `RUNNER_EDGE_KEY` (Worker secret): the hosted endpoint's private key, the
-  base64url (no padding) encoding of the file `plakd runner edge-key
-  generate` writes. `plakd runner edge-key public` prints its public key.
+  base64url (no padding) encoding of the file `plak-runner edge-key
+  generate` writes. `plak-runner edge-key public` prints its public key.
 - `RUNNERS`: a JSON object of proven pairings by runner name, each
   `{"relay": <the runner's exact relay URL>, "runner_key", "runner_id",
   "machine_id"}`.

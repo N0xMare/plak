@@ -313,8 +313,7 @@ descriptor, prompt and projection pins.
 Resolve a generated conflict by taking either generated side, merging
 its inputs and running `just regenerate <part>`. Review and commit the
 result, never hand-merge digests. Regeneration does not approve prompt
-or binding changes. For `shard_inventory.json` wire-count conflicts, use
-`tools/dev/crash-sweep.py --update-wire-inventory` instead. Historical
+or binding changes. Historical
 witnesses, such as the frozen epoch-39 runtime store, are not
 regenerations of current behavior; never regenerate one to resolve a merge.
 

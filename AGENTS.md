@@ -46,8 +46,8 @@ just regenerate PART       # rebuild the affected derived pins or fixtures
 just --list                # other recipes
 ```
 
-Production install requires exact-tree batch and install evidence and
-[qualifying strict sweep evidence](docs/spec/06-build-and-support-surface.md#8-repository-settings).
+Production install requires exact-tree batch and install evidence
+([06 §8](docs/spec/06-build-and-support-surface.md#8-repository-settings)).
 
 `CHANGELOG.md` is written only at the cut, from landed commits.
 
@@ -70,7 +70,7 @@ are not prerequisites or authority for current behavior.
 | Layering or compatibility | 00: [crate-set rule](docs/spec/00-overview.md#the-crate-set-rule) or [persisted versions](docs/spec/00-overview.md#persisted-versions) |
 | Library runtime, session backends, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tool packs, MCP and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
 | Runner wire and retention | [01](docs/spec/01-plakous-library.md): §8.4 runner and retention protocols |
-| Product home, CLI, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 homes, CLI, run loop and clients; §§6–8 prompts, usage and credentials; §9 limits |
+| Product storage, operator surfaces, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 storage, operator surfaces, sessions, wire and clients; §§6–8 prompts, usage and credentials; §9 limits |
 | Agent tree or workspaces | [03](docs/spec/03-orchestration.md): §§1–4 templates, workspaces and grants; §§5–13 lifecycle and tools; §§14–16 recovery and wire; §17 limits |
 | Security and authority | [04](docs/spec/04-security-and-boundaries.md): §§1–2 trust, §§3–5 credentials, effects and redaction, §§6–9 remaining boundaries |
 | Gates, tests, prompts or live | [05](docs/spec/05-testing-and-evidence.md): §1 gates; §2 offline tests and pins; §3 evidence and live; §§4–6 reference homes, flakes and review |
@@ -105,8 +105,8 @@ are not prerequisites or authority for current behavior.
   tests for daily work; live provider tests are opt-in and paid. Follow
   [test placement](docs/spec/05-testing-and-evidence.md#21-placement) and
   [comment style](docs/spec/06-build-and-support-surface.md#code-style).
-- Do not install or interrupt a running session merely to review a refactor.
-  For an authorized product host change, follow the tested snapshot and
-  restart-upgrade rules in [06 §6.3](docs/spec/06-build-and-support-surface.md#63-updating).
+- Do not deploy, install or interrupt a running session merely to review a
+  refactor. For an authorized host change, follow the deferred-update and
+  two-phase revision rules in [06 §6.3](docs/spec/06-build-and-support-surface.md#63-updating).
 - Never put credentials, auth headers, private session data or unsanitized
   provider fixtures in the tree, logs or tests. No `unsafe`.

@@ -1,197 +1,114 @@
-# Integrating with plakd
+# Integrating a client
 
-Choose the boundary that fits your application. There is one agent runtime,
-whether you embed it or drive the product out of process.
+No application client ships. A client talks to the Plak host over wire
+protocol 14 on the authenticated `/wire` WebSocket, and reads a few JSON
+routes beside it. The normative contracts are
+[wire protocol 14](../spec/02-plak-product.md#44-wire-protocol-14) and
+[ingress](../spec/02-plak-product.md#45-ingress). To build a Rust program on
+the agent runtime itself instead, see [Embedding](embedding.md).
 
-The host supplies account and model catalog facts and settings metadata.
-Clients present those facts and own their input, navigation and rendering.
-The repository ships no application client or client SDK.
+## Routes
 
-| Surface | Use it for |
-| --- | --- |
-| In-process `plakous` | A Rust application that owns construction, tools, credentials and persistence. Start with [Embedding](embedding.md). |
-| `plakd agent` | Existing single-session JSONL v1 clients; retained byte-identical until removal. |
-| `plakd host connect --stdio` | A transparent child-process transport to the host's wire protocol; diagnostics stay on stderr. |
-| `plakd host` | A long-lived session directory over a private same-user Unix socket, `plakd host connect --stdio`, or the authenticated WebSocket endpoint. |
-| `plakd run` | Non-interactive jobs: prompt in, final answer on stdout, progress on stderr, and a process exit status. |
-| `plakd runner` | Paired execution placement for an existing host, not a frontend API or another agent loop. |
+| Route | Method | What |
+| --- | --- | --- |
+| `/wire` | `GET` with `Upgrade: websocket` | The wire protocol 14 socket. |
+| `/api/settings` | `GET`, `HEAD`, `PUT` | The settings document and its revision; see [Configuration](configuration.md#reading-and-pushing). |
+| `/api/gateway/status` | `GET`, `HEAD`, `POST` | Gateway readiness; `POST` also refreshes due subscription tokens. |
+| `/api/runners/status` | `GET`, `HEAD` | Relay presence of each paired runner. |
+| any other path | `GET`, `HEAD` | The web client build, if the deployment serves one. |
 
-The [CLI reference](cli.md) covers flags. The normative contracts are
-[wire v2](../spec/02-plak-product.md#44-wire-v2),
-[host lifecycle](../spec/02-plak-product.md#46-plakd-host) and
-[exit classes](../spec/02-plak-product.md#33-exit-codes). The host and runner
-protocols are distinct. New framed-wire integrations use the supported host
-socket or stdio bridge. `plakd agent --wire v2` is a hidden, unsupported
-single-session diagnostic with a reserved neutral version, not a product
-protocol or the supported stdio integration boundary. The host-protocol
-crate's default neutral client helpers do not decode product v14; use the
-published v14 frame types.
+Every route requires an allowlisted principal: a name in the settings
+document's `principals`. The host checks it again on every wire read, and
+removing a principal closes its sockets.
 
-## Schema and exact versions
+Ingress refuses a request unless:
+
+- it arrives on exactly the deployment's `WEB_ORIGIN` (HTTPS on Cloudflare,
+  `http://127.0.0.1:<port>` locally), with a matching `Host`;
+- any `Origin` header equals `WEB_ORIGIN`, and a `PUT` or `POST` carries one;
+- a WebSocket upgrade is a `GET` to `/wire` with `Origin` equal to
+  `WEB_ORIGIN` and no query string, and `/wire` is never fetched without an
+  upgrade;
+- the `/api/*` routes carry no query string.
+
+On Cloudflare the principal is the email in the browser Access assertion (or
+`service:<client id>` for the preview's scripted service token). On the local
+host it is the `--principal` name, authenticated by the `plak_local` cookie or
+`Authorization: Bearer <browser-token>`. A non-browser client on the local
+host sends the bearer header and `Origin: http://127.0.0.1:<port>` on the
+upgrade.
+
+## Schema
+
+`plak-wire-schema` prints the protocol 14 JSON Schema for both frame
+directions:
 
 ```sh
 cargo run -q -p plakd-wire-types --bin plak-wire-schema > wire-schema.json
-plakd host connect --stdio
 ```
 
-Start `plakd host` separately, then spawn the stdio bridge from your client and
-read and write its pipes concurrently. The bridge discovers the current host;
-starting a missing host requires explicit `--auto-start`. Bare `plakd` prints
-help and starts no host or session. The hidden `agent --wire v2` form is not a
-supported application-client entrypoint.
+It carries `binary_id: null`, so it is the same on every build of a source
+revision. The [protocol 14 contract](../protocol/14/README.md) links the
+schema pin and the client and host JSONL examples, and describes snapshot
+assembly, live text, row repair and attachment status in detail. Rust
+integrators can read the frame types in
+[`plakd-wire-types`](../../crates/hosting/plakd-wire-types/src/v14.rs) and the
+shared intents and views in
+[`plakous-host-protocol`](../../crates/hosting/host-protocol/src/lib.rs). These
+are repository-only packages, not a supported SDK.
 
-`plak-wire-schema` prints the protocol 14 schema of its source revision with
-`binary_id: null`; `plak-wire-schema wire schema` is accepted too, for tools
-that run `<binary> wire schema`. Release assets include
-`plak-<version>-<triple>-wire-schema.json`, covered by `SHA256SUMS` and build
-provenance.
-
-The `v2` grammar carries `proto: 14`. Versions match exactly, with no
-negotiation or downgrade. Check `wire_version` and `binary_id` in the schema;
-on a mismatch, update the client for the binary you intend to use rather than
-retrying another version. A socket, the stdio bridge, and WebSocket all carry
-the same JSON frames. WebSocket authentication, origin checks and message
-boundaries are described in spec 02. The example below uses the stdio bridge
-to a same-user host, not a web endpoint.
-
-The [protocol 14 contract](../protocol/14/README.md) links the normalized
-schema and both JSONL frame fixtures. Compare the normalized schema pin and
-binary id with `plakd version --build-info` before pairing artifacts.
+Versions match exactly. A Hello for any other protocol receives only
+`version_mismatch` naming version 14. The operator console and terminal
+requests are not part of protocol 14.
 
 ## Hello, find a session, attach
 
-Start `plakd host` in a separate process. A directory host's welcome names no
-single session. Use the directory to find an existing session or create one
-through `new_session` after checking the host's runner, workspace and profile
-options in the schema. Creating a session is an explicit operation, not a
-side effect of connecting. Supply a UUID `request_id`, the selected `runner`
-object and absolute `workspace` in the request's `new_session` operation.
-Reuse that UUID if its answer is lost; do not create another session to resolve
-an unknown outcome. The `created` answer supplies the node for an immediate
-attach. Directory reads reflect a background projection: a list immediately
-after creation may not include the row yet. Watch the directory if you need
-its published row.
-
-Each frame is one newline-terminated JSON object on a socket or stdio stream.
-Send hello first:
+Each WebSocket message is one JSON frame. Send Hello first, within 10 seconds:
 
 ```json
 {"frame":"hello","proto":14,"binary_id":"example-client","caps":[]}
 ```
 
-The host replies `welcome` with its matching `proto`, binary id, `state_key`, generation,
-capabilities and principal-specific extension. Generations are wall-clock-based
-identities, not monotonic counters: compare for inequality only, never ordering.
-List sessions:
+The host answers `welcome` with its `proto`, binary ID, generation and
+capabilities. Compare generations for inequality only. List sessions:
 
 ```json
 {"frame":"request","id":1,"op":{"op":"list_sessions","include_archived":false}}
 ```
 
-The response with `id: 1` has `outcome.ok.answer: "sessions"` and `rows`.
-Find the desired session and copy its `node` address **as returned**; a root's
-agent id is not necessarily the literal `root`. Attach that address:
+The answer with `id: 1` carries `rows`. Copy a row's `node` exactly as
+returned and attach it:
 
 ```json
 {"frame":"request","id":2,"op":{"op":"attach","node":{"tree_id":"<tree-id>","agent_id":"<root-agent-id>"}}}
 ```
 
-The successful response answers `attached` and names an attachment with
-`transcript.mode: "first_page"`. If attach explicitly returns
-`outcome.refused.refusal: "backpressure"`, retry after a short delay with a
-fresh request id and a bounded wait. If attach returns `session_unavailable`,
-try reattaching later. Read snapshot frames for the returned
-attachment, assembling parts from `part: 0` through `last: true` with the same
-scope and revision before applying the page. Keep each item keyed by
-`(anchor, lane, ordinal)` and use those same keys for the `live_rows` byte
-lengths. Preserve the full precision of JSON integer IDs and anchors; fields
-defined as decimal strings, such as recorded token counts, remain strings.
-Request older pages with the opaque cursor, and repair a missing live append
-with `read_transcript_row` at the first missing UTF-8 byte. Offer a retained
-revision only when the exact in-memory viewport is available; otherwise
-start with the first page. An `attachment_status` request reports the
-attachment's transport counters without changing its revision.
-Keep request ids distinct and correlate responses by id while reading other
-frames. Send `{"frame":"bye"}` before closing. Reconnect means a new attach,
-not replaying requests or inferring lost model/tool outcomes.
+The answer names an attachment, followed by `snapshot` parts. Assemble every
+part of a page before applying it. Keep request IDs distinct, correlate
+answers by `id`, and keep JSON integers such as `host_generation` exact (they
+can exceed 2^53). Reconnecting means a new attach, never replaying a prompt or
+inferring a lost outcome.
 
-A planned stop may send `host_lifecycle` with phase `stopping` and reason
-`shutdown` before closing. Other phases and reasons are reserved.
-Notices can be missed or repeated. Reconnect and attach afresh, and never
-replay a prompt because of a notice or a lost reply. A different host
-generation from the expected binary confirms a new host, not that owed
-sessions have loaded. For a state-key cut, attach using the IDs printed by
-offline import.
+## Operations the host serves
 
-The stdio bridge reads one bounded Hello first. With a matching version it can
-instead print one `{"frame":"refused","kind":"bridge_unavailable","reason":"absent","retry_after_ms":500}`
-and exit 1. Other reasons are
-`starting`, `stopping`, `incompatible_state`, `verification_failed`, and
-`start_refused`; clients
-must not parse stderr to classify them. Absence, starting and stopping are
-retryable; incompatible state, verification failure and start refusal need operator repair.
-`start_refused` means local startup policy requires an explicit operator action
-(for example, a remote shell or an installed user unit), and carries no retry hint.
-An optional hint is at most 30000 ms. A connected bridge forwards that Hello
-unchanged; a non-14 Hello receives only `version_mismatch`, even with no host.
+| Operation | Notes |
+| --- | --- |
+| `ping` | Answers `pong`. |
+| `list_sessions`, `watch_sessions`, `unwatch_sessions` | The session directory, once or as a stream. |
+| `session_options` | What a new session can use, including each paired runner's presence. |
+| `new_session` | Needs a UUID `request_id`, a `runner` (`{"name", "runner_id"}` of a paired runner), an absolute `workspace` and an optional `profile`. `template`, `model` and `accounts` must be absent. Reuse the same `request_id` if the answer is lost. |
+| `rename_session`, `archive_session`, `delete_session`, `stop_session`, `release_session` | Directory changes. Delete refuses a busy session. |
+| `attach`, `detach`, `older_history`, `read_transcript_row`, `attachment_status` | Reading a session. |
+| `intent` | Session intents on an attachment: prompt, follow-up and steer drafts (with uploaded image blobs), interrupt, compact, queue edits, and the topology intents (open the navigator, mail, interrupt or close a node, stop all). |
 
-To build a usable client, implement snapshot assembly, sequence/gap handling,
-scope resync, bounded blob assembly and the typed session intents described by
-the schema. Keep submission identities stable across unknown outcomes; do not
-turn reconnect into prompt or effect replay. Render catalogs, settings metadata
-and capability refusals supplied by the host instead of reconstructing product
-policy locally. Credential and confirmed settings operations remain host-owned.
+A new session is refused unless the runner is paired under that exact machine
+ID, the profile resolves to a root template, and the principal is allowed.
+Creation is idempotent on `request_id`; a different request under the same ID
+is refused.
 
-Rust integrators can inspect the exact v14 frame types in
-[`plakd-wire-types`](../../crates/hosting/plakd-wire-types/src/v14.rs) and the
-shared intents and views in
-[`plakous-host-protocol`](../../crates/hosting/host-protocol/src/lib.rs). These are
-repository-only packages, not a supported client SDK. Other languages can
-generate or validate their own types from `plak-wire-schema`. The offline
-[`wire_client` contracts](../../bin/plakd/tests/integration/wire_client.rs)
-exercise the transport without providing an application client.
+## Limits
 
-## A bounded CI job
-
-Supply an API credential through the CI system's secret environment, not an
-argument or a checked-in file. Choose an exact model id available to that
-account; `PLAK_MODEL` below is an example caller-owned variable.
-
-```sh
-: "${OPENAI_API_KEY:?set this through the CI secret environment}"
-: "${PLAK_MODEL:?set an exact OpenAI API model id}"
-export PLAK_HOME="$(mktemp -d)"
-trap 'rm -rf -- "$PLAK_HOME"' EXIT
-if plakd run --account openai --model "$PLAK_MODEL" --effort low \
-    --max-turns 5 --timeout 300 -- 'Run the tests and explain any failures.' > answer.txt; then
-  status=0
-else
-  status=$?
-fi
-case "$status" in
-  0) echo 'completed' ;;
-  2) echo 'invalid invocation or selection' >&2 ;;
-  3) echo 'credential/admission failure' >&2 ;;
-  4|130) echo 'interrupted or shutdown did not join' >&2 ;;
-  5) echo 'agent/product failure or recovery required' >&2 ;;
-  6) echo 'turn/time budget reached' >&2 ;;
-  7) echo 'session held by another live process' >&2 ;;
-  *) echo 'configuration or other failure' >&2 ;;
-esac
-exit "$status"
-```
-
-Use `--effort` only if the chosen model requires it. `run` has full host tool
-authority and no approval gates; use a disposable CI workspace with the
-authority you intend to grant it. Its success means the agent completed, not
-that a separate test command necessarily passed; enforce required checks in
-your surrounding job. See the CLI reference for output and continuation rules.
-
-## Service setup
-
-[Host service setup](host-service.md) covers Linux systemd user units and
-macOS per-user LaunchAgents. `plakd host install` writes both the host and
-credential gateway service files, sets the default Unix gateway address, and
-prints platform-specific start, log and removal commands; it never enables
-or starts the service. On Linux the printed steps also cover optional lingering.
-On macOS follow the printed `launchctl` steps, not the Linux systemd commands.
+One frame is at most 16 MiB. A Home serves at most 64 sockets, and each
+socket is rate limited; a socket that sends too fast is closed with
+`message rate`. An uploaded image is at most 3,932,160 bytes in chunks of at
+most 1 MiB, with at most 8 pending uploads per socket.

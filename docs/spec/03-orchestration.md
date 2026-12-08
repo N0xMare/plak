@@ -2137,19 +2137,15 @@ sections 14.1 and 14.2 on every object wake, rebuilt from storage; an
 outstanding message, runner operation or line terminal is reconciled by
 its stable identity, never by repeating the effect.
 
-## 15. The JSONL host protocol
+## 15. Operator topology requests
 
-[Chapter 02 section 4.3](02-plak-product.md#43-the-jsonl-host) owns the
-envelope and transport. JSONL tree snapshots expose bound facts without
-defaulting missing data. Tree requests observe; interrupt is this-turn, close
-terminal-subtree, and stop-all closes nonroot work in postorder (section 9).
-The idle-only `invoke_tool` takes a topology name and object arguments. The
-optional caller defaults to the root; validate the closed name set before
-dispatch. The operator recovery exception is section 4.5a. Otherwise use the
-same grants, executor, bind and token rules; no coding/evaluator or fake
-model turn. Refuse busy or recovery-required session. Emit running then
-settled tool receipt and a tree snapshot if revision advanced. This is not a
-second control plane.
+[Chapter 02 section 4.3](02-plak-product.md#43-topology-and-call-detail)
+owns the wire path: operator topology requests travel through Home's
+durable outbox to the owning tree. Tree snapshots expose bound facts
+without defaulting missing data. Refresh observes; interrupt is this-turn,
+close is terminal-subtree, and stop-all closes nonroot work in postorder
+(section 9). Interrupt and close of a node are checked against the attached
+node's topology grant. This is not a second control plane.
 
 ## 16. Hosted tree access and child retirement
 
