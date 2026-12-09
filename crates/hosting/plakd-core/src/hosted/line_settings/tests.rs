@@ -11,6 +11,9 @@ fn settings() -> HostedSettings {
             root: Some("lead".to_owned()),
             working_set: Vec::new(),
             root_composition: None,
+            display_name: None,
+            summary: None,
+            tags: Vec::new(),
         },
         profiles: BTreeMap::new(),
         templates: [(
@@ -34,6 +37,9 @@ fn settings() -> HostedSettings {
                 compaction_trigger_percent: None,
                 requires_native_mint: false,
                 show_model: false,
+                display_name: None,
+                summary: None,
+                tags: Vec::new(),
             },
         )]
         .into(),

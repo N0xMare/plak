@@ -1,8 +1,7 @@
 use super::*;
 
-#[test]
-fn hosted_settings_round_trip_and_refuse_shape_or_revision_drift() -> serde_json::Result<()> {
-    let document = serde_json::json!({
+fn document() -> serde_json::Value {
+    serde_json::json!({
         "revision": HOSTED_SETTINGS_REVISION,
         "default_profile": {"root": "lead", "working_set": [], "root_composition": "direct"},
         "profiles": {},
@@ -35,8 +34,12 @@ fn hosted_settings_round_trip_and_refuse_shape_or_revision_drift() -> serde_json
         "subagents": true,
         "max_model_rounds": 16,
         "compaction_enabled": false
-    });
-    let settings: HostedSettings = serde_json::from_value(document)?;
+    })
+}
+
+#[test]
+fn hosted_settings_round_trip_and_refuse_shape_or_revision_drift() -> serde_json::Result<()> {
+    let settings: HostedSettings = serde_json::from_value(document())?;
     let encoded = serde_json::to_value(&settings)?;
     assert_eq!(encoded["revision"], HOSTED_SETTINGS_REVISION);
     assert_eq!(
@@ -76,4 +79,111 @@ fn hosted_settings_round_trip_and_refuse_shape_or_revision_drift() -> serde_json
         assert!(error.to_string().contains("unknown field"));
     }
     Ok(())
+}
+
+/// A document saved before the metadata existed decodes to absent metadata
+/// and encodes back without a new key, so no stored revision needs migration.
+#[test]
+fn documents_without_human_metadata_decode_and_encode_unchanged() -> serde_json::Result<()> {
+    let settings: HostedSettings = serde_json::from_value(document())?;
+    let lead = &settings.templates["lead"];
+    assert_eq!((&lead.display_name, &lead.summary), (&None, &None));
+    assert!(lead.tags.is_empty() && settings.default_profile.tags.is_empty());
+    let encoded = serde_json::to_value(&settings)?;
+    for path in ["/default_profile", "/templates/lead"] {
+        let object = encoded.pointer(path).and_then(serde_json::Value::as_object);
+        assert!(object.is_some_and(|object| {
+            ["display_name", "summary", "tags"]
+                .iter()
+                .all(|key| !object.contains_key(*key))
+        }));
+    }
+    // The stored text of such a document is byte-identical after a round trip.
+    let stored = serde_json::to_string(&settings)?;
+    let reread: HostedSettings = serde_json::from_str(&stored)?;
+    assert_eq!(serde_json::to_string(&reread)?, stored);
+    Ok(())
+}
+
+#[test]
+fn human_metadata_round_trips_at_its_bounds() -> serde_json::Result<()> {
+    let metadata = serde_json::json!({
+        "display_name": "é".repeat(DISPLAY_NAME_CHARS),
+        "summary": "s".repeat(SUMMARY_CHARS),
+        "tags": vec!["t".repeat(TAG_CHARS); TAG_LIMIT],
+    });
+    let mut document = document();
+    document["profiles"]["review"] =
+        serde_json::json!({"root": "lead", "working_set": [], "root_composition": null});
+    for path in ["/default_profile", "/profiles/review", "/templates/lead"] {
+        let object = document
+            .pointer_mut(path)
+            .and_then(serde_json::Value::as_object_mut);
+        let Some(object) = object else {
+            panic!("fixture has no object at {path}");
+        };
+        object.extend(metadata.as_object().cloned().unwrap_or_default());
+    }
+    let settings: HostedSettings = serde_json::from_value(document.clone())?;
+    assert_eq!(
+        settings.templates["lead"].display_name.as_deref(),
+        metadata["display_name"].as_str()
+    );
+    assert_eq!(settings.profiles["review"].tags.len(), TAG_LIMIT);
+    let encoded = serde_json::to_value(&settings)?;
+    for path in ["/default_profile", "/profiles/review", "/templates/lead"] {
+        for key in ["display_name", "summary", "tags"] {
+            assert_eq!(
+                encoded.pointer(&format!("{path}/{key}")),
+                Some(&metadata[key])
+            );
+        }
+    }
+    assert_eq!(serde_json::from_value::<HostedSettings>(encoded)?, settings);
+    // An explicit null is the absent value, as for the older optional fields.
+    document["templates"]["lead"]["display_name"] = serde_json::Value::Null;
+    let cleared: HostedSettings = serde_json::from_value(document)?;
+    assert_eq!(cleared.templates["lead"].display_name, None);
+    Ok(())
+}
+
+#[test]
+fn human_metadata_out_of_bounds_refuses_the_document() {
+    let refused = [
+        ("display_name", serde_json::json!("")),
+        (
+            "display_name",
+            serde_json::json!("n".repeat(DISPLAY_NAME_CHARS + 1)),
+        ),
+        ("display_name", serde_json::json!("line\nbreak")),
+        ("display_name", serde_json::json!("bell\u{7}")),
+        ("display_name", serde_json::json!("delete\u{7f}")),
+        ("display_name", serde_json::json!("c1\u{85}")),
+        ("display_name", serde_json::json!(7)),
+        ("summary", serde_json::json!("")),
+        ("summary", serde_json::json!("s".repeat(SUMMARY_CHARS + 1))),
+        ("summary", serde_json::json!("tab\there")),
+        ("tags", serde_json::json!(vec!["t"; TAG_LIMIT + 1])),
+        ("tags", serde_json::json!(["t".repeat(TAG_CHARS + 1)])),
+        ("tags", serde_json::json!([""])),
+        ("tags", serde_json::json!(["ok", "nul\u{0}"])),
+        ("tags", serde_json::json!("not-a-list")),
+        ("tags", serde_json::Value::Null),
+    ];
+    for path in ["/default_profile", "/templates/lead"] {
+        for (key, value) in &refused {
+            let mut document = document();
+            let object = document
+                .pointer_mut(path)
+                .and_then(serde_json::Value::as_object_mut);
+            let Some(object) = object else {
+                panic!("fixture has no object at {path}");
+            };
+            object.insert((*key).to_owned(), value.clone());
+            assert!(
+                serde_json::from_value::<HostedSettings>(document).is_err(),
+                "accepted {key} = {value} at {path}"
+            );
+        }
+    }
 }

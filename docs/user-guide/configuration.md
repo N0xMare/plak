@@ -60,6 +60,7 @@ refused at every level.
 | `root` | template name or `null` | The root template. A session needs one. |
 | `working_set` | array of template names | The templates the root may spawn, in order. Each needs a non-empty `description`. |
 | `root_composition` | composition or `null` | Overrides the root template's composition. |
+| `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
 
 ### Templates
 
@@ -87,9 +88,27 @@ range, and refuse the rest when the line is built.
 | `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. |
 | `requires_native_mint` | bool | A child whose template sets it is refused. |
 | `show_model` | bool | Shows the model on the template card. |
+| `display_name`, `summary`, `tags` | optional | Human text for a client to show; see [Human metadata](#human-metadata). |
 
 Composition values are `direct`, `plakous-default`, `native-ptc`, `js-ptc`,
 `py-ptc` and `py-sdk`; only the first two build a hosted line.
+
+### Human metadata
+
+A profile and a template may each carry text for a client to show beside the
+name. The host stores it and returns it with the document; it never reaches a
+prompt, a tool or a spawn card.
+
+| Key | Type | Bound |
+| --- | --- | --- |
+| `display_name` | string, `null` or omitted | 1 to 64 characters. |
+| `summary` | string, `null` or omitted | 1 to 200 characters. |
+| `tags` | array of strings, or omitted | At most 8 tags of 1 to 32 characters each. |
+
+A character is one Unicode scalar value, and none may be a control character.
+A value outside its bound refuses the whole document with `400`. An absent
+value is left out of the document the host returns, so a document saved
+without these keys reads back unchanged.
 
 ### Tool policy
 
