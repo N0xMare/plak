@@ -36,6 +36,9 @@ zeroize.workspace = true
 [target.'cfg(unix)'.dependencies]
 filedescriptor.workspace = true
 portable-pty.workspace = true
+# Workspace text search compiles caller patterns, which may name any Unicode
+# class; only a unix workspace backend runs it.
+regex = { workspace = true, features = ["perf", "unicode"] }
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }

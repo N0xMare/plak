@@ -24,7 +24,9 @@ default = []
 base64.workspace = true
 futures-core.workspace = true
 futures-util = { workspace = true, features = ["std"] }
-regex.workspace = true
+# Redaction needs case folding, `\p{L}`/`\p{N}`/`\p{Cf}` and Unicode `\b`/`\s`;
+# no script, age, boolean-property or segmentation tables.
+regex = { workspace = true, features = ["perf", "unicode-case", "unicode-gencat", "unicode-perl"] }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_json_canonicalizer.workspace = true
