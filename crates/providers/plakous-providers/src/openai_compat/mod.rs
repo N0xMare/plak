@@ -1,7 +1,6 @@
 //! Operator-configured, stateless Chat Completions.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -54,7 +53,7 @@ impl Endpoint {
     /// Canonical full URL, for an exact gateway pin.
     #[must_use]
     pub fn request_url(&self) -> String {
-        let scheme = if self.origin.is_loopback_http() {
+        let scheme = if self.origin.is_plain_http() {
             "http"
         } else {
             "https"
@@ -66,9 +65,13 @@ impl Endpoint {
         )
     }
 
-    /// Accepts HTTPS or HTTP with a numeric loopback literal. A simple path
-    /// prefix is optional (for example, `/v1`). No URL credentials, query,
-    /// fragment, or path traversal are allowed.
+    /// Accepts HTTPS, or plain HTTP to a canonically spelled numeric address
+    /// literal that is loopback (`127.0.0.1`, `[::1]`) or private: RFC 1918,
+    /// the `100.64.0.0/10` shared (tailnet) range, or an IPv6 unique local
+    /// address ([`Origin::private_http`]). Plain HTTP to a host name or a
+    /// public address is refused. A simple path prefix is optional (for
+    /// example, `/v1`). No URL credentials, query, fragment, or path
+    /// traversal are allowed.
     ///
     /// # Errors
     /// Returns [`BuildError::Endpoint`] for an invalid base URL.
@@ -111,23 +114,9 @@ impl Endpoint {
         }
         let origin = match scheme {
             "https" => Origin::parse(&format!("https://{}", authority.to_ascii_lowercase())),
-            "http" => {
-                let (literal, port) = if matches!(authority, "127.0.0.1" | "[::1]") {
-                    (authority, 80)
-                } else {
-                    let (literal, port) = authority.rsplit_once(':').ok_or(BuildError::Endpoint)?;
-                    (
-                        literal,
-                        port.parse::<u16>().map_err(|_| BuildError::Endpoint)?,
-                    )
-                };
-                let address = match literal {
-                    "127.0.0.1" => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                    "[::1]" => IpAddr::V6(Ipv6Addr::LOCALHOST),
-                    _ => return Err(BuildError::Endpoint),
-                };
-                Origin::loopback_http(address, port)
-            }
+            // A literal without a port means port 80, as in a URL.
+            "http" if port.is_empty() => Origin::private_http_authority(&format!("{authority}:80")),
+            "http" => Origin::private_http_authority(authority),
             _ => return Err(BuildError::Endpoint),
         }
         .map_err(|_| BuildError::Endpoint)?;
@@ -139,13 +128,24 @@ impl Endpoint {
         Ok(Self { origin, path })
     }
 
+    /// The non-secret digest naming this endpoint's exact POST URL. A
+    /// credential gateway reports it for its configured pin, and a route
+    /// requires the same value, so both hold one exact URL.
+    #[must_use]
+    pub fn pin_binding(&self) -> String {
+        plakous_model::sha256_hex(&[
+            b"plakous.openai-compat.exact-post.v1\0",
+            self.request_url().as_bytes(),
+        ])
+    }
+
     fn identity(&self) -> Result<Digest, plakous_model::DigestError> {
         Digest::sha256(
             DigestDomain::ModelBinding,
             1,
             &[
                 PROFILE.as_bytes(),
-                if self.origin.is_loopback_http() {
+                if self.origin.is_plain_http() {
                     b"http"
                 } else {
                     b"https"
@@ -229,7 +229,7 @@ impl ChatClient {
         field: CredentialField,
         generation: u64,
         custody_binding: String,
-        #[cfg(target_arch = "wasm32")] clock: Arc<dyn Clock>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, BuildError> {
         if transport.is_direct() || generation == 0 {
             return Err(BuildError::Credential);
@@ -242,10 +242,7 @@ impl ChatClient {
             Some(authorization),
             generation,
             Some(CredentialBinding::Gateway(custody_binding)),
-            #[cfg(target_arch = "wasm32")]
             clock,
-            #[cfg(not(target_arch = "wasm32"))]
-            Arc::new(SystemClock),
         )
     }
 
@@ -490,7 +487,7 @@ fn context_contract(
 pub enum BuildError {
     /// Invalid base URL or unsupported transport.
     #[error(
-        "base_url must be HTTPS or HTTP to 127.0.0.1 or [::1], with no credentials, query, or fragment"
+        "base_url must be HTTPS, or HTTP to a loopback or private address literal, with no credentials, query, or fragment"
     )]
     Endpoint,
     /// The completion reservation leaves no input window.

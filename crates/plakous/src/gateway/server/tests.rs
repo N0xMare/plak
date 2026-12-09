@@ -154,6 +154,110 @@ async fn configured_post_pin_refuses_every_out_of_scope_envelope() {
     }
 }
 
+struct NoKey;
+
+impl LocalKeyStore for NoKey {
+    fn key(&self, _slot: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn a_configured_post_pin_without_a_key_relays_without_credentials() {
+    const ACCOUNT: &str = "openai-compat";
+    const URL: &str = "http://192.168.50.3:8080/v1/chat/completions";
+    fn injection(kind: &str) -> Option<KeyInjection> {
+        (kind == ACCOUNT).then_some(KeyInjection {
+            provider: CredentialProviderTag::OpenAiCompat,
+            header: "authorization",
+            form: KeyHeaderForm::Bearer,
+        })
+    }
+    let configured = |custodian: Arc<LocalKeyCustodian>| {
+        LocalCustody::new(new_instance().unwrap()).with_exact_post(
+            ACCOUNT,
+            custodian,
+            URL.to_owned(),
+            "operator-binding".to_owned(),
+            &["authorization"],
+        )
+    };
+    let version = plakous_providers::gateway::protocol::PROTOCOL_VERSION;
+
+    // A required key that is unset refuses: nothing is sent unauthenticated.
+    let required = Arc::new(LocalKeyCustodian::new(Arc::new(NoKey), injection));
+    let stale = ExpectedFence {
+        account_binding: HexDigest::from_bytes(&[7; 32]),
+        generation: 1,
+    };
+    assert!(matches!(
+        configured(required)
+            .inject(
+                version,
+                &envelope(ACCOUNT, URL, stale.clone(), &["authorization"])
+            )
+            .await
+            .unwrap_err(),
+        GatewayRefusal::CredentialNotReady { .. }
+    ));
+
+    let optional = Arc::new(LocalKeyCustodian::new(Arc::new(NoKey), injection).with_optional_key());
+    let expected = fence(&optional, &CustodySlot::new(ACCOUNT).unwrap()).await;
+    let custody = configured(optional);
+    let injected = custody
+        .inject(
+            version,
+            &envelope(ACCOUNT, URL, expected.clone(), &["authorization"]),
+        )
+        .await
+        .unwrap();
+    assert!(injected.omits_credentials());
+    assert_eq!(
+        format!("{injected:?}"),
+        "Injection { values: 0, holding: false, cut: false, guarded: false, reuse_upstream: false, resumable: true, omit_custodied: true }"
+    );
+    // The pin, the custodied names and the fence are checked all the same.
+    for (request, refusal) in [
+        (
+            envelope(
+                ACCOUNT,
+                &format!("{URL}?other=1"),
+                expected.clone(),
+                &["authorization"],
+            ),
+            GatewayRefusal::UpstreamNotPinned {},
+        ),
+        (
+            envelope(ACCOUNT, URL, expected.clone(), &[]),
+            GatewayRefusal::CustodiedHeadersMismatch {},
+        ),
+        (
+            envelope(ACCOUNT, URL, stale, &["authorization"]),
+            GatewayRefusal::AccountChanged {},
+        ),
+    ] {
+        assert_eq!(
+            custody.inject(version, &request).await.unwrap_err(),
+            refusal
+        );
+    }
+    // A keyed pin keeps injecting its bearer.
+    let keyed = Arc::new(
+        LocalKeyCustodian::new(Arc::new(Keys(Mutex::new("synthetic-key-one"))), injection)
+            .with_optional_key(),
+    );
+    let expected = fence(&keyed, &CustodySlot::new(ACCOUNT).unwrap()).await;
+    let injected = configured(keyed)
+        .inject(
+            version,
+            &envelope(ACCOUNT, URL, expected, &["authorization"]),
+        )
+        .await
+        .unwrap();
+    assert!(!injected.omits_credentials());
+    assert!(format!("{injected:?}").starts_with("Injection { values: 1,"));
+}
+
 #[tokio::test]
 async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() {
     let keys = Arc::new(Keys(Mutex::new("synthetic-key-one")));
@@ -171,7 +275,7 @@ async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() 
         .unwrap();
     assert_eq!(
         format!("{injected:?}"),
-        "Injection { values: 1, holding: false, cut: false, guarded: false, reuse_upstream: true, resumable: true }"
+        "Injection { values: 1, holding: false, cut: false, guarded: false, reuse_upstream: true, resumable: true, omit_custodied: false }"
     );
     let mut catalog = envelope(
         "openai/work",

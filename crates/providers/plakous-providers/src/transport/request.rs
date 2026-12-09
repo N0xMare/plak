@@ -12,13 +12,15 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use crate::transport::{LimitKind, Limits, RequestError};
 
 /// An absolute origin used for both connection and request routing: HTTPS,
-/// or plain HTTP to exactly `127.0.0.1` or `[::1]` ([`Origin::loopback_http`]).
+/// plain HTTP to exactly `127.0.0.1` or `[::1]` ([`Origin::loopback_http`]),
+/// or plain HTTP to an operator-named private address literal
+/// ([`Origin::private_http`]).
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct Origin {
     authority: Authority,
     host: String,
     port: u16,
-    plain_loopback: bool,
+    plain_http: bool,
 }
 
 impl Origin {
@@ -52,7 +54,7 @@ impl Origin {
             authority: authority.clone(),
             host,
             port,
-            plain_loopback: false,
+            plain_http: false,
         })
     }
 
@@ -64,22 +66,84 @@ impl Origin {
     ///
     /// Returns [`RequestError::InvalidOrigin`] for any other address or port 0.
     pub fn loopback_http(address: IpAddr, port: u16) -> Result<Self, RequestError> {
-        let host = match address {
-            IpAddr::V4(Ipv4Addr::LOCALHOST) => "127.0.0.1",
-            IpAddr::V6(Ipv6Addr::LOCALHOST) => "[::1]",
-            IpAddr::V4(_) | IpAddr::V6(_) => return Err(RequestError::InvalidOrigin),
+        if !matches!(
+            address,
+            IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST)
+        ) {
+            return Err(RequestError::InvalidOrigin);
+        }
+        Self::plain_literal(address, port)
+    }
+
+    /// A plain-HTTP origin an operator names by address literal: loopback
+    /// (as [`Origin::loopback_http`]) or a private address, which is RFC 1918
+    /// (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), RFC 6598 shared
+    /// space (`100.64.0.0/10`, the tailnet range) or an RFC 4193 unique local
+    /// address (`fc00::/7`) outside the `fd00:ec2::/32` instance-metadata
+    /// prefix. No host name and no public, link-local or IPv4-mapped address
+    /// is accepted, so plain HTTP never crosses a public network and never
+    /// depends on name resolution. Connections carry HTTP/1.1.
+    ///
+    /// The caller is whoever configured the destination: this constructor is
+    /// for an operator-configured endpoint, never for a model-chosen one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidOrigin`] for any other address or port 0.
+    pub fn private_http(address: IpAddr, port: u16) -> Result<Self, RequestError> {
+        let loopback = matches!(
+            address,
+            IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST)
+        );
+        if !loopback && !is_private_address(address) {
+            return Err(RequestError::InvalidOrigin);
+        }
+        Self::plain_literal(address, port)
+    }
+
+    /// Parses the canonical authority of a plain-HTTP literal origin, as
+    /// [`Origin::binding_authority`] prints it: `<ipv4>:<port>` or
+    /// `[<ipv6>]:<port>`, admitted as by [`Origin::private_http`]. A
+    /// non-canonical spelling of an address is refused, so one origin has one
+    /// exact pin.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RequestError::InvalidOrigin`] for anything else.
+    pub fn private_http_authority(authority: &str) -> Result<Self, RequestError> {
+        let (host, port) = authority
+            .rsplit_once(':')
+            .ok_or(RequestError::InvalidOrigin)?;
+        let address = match host.strip_prefix('[').and_then(|v6| v6.strip_suffix(']')) {
+            Some(v6) => IpAddr::V6(v6.parse().map_err(|_| RequestError::InvalidOrigin)?),
+            None => IpAddr::V4(host.parse().map_err(|_| RequestError::InvalidOrigin)?),
         };
+        let port = port
+            .parse::<u16>()
+            .map_err(|_| RequestError::InvalidOrigin)?;
+        let origin = Self::private_http(address, port)?;
+        if origin.binding_authority() != authority {
+            return Err(RequestError::InvalidOrigin);
+        }
+        Ok(origin)
+    }
+
+    fn plain_literal(address: IpAddr, port: u16) -> Result<Self, RequestError> {
         if port == 0 {
             return Err(RequestError::InvalidOrigin);
         }
+        let host = match address {
+            IpAddr::V4(address) => address.to_string(),
+            IpAddr::V6(address) => format!("[{address}]"),
+        };
         let authority = format!("{host}:{port}")
             .parse::<Authority>()
             .map_err(|_| RequestError::InvalidOrigin)?;
         Ok(Self {
             authority,
-            host: host.to_owned(),
+            host,
             port,
-            plain_loopback: true,
+            plain_http: true,
         })
     }
 
@@ -91,14 +155,15 @@ impl Origin {
             authority: Authority::from_static("gateway.invalid"),
             host: "gateway.invalid".to_owned(),
             port: 80,
-            plain_loopback: true,
+            plain_http: true,
         }
     }
 
-    /// Whether this is a plain-HTTP [`Origin::loopback_http`] origin.
+    /// Whether this origin carries plain HTTP rather than HTTPS: a
+    /// [`Origin::loopback_http`] or [`Origin::private_http`] origin.
     #[must_use]
-    pub const fn is_loopback_http(&self) -> bool {
-        self.plain_loopback
+    pub const fn is_plain_http(&self) -> bool {
+        self.plain_http
     }
 
     /// Returns the normalized non-secret connection authority for exact
@@ -134,6 +199,23 @@ impl Origin {
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::transport) const fn port(&self) -> u16 {
         self.port
+    }
+}
+
+/// Whether `address` is in a private range [`Origin::private_http`] admits.
+fn is_private_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => {
+            let [first, second, ..] = address.octets();
+            first == 10
+                || (first == 172 && (16..=31).contains(&second))
+                || (first == 192 && second == 168)
+                || (first == 100 && (64..=127).contains(&second))
+        }
+        IpAddr::V6(address) => {
+            let [first, second, ..] = address.segments();
+            first & 0xfe00 == 0xfc00 && !(first == 0xfd00 && second == 0x0ec2)
+        }
     }
 }
 

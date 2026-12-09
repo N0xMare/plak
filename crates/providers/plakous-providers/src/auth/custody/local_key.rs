@@ -15,6 +15,7 @@ use crate::auth::api_key::{
 
 const KEY_ACCOUNT_DOMAIN: &[u8] = b"plak.custody.key-account.v1";
 const KEY_AUTHORITY_DOMAIN: &[u8] = b"plak.custody.key-authority.v1";
+const KEYLESS_ACCOUNT_DOMAIN: &[u8] = b"plakous.custody.keyless-account.v1";
 
 /// How an API key is lowered into its credential header value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +81,7 @@ pub struct LocalKeyCustodian {
     store: Arc<dyn LocalKeyStore>,
     injection: fn(&str) -> Option<KeyInjection>,
     key_binding_scope: Option<IdentityDigest>,
+    key_optional: bool,
 }
 
 impl LocalKeyCustodian {
@@ -91,7 +93,19 @@ impl LocalKeyCustodian {
             store,
             injection,
             key_binding_scope: None,
+            key_optional: false,
         }
+    }
+
+    /// Makes the key optional: a slot without one is ready and answers no
+    /// credential field, for an operator-configured endpoint that takes no
+    /// credential. Storing or removing a key moves the account fence, so a
+    /// request prepared on one side of that change is never sent on the
+    /// other.
+    #[must_use]
+    pub const fn with_optional_key(mut self) -> Self {
+        self.key_optional = true;
+        self
     }
 
     /// Binds the account fence to an operator-selected route and to the exact
@@ -114,6 +128,23 @@ impl LocalKeyCustodian {
                 fingerprint: None,
                 env_var: None,
             });
+            if self.key_optional {
+                let scope = self.key_binding_scope;
+                facts.status = CustodyStatus::Ready;
+                facts.generation =
+                    Some(CredentialGeneration::new(1).map_err(|_| CustodyError::Internal)?);
+                facts.account_binding = Some(IdentityDigest::derive(
+                    KEYLESS_ACCOUNT_DOMAIN,
+                    &[
+                        slot.as_str().as_bytes(),
+                        scope.as_ref().map_or(&[][..], |scope| scope.as_bytes()),
+                    ],
+                ));
+                facts.credential_authority = Some(IdentityDigest::derive(
+                    KEY_AUTHORITY_DOMAIN,
+                    &[slot.as_str().as_bytes()],
+                ));
+            }
             return Ok((facts, None));
         };
         let fingerprint = local
@@ -188,7 +219,10 @@ impl CredentialCustodian for LocalKeyCustodian {
             let injection = (self.injection)(slot.kind()).ok_or(CustodyError::UnknownAccount)?;
             let (facts, local) = self.current(slot)?;
             facts.check_fence(expected)?;
-            let local = local.ok_or(CustodyError::Internal)?;
+            let Some(local) = local else {
+                // A ready slot without a key is an optional key left unset.
+                return Ok(CredentialFields::new());
+            };
             let mut fields = CredentialFields::new();
             fields.push(injection.header, injection.form.field(&local.key));
             Ok(fields)
@@ -201,6 +235,87 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    struct OptionalStore(AtomicBool);
+
+    impl LocalKeyStore for OptionalStore {
+        fn key(&self, _: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
+            if !self.0.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            Ok(Some(LocalKey {
+                key: ApiKey::new("stored-fixture").map_err(|_| CustodyError::Store)?,
+                source: KeySource::File,
+                env_var: None,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_optional_key_is_ready_without_fields_and_fenced_from_a_stored_key()
+    -> Result<(), CustodyError> {
+        let store = Arc::new(OptionalStore(AtomicBool::new(false)));
+        let injection = |_: &str| {
+            Some(KeyInjection {
+                provider: CredentialProviderTag::OpenAiCompat,
+                header: "authorization",
+                form: KeyHeaderForm::Bearer,
+            })
+        };
+        let slot = CustodySlot::new("fixture")?;
+        // A required key that is missing stays signed out.
+        let required = LocalKeyCustodian::new(store.clone(), injection);
+        let facts = required.facts(&slot).await?;
+        assert_eq!(facts.status, CustodyStatus::SignedOut);
+        assert!(facts.expected_fence().is_none());
+
+        let scope = |scope: &[u8]| IdentityDigest::derive(b"fixture", &[scope]);
+        let optional = LocalKeyCustodian::new(store.clone(), injection)
+            .with_key_binding_scope(scope(b"first"))
+            .with_optional_key();
+        let facts = optional.facts(&slot).await?;
+        assert_eq!(facts.status, CustodyStatus::Ready);
+        assert_eq!(
+            facts.key.as_ref().map(|key| key.source),
+            Some(KeySource::Missing)
+        );
+        let keyless = facts.expected_fence().ok_or(CustodyError::Internal)?;
+        assert!(optional.fields(&slot, &keyless).await?.is_empty());
+        // Another operator scope is another account.
+        let other = LocalKeyCustodian::new(store.clone(), injection)
+            .with_key_binding_scope(scope(b"other"))
+            .with_optional_key();
+        assert!(matches!(
+            other.fields(&slot, &keyless).await,
+            Err(CustodyError::AccountChanged)
+        ));
+
+        // Storing a key moves the fence: the keyless request is refused and
+        // a freshly prepared one carries the bearer.
+        store.0.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            optional.fields(&slot, &keyless).await,
+            Err(CustodyError::AccountChanged)
+        ));
+        let keyed = optional
+            .facts(&slot)
+            .await?
+            .expected_fence()
+            .ok_or(CustodyError::Internal)?;
+        assert_eq!(
+            optional
+                .fields(&slot, &keyed)
+                .await?
+                .names()
+                .collect::<Vec<_>>(),
+            ["authorization"]
+        );
+        // Removing it moves the fence back.
+        store.0.store(false, Ordering::Relaxed);
+        assert!(optional.fields(&slot, &keyed).await.is_err());
+        assert!(optional.fields(&slot, &keyless).await?.is_empty());
+        Ok(())
+    }
 
     struct TestStore(AtomicBool);
 

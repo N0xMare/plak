@@ -205,8 +205,10 @@ impl RelayEnvelope {
 }
 
 /// Splits an absolute upstream URL into its origin and its path and query.
-/// Plain HTTP is syntactically valid only for either numeric loopback
-/// literal with an explicit port. The gateway still requires an exact pin.
+/// Plain HTTP is syntactically valid only for a canonically spelled numeric
+/// address literal with an explicit port, never a host name. Which literals
+/// a gateway dials is its transport's rule (loopback and private addresses
+/// only) and it still requires an exact pin.
 ///
 /// The host is lowercase; userinfo, fragments, whitespace and control
 /// characters are refused, so the origin and path compare exactly with a
@@ -231,7 +233,7 @@ pub fn split_upstream_url(url: &str) -> Result<(&str, &str), EnvelopeError> {
     let scheme_ok = match scheme {
         "https" => true,
         "http" => authority.rsplit_once(':').is_some_and(|(host, port)| {
-            matches!(host, "127.0.0.1" | "[::1]") && port.parse::<u16>().is_ok_and(|port| port != 0)
+            canonical_address_literal(host) && port.parse::<u16>().is_ok_and(|port| port != 0)
         }),
         _ => false,
     };
@@ -239,6 +241,20 @@ pub fn split_upstream_url(url: &str) -> Result<(&str, &str), EnvelopeError> {
         return Err(EnvelopeError::Url);
     }
     Ok(url.split_at(scheme.len() + 3 + split))
+}
+
+/// Whether `host` is an IPv4 literal or a bracketed IPv6 literal in the one
+/// spelling the address prints as, so an origin compares exactly with a pin.
+fn canonical_address_literal(host: &str) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    match host.strip_prefix('[').and_then(|v6| v6.strip_suffix(']')) {
+        Some(v6) => v6
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|address| address.to_string() == v6),
+        None => host
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|address| address.to_string() == host),
+    }
 }
 
 /// Whether a caller may never send this request header itself: framing and

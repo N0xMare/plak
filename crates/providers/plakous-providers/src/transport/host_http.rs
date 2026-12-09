@@ -64,7 +64,7 @@ pub(crate) async fn execute(
         ));
     }
 
-    let scheme = if request.origin().is_loopback_http() {
+    let scheme = if request.origin().is_plain_http() {
         "http"
     } else {
         "https"

@@ -181,7 +181,7 @@ impl Client {
             runtime: tokio::runtime::Handle::current().id(),
             host: origin.host().to_owned(),
             port: origin.port(),
-            plain_loopback: origin.is_loopback_http(),
+            plain_http: origin.is_plain_http(),
             address_policy: self.inner.address_policy,
             tls_config: TlsConfigKey(Arc::clone(&self.inner.tls_config)),
             policy: self.inner.policy,
@@ -232,7 +232,7 @@ impl Client {
             TransmissionFact::NotStarted,
         )
         .await?;
-        if origin.is_loopback_http() {
+        if origin.is_plain_http() {
             return Ok((WireStream::Plain(stream), WireProtocol::Http1));
         }
 

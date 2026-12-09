@@ -26,25 +26,80 @@ const MODEL: &str = "local-model:latest";
 const OUTPUT: NonZeroU32 = NonZeroU32::MIN.saturating_add(255);
 
 #[test]
-fn endpoint_validation_uses_literal_loopback_and_preserves_the_base_path() -> TestResult {
+fn endpoint_validation_admits_loopback_and_private_literals_and_preserves_the_base_path()
+-> TestResult {
     let ipv6 = Endpoint::parse("http://[::1]:8080/api/v1/")?;
     assert_eq!(ipv6, Endpoint::parse("http://[::1]:8080/api/v1")?);
     assert!(Endpoint::parse("https://192.168.0.2/v1").is_ok());
+    for (base, pinned) in [
+        (
+            "http://127.0.0.1/v1",
+            "http://127.0.0.1:80/v1/chat/completions",
+        ),
+        (
+            "http://192.168.0.2:8080/v1",
+            "http://192.168.0.2:8080/v1/chat/completions",
+        ),
+        (
+            "http://10.0.0.7:8000",
+            "http://10.0.0.7:8000/chat/completions",
+        ),
+        (
+            "http://172.20.1.9:11434/v1/",
+            "http://172.20.1.9:11434/v1/chat/completions",
+        ),
+        (
+            "http://100.101.102.103:8080/v1",
+            "http://100.101.102.103:8080/v1/chat/completions",
+        ),
+        (
+            "http://[fd7a:115c:a1e0::53]:8080/v1",
+            "http://[fd7a:115c:a1e0::53]:8080/v1/chat/completions",
+        ),
+        (
+            "https://llm.example.test/v1",
+            "https://llm.example.test/v1/chat/completions",
+        ),
+    ] {
+        assert_eq!(Endpoint::parse(base)?.request_url(), pinned, "{base}");
+    }
     for refused in [
         "http://localhost/v1",
+        "http://tars3.lan:8080/v1",
         "http://127.0.0.2/v1",
-        "http://192.168.0.2/v1",
+        "http://8.8.8.8:8080/v1",
+        "http://172.32.0.1:8080/v1",
+        "http://100.128.0.1:8080/v1",
+        "http://169.254.169.254/v1",
+        "http://192.168.000.2:8080/v1",
+        "http://[2001:4860:4860::8888]:8080/v1",
+        "http://[fe80::1]:8080/v1",
+        "http://[fd00:ec2::254]/v1",
+        "http://[FD7A:115C:A1E0::53]:8080/v1",
         "http://[::ffff:127.0.0.1]/v1",
+        "http://[::ffff:192.168.0.2]:8080/v1",
         "http://127.0.0.1:0/v1",
+        "http://192.168.0.2:0/v1",
         "https://example.test:0/v1",
         "https://example.test/../v1",
         "https://example.test/v1?q=1",
         "https://example.test/v1#x",
         "https://user@example.test/v1",
+        "http://user@192.168.0.2:8080/v1",
         "https://example.test/%2e%2e/v1",
     ] {
         assert!(Endpoint::parse(refused).is_err(), "{refused}");
     }
+    // One exact POST URL has one pin digest; another URL has another.
+    let lan = Endpoint::parse("http://192.168.0.2:8080/v1")?;
+    assert_eq!(
+        lan.pin_binding(),
+        Endpoint::parse("http://192.168.0.2:8080/v1/")?.pin_binding()
+    );
+    assert_ne!(
+        lan.pin_binding(),
+        Endpoint::parse("http://192.168.0.2:8081/v1")?.pin_binding()
+    );
     Ok(())
 }
 
@@ -479,4 +534,204 @@ fn context_override_refuses_overbound_input_before_dispatch() -> TestResult {
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), listener.accept()).await.is_err());
         Ok(())
     })?
+}
+
+/// A whole turn through a credential gateway to a compatible Chat server:
+/// the route holds only a custodied placeholder; the gateway checks the
+/// exact POST pin and fills the bearer it holds, or drops the header when
+/// the endpoint takes none.
+#[cfg(feature = "gateway")]
+mod through_gateway {
+    use std::sync::Mutex;
+
+    use plakous_providers::auth::custody::{
+        CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey,
+        LocalKeyCustodian, LocalKeyStore,
+    };
+
+    use super::*;
+    use crate::gateway::GatewayCustody;
+    use crate::gateway::server::{InProcessGateway, LocalCustody, http1_upstream, new_instance};
+
+    const ACCOUNT: &str = "openai-compat";
+
+    struct Keys(Mutex<Option<&'static str>>);
+
+    impl LocalKeyStore for Keys {
+        fn key(&self, _slot: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
+            let stored = *self.0.lock().map_err(|_| CustodyError::Store)?;
+            stored
+                .map(|key| {
+                    Ok(LocalKey {
+                        key: ApiKey::new(key).map_err(|_| CustodyError::Store)?,
+                        source: KeySource::File,
+                        env_var: None,
+                    })
+                })
+                .transpose()
+        }
+    }
+
+    fn injection(kind: &str) -> Option<KeyInjection> {
+        (kind == ACCOUNT).then_some(KeyInjection {
+            provider: plakous_providers::auth::api_key::CredentialProviderTag::OpenAiCompat,
+            header: "authorization",
+            form: KeyHeaderForm::Bearer,
+        })
+    }
+
+    fn headers(kind: &str) -> Option<&'static [&'static str]> {
+        (kind == ACCOUNT).then_some(&["authorization"])
+    }
+
+    /// A gateway pinning `pinned`, holding `keys`.
+    fn gateway(pinned: &Endpoint, keys: Arc<Keys>) -> TestResult<GatewayCustody> {
+        let custodian = Arc::new(LocalKeyCustodian::new(keys, injection).with_optional_key());
+        let custody = LocalCustody::new(new_instance().ok_or("no gateway instance")?)
+            .with_exact_post(
+                ACCOUNT,
+                custodian,
+                pinned.request_url(),
+                pinned.pin_binding(),
+                &["authorization"],
+            );
+        Ok(GatewayCustody::connect(
+            InProcessGateway::endpoint(custody, http1_upstream()?),
+            None,
+            headers,
+        )?)
+    }
+
+    async fn turn(client: &ChatClient, listener: TcpListener, bearer: Option<&str>) -> TestResult {
+        let expected = bearer.map(|key| format!("authorization: Bearer {key}\r\n"));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            // Read the head, so the exact credential header is observed.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0_u8; 1];
+                socket.read_exact(&mut byte).await?;
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head)?;
+            let length: usize = head
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|value| value.trim().to_owned())
+                })
+                .ok_or("missing body length")?
+                .parse()?;
+            let mut body = vec![0; length];
+            socket.read_exact(&mut body).await?;
+            let reply = sse(&json!({"content": "fixture answer"}), "stop", true);
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                head,
+                serde_json::from_slice::<Value>(&body)?,
+            ))
+        });
+        let directory = tempfile::tempdir()?;
+        let agent = build(
+            client,
+            &directory.path().canonicalize()?,
+            ChatProfile::default(),
+            false,
+            32_768,
+        )?;
+        let result = agent.prompt("hello local model").await?.result().await?;
+        agent.shutdown().await?;
+        let TurnResultOutcome::Completed(response) = result.outcome() else {
+            return Err(format!("turn did not complete: {:?}", result.outcome()).into());
+        };
+        assert!(
+            response
+                .output()
+                .iter()
+                .flat_map(plakous_model::ConversationItem::blocks)
+                .any(|block| matches!(block, ContentBlock::Text(text) if text.text() == "fixture answer"))
+        );
+        let (head, request) = server.await??;
+        assert!(head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+        assert_eq!(request["model"], MODEL);
+        let head = head.to_ascii_lowercase();
+        match expected {
+            Some(header) => assert!(head.contains(&header.to_ascii_lowercase()), "{head}"),
+            None => assert!(!head.contains("authorization"), "{head}"),
+        }
+        // The placeholder never leaves the gateway.
+        assert!(!head.contains("plak-custodied"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_gateway_relays_a_turn_with_its_bearer_or_without_one() -> TestResult {
+        crate::application::ApplicationExecutor::new()?.block_on(async {
+            for bearer in [None, Some("synthetic-local-key")] {
+                let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+                let endpoint = Endpoint::parse(&format!("http://{}/v1", listener.local_addr()?))?;
+                let gateway = gateway(&endpoint, Arc::new(Keys(Mutex::new(bearer))))?;
+                let client = connect_gateway(
+                    &gateway,
+                    Arc::new(plakous_model::SystemClock),
+                    endpoint,
+                    ACCOUNT,
+                )
+                .await?;
+                turn(&client, listener, bearer).await?;
+            }
+            Ok(())
+        })?
+    }
+
+    #[test]
+    fn a_route_refuses_a_gateway_that_pins_another_endpoint_or_changed_its_key() -> TestResult {
+        crate::application::ApplicationExecutor::new()?.block_on(async {
+            let clock =
+                || -> Arc<dyn plakous_model::Clock> { Arc::new(plakous_model::SystemClock) };
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+            let endpoint = Endpoint::parse(&format!("http://{}/v1", listener.local_addr()?))?;
+            let keys = Arc::new(Keys(Mutex::new(None)));
+            let gateway = gateway(&endpoint, Arc::clone(&keys))?;
+            // The home names a LAN server the gateway does not pin.
+            let other = Endpoint::parse("http://192.168.50.3:8080/v1")?;
+            assert!(matches!(
+                connect_gateway(&gateway, clock(), other, ACCOUNT).await,
+                Err(BuildError::Credential)
+            ));
+            assert!(matches!(
+                connect_gateway(&gateway, clock(), endpoint.clone(), "openai-compat/work").await,
+                Err(BuildError::Credential)
+            ));
+            // A route prepared without a key is not sent once one is stored.
+            let client = connect_gateway(&gateway, clock(), endpoint, ACCOUNT).await?;
+            *keys.0.lock().map_err(|_| "poisoned")? = Some("synthetic-local-key");
+            let directory = tempfile::tempdir()?;
+            let agent = build(
+                &client,
+                &directory.path().canonicalize()?,
+                ChatProfile::default(),
+                false,
+                32_768,
+            )?;
+            let result = agent.prompt("hello").await?.result().await?;
+            agent.shutdown().await?;
+            assert!(matches!(result.outcome(), TurnResultOutcome::Failed(_)));
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })?
+    }
 }

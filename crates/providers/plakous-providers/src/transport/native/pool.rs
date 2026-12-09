@@ -74,7 +74,7 @@ pub(super) struct PoolKey {
     pub(super) host: String,
     pub(super) port: u16,
     /// A plain loopback connection never carries an HTTPS origin's request.
-    pub(super) plain_loopback: bool,
+    pub(super) plain_http: bool,
     pub(super) address_policy: Option<AddressPolicy>,
     pub(super) tls_config: TlsConfigKey,
     pub(super) policy: TransportPolicy,

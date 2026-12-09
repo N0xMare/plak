@@ -93,6 +93,7 @@ pub type ServiceFuture<'a, T> =
 /// order, and what the custodian holds while they are in use.
 pub struct Injection {
     values: Vec<SensitiveBytes>,
+    omit_custodied: bool,
     hold: Option<Box<dyn std::any::Any + Send>>,
     cut: Option<CancellationToken>,
     relay_guard: Option<Box<dyn std::any::Any + Send>>,
@@ -106,12 +107,31 @@ impl Injection {
     pub const fn new(values: Vec<SensitiveBytes>) -> Self {
         Self {
             values,
+            omit_custodied: false,
             hold: None,
             cut: None,
             relay_guard: None,
             reuse_upstream: false,
             resumable: false,
         }
+    }
+
+    /// The account holds no credential: every custodied entry is dropped
+    /// from the upstream request, which is sent without one. Only for an
+    /// operator-configured endpoint that takes none, after the same pin and
+    /// fence checks as a credentialed relay.
+    #[must_use]
+    pub const fn without_credentials() -> Self {
+        let mut injection = Self::new(Vec::new());
+        injection.omit_custodied = true;
+        injection
+    }
+
+    /// Whether this injection drops the custodied entries
+    /// ([`Injection::without_credentials`]).
+    #[must_use]
+    pub const fn omits_credentials(&self) -> bool {
+        self.omit_custodied
     }
 
     /// Allows this relay to reuse an upstream TLS connection within the
@@ -168,6 +188,7 @@ impl std::fmt::Debug for Injection {
             .field("guarded", &self.relay_guard.is_some())
             .field("reuse_upstream", &self.reuse_upstream)
             .field("resumable", &self.resumable)
+            .field("omit_custodied", &self.omit_custodied)
             .finish()
     }
 }
@@ -783,6 +804,7 @@ impl<S: GatewayService> ServerInner<S> {
             .map_err(|_| GatewayRefusal::EnvelopeInvalid {})?;
         let Injection {
             values,
+            omit_custodied,
             hold,
             cut,
             relay_guard,
@@ -793,6 +815,7 @@ impl<S: GatewayService> ServerInner<S> {
         let mut headers = HeaderMap::with_capacity(envelope.headers.len());
         for header in &envelope.headers {
             let (name, value) = match header {
+                RequestHeader::Custodied { .. } if omit_custodied => continue,
                 RequestHeader::Value(header) => (
                     header.name(),
                     HeaderValue::from_bytes(header.value())
@@ -812,7 +835,7 @@ impl<S: GatewayService> ServerInner<S> {
             return Err(GatewayRefusal::Internal {});
         }
         let origin = self.dial_origin(origin_text)?;
-        let pool_scope = (reuse_upstream && !origin.is_loopback_http()).then(|| {
+        let pool_scope = (reuse_upstream && !origin.is_plain_http()).then(|| {
             Arc::new(PoolScope {
                 logical_origin: origin_text.to_owned(),
                 version,
@@ -866,18 +889,8 @@ impl<S: GatewayService> ServerInner<S> {
             return Ok(dial.clone());
         }
         let refused = || GatewayRefusal::UpstreamNotPinned {};
-        if let Some((host, port)) = logical
-            .strip_prefix("http://")
-            .and_then(|value| value.rsplit_once(':'))
-        {
-            use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-            let address = match host {
-                "127.0.0.1" => IpAddr::V4(Ipv4Addr::LOCALHOST),
-                "[::1]" => IpAddr::V6(Ipv6Addr::LOCALHOST),
-                _ => return Err(refused()),
-            };
-            return Origin::loopback_http(address, port.parse().map_err(|_| refused())?)
-                .map_err(|_| refused());
+        if let Some(authority) = logical.strip_prefix("http://") {
+            return Origin::private_http_authority(authority).map_err(|_| refused());
         }
         Origin::parse(&format!("{logical}/")).map_err(|_| refused())
     }

@@ -513,7 +513,7 @@ impl RelayClient {
     ) -> Result<E::Response, Failure> {
         let (origin, method, path_and_query, headers, body) = request.into_parts();
         let prepared = Prepared::new(&headers)?;
-        let scheme = if origin.is_loopback_http() {
+        let scheme = if origin.is_plain_http() {
             "http"
         } else {
             "https"

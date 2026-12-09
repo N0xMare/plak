@@ -899,21 +899,23 @@ pub mod openai_compat {
         ApiKey, BuildError, ChatClient, ChatProfile, Endpoint,
     };
 
-    /// Connects to the endpoint pinned for this account by the credential gateway.
+    /// Connects to the endpoint a credential gateway pins for `account`.
     ///
-    /// `expected_binding` is the non-secret binding reported for the configured
-    /// endpoint and credential selector. The relay independently checks the exact
-    /// request URL against that account's pin before injecting the key.
+    /// The gateway must report this endpoint's own [`Endpoint::pin_binding`]
+    /// for the account, so both sides hold one exact POST URL; the relay
+    /// independently checks each request's URL against that pin. The bearer,
+    /// when the gateway holds one, stays there: the route carries a custodied
+    /// placeholder the gateway fills, or drops when the endpoint takes none.
     ///
     /// # Errors
-    /// Returns a credential error if the account is unavailable or its binding moved.
-    #[cfg(target_arch = "wasm32")]
+    /// Returns a credential error if the account is unavailable or pins
+    /// another endpoint.
+    #[cfg(feature = "gateway-client")]
     pub async fn connect_gateway(
         gateway: &crate::gateway::GatewayCustody,
         clock: std::sync::Arc<dyn plakous_model::Clock>,
         endpoint: Endpoint,
         account: &str,
-        expected_binding: &str,
     ) -> Result<ChatClient, BuildError> {
         use crate::gateway::custody::{
             CredentialCustodian, CredentialField, CustodySlot, CustodyStatus,
@@ -930,7 +932,7 @@ pub mod openai_compat {
                 .wire_identity
                 .get(crate::gateway::CONFIGURED_POST_BINDING)
                 .map(String::as_str)
-                != Some(expected_binding)
+                != Some(endpoint.pin_binding().as_str())
         {
             return Err(BuildError::Credential);
         }

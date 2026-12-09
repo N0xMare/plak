@@ -207,7 +207,7 @@ fn a_relay_envelope_with_unknown_fields_is_refused() {
 }
 
 #[test]
-fn upstream_urls_allow_https_and_numeric_loopback_http_only() {
+fn upstream_urls_allow_https_and_numeric_literal_http_only() {
     assert_eq!(
         split_upstream_url("https://chatgpt.com/backend-api/codex/models?client_version=1")
             .unwrap(),
@@ -216,7 +216,13 @@ fn upstream_urls_allow_https_and_numeric_loopback_http_only() {
             "/backend-api/codex/models?client_version=1"
         )
     );
-    for origin in ["http://127.0.0.1:8080", "http://[::1]:8080"] {
+    for origin in [
+        "http://127.0.0.1:8080",
+        "http://[::1]:8080",
+        "http://192.168.0.1:8080",
+        "http://100.101.102.103:8080",
+        "http://[fd7a:115c:a1e0::1]:8080",
+    ] {
         let url = format!("{origin}/v1/chat/completions");
         assert_eq!(
             split_upstream_url(&url).unwrap(),
@@ -226,9 +232,12 @@ fn upstream_urls_allow_https_and_numeric_loopback_http_only() {
     for bad in [
         "http://api.openai.com/v1/responses",
         "http://localhost:8080/v1/chat/completions",
-        "http://127.0.0.2:8080/v1/chat/completions",
+        "http://tars3.lan:8080/v1/chat/completions",
         "http://127.0.0.1:0/v1/chat/completions",
-        "http://192.168.0.1:8080/v1/chat/completions",
+        "http://127.0.0.1/v1/chat/completions",
+        "http://192.168.000.1:8080/v1/chat/completions",
+        "http://[fd7a:115c:a1e0:0::1]:8080/v1/chat/completions",
+        "http://fd7a:115c:a1e0::1:8080/v1/chat/completions",
         "https://api.openai.com",
         "https://user@api.openai.com/v1/responses",
         "https://API.openai.com/v1/responses",

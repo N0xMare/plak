@@ -2559,11 +2559,11 @@ async fn observation_body_failure_remains_failure_after_subsequent_poll() -> Tes
 fn loopback_http_origins_are_exactly_the_two_loopback_literals() -> TestResult {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     let v4 = Origin::loopback_http(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080)?;
-    assert!(v4.is_loopback_http());
+    assert!(v4.is_plain_http());
     assert_eq!(v4.host(), "127.0.0.1");
     assert_eq!(v4.binding_authority(), "127.0.0.1:8080");
     let v6 = Origin::loopback_http(IpAddr::V6(Ipv6Addr::LOCALHOST), 3000)?;
-    assert!(v6.is_loopback_http());
+    assert!(v6.is_plain_http());
     assert_eq!(v6.binding_authority(), "[::1]:3000");
     for refused in [
         "127.0.0.2",
@@ -2586,8 +2586,72 @@ fn loopback_http_origins_are_exactly_the_two_loopback_literals() -> TestResult {
         assert!(Origin::parse(refused).is_err(), "{refused}");
     }
     let https = Origin::parse("https://127.0.0.1:8080")?;
-    assert!(!https.is_loopback_http());
+    assert!(!https.is_plain_http());
     assert_ne!(https, v4);
+    Ok(())
+}
+
+#[test]
+fn private_http_origins_are_loopback_and_private_literals_only() -> TestResult {
+    use std::net::IpAddr;
+    for (admitted, authority) in [
+        ("127.0.0.1", "127.0.0.1:8080"),
+        ("::1", "[::1]:8080"),
+        ("10.1.2.3", "10.1.2.3:8080"),
+        ("172.16.0.1", "172.16.0.1:8080"),
+        ("172.31.255.254", "172.31.255.254:8080"),
+        ("192.168.50.3", "192.168.50.3:8080"),
+        ("100.64.0.1", "100.64.0.1:8080"),
+        ("100.127.255.254", "100.127.255.254:8080"),
+        ("fc00::1", "[fc00::1]:8080"),
+        ("fd7a:115c:a1e0::53", "[fd7a:115c:a1e0::53]:8080"),
+    ] {
+        let origin = Origin::private_http(admitted.parse::<IpAddr>()?, 8080)?;
+        assert!(origin.is_plain_http(), "{admitted}");
+        assert_eq!(origin.binding_authority(), authority);
+        assert_eq!(Origin::private_http_authority(authority)?, origin);
+    }
+    for refused in [
+        "8.8.8.8",
+        "172.15.255.255",
+        "172.32.0.1",
+        "192.167.255.255",
+        "192.169.0.1",
+        "100.63.255.255",
+        "100.128.0.1",
+        "127.0.0.2",
+        "0.0.0.0",
+        "169.254.169.254",
+        "2001:4860:4860::8888",
+        "fe80::1",
+        "fec0::1",
+        "fd00:ec2::254",
+        "::ffff:192.168.0.1",
+        "::",
+    ] {
+        let address = refused.parse::<IpAddr>()?;
+        assert!(Origin::private_http(address, 8080).is_err(), "{refused}");
+    }
+    assert!(Origin::private_http("192.168.0.1".parse()?, 0).is_err());
+    for refused in [
+        "192.168.0.1",
+        "192.168.0.1:0",
+        "192.168.0.1:65536",
+        "192.168.000.1:8080",
+        "tars3.lan:8080",
+        "localhost:8080",
+        "fd7a:115c:a1e0::53:8080",
+        "[FD7A:115C:A1E0::53]:8080",
+        "[fd7a:115c:a1e0:0::53]:8080",
+        "[::ffff:192.168.0.1]:8080",
+        "8.8.8.8:80",
+        "user@192.168.0.1:8080",
+    ] {
+        assert!(
+            Origin::private_http_authority(refused).is_err(),
+            "{refused}"
+        );
+    }
     Ok(())
 }
 

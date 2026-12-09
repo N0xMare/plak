@@ -102,6 +102,9 @@ impl LocalCustody {
 
     /// Custodies only the unnamed account for this kind, on one exact POST URL.
     /// Its non-secret operator binding is also reported in the account facts.
+    /// A relay always names `headers` as its custodied entries; when the
+    /// custodian answers the fenced slot with no fields, the endpoint takes
+    /// no credential and the request is sent without those entries.
     #[must_use]
     pub fn with_exact_post(
         mut self,
@@ -189,16 +192,22 @@ impl LocalCustody {
             .fields(&slot, &expected)
             .await
             .map_err(|error| self.refusal(&error))?;
-        let values = names
-            .iter()
-            .map(|name| {
-                fields
-                    .take(name)
-                    .map(|field| SensitiveBytes::new(field.into_header_bytes()))
-                    .ok_or(GatewayRefusal::CustodiedHeadersMismatch {})
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let injection = Injection::new(values);
+        // A configured endpoint whose custodian holds no credential for the
+        // fenced slot takes none: its custodied entries are dropped.
+        let injection = if kind.configured.is_some() && fields.is_empty() {
+            Injection::without_credentials()
+        } else {
+            let values = names
+                .iter()
+                .map(|name| {
+                    fields
+                        .take(name)
+                        .map(|field| SensitiveBytes::new(field.into_header_bytes()))
+                        .ok_or(GatewayRefusal::CustodiedHeadersMismatch {})
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Injection::new(values)
+        };
         let injection = if pool_inference {
             injection.reuse_upstream()
         } else if kind.configured.is_some() {
