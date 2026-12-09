@@ -272,6 +272,29 @@ fn keyed_of<K: Decode + Ord, V: serde::de::DeserializeOwned>(
     .map_err(|_| ReadError::InvalidRow)
 }
 
+/// The projector cursor alone: what a reader compares before it loads rows.
+pub(super) fn view_cursor(
+    db: &impl Sql,
+    session: &str,
+) -> std::result::Result<Option<u64>, ReadError> {
+    let cursor: Option<i64> = db
+        .one(
+            projection!(
+                "SELECT ",
+                ("applied_seq"),
+                " FROM projector_cursors WHERE session_id=?1"
+            ),
+            params![session],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(ReadError::Unavailable)?;
+    cursor
+        .map(from_i64)
+        .transpose()
+        .map_err(|_| ReadError::InvalidRow)
+}
+
 pub(super) fn view_cursor_and_state(
     db: &impl Sql,
     session: &str,

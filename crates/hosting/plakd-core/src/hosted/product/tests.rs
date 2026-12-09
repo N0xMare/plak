@@ -453,6 +453,21 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
         product.acknowledge_effect(&effect, "receipt", EffectOutcome::Rejected)
     });
     assert!(contradiction.is_err());
+    // A line projection writes rows only with an advancing cursor: a reader
+    // that compares the cursor alone never misses a row change.
+    let mut rewrite = ViewWrites::between(&view, &view);
+    rewrite.upserts.clone_from(&writes.upserts);
+    let unmoved = store.save_product_with(&tree, store.claim(), |product| {
+        assert_eq!(product.view_cursor(ROOT)?, Some(view.cursor.get()));
+        assert_eq!(product.view_cursor("absent")?, None);
+        product.save_line_views(ROOT, ROOT, &rewrite, &view.state)
+    });
+    assert!(
+        unmoved
+            .unwrap_err()
+            .to_string()
+            .contains("invalid line projection frontier")
+    );
     assert_eq!(
         store.load(ROOT).unwrap().unwrap().rows().revision,
         tree.stored_revision

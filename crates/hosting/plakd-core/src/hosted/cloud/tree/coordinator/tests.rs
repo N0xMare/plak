@@ -1204,4 +1204,14 @@ fn call_detail_targets_and_agent_views_stay_inside_the_tree() {
         ),
         (&json!("snapshot"), &json!({"agent": "c1"}), &json!(1))
     );
+    // The child did not move: the mark answers, and nothing is sent.
+    let held: AgentRead = serde_json::from_value(
+        json!({"attachment": 1, "generation": "1", "seq": 4, "mark": view["mark"]}),
+    )
+    .unwrap();
+    let again = serde_json::to_value(tree.wire_agent("c1", &held).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        (&again["seq"], &again["mark"], &again["frames"]),
+        (&json!(4), &view["mark"], &json!([]))
+    );
 }

@@ -307,6 +307,11 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         views::views_of(&self.sql, id).map_err(views::ReadError::into_tree_error)
     }
 
+    /// Reads only the last committed projector cursor of `id`.
+    pub(crate) fn view_cursor(&self, id: &str) -> std::result::Result<Option<u64>, TreeStoreError> {
+        views::view_cursor(&self.sql, id).map_err(views::ReadError::into_tree_error)
+    }
+
     /// Loads the root's committed intent journal in submission order.
     pub fn intents(&self, id: &str) -> std::result::Result<ProductIntents, TreeStoreError> {
         intents::read(&self.sql, id).map_err(tree_error)
@@ -481,7 +486,13 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
             .tree
             .node(node)
             .map_err(|_| TreeStoreError::corrupt("line node missing"))?;
-        if !writes.successors.is_empty() || writes.cursor < writes.expected_cursor {
+        // Readers compare the cursor instead of the rows (an open agent
+        // view), so a row never changes under an unmoved cursor.
+        let rows_change = !writes.upserts.is_empty() || !writes.deletes.is_empty();
+        if !writes.successors.is_empty()
+            || writes.cursor < writes.expected_cursor
+            || (rows_change && writes.cursor == writes.expected_cursor)
+        {
             return Err(TreeStoreError::corrupt("invalid line projection frontier"));
         }
         views::require_projectable(&self.sql, id, state, Some(node.active_turn))

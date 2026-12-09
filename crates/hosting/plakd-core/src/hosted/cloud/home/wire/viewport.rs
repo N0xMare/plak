@@ -305,14 +305,31 @@ const AGENT_TAIL_ROWS: usize = 16;
 /// Largest patch an open agent view sends; a larger change is a new baseline.
 const MAX_AGENT_PATCH_BYTES: usize = 256 * 1024;
 
+/// Where an agent's transcript stands in its own session: the conversation
+/// the Tree projects it from and that conversation's projector cursor.
+///
+/// The Tree writes a conversation's transcript rows only in a commit that
+/// advances its cursor (`ProductTransaction::save_line_views`), so an equal
+/// position is an unchanged transcript, whatever else moved in the tree.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::hosted::cloud) struct AgentCursor<'a> {
+    /// The agent's conversation; empty before it has one.
+    pub session: &'a str,
+    /// Its projector cursor; zero before anything was applied.
+    pub cursor: u64,
+}
+
 /// What an open agent transcript last delivered, kept on the socket: the
-/// revision the client holds, the first and last key of the rows a patch may
-/// still rewrite, and digests of the sealed rows before them, of the tail's
-/// keys, and of the tail's rows. Small enough for a hibernating socket.
+/// revision the client holds, the session position it was read at, the
+/// first and last key of the rows a patch may still rewrite, and digests of
+/// the sealed rows before them, of the tail's keys, and of the tail's rows.
+/// Small enough for a hibernating socket.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AgentMark {
     revision: u64,
+    session: String,
+    cursor: u64,
     start: Option<RowKey>,
     end: Option<RowKey>,
     sealed: String,
@@ -331,6 +348,27 @@ pub struct AgentRead {
     mark: Option<String>,
 }
 
+impl AgentRead {
+    /// An unreadable mark is answered with a baseline.
+    fn held(&self) -> Option<AgentMark> {
+        self.mark
+            .as_deref()
+            .and_then(|mark| serde_json::from_str(mark).ok())
+    }
+
+    /// The empty view of an agent whose session stands where the held mark
+    /// read it. It needs no transcript row, so the Tree asks before it
+    /// loads any.
+    pub(in crate::hosted::cloud) fn unmoved(&self, at: AgentCursor<'_>) -> Option<AgentView> {
+        let held = self.held()?;
+        (held.session == at.session && held.cursor == at.cursor).then(|| AgentView {
+            seq: self.seq,
+            mark: self.mark.clone().unwrap_or_default(),
+            frames: Vec::new(),
+        })
+    }
+}
+
 /// Frames for an open agent transcript and what the socket keeps after them.
 #[derive(Serialize)]
 pub struct AgentView {
@@ -343,9 +381,17 @@ pub struct AgentView {
 impl Viewport<'_> {
     /// An agent-scoped baseline, or the patch from the revision the client
     /// holds when only the view's tail changed. Nothing when this agent's
-    /// rows did not move. The root attachment's own state is not touched:
-    /// no answer, lifecycle or busy frame is sent for the agent.
-    pub fn render_agent(self, read: &AgentRead) -> Result<AgentView, WireError> {
+    /// session did not move, or moved without touching its rows. The root
+    /// attachment's own state is not touched: no answer, lifecycle or busy
+    /// frame is sent for the agent.
+    pub fn render_agent(
+        self,
+        read: &AgentRead,
+        at: AgentCursor<'_>,
+    ) -> Result<AgentView, WireError> {
+        if let Some(unmoved) = read.unmoved(at) {
+            return Ok(unmoved);
+        }
         let generation = read.generation.parse::<u64>().map_err(|_| invalid())?;
         let token = self.token(&read.generation, "committed")?;
         let page = page(&self.rows, None, &token)?;
@@ -353,57 +399,62 @@ impl Viewport<'_> {
             .items
             .get(page.items.len().saturating_sub(AGENT_TAIL_ROWS))
             .map(|item| item.key);
-        let fresh = agent_mark(
-            self.revision,
-            &self.rows,
+        let end = self.rows.keys().next_back().copied();
+        let held = read.held().filter(|held| held.session == at.session);
+        // One pass reads both the split the client holds and the new one.
+        let [now, then] = split_digests(&self.rows, [start, held.as_ref().and_then(|h| h.start)])?;
+        let fresh = AgentMark {
+            revision: self.revision,
+            session: at.session.to_owned(),
+            cursor: at.cursor,
             start,
-            self.rows.keys().next_back().copied(),
-        )?;
-        // An unreadable mark is answered with a baseline.
-        let held = read
-            .mark
-            .as_deref()
-            .and_then(|mark| serde_json::from_str::<AgentMark>(mark).ok());
-        if let Some(held) = &held {
-            let unchanged = || AgentView {
-                seq: read.seq,
-                mark: read.mark.clone().unwrap_or_default(),
-                frames: Vec::new(),
-            };
-            if held.revision == self.revision {
-                return Ok(unchanged());
+            end,
+            sealed: now.sealed,
+            keys: key_digest(&self.rows, start, end)?,
+            tail: now.tail,
+        };
+        if let Some(held) = held
+            && then.sealed == held.sealed
+            && key_digest(&self.rows, held.start, held.end)? == held.keys
+        {
+            if then.tail == held.tail {
+                // The session moved without touching this transcript. The
+                // client keeps its revision; the mark follows the cursor, so
+                // the next refresh is answered without reading a row.
+                return Ok(AgentView {
+                    seq: read.seq,
+                    mark: text(&AgentMark {
+                        cursor: at.cursor,
+                        ..held
+                    })?,
+                    frames: Vec::new(),
+                });
             }
-            let now = agent_mark(held.revision, &self.rows, held.start, held.end)?;
-            if now.sealed == held.sealed && now.keys == held.keys {
-                if now.tail == held.tail {
-                    return Ok(unchanged());
-                }
-                let patch = TranscriptPatch {
-                    scope: self.scope.clone(),
-                    from_revision: held.revision,
-                    to_revision: self.revision,
-                    upserts: tail(&self.rows, held.start)
-                        .map(|(&key, row)| TranscriptItem {
-                            key,
-                            row: row.clone(),
-                        })
-                        .collect(),
-                    deletes: Vec::new(),
-                };
-                if patch.validate().is_ok() {
-                    let seq = read.seq + 1;
-                    let frame = event(
-                        read.attachment,
+            let patch = TranscriptPatch {
+                scope: self.scope.clone(),
+                from_revision: held.revision,
+                to_revision: self.revision,
+                upserts: tail(&self.rows, held.start)
+                    .map(|(&key, row)| TranscriptItem {
+                        key,
+                        row: row.clone(),
+                    })
+                    .collect(),
+                deletes: Vec::new(),
+            };
+            if patch.validate().is_ok() {
+                let seq = read.seq + 1;
+                let frame = event(
+                    read.attachment,
+                    seq,
+                    SessionObservation::TranscriptPatch(patch),
+                )?;
+                if frame.len() <= MAX_AGENT_PATCH_BYTES {
+                    return Ok(AgentView {
                         seq,
-                        SessionObservation::TranscriptPatch(patch),
-                    )?;
-                    if frame.len() <= MAX_AGENT_PATCH_BYTES {
-                        return Ok(AgentView {
-                            seq,
-                            mark: text(&fresh)?,
-                            frames: vec![frame],
-                        });
-                    }
+                        mark: text(&fresh)?,
+                        frames: vec![frame],
+                    });
                 }
             }
         }
@@ -443,43 +494,75 @@ fn tail(
     ))
 }
 
-/// The mark of `rows` split at `start`, with the tail's keys read up to `end`.
-fn agent_mark(
-    revision: u64,
+/// A running digest: each item extends the digest of the items before it,
+/// so the digest of every prefix is read in one pass.
+#[derive(Clone, Eq, PartialEq)]
+struct Chain(String);
+
+impl Chain {
+    fn empty() -> Self {
+        Self("0".repeat(32))
+    }
+
+    fn push(&mut self, item: &str) {
+        let mut digest = plakous::model::sha256_hex(&[
+            self.0.as_bytes(),
+            &(item.len() as u64).to_be_bytes(),
+            item.as_bytes(),
+        ]);
+        digest.truncate(32);
+        self.0 = digest;
+    }
+}
+
+/// The digests of `rows` split at one key: of the sealed rows before it and
+/// of the tail from it on.
+struct SplitDigest {
+    sealed: String,
+    tail: String,
+}
+
+/// [`SplitDigest`] for each of `starts`, serializing every row once. A
+/// `None` start seals nothing: every row is tail.
+fn split_digests<const N: usize>(
+    rows: &BTreeMap<RowKey, TranscriptRow>,
+    starts: [Option<RowKey>; N],
+) -> Result<[SplitDigest; N], WireError> {
+    let mut prefix = Chain::empty();
+    let mut splits = starts.map(|start| (start, None::<Chain>, Chain::empty()));
+    for row in rows {
+        let item = text(&row)?;
+        for (start, sealed, tail) in &mut splits {
+            if start.is_none_or(|start| *row.0 >= start) {
+                sealed.get_or_insert_with(|| prefix.clone());
+                tail.push(&item);
+            }
+        }
+        prefix.push(&item);
+    }
+    Ok(splits.map(|(_, sealed, tail)| SplitDigest {
+        // A start past the last row seals every row.
+        sealed: sealed.unwrap_or_else(|| prefix.clone()).0,
+        tail: tail.0,
+    }))
+}
+
+/// The digest of the keys in `start..=end`: a row that entered or left the
+/// tail the client holds changes it.
+fn key_digest(
     rows: &BTreeMap<RowKey, TranscriptRow>,
     start: Option<RowKey>,
     end: Option<RowKey>,
-) -> Result<AgentMark, WireError> {
-    let digest = |items: &mut dyn Iterator<Item = Result<String, WireError>>| {
-        let mut bytes = Vec::new();
-        for item in items {
-            let item = item?;
-            bytes.extend_from_slice(&(item.len() as u64).to_be_bytes());
-            bytes.extend_from_slice(item.as_bytes());
+) -> Result<String, WireError> {
+    let mut keys = Chain::empty();
+    if let (Some(start), Some(end)) = (start, end)
+        && start <= end
+    {
+        for key in rows.range(start..=end).map(|(key, _)| key) {
+            keys.push(&text(key)?);
         }
-        let mut digest = plakous::model::sha256_hex(&[&bytes]);
-        digest.truncate(32);
-        Ok::<_, WireError>(digest)
-    };
-    let sealed = match start {
-        Some(start) => digest(&mut rows.range(..start).map(|row| text(&row)))?,
-        None => digest(&mut std::iter::empty())?,
-    };
-    let keys = match (start, end) {
-        (Some(start), Some(end)) if start <= end => {
-            digest(&mut rows.range(start..=end).map(|(key, _)| text(key)))?
-        }
-        _ => digest(&mut std::iter::empty())?,
-    };
-    let tail = digest(&mut tail(rows, start).map(|row| text(&row)))?;
-    Ok(AgentMark {
-        revision,
-        start,
-        end,
-        sealed,
-        keys,
-        tail,
-    })
+    }
+    Ok(keys.0)
 }
 
 fn lifecycle(
@@ -850,7 +933,35 @@ mod tests {
         RowKey::new(anchor, Lane::Runtime, 0)
     }
 
-    fn agent_view(revision: u64, rows: &[(u64, &str)], seq: u64, mark: Option<&str>) -> AgentView {
+    const SESSION: &str = "tree:c1:session";
+
+    fn rows(rows: &[(u64, &str)]) -> BTreeMap<RowKey, TranscriptRow> {
+        rows.iter()
+            .map(|&(anchor, text)| (key(anchor), TranscriptRow::assistant(text.to_owned())))
+            .collect()
+    }
+
+    fn at(cursor: u64) -> AgentCursor<'static> {
+        AgentCursor {
+            session: SESSION,
+            cursor,
+        }
+    }
+
+    fn read(seq: u64, mark: Option<&str>) -> AgentRead {
+        serde_json::from_value(json!({"attachment": 3, "generation": "2", "seq": seq,
+            "mark": mark}))
+        .unwrap()
+    }
+
+    /// One refresh at tree `revision` and session `cursor`.
+    fn render(
+        revision: u64,
+        at: AgentCursor<'_>,
+        rows: BTreeMap<RowKey, TranscriptRow>,
+        seq: u64,
+        mark: Option<&str>,
+    ) -> AgentView {
         Viewport {
             scope: TranscriptScope::Agent("c1".into()),
             revision,
@@ -858,17 +969,19 @@ mod tests {
             node_key: "tree:c1",
             active: None,
             latest: None,
-            rows: rows
-                .iter()
-                .map(|&(anchor, text)| (key(anchor), TranscriptRow::assistant(text.to_owned())))
-                .collect(),
+            rows,
         }
-        .render_agent(
-            &serde_json::from_value(json!({"attachment": 3, "generation": "2", "seq": seq,
-                "mark": mark}))
-            .unwrap(),
-        )
+        .render_agent(&read(seq, mark), at)
         .unwrap()
+    }
+
+    fn agent_view(
+        (revision, cursor): (u64, u64),
+        transcript: &[(u64, &str)],
+        seq: u64,
+        mark: Option<&str>,
+    ) -> AgentView {
+        render(revision, at(cursor), rows(transcript), seq, mark)
     }
 
     fn frame(view: &AgentView) -> Value {
@@ -878,7 +991,7 @@ mod tests {
 
     #[test]
     fn an_open_agent_view_patches_its_tail_and_rebaselines_a_sealed_change() {
-        let open = agent_view(5, &[(1, "a")], 9, None);
+        let open = agent_view((5, 1), &[(1, "a")], 9, None);
         let snapshot = frame(&open);
         assert_eq!(snapshot["frame"], "snapshot");
         assert_eq!(snapshot["scope"], json!({"agent": "c1"}));
@@ -887,14 +1000,17 @@ mod tests {
         assert_eq!(open.seq, 9);
 
         assert_eq!(
-            agent_view(5, &[(1, "a")], 9, Some(&open.mark)).frames.len(),
+            agent_view((5, 1), &[(1, "a")], 9, Some(&open.mark))
+                .frames
+                .len(),
             0
         );
-        let moved = agent_view(6, &[(1, "a")], 9, Some(&open.mark));
+        // The tree moved, this agent's session did not: nothing is sent.
+        let moved = agent_view((6, 1), &[(1, "a")], 9, Some(&open.mark));
         assert_eq!(moved.frames.len(), 0);
         assert_eq!(moved.mark, open.mark);
 
-        let grown = agent_view(7, &[(1, "a"), (2, "b")], 9, Some(&open.mark));
+        let grown = agent_view((7, 2), &[(1, "a"), (2, "b")], 9, Some(&open.mark));
         let patch = frame(&grown);
         assert_eq!(
             (patch["frame"].clone(), patch["seq"].clone()),
@@ -912,15 +1028,15 @@ mod tests {
 
         // A row before the tail that changed cannot be patched from the tail.
         let rows: Vec<(u64, &str)> = (1..=20).map(|anchor| (anchor, "r")).collect();
-        let long = agent_view(8, &rows, 10, None);
+        let long = agent_view((8, 20), &rows, 10, None);
         let mut edited = rows.clone();
         edited[0].1 = "rewritten";
-        let rebased = frame(&agent_view(9, &edited, 10, Some(&long.mark)));
+        let rebased = frame(&agent_view((9, 21), &edited, 10, Some(&long.mark)));
         assert_eq!(rebased["frame"], "snapshot");
         // A tail edit is a patch of only the tail rows.
         let mut tail = rows.clone();
         tail[19].1 = "last";
-        let patched = frame(&agent_view(9, &tail, 10, Some(&long.mark)));
+        let patched = frame(&agent_view((9, 21), &tail, 10, Some(&long.mark)));
         assert_eq!(
             patched["observation"]["body"]["upserts"]
                 .as_array()
@@ -928,11 +1044,131 @@ mod tests {
                 .len(),
             AGENT_TAIL_ROWS
         );
-        // An unreadable mark is answered with a baseline.
+        // An unreadable mark is answered with a baseline, and so is the mark
+        // of a host that did not record the session position.
+        let legacy = json!({"revision": 8, "start": null, "end": null,
+            "sealed": "", "keys": "", "tail": ""})
+        .to_string();
+        for mark in ["{}", legacy.as_str()] {
+            assert_eq!(
+                frame(&agent_view((9, 21), &tail, 10, Some(mark)))["frame"],
+                "snapshot"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmoved_agent_is_answered_from_its_cursor_without_a_row() {
+        let transcript: Vec<(u64, &str)> = (1..=20).map(|anchor| (anchor, "r")).collect();
+        let open = agent_view((8, 20), &transcript, 4, None);
+        // The Tree asks this before it loads a row; no row is passed here.
+        let unmoved = read(4, Some(&open.mark)).unmoved(at(20)).unwrap();
         assert_eq!(
-            frame(&agent_view(9, &tail, 10, Some("{}")))["frame"],
+            (unmoved.seq, unmoved.mark.as_str(), unmoved.frames.len()),
+            (4, open.mark.as_str(), 0)
+        );
+        // The same answer whatever the tree's revision is by then, and
+        // without a transcript at all: the rows are not read.
+        let later = render(99, at(20), BTreeMap::new(), 4, Some(&open.mark));
+        assert_eq!(
+            (later.mark.as_str(), later.frames.len()),
+            (open.mark.as_str(), 0)
+        );
+
+        // A moved cursor, another session at the same cursor, and no mark
+        // are all read in full.
+        assert!(read(4, Some(&open.mark)).unmoved(at(21)).is_none());
+        let other = AgentCursor {
+            session: "tree:c1:rebound",
+            cursor: 20,
+        };
+        assert!(read(4, Some(&open.mark)).unmoved(other).is_none());
+        assert!(read(4, None).unmoved(at(20)).is_none());
+        assert!(read(4, Some("{}")).unmoved(at(20)).is_none());
+        assert_eq!(
+            frame(&render(9, other, rows(&transcript), 4, Some(&open.mark)))["frame"],
             "snapshot"
         );
+
+        // The session moved without touching the transcript (a record with
+        // no row): nothing is sent, the client keeps revision 8, and the
+        // mark follows the cursor so the next refresh reads no row again.
+        let quiet = agent_view((9, 21), &transcript, 4, Some(&open.mark));
+        assert_eq!(quiet.frames.len(), 0);
+        assert_ne!(quiet.mark, open.mark);
+        assert!(read(4, Some(&quiet.mark)).unmoved(at(21)).is_some());
+        assert!(read(4, Some(&quiet.mark)).unmoved(at(20)).is_none());
+        let mut appended = transcript.clone();
+        appended.push((21, "new"));
+        let patch = frame(&agent_view((10, 22), &appended, 4, Some(&quiet.mark)));
+        assert_eq!(patch["observation"]["body"]["from_revision"], 8);
+    }
+
+    #[test]
+    fn every_transcript_change_moves_the_mark_and_the_same_transcript_never_does() {
+        let transcript: Vec<(u64, &str)> = (1..=20).map(|anchor| (anchor, "r")).collect();
+        let base = rows(&transcript);
+        let open = render(8, at(20), base.clone(), 4, None);
+        // The mark is a function of the transcript and its position alone.
+        assert_eq!(render(8, at(20), base.clone(), 7, None).mark, open.mark);
+
+        let edit = |anchor: u64| {
+            let mut rows = base.clone();
+            rows.insert(key(anchor), TranscriptRow::assistant("edited".to_owned()));
+            rows
+        };
+        let without = |anchor: u64| {
+            let mut rows = base.clone();
+            rows.remove(&key(anchor));
+            rows
+        };
+        let mut inserted = base.clone();
+        inserted.insert(
+            RowKey::new(19, Lane::Runtime, 1),
+            TranscriptRow::assistant("between".to_owned()),
+        );
+        let changes = [
+            ("append", edit(21), "event"),
+            ("tail edit", edit(20), "event"),
+            ("first tail row edit", edit(5), "event"),
+            ("sealed edit", edit(4), "snapshot"),
+            ("oldest row edit", edit(1), "snapshot"),
+            ("tail insert", inserted, "snapshot"),
+            ("tail delete", without(19), "snapshot"),
+            ("last row delete", without(20), "snapshot"),
+            ("sealed delete", without(2), "snapshot"),
+            ("cleared", BTreeMap::new(), "snapshot"),
+        ];
+        let mut marks = vec![open.mark.clone()];
+        for (change, rows, expected) in changes {
+            let view = render(9, at(21), rows, 4, Some(&open.mark));
+            assert_eq!(frame(&view)["frame"], expected, "{change}");
+            assert!(!marks.contains(&view.mark), "{change} repeats a mark");
+            marks.push(view.mark);
+        }
+    }
+
+    #[test]
+    fn one_pass_reads_the_same_split_digests_as_a_pass_per_split() {
+        let transcript: Vec<(u64, &str)> = (1..=9).map(|anchor| (anchor, "r")).collect();
+        let all = rows(&transcript);
+        let [whole, middle, past] =
+            split_digests(&all, [None, Some(key(4)), Some(key(10))]).unwrap();
+        for (start, expected) in [(None, &whole), (Some(key(4)), &middle)] {
+            let [alone] = split_digests(&all, [start]).unwrap();
+            assert_eq!(
+                (&alone.sealed, &alone.tail),
+                (&expected.sealed, &expected.tail)
+            );
+        }
+        // The sealed digest of a split is the digest of exactly the rows
+        // before it, and a split past the last row seals every row.
+        let [prefix] = split_digests(&rows(&transcript[..3]), [None]).unwrap();
+        assert_eq!(middle.sealed, prefix.tail);
+        assert_eq!(past.sealed, whole.tail);
+        assert_eq!(past.tail, whole.sealed);
+        assert_ne!(middle.sealed, whole.sealed);
+        assert_ne!(middle.tail, whole.tail);
     }
 
     #[test]

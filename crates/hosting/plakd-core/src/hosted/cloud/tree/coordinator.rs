@@ -561,7 +561,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         agent: &str,
         read: &crate::hosted::cloud::home::wire::AgentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AgentView>> {
-        use crate::hosted::cloud::home::wire::Viewport;
+        use crate::hosted::cloud::home::wire::{AgentCursor, Viewport};
         use plakd_wire_types::views::transcript::TranscriptScope;
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
@@ -573,8 +573,24 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let Ok(record) = tree.node(agent) else {
                 return Ok(None);
             };
-            let rows = Self::conversation(tx, tree, agent)?
-                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+            let session = Self::conversation(tx, tree, agent)?;
+            let product = ProductTransaction::new(tx, tree);
+            let cursor = session
+                .as_deref()
+                .map(|id| product.view_cursor(id))
+                .transpose()?
+                .flatten();
+            let at = AgentCursor {
+                session: session.as_deref().unwrap_or_default(),
+                cursor: cursor.unwrap_or(0),
+            };
+            // An agent that did not move is answered from its cursor alone.
+            if let Some(unmoved) = read.unmoved(at) {
+                return Ok(Some(unmoved));
+            }
+            let rows = session
+                .as_deref()
+                .map(|id| product.views(id))
                 .transpose()?
                 .flatten()
                 .map(|view| view.rows)
@@ -588,7 +604,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 latest: None,
                 rows,
             }
-            .render_agent(read)
+            .render_agent(read, at)
             .map(Some)
             .map_err(|error| TreeStoreError::corrupt(error.to_string()))
         })
