@@ -296,15 +296,15 @@ pub(super) mod support {
     pub(in crate::subscriptions) use super::{
         MODEL_CATALOG_DEADLINE, detached, run_blocking, timestamp_now, unix_now,
     };
+    #[cfg(test)]
+    pub(in crate::subscriptions) use plakous_model::ModelError;
     pub(in crate::subscriptions) use plakous_model::subscription_limit::{
-        InMemorySubscriptionRequestGate, SubscriptionInferenceScopeHandle,
-        SubscriptionInferenceScopeLease, SubscriptionLimitSnapshot,
+        InMemorySubscriptionRequestGate, SubscriptionLimitSnapshot,
     };
     pub(in crate::subscriptions) use plakous_model::{
         CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
-        LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelError,
-        ModelErrorKind, ModelOperationRoot, ModelOperationScope, ModelPreparationContext,
-        ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall,
+        LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelOperationRoot,
+        ModelOperationScope, ModelPreparationContext, ModelPreparationError, PreparedModelCall,
         ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority,
         RuntimeModelAuthorityOperation, SubscriptionUsageCredentialState,
         SubscriptionUsageUnavailable, Timestamp, ValidatedRequestPlan,

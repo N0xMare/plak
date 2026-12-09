@@ -132,7 +132,8 @@ phrase), `sessions_read` and `sessions_query` tools, which Home answers over
 `SELECT`/`WITH` statement over the three views and `home_history_fts`, checked
 token by token with comments removed, and returns at most 200 rows and 64 KiB. Model calls
 use OpenAI Platform Responses, Anthropic Messages, xAI Platform Responses or
-OpenRouter Chat through gateway v3 custody over the `GATEWAY` binding. The
+OpenRouter on the template's wire (Chat, Responses or Messages) through
+gateway v3 custody over the `GATEWAY` binding. The
 Anthropic and xAI routes take a reviewed model and require a template effort
 that model publishes; they bound input at the model's working window (below
 its long-context price threshold) and output at its own limit.
@@ -143,14 +144,15 @@ compatibility consent, and the line refuses an account whose gateway facts
 do not show current consent to the pinned notice. Claude takes an enrolled
 model; Codex and SuperGrok read their catalogs through the gateway. Every
 subscription catalog read, refresh and inference dispatch takes a permit
-from one request gate per Line object, so its
-allowances span the object's turns and released activations until workerd
-evicts it.
+from the request gate of the line's session construction, and each root
+turn and compaction claims its own inference allowance from it.
 
 The line builds its agent from Home's settings revision recorded at tree
 create (`Home.settingsAt`): the node's template supplies effort, the
-settings prompt is compiled into the harness plan, `max_model_rounds`
-bounds each turn, and the route supplies the output bound. The tree sends
+settings prompt and the working agreements its tools earn are compiled
+into the harness plan, `max_model_rounds` bounds each turn,
+`compaction_enabled` and the template's or home's `trigger_percent` drive
+automatic compaction, and the route supplies the output bound. The tree sends
 the node's granted topology tools (spawn, mail, list, wait, interrupt,
 close and, for children, submit) with the create. The line presents them
 directly; each call is keyed by its turn and provider call id, sent to the

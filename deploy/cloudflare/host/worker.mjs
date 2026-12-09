@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { LineGate, LineObject, LineTools, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
+import { LineObject, LineTools, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 import {
     RedeliveryFailures, alarmHost, installMcpBindings, objectStub, openRunnerLeg, redeliveryDelay, sqlHost,
@@ -314,7 +314,6 @@ export class Line extends DurableObject {
     #active;
     #object;
     #id;
-    #gate;
     #calls = 0;
     #forgotten = false;
 
@@ -329,7 +328,6 @@ export class Line extends DurableObject {
             this.#id ??= lineKey(ctx);
             initSync({ module: wasm });
             useGateway(env.GATEWAY);
-            this.#gate ??= new LineGate();
             // Runner pairings and the hosted endpoint key come from deployment
             // configuration and secrets, never from RPC or wire input.
             const runners = new RunnerOptions(env.HOME_ID ?? "", env.RUNNER_EDGE_KEY ?? "", env.RUNNERS ?? "");
@@ -338,7 +336,7 @@ export class Line extends DurableObject {
             installMcpBindings(env);
             const tools = new LineTools(env.LINE_TOOLS ?? "", env);
             const reply = LineObject.admit(sqlHost(ctx.storage), this.#platform(), this.#id,
-                env.GATEWAY_KEY ?? "", runners, this.#gate, tools);
+                env.GATEWAY_KEY ?? "", runners, tools);
             try {
                 if (reply.revision !== undefined) {
                     return { admission: { kind: "retry_later", revision: reply.revision,

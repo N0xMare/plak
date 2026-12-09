@@ -203,8 +203,8 @@ the key changes the durable target identity; an old session cannot
 silently replay under it.
 
 **Hosted routes.** A hosted line calls OpenAI Platform Responses, Anthropic
-Messages, xAI Platform Responses or OpenRouter Chat through gateway v3
-custody, and the Claude, Codex and SuperGrok subscriptions through the
+Messages, xAI Platform Responses or OpenRouter on the template's wire (Chat,
+Responses or Messages) through gateway v3 custody, and the Claude, Codex and SuperGrok subscriptions through the
 login the gateway holds for the account. An `openai-compat` line calls the
 home's one operator-configured compatible Chat endpoint through the same
 custody: the settings document names the endpoint and its declared bounds,
@@ -220,9 +220,10 @@ the pinned compatibility notice. Reviewed rows live in
 code (chapter 01 section 6.3).
 
 Every subscription catalog read, refresh and inference dispatch of a line
-takes a permit from one request gate per Line object, so the account's
-allowances span the object's turns and activations until the platform
-evicts it.
+takes a permit from the request gate of the line's session construction.
+Each root turn and compaction claims its own inference allowance from it,
+sized for the round ceiling, the wrap-up round and replays, so a long-lived
+Line object's turns never share one spent allowance.
 
 Live facts can narrow effort, input and output limits; attempted expansion
 is refused. Effort is explicit; a supported `none` is not omission. An

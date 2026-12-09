@@ -8,7 +8,7 @@ use plakd_wire_types::hosted_settings::{
 };
 use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
-use plakous::model::{ModelId, ReasoningEffort};
+use plakous::model::{ModelId, ProcessingTierDisposition, ProviderServiceTierId, ReasoningEffort};
 use plakous::prompts::{bases::PromptVariant, identity::PromptWorkspace};
 use plakous::tools::CompiledSurface;
 
@@ -150,6 +150,16 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
         if let Err(error) = TemplateName::parse(name) {
             return Err(InvalidInput(format!("template `{name}`: {error}")));
         }
+        // A template names a provider kind; an unknown kind is refused when
+        // a line binds it.
+        if template
+            .account
+            .parse::<AccountRef>()
+            .is_ok_and(|account| account.is_named())
+        {
+            template_kind(template)
+                .map_err(|error| InvalidInput(format!("template `{name}`: {error}")))?;
+        }
         if template.max_turns == Some(0) {
             return Err(InvalidInput(format!(
                 "template `{name}` max_turns must be positive"
@@ -273,9 +283,30 @@ pub struct LineSettings<'a> {
     pub tool_policy: &'a HostedToolPolicy,
     /// The home's compatible Chat endpoint, on an `openai-compat` line only.
     pub openai_compat: Option<OpenAiCompatRoute>,
+    /// Scheduled compaction trigger, as a percent of the context window: the
+    /// template's override, else the home's. `None` keeps the route default.
+    pub compaction_trigger_percent: Option<u8>,
 }
 
 impl LineSettings<'_> {
+    /// The processing tier the line requests: the exact named Codex tier the
+    /// template selected, else Standard.
+    ///
+    /// # Errors
+    /// Refuses a tier id the model layer does not accept.
+    pub fn processing_tier(&self) -> Result<ProcessingTierDisposition, HostedSettingsError> {
+        let tier = match self.target {
+            TargetSelection::NativePriority => "priority",
+            TargetSelection::NativeUltrafast => "ultrafast",
+            TargetSelection::Native
+            | TargetSelection::OpenRouter { .. }
+            | TargetSelection::Platform { .. } => return Ok(ProcessingTierDisposition::Standard),
+        };
+        ProviderServiceTierId::new(tier)
+            .map(ProcessingTierDisposition::ProviderNamed)
+            .map_err(|_| HostedSettingsError::InvalidInput("invalid processing tier".into()))
+    }
+
     /// Compiles the Direct prompt against the line's real tool surface.
     ///
     /// # Errors
@@ -345,12 +376,11 @@ pub fn resolve_line<'a>(
             feature: "native mint configuration".into(),
         });
     }
-    let kind: AccountRef = template
-        .account
-        .parse()
-        .map_err(|_| InvalidInput("unknown template account kind".into()))?;
+    // The template names a provider kind; the binding holds the session's
+    // exact account of that kind, bare or named (`<kind>/<name>`).
+    let kind = template_kind(template)?;
     let vertical = account.vertical();
-    if kind.is_named() || kind.vertical() != vertical {
+    if kind != vertical {
         return Err(RouteMismatch);
     }
     let configured = if spawned_child {
@@ -442,7 +472,29 @@ pub fn resolve_line<'a>(
         optional_tools,
         tool_policy: &settings.tools,
         openai_compat,
+        compaction_trigger_percent: template
+            .compaction_trigger_percent
+            .or(settings.compaction_trigger_percent),
     })
+}
+
+/// The provider kind a template runs on. A template names a kind, never a
+/// named account: the session binds its own account of that kind.
+fn template_kind(template: &HostedTemplate) -> Result<Vertical, HostedSettingsError> {
+    let kind: AccountRef = template.account.parse().map_err(|_| {
+        HostedSettingsError::InvalidInput(format!(
+            "unknown template account kind `{}`",
+            template.account
+        ))
+    })?;
+    if kind.is_named() {
+        return Err(HostedSettingsError::InvalidInput(format!(
+            "template account `{}` names an account; name its provider kind `{}`",
+            template.account,
+            kind.vertical().as_str()
+        )));
+    }
+    Ok(kind.vertical())
 }
 
 fn line_target(

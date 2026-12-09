@@ -69,8 +69,9 @@ text and billing attestation. Plak is not Claude Code or an official
 Anthropic client. The `anthropic` API-key route does not use that identity.
 
 A hosted line refuses a subscription account whose gateway facts do not show
-current consent to the pinned notice. Each Line object takes a permit from one
-request gate for every subscription catalog read, refresh and model call.
+current consent to the pinned notice. Every subscription catalog read, refresh
+and model call takes a permit from the line's request gate, and each turn
+gets its own allowance of model calls.
 
 ## API keys
 

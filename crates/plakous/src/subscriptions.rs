@@ -119,19 +119,20 @@ use std::{
 const PRIMARY_SLOT: &str = "primary";
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use resolution::SubscriptionResolutionEvidence;
+#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
+use runtime::support::ModelError;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use runtime::support::{
     CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
     Future, InMemorySubscriptionRequestGate, LanguageModel, LoadedAcceptance,
     LoginRecoveryOperation, MODEL_CATALOG_DEADLINE, ModelCallRecoveryOperation,
-    ModelCallRecoveryRequest, ModelError, ModelErrorKind, ModelOperationRoot, ModelOperationScope,
-    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall,
-    PrivateFilesystemLock, ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority,
-    RuntimeModelAuthorityOperation, SubscriptionInferenceScopeHandle,
-    SubscriptionInferenceScopeLease, SubscriptionLimitSnapshot, SubscriptionState,
-    SubscriptionUsageCredentialState, SubscriptionUsageUnavailable, Timestamp,
-    ValidatedRequestPlan, apply_turn_scoped_provider_gate, catalog_operation_deadline,
-    credential_refresh_observer, detached, run_blocking, timestamp_now, unix_now,
+    ModelCallRecoveryRequest, ModelOperationRoot, ModelOperationScope, ModelPreparationContext,
+    ModelPreparationError, PreparedModelCall, PrivateFilesystemLock, ResolvedModelDescriptor,
+    RuntimeAdmissionWitness, RuntimeModelAuthority, RuntimeModelAuthorityOperation,
+    SubscriptionLimitSnapshot, SubscriptionState, SubscriptionUsageCredentialState,
+    SubscriptionUsageUnavailable, Timestamp, ValidatedRequestPlan, apply_turn_scoped_provider_gate,
+    catalog_operation_deadline, credential_refresh_observer, detached, run_blocking, timestamp_now,
+    unix_now,
 };
 
 #[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]

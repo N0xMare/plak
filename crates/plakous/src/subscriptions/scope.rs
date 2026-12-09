@@ -1,12 +1,24 @@
-use super::{
-    Arc, ConfiguredLanguageModel, LanguageModel, ModelCallRecoveryOperation,
-    ModelCallRecoveryRequest, ModelError, ModelErrorKind, ModelOperationRoot, ModelOperationScope,
-    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind,
-    NativeModelResolutionError, NativeSubscriptionError, PreparedModelCall, ResolvedProvider,
-    RuntimeModelAuthorityOperation, SubscriptionInferenceScope, SubscriptionInferenceScopeHandle,
-    SubscriptionInferenceScopeLease, Timestamp, TurnScopedSubscriptionRequestGate,
-    ValidatedRequestPlan,
+//! Turn-scoped subscription inference: each model operation root (a turn or
+//! a session workflow) claims its own inference allowance from the gate.
+//! Native resolution and the wasm32 gateway routes share it.
+
+use std::sync::Arc;
+
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_model::ConfiguredLanguageModel;
+use plakous_model::subscription_limit::{
+    SubscriptionInferenceScope, SubscriptionInferenceScopeHandle, SubscriptionInferenceScopeLease,
+    TurnScopedSubscriptionRequestGate,
 };
+use plakous_model::{
+    LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelError,
+    ModelErrorKind, ModelOperationRoot, ModelOperationScope, ModelPreparationContext,
+    ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall,
+    RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::{NativeModelResolutionError, NativeSubscriptionError, ResolvedProvider};
 
 struct TurnScopedNativeModel {
     inner: Arc<dyn LanguageModel>,
@@ -146,24 +158,30 @@ impl LanguageModel for TurnScopedNativeModel {
 pub(crate) fn wrap_turn_scoped_native_model(
     inner: Arc<dyn LanguageModel>,
 ) -> Arc<dyn LanguageModel> {
-    Arc::new(TurnScopedNativeModel {
+    turn_scoped(
         inner,
-        gate: Arc::new(TurnScopedSubscriptionRequestGate::new(
+        Arc::new(TurnScopedSubscriptionRequestGate::new(
             SubscriptionRequestLimits::new(1, 1, 8, 1_000_000, Some(Duration::from_secs(30)), 0)
                 .expect("turn-scoped test limits"),
             Arc::new(SystemSubscriptionGateClock::default()),
         )),
-    })
+    )
 }
 
+/// `inner` with every root's inference charged to its own scope of `gate`.
+pub(crate) fn turn_scoped(
+    inner: Arc<dyn LanguageModel>,
+    gate: Arc<TurnScopedSubscriptionRequestGate>,
+) -> Arc<dyn LanguageModel> {
+    Arc::new(TurnScopedNativeModel { inner, gate })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn apply_turn_scoped_provider_gate(
     mut resolved: ResolvedProvider,
     turn_gate: Arc<TurnScopedSubscriptionRequestGate>,
 ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-    let wrapped: Arc<dyn LanguageModel> = Arc::new(TurnScopedNativeModel {
-        inner: resolved.model.model(),
-        gate: turn_gate,
-    });
+    let wrapped = turn_scoped(resolved.model.model(), turn_gate);
     let configured = ConfiguredLanguageModel::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
         Arc::clone(&wrapped),

@@ -496,7 +496,7 @@ pub mod subscriptions {
     pub use crate::native_provider::NativeProvider;
     pub use plakous_model::subscription_limit::{
         InMemorySubscriptionRequestGate, SubscriptionGateClock, SubscriptionRequestGate,
-        SubscriptionRequestLimits,
+        SubscriptionRequestLimits, TurnScopedSubscriptionRequestGate,
     };
 
     #[cfg(all(
@@ -504,6 +504,11 @@ pub mod subscriptions {
         any(feature = "claude", feature = "codex", feature = "grok")
     ))]
     mod gateway_routes;
+    #[cfg(all(
+        feature = "gateway-client",
+        any(feature = "claude", feature = "codex", feature = "grok")
+    ))]
+    mod scope;
     #[cfg(all(feature = "gateway-client", feature = "claude"))]
     pub use gateway_routes::claude_with_gateway;
     #[cfg(all(feature = "gateway-client", feature = "codex"))]

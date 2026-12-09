@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use plakous_model::subscription_limit::SubscriptionRequestGate;
+use plakous_model::subscription_limit::TurnScopedSubscriptionRequestGate;
 use plakous_model::{
     Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, CredentialSelectionId,
     LanguageModel, ModelAdapterProfileId, ModelId, ProtocolId, ProviderAuthorityClassId,
@@ -189,14 +189,17 @@ async fn authority(
         .map_err(|_| GatewaySubscriptionError::Authority)
 }
 
+/// The configured route, every operation root charging its inference to
+/// its own scope of `request_gate`.
 fn configured(
     model: Arc<dyn LanguageModel>,
     configuration: CompiledProviderConfiguration,
     authority: RuntimeModelAuthority,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
 ) -> Result<ConfiguredLanguageModel> {
     ConfiguredLanguageModel::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
-        model,
+        super::scope::turn_scoped(model, request_gate),
         configuration,
         authority,
     )
@@ -205,7 +208,8 @@ fn configured(
 
 /// Configures `selected`, the enrolled Claude subscription route of
 /// [`gateway_route_selection`], for the gateway-held `account`: Messages
-/// dispatch over the gateway, every inference permit from `request_gate`.
+/// dispatch over the gateway, each turn's inference permits from its own
+/// scope of `request_gate`.
 ///
 /// # Errors
 /// Refuses a login whose gateway consent is not current, a login the
@@ -216,7 +220,7 @@ pub async fn claude_with_gateway(
     gateway: &GatewayCustody,
     clock: Arc<dyn Clock>,
     account: &str,
-    request_gate: Arc<dyn SubscriptionRequestGate>,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
     lineage: SessionLineage,
 ) -> Result<ConfiguredLanguageModel> {
@@ -245,7 +249,7 @@ pub async fn claude_with_gateway(
     let (model, authority, descriptor) =
         ClaudeNativeAuthManager::custodied(gateway.custodian().clone(), slot, acceptance, clock)
             .await?
-            .with_subscription_request_gate(request_gate)
+            .with_subscription_request_gate(request_gate.clone())
             .resolve_model_with_gateway(model, &gateway.transport(), lineage)
             .await?;
     let evidence = plakous_model::ProviderSemanticEvidence::new(
@@ -264,13 +268,13 @@ pub async fn claude_with_gateway(
         claude_oauth_beta_header(selected.route().requested_model().as_str()),
     )
     .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
-    configured(model, configuration, authority)
+    configured(model, configuration, authority, request_gate)
 }
 
 /// Configures `selected`, the catalog-admitted Codex subscription route of
 /// [`gateway_route_selection`], for the gateway-held `account`: Responses
-/// dispatch over the gateway, every catalog and inference permit from
-/// `request_gate`.
+/// dispatch over the gateway, every catalog permit from `request_gate` and
+/// each turn's inference permits from its own scope of it.
 ///
 /// # Errors
 /// Refuses a login whose gateway consent is not current, a login the
@@ -281,7 +285,7 @@ pub async fn codex_with_gateway(
     gateway: &GatewayCustody,
     clock: Arc<dyn Clock>,
     account: &str,
-    request_gate: Arc<dyn SubscriptionRequestGate>,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
 ) -> Result<ConfiguredLanguageModel> {
     use plakous_providers::openai::{
@@ -313,7 +317,7 @@ pub async fn codex_with_gateway(
         clock.clone(),
     )
     .await?
-    .with_subscription_request_gate(request_gate);
+    .with_subscription_request_gate(request_gate.clone());
     let resolver = CodexModelResolver::with_gateway(
         Arc::new(manager),
         &transport,
@@ -325,13 +329,13 @@ pub async fn codex_with_gateway(
     let authority = authority(&model, clock.as_ref()).await?;
     let configuration = compile_codex_subscription_configuration(selected, &authority, &evidence)
         .map_err(responses_configuration)?;
-    configured(model, configuration, authority)
+    configured(model, configuration, authority, request_gate)
 }
 
 /// Configures `selected`, the catalog-admitted SuperGrok subscription route
 /// of [`gateway_route_selection`], for the gateway-held `account`: Responses
-/// dispatch over the gateway, every catalog and inference permit from
-/// `request_gate`.
+/// dispatch over the gateway, every catalog permit from `request_gate` and
+/// each turn's inference permits from its own scope of it.
 ///
 /// # Errors
 /// Refuses a login whose gateway consent is not current, a login the
@@ -342,7 +346,7 @@ pub async fn grok_with_gateway(
     gateway: &GatewayCustody,
     clock: Arc<dyn Clock>,
     account: &str,
-    request_gate: Arc<dyn SubscriptionRequestGate>,
+    request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
 ) -> Result<ConfiguredLanguageModel> {
     use plakous_providers::xai::{
@@ -375,7 +379,7 @@ pub async fn grok_with_gateway(
         clock.clone(),
     )
     .await?
-    .with_subscription_request_gate(request_gate)?
+    .with_subscription_request_gate(request_gate.clone())?
     .resolve_model_with_gateway(
         selected.route().requested_model().as_str(),
         &transport,
@@ -386,5 +390,5 @@ pub async fn grok_with_gateway(
     let configuration =
         compile_supergrok_subscription_configuration(selected, &authority, &evidence)
             .map_err(responses_configuration)?;
-    configured(model, configuration, authority)
+    configured(model, configuration, authority, request_gate)
 }

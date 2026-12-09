@@ -26,6 +26,8 @@ use plakous_tools::{
 };
 use serde_json::json;
 
+use crate::prompt_impl::identity::ProductAgreementPack;
+
 #[derive(Debug)]
 struct FixedTool;
 
@@ -98,6 +100,7 @@ pub(crate) fn surface(presentation: CodingPresentation, names: &[&str]) -> Compi
         .collect::<Vec<_>>();
     let mut packs = standard_coding_packs_in_memory().expect("coding packs");
     packs.push(Arc::new(PassthroughPack::new(extensions.clone())) as Arc<dyn ToolPack>);
+    packs.push(Arc::new(ProductAgreementPack::new()));
     let mut builder = ToolRegistryBuilder::default();
     for name in &extensions {
         builder

@@ -137,7 +137,7 @@ fn admission_refuses_invalid_hosted_settings() {
     type InvalidCase = (&'static str, fn(&mut HostedSettings));
     let valid = settings();
     assert!(admit_hosted_settings(&valid).is_ok());
-    let cases: [InvalidCase; 12] = [
+    let cases: [InvalidCase; 13] = [
         ("allowed_domains", |s| {
             s.tools
                 .web_search_allowed_domains
@@ -168,6 +168,9 @@ fn admission_refuses_invalid_hosted_settings() {
         ("template", |s| {
             let lead = s.templates.get("lead").unwrap().clone();
             s.templates.insert("root".into(), lead);
+        }),
+        ("names an account", |s| {
+            s.templates.get_mut("lead").unwrap().account = "openai/work".into();
         }),
         ("principal", |s| s.principals.push("operator name".into())),
         ("principal", |s| {
@@ -363,5 +366,138 @@ fn admission_refuses_an_invalid_openai_compat_endpoint() {
         let mut settings = valid.clone();
         settings.openai_compat.as_mut().unwrap().base_url = base_url.into();
         assert!(admit_hosted_settings(&settings).is_ok(), "{base_url}");
+    }
+}
+
+fn bind_lead<'a>(
+    settings: &'a HostedSettings,
+    account: &str,
+) -> Result<LineSettings<'a>, HostedSettingsError> {
+    resolve_line(
+        settings,
+        &settings.templates["lead"],
+        account.parse().expect("account"),
+        "build",
+        None,
+        false,
+        CompositionSelection::Direct,
+        &[OptionalTool::ImageGen, OptionalTool::WebSearch],
+    )
+}
+
+/// A template names a provider kind; the session's bare or named account of
+/// that kind binds it, and a template naming an account is refused as such
+/// rather than as a route mismatch.
+#[test]
+fn a_kind_template_binds_bare_and_named_accounts_and_refuses_a_named_template() {
+    let settings = settings();
+    for account in ["openai", "openai/work"] {
+        let line = bind_lead(&settings, account).expect("kind template binds");
+        assert_eq!(line.account.as_str(), account);
+    }
+    assert_eq!(
+        bind_lead(&settings, "anthropic/work").unwrap_err(),
+        HostedSettingsError::RouteMismatch
+    );
+    let mut named = settings.clone();
+    named.templates.get_mut("lead").unwrap().account = "openai/work".into();
+    let HostedSettingsError::InvalidInput(message) = bind_lead(&named, "openai/work").unwrap_err()
+    else {
+        panic!("a named template account is invalid input");
+    };
+    assert!(
+        message.contains("name its provider kind `openai`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_codex_template_tier_reaches_the_line_and_other_routes_run_standard() {
+    let mut settings = settings();
+    let lead = settings.templates.get_mut("lead").unwrap();
+    lead.account = "codex".into();
+    lead.effort = Some("high".into());
+    lead.tools = Vec::new();
+    for (tier, expected) in [
+        (None, ProcessingTierDisposition::Standard),
+        (
+            Some("priority"),
+            ProcessingTierDisposition::ProviderNamed(
+                ProviderServiceTierId::new("priority").unwrap(),
+            ),
+        ),
+        (
+            Some("ultrafast"),
+            ProcessingTierDisposition::ProviderNamed(
+                ProviderServiceTierId::new("ultrafast").unwrap(),
+            ),
+        ),
+    ] {
+        settings.templates.get_mut("lead").unwrap().processing_tier = tier.map(str::to_owned);
+        let line = bind_lead(&settings, "codex/work").expect("codex line");
+        assert_eq!(line.processing_tier().unwrap(), expected, "{tier:?}");
+    }
+    settings.templates.get_mut("lead").unwrap().processing_tier = Some("flex".into());
+    assert!(bind_lead(&settings, "codex").is_err());
+    let api = self::settings();
+    let line = bind_lead(&api, "openai").expect("API line");
+    assert_eq!(
+        line.processing_tier().unwrap(),
+        ProcessingTierDisposition::Standard
+    );
+}
+
+#[test]
+fn the_template_compaction_trigger_overrides_the_home_trigger() {
+    let mut settings = settings();
+    for (home, template, expected) in [
+        (None, None, None),
+        (Some(80), None, Some(80)),
+        (Some(80), Some(60), Some(60)),
+        (None, Some(60), Some(60)),
+    ] {
+        settings.compaction_trigger_percent = home;
+        settings
+            .templates
+            .get_mut("lead")
+            .unwrap()
+            .compaction_trigger_percent = template;
+        let line = bind_lead(&settings, "openai").expect("line");
+        assert_eq!(line.compaction_trigger_percent, expected);
+    }
+}
+
+#[test]
+fn an_openrouter_template_keeps_its_selected_wire() {
+    let mut settings = settings();
+    let lead = settings.templates.get_mut("lead").unwrap();
+    lead.account = "openrouter".into();
+    lead.effort = None;
+    lead.tools = Vec::new();
+    for (selection, wire) in [
+        (
+            plakd_wire_types::ProtocolSelection::Auto,
+            ResolvedProtocol::Chat,
+        ),
+        (
+            plakd_wire_types::ProtocolSelection::Chat,
+            ResolvedProtocol::Chat,
+        ),
+        (
+            plakd_wire_types::ProtocolSelection::Responses,
+            ResolvedProtocol::Responses,
+        ),
+        (
+            plakd_wire_types::ProtocolSelection::Messages,
+            ResolvedProtocol::Messages,
+        ),
+    ] {
+        settings.templates.get_mut("lead").unwrap().protocol = selection;
+        let line = bind_lead(&settings, "openrouter").expect("openrouter line");
+        assert_eq!(line.protocol, wire, "{selection:?}");
+        assert!(matches!(
+            line.target,
+            TargetSelection::OpenRouter { wire: WireBinding { resolved, .. }, .. } if resolved == wire
+        ));
     }
 }

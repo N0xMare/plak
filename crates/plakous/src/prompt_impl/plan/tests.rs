@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use super::*;
-use crate::prompt_impl::identity::product_target_identity_block;
+use crate::prompt_impl::identity::{
+    PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS, PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER,
+    PLAK_PRODUCT_TOPOLOGY_AGREEMENTS, product_target_identity_block,
+};
 use crate::prompt_impl::surface_fixture::surface;
 use plakous_tools::CodingPresentation;
-
-/// The first line of the identity tail.
-const ENVIRONMENT_MARKER: &str = "Workspace root:";
 
 #[test]
 fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
@@ -38,6 +38,7 @@ fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
                 .iter()
                 .any(|name| name.as_str() == "apply_patch")
         );
+        assert!(gpt6.contains("Never sleep-poll.")); // No-wake paragraph stays intact.
         assert!(gpt6.contains(crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS));
         assert!(!gpt6.contains("Do not narrate tool calls"));
         assert!(!gpt6.contains("You may call independent presented tools together"));
@@ -107,7 +108,7 @@ fn marker_splice(
     } else {
         format!("{family_base}\n\n{identity}")
     };
-    match assembled.find(ENVIRONMENT_MARKER) {
+    match assembled.find(PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER) {
         Some(start) => format!("{composition_base}\n\n{}", &assembled[start..]),
         None => composition_base.to_owned(),
     }
@@ -233,10 +234,52 @@ fn a_direct_composition_keeps_the_family_base() {
     }
 }
 
-/// A PTC hub's `spawn_agent` is callable only inside a cell; the PTC base
-/// lists the name among the nested tools.
+/// A leaf earns no topology paragraph, and earned paragraphs keep
+/// topology-before-assignment order. The names are judged
+/// by `compile`, not by the plan.
 #[test]
-fn a_ptc_hub_lists_its_nested_tools() {
+fn contributions_are_earned_by_the_compiled_tool_names() {
+    let plan = |names: &[&str]| {
+        PromptPlan::new(
+            "",
+            PromptWorkspace::new(Path::new("/r"), Path::new("/r"), std::env::consts::OS),
+            "m",
+            Some("high"),
+            surface(CodingPresentation::Codex, names)
+                .contributions()
+                .to_vec(),
+        )
+    };
+    assert_eq!(
+        plan(&[]).contribution_ids(),
+        ["plak.agreements.process-codex-wait"]
+    );
+    assert_eq!(
+        plan(&["submit_result", "list_agents"]).contribution_ids(),
+        [
+            "plak.agreements.assignment",
+            "plak.agreements.process-codex-wait"
+        ]
+    );
+    assert_eq!(
+        plan(&["spawn_agent", "wait_agent", "submit_result"]).contribution_ids(),
+        [
+            "plak.agreements.topology",
+            "plak.agreements.child-wait",
+            "plak.agreements.assignment",
+            "plak.agreements.process-codex-wait",
+        ]
+    );
+    let hub = plan(&["spawn_agent", "wait_agent", "submit_result"]).assemble();
+    assert!(
+        hub.find(PLAK_PRODUCT_TOPOLOGY_AGREEMENTS) < hub.find(PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS)
+    );
+}
+
+/// A PTC hub's `spawn_agent` is callable only inside a cell; the surface
+/// still earns the topology paragraph and the PTC base lists the name.
+#[test]
+fn a_ptc_hub_earns_the_topology_paragraph_from_the_callable_surface() {
     let hub = surface(CodingPresentation::Claude, &["spawn_agent", "wait_agent"]);
     let assembled = target_instructions(
         "family base",
@@ -252,6 +295,8 @@ fn a_ptc_hub_lists_its_nested_tools() {
     );
     assert!(assembled.contains("Nested tools available inside cells:"));
     assert!(assembled.contains("spawn_agent, wait_agent."));
+    assert!(assembled.contains(PLAK_PRODUCT_TOPOLOGY_AGREEMENTS));
+    assert!(!assembled.contains(PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS));
 }
 
 /// Codex PTC compositions replace the Codex family base with the PTC harness

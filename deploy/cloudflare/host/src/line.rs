@@ -8,7 +8,8 @@ use std::sync::Arc;
 use js_sys::{Function, Promise};
 use std::num::{NonZeroU32, NonZeroU64};
 
-use plakd_core::hosted::account::{AccountRef, Vertical};
+use plakd_core::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
+use plakd_core::hosted::binding::ResolvedProtocol;
 use plakd_core::hosted::cloud::call_detail::{self, CanonicalRead};
 use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
 use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure};
@@ -27,7 +28,7 @@ use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_core::hosted::line_settings::OpenAiCompatRoute;
 use plakd_wire_types::HostedSettings;
-use plakous::agent::{AgentBuilder, AgentConfig, AgentRequestPolicy};
+use plakous::agent::{AgentBuilder, AgentRequestPolicy};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
 use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
@@ -36,11 +37,11 @@ use plakous::model::LineId;
 use plakous::model::{
     CachePolicy, CapabilityRequirement, Clock, ConfiguredLanguageModel, ConfiguredTool,
     GenerationLimits, LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition,
-    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
-    RetentionDisposition, SelectedProviderConfiguration, SessionLineage, ToolCallerDisposition,
-    ToolExecutionDisposition,
+    ParallelToolDisposition, ProcessingTierDisposition, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
+    ReasoningSummaryDisposition, RetentionDisposition, SelectedProviderConfiguration,
+    SessionLineage, ToolCallerDisposition, ToolExecutionDisposition,
 };
 use plakous::openai::{
     CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
@@ -55,8 +56,8 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    GatewaySubscriptionError, InMemorySubscriptionRequestGate, NativeProvider,
-    SubscriptionRequestGate, SubscriptionRequestLimits, gateway_route_selection,
+    GatewaySubscriptionError, NativeProvider, TurnScopedSubscriptionRequestGate,
+    gateway_route_selection,
 };
 use plakous::tools::{ToolPack as _, ToolRegistryBuilder, WorkspacePolicy};
 use plakous::xai::{
@@ -138,8 +139,6 @@ struct Host {
     /// The actor this host serves, for detached outbox flushes.
     actor: std::cell::OnceCell<std::rc::Weak<LineActor<Host>>>,
     runners: RunnerConfig,
-    /// The object's subscription request gate, across activations.
-    subscription_gate: Arc<dyn SubscriptionRequestGate>,
     /// The deployment's MCP servers and Code Mode, by template.
     tools: LineTools,
     /// No delivery failure is stored, as far as this activation knows.
@@ -217,7 +216,6 @@ impl LineHost for Host {
             configure(
                 &self.gateway_key,
                 self.runtime.clone(),
-                self.subscription_gate.clone(),
                 binding,
                 &settings,
                 &self.topology,
@@ -492,7 +490,6 @@ fn serve_history(
 async fn configure(
     gateway_key: &str,
     runtime: Arc<WorkerRuntime>,
-    subscription_gate: Arc<dyn SubscriptionRequestGate>,
     binding: &LineBinding,
     settings: &HostedSettings,
     topology: &TopologyPort,
@@ -624,12 +621,21 @@ async fn configure(
         })
         .collect();
     presented.sort_by(|left, right| left.definition().name().cmp(right.definition().name()));
+    // Each construction has its own subscription gate, as each native
+    // session resolution did: auth and catalog reads draw on it, and each
+    // root turn and compaction claims its own inference allowance from it.
+    let subscription_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
+        construct::subscription_request_limits().map_err(refused)?,
+        runtime.clone(),
+    ));
     let route = Route {
         gateway: &gateway,
         utc: utc.clone(),
         account: &account,
         model: &binding.model,
         effort: line.effort,
+        processing_tier: line.processing_tier().map_err(refused)?,
+        protocol: line.protocol,
         tools: presented,
         subscription_gate,
         lineage: if binding.spawned_child {
@@ -662,7 +668,17 @@ async fn configure(
         os.as_deref(),
     )
     .map_err(refused)?;
-    let effective = configured.configuration().effective().behavior();
+    let effective = configured.configuration().effective();
+    // Native subscription sessions capped each turn's observation budget
+    // from the route's admitted input ceiling.
+    let subscription_input_ceiling = account.vertical().capability().native_provider().map(|_| {
+        effective
+            .descriptor()
+            .context_contract()
+            .map_or(0, |contract| contract.capacity().rule().input_ceiling())
+    });
+    let config = construct::agent_config(settings, subscription_input_ceiling);
+    let effective = effective.behavior();
     let reasoning = match effective.reasoning_effort {
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
         ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
@@ -675,13 +691,14 @@ async fn configure(
         reasoning,
     )
     .with_context_admission_requirement(effective.context_evidence_requirement);
+    // The settings revision is pinned, so the trigger is fixed for the line.
+    let trigger = line.compaction_trigger_percent;
     // The tree enforces each topology call's grant; the line adds no policy.
     Ok(AgentBuilder::new(configured, registry, workspace)
         .tool_policy(Arc::new(plakous::tools::AlwaysAllowPolicy))
         .harness_plan(plan)
-        .config(
-            AgentConfig::default().with_max_model_rounds(usize::from(settings.max_model_rounds)),
-        )
+        .config(config)
+        .compaction_trigger_percent(Some(Arc::new(move || trigger)))
         .request_policy(policy)
         .runtime(runtime)
         .clock(utc))
@@ -694,8 +711,13 @@ struct Route<'a> {
     account: &'a AccountRef,
     model: &'a str,
     effort: Option<ReasoningEffort>,
+    /// The named Codex tier the template selected, else Standard.
+    processing_tier: ProcessingTierDisposition,
+    /// The wire the template resolved; `OpenRouter` alone selects among
+    /// several.
+    protocol: ResolvedProtocol,
     tools: Vec<ConfiguredTool>,
-    subscription_gate: Arc<dyn SubscriptionRequestGate>,
+    subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
     lineage: SessionLineage,
 }
 
@@ -925,25 +947,6 @@ fn credential_headers(kind: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// The per-activation subscription request allowances. The gate lives as
-/// long as the Line object, so its counts span every turn of the
-/// activation: sized for several root turns at the round ceiling, each round
-/// at most one full envelope of input, with the native turn's replay
-/// reserve. An exhausted gate refuses until the object is evicted.
-fn subscription_limits() -> Result<SubscriptionRequestLimits, JsError> {
-    const INFERENCE: u32 = 4_096;
-    const ROUND_INPUT_LIABILITY: u64 = 8_000_000;
-    SubscriptionRequestLimits::new(
-        64,
-        64,
-        INFERENCE,
-        u64::from(INFERENCE) * ROUND_INPUT_LIABILITY,
-        None,
-        64,
-    )
-    .map_err(js_error)
-}
-
 /// The provider behavior shared by the subscription routes: the template's
 /// effort, local tools only, no provider storage, the route's own
 /// integration contract as retention, and the dialect choices of `shape`.
@@ -951,6 +954,7 @@ fn subscription_selection(
     provider: NativeProvider,
     model: &str,
     effort: Option<ReasoningEffort>,
+    processing_tier: ProcessingTierDisposition,
     tools: Vec<ConfiguredTool>,
     SubscriptionShape {
         summary,
@@ -975,6 +979,7 @@ fn subscription_selection(
     Ok(SelectedProviderConfiguration::new(
         route,
         ProviderBehaviorConfiguration {
+            processing_tier,
             reasoning_effort: effort_disposition(effort),
             reasoning_summary: summary,
             reasoning_include: include,
@@ -1007,9 +1012,11 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         account,
         model,
         effort,
+        processing_tier,
         tools,
         subscription_gate,
         lineage,
+        ..
     } = route;
     let output = NonZeroU32::new(plakous::anthropic::claude_max_output_tokens(model))
         .ok_or_else(|| host_error("model has no output limit"))?;
@@ -1017,6 +1024,7 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         NativeProvider::Claude,
         model,
         effort,
+        processing_tier,
         tools,
         SubscriptionShape {
             summary: ReasoningSummaryDisposition::Omit,
@@ -1049,6 +1057,7 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         account,
         model,
         effort,
+        processing_tier,
         tools,
         subscription_gate,
         ..
@@ -1058,6 +1067,7 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
             NativeProvider::Codex,
             model,
             effort,
+            processing_tier.clone(),
             tools,
             SubscriptionShape {
                 summary: if effort.is_some() {
@@ -1114,6 +1124,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         account,
         model,
         effort,
+        processing_tier,
         tools,
         subscription_gate,
         ..
@@ -1126,6 +1137,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         NativeProvider::Xai,
         model,
         effort,
+        processing_tier,
         tools,
         SubscriptionShape {
             summary: ReasoningSummaryDisposition::Concise,
@@ -1146,15 +1158,21 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     .await?)
 }
 
-/// `OpenRouter` Chat with strict retention for a discovered model, bounded by
-/// the route's reported output and input limits.
+/// `OpenRouter` on the template's wire (Chat, Responses or Messages) with
+/// strict retention for a discovered model, bounded by the route's reported
+/// output and input limits for that wire.
 async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+    use plakous::openrouter::{
+        OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
+        OPENROUTER_RESPONSES_PROTOCOL_ID,
+    };
     let Route {
         gateway,
         utc,
         account,
         model,
         effort,
+        protocol,
         tools,
         ..
     } = route;
@@ -1176,27 +1194,51 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
     )?;
     let evidence = router.discover_exact(model).await?;
     let context = evidence.context_length();
-    let reasoning = effort.is_some();
-    let protocol = plakous::openrouter::OPENROUTER_CHAT_PROTOCOL_ID;
-    let output = evidence.gateway_output_bound(protocol, reasoning)?;
-    let input = evidence.gateway_maximum_projected_input(protocol, reasoning, output)?;
+    // Chat sends an explicit reasoning disable to a model that reasons by
+    // default, so its bounds are read with reasoning on the wire.
+    let disables_reasoning = protocol == ResolvedProtocol::Chat
+        && effort.is_none()
+        && evidence
+            .reasoning()
+            .is_some_and(|reasoning| reasoning.default_enabled() && !reasoning.mandatory());
+    let reasoning = effort.is_some() || disables_reasoning;
+    let protocol_id = match protocol {
+        ResolvedProtocol::Chat => OPENROUTER_CHAT_PROTOCOL_ID,
+        ResolvedProtocol::Responses => OPENROUTER_RESPONSES_PROTOCOL_ID,
+        ResolvedProtocol::Messages => OPENROUTER_MESSAGES_PROTOCOL_ID,
+    };
+    let output = evidence.gateway_output_bound(protocol_id, reasoning)?;
+    let input = evidence.gateway_maximum_projected_input(protocol_id, reasoning, output)?;
+    let wire = construct::openrouter_wire(protocol, effort.is_some());
     let behavior = ProviderBehaviorConfiguration {
         reasoning_effort: effort_disposition(effort),
-        replay: ReplayDisposition::DropUnreplayableReasoning,
+        replay: wire.replay,
         ..ProviderBehaviorConfiguration::stateless_local_tools(
             tools,
             OutputBoundDisposition::DerivedFromRoute(output),
             RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new("openrouter.chat.dynamic-v1")?,
-                revision: ProviderProfileRevisionId::new("openrouter-chat-retention-v1")?,
+                profile: ModelAdapterProfileId::new(wire.profile)?,
+                revision: ProviderProfileRevisionId::new(wire.revision)?,
             },
         )
     };
-    Ok(router.configured_gateway_managed_behavior(
-        evidence,
-        router.custom_context_contract(context, input)?,
-        behavior,
-    )?)
+    Ok(match protocol {
+        ResolvedProtocol::Chat => router.configured_gateway_managed_behavior(
+            evidence,
+            router.custom_context_contract(context, input)?,
+            behavior,
+        )?,
+        ResolvedProtocol::Responses => router.configured_responses_gateway_managed_behavior(
+            evidence,
+            router.custom_responses_context_contract(context, input)?,
+            behavior,
+        )?,
+        ResolvedProtocol::Messages => router.configured_messages_gateway_managed_behavior(
+            evidence,
+            router.custom_messages_context_contract(context, input)?,
+            behavior,
+        )?,
+    })
 }
 
 /// Chat Completions on the home's operator-configured compatible server
@@ -1238,23 +1280,6 @@ async fn openai_compat(
         tools,
         LocalDurabilityDisposition::DurableRequired,
     )?)
-}
-
-/// The object's subscription request gate: every catalog read, refresh and
-/// inference dispatch of a subscription route. The object keeps one for its
-/// in-memory lifetime, so its allowances span released activations.
-#[wasm_bindgen]
-pub struct LineGate(Arc<dyn SubscriptionRequestGate>);
-
-#[wasm_bindgen]
-impl LineGate {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Result<LineGate, JsError> {
-        Ok(Self(Arc::new(InMemorySubscriptionRequestGate::new(
-            subscription_limits()?,
-            WorkerRuntime::new(),
-        ))))
-    }
 }
 
 /// One admitted Line object activation.
@@ -1301,7 +1326,6 @@ impl LineObject {
         id: String,
         gateway_key: String,
         runners: RunnerOptions,
-        gate: &LineGate,
         tools: LineTools,
     ) -> Result<LineAdmission, JsError> {
         crate::install_panic_hook();
@@ -1348,7 +1372,6 @@ impl LineObject {
             history,
             actor: std::cell::OnceCell::new(),
             runners: RunnerConfig::parse(&runners.home, &runners.key, &runners.runners),
-            subscription_gate: gate.0.clone(),
             tools,
             deliveries_settled: std::cell::Cell::new(false),
         };
