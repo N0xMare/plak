@@ -112,7 +112,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             )
 
         for fixture, owner, features in (
-            ("plakous-agent", "plakous", ()),
+            ("plakous-agent", "plakous", ("coding-tools",)),
             ("plakous-tools", "plakous-runner", ()),
             ("plakous-providers", "plakous", ("test-support", "store")),
             ("plakous-tools", "plakous", ()),

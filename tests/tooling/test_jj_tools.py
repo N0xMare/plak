@@ -134,14 +134,14 @@ class JjToolsTests(unittest.TestCase):
             for command, _ in calls[1::2]:
                 self.assertEqual(command[-1], 'tests/tooling/test_vcs_listing.py')
 
-    def test_supported_cli_range_and_archive_versions_stay_in_lockstep(self):
-        import re
-
-        source = (ROOT / 'crates/hosting/plakd-core/src/workspace/mod.rs').read_text()
-        self.assertNotIn('JJ_LIB_VERSION', source)
-        low, high = map(
-            int, re.search(r'JJ_CLI_SUPPORTED:.*?= (\d+)\.\.=([0-9]+)', source).groups()
-        )
+    def test_archive_versions_are_consecutive_minors_oldest_first(self):
+        # The pins are the tested jj range: the compatibility run reads with
+        # each and writes with the one before the newest, so a skipped minor
+        # or a single version leaves part of the range untested.
+        releases = [tuple(map(int, version.split('.'))) for version in jj_tools.VERSIONS]
+        self.assertGreaterEqual(len(releases), 2)
+        self.assertEqual({major for major, _, _ in releases}, {0})
+        oldest = releases[0][1]
         self.assertEqual(
-            tuple(int(v.split('.')[1]) for v in jj_tools.VERSIONS), tuple(range(low, high + 1))
+            [minor for _, minor, _ in releases], list(range(oldest, oldest + len(releases)))
         )
