@@ -536,9 +536,12 @@ pub fn call_detail(attachment: AttachmentId, seq: u64, answer: &str) -> Result<S
         limit /= 2;
         if limit < MIN_CALL_DETAIL_SIDE_BYTES {
             withdraw(&mut detail, "call detail is too large to send");
-        } else {
-            clip_detail(&mut detail, limit);
+            let frame = event(attachment, seq, SessionObservation::CallDetail(detail))?;
+            return (frame.len() <= MAX_CALL_DETAIL_FRAME_BYTES)
+                .then_some(frame)
+                .ok_or_else(invalid);
         }
+        clip_detail(&mut detail, limit);
     }
 }
 
@@ -960,5 +963,16 @@ mod tests {
             body["observation"]["body"]["outcome"]["detail"]["output_truncated"],
             true
         );
+        // An oversized client identifier cannot fit even after withdrawal and
+        // must fail boundedly instead of looping.
+        let oversized = json!({
+            "session_id": "s",
+            "call_id": "x".repeat(MAX_CALL_DETAIL_FRAME_BYTES + 1),
+            "agent_id": null,
+            "target": null,
+            "canonical": null
+        })
+        .to_string();
+        assert!(call_detail(4, 12, &oversized).is_err());
     }
 }

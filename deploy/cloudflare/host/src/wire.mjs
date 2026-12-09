@@ -893,6 +893,10 @@ export class WireSockets {
                 break;
             case "call_detail": {
                 if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                if (op.call_id.length > 128 || (op.agent_id?.length ?? 0) > 128) {
+                    reply("malformed");
+                    break;
+                }
                 if (this.activation.find_session_tree(op.session_id) !== attached.tree_id) {
                     reply("unknown_session");
                     break;
