@@ -2,6 +2,10 @@
 //!
 //! [`JobOutputRoot::open`] refuses, so no root exists, no service binds one,
 //! and every query over the binding finds nothing.
+#![expect(
+    clippy::unused_self,
+    reason = "the stubs keep the unix job-output signatures their shared callers use"
+)]
 
 use std::path::Path;
 use std::time::SystemTime;
@@ -36,7 +40,7 @@ impl JobOutputRoot {
 
     /// The root's absolute path. No root exists on this target.
     #[must_use]
-    pub fn path(&self) -> &str {
+    pub fn path(&self) -> &'static str {
         ""
     }
 

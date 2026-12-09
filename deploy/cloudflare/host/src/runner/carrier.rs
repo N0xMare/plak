@@ -99,6 +99,11 @@ impl TimeProvider for Clock {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the wall clock is a nonnegative millisecond count"
+)]
 fn wall() -> Duration {
     Duration::from_millis(js_sys::Date::now() as u64)
 }

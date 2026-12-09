@@ -173,6 +173,10 @@ impl JoinedProcessSessions {
         Ok(service)
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::unused_self, reason = "no runner arm exists on wasm32")
+    )]
     pub(super) fn runner_arm(&self) -> Option<&Arc<RunnerArm>> {
         #[cfg(target_arch = "wasm32")]
         return None;

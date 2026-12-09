@@ -78,6 +78,10 @@ impl TreeBinding {
 
     /// Where a call-detail request reads `call_id`, as JSON; `null` when the
     /// tree is gone.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
     pub fn call_target(&self, agent: Option<String>, call_id: &str) -> Result<String, JsError> {
         encode(self.current()?.call_target(agent.as_deref(), call_id)?)
     }

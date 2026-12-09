@@ -156,7 +156,7 @@ impl Sql for Connection {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(in super::super) enum SqlError {
     NoRows,
     Shape,
@@ -228,7 +228,7 @@ impl Rows<'_> {
             .map_err(|_| SqlError::Shape)?;
         self.current.cells = row
             .iter()
-            .map(CellValue::decode)
+            .map(|value| CellValue::decode(&value))
             .collect::<Result<_, _>>()?;
         Ok(Some(&self.current))
     }
@@ -270,7 +270,7 @@ pub(in super::super) enum CellValue {
 }
 
 impl CellValue {
-    fn decode(value: JsValue) -> Result<Self, SqlError> {
+    fn decode(value: &JsValue) -> Result<Self, SqlError> {
         if value.is_null() {
             Ok(Self::Null)
         } else if let Some(value) = value.as_string() {
@@ -281,7 +281,7 @@ impl CellValue {
             require_cell_limit(bytes.length() as usize)?;
             Ok(Self::Blob(bytes.to_vec()))
         } else {
-            integer(&value).map(Self::Integer)
+            integer(value).map(Self::Integer)
         }
     }
 }

@@ -23,6 +23,10 @@ fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     Some(plakous::openai::OPENAI_API_HOSTED_RETRIEVAL)
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "route registry uses the same optional signature for every route"
+)]
 #[cfg(target_arch = "wasm32")]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     Some(plakous::hosted_retrieval::OPENAI_API_HOSTED_RETRIEVAL)

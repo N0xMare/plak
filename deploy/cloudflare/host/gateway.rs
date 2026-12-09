@@ -139,6 +139,11 @@ async fn respond(
         .map_err(|_| failed())?
         .dyn_into::<Array>()
         .map_err(|_| failed())?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an HTTP status saturates into u16; the transport admits only valid ones"
+    )]
     let status = head.get(0).as_f64().ok_or_else(failed)? as u16;
     let fields = head.get(1).dyn_into::<Array>().map_err(|_| failed())?;
     let mut headers = Vec::new();

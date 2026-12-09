@@ -516,7 +516,7 @@ impl JoinedProcessSessions {
                     let _ = Self { inner }.join(id);
                 }
                 // Closing the spool ends the file; consumption marks it later.
-                drop(lock(&shared).spool.take());
+                lock(&shared).spool = None;
             })
             .map(drop)
             .map_err(|_| resource_error("job monitor could not start").with_proven_no_effect(false))

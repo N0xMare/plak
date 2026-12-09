@@ -61,6 +61,10 @@ impl HomeTreeRequest {
         })
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
     pub fn submit(
         identity: &str,
         request: &str,
@@ -386,6 +390,10 @@ impl HomeActivation {
         Ok(wire::blob_refused(id, reason)?)
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
     pub fn rename_session(
         &self,
         session: &str,

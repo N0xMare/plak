@@ -749,6 +749,10 @@ pub fn visual_read(environment: &ExecutionEnvironment) -> Option<&VisualReadSess
 
 /// Refuses blocking tool work on a host without tool authority.
 #[cfg(target_arch = "wasm32")]
+#[expect(
+    clippy::unused_async,
+    reason = "keeps the native async signature callers await"
+)]
 pub async fn join_blocking<T: Send + 'static>(
     _: &CancellationToken,
     _: impl FnOnce() -> T + Send + 'static,

@@ -32,7 +32,14 @@ use plakous::api_key::CredentialProviderTag;
 use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::model::LineId;
-use plakous::model::*;
+use plakous::model::{
+    CachePolicy, CapabilityRequirement, Clock, ConfiguredLanguageModel, ConfiguredTool,
+    GenerationLimits, ModelAdapterProfileId, OutputBoundDisposition, ParallelToolDisposition,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
+    ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
+    ReasoningSummaryDisposition, ReplayDisposition, RetentionDisposition,
+    SelectedProviderConfiguration, SessionLineage, ToolCallerDisposition, ToolExecutionDisposition,
+};
 use plakous::openai::{
     CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
     OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts,
@@ -160,6 +167,10 @@ impl Host {
     /// The exact settings revision the line's tree was created under, read
     /// from Home. Home keeps revisions pinned by live trees.
     async fn settings(&self, revision: u64) -> Result<HostedSettings, ConfigureFailure> {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "JavaScript numbers carry these integers exactly below 2^53"
+        )]
         let promise = self
             .platform
             .settings_at(revision as f64)
@@ -182,6 +193,10 @@ impl LineHost for Host {
         &self.database
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a millisecond timestamp fits i64"
+    )]
     fn now_ms(&self) -> i64 {
         js_sys::Date::now() as i64
     }
@@ -299,6 +314,10 @@ impl LineHost for Host {
     ) -> LocalFuture<'a, Result<Vec<Delivery>, HostError>> {
         Box::pin(async move {
             let batch = serde_json::to_string(batch)?;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "JavaScript numbers carry these integers exactly below 2^53"
+            )]
             let promise = self
                 .platform
                 .deliver(dst, &batch, ack as f64)
@@ -318,6 +337,10 @@ impl LineHost for Host {
         }
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "JavaScript numbers carry these integers exactly below 2^53"
+    )]
     fn alarm(&self, at: Option<i64>) {
         self.platform.alarm(at.map(|at| at as f64));
     }
@@ -486,7 +509,6 @@ async fn configure(
         Vertical::OpenAi if OpenAiPlatformModelFacts::from_model_id(&binding.model).is_none() => {
             return Err(refused("model is not a reviewed OpenAI Platform model"));
         }
-        Vertical::OpenAi | Vertical::OpenRouter => None,
         Vertical::Anthropic => Some(
             AnthropicApiModel::bundled(&binding.model)
                 .map_err(|_| refused("model is not a reviewed Anthropic API model"))?
@@ -507,10 +529,15 @@ async fn configure(
         Vertical::Grok if plakous::xai::grok_max_output_tokens(&binding.model).is_none() => {
             return Err(refused("model is not an enrolled Grok subscription model"));
         }
-        // The subscription catalog, read through the gateway, admits the
-        // model and its efforts when the route configures.
-        Vertical::Claude | Vertical::Codex | Vertical::Grok => None,
-        _ => return Err(refused("this account's route is not hosted yet")),
+        // OpenAI Platform and OpenRouter name no efforts here; the
+        // subscription catalog, read through the gateway, admits the model and
+        // its efforts when the route configures.
+        Vertical::OpenAi
+        | Vertical::OpenRouter
+        | Vertical::Claude
+        | Vertical::Codex
+        | Vertical::Grok => None,
+        Vertical::OpenAiCompat => return Err(refused("this account's route is not hosted yet")),
     };
     let line = construct::resolve(settings, binding, account.clone()).map_err(refused)?;
     if let Some(efforts) = efforts
@@ -674,7 +701,7 @@ fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposi
     )
 }
 
-/// OpenAI Platform Responses for a reviewed model, stateless and without
+/// `OpenAI` Platform Responses for a reviewed model, stateless and without
 /// provider storage, bounded by the model's own output limit.
 async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let Route {
@@ -1114,7 +1141,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     .await?)
 }
 
-/// OpenRouter Chat with strict retention for a discovered model, bounded by
+/// `OpenRouter` Chat with strict retention for a discovered model, bounded by
 /// the route's reported output and input limits.
 async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let Route {
@@ -1218,6 +1245,10 @@ impl LineObject {
     /// Admits the activation (one generation advance and the drive timer),
     /// then takes the session store over. Call once inside
     /// `blockConcurrencyWhile`, before any RPC.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen passes exported arguments by value"
+    )]
     pub fn admit(
         sql: Function,
         platform: LinePlatform,
@@ -1233,6 +1264,10 @@ impl LineObject {
             return Err(JsError::new("GATEWAY_KEY is not configured"));
         }
         let database = DoDatabase::new(sql.clone()).map_err(js_error)?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a millisecond timestamp fits i64"
+        )]
         let now = js_sys::Date::now() as i64;
         let admitted = database.transaction(|tx| line::admit(tx, id, now));
         let object = match admitted {
@@ -1289,6 +1324,7 @@ impl LineObject {
 
     /// The admitted line storage revision.
     #[wasm_bindgen(getter)]
+    #[expect(clippy::unused_self, reason = "a wasm_bindgen getter takes self")]
     pub fn revision(&self) -> u64 {
         line::LINE_STORE_REVISION
     }
@@ -1309,6 +1345,10 @@ impl LineObject {
     /// is driven in the background.
     pub fn receive(&self, envelope: &str, ack: f64) -> Result<String, JsError> {
         let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "JavaScript numbers carry these integers exactly below 2^53"
+        )]
         let delivery = self
             .actor
             .receive(&envelope, ack as i64)
@@ -1317,6 +1357,10 @@ impl LineObject {
     }
 
     /// Prunes receipts at the sender's committed watermark.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "JavaScript numbers carry these integers exactly below 2^53"
+    )]
     pub fn prune(&self, src: &str, ack: f64) -> Result<(), JsError> {
         self.actor.prune(src, ack as i64).map_err(js_error)?;
         let actor = self.actor.clone();

@@ -121,15 +121,18 @@ impl JoinedProcessSessions {
                 .filter(|next| u32::try_from(*next).is_ok())?;
             number
         };
-        let (mut writer, file) = {
-            let mut outputs = lock(&self.inner.outputs);
-            let outputs = outputs.as_mut()?;
-            let writer = outputs.create(number).ok()?;
-            let file = outputs.file(number)?;
-            (writer, file)
+        // The writer closes its file at the end of this block, before release.
+        let file = {
+            let (mut writer, file) = {
+                let mut outputs = lock(&self.inner.outputs);
+                let outputs = outputs.as_mut()?;
+                let writer = outputs.create(number).ok()?;
+                let file = outputs.file(number)?;
+                (writer, file)
+            };
+            writer.append(bytes);
+            file
         };
-        writer.append(bytes);
-        drop(writer);
         self.release_job_outputs(vec![number]);
         Some(file)
     }
@@ -138,6 +141,10 @@ impl JoinedProcessSessions {
     /// pool when a runtime is present (inline otherwise), never under the
     /// outputs lock; the lock is retaken only to forget deleted files.
     #[cfg(target_arch = "wasm32")]
+    #[expect(
+        clippy::unused_self,
+        reason = "mirrors the native signature; no files exist here"
+    )]
     pub(super) fn release_job_outputs(&self, _: Vec<u32>) {}
 
     #[cfg(not(target_arch = "wasm32"))]

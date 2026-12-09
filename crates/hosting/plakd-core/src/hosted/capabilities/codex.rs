@@ -19,6 +19,10 @@ fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     NativeProvider::Codex.hosted_retrieval()
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "route registry uses the same optional signature for every route"
+)]
 #[cfg(target_arch = "wasm32")]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
     Some(plakous::hosted_retrieval::CODEX_HOSTED_RETRIEVAL)

@@ -25,7 +25,7 @@ impl DoDatabase {
     /// For ("transaction", callback) it uses storage.transactionSync and
     /// throws on a false Rust result; it returns true only on commit.
     /// It takes ("run" or "select", statement, bindings) inside that callback,
-    /// returning changes() or an iterable of raw positional rows respectively,
+    /// returning `changes()` or an iterable of raw positional rows respectively,
     /// and ("query", statement, max rows), returning the JSON of a
     /// [`QueryOutcome`].
     pub(crate) fn new(host: Function) -> Result<Self, Error> {
@@ -77,7 +77,7 @@ impl Database for DoDatabase {
                 &JsValue::from_str("transaction"),
                 callback.as_js_value(),
             )
-            .map_err(js_sql_error)
+            .map_err(|error| js_sql_error(&error))
         };
         match result {
             Some(Ok(value))
@@ -116,7 +116,7 @@ impl DoTransaction<'_> {
                 &JsValue::from_str(&statement),
                 args.as_ref(),
             )
-            .map_err(js_sql_error)
+            .map_err(|error| js_sql_error(&error))
     }
 }
 
@@ -130,7 +130,11 @@ impl Sql for DoTransaction<'_> {
         if !(0.0..=f64::from(u32::MAX)).contains(&changed) {
             return Err(Error::Shape);
         }
-        #[expect(clippy::cast_sign_loss, reason = "checked nonnegative integer")]
+        #[expect(
+            clippy::cast_sign_loss,
+            clippy::cast_possible_truncation,
+            reason = "checked nonnegative integer within u32"
+        )]
         Ok(changed as usize)
     }
 
@@ -138,6 +142,7 @@ impl Sql for DoTransaction<'_> {
         if statement.len() > STATEMENT_LIMIT {
             return Err(Error::Limit);
         }
+        #[expect(clippy::cast_precision_loss, reason = "a row bound is far below 2^53")]
         let reply = self
             .0
             .call3(
@@ -146,7 +151,7 @@ impl Sql for DoTransaction<'_> {
                 &JsValue::from_str(statement),
                 &JsValue::from_f64(max_rows as f64),
             )
-            .map_err(js_sql_error)?
+            .map_err(|error| js_sql_error(&error))?
             .as_string()
             .ok_or(Error::Shape)?;
         serde_json::from_str(&reply).map_err(|_| Error::Shape)
@@ -160,20 +165,24 @@ impl Sql for DoTransaction<'_> {
     ) -> Result<(), Error> {
         let rows = self.call("select", statement, binds)?;
         for row in js_sys::try_iter(&rows)
-            .map_err(js_sql_error)?
+            .map_err(|error| js_sql_error(&error))?
             .ok_or(Error::Shape)?
         {
             let row: Array = row
-                .map_err(js_sql_error)?
+                .map_err(|error| js_sql_error(&error))?
                 .dyn_into()
                 .map_err(|_| Error::Shape)?;
-            visit(&Row::new(row.iter().map(cell).collect::<Result<_, _>>()?))?;
+            visit(&Row::new(
+                row.iter()
+                    .map(|value| cell(&value))
+                    .collect::<Result<_, _>>()?,
+            ))?;
         }
         Ok(())
     }
 }
 
-fn cell(value: JsValue) -> Result<Cell, Error> {
+fn cell(value: &JsValue) -> Result<Cell, Error> {
     if value.is_null() {
         Ok(Cell::Null)
     } else if let Some(value) = value.as_string() {
@@ -189,9 +198,9 @@ fn cell(value: JsValue) -> Result<Cell, Error> {
     }
 }
 
-fn js_sql_error(value: JsValue) -> Error {
+fn js_sql_error(value: &JsValue) -> Error {
     let property = |name| {
-        js_sys::Reflect::get(&value, &JsValue::from_str(name))
+        js_sys::Reflect::get(value, &JsValue::from_str(name))
             .ok()
             .and_then(|value| value.as_string())
     };

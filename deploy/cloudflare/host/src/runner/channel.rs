@@ -250,9 +250,19 @@ impl RunnerHost for RelayHost {
         use ring::rand::SecureRandom as _;
         let mut bytes = [0_u8; 8];
         if ring::rand::SystemRandom::new().fill(&mut bytes).is_err() {
-            bytes = (js_sys::Date::now() as u64).to_be_bytes();
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the wall clock is a nonnegative millisecond count"
+            )]
+            let now = js_sys::Date::now() as u64;
+            bytes = now.to_be_bytes();
         }
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        bytes.iter().fold(String::new(), |mut out, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
     }
 }
 
