@@ -8,6 +8,10 @@ const revisionTag = /^"(0|[1-9][0-9]{0,19})"$/;
 const ticketId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const serviceWorkerPath = "/service-worker.js";
 const gatewayStatusPath = "/api/gateway/status";
+const gatewayAccountsPath = "/api/gateway/accounts";
+const gatewayAccountPrefix = "/api/gateway/account/";
+// The gateway's account grammar: a provider and an optional named account.
+const gatewayAccountPath = /^\/api\/gateway\/account\/([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,31})?)$/;
 const settingsPath = "/api/settings";
 const runnersStatusPath = "/api/runners/status";
 const killSwitch = `self.addEventListener('install', () => self.skipWaiting());
@@ -182,15 +186,26 @@ async function serveAdmin(request, env, identity, url) {
     return secureResponse(reply);
 }
 
+// Home's JSON reply keeps only its type; any status it may not answer is a 503.
+function jsonReply(reply, head, ...statuses) {
+    if (!(reply instanceof Response)) return stubStatus(reply);
+    if (!statuses.includes(reply.status)) return refuse("home", 503);
+    return secureResponse(reply, head, new Headers({ "content-type": "application/json" }));
+}
+
 // Home answers 200 or a degraded 503, both with a JSON status body.
 async function serveGatewayStatus(env, identity, method) {
     const reply = method === "POST"
         ? await home(env).refreshGatewayStatus(identity)
         : await home(env).gatewayStatus(identity);
-    if (!(reply instanceof Response)) return stubStatus(reply);
-    if (reply.status !== 200 && reply.status !== 503) return refuse("home", 503);
-    const headers = new Headers({ "content-type": "application/json" });
-    return secureResponse(reply, method === "HEAD", headers);
+    return jsonReply(reply, method === "HEAD", 200, 503);
+}
+
+// One account: `POST` is that account's explicit refresh. An account the
+// gateway does not custody answers 404, also with a JSON body.
+async function serveGatewayAccount(env, identity, account, method) {
+    const reply = await home(env).gatewayAccount(identity, account, method === "POST");
+    return jsonReply(reply, method === "HEAD", 200, 404, 503);
 }
 
 // Home's reply keeps only its JSON type and CAS tag; a refusal has no body.
@@ -215,10 +230,7 @@ async function serveSettings(request, env, identity) {
 }
 
 async function serveRunnersStatus(env, identity, head) {
-    const reply = await home(env).runnersStatus(identity);
-    if (!(reply instanceof Response)) return stubStatus(reply);
-    if (reply.status !== 200) return refuse("home", 503);
-    return secureResponse(reply, head, new Headers({ "content-type": "application/json" }));
+    return jsonReply(await home(env).runnersStatus(identity), head, 200);
 }
 
 async function serveWire(env, identity) {
@@ -246,14 +258,16 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
         const upgrade = request.headers.get("upgrade");
         const admin = path === "/admin" || path.startsWith("/admin/");
         if (!auth.configured(env, admin)) return refuse("config", 503);
-        // Only browser settings (PUT) and gateway status refresh (POST) mutate outside /admin.
+        // Only browser settings (PUT) and a gateway refresh (POST) mutate outside /admin.
         const settings = path === settingsPath;
         const gatewayStatus = path === gatewayStatusPath;
-        if (!admin && method !== "GET" && method !== "HEAD"
-            && !(settings && method === "PUT")
-            && !(gatewayStatus && method === "POST")) {
-            return status(405, settings ? "GET, HEAD, PUT" : gatewayStatus ? "GET, HEAD, POST" : "GET, HEAD");
+        const gatewayAccount = gatewayAccountPath.exec(path)?.[1];
+        const write = settings ? "PUT" : gatewayStatus || gatewayAccount ? "POST" : null;
+        if (!admin && method !== "GET" && method !== "HEAD" && method !== write) {
+            return status(405, write ? "GET, HEAD, " + write : "GET, HEAD");
         }
+        const api = settings || gatewayStatus || path === gatewayAccountsPath
+            || path.startsWith(gatewayAccountPrefix) || path === runnersStatusPath;
         const origin = request.headers.get("origin");
         const host = request.headers.get("host");
         if (!auth.transport(url, env) || (host !== null && host.toLowerCase() !== url.host)) return refuse("origin");
@@ -265,7 +279,7 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
                 || (path === "/wire" && upgrade === null)
                 // A write must come from the app itself: Origin is required.
                 || ((method === "PUT" || method === "POST") && origin !== env.WEB_ORIGIN)
-                || ((settings || gatewayStatus || path === runnersStatusPath) && query)) return refuse("origin");
+                || (api && query)) return refuse("origin");
 
         category = "assertion";
         const identity = await auth.identify(request, env, admin, fetchKeys);
@@ -276,6 +290,16 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
         if (gatewayStatus) {
             category = "home";
             return await serveGatewayStatus(env, identity, method);
+        }
+        if (path === gatewayAccountsPath) {
+            category = "home";
+            return jsonReply(await home(env).gatewayAccounts(identity), method === "HEAD", 200, 503);
+        }
+        if (path.startsWith(gatewayAccountPrefix)) {
+            // Outside the account grammar there is no such account, and no asset either.
+            if (!gatewayAccount) return status(404);
+            category = "home";
+            return await serveGatewayAccount(env, identity, gatewayAccount, method);
         }
         if (settings) {
             category = "home";

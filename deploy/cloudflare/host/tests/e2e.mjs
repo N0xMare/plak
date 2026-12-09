@@ -4,7 +4,7 @@
 // spawns a child that submits, mails it, and waits for it.
 import { Home, Tree as WorkerTree, Line as WorkerLine } from "./worker.mjs";
 import { objectStub } from "./adapters.mjs";
-import { readGatewayStatus } from "./gateway.mjs";
+import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "./gateway.mjs";
 import { runnerPresence } from "./src/home.mjs";
 
 export { Home };
@@ -336,6 +336,198 @@ async function gatewayStatus(env, home) {
     console.log("e2e: gateway status " + JSON.stringify(status));
 }
 
+const LEAKS = ["offline-e2e-gateway", "plak-gateway-key", "fixture-not-a-token", "account_binding",
+    "credential_authority", "wire_identity", "fingerprint", "env_var", "repair", "account_email", "plan_label",
+    "secret-", "generation", "fixture.profile", "instance"];
+
+// The fast account list and the per-account read: one account's slow provider
+// or token refresh never delays another's row, and each reply is the same
+// non-secret projection as the status read.
+async function gatewayAccounts(env, home) {
+    const stranger = { principal: "stranger@example.invalid", exp: browser().exp };
+    check((await home.gatewayAccounts(stranger)).kind === "refused", "the account list needs the Home allowlist");
+    check((await home.gatewayAccount(stranger, "openai")).kind === "refused", "an account needs the Home allowlist");
+    check((await home.gatewayAccount(stranger, "openai", true)).kind === "refused",
+        "an account refresh needs the Home allowlist");
+    const before = await counts(env);
+    const list = await home.gatewayAccounts(browser());
+    const listText = await list.text();
+    const listed = JSON.parse(listText);
+    check(list.status === 200 && listed.gateway === "reachable" && Number.isSafeInteger(listed.latency_ms)
+        && listed.versions.includes(3) && Number.isSafeInteger(listed.checked_at), "account list reachable", listed);
+    check(JSON.stringify(listed.accounts) === JSON.stringify([
+        { account: "openai", provider: "openai", credential: "api_key", status: "ready", consent: null, ready: true,
+            email: null, plan: null },
+        { account: "claude/work", provider: "claude", credential: "subscription", status: "ready",
+            consent: "required", ready: false, email: "owner@example.invalid", plan: "max" },
+    ]), "the account list is the status projection", listed.accounts);
+    const one = await home.gatewayAccount(browser(), "claude/work");
+    const oneText = await one.text();
+    const single = JSON.parse(oneText);
+    check(one.status === 200 && JSON.stringify(Object.keys(single)) === '["account","checked_at"]'
+        && Number.isSafeInteger(single.checked_at)
+        && JSON.stringify(single.account) === JSON.stringify(listed.accounts[1]), "one account's row", single);
+    const refreshed = await home.gatewayAccount(browser(), "openai", true);
+    check(refreshed.status === 200 && JSON.stringify((await refreshed.json()).account)
+        === JSON.stringify(listed.accounts[0]), "an API-key account's refresh is its plain row");
+    for (const secret of LEAKS) {
+        check(!listText.includes(secret) && !oneText.includes(secret), "account reads leak nothing: " + secret);
+    }
+    const missing = await home.gatewayAccount(browser(), "grok");
+    const missingBody = await missing.json();
+    check(missing.status === 404 && missingBody.error === "unknown_account"
+        && Number.isSafeInteger(missingBody.checked_at) && Object.keys(missingBody).length === 2,
+    "an account the gateway does not custody", missingBody);
+    const after = await counts(env);
+    check(after.statusReads === before.statusReads + 1
+        && JSON.stringify(after.accountReads) === JSON.stringify(["claude/work", "openai", "grok"])
+        && after.facts === before.facts, "one list read and one status read per named account", after);
+    for (const invalid of ["Not An Account", "claude/", "", "claude/work/x", undefined, 7, null]) {
+        const refused = await home.gatewayAccount(browser(), invalid, true);
+        check(refused.status === 404 && (await refused.json()).error === "unknown_account",
+            "a name outside the account grammar", invalid);
+    }
+    check(JSON.stringify((await counts(env)).accountReads) === JSON.stringify(after.accountReads),
+        "a name outside the grammar sends nothing");
+
+    const key = "fixture-account-key";
+    const sent = [];
+    const counted = { fetch: request => { sent.push(request.url); return Response.json({}); } };
+    for (const [binding, secret] of [[undefined, key], [counted, ""], [counted, undefined], [{}, key]]) {
+        const list = await readGatewayAccounts(binding, secret);
+        check(!list.ok && JSON.stringify(list.body) === '{"gateway":"unconfigured"}', "list fails closed", list);
+        const one = await readGatewayAccount(binding, secret, "claude", { refreshDue: true });
+        check(one.status === 503 && JSON.stringify(one.body) === '{"gateway":"unconfigured"}',
+            "account fails closed", one);
+    }
+    check(sent.length === 0, "an unconfigured account read sends nothing");
+    const fake = respond => ({ fetch: async request => {
+        check(request.headers.get("plak-gateway-key") === key && request.redirect === "manual", "keyed request");
+        return respond(new URL(request.url).pathname);
+    } });
+    const down = await readGatewayAccount(fake(() => { throw new Error("connect ECONNREFUSED 10.0.0.1"); }), key, "claude");
+    check(down.status === 503 && JSON.stringify(down.body) === '{"gateway":"unreachable"}', "unreachable account", down);
+    const refusedKey = await readGatewayAccount(fake(() => Response.json(
+        { gateway_error: { code: "unauthenticated" }, detail: key }, { status: 401 })), key, "claude");
+    check(refusedKey.status === 503
+        && JSON.stringify(refusedKey.body) === '{"gateway":"reachable","error":"unauthenticated"}',
+    "a refused account read keeps only the code", refusedKey);
+    const scoped = await readGatewayAccount(fake(() => Response.json(
+        { gateway_error: { code: "scope_denied" } }, { status: 403 })), key, "claude");
+    check(scoped.status === 404 && JSON.stringify(scoped.body) === '{"error":"unknown_account"}',
+        "an account outside the key's scopes is unknown to it", scoped);
+    const garbled = await readGatewayAccount(fake(() => new Response("x".repeat(70 * 1024))), key, "claude");
+    check(garbled.status === 503 && garbled.body.error === "invalid_reply", "oversized account reply", garbled);
+    const other = await readGatewayAccount(fake(() => Response.json({ response: "status", rows: [
+        { facts: { account: "codex", credential: { status: "ready" }, profile: null, key: null } }] })), key, "claude");
+    check(other.status === 404, "another account's row is never shown for this one", other);
+
+    // Three subscription accounts: `claude` is ready, `grok` needs its token
+    // renewed, and `codex`'s provider never answers. Every call is recorded.
+    const provider = () => {
+        const calls = [];
+        const renewed = new Set();
+        const facts = account => ({
+            account, profile: null, key: null,
+            credential: { status: account === "grok" && !renewed.has(account) ? "refresh_required" : "ready",
+                generation: renewed.has(account) ? 4 : 3 },
+            identity: { account_binding: "secret-binding-" + account, credential_authority: "secret-authority",
+                email: account + "@example.com", plan: "Plan " + account },
+            wire_identity: { device: "secret-wire" },
+        });
+        const fetch = async request => {
+            const path = new URL(request.url).pathname;
+            if (path === "/versions") {
+                calls.push(["versions"]);
+                return Response.json({ versions: [3] });
+            }
+            const body = await request.json();
+            if (path === "/v3/admin" && body.request === "status") {
+                calls.push(["status", ...body.accounts]);
+                const names = body.accounts.length ? body.accounts : ["claude", "grok", "codex"];
+                return Response.json({ response: "status", rows: names.map(account => ({ facts: facts(account) })) });
+            }
+            if (path === "/v3/admin" && body.request === "allowance") {
+                calls.push(["allowance", body.account]);
+                if (body.account === "codex") {
+                    await new Promise((_, reject) => request.signal.addEventListener("abort",
+                        () => reject(new Error("aborted"))));
+                }
+                return Response.json({
+                    response: "allowance", account: body.account, observed_at_unix_ms: 1796667005000,
+                    view: { account_email: "view@example.com", plan_label: "View plan",
+                        repair: { url: "https://provider.invalid/secret-repair" },
+                        state: { ready: { meters: [{ label: "5-hour limit",
+                            reading: { percent: { floored_percent: 12, exact_percent: "12%", percent_left: 88 } } }] } },
+                        balances: [] },
+                });
+            }
+            if (path === "/v3/facts") {
+                calls.push(["facts", ...body.accounts]);
+                return Response.json({ facts: body.accounts.map(facts) });
+            }
+            if (path === "/v3/refresh") {
+                calls.push(["refresh", body.account, body.mode?.mode, body.mode?.expected?.account_binding,
+                    body.mode?.expected?.generation]);
+                renewed.add(body.account);
+                return Response.json({ facts: facts(body.account) });
+            }
+            return Response.json({ response: "refused", refusal: { reason: "unknown" } }, { status: 400 });
+        };
+        return { calls, binding: { fetch } };
+    };
+    const projected = (account, status, ready) => ({ account, provider: account, credential: "subscription", status,
+        consent: null, ready, email: account + "@example.com", plan: "Plan " + account });
+    const meters = { kind: "meters", observed_at: 1796667005000, meters: [{ label: "5-hour limit", group: null,
+        percent_used: 12, percent_left: 88, exact_percent: "12%", amounts: null, resets_at: null }], balances: [],
+        unavailable: null };
+
+    // The list answers from `/versions` and one status read, with no
+    // allowance call, although `codex`'s allowance would never return.
+    const fast = provider();
+    const quick = await readGatewayAccounts(fast.binding, key);
+    check(quick.ok && JSON.stringify(quick.body.accounts) === JSON.stringify([projected("claude", "ready", true),
+        projected("grok", "refresh_required", false), projected("codex", "ready", true)])
+        && JSON.stringify(fast.calls) === '[["versions"],["status"]]',
+    "the fast list reads no allowance and refreshes nothing", { quick, calls: fast.calls });
+
+    // `claude`'s row and limits arrive while `codex`'s provider still hangs.
+    const slow = provider();
+    const hung = readGatewayAccount(slow.binding, key, "codex");
+    const ready = await readGatewayAccount(slow.binding, key, "claude");
+    check(ready.status === 200 && JSON.stringify(ready.body) === JSON.stringify(
+        { account: { ...projected("claude", "ready", true), allowance: meters } }),
+    "one ready account with its live allowance", ready);
+    check(JSON.stringify(slow.calls.map(call => call.join(" ")).sort()) === JSON.stringify(
+        ["allowance claude", "allowance codex", "status claude", "status codex"]),
+    "a slow provider never blocks another account's read", slow.calls);
+
+    // A plain read never refreshes; `refreshDue` renews only the named account.
+    const due = await readGatewayAccount(slow.binding, key, "grok");
+    check(due.status === 200 && JSON.stringify(due.body) === JSON.stringify(
+        { account: projected("grok", "refresh_required", false) }) && slow.calls.length === 5
+        && JSON.stringify(slow.calls.at(-1)) === '["status","grok"]', "a GET never renews a due token", due);
+    const renewal = await readGatewayAccount(slow.binding, key, "grok", { refreshDue: true });
+    check(renewal.status === 200 && JSON.stringify(renewal.body) === JSON.stringify(
+        { account: { ...projected("grok", "ready", true), allowance: meters } }),
+    "an explicit refresh renews the due token and reads its limits", renewal);
+    check(JSON.stringify(slow.calls.slice(5)) === JSON.stringify([["status", "grok"], ["facts", "grok"],
+        ["refresh", "grok", "if_due", "secret-binding-grok", 3], ["allowance", "grok"]]),
+    "the refresh is fenced, if_due, and touches only the named account", slow.calls);
+    const again = await readGatewayAccount(slow.binding, key, "claude", { refreshDue: true });
+    check(again.status === 200 && again.body.account.allowance.meters[0].percent_left === 88
+        && !slow.calls.slice(9).some(call => call[0] === "refresh" || call[0] === "facts"),
+    "a ready account's refresh renews nothing", slow.calls);
+    const text = JSON.stringify([quick.body, ready.body, due.body, renewal.body, again.body]);
+    for (const secret of LEAKS) check(!text.includes(secret), "account projections leak nothing: " + secret, text);
+    // The hung allowance read ends at its own bound as an unavailable meter.
+    const late = await hung;
+    check(late.status === 200 && late.body.account.account === "codex" && late.body.account.ready === true
+        && JSON.stringify(late.body.account.allowance) === '{"kind":"meters","observed_at":null,"unavailable":"unreachable"}',
+    "a hung provider degrades only its own account", late);
+    console.log("e2e: gateway accounts " + JSON.stringify(single));
+}
+
 // Browser settings: the allowlist reads and writes the document under CAS,
 // but only the owner's admin route may change `principals`.
 async function browserSettings(home) {
@@ -460,6 +652,7 @@ export const e2e = {
         check(staged.status === 204, "preview runner pin staged", staged.status);
 
         await gatewayStatus(env, home);
+        await gatewayAccounts(env, home);
         await browserSettings(home);
         await presence();
         check((await home.runnersStatus({ principal: "stranger@example.invalid", exp: browser().exp })).kind

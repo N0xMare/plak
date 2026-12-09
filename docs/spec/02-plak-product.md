@@ -880,8 +880,9 @@ object; objects are reachable only through the Worker's bindings. Chapter
 configuration refuses every request with `503`.
 
 - **Browser traffic** requires HTTPS on the exact configured web origin.
-  Only `GET` and `HEAD` are served, plus `PUT /api/settings` and
-  `POST /api/gateway/status`, which require the app's own `Origin`. The
+  Only `GET` and `HEAD` are served, plus `PUT /api/settings`,
+  `POST /api/gateway/status` and `POST /api/gateway/account/<account>`,
+  which require the app's own `Origin`. No API route takes a query. The
   `/wire` upgrade requires `GET`, the exact `Origin` and no query. Ingress
   verifies the Cloudflare Access assertion (signature, audience, issuer and
   expiry) and passes only the verified principal and expiry to Home as call
@@ -900,7 +901,9 @@ configuration refuses every request with `503`.
   `check-config.py` refuses an assets block without `run_worker_first =
   true` or the single-page-application fallback.
 - **Browser API reads.** `GET /api/gateway/status` is the gateway readiness
-  read (section 4.7), `GET /api/runners/status` reports each paired
+  read, with `GET /api/gateway/accounts` and
+  `GET /api/gateway/account/<account>` as its account list and per-account
+  forms (section 4.7). `GET /api/runners/status` reports each paired
   runner's live relay presence, unknown when the relay cannot say, and
   `GET /api/settings` returns the settings document and its ETag.
 
@@ -1056,6 +1059,16 @@ environment name or repair URL. Without the binding or the key the read
 sends nothing and answers `503 unconfigured`; it answers `503` with
 `unreachable`, `refused` (with the gateway's error code) or `incompatible`
 when it gets no usable reply.
+
+The browser route also has two narrower forms, under the same projection
+and the same refusals. `GET /api/gateway/accounts` is the readiness read
+without allowances: it sends `GET /versions` and one v3 admin `status` read,
+so no provider can delay it. `GET /api/gateway/account/<account>` names one
+account in the gateway's account grammar and reads only that account's
+status and allowance; `POST` additionally runs that account's fenced refresh
+when due. Neither reads another account, so one slow provider delays only
+its own row. A path outside the account grammar, an account the gateway
+does not know and an account the key may not relay answer `404`.
 
 ### 4.8 The hosted host
 

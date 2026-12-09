@@ -111,6 +111,18 @@ export async function testIngress() {
                             headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
                         });
                     },
+                    gatewayAccounts(identity, ...rest) {
+                        calls.push(["gatewayAccounts", identity, rest.length]);
+                        return Response.json({ gateway: "reachable", accounts: [{ account: "claude/work" }] }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
+                    gatewayAccount(identity, account, refresh, ...rest) {
+                        calls.push(["gatewayAccount", identity, account, refresh, rest.length]);
+                        return Response.json({ account: { account }, checked_at: 1 }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
                     browserSettings(identity, ...rest) {
                         calls.push(["browserSettings", identity, rest.length]);
                         return Response.json({ revision: "3", document: { principals: [email] } }, {
@@ -276,6 +288,86 @@ export async function testIngress() {
         HOME: { getByName: () => ({ gatewayStatus: () => { throw new Error("fixture"); } }) },
     }), 503, "gateway status RPC failure");
 
+    // The fast account list: read-only, no query, the signed identity only.
+    const accounts = "/api/gateway/accounts";
+    await expect(route(accounts, null), 403, "account list without JWT");
+    await expect(route(accounts, admin), 403, "admin token on the account list");
+    await expect(route(accounts, browser, { headers: { origin: "https://other.example.test" } }), 403,
+        "account list from wrong Origin");
+    await expect(route(accounts + "?fast=1", browser), 403, "account list rejects query");
+    const listPost = await expect(route(accounts, browser, { method: "POST", headers: { origin } }), 405,
+        "account list is read-only");
+    check(listPost.headers.get("allow") === "GET, HEAD", "account list Allow header");
+    check(calls.length === 0, "refused account list never reached Home");
+    const listed = await expect(route(accounts, browser), 200, "authenticated account list");
+    check(JSON.stringify(calls.shift()) === JSON.stringify(["gatewayAccounts", { principal: email, exp }, 0]),
+        "only the signed identity reaches the account list");
+    check((await listed.json()).accounts[0].account === "claude/work"
+        && listed.headers.get("content-type") === "application/json"
+        && listed.headers.get("cache-control") === "private, no-store" && !listed.headers.has("set-cookie")
+        && !listed.headers.has("x-test-extra"), "secured JSON account list");
+    const listHead = await expect(route(accounts, browser, { method: "HEAD" }), 200, "account list HEAD");
+    check(await listHead.text() === "" && calls.shift()[0] === "gatewayAccounts", "account list HEAD has no body");
+    const listDown = await expect(send(accounts, browser, {}, {
+        HOME: { getByName: () => ({ gatewayAccounts: () => Response.json({ gateway: "unreachable" }, { status: 503 }) }) },
+    }), 503, "degraded account list");
+    check((await listDown.json()).gateway === "unreachable", "degraded account list body is kept");
+
+    // One account: the path names it in the gateway's grammar; POST is its refresh.
+    const account = "/api/gateway/account/";
+    await expect(route(account + "claude", null), 403, "account without JWT");
+    await expect(route(account + "claude", admin), 403, "admin token on an account");
+    await expect(route(account + "claude?refresh=1", browser), 403, "account rejects query");
+    await expect(route(account + "claude", browser, { method: "POST" }), 403, "account refresh requires Origin");
+    await expect(route(account + "claude", browser, { method: "POST", headers: { origin: "https://other.example.test" } }),
+        403, "account refresh rejects wrong Origin");
+    await expect(route(account + "claude/work?x=1", browser, { method: "POST", headers: { origin } }), 403,
+        "account refresh rejects query");
+    const accountPut = await expect(route(account + "claude", browser, { method: "PUT", headers: { origin } }), 405,
+        "account rejects PUT");
+    check(accountPut.headers.get("allow") === "GET, HEAD, POST", "account Allow header");
+    const accountAssets = requests;
+    for (const invalid of ["", "Claude", "1claude", "claude/", "claude/Work", "claude/1work", "claude/work/x",
+        "claude%2Fwork", "claude/..", "a".repeat(33), "claude/" + "a".repeat(33), "claude/work/", "cl aude"]) {
+        const missing = await expect(route(account + invalid, browser), 404, "invalid account path: " + invalid);
+        check(await missing.text() === "", "an invalid account has no body: " + invalid);
+        const refused = await expect(route(account + invalid, browser, { method: "POST", headers: { origin } }), 405,
+            "invalid account refresh: " + invalid);
+        check(refused.headers.get("allow") === "GET, HEAD", "an invalid account takes no write: " + invalid);
+    }
+    check(calls.length === 0 && requests === accountAssets, "an invalid account reaches neither Home nor assets");
+    for (const name of ["claude", "claude/work", "a", "a".repeat(32) + "/" + "b".repeat(32), "open-router/k-2"]) {
+        const read = await expect(route(account + name, browser), 200, "account read: " + name);
+        check(JSON.stringify(calls.shift()) === JSON.stringify(["gatewayAccount", { principal: email, exp }, name, false, 0]),
+            "a read names the account and never refreshes: " + name);
+        check((await read.json()).account.account === name && read.headers.get("content-type") === "application/json"
+            && read.headers.get("cache-control") === "private, no-store" && !read.headers.has("set-cookie")
+            && !read.headers.has("x-test-extra"), "secured JSON account: " + name);
+        const renewed = await expect(route(account + name, browser, { method: "POST", headers: { origin } }), 200,
+            "account refresh: " + name);
+        check(JSON.stringify(calls.shift()) === JSON.stringify(["gatewayAccount", { principal: email, exp }, name, true, 0])
+            && (await renewed.json()).account.account === name, "a same-origin POST refreshes only that account: " + name);
+    }
+    const accountHead = await expect(route(account + "claude", browser, { method: "HEAD" }), 200, "account HEAD");
+    check(await accountHead.text() === "" && calls.shift()[3] === false, "account HEAD has no body and no refresh");
+    const accountHome = reply => ({ HOME: { getByName: () => ({ gatewayAccount: reply }) } });
+    for (const [label, reply, code, body] of [
+        ["unknown account", () => Response.json({ error: "unknown_account" }, { status: 404 }), 404, "unknown_account"],
+        ["degraded account", () => Response.json({ gateway: "unreachable" }, { status: 503 }), 503, "unreachable"],
+        ["principal outside the Home allowlist", () => ({ kind: "refused" }), 403, ""],
+        ["Home failure body is not relayed", () => new Response("leak", { status: 500 }), 503, ""],
+        ["unexpected Home status", () => new Response("leak", { status: 400 }), 503, ""],
+        ["account RPC failure", () => { throw new Error("fixture"); }, 503, ""],
+    ]) {
+        for (const init of [{}, { method: "POST", headers: { origin } }]) {
+            const answered = await expect(send(account + "claude", browser, init, accountHome(reply)), code,
+                label + " (" + (init.method ?? "GET") + ")");
+            const text = await answered.text();
+            check(body ? text.includes(body) : text === "", label + ": body", text);
+        }
+    }
+    check(requests === accountAssets && calls.length === 0, "accounts never fall back to assets");
+
     // Browser settings: Access, the Home allowlist, same-Origin writes and a strong CAS tag.
     const settingsPath = "/api/settings";
     const settingsBody = JSON.stringify({ principals: [email] });
@@ -306,6 +398,8 @@ export async function testIngress() {
     for (const [path, allow] of [
         ["/", "GET, HEAD"],
         [status, "GET, HEAD, POST"],
+        ["/api/gateway/accounts", "GET, HEAD"],
+        ["/api/gateway/account/claude/work", "GET, HEAD, POST"],
         ["/api/runners/status", "GET, HEAD"],
         ["/api/settings/", "GET, HEAD"],
         ["/api/settings/x", "GET, HEAD"],

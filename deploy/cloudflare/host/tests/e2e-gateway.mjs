@@ -211,11 +211,15 @@ export default {
             return Response.json({ held: hold });
         }
         // The read-only status call Home makes: one row per account the
-        // caller key may relay, with fields Home must not pass on.
+        // caller key may relay, or only the one account it names, with
+        // fields Home must not pass on.
         if (url.pathname === "/v3/admin") {
-            const call = await request.text();
-            if (call !== JSON.stringify({ request: "status", accounts: [] })) return invalid("admin call");
-            counts.statusReads = (counts.statusReads ?? 0) + 1;
+            const call = await request.json();
+            const named = Array.isArray(call?.accounts) ? call.accounts : null;
+            if (JSON.stringify(call) !== JSON.stringify({ request: "status", accounts: named ?? [] })
+                || named.length > 1) return invalid("admin call");
+            if (named.length === 0) counts.statusReads = (counts.statusReads ?? 0) + 1;
+            else (counts.accountReads ??= []).push(named[0]);
             const subscription = {
                 ...facts(), account: "claude/work", key: null,
                 identity: { account_binding: "55".repeat(32), credential_authority: "66".repeat(32),
@@ -227,11 +231,16 @@ export default {
                     selection_epoch_digest: "88".repeat(32) },
                 token: "fixture-not-a-token",
             };
-            return Response.json({ response: "status", rows: [
+            const rows = [
                 { facts: facts(), last_refresh: null },
                 { facts: subscription, last_refresh: { outcome: "completed", observed_at_unix_ms: 1, failure_class: null } },
                 { facts: { ...facts(), account: "Not An Account" }, last_refresh: null },
-            ] });
+            ];
+            if (named.length === 0) return Response.json({ response: "status", rows });
+            // The gateway refuses an account it does not custody as the wrong class.
+            const row = rows.find(row => row.facts.account === named[0]);
+            return Response.json(row ? { response: "status", rows: [row] }
+                : { response: "refused", refusal: { reason: "wrong_account_class" } });
         }
         if (url.pathname === "/v3/facts") {
             const { accounts } = await request.json();

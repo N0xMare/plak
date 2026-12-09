@@ -35,6 +35,15 @@ export class TestHome extends DurableObject {
         return Response.json({ gateway: "reachable", principal: identity.principal, refreshed: true });
     }
 
+    gatewayAccounts(identity) {
+        return Response.json({ gateway: "reachable", accounts: [], principal: identity.principal });
+    }
+
+    gatewayAccount(identity, account, refresh) {
+        if (account === "grok") return Response.json({ error: "unknown_account", checked_at: 1 }, { status: 404 });
+        return Response.json({ account: { account }, checked_at: 1, principal: identity.principal, refresh });
+    }
+
     browserSettings(identity) {
         return Response.json({ revision: "7", document: { principals: [identity.principal] } },
             { headers: { etag: '"7"' } });
@@ -79,6 +88,32 @@ export const ingress = {
         check((await send("/api/gateway/status", browser, { method: "POST" }, env)).status === 403,
             "gateway status POST needs Origin");
         check((await send("/api/gateway/status", null, {}, env)).status === 403, "gateway status needs Access");
+        const accounts = await send("/api/gateway/accounts", browser, {}, env);
+        check(accounts.status === 200 && (await accounts.json()).principal === human.email,
+            "account list Response crossed RPC");
+        check((await send("/api/gateway/accounts", browser, { method: "POST", headers: { origin } }, env)).status === 405,
+            "the account list is read-only");
+        for (const [name, init, refresh] of [
+            ["claude", {}, false],
+            ["claude/work", {}, false],
+            ["claude", { method: "POST", headers: { origin } }, true],
+            ["claude/work", { method: "POST", headers: { origin } }, true],
+        ]) {
+            const account = await send("/api/gateway/account/" + name, browser, init, env);
+            const body = await account.json();
+            check(account.status === 200 && body.account.account === name && body.principal === human.email
+                && body.refresh === refresh, "account " + name + " crossed RPC, refresh " + refresh, body);
+        }
+        const unknown = await send("/api/gateway/account/grok", browser, {}, env);
+        check(unknown.status === 404 && (await unknown.json()).error === "unknown_account",
+            "an unknown account's 404 body crossed RPC");
+        check((await send("/api/gateway/account/claude/work", browser, { method: "POST" }, env)).status === 403,
+            "an account refresh needs Origin");
+        check((await send("/api/gateway/account/claude?x=1", browser, {}, env)).status === 403,
+            "an account takes no query");
+        check((await send("/api/gateway/account/Claude", browser, {}, env)).status === 404,
+            "a name outside the account grammar is not found");
+        check((await send("/api/gateway/account/claude", null, {}, env)).status === 403, "an account needs Access");
         const read = await send("/api/settings", browser, {}, env);
         check(read.status === 200 && read.headers.get("etag") === '"7"'
             && (await read.json()).document.principals[0] === human.email, "settings Response crossed RPC");

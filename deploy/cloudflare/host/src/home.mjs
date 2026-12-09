@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { HomeActivation, HomeTreeRequest, initSync, prove_runner_pairing } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
-import { readGatewayStatus } from "../gateway.mjs";
+import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
 import { WireSockets } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -419,9 +419,13 @@ export class Home extends DurableObject {
     }
 
     async #gatewayStatusResponse(refreshDue = false) {
-        const { ok, body } = await readGatewayStatus(
+        return this.#gatewayResponse(await readGatewayStatus(
             this.env.GATEWAY, this.env.GATEWAY_KEY, Date.now, { refreshDue: Boolean(refreshDue) },
-        );
+        ));
+    }
+
+    /** A gateway read with Home's usage rollups and the time it was made. */
+    #gatewayResponse({ ok, body }) {
         let usage = null;
         try {
             usage = JSON.parse(this.#activation.usage_rollups(now()));
@@ -511,6 +515,32 @@ export class Home extends DurableObject {
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
         return this.#gatewayStatusResponse(true);
+    }
+
+    /**
+     * The fast account list: gateway reachability and each account's
+     * readiness from one status read, with no allowance read, so a slow
+     * provider cannot delay it. `gatewayAccount` reads each account's limits.
+     */
+    async gatewayAccounts(identity) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        return this.#gatewayResponse(await readGatewayAccounts(this.env.GATEWAY, this.env.GATEWAY_KEY));
+    }
+
+    /**
+     * One account's status row and live allowance. `refresh` is the explicit
+     * browser Refresh for that account alone: its fenced `if_due` renewal.
+     */
+    async gatewayAccount(identity, account, refresh = false) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const { status, body } = await readGatewayAccount(
+            this.env.GATEWAY, this.env.GATEWAY_KEY, account, { refreshDue: refresh === true },
+        );
+        return Response.json({ ...body, checked_at: Date.now() }, { status });
     }
 
     /** The settings document and its CAS revision, for an allowlisted browser principal. */

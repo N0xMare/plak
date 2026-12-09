@@ -57,6 +57,17 @@ also answers `503` with `unreachable`, `refused` (with the gateway's error
 code) or `incompatible` when it gets no usable reply. A refused status read
 leaves `accounts` null with `accounts_error`.
 
+`GET /api/gateway/accounts` is the same read without the `allowance` reads:
+`GET /versions` and one admin `status` call, so it answers without waiting
+for any provider. `GET /api/gateway/account/<provider>` and
+`GET /api/gateway/account/<provider>/<name>` send one admin `status` call
+naming only that account and its `allowance` read, and answer
+`{account, checked_at}` with the same row projection; `POST` (same-origin
+`Origin` required) also runs that one account's fenced refresh when due.
+They answer `404` `{error: "unknown_account"}` for an account the gateway
+does not know or the key may not relay, and for a path outside the account
+grammar a bare `404`.
+
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
 ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private

@@ -177,3 +177,22 @@ latency and versions, and one row per account the host's key may relay:
 (the browser path requires a same-origin `Origin`) also refreshes subscription
 tokens that are due, then reads their allowance again. Nothing else from the
 gateway is passed on: no key, fingerprint or identity digest.
+
+The status read waits for every account's allowance. A client that should
+not wait for the slowest provider reads the list first and then each account
+on its own:
+
+- `GET /api/gateway/accounts` answers the same body without any `allowance`,
+  from one gateway status read. It never contacts a provider.
+- `GET /api/gateway/account/<account>` answers
+  `{"account": <row>, "checked_at": <Unix ms>}` for one account, with its
+  `allowance` where supported. `<account>` is the account as the list names
+  it, such as `claude` or `claude/work`, with the slash unencoded. `POST`
+  (same-origin `Origin` required) first refreshes that account's
+  subscription token if it is due.
+
+An account the gateway does not know, or one the host's key may not relay,
+answers `404` with `{"error": "unknown_account", "checked_at"}`. A gateway
+that cannot answer gives the same `503` body as the status read; a reachable
+gateway that refuses the read answers `503` with
+`{"gateway": "reachable", "error": "<code>", "checked_at"}`.

@@ -114,7 +114,36 @@ async function refusals() {
     check(wrong.status === 403, "admin with a wrong token: " + wrong.status);
     const gateway = await fetch(origin + "/api/gateway/status", { headers: browser });
     check(gateway.status === 200 || gateway.status === 503, "gateway status: " + gateway.status);
-    return (await gateway.json()).gateway;
+    const status = await gateway.json();
+    // The fast list and each account's own read agree with the status read.
+    const list = await fetch(origin + "/api/gateway/accounts", { headers: browser });
+    const listed = await list.json();
+    check(list.status === gateway.status && listed.gateway === status.gateway, "account list: " + list.status);
+    if (status.gateway !== "reachable") return status.gateway;
+    const row = ({ allowance, ...rest }) => rest;
+    check(listed.accounts.length > 0 && listed.accounts.every(account => !("allowance" in account))
+        && JSON.stringify(listed.accounts) === JSON.stringify(status.accounts.map(row)),
+    "the account list is the status read without allowances");
+    const refresh = { method: "POST", headers: { ...browser, origin } };
+    for (const expected of listed.accounts) {
+        for (const init of [{ headers: browser }, refresh]) {
+            const one = await fetch(origin + "/api/gateway/account/" + expected.account, init);
+            const body = await one.json();
+            check(one.status === 200 && JSON.stringify(row(body.account)) === JSON.stringify(expected),
+                "account " + expected.account + " (" + (init.method ?? "GET") + "): " + one.status);
+        }
+    }
+    // The test key relays `anthropic` only: any other name is unknown to it.
+    for (const name of ["openai", "claude/work", "nosuchprovider"]) {
+        for (const init of [{ headers: browser }, refresh]) {
+            const one = await fetch(origin + "/api/gateway/account/" + name, init);
+            check(one.status === 404 && (await one.json()).error === "unknown_account",
+                "account outside the key's scope " + name + ": " + one.status);
+        }
+    }
+    const unsigned = await fetch(origin + "/api/gateway/account/anthropic", { method: "POST", headers: browser });
+    check(unsigned.status === 403, "an account refresh without Origin: " + unsigned.status);
+    return status.gateway;
 }
 
 if (phase === "seed") {

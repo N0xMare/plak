@@ -337,22 +337,71 @@ const withIdentity = (current, row, read) => ({
     plan: current.plan ?? row.plan ?? read?.plan ?? null,
 });
 
+// One v3 admin `status` read: every account the key may relay when `accounts`
+// is empty, else exactly the named ones. Throws when the gateway is unreachable.
+async function statusRows(binding, key, accounts) {
+    const status = await statusCall(binding, key, "POST", "/v3/admin", { request: "status", accounts });
+    const reply = status.value;
+    if (status.status !== 200) return { error: refusalCode(reply) };
+    if (reply?.response === "status" && Array.isArray(reply.rows)) {
+        return { rows: reply.rows.slice(0, STATUS_ROWS).map(accountStatus).filter(row => row !== null) };
+    }
+    const reason = reply?.response === "refused" ? reply.refusal?.reason : undefined;
+    return { error: typeof reason === "string" && CODE.test(reason) ? reason : "invalid_reply" };
+}
+
+const currentSubscription = row =>
+    row.credential === "subscription" && (row.consent === null || row.consent === "current");
+const dueBeforeRead = (row, refreshDue) =>
+    refreshDue && currentSubscription(row) && row.status === "refresh_required";
+// Whether a row has a live view to read: a ready subscription or OpenRouter
+// key, or on an explicit refresh a subscription whose token is due.
+const hasLiveView = (row, refreshDue) =>
+    (row.ready && (row.credential === "subscription" || row.provider === "openrouter"))
+    || dueBeforeRead(row, refreshDue);
+
+async function settledAllowance(binding, key, row) {
+    const read = await readAccountAllowance(binding, key, row);
+    if (read.allowance?.unavailable !== "busy") return read;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return readAccountAllowance(binding, key, row);
+}
+
+// One row with its live allowance. With `refreshDue`, a subscription whose
+// token is due, or whose allowance reports `refresh-required`, runs the fenced
+// `if_due` refresh first and is read again.
+async function liveAccount(binding, key, row, refreshDue) {
+    const due = dueBeforeRead(row, refreshDue);
+    let current = row;
+    if (due) {
+        const facts = await refreshAccountIfDue(binding, key, current.account);
+        if (facts) current = accountStatus({ facts }) ?? current;
+        if (!current.ready) return withIdentity(current, row);
+    }
+    let read = due ? await settledAllowance(binding, key, current)
+        : await readAccountAllowance(binding, key, current);
+    if (refreshDue && currentSubscription(row) && !due && NEEDS_REFRESH.has(read.allowance?.unavailable)) {
+        const facts = await refreshAccountIfDue(binding, key, current.account);
+        if (facts) {
+            current = accountStatus({ facts }) ?? current;
+            read = await settledAllowance(binding, key, current);
+        }
+    }
+    const shown = withIdentity(current, row, read);
+    return read.allowance ? { ...shown, allowance: read.allowance } : shown;
+}
+
+const configured = (binding, key) => typeof binding?.fetch === "function" && typeof key === "string" && !!key;
+
 /**
- * Gateway status for Home: reachability, latency, each custodied account's
- * readiness, and live provider allowance meters/limits where supported.
- * By default (`refreshDue: false`), sends only read-only `GET /versions` and
- * v3 admin `status` / `allowance` reads. When `options.refreshDue` is true
- * (explicit user Refresh), subscription accounts whose token is due or whose
- * allowance reports `refresh-required` run a fenced `POST /v3/refresh`
- * (`mode: "if_due"`) and re-read their allowance.
- * Without both the binding and the key it sends nothing.
+ * The fast account list for Home: reachability, latency, versions and each
+ * custodied account's readiness from `GET /versions` and one v3 admin
+ * `status` read. It reads no allowance and refreshes nothing, so no provider
+ * can delay it. Without both the binding and the key it sends nothing.
  * @returns {Promise<{ok: boolean, body: object}>}
  */
-export async function readGatewayStatus(binding, key, now = Date.now, options = {}) {
-    const refreshDue = Boolean(options?.refreshDue);
-    if (typeof binding?.fetch !== "function" || typeof key !== "string" || !key) {
-        return { ok: false, body: { gateway: "unconfigured" } };
-    }
+export async function readGatewayAccounts(binding, key, now = Date.now) {
+    if (!configured(binding, key)) return { ok: false, body: { gateway: "unconfigured" } };
     const started = now();
     let versions;
     try {
@@ -370,55 +419,70 @@ export async function readGatewayStatus(binding, key, now = Date.now, options = 
         return { ok: false, body: { gateway: "incompatible", latency_ms: latency, versions: supported } };
     }
     const body = { gateway: "reachable", latency_ms: latency, versions: supported, accounts: null };
-    let status;
+    let read;
     try {
-        status = await statusCall(binding, key, "POST", "/v3/admin", { request: "status", accounts: [] });
+        read = await statusRows(binding, key, []);
     } catch {
         return { ok: false, body: { ...body, gateway: "unreachable" } };
     }
-    const reply = status.value;
-    if (status.status !== 200) {
-        body.accounts_error = refusalCode(reply);
-    } else if (reply?.response === "status" && Array.isArray(reply.rows)) {
-        const accounts = reply.rows.slice(0, STATUS_ROWS).map(accountStatus).filter(row => row !== null);
-        let budget = ALLOWANCE_ACCOUNTS;
-        body.accounts = await Promise.all(accounts.map(async row => {
-            if (budget <= 0) return row;
-            const consentOk = row.consent === null || row.consent === "current";
-            const subscription = row.credential === "subscription" && consentOk;
-            const dueBeforeRead = refreshDue && subscription && row.status === "refresh_required";
-            const eligible = (row.ready && (row.credential === "subscription" || row.provider === "openrouter"))
-                || dueBeforeRead;
-            if (!eligible) return row;
-            budget--;
-            let current = row;
-            if (dueBeforeRead) {
-                const facts = await refreshAccountIfDue(binding, key, current.account);
-                if (facts) current = accountStatus({ facts }) ?? current;
-                if (!current.ready) return withIdentity(current, row);
-            }
-            let read = await readAccountAllowance(binding, key, current);
-            if (dueBeforeRead && read.allowance?.unavailable === "busy") {
-                await new Promise(resolve => setTimeout(resolve, 250));
-                read = await readAccountAllowance(binding, key, current);
-            }
-            if (refreshDue && subscription && !dueBeforeRead && NEEDS_REFRESH.has(read.allowance?.unavailable)) {
-                const facts = await refreshAccountIfDue(binding, key, current.account);
-                if (facts) {
-                    current = accountStatus({ facts }) ?? current;
-                    read = await readAccountAllowance(binding, key, current);
-                    if (read.allowance?.unavailable === "busy") {
-                        await new Promise(resolve => setTimeout(resolve, 250));
-                        read = await readAccountAllowance(binding, key, current);
-                    }
-                }
-            }
-            const shown = withIdentity(current, row, read);
-            return read.allowance ? { ...shown, allowance: read.allowance } : shown;
-        }));
-    } else {
-        const reason = reply?.response === "refused" ? reply.refusal?.reason : undefined;
-        body.accounts_error = typeof reason === "string" && CODE.test(reason) ? reason : "invalid_reply";
-    }
+    if (read.error === undefined) body.accounts = read.rows;
+    else body.accounts_error = read.error;
     return { ok: true, body };
+}
+
+/**
+ * Gateway status for Home: reachability, latency, each custodied account's
+ * readiness, and live provider allowance meters/limits where supported.
+ * By default (`refreshDue: false`), sends only read-only `GET /versions` and
+ * v3 admin `status` / `allowance` reads. When `options.refreshDue` is true
+ * (explicit user Refresh), subscription accounts whose token is due or whose
+ * allowance reports `refresh-required` run a fenced `POST /v3/refresh`
+ * (`mode: "if_due"`) and re-read their allowance.
+ * Without both the binding and the key it sends nothing.
+ * @returns {Promise<{ok: boolean, body: object}>}
+ */
+export async function readGatewayStatus(binding, key, now = Date.now, options = {}) {
+    const refreshDue = Boolean(options?.refreshDue);
+    const read = await readGatewayAccounts(binding, key, now);
+    if (!read.ok || read.body.accounts === null) return read;
+    let budget = ALLOWANCE_ACCOUNTS;
+    read.body.accounts = await Promise.all(read.body.accounts.map(row => {
+        if (budget <= 0 || !hasLiveView(row, refreshDue)) return row;
+        budget--;
+        return liveAccount(binding, key, row, refreshDue);
+    }));
+    return read;
+}
+
+/**
+ * One account's status row with its live allowance, from one v3 admin
+ * `status` read naming only that account and its own `allowance` read. With
+ * `options.refreshDue` it also runs that account's fenced `if_due` refresh
+ * when due. No other account is read, so none can delay this one.
+ * `status` is 200 with `{account}`, 404 `{error: "unknown_account"}` when the
+ * gateway knows no such account or this key may not relay it, or 503 with the
+ * degraded `{gateway}` answer and, from a reachable gateway, its `error` code.
+ * @returns {Promise<{status: 200 | 404 | 503, body: object}>}
+ */
+export async function readGatewayAccount(binding, key, account, options = {}) {
+    const refreshDue = Boolean(options?.refreshDue);
+    if (!configured(binding, key)) return { status: 503, body: { gateway: "unconfigured" } };
+    const unknown = { status: 404, body: { error: "unknown_account" } };
+    if (typeof account !== "string" || !ACCOUNT.test(account)) return unknown;
+    let read;
+    try {
+        read = await statusRows(binding, key, [account]);
+    } catch {
+        return { status: 503, body: { gateway: "unreachable" } };
+    }
+    // The gateway refuses a name that is no account as the wrong class, and
+    // an account outside this key's scopes as a scope denial.
+    if (read.error === "wrong_account_class" || read.error === "scope_denied") return unknown;
+    if (read.error !== undefined) return { status: 503, body: { gateway: "reachable", error: read.error } };
+    const row = read.rows.find(row => row.account === account);
+    if (!row) return unknown;
+    return {
+        status: 200,
+        body: { account: hasLiveView(row, refreshDue) ? await liveAccount(binding, key, row, refreshDue) : row },
+    };
 }
