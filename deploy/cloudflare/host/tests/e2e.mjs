@@ -539,6 +539,11 @@ async function browserSettings(home) {
     check(read.status === 200 && read.headers.get("etag") === '"1"' && current.revision === "1"
         && JSON.stringify(current.document.principals) === JSON.stringify(SETTINGS.principals)
         && current.document.templates.coder.model === SETTINGS.templates.coder.model, "settings read", current);
+    const metadata = ["display_name", "summary", "tags"];
+    check([current.document.default_profile, ...Object.values(current.document.templates)]
+        .every(part => metadata.every(key => !(key in part))), "a document without human metadata gains none", current);
+    const coder = fields => ({ ...SETTINGS, templates: { ...SETTINGS.templates,
+        coder: { ...SETTINGS.templates.coder, ...fields } } });
     const push = (revision, document, identity = browser()) => home.putBrowserSettings(identity, revision,
         new Response(typeof document === "string" ? document : JSON.stringify(document)).body);
     const { principals: _, ...withoutPrincipals } = SETTINGS;
@@ -551,6 +556,11 @@ async function browserSettings(home) {
         ["not JSON", "1", "{", 400],
         ["invalid HostedSettings", "1", { ...SETTINGS, max_model_rounds: "many" }, 400],
         ["unknown settings field", "1", { ...SETTINGS, runner_pins: {} }, 400],
+        ["overlong display name", "1", coder({ display_name: "n".repeat(65) }), 400],
+        ["control character in a summary", "1", coder({ summary: "line\nbreak" }), 400],
+        ["overlong tag", "1", coder({ tags: ["t".repeat(33)] }), 400],
+        ["too many profile tags", "1", { ...SETTINGS,
+            default_profile: { ...SETTINGS.default_profile, tags: Array(9).fill("t") } }, 400],
         ["oversized settings", "1", "x".repeat(1_000_001), 400],
         ["stale CAS", "0", SETTINGS, 412],
         ["future CAS", "2", SETTINGS, 412],
@@ -562,13 +572,19 @@ async function browserSettings(home) {
     }
     check((await push("1", SETTINGS, stranger)).kind === "refused", "settings write needs the Home allowlist");
     check((await (await home.browserSettings(browser())).json()).revision === "1", "refused writes changed nothing");
-    const edited = { ...SETTINGS, templates: { ...SETTINGS.templates,
-        helper: { ...SETTINGS.templates.helper, description: "Answers one question well" } } };
+    const human = { display_name: "Hélper", summary: "s".repeat(200), tags: Array(8).fill("t".repeat(32)) };
+    const edited = { ...SETTINGS, default_profile: { ...SETTINGS.default_profile, display_name: "Default" },
+        templates: { ...SETTINGS.templates,
+            helper: { ...SETTINGS.templates.helper, description: "Answers one question well", ...human } } };
     const saved = await push("1", edited);
     const body = await saved.json();
     check(saved.status === 200 && saved.headers.get("etag") === '"2"' && body.revision === "2"
         && body.document.templates.helper.description === "Answers one question well"
         && JSON.stringify(body.document.principals) === JSON.stringify(SETTINGS.principals), "settings saved", body);
+    check(metadata.every(key => JSON.stringify(body.document.templates.helper[key]) === JSON.stringify(human[key]))
+        && body.document.default_profile.display_name === "Default" && !("tags" in body.document.default_profile)
+        && metadata.every(key => !(key in body.document.templates.coder)),
+    "human metadata is stored at its bounds and absent where unset", body.document);
     const admin = await home.admin(owner(), { kind: "getSettings" }, null);
     check(admin.headers.get("etag") === '"2"' && (await admin.json()).templates.helper.description
         === "Answers one question well", "the owner sees the browser's revision");
