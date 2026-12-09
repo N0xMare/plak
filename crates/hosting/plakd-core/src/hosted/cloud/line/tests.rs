@@ -144,7 +144,7 @@ fn applied(outcome: EffectOutcome) -> Settlement {
     Settlement::Applied(serde_json::to_value(outcome).unwrap())
 }
 
-fn expect(attempt: &str, head: Option<String>) -> Expectations {
+pub(super) fn expect(attempt: &str, head: Option<String>) -> Expectations {
     Expectations {
         line_head: head,
         attempt: Some(AttemptId::from_persisted(attempt.to_owned())),
@@ -152,7 +152,7 @@ fn expect(attempt: &str, head: Option<String>) -> Expectations {
     }
 }
 
-fn submit(command: &str, text: &str) -> Value {
+pub(super) fn submit(command: &str, text: &str) -> Value {
     serde_json::to_value(CommandEffect {
         line_id: line_id(),
         expected_locator: None,

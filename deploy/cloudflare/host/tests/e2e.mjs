@@ -659,6 +659,65 @@ async function presence() {
     console.log("e2e: runner presence");
 }
 
+// A root "tools" turn: three rounds, a tool call in each of the first two,
+// the last held by the gateway after its first text chunk.
+async function midTurnTools(env, client, prompt, node) {
+    const tree = objectStub(env.TREE, "tree:" + node.tree_id);
+    const from = client.all.length;
+    // Any frame since the prompt; one frame may satisfy several waits.
+    const seen = async (predicate, what, timeout = 30_000) => {
+        for (const end = Date.now() + timeout; !client.all.slice(from).some(predicate); await sleep(50)) {
+            check(client.socket.readyState === WebSocket.OPEN && Date.now() < end, "timed out waiting for " + what,
+                client.all.slice(-4).map(frame => JSON.stringify(frame).slice(0, 600)));
+        }
+    };
+    const root = frame => scopeOf(frame) === "root";
+    const assistant = text => frame => root(frame)
+        && rowsOf(frame).some(item => item.row?.kind === "assistant" && item.row.text === text);
+    const settledTool = name => frame => root(frame) && rowsOf(frame).some(item =>
+        item.row?.kind === "tool" && item.row.name === name && item.row.state === "succeeded");
+    const ended = () => client.all.slice(from).some(frame =>
+        frame.observation?.kind === "set_busy" && frame.observation.body === false);
+    await holdChildren(env, "tools");
+    try {
+        prompt(61, "tools please");
+        await client.read(frame => frame.id === 61, "tools receipt");
+        await seen(assistant("Looking around."), "round one prose mid-turn");
+        await seen(settledTool("list_agents"), "round one tool row mid-turn");
+        await seen(assistant("Second look."), "round two prose mid-turn");
+        await seen(settledTool("sessions_search"), "round two tool row mid-turn");
+        // The held round's first chunk streams as its own live row: a
+        // seeded baseline or a stream event, never appended to round two.
+        await seen(frame => (frame.frame === "snapshot" && (frame.live_rows ?? []).length > 0
+            && rowsOf(frame).some(item => JSON.stringify(item.key) === JSON.stringify(frame.live_rows[0].row)
+                && item.row?.text === "all"))
+            || (frame.observation?.kind === "transcript_stream" && frame.observation.body.text === "all"),
+        "round three live text mid-turn");
+        check(!ended() && await tree.rootTurn() !== null, "the turn is still running");
+        check(!client.all.slice(from).some(frame => JSON.stringify(frame).includes("all tools done")),
+            "the held round has not committed");
+    } finally {
+        await holdChildren(env, null);
+    }
+    await seen(assistant("all tools done"), "held round committed", 60_000);
+    await seen(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+        "tools turn idle");
+    const frames = client.all.slice(from);
+    const last = frames.findLast(frame => frame.frame === "snapshot" && root(frame));
+    const texts = rowsOf(last).filter(item => item.row?.kind === "assistant").map(item => item.row.text);
+    for (const text of ["Looking around.", "Second look.", "all tools done"]) {
+        check(texts.filter(row => row === text).length === 1, "one committed row for " + text, texts);
+    }
+    check((last.live_rows ?? []).length === 0, "no live row survives the turn", last.live_rows);
+    const tools = rowsOf(last).filter(item => item.row?.kind === "tool").map(item => item.row.name);
+    check(tools.filter(name => name === "list_agents").length === 1
+        && tools.filter(name => name === "sessions_search").length >= 1, "one row per tool call", tools);
+    for (const joined of ["Looking around.Second", "Second look.all", "Looking around.all"]) {
+        check(!frames.some(frame => JSON.stringify(frame).includes(joined)), "rounds never share a live row: " + joined);
+    }
+    console.log("e2e: a multi-round tool turn streamed each round before it ended");
+}
+
 export const e2e = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
@@ -853,6 +912,12 @@ export const e2e = {
             && ["sessions_list", "sessions_read", "sessions_query"].every(name => round.tools.includes(name))),
         "the root line offers the history tools");
         console.log("e2e: session history indexed and searched by the model");
+
+        // A three-round turn with a tool call in each of its first two
+        // rounds. Each round's prose and tool row reach the socket while the
+        // turn runs; the last round is held after its first text chunk, which
+        // streams as its own live row. Nothing is duplicated or lost.
+        await midTurnTools(env, client, prompt, node);
 
         // The child is held mid-turn while its transcript opens on the root
         // attachment.

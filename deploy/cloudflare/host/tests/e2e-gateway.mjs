@@ -14,7 +14,8 @@ const reservations = new Map();
 const stalls = new Set();
 // Which child model rounds stream their status and then wait for the test
 // to release them, so the child is observably mid-turn: "all", "final" (the
-// round after its submit_result) or none. Each held stream polls this in its
+// round after its submit_result) or none; "tools" holds a root "tools"
+// turn's last round after its first text chunk. Each held stream polls this in its
 // own request: workerd drops a promise settled from another request.
 let hold = null;
 let nextId = 0;
@@ -146,13 +147,23 @@ function script(input) {
         }
         return { text: "recalled " + found.length + ": " + found.map(match => match.snippet).join(" | ") };
     }
+    if (users.at(-1)?.startsWith("tools")) {
+        // One turn of three rounds: prose and a tool call twice, then prose.
+        const round = input.slice(input.findLastIndex(item => item.role === "user") + 1)
+            .filter(item => item.type === "function_call").length;
+        if (round === 0) return { text: "Looking around.", call: { name: "list_agents", args: {} } };
+        if (round === 1) return { text: "Second look.", call: { name: "sessions_search", args: { query: "hello" } } };
+        return { text: "all tools done" };
+    }
     return { text: "echo " + prompt };
 }
 
 // Transmissions by id, so an attach after a reset replays the same body.
 const transmissions = new Map();
 
-function respond(parts, stall, cursor = 0, held = () => false) {
+// A held stream waits after its frame at index `holdAt` (the status line
+// is index 0) until the test releases it.
+function respond(parts, stall, cursor = 0, held = () => false, holdAt = 0) {
     const frames = [frame(1, json({ status: 200, headers: [
         ["content-type", btoa("text/event-stream")], ["x-request-id", btoa("req-e2e")],
     ] }))];
@@ -166,13 +177,16 @@ function respond(parts, stall, cursor = 0, held = () => false) {
     }
     if (!stall) frames.push(frame(4, json({ outcome: "complete" })));
     let release;
+    let sent = 0;
     const stream = new ReadableStream({
         async pull(controller) {
             const bytes = frames.shift();
             if (bytes) {
                 controller.enqueue(bytes);
-                while (held()) await new Promise(resolve => setTimeout(resolve, 20));
-                held = () => false;
+                if (sent++ >= holdAt) {
+                    while (held()) await new Promise(resolve => setTimeout(resolve, 20));
+                    held = () => false;
+                }
                 await new Promise(resolve => setTimeout(resolve, 5));
             } else if (stall) {
                 stalls.add(stream);
@@ -207,7 +221,7 @@ export default {
         if (request.method !== "POST") return invalid("method");
         if (url.pathname === "/fixture-hold") {
             const { held } = await request.json();
-            hold = held === "all" || held === "final" ? held : null;
+            hold = held === "all" || held === "final" || held === "tools" ? held : null;
             return Response.json({ held: hold });
         }
         // The read-only status call Home makes: one row per account the
@@ -291,8 +305,14 @@ export default {
         transmissions.set(id, { parts, stall });
         const child = /Turn token: \d+/.test(body.input.filter(item => item.role === "user").map(textOf).join("\n"));
         const final = body.input.filter(item => item.type === "function_call").at(-1)?.name === "submit_result";
-        const held = () => child && (hold === "all" || (hold === "final" && final));
-        if (held()) counts.held = (counts.held ?? 0) + 1;
-        return respond(parts, stall, 0, held);
+        // The last round of a "tools" turn streams its first text chunk
+        // (frame 4: status, created, item, part, delta) and then waits.
+        const tools = prompt.startsWith("tools") && step.call === undefined;
+        const held = () => (child && (hold === "all" || (hold === "final" && final)))
+            || (tools && hold === "tools");
+        // Child holds are counted apart: the test waits for one of them.
+        const counter = tools ? "heldTools" : "held";
+        if (held()) counts[counter] = (counts[counter] ?? 0) + 1;
+        return respond(parts, stall, 0, held, tools ? 4 : 0);
     },
 };

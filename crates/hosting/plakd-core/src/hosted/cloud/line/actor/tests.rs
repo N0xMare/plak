@@ -21,6 +21,12 @@ struct FakeHost {
     db: NativeDatabase,
     gate: RefCell<Option<oneshot::Receiver<()>>>,
     delivered: RefCell<Vec<String>>,
+    /// Every delivered frame's body, in delivery order.
+    bodies: RefCell<Vec<serde_json::Value>>,
+    /// Every live delta the line sent.
+    live: RefCell<Vec<serde_json::Value>>,
+    /// Builds the line's agent; without one, configuring fails transiently.
+    builder: Option<Box<dyn Fn() -> AgentBuilder>>,
     flush_wakes: Cell<u32>,
     now: Cell<i64>,
     configures: Cell<u32>,
@@ -46,7 +52,10 @@ impl LineHost for FakeHost {
         _: RunnerTools,
     ) -> LocalFuture<'a, std::result::Result<AgentBuilder, ConfigureFailure>> {
         self.configures.set(self.configures.get() + 1);
-        Box::pin(async { Err(ConfigureFailure::Transient("gateway unreachable".into())) })
+        let built = self.builder.as_ref().map(|build| build());
+        Box::pin(async {
+            built.ok_or_else(|| ConfigureFailure::Transient("gateway unreachable".into()))
+        })
     }
 
     fn runner(&self, _: &str) -> Option<RunnerRoute> {
@@ -81,6 +90,9 @@ impl LineHost for FakeHost {
             self.delivered
                 .borrow_mut()
                 .extend(batch.iter().map(|frame| frame.msg_id.clone()));
+            self.bodies
+                .borrow_mut()
+                .extend(batch.iter().map(|frame| frame.body.clone()));
             Ok(batch
                 .iter()
                 .map(|frame| {
@@ -97,7 +109,9 @@ impl LineHost for FakeHost {
         })
     }
 
-    fn live(&self, _: &LineDeltas) {}
+    fn live(&self, deltas: &LineDeltas) {
+        self.live.borrow_mut().extend(deltas.body.iter().cloned());
+    }
 
     fn alarm(&self, _: Option<i64>) {}
 
@@ -122,6 +136,17 @@ impl LineHost for FakeHost {
 }
 
 fn actor(gate: oneshot::Receiver<()>) -> LineActor<FakeHost> {
+    let sessions = SessionBackend::memory()
+        .and_then(AgentSessions::new)
+        .unwrap();
+    actor_with(gate, sessions, None)
+}
+
+fn actor_with(
+    gate: oneshot::Receiver<()>,
+    sessions: AgentSessions,
+    builder: Option<Box<dyn Fn() -> AgentBuilder>>,
+) -> LineActor<FakeHost> {
     let db = NativeDatabase::new(rusqlite::Connection::open_in_memory().unwrap());
     let object = db
         .transaction(|tx| super::super::admit(tx, line_object(&line_id()), 0))
@@ -130,15 +155,15 @@ fn actor(gate: oneshot::Receiver<()>) -> LineActor<FakeHost> {
         db,
         gate: RefCell::new(Some(gate)),
         delivered: RefCell::new(Vec::new()),
+        bodies: RefCell::new(Vec::new()),
+        live: RefCell::new(Vec::new()),
+        builder,
         flush_wakes: Cell::new(0),
         now: Cell::new(100),
         configures: Cell::new(0),
         failing: Cell::new(0),
         delivery_failures: Cell::new(0),
     };
-    let sessions = SessionBackend::memory()
-        .and_then(AgentSessions::new)
-        .unwrap();
     let actor = LineActor::new(host, object, sessions);
     let envelope = Envelope {
         proto: LINE_REVISION,
@@ -270,4 +295,166 @@ async fn transient_configure_failures_back_off_and_never_refuse() {
         .unwrap()
         .unwrap();
     assert_eq!(last - previous.unwrap(), super::super::LINE_RETRY_MS.1);
+}
+
+/// The transcript the tree projects from every facts frame the line
+/// delivered so far, in delivery order.
+fn projected(
+    actor: &LineActor<FakeHost>,
+) -> Vec<plakd_wire_types::views::transcript::TranscriptRow> {
+    use crate::hosted::cloud::tree::TreeRequest;
+    use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
+    let mut views = SessionViews::empty();
+    for body in actor.host().bodies.borrow().iter() {
+        let Ok(TreeRequest::Facts(facts)) = serde_json::from_value(body.clone()) else {
+            continue;
+        };
+        let mut reads = ReadCache::default();
+        for (request, value) in facts.reads {
+            reads.insert(request, value);
+        }
+        views = projector::project(views, &ProductIntents::default(), &facts.records, &reads)
+            .unwrap()
+            .views;
+    }
+    views.rows.into_values().collect()
+}
+
+/// A two-round turn reaches the tree while it runs: round one's tool call
+/// and result are delivered while round two is held, before the turn ends.
+/// Each response's live text is its own segment, settled before it commits,
+/// so round two never extends round one's text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_turn_publishes_each_round_before_it_ends() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    use plakd_wire_types::views::transcript::TranscriptRow;
+    use plakous_offline_crash_harness::gate::GateHandle;
+    use plakous_offline_crash_harness::protocol::CrashBoundary;
+    use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
+    use plakous_offline_crash_harness::{BoundaryController, scripted_agent_builder};
+
+    use crate::hosted::cloud::line::tests::{expect, submit};
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path().to_path_buf();
+    let controller = BoundaryController::quiet_from_evidence_path(
+        CrashBoundary::None,
+        workspace.join("evidence.jsonl"),
+    )
+    .unwrap();
+    let gate = GateHandle::new();
+    let plan: Arc<ScriptPlan> = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "version": SCRIPT_VERSION,
+            "steps": [
+                {"prefix": "Checking first.",
+                 "output": {"tool": {"name": "loopback_effect", "arguments": {}}},
+                 "finish": "tool_calls"},
+                {"gate": gate.script(), "prefix": "All done.", "output": {"text": "All done."}}
+            ]
+        }))
+        .unwrap(),
+    );
+    let cursor = Arc::new(AtomicU64::new(1));
+    let build = move || {
+        scripted_agent_builder(
+            &workspace,
+            controller.clone(),
+            Arc::clone(&plan),
+            Arc::clone(&cursor),
+        )
+        .unwrap()
+    };
+    let (open, delivery_gate) = oneshot::channel();
+    drop(open);
+    let sessions = SessionBackend::sqlite(directory.path().join("runtime.sqlite"))
+        .and_then(AgentSessions::new)
+        .unwrap();
+    let actor = actor_with(delivery_gate, sessions, Some(Box::new(build)));
+    let start = Envelope {
+        proto: LINE_REVISION,
+        stream: Stream {
+            src: TREE.to_owned(),
+            dst: line_object(&line_id()),
+        },
+        seq: 2,
+        msg_id: "s1".to_owned(),
+        expect: expect("c1-a1", None),
+        body: submit("cmd-1", "look twice"),
+    };
+    actor.receive(&start, 0).unwrap();
+
+    let tool_settled = |rows: &[TranscriptRow]| {
+        rows.iter().any(|row| {
+            row.as_tool()
+                .is_some_and(|tool| tool.name == "loopback_effect" && tool.state == "succeeded")
+        })
+    };
+    let answer = TranscriptRow::assistant("All done.");
+    let mid_turn = async {
+        tokio::time::timeout(std::time::Duration::from_secs(20), gate.entered())
+            .await
+            .unwrap_or_else(|_| panic!("round two never dispatched: {:?}", actor.state()));
+        // Nothing but the line's own publication delivers these: the test
+        // only flushes what the line already queued.
+        let mut rows = Vec::new();
+        for _ in 0..500 {
+            actor.flush().await;
+            rows = projected(&actor);
+            if tool_settled(&rows) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            tool_settled(&rows),
+            "round one reached the tree mid-turn: {rows:?}"
+        );
+        assert!(!rows.contains(&answer), "{rows:?}");
+        let turn = actor.state().unwrap().unwrap().turn.unwrap();
+        assert!(turn.fact.is_none(), "the turn is still running");
+        gate.release();
+    };
+    futures_util::future::join(actor.drive(), mid_turn).await;
+
+    let rows = projected(&actor);
+    let tool = rows.iter().position(|row| row.as_tool().is_some()).unwrap();
+    let answers: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| **row == answer)
+        .collect();
+    assert_eq!(answers.len(), 1, "{rows:?}");
+    assert!(tool < answers[0].0, "{rows:?}");
+    assert!(
+        actor.state().unwrap().unwrap().turn.is_none(),
+        "the turn settled"
+    );
+
+    // Live text, by segment: each round's text once, each settled.
+    let live = actor.host().live.borrow();
+    let mut segments: Vec<(u64, String, bool)> = Vec::new();
+    for delta in live.iter() {
+        let segment = delta["segment"].as_u64().unwrap();
+        let text = delta["text"].as_str().unwrap();
+        let settled = delta["settled"] == serde_json::json!(true);
+        match segments.last_mut() {
+            Some(last) if last.0 == segment => {
+                assert!(!last.2, "no text follows a settled segment: {live:?}");
+                last.1.push_str(text);
+                last.2 = settled;
+            }
+            _ => segments.push((segment, text.to_owned(), settled)),
+        }
+    }
+    assert_eq!(
+        segments,
+        [
+            (0, "Checking first.".to_owned(), true),
+            (1, "All done.".to_owned(), true)
+        ],
+        "{live:?}"
+    );
 }

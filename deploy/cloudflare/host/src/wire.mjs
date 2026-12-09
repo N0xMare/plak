@@ -453,9 +453,21 @@ export class WireSockets {
         if (!attached) return;
         let baseline = false;
         if (committed || woke) {
-            const view = await this.#read(state, attached);
+            // A baseline replaces the live row too. Mid-turn commits land
+            // while a later response streams, so the baseline carries the
+            // segment still streaming; a settled one is committed or about
+            // to be, and is left to its committed row.
+            const open = committed && !woke ? await this.#streaming(state, attached) : null;
+            const view = await this.#read(state, attached,
+                open ? { seed: { kind: "text", turn: open.prefix.turn, text: open.prefix.text } } : {});
             if (!this.#applyView(socket, state, attached, view)) return;
             baseline = view.baseline;
+            if (open && Number.isSafeInteger(view.live_bytes)) {
+                attached.liveStart = open.prefix.start;
+                attached.liveOffset = open.prefix.bytes;
+                attached.liveChars = open.prefix.text.length;
+                attached.live = open.revision;
+            }
             await this.#publishQueue(socket, state, attached, woke || view.baseline);
             if (attached.topologyRev !== undefined) {
                 await this.#publishTopology(socket, state, attached, false);
@@ -558,6 +570,17 @@ export class WireSockets {
         return true;
     }
 
+    // The attached line's numbered live segment while it still streams,
+    // with the live revision it was read at; null when there is none.
+    async #streaming(state, attached) {
+        if (!attached.line || attached.turn === null) return null;
+        const observed = await this.home.liveDeltas(
+            identity(state), "tree:" + attached.tree_id, attached.line, 0);
+        const prefix = observed?.prefix;
+        return prefix && Number.isSafeInteger(prefix.segment) && !prefix.settled && prefix.turn === attached.turn
+            ? { prefix, revision: observed.revision } : null;
+    }
+
     async #liveText(socket, state, attached, prefix, woke) {
         if (prefix.turn !== attached.turn) {
             // Acceptance and its directory notification may be crossing the
@@ -566,6 +589,10 @@ export class WireSockets {
             if (!this.#applyView(socket, state, attached, view) || prefix.turn !== attached.turn) return;
         }
         const sameSegment = prefix.start === attached.liveStart;
+        const reseed = woke || !sameSegment || attached.liveBytes === null;
+        // A settled segment is committed or about to be, and its committed
+        // row shows it: no live row is seeded for it.
+        if (prefix.settled && reseed) return;
         const offset = sameSegment && !woke ? attached.liveOffset : 0;
         // A segment only grows by appending, so the unsent suffix starts at
         // the UTF-16 length already sent; the prefix is not re-encoded.
@@ -574,10 +601,10 @@ export class WireSockets {
             ? decoder.decode(encoder.encode(prefix.text).subarray(offset))
             : prefix.text.slice(sent);
         const delta = { kind: "text", turn: prefix.turn, text };
-        if (woke || !sameSegment || attached.liveBytes === null) {
+        if (reseed) {
             const view = await this.#read(state, attached, { seed: delta });
             if (!this.#applyView(socket, state, attached, view) || !Number.isSafeInteger(view.live_bytes)) return;
-        } else {
+        } else if (text !== "") {
             const seq = attached.seq + 1;
             const frame = this.Binding.wire_live_text(BigInt(attached.attachment), BigInt(seq),
                 BigInt(attached.liveBytes), encode(delta));

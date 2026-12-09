@@ -390,10 +390,18 @@ export class Home extends DurableObject {
             && typeof chunk.text === "string" && typeof chunk.turn === "string" && chunk.turn.length <= 128) {
             const prior = previous?.prefix;
             const size = ENCODER.encode(chunk.text).byteLength;
-            prefix = prior?.turn === chunk.turn && revision === previous.revision + 1
+            // A Line numbers each model response's text as its own segment,
+            // so a later round's text starts a new live row instead of
+            // extending committed prose; a settled segment is committed or
+            // about to be. An unnumbered chunk is a Line that predates
+            // segments: a commit absorbs the text it sent before it.
+            const segment = Number.isSafeInteger(chunk.segment) ? chunk.segment : null;
+            const settled = chunk.settled === true;
+            prefix = prior?.turn === chunk.turn && prior.segment === segment && revision === previous.revision + 1
                 && prior.bytes + size <= LIVE_BATCH_BYTES
-                ? { start: prior.start, turn: chunk.turn, text: prior.text + chunk.text, bytes: prior.bytes + size }
-                : { start: revision, turn: chunk.turn, text: chunk.text, bytes: size };
+                ? { start: prior.start, turn: chunk.turn, segment, settled, text: prior.text + chunk.text,
+                    bytes: prior.bytes + size }
+                : { start: revision, turn: chunk.turn, segment, settled, text: chunk.text, bytes: size };
         }
         this.#liveDeltas.set(key, { tree, revision, deltas: oversized ? null : deltas, prefix });
         this.#wire.refresh(tree.slice(5), false, true);

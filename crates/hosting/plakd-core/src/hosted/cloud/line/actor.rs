@@ -26,7 +26,7 @@ use plakous::agent::{
 use plakous::construction::AgentBuilderSessionExt as _;
 use plakous::model::{ModelEvent, TurnId};
 use plakous::runner::protocol::LineOwner;
-use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq};
+use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq, FeedSubscription};
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
     CompactSessionRequest, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest,
@@ -250,6 +250,8 @@ pub struct LineActor<H: LineHost> {
     opens: Cell<u32>,
     live_revision: Cell<u64>,
     live_pending: RefCell<Vec<u8>>,
+    /// The running turn's model response that live text belongs to.
+    live_segment: Cell<u32>,
     seed_failures: Cell<u32>,
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
@@ -319,6 +321,7 @@ impl<H: LineHost> LineActor<H> {
             opens: Cell::new(0),
             live_revision: Cell::new(0),
             live_pending: RefCell::new(Vec::new()),
+            live_segment: Cell::new(0),
             seed_failures: Cell::new(0),
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
@@ -916,8 +919,8 @@ impl<H: LineHost> LineActor<H> {
                         } else {
                             self.host.delete_command_images(&steer.command);
                         }
-                        let _ = self.publish_feed().await;
-                        self.host.wake_flush();
+                        // The steer's commit reaches the tree through
+                        // `serve_feed`, the turn's only publisher.
                     }
                     Err(error) => {
                         // Leave applied=0 so a subsequent wake or settle_turn promotes it
@@ -952,6 +955,20 @@ impl<H: LineHost> LineActor<H> {
                 return Err(failure(error));
             }
         };
+        // Subscribed before the start, so no commit of the turn falls between
+        // the publication below and the first change it reports.
+        let feed = match self
+            .sessions()
+            .subscribe_feed(state.genesis.session_id())
+            .await
+        {
+            Ok(feed) => Some(feed),
+            Err(error) => {
+                self.host
+                    .report(&format!("line feed subscription: {error}"));
+                None
+            }
+        };
         let submission = match agent
             .command(TurnCommand::Start { command_id, input })
             .await
@@ -969,6 +986,7 @@ impl<H: LineHost> LineActor<H> {
         };
         let turn_text = turn_id.to_string();
         self.live_pending.borrow_mut().clear();
+        self.live_segment.set(0);
         self.transaction(|protocol| {
             super::record_turn(protocol, &turn.command, &turn_text)?;
             super::clear_failures(protocol)
@@ -984,19 +1002,22 @@ impl<H: LineHost> LineActor<H> {
         }
         // Wait for the runtime to finish. A fresh admission carries the live
         // turn; a duplicate only its result. What settles the turn is the
-        // committed feed, not the in-memory result.
+        // committed feed, not the in-memory result. Meanwhile every commit
+        // of the turn reaches the tree as it lands.
         if submission.turn().is_some() {
             if let Some(mut live_turn) = submission.into_turn() {
                 let events = live_turn.take_events().ok();
                 let result = pin!(live_turn.result());
-                let live = futures_util::future::join4(
+                let live = futures_util::future::join5(
                     self.forward_live(events, &state.tree, turn_id),
+                    // Boxed: a publication's reads would bloat the turn future.
+                    Box::pin(self.serve_feed(feed)),
                     self.serve_topology(),
                     self.serve_tools(),
                     self.serve_steers(agent, turn_id),
                 );
                 let live = pin!(live);
-                if let Either::Right((((), (), (), ()), result)) = select(result, live).await {
+                if let Either::Right((((), (), (), (), ()), result)) = select(result, live).await {
                     let _ = result.await;
                 }
             }
@@ -1004,7 +1025,8 @@ impl<H: LineHost> LineActor<H> {
             // A duplicate start observes the original turn, whose tool calls
             // still reach this activation's topology port and runner.
             let result = pin!(handle.result());
-            let serve = pin!(futures_util::future::join3(
+            let serve = pin!(futures_util::future::join4(
+                Box::pin(self.serve_feed(feed)),
                 self.serve_topology(),
                 self.serve_tools(),
                 self.serve_steers(agent, turn_id),
@@ -1012,7 +1034,7 @@ impl<H: LineHost> LineActor<H> {
             let _ = select(result, serve).await;
         }
         self.running.borrow_mut().take();
-        self.send_live(&state.tree, &turn_text);
+        self.send_live(&state.tree, &turn_text, false);
         self.live_pending.borrow_mut().clear();
         self.publish_feed().await?;
         if !self.published_fact(&turn.command)? {
@@ -1176,27 +1198,60 @@ impl<H: LineHost> LineActor<H> {
         Ok(Step::Idle)
     }
 
-    /// Forwards live text for one turn until its subscription ends. The
-    /// first text goes at once; later text is batched by size and age, and
-    /// the remainder is sent when the turn settles.
+    /// Publishes the turn's commits as they land: each change the store
+    /// reports is published and its delivery woken, so the tree projects
+    /// tool calls, results and prose before the turn ends. Changes that land
+    /// during a publication coalesce into the next one. This is the turn's
+    /// only publisher; never completes, and the turn's end drops it.
+    async fn serve_feed(&self, feed: Option<FeedSubscription>) {
+        let Some(mut feed) = feed else {
+            return std::future::pending().await;
+        };
+        while feed.changed().await.is_ok() {
+            if let Err(error) = self.publish_feed().await {
+                self.host.report(&format!("line feed: {error}"));
+            }
+            // This future is dropped when the turn ends; delivery must not
+            // run inside it.
+            self.host.wake_flush();
+        }
+        std::future::pending::<()>().await;
+    }
+
+    /// Forwards live text for one turn until its subscription ends. Each
+    /// model response is its own segment, so a later round's text never
+    /// extends an earlier round's committed prose. The first text of a
+    /// segment goes at once; later text is batched by size and age. A
+    /// settled response sends its remainder marked settled, before the
+    /// runtime commits it.
     async fn forward_live(&self, events: Option<TurnEvents>, tree: &str, turn: TurnId) {
         let Some(mut events) = events else {
             return std::future::pending().await;
         };
         let turn = turn.to_string();
+        let mut streamed = false;
         let mut sent_at = None;
         while let Ok(event) = events.recv().await {
-            let AgentEventKind::Model {
-                event: Some(event), ..
-            } = event.kind()
-            else {
-                continue;
+            let delta = match event.kind() {
+                AgentEventKind::Model {
+                    event: Some(event), ..
+                } => match event.as_ref() {
+                    ModelEvent::TextDelta(delta) => delta,
+                    _ => continue,
+                },
+                AgentEventKind::ResponseSettled { .. } => {
+                    if sent_at.is_some() {
+                        self.send_live(tree, &turn, true);
+                        self.live_segment.set(self.live_segment.get() + 1);
+                        sent_at = None;
+                    }
+                    continue;
+                }
+                _ => continue,
             };
-            let ModelEvent::TextDelta(delta) = event.as_ref() else {
-                continue;
-            };
-            if sent_at.is_none() {
+            if !streamed {
                 self.host.cut(LineCut::Streaming).await;
+                streamed = true;
             }
             self.live_pending
                 .borrow_mut()
@@ -1205,22 +1260,24 @@ impl<H: LineHost> LineActor<H> {
             if self.live_pending.borrow().len() >= LIVE_BATCH_BYTES
                 || sent_at.is_none_or(|sent| now - sent >= LIVE_BATCH_MS)
             {
-                self.send_live(tree, &turn);
+                self.send_live(tree, &turn, false);
                 sent_at = Some(now);
             }
         }
-        self.send_live(tree, &turn);
+        self.send_live(tree, &turn, false);
         std::future::pending::<()>().await;
     }
 
-    fn send_live(&self, tree: &str, turn: &str) {
+    /// Sends the pending live text of the current segment. A settled send
+    /// goes even without text: it tells Home the segment is complete.
+    fn send_live(&self, tree: &str, turn: &str, settled: bool) {
         let text = {
             let mut pending = self.live_pending.borrow_mut();
             let valid = match std::str::from_utf8(&pending) {
                 Ok(text) => text.len(),
                 Err(error) => error.valid_up_to(),
             };
-            if valid == 0 {
+            if valid == 0 && !settled {
                 return;
             }
             let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
@@ -1231,6 +1288,15 @@ impl<H: LineHost> LineActor<H> {
         self.live_revision.set(counter);
         // Strictly increasing across activations and exact in a JS Number.
         let revision = (self.object.generation() << 24) | (counter & 0xff_ffff);
+        let mut delta = json!({
+            "kind": "text",
+            "turn": turn,
+            "segment": self.live_segment.get(),
+            "text": text,
+        });
+        if settled {
+            delta["settled"] = json!(true);
+        }
         self.host.live(&TreeProjection {
             proto: LINE_REVISION,
             stream: Stream {
@@ -1238,7 +1304,7 @@ impl<H: LineHost> LineActor<H> {
                 dst: tree.to_owned(),
             },
             revision,
-            body: vec![json!({"kind": "text", "turn": turn, "text": text})],
+            body: vec![delta],
         });
     }
 

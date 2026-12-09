@@ -929,6 +929,61 @@ mod tests {
         assert_eq!(reply["outcome"]["ok"]["transcript"]["mode"], "first_page");
     }
 
+    /// Mid-turn commits re-baseline the root attachment: the baseline holds
+    /// every committed row, round one's prose and tool call included, and
+    /// only the segment still streaming as its live row. An unmoved cursor
+    /// without a seed sends nothing.
+    #[test]
+    fn a_mid_turn_baseline_carries_committed_tool_rows_and_only_the_open_segment() {
+        let tool: TranscriptRow = serde_json::from_value(json!({"kind": "tool",
+            "call_id": "call-1", "name": "list_agents", "activity_kind": "tool",
+            "state": "succeeded"}))
+        .unwrap();
+        let rows = BTreeMap::from([
+            (key(1), TranscriptRow::user("look twice")),
+            (key(2), TranscriptRow::assistant("Looking around.")),
+            (key(3), tool),
+        ]);
+        let viewport = || Viewport {
+            scope: TranscriptScope::Root,
+            revision: 9,
+            line: Some("line:fixture".into()),
+            node_key: "tree:root",
+            active: Some("turn"),
+            latest: None,
+            rows: rows.clone(),
+        };
+        let render = |value: Value| {
+            viewport()
+                .render(&serde_json::from_value(value).unwrap())
+                .unwrap()
+        };
+        let seeded = render(json!({"attachment": 1, "generation": "2", "seq": 4,
+            "cursor": "8", "turn": "turn",
+            "seed": {"kind": "text", "turn": "turn", "text": "Second"}}));
+        assert!(seeded.baseline);
+        assert_eq!(seeded.live_bytes, Some(6));
+        let snapshot: Value = serde_json::from_str(&seeded.frames[0]).unwrap();
+        let items = snapshot["items"].as_array().unwrap();
+        let texts: Vec<_> = items.iter().map(|item| &item["row"]["text"]).collect();
+        assert_eq!(
+            texts,
+            [
+                &json!("look twice"),
+                &json!("Looking around."),
+                &Value::Null,
+                &json!("Second")
+            ]
+        );
+        assert_eq!(items[2]["row"]["name"], "list_agents");
+        assert_eq!(snapshot["live_rows"][0]["row"], items[3]["key"]);
+        // The same turn at the same cursor: no frame, no new busy event.
+        let quiet = render(json!({"attachment": 1, "generation": "2", "seq": 4,
+            "cursor": "9", "turn": "turn"}));
+        assert!(quiet.frames.is_empty() && !quiet.baseline);
+        assert_eq!(quiet.seq, 4);
+    }
+
     fn key(anchor: u64) -> RowKey {
         RowKey::new(anchor, Lane::Runtime, 0)
     }
