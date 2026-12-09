@@ -449,8 +449,20 @@ export const providers = {
             check(seen.routes.at(-1) === account && seen.models.at(-1) === model && seen.prompts.at(-1) === prompt,
                 template + " dispatch", seen);
         }
+        // A content-filtered Codex round retries once with the catalog's
+        // guidance, as a native Codex resolution does, and the turn completes.
+        const codex = "line:" + line_for_operation("tree:t1:codex:create");
+        check(applied(await tree.send(codex, "s", { attempt: ATTEMPT }, submit(codex.slice(5), "cmd-codex-filter",
+            "filter: hello codex"))) === "accepted", "codex filtered submit");
+        const filtered = await waitFor("codex filtered terminal", async () => {
+            const facts = await tree.facts();
+            return terminals(facts, "cmd-codex-filter").length > 0 && facts;
+        }, 30_000);
+        const [guided] = terminals(filtered, "cmd-codex-filter");
+        check(JSON.stringify(guided.outcome).includes("completed"), "codex filtered turn completed", guided);
         const final = await counts();
-        check(final.dispatches === routes.length && final.invalid === 0, "one dispatch per provider turn", final);
+        check(JSON.stringify(final.filtered) === "[false,true]", "codex retry carried the catalog guidance", final);
+        check(final.dispatches === routes.length + 2 && final.invalid === 0, "one dispatch per provider turn", final);
         console.log("provider lines passed: " + JSON.stringify(final.routes));
     },
 };

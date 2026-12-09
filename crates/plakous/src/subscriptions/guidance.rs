@@ -1,5 +1,7 @@
-use super::{
-    Arc, LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelOperationRoot,
+use std::sync::Arc;
+
+use plakous_model::{
+    LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelOperationRoot,
     ModelOperationScope, ModelPreparationContext, ModelPreparationError, PreparedModelCall,
     RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
 };

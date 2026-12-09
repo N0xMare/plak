@@ -15,7 +15,7 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
-    routes: [], models: [], amp: [], factsFor: [] };
+    routes: [], models: [], amp: [], factsFor: [], filtered: [] };
 // The `amp` token is unset until a test sets it, as on a fresh gateway.
 let ampReady = false;
 const ampThreads = new Map();
@@ -93,12 +93,17 @@ const catalogs = new Map([
     }],
 ]);
 
-// One Direct Codex model with a low effort, as the Codex catalog lists it.
+// A Codex prompt the upstream content-filters until a retry carries the
+// catalog's content-filter guidance override.
+const codexFiltered = "filter: hello codex";
+const codexGuidance = "Offer the fixture's permitted alternative.";
+// One Direct Codex model with a low effort, as the Codex catalog lists it,
+// advertising its content-filter guidance.
 const codexCatalog = { models: [{
     slug: "gpt-5.6-luna", visibility: "list", priority: 1, supported_in_api: true, tool_mode: "direct",
     supported_reasoning_levels: [{ effort: "low" }], shell_type: "shell_command", input_modalities: ["text"],
     context_window: 272000, max_context_window: 1000000, effective_context_window_percent: 95,
-    auto_compact_token_limit: 240000,
+    auto_compact_token_limit: 240000, model_messages: { content_filter_guidance: codexGuidance },
 }] };
 
 function facts(account) {
@@ -200,6 +205,16 @@ function responsesEvents(model, text) {
         { type: "response.output_item.done", output_index: 0, item: message },
         { type: "response.completed", response: { id: "resp_fixture", object: "response", status: "completed", model,
             output: [message], usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } },
+    ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
+}
+
+// A Responses stream the upstream ends incomplete for its content filter.
+function filteredEvents(model) {
+    return [
+        { type: "response.created", response: { id: "resp_filtered", object: "response", status: "in_progress", model } },
+        { type: "response.incomplete", response: { id: "resp_filtered", object: "response", status: "incomplete", model,
+            incomplete_details: { reason: "content_filter" }, output: [],
+            usage: { input_tokens: 8, output_tokens: 0, total_tokens: 8 } } },
     ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
 }
 
@@ -399,6 +414,11 @@ export default {
             reservations.delete(id);
             if (envelope.account === "openai-compat") {
                 return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
+            }
+            if (envelope.account === "codex" && body.includes(codexFiltered)) {
+                const guided = body.includes(codexGuidance);
+                counts.filtered.push(guided);
+                if (!guided) return response(200, "text/event-stream", filteredEvents(selected.model), false);
             }
             return ["anthropic", "claude"].includes(envelope.account)
                 ? response(200, "text/event-stream", messagesEvents(selected.model, "echo " + text), false)

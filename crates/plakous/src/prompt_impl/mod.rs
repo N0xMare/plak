@@ -26,7 +26,6 @@
 )]
 
 pub mod bases;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod content_filter;
 pub mod identity;
 #[cfg(not(target_arch = "wasm32"))]

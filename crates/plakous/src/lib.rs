@@ -360,9 +360,9 @@ pub mod profiles {
 /// in the harness layer. This module owns single-agent instruction assembly
 /// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
 pub mod prompts {
-    pub use crate::prompt_impl::{bases, identity, plan, ptc, vocabulary};
+    pub use crate::prompt_impl::{bases, content_filter, identity, plan, ptc, vocabulary};
     #[cfg(not(target_arch = "wasm32"))]
-    pub use crate::prompt_impl::{content_filter, instructions, skills};
+    pub use crate::prompt_impl::{instructions, skills};
 }
 
 mod native_provider;
@@ -504,6 +504,8 @@ pub mod subscriptions {
         any(feature = "claude", feature = "codex", feature = "grok")
     ))]
     mod gateway_routes;
+    #[cfg(all(feature = "gateway-client", feature = "codex"))]
+    mod guidance;
     #[cfg(all(
         feature = "gateway-client",
         any(feature = "claude", feature = "codex", feature = "grok")

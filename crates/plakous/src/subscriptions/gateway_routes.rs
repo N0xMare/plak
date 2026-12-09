@@ -326,6 +326,10 @@ pub async fn codex_with_gateway(
     resolver.refresh_catalog().await?;
     let (model, evidence) =
         resolver.resolve_with_evidence(selected.route().requested_model().as_str())?;
+    // As a native Codex resolution: a content-filtered round retries once
+    // with the catalog's guidance.
+    let model =
+        super::guidance::with_content_filter_guidance(model, evidence.content_filter_guidance());
     let authority = authority(&model, clock.as_ref()).await?;
     let configuration = compile_codex_subscription_configuration(selected, &authority, &evidence)
         .map_err(responses_configuration)?;

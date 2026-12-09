@@ -119,21 +119,18 @@ use std::{
 const PRIMARY_SLOT: &str = "primary";
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use resolution::SubscriptionResolutionEvidence;
-#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
-use runtime::support::ModelError;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use runtime::support::{
     CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
     Future, InMemorySubscriptionRequestGate, LanguageModel, LoadedAcceptance,
-    LoginRecoveryOperation, MODEL_CATALOG_DEADLINE, ModelCallRecoveryOperation,
-    ModelCallRecoveryRequest, ModelOperationRoot, ModelOperationScope, ModelPreparationContext,
-    ModelPreparationError, PreparedModelCall, PrivateFilesystemLock, ResolvedModelDescriptor,
-    RuntimeAdmissionWitness, RuntimeModelAuthority, RuntimeModelAuthorityOperation,
-    SubscriptionLimitSnapshot, SubscriptionState, SubscriptionUsageCredentialState,
-    SubscriptionUsageUnavailable, Timestamp, ValidatedRequestPlan, apply_turn_scoped_provider_gate,
-    catalog_operation_deadline, credential_refresh_observer, detached, run_blocking, timestamp_now,
-    unix_now,
+    LoginRecoveryOperation, MODEL_CATALOG_DEADLINE, PrivateFilesystemLock, ResolvedModelDescriptor,
+    RuntimeAdmissionWitness, RuntimeModelAuthority, SubscriptionLimitSnapshot, SubscriptionState,
+    SubscriptionUsageCredentialState, SubscriptionUsageUnavailable, Timestamp,
+    apply_turn_scoped_provider_gate, catalog_operation_deadline, credential_refresh_observer,
+    detached, run_blocking, timestamp_now, unix_now,
 };
+#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
+use runtime::support::{ModelError, ModelPreparationContext};
 
 #[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
 pub(crate) use scope::wrap_turn_scoped_native_model;
