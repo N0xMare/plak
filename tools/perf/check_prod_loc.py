@@ -51,7 +51,6 @@ RESPONSIBILITIES = (
     "provider glue",
     "auth",
     "prompts",
-    "compose",
     "tool packs",
     "product",
 )
@@ -124,13 +123,12 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     # Facade prompts: model-visible instruction text and its assembler.
     # Not "runtime" -- nothing here dispatches; it is the text a turn carries.
     ("prompts", (("plakous", "src/prompt_impl/"),)),
-    # Composition presentations: the outer cell tools and their nested catalogs.
-    ("compose", (("plakous", "src/composition/"),)),
-    # The coding packs, the MCP client pack and the hosted-retrieval wrappers:
+    # The coding packs and menus, the MCP client pack and the hosted-retrieval wrappers:
     # executors, menus, and their own model-visible text.
     (
         "tool packs",
         (
+            ("plakous", "src/coding/"),
             ("plakous", "src/mcp/"),
             ("plakous", "src/packs/files/"),
             ("plakous", "src/packs/process/"),

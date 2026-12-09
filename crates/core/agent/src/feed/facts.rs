@@ -9,13 +9,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use plakous_model::{
-    CallId, CanonicalHistory, CheckpointId, ContentBlock, HistorySegment, HistorySegmentKind,
-    TurnId,
+    CanonicalHistory, CheckpointId, ContentBlock, HistorySegment, HistorySegmentKind, TurnId,
 };
 
 use super::{
-    FeedCallerLineage, FeedCompactReason, FeedFact, FeedLocator, FeedOperationKind,
-    FeedOperationState, FeedWorkflowKind, FeedWorkflowOutcome,
+    FeedCompactReason, FeedFact, FeedLocator, FeedOperationKind, FeedOperationState,
+    FeedWorkflowKind, FeedWorkflowOutcome,
 };
 use crate::manifest::{RuntimeContextTransitionKind, RuntimeOperationRoot};
 use crate::runtime::feed_views::{self, CommandOperation};
@@ -263,53 +262,10 @@ fn operation_kind(
             let Ok(effect) = feed_views::effect_view(record) else {
                 return None;
             };
-            // A nested call's block names its evaluation, not the outer
-            // marker; the ledger's evaluation record holds that.
-            let lineage = match effect.lineage {
-                FeedCallerLineage::LocalProgrammatic {
-                    evaluation_operation_id,
-                    parent_call_id: None,
-                    cell_id,
-                    request_sequence,
-                    depth,
-                } => FeedCallerLineage::LocalProgrammatic {
-                    evaluation_operation_id,
-                    parent_call_id: evaluation_call(successor, evaluation_operation_id)
-                        .or_else(|| evaluation_call(parent, evaluation_operation_id)),
-                    cell_id,
-                    request_sequence,
-                    depth,
-                },
-                lineage => lineage,
-            };
             FeedOperationKind::Effect {
                 call_id: *call_id,
                 exposed_name: effect.exposed_name,
-                lineage,
-                subject: effect.subject,
-            }
-        }
-        DurableOperationKind::CompositionChild {
-            call_id,
-            evaluation_operation_id,
-            cell_id,
-            request_sequence,
-            ..
-        } => {
-            let Ok(effect) = feed_views::nested_effect_view(record) else {
-                return None;
-            };
-            FeedOperationKind::Effect {
-                call_id: *call_id,
-                exposed_name: effect.exposed_name,
-                lineage: FeedCallerLineage::LocalProgrammatic {
-                    evaluation_operation_id: *evaluation_operation_id,
-                    parent_call_id: evaluation_call(successor, *evaluation_operation_id)
-                        .or_else(|| evaluation_call(parent, *evaluation_operation_id)),
-                    cell_id: cell_id.clone(),
-                    request_sequence: *request_sequence,
-                    depth: feed_views::LOCAL_COMPOSITION_DEPTH,
-                },
+                lineage: effect.lineage,
                 subject: effect.subject,
             }
         }
@@ -325,14 +281,6 @@ fn operation_kind(
             });
             FeedOperationKind::ProcessSession { job_number }
         }
-        DurableOperationKind::CompositionEvaluation { call_id, .. } => {
-            let effect = feed_views::code_cell_view(record).ok()?;
-            FeedOperationKind::CodeCell {
-                call_id: *call_id,
-                exposed_name: effect.exposed_name,
-                subject: effect.subject,
-            }
-        }
         DurableOperationKind::Compaction { workflow_id } => FeedOperationKind::Compaction {
             workflow_id: *workflow_id,
         },
@@ -340,6 +288,10 @@ fn operation_kind(
         | DurableOperationKind::EffectDecision { .. }
         | DurableOperationKind::ToolBatchContinuation { .. }
         | DurableOperationKind::ServerPauseContinuation { .. }
+        // The retired local-composition records yield no fact; no build
+        // commits one.
+        | DurableOperationKind::CompositionEvaluation { .. }
+        | DurableOperationKind::CompositionChild { .. }
         | DurableOperationKind::CompositionContinuation { .. }
         | DurableOperationKind::Commit { .. } => return None,
     })
@@ -626,19 +578,6 @@ fn terminal_facts(
             usage: terminal.usage,
         })
         .collect())
-}
-
-/// The outer call of the Code Cell evaluation `operation_id`, while the
-/// ledger retains its record.
-fn evaluation_call(checkpoint: &RuntimeCheckpoint, operation_id: u64) -> Option<CallId> {
-    checkpoint
-        .manifest()
-        .ledger()
-        .operation(operation_id)
-        .and_then(|record| match record.kind() {
-            DurableOperationKind::CompositionEvaluation { call_id, .. } => Some(*call_id),
-            _ => None,
-        })
 }
 
 fn locator(checkpoint: &RuntimeCheckpoint) -> FeedLocator {

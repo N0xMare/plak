@@ -37,7 +37,7 @@ pub(crate) fn shared_api_key_source_is_a_supported_facade_workflow()
 pub(crate) fn construction_helpers_are_supported_facade_workflows() {
     use plakous::construction::{
         CustomProviderConfigurationRequest, bind_custom_model_authority,
-        compile_local_composition_plan, provider_model_projection_identity,
+        provider_model_projection_identity,
     };
     use plakous::model::{ContextContract, Digest, ResolvedModelDescriptor, Timestamp};
 
@@ -59,7 +59,6 @@ pub(crate) fn construction_helpers_are_supported_facade_workflows() {
     fn hold<T>(_: T) {}
     hold(std::any::type_name::<CustomProviderConfigurationRequest<'_>>());
     hold(bind);
-    hold(compile_local_composition_plan);
     hold(provider_model_projection_identity);
 }
 
@@ -79,233 +78,6 @@ pub(crate) fn application_accepts_caller_supplied_cancellation_without_subscript
                 plakous::agent::AgentBuilder,
             ) -> Result<plakous::agent::AgentBuilder, AgentSessionsError>,
     );
-}
-
-pub(crate) fn local_composition_attachment_is_a_capability_poor_facade_workflow() {
-    use plakous::agent::{
-        AgentBuilder, AgentError, LocalCompositionAttachment, LocalCompositionAttachmentBuilder,
-        LocalCompositionContainment, LocalCompositionEngineArtifact, LocalCompositionLanguage,
-        LocalCompositionProfile, ProductExtensionEvidence, ProductExtensionLimits,
-        attach_local_composition,
-    };
-    use plakous::model::{CompiledProviderConfiguration, Digest};
-    use plakous::tools::CellDescriptor;
-    use plakous::tools::{PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1};
-
-    fn compile_sdk(
-        registry: plakous::tools::FrozenToolRegistry,
-        target: plakous::tools::ProviderModelProjectionIdentityV2,
-    ) -> Result<PythonHarnessSdkDescriptorV1, Box<dyn std::error::Error>> {
-        Ok(PythonHarnessSdkV1::compile(
-            plakous::tools::JobConfig::default(),
-            registry,
-            target,
-        )?)
-    }
-
-    fn select_profile(descriptor: &CellDescriptor) -> Result<LocalCompositionProfile, AgentError> {
-        LocalCompositionProfile::cell(descriptor)
-    }
-    fn javascript_artifact() -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::javascript_v1()
-    }
-    fn python_artifact() -> Result<LocalCompositionEngineArtifact, AgentError> {
-        LocalCompositionEngineArtifact::python_v1()
-    }
-    fn close_product_binding(
-        profile: LocalCompositionProfile,
-        artifact: LocalCompositionEngineArtifact,
-        evidence: ProductExtensionEvidence,
-    ) -> Result<LocalCompositionAttachment, AgentError> {
-        LocalCompositionAttachment::builder(profile)
-            .engine_artifact(artifact)
-            .product_extension_evidence(evidence)
-            .coding_presentation_kind(plakous::tools::CodingPresentation::Codex)
-            .build()
-    }
-    fn qualify_cell_binding(
-        profile: &LocalCompositionProfile,
-        artifact: &LocalCompositionEngineArtifact,
-        issuer: Digest,
-        qualification: Digest,
-        configuration: &CompiledProviderConfiguration,
-    ) -> Result<ProductExtensionEvidence, AgentError> {
-        ProductExtensionEvidence::cell(profile, artifact, issuer, qualification, configuration)
-    }
-    fn close_binding(
-        profile: LocalCompositionProfile,
-        artifact: LocalCompositionEngineArtifact,
-    ) -> Result<LocalCompositionAttachment, AgentError> {
-        LocalCompositionAttachment::builder(profile)
-            .engine_artifact(artifact)
-            .build()
-    }
-    fn dormant(builder: AgentBuilder) -> Result<AgentBuilder, AgentError> {
-        attach_local_composition(builder, None)
-    }
-
-    fn hold<T: ?Sized>(_: &T) {}
-    hold(&std::any::type_name::<LocalCompositionAttachment>());
-    hold(&std::any::type_name::<LocalCompositionAttachmentBuilder>());
-    hold(&std::any::type_name::<LocalCompositionEngineArtifact>());
-    hold(&std::any::type_name::<LocalCompositionContainment>());
-    hold(&std::any::type_name::<LocalCompositionLanguage>());
-    hold(&std::any::type_name::<LocalCompositionProfile>());
-    hold(&std::any::type_name::<ProductExtensionLimits>());
-    hold(&select_profile);
-    hold(&compile_sdk);
-    hold(&javascript_artifact);
-    hold(&python_artifact);
-    hold(&close_binding);
-    hold(&close_product_binding);
-    hold(&qualify_cell_binding);
-    hold(&dormant);
-}
-
-pub(crate) mod codex_local_composition_reconstruction {
-    use plakous::agent::{
-        AgentError, AgentErrorKind, LocalCompositionAttachment, LocalCompositionEngineArtifact,
-        LocalCompositionProfile,
-    };
-    use plakous::model::{
-        Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass,
-    };
-    use plakous::tools::{
-        CodexMinimalLocalCodeModeV1, CodexNativeLocalCodeModeV1, FrozenToolRegistryDescriptor,
-        ProviderModelProjectionIdentityV2, ToolExecutorBindings, ToolRegistryBuilder,
-        register_packs, standard_coding_packs_in_memory,
-    };
-
-    type TestError = Box<dyn std::error::Error>;
-
-    fn target() -> Result<ProviderModelProjectionIdentityV2, TestError> {
-        let configuration: EffectiveProviderConfigurationId =
-            serde_json::from_value(serde_json::to_value(Digest::sha256(
-                DigestDomain::EffectiveProviderConfiguration,
-                5,
-                &[b"public-facade-codex-code-mode-reconstruction"],
-            )?)?)?;
-        Ok(ProviderModelProjectionIdentityV2::new(
-            IntegrationClass::Standard,
-            "openai.codex.responses",
-            "openai.codex_subscription",
-            "openai.codex.compat.0.153.3",
-            "responses-family",
-            "gpt-codex-code-mode-test",
-            "gpt-codex-code-mode-test",
-            configuration,
-            1,
-        )?)
-    }
-
-    fn registry() -> Result<plakous::tools::FrozenToolRegistry, TestError> {
-        let mut builder = ToolRegistryBuilder::default();
-        register_packs(&standard_coding_packs_in_memory()?, &mut builder)?;
-        CodexNativeLocalCodeModeV1::register_markers_into(&mut builder)?;
-        Ok(builder.freeze())
-    }
-
-    fn require_exact_profile(
-        recorded: Digest,
-        reconstructed: &LocalCompositionProfile,
-    ) -> Result<(), AgentError> {
-        if reconstructed.identity() != recorded {
-            return Err(AgentError::new(
-                AgentErrorKind::InvalidInput,
-                "reconstructed local composition profile differs from the recorded profile",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn four_and_seven_tool_profiles_reconstruct_exactly_and_refuse_cross_profile_substitution()
-    -> Result<(), TestError> {
-        let original_registry = registry()?;
-        let bindings = ToolExecutorBindings::capture(&original_registry);
-        let encoded = FrozenToolRegistryDescriptor::capture(&original_registry)?.encode_v2()?;
-        let reconstructed_registry =
-            FrozenToolRegistryDescriptor::decode_v2(&encoded)?.resolve(&bindings)?;
-        let target = target()?;
-
-        let minimal = CodexMinimalLocalCodeModeV1::compile(
-            plakous::tools::JobConfig::default(),
-            original_registry.clone(),
-            target.clone(),
-        )?;
-        let native = CodexNativeLocalCodeModeV1::compile(
-            plakous::tools::JobConfig::default(),
-            original_registry,
-            target.clone(),
-        )?;
-        let reconstructed_minimal = CodexMinimalLocalCodeModeV1::compile(
-            plakous::tools::JobConfig::default(),
-            reconstructed_registry.clone(),
-            target.clone(),
-        )?;
-        let reconstructed_native = CodexNativeLocalCodeModeV1::compile(
-            plakous::tools::JobConfig::default(),
-            reconstructed_registry,
-            target,
-        )?;
-
-        assert_eq!(
-            minimal
-                .nested_tools()
-                .iter()
-                .map(|tool| tool.exposed_name().as_str())
-                .collect::<Vec<_>>(),
-            CodexMinimalLocalCodeModeV1::nested_names()
-        );
-        assert_eq!(
-            native
-                .nested_tools()
-                .iter()
-                .map(|tool| tool.exposed_name().as_str())
-                .collect::<Vec<_>>(),
-            CodexNativeLocalCodeModeV1::nested_names()
-        );
-        assert_eq!(minimal.identity(), reconstructed_minimal.identity());
-        assert_eq!(native.identity(), reconstructed_native.identity());
-        assert_eq!(
-            minimal.outer_projection().digest(),
-            reconstructed_minimal.outer_projection().digest()
-        );
-        assert_eq!(
-            native.outer_projection().digest(),
-            reconstructed_native.outer_projection().digest()
-        );
-        assert_ne!(minimal.identity(), native.identity());
-        assert_ne!(
-            minimal.outer_projection().digest(),
-            native.outer_projection().digest()
-        );
-
-        let minimal_profile = LocalCompositionProfile::cell(&(&reconstructed_minimal).into())?;
-        let native_profile = LocalCompositionProfile::cell(&(&reconstructed_native).into())?;
-        assert_eq!(minimal_profile.identity(), minimal.identity());
-        assert_eq!(native_profile.identity(), native.identity());
-        require_exact_profile(minimal.identity(), &minimal_profile)?;
-        require_exact_profile(native.identity(), &native_profile)?;
-        assert!(require_exact_profile(minimal.identity(), &native_profile).is_err());
-        assert!(require_exact_profile(native.identity(), &minimal_profile).is_err());
-        Ok(())
-    }
-
-    pub(crate) fn in_process_engine_attaches_minimal_code_mode_profile() -> Result<(), TestError> {
-        let registry = registry()?;
-        let target = target()?;
-        let minimal = CodexMinimalLocalCodeModeV1::compile(
-            plakous::tools::JobConfig::default(),
-            registry,
-            target,
-        )?;
-        let profile = LocalCompositionProfile::cell(&(&minimal).into())?;
-        let attachment = LocalCompositionAttachment::builder(profile)
-            .engine_artifact(LocalCompositionEngineArtifact::javascript_v1()?)
-            .build()?;
-        assert_eq!(attachment.profile().identity(), minimal.identity());
-        Ok(())
-    }
 }
 
 /// Exact supported imports for the embedder workflow.
@@ -619,7 +391,7 @@ pub(crate) fn agent_workflow_is_nameable_through_the_facade() {
 /// leases, compare-and-swap receipts, or a backend implementation.
 pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     use plakous::sessions::{
-        AbandonCodeCellOutcome, AbandonCodeCellRequest, AbandonCompactionOutcome,
+        AbandonCompactionOutcome,
         AbandonCompactionRequest, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
         ArchiveSessionReport, ArtifactPortability, CompactReason, CompactSessionOutcome,
         CompactSessionRequest, ContextQuery, ContextStatusRequest, CreateSessionOutcome,
@@ -641,8 +413,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     fn hold<T: ?Sized>(_: &T) {}
     hold(&std::any::type_name::<AbandonCompactionOutcome>());
     hold(&std::any::type_name::<AbandonCompactionRequest>());
-    hold(&std::any::type_name::<AbandonCodeCellOutcome>());
-    hold(&std::any::type_name::<AbandonCodeCellRequest>());
     hold(&std::any::type_name::<AgentSessions>());
     hold(&std::any::type_name::<AgentSessionsError>());
     hold(&std::any::type_name::<AgentSessionsErrorKind>());
@@ -787,13 +557,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         AgentSessions::inspect_history_page_sqlite(path, request)
     }
 
-    async fn abandon_code_cell(
-        sessions: &AgentSessions,
-        request: AbandonCodeCellRequest,
-    ) -> Result<AbandonCodeCellOutcome, AgentSessionsError> {
-        sessions.abandon_code_cell(request).await
-    }
-
     async fn context_status(
         sessions: &AgentSessions,
         request: ContextStatusRequest,
@@ -833,7 +596,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         recover_effect_evidence,
         history_page,
         call_detail,
-        abandon_code_cell,
         context_status,
         compact,
         fork,

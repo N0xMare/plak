@@ -153,15 +153,6 @@ pub struct ScriptPlan {
     /// Raise the turn's model-round cap. Absent keeps the production default.
     #[serde(default)]
     pub max_model_rounds: Option<usize>,
-    /// Attach a real Code Mode profile instead of exposing tools directly.
-    ///
-    /// The model is then offered the `exec` and `wait` markers over the Codex
-    /// minimal nested catalog, and a step's `cell` output carries the
-    /// JavaScript program. Without this a `composition` label on the session
-    /// record changes nothing: the binding still exposes the bare tools and the
-    /// turn takes the ordinary direct path.
-    #[serde(default)]
-    pub code_mode: bool,
     /// Enroll the real native-compaction rung in the scripted direct model.
     #[serde(default)]
     pub native_compaction: bool,
@@ -169,9 +160,6 @@ pub struct ScriptPlan {
     /// is admitted; without it the runtime refuses one naming the route.
     #[serde(default)]
     pub image_input: bool,
-    /// Select the product JavaScript markers for the real in-process engine.
-    #[serde(default)]
-    pub js_ptc: bool,
     /// Register the standard coding packs over a real POSIX shell instead of
     /// the single loopback effect.
     ///
@@ -206,8 +194,8 @@ pub struct ScriptPlan {
     /// there. With it, a step's `tool` output can name a topology tool and the
     /// turn reaches a real spawned child.
     ///
-    /// Mutually exclusive with [`Self::code_mode`] and [`Self::process_tools`]:
-    /// each names a different registry, and a script that asks for two is a
+    /// Mutually exclusive with [`Self::process_tools`]: each names a
+    /// different registry, and a script that asks for two is a
     /// script whose author did not decide.
     #[serde(default)]
     pub tree: bool,
@@ -414,14 +402,6 @@ pub enum ScriptOutput {
     Tool(ScriptToolCall),
     /// Several requested tool calls in one round, in order.
     Tools(Vec<ScriptToolCall>),
-    /// One Code Mode cell: a call to the `exec` marker.
-    ///
-    /// The exec marker's input contract is `ToolInputContract::Utf8`, so the
-    /// program is the call's arguments **verbatim** rather than a JSON object.
-    /// Emitting it as JSON would be rejected by the contract.
-    Cell(String),
-    /// One Code Mode `wait`, whose contract is an ordinary structured object.
-    Wait(ScriptWait),
     /// One omitted reasoning block and no text.
     ReasoningOnly,
     /// No output items at all.
@@ -454,25 +434,6 @@ pub struct ScriptToolCall {
     /// round must carry the exact family artifact.
     #[serde(default)]
     pub programmatic: bool,
-}
-
-/// One scripted `wait` on a Code Mode cell.
-///
-/// `cell_id` is required by the marker's schema. Besides a real cell it admits
-/// `none`, `null` and `all`, matched case-insensitively after trimming, which
-/// lower onto the running cell or return the typed empty success when nothing
-/// is running (spec 9.4).
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScriptWait {
-    /// The cell to wait on, or a lowered spelling.
-    pub cell_id: String,
-    /// How long to wait before yielding output.
-    #[serde(default)]
-    pub yield_time_ms: Option<u64>,
-    /// Stop the running cell rather than waiting for more output.
-    #[serde(default)]
-    pub terminate: bool,
 }
 
 /// The stop reason a scripted round reports.
@@ -681,14 +642,7 @@ impl ScriptPlan {
                 self.version
             )));
         }
-        if self.js_ptc && !self.code_mode {
-            return Err(ScriptError(
-                "offline script js_ptc requires code_mode".to_owned(),
-            ));
-        }
-        if self.native_compaction
-            && (!self.scheduled_compaction || self.code_mode || self.omit_context_contract)
-        {
+        if self.native_compaction && (!self.scheduled_compaction || self.omit_context_contract) {
             return Err(ScriptError("offline native_compaction requires scheduled direct composition and a context contract".into()));
         }
         if self.child_process_quiescent && !self.child_process {
@@ -700,21 +654,17 @@ impl ScriptPlan {
         // only build one. Refusing here says so; letting it through would
         // silently pick whichever branch the builder tests first, and the
         // script's author would debug a registry they did not ask for.
-        let registries = [
-            ("code_mode", self.code_mode),
-            ("process_tools", self.process_tools),
-            ("tree", self.tree),
-        ]
-        .into_iter()
-        .filter_map(|(name, asked)| asked.then_some(name))
-        .collect::<Vec<_>>();
+        let registries = [("process_tools", self.process_tools), ("tree", self.tree)]
+            .into_iter()
+            .filter_map(|(name, asked)| asked.then_some(name))
+            .collect::<Vec<_>>();
         if registries.len() > 1 {
             return Err(ScriptError(format!(
                 "offline script asks for more than one tool registry: {}",
                 registries.join(", ")
             )));
         }
-        if self.seal_family_artifacts && (self.code_mode || self.tree) {
+        if self.seal_family_artifacts && self.tree {
             return Err(ScriptError(
                 "offline script seal_family_artifacts requires a loopback or process registry"
                     .to_owned(),

@@ -1,14 +1,9 @@
 //! One resolved tool namespace.
 //!
-//! A request shows the model two namespaces at most: the outer one (the
-//! provider-visible tools) and, under a program runtime, the nested one (the
-//! tools a cell calls). Pack presentations, a runtime's composition markers and
-//! orchestration tools all declare themselves here as [`NamespacePresentation`]s:
-//! the slots (canonical capabilities) they cover and an optional alternate
-//! spelling. Placement is the composition's, not the presentation's: a Direct
-//! request places the whole surface outer; a program runtime places its markers
-//! outer and every other presentation nested, and its markers also hold their
-//! names in the nested namespace. Compiling a surface ([`crate::compile_over`])
+//! A request shows the model one namespace: the provider-visible tools. Pack
+//! presentations and orchestration tools all declare themselves here as
+//! [`NamespacePresentation`]s: the slots (canonical capabilities) they cover
+//! and an optional alternate spelling. Compiling a surface ([`crate::compile_over`])
 //! is the only place a name is decided, and it never shadows: two presentations
 //! of different slots under one name move the one that declares an alternate,
 //! and anything else fails with a [`NamespaceClash`] naming both providers.
@@ -25,15 +20,12 @@ use crate::{ToolRuntimeError, ToolRuntimeErrorKind};
 pub enum PresentationProvider {
     /// A tool pack, by its pack id (coding packs and the orchestration pack).
     Pack(&'static str),
-    /// A program runtime's composition markers, by runtime name.
-    Runtime(&'static str),
 }
 
 impl fmt::Display for PresentationProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pack(id) => write!(formatter, "pack `{id}`"),
-            Self::Runtime(id) => write!(formatter, "runtime `{id}`"),
         }
     }
 }

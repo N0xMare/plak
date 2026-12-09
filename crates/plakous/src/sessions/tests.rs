@@ -71,20 +71,12 @@ use plakous_tools::{
 mod fork_v1;
 
 mod capacity;
-#[cfg(feature = "composition")]
-mod cell_crashes;
 mod debt;
 mod feed;
 mod lines;
 mod long_turn_retention;
-#[cfg(feature = "composition")]
-mod python;
 mod retention;
-#[cfg(feature = "composition")]
-mod sdk;
 mod subordinate;
-#[cfg(feature = "composition")]
-mod subordinate_cell;
 
 #[test]
 fn facade_open_admits_only_runtime_restorable_working_phases() {
@@ -1041,12 +1033,6 @@ fn one_tool_registry() -> TestResult<FrozenToolRegistry> {
             ToolOutcome::success_text("ok"),
         ])),
     ))?;
-    Ok(registry.freeze())
-}
-
-fn composition_marker_registry() -> TestResult<FrozenToolRegistry> {
-    let mut registry = ToolRegistryBuilder::default();
-    crate::composition::ProductJavaScriptCompositionV1::register_markers_into(&mut registry)?;
     Ok(registry.freeze())
 }
 
@@ -4669,307 +4655,6 @@ async fn construction_fact_reads_name_the_current_head_when_the_locator_lags() -
     Ok(())
 }
 
-#[cfg(feature = "composition")]
-#[tokio::test]
-async fn stored_head_restores_its_recorded_code_mode_evaluator() -> TestResult {
-    historical_evaluator_round_trip(0).await
-}
-
-#[cfg(feature = "composition")]
-#[tokio::test]
-async fn product_javascript_receipt_round_trips_through_stored_binding() -> TestResult {
-    historical_evaluator_round_trip(1).await
-}
-
-#[cfg(feature = "composition")]
-#[tokio::test]
-async fn monty_receipt_round_trips_through_stored_binding() -> TestResult {
-    historical_evaluator_round_trip(2).await
-}
-
-#[cfg(feature = "composition")]
-async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
-    use crate::composition::{CodexMinimalLocalCodeModeV1, ProductJavaScriptCompositionV1};
-    use crate::composition::{PythonPtcPresentationV1, PythonPtcV1};
-    use crate::local_composition::{
-        LocalCompositionAttachment, LocalCompositionEngineArtifact, LocalCompositionProfile,
-        ProductExtensionEvidence,
-    };
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let mut registry = ToolRegistryBuilder::default();
-    plakous_tools::register_packs(
-        &crate::tools::standard_coding_packs_in_memory()?,
-        &mut registry,
-    )?;
-    match kind {
-        0 => CodexMinimalLocalCodeModeV1::register_markers_into(&mut registry)?,
-        1 => ProductJavaScriptCompositionV1::register_markers_into(&mut registry)?,
-        2 => PythonPtcV1::register_markers_into(&mut registry)?,
-        _ => return Err("unknown composition fixture".into()),
-    }
-    let registry = registry.freeze();
-    let compile = |artifact, candidate: &[u8]| -> TestResult<_> {
-        let base = descriptor()?;
-        let facts = ResolvedModelDescriptor::new(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
-            ProtocolId::new(crate::composition::CODEX_PROJECTION_PROTOCOL)?,
-            RouteId::new(crate::composition::CODEX_PROJECTION_ROUTE)?,
-            ModelId::new("offline-historical-code-mode")?,
-            None,
-            Some(ModelFamilyId::new("responses-family")?),
-            ModelAdapterProfileId::new(crate::composition::CODEX_PROJECTION_PROFILE)?,
-            base.capabilities().clone(),
-        );
-        let facts = crate::test_model::with_context_contract(facts, timestamp()?)?;
-        let authority = RuntimeModelAuthority::new(
-            &facts,
-            Digest::sha256(DigestDomain::ModelBinding, 1, &[b"historical-host"])?,
-            Digest::sha256(
-                DigestDomain::ModelBinding,
-                1,
-                &[b"credential", b"historical-host"],
-            )?,
-            1,
-            timestamp()?,
-            None,
-        )?;
-        let model = Arc::new(
-            plakous_test_support::ScriptedModel::new(facts.clone(), [])
-                .with_runtime_authority(authority.clone())
-                .with_context_observation(crate::test_model::context_observation()?),
-        );
-        let markers = registry
-            .definitions()
-            .iter()
-            .filter(|tool| {
-                let names: &[&str] = match kind {
-                    0 => &["exec", "wait"],
-                    1 => &["exec_js", "wait_js"],
-                    _ => &["exec_py", "wait_py"],
-                };
-                names.contains(&tool.name().as_str())
-            })
-            .cloned();
-        let configured = crate::test_model::configured_model_for_operation(
-            model.clone(),
-            facts.clone(),
-            authority,
-            markers,
-            LocalDurabilityDisposition::Ephemeral,
-            OutputBoundDisposition::Enforced(NonZeroU32::new(128).ok_or("output bound")?),
-            plakous_model::ToolPresentationMode::LocalCompositionOnly,
-        )?;
-        let target = plakous_tools::ProviderModelProjectionIdentityV2::new(
-            facts.integration_class(),
-            facts.protocol().as_str(),
-            facts.route().as_str(),
-            facts.profile().as_str(),
-            facts.model_family().ok_or("model family")?.as_str(),
-            facts.requested_model().as_str(),
-            facts.requested_model().as_str(),
-            configured.configuration().effective_identity(),
-            plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
-        )?;
-        let profile = match kind {
-            0 => LocalCompositionProfile::cell(
-                &(&CodexMinimalLocalCodeModeV1::compile(
-                    plakous_tools::JobConfig::default(),
-                    registry.clone(),
-                    target,
-                )?)
-                    .into(),
-            )?,
-            1 => LocalCompositionProfile::cell(
-                &(&ProductJavaScriptCompositionV1::compile_for_kind(
-                    plakous_tools::JobConfig::default(),
-                    registry.clone(),
-                    target,
-                    plakous_tools::CodingPresentation::Codex,
-                    [ToolName::new("read_file")?],
-                )?)
-                    .into(),
-            )?,
-            2 => LocalCompositionProfile::cell(
-                &(&PythonPtcV1::compile_for_kind(
-                    plakous_tools::JobConfig::default(),
-                    registry.clone(),
-                    target,
-                    PythonPtcPresentationV1::StructuredFunctions,
-                    plakous_tools::CodingPresentation::Codex,
-                    [ToolName::new("read_file")?],
-                )?)
-                    .into(),
-            )?,
-            _ => return Err("unknown composition fixture".into()),
-        };
-        let evidence = if kind == 0 {
-            let issuer = Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[b"product"])?;
-            assert!(
-                ProductExtensionEvidence::cell(
-                    &profile,
-                    &artifact,
-                    issuer,
-                    issuer,
-                    configured.configuration(),
-                )
-                .is_err(),
-                "native profiles cannot acquire product receipts"
-            );
-            None
-        } else {
-            let issuer = Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[b"product"])?;
-            let candidate = Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[candidate])?;
-            let foreign_artifact = if kind == 2 {
-                LocalCompositionEngineArtifact::javascript_v1()?
-            } else {
-                LocalCompositionEngineArtifact::python_v1()?
-            };
-            assert!(
-                ProductExtensionEvidence::cell(
-                    &profile,
-                    &foreign_artifact,
-                    issuer,
-                    candidate,
-                    configured.configuration(),
-                )
-                .is_err(),
-                "product receipts cannot qualify a foreign engine"
-            );
-            Some(ProductExtensionEvidence::cell(
-                &profile,
-                &artifact,
-                issuer,
-                candidate,
-                configured.configuration(),
-            )?)
-        };
-        let plan_model: Arc<dyn LanguageModel> = model.clone();
-        let plan = crate::construction::compile_local_composition_plan(
-            plakous_agent::HarnessProfileId::new("test.historical-host")?,
-            &plan_model,
-            configured.configuration(),
-            &registry,
-            &workspace,
-        )?;
-        let mut attachment = LocalCompositionAttachment::builder(profile).engine_artifact(artifact);
-        if let Some(evidence) = evidence {
-            attachment = attachment
-                .product_extension_evidence(evidence)
-                .coding_presentation_kind(plakous_tools::CodingPresentation::Codex);
-        }
-        let attachment = attachment.build()?;
-        let builder = AgentBuilder::new(configured, registry.clone(), Arc::clone(&workspace))
-            .harness_plan(plan)
-            .request_policy(AgentRequestPolicy::new(
-                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-                ReasoningPolicy::default(),
-            ))
-            .identity_sources(
-                Arc::new(FixedClock::new(timestamp()?)),
-                Arc::new(SystemIdGenerator),
-            );
-        Ok((
-            SessionRuntimeBinding::new(crate::local_composition::attach_local_composition(
-                builder,
-                Some(attachment),
-            )?),
-            model,
-        ))
-    };
-    let artifact = || {
-        if kind == 2 {
-            return LocalCompositionEngineArtifact::python_v1();
-        }
-        LocalCompositionEngineArtifact::javascript_v1()
-    };
-    let saved_artifact = artifact()?;
-    let saved_identity = saved_artifact.identity();
-    let (binding, model) = compile(saved_artifact, b"qualified")?;
-    let store = SqliteSessionStore::in_memory_with_clock(
-        MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
-        RuntimeDurability::Disabled,
-    ))?;
-    let create_id = SessionOperationId::new("create:historical-host")?;
-    assert_eq!(sessions.accepted_create(&create_id).await?, None);
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(create_id.clone(), binding))
-        .await?;
-    let head = session.release().await?;
-    let before = store.stats().await?.retained();
-    {
-        let inspection = rehearsal::inspect_exact(&sessions.load_exact(head, "test").await?);
-        assert_eq!(
-            inspection.outcome,
-            rehearsal::OfflineReopenOutcome::OpensQuiescent
-        );
-        assert!(inspection.evaluator_verified);
-    }
-    // The runtime create was accepted, but the host never published its locator.
-    // Recover it before compiling.
-    assert_eq!(sessions.accepted_create(&create_id).await?, Some(head));
-    let restored = sessions
-        .created_composition_artifact(
-            sessions
-                .accepted_create(&create_id)
-                .await?
-                .ok_or("receipt")?,
-        )
-        .await?
-        .ok_or("missing saved artifact")?;
-    assert_eq!(restored.identity(), saved_identity);
-    assert_eq!(store.stats().await?.retained(), before);
-    let (replay, _) = compile(restored, b"qualified")?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(create_id, replay))
-        .await?;
-    assert_eq!(session.release().await?, head);
-    if kind != 0 {
-        let restored = sessions
-            .created_composition_artifact(head)
-            .await?
-            .ok_or("artifact")?;
-        let (mismatched, _) = compile(restored, b"different qualification")?;
-        let refused = sessions
-            .open(OpenSessionRequest::new(
-                SessionOperationId::new("open:mismatched-receipt")?,
-                head,
-                mismatched,
-            ))
-            .await
-            .expect_err("foreign receipt reopened stored attachment");
-        assert_eq!(refused.kind(), AgentSessionsErrorKind::IncompatibleBuild);
-        assert_eq!(store.stats().await?.retained(), before);
-    }
-    let restored = sessions
-        .created_composition_artifact(head)
-        .await?
-        .ok_or("artifact")?;
-    let (runtime, reopened_model) = compile(restored, b"qualified")?;
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("open:historical-host")?,
-            head,
-            runtime,
-        ))
-        .await?
-    else {
-        return Err("historical head did not reopen".into());
-    };
-    assert_eq!(session.release().await?, head);
-    assert_eq!(model.captured_plans(), [] as [ValidatedRequestPlan; 0]);
-    assert_eq!(
-        reopened_model.captured_plans(),
-        [] as [ValidatedRequestPlan; 0]
-    );
-    assert_eq!(store.stats().await?.retained(), before);
-    Ok(())
-}
-
 #[tokio::test]
 async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -5246,7 +4931,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     else {
         return Err("fresh rebind target did not reopen with its exact builder".into());
     };
-    let target_head = session.release().await?;
+    session.release().await?;
     // The rebind moved the line's head: the source is read-only history.
     let superseded = sessions
         .open(OpenSessionRequest::new(
@@ -5364,48 +5049,20 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     .expect_err("target presentation added canonical tool authority");
     assert_eq!(tool_error.kind(), AgentSessionsErrorKind::Revalidation);
 
-    let marker_runtime = runtime_binding_with_registry(
+    let plain_runtime = runtime_binding_for(
         Arc::clone(&workspace),
         target_descriptor.clone(),
         b"account-beta",
-        composition_marker_registry()?,
     )?;
-    let marker_target = marker_runtime.target_binding();
     let second_source = Box::pin(sessions.rebind(RebindSessionRequest::recompiling_target(
         SessionOperationId::new("rebind:target-presentation-from-source")?,
         source,
-        marker_target.clone(),
-        runtime_binding_with_registry(
-            Arc::clone(&workspace),
-            target_descriptor.clone(),
-            b"account-beta",
-            composition_marker_registry()?,
-        )?,
+        plain_runtime.target_binding(),
+        plain_runtime,
     )))
     .await
     .expect_err("a superseded source rebound a second time");
     assert_eq!(second_source.kind(), AgentSessionsErrorKind::NotLineHead);
-    let tool_rebind = Box::pin(sessions.rebind(RebindSessionRequest::recompiling_target(
-        SessionOperationId::new("rebind:target-presentation")?,
-        target_head,
-        marker_target,
-        marker_runtime,
-    )))
-    .await?;
-    let RebindSessionOutcome::Rebound {
-        target: tool_locator,
-        ..
-    } = tool_rebind
-    else {
-        return Err("exact target tool presentation did not publish a rebind".into());
-    };
-    let tool_branch = store
-        .load_branch(tool_locator.session_ref(), "test")
-        .await?;
-    assert_ne!(
-        tool_branch.checkpoint().checkpoint().manifest().tools(),
-        source_manifest.tools()
-    );
     let accepted_stats_after_tool_rebind = store.stats().await?.retained();
 
     let policy_binding = runtime_binding_for(workspace, target_descriptor, b"account-beta")?;
@@ -6002,7 +5659,6 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
             inspection.outcome,
             rehearsal::OfflineReopenOutcome::RecoversAbandonedTurn
         );
-        assert!(inspection.evaluator_verified);
         assert!(inspection.job_config_verified);
     }
     assert_eq!(report.obligations()[0].operation_id(), 1);

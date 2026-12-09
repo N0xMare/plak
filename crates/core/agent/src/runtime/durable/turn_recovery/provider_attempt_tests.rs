@@ -118,7 +118,6 @@ async fn recovery_terminal_counts_failed_and_retried_attempts_once() -> TestResu
             let closed = terminal_closure_state(
                 &changed,
                 fold,
-                false,
                 CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_976))?,
             )?;
             let root = closed

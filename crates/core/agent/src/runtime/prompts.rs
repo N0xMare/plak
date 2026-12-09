@@ -1,4 +1,4 @@
-//! Model-visible agent runtime observation and composition status text.
+//! Model-visible agent runtime observation text.
 
 #![allow(
     clippy::doc_markdown,
@@ -13,32 +13,6 @@ pub(crate) const PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED: &str = "Tool output was 
 pub(crate) const PLAKOUS_RUNTIME_OBSERVATION_OMITTED: &str =
     "bytes omitted from the middle of this output to fit the context budget";
 
-/// JavaScript PTC result projection, yielded exec_js cell status line prefix.
-pub(crate) const PLAKOUS_RUNTIME_SCRIPT_STATUS_RUNNING_PREFIX: &str =
-    "Script running with cell ID ";
-
-/// JavaScript PTC result projection, terminated exec_js cell status line.
-pub(crate) const PLAKOUS_RUNTIME_SCRIPT_STATUS_TERMINATED: &str = "Script terminated";
-
-/// JavaScript PTC result projection, failed exec_js cell status line.
-pub(crate) const PLAKOUS_RUNTIME_SCRIPT_STATUS_FAILED: &str = "Script failed";
-
-/// JavaScript PTC result projection, completed exec_js cell status line.
-pub(crate) const PLAKOUS_RUNTIME_SCRIPT_STATUS_COMPLETED: &str = "Script completed";
-
-/// Python PTC result projection, yielded exec_py cell status line prefix.
-pub(crate) const PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_RUNNING_PREFIX: &str =
-    "Python cell running with cell ID ";
-
-/// Python PTC result projection, terminated exec_py cell status line.
-pub(crate) const PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_TERMINATED: &str = "Python cell terminated";
-
-/// Python PTC result projection, failed exec_py cell status line.
-pub(crate) const PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_FAILED: &str = "Python cell failed";
-
-/// Python PTC result projection, completed exec_py cell status line.
-pub(crate) const PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_COMPLETED: &str = "Python cell completed";
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,17 +22,9 @@ mod tests {
         let combined = [
             PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED,
             PLAKOUS_RUNTIME_OBSERVATION_OMITTED,
-            PLAKOUS_RUNTIME_SCRIPT_STATUS_RUNNING_PREFIX,
-            PLAKOUS_RUNTIME_SCRIPT_STATUS_TERMINATED,
-            PLAKOUS_RUNTIME_SCRIPT_STATUS_FAILED,
-            PLAKOUS_RUNTIME_SCRIPT_STATUS_COMPLETED,
-            PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_RUNNING_PREFIX,
-            PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_TERMINATED,
-            PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_FAILED,
-            PLAKOUS_RUNTIME_PYTHON_CELL_STATUS_COMPLETED,
         ]
         .concat();
-        assert_eq!(combined.len(), 391);
+        assert_eq!(combined.len(), 223);
         assert!(combined.starts_with("Tool output was withheld for context capacity"));
         assert!(PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED.contains("smaller read"));
         assert!(

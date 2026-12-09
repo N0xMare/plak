@@ -391,11 +391,6 @@ impl Driver {
         ))
         .await;
         let compaction_elapsed = compaction_started.elapsed();
-        if matches!(outcome, Ok(AgentCompactSessionOutcome::Compacted { .. })) {
-            // A successor is a different request prefix: nothing the provider
-            // counted before it measures it.
-            self.nested_committed_observation_tokens = 0;
-        }
         let (tokens_before, tokens_after, compaction_usage) =
             compaction_telemetry_tokens(&self.authority, &outcome);
         let measurement = CompactionMeasurement {

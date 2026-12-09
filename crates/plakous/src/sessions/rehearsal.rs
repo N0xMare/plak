@@ -7,35 +7,12 @@ use super::{
 use plakous_agent::internal::CheckpointRecoveryVerdict;
 use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
-#[doc(hidden)]
-pub use crate::EvaluatorArtifactFault;
-
-/// A per-child qualification failure, separating environment from binding.
+/// A per-child qualification failure.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChildBindingInspectionError {
     /// The binding could not be decoded or does not agree with this build.
     Binding(AgentSessionsError),
-    /// This build does not accept the recorded evaluator engine or contract.
-    EvaluatorContract(AgentSessionsError),
-    /// A recorded evaluator artifact cannot be used on this machine.
-    EvaluatorArtifact(EvaluatorArtifactFault),
-}
-
-impl ChildBindingInspectionError {
-    pub(crate) fn evaluator_binding(message: &str) -> Self {
-        Self::EvaluatorContract(AgentSessionsError::new(
-            super::AgentSessionsErrorKind::IncompatibleBuild,
-            message,
-        ))
-    }
-
-    pub(crate) fn evaluator_record(message: &str) -> Self {
-        Self::Binding(AgentSessionsError::new(
-            super::AgentSessionsErrorKind::InvalidInput,
-            message,
-        ))
-    }
 }
 
 /// Construct a verification-only facade over exact SQLite reads, without
@@ -172,7 +149,6 @@ pub fn inspect_child_bindings_sqlite(
     if locators.is_empty() {
         return Ok(());
     }
-    let mut evaluators = std::collections::HashMap::new();
     SqliteSessionStore::inspect_live_bindings(
         path,
         locators.iter().map(|locator| locator.session_ref()),
@@ -181,19 +157,6 @@ pub fn inspect_child_bindings_sqlite(
                 let binding = binding
                     .map_err(store_error)
                     .map_err(ChildBindingInspectionError::Binding)?;
-                let evaluator =
-                    plakous_agent::internal::facade_support::tool_runtime_composition_artifact(
-                        &binding.tools,
-                    )
-                    .map_err(|error| {
-                        ChildBindingInspectionError::evaluator_record(error.message())
-                    })?;
-                if let Some(stored) = evaluator {
-                    let check = evaluators
-                        .entry(stored)
-                        .or_insert_with_key(crate::verify_saved_evaluator);
-                    check.clone()?;
-                }
                 super::FrozenSessionPresentation::from_binding(
                     binding.configuration,
                     &binding.tools,
@@ -239,9 +202,6 @@ pub struct OfflineReopenInspection {
     pub outcome: OfflineReopenOutcome,
     /// The recorded recovery phase, absent on a quiescent head.
     pub recovery_phase: Option<SessionRecoveryPhase>,
-    /// The recorded evaluator's path, bytes, attachment and contract agree.
-    /// Also true when this head has no evaluator.
-    pub evaluator_verified: bool,
     /// The recorded process budgets decode without substituting defaults.
     pub job_config_verified: bool,
 }
@@ -251,7 +211,7 @@ pub struct OfflineReopenInspection {
 ///
 /// # Errors
 /// Returns typed schema, lookup, stale-locator or integrity failures. Refusals
-/// from pure recovery and evaluator checks are returned as content-free fields.
+/// from pure recovery checks are returned as content-free fields.
 #[doc(hidden)]
 pub fn inspect_sqlite(
     path: impl AsRef<Path>,
@@ -287,15 +247,9 @@ pub(super) fn inspect_exact(exact: &ExactSource) -> OfflineReopenInspection {
         },
         CheckpointRecoveryVerdict::Refuse => OfflineReopenOutcome::RefusesRecoveryScope,
     };
-    let evaluator_verified =
-        plakous_agent::internal::facade_support::checkpoint_composition_artifact(checkpoint)
-            .is_ok_and(|stored| {
-                stored.is_none_or(|stored| crate::verify_saved_evaluator(&stored).is_ok())
-            });
     OfflineReopenInspection {
         outcome,
         recovery_phase,
-        evaluator_verified,
         job_config_verified: checkpoint_job_config(checkpoint).is_ok(),
     }
 }

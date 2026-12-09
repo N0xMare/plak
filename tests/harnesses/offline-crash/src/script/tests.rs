@@ -99,12 +99,10 @@ fn sealed_family_artifacts_require_a_supported_registry() {
             .expect("document");
     admitted.validate().expect("artifact loopback");
     assert!(admitted.seal_family_artifacts);
-    for registry in ["tree", "code_mode"] {
-        let mut document = serde_json::to_value(&admitted).expect("document");
-        document[registry] = serde_json::json!(true);
-        let refused: ScriptPlan = serde_json::from_value(document).expect("document");
-        assert!(refused.validate().is_err());
-    }
+    let mut document = serde_json::to_value(&admitted).expect("document");
+    document["tree"] = serde_json::json!(true);
+    let refused: ScriptPlan = serde_json::from_value(document).expect("document");
+    assert!(refused.validate().is_err());
     let mut process = admitted;
     process.process_tools = true;
     process.validate().expect("artifact process registry");

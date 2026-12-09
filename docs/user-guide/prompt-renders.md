@@ -39,7 +39,7 @@ just prompts pins
 | Workspace / `You are {model}` / VCS / working agreements | `crates/plakous/src/prompt_impl/identity.rs` |
 | Spawn, mail, wait, submit, merge, discard | `crates/hosting/plakd-core/src/orchestration/tree/text/mod.rs`, with the tool schemas in `crates/hosting/plakd-core/src/orchestration/tree/tool_surface.rs` |
 | Child Start / reminder / force | `crates/hosting/plakd-core/src/hosted/child_prompts.rs` |
-| Coding tool descriptions | the file and process packs’ `crates/plakous/src/packs/{files,process}/text.rs` and `crates/plakous/src/composition/text.rs`; Claude Bash in `crates/plakous/src/packs/process/projection.rs`; pi `read`/`edit`/`write` in `crates/plakous/src/packs/files/mod.rs` and pi `bash`/`wait`/`stop` in `crates/plakous/src/packs/process/text.rs` (schemas in `pi.rs`) |
+| Coding tool descriptions | the file and process packs’ `crates/plakous/src/packs/{files,process}/text.rs`; Claude Bash in `crates/plakous/src/packs/process/projection.rs`; pi `read`/`edit`/`write` in `crates/plakous/src/packs/files/mod.rs` and pi `bash`/`wait`/`stop` in `crates/plakous/src/packs/process/text.rs` (schemas in `pi.rs`) |
 
 ## Native CLI captures
 

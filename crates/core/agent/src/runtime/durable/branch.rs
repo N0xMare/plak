@@ -844,7 +844,6 @@ async fn compile_branch_target(
         &tools,
         &presentation,
         request.builder.workspace.as_ref(),
-        request.builder.local_composition.as_ref(),
         observed_at,
         Some(admission.fact),
     )?;

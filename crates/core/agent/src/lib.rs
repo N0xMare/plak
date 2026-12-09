@@ -77,7 +77,6 @@ mod facade_support;
 mod feed;
 mod input;
 mod lease;
-mod local_composition;
 mod manifest;
 mod profile;
 mod recovery_scope;
@@ -216,7 +215,6 @@ pub mod internal {
         MAX_USER_IMAGE_BYTES, MAX_USER_IMAGES, MAX_USER_MESSAGE_BYTES, UserInput, UserPart,
     };
     pub use crate::lease::{LeaseClock, LeaseDomain, LeaseInstant};
-    pub use crate::local_composition::*;
     pub use crate::manifest::{
         BindingReference, CompactionInvalidation, CompactionProvenance, ContextEvaluationAudit,
         DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
@@ -257,8 +255,7 @@ pub mod internal {
         AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, Agent, AgentBuilder,
         AgentConfig, AgentRequestPolicy, CheckpointRecoveryVerdict, ContextOverflowRemedy,
         CredentialWait, DEFAULT_STORE_OPERATION_TIMEOUT, DurableBranchHold, DurableCarryHead,
-        DurableCarrySource, DurableCodeCellAbandonmentOutcome, DurableCodeCellAbandonmentRequest,
-        DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
+        DurableCarrySource, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
         DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
         DurableLineHead, DurableOpenVerification, DurableRuntimeBranchOutcome, DurableRuntimeOpen,
         DurableSessionAddress, DurableSessionRuntime, ModelReresolutionError,
@@ -283,7 +280,7 @@ pub mod internal {
         StoreInvalidReason, StoreReclaimMode, StoreReclaimReport, StoreUsage, StoredCheckpoint,
     };
     pub use crate::telemetry::{
-        ChildProcessKind, CompactionMeasurement, CompactionRefusalReason, CredentialAccountLabel,
+        CompactionMeasurement, CompactionRefusalReason, CredentialAccountLabel,
         CredentialProviderLabel, CredentialRefreshDetail, CredentialRefreshDiagnostic,
         CredentialRefreshFailureClass, CredentialRefreshFailureReason, CredentialRefreshPhase,
         DurabilityAttemptKind, DurabilityAttemptOutcome, HttpStatusClass, JobHintSource,
@@ -369,10 +366,9 @@ pub use internal::{
     AgentConfig, AgentError, AgentErrorKind, AgentEvent, AgentEventKind, AgentRequestPolicy,
     AgentViewReducer, AgentViewSnapshot, AgentViewState, AttemptId, BindingChange, BranchId,
     CachePreferenceStrategy, CallId, CancellationStatus, CapabilityRequirement, CheckpointId,
-    ChildExitEscalation, ChildProcessExit, ChildProcessKind, Clock, CommandAck,
-    CommandAckDisposition, CommandId, CompactionEventOutcome, CompactionEventReason,
-    CompactionMeasurement, CompactionRefusalReason, CompactionRung, CompactionSummary,
-    CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, ContentBlock,
+    Clock, CommandAck, CommandAckDisposition, CommandId, CompactionEventOutcome,
+    CompactionEventReason, CompactionMeasurement, CompactionRefusalReason, CompactionRung,
+    CompactionSummary, CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, ContentBlock,
     ContextCapacityFailure, ContextOverflowRemedy, ContextSourceCatalog, ContextSourceResolver,
     ContextSourceSelector, ContinuationPreferenceStrategy, ControlError, ControlErrorKind,
     ConversationItem, ConversationItemView, CredentialAccountLabel, CredentialProviderLabel,

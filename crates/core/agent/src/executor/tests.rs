@@ -54,10 +54,6 @@ async fn a_timeout_yields_the_output_or_elapses_on_the_runtime_clock() {
         executor.now().saturating_duration_since(started),
         Duration::from_secs(5)
     );
-    let deadline = executor.now() + Duration::from_secs(2);
-    let late = executor.sleep(Duration::from_secs(3));
-    assert_eq!(executor.timeout_at(deadline, late).await, Err(Elapsed));
-    assert_eq!(executor.now(), deadline);
 }
 
 #[tokio::test(start_paused = true)]

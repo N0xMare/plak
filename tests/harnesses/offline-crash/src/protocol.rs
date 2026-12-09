@@ -27,22 +27,6 @@ pub enum CrashBoundary {
     ProviderOutcomeTwo,
     /// Exact new quiescent checkpoint after facade release.
     CheckpointReleased,
-    /// Local-composition evaluation was durably admitted for dispatch.
-    CompositionDispatch,
-    /// The external composition host reported that the cell started.
-    CompositionCellStarted,
-    /// One nested child crossed its external dispatch boundary.
-    CompositionChildDispatch,
-    /// One nested child produced physical outcome evidence.
-    CompositionChildOutcome,
-    /// The host yielded a live cell back to the driver.
-    CompositionYielded,
-    /// A wait for the yielded cell crossed its external dispatch boundary.
-    CompositionWaitDispatch,
-    /// The host produced the cell's terminal response.
-    CompositionCellTerminal,
-    /// Termination and host-session shutdown completed their joined cleanup.
-    CompositionJoined,
 }
 
 impl CrashBoundary {
@@ -50,15 +34,7 @@ impl CrashBoundary {
     #[must_use]
     pub const fn evidence_kind(self) -> BoundaryEvidenceKind {
         match self {
-            Self::ProviderOutcomeTwo
-            | Self::CompositionDispatch
-            | Self::CompositionCellStarted
-            | Self::CompositionChildDispatch
-            | Self::CompositionChildOutcome
-            | Self::CompositionYielded
-            | Self::CompositionWaitDispatch
-            | Self::CompositionCellTerminal
-            | Self::CompositionJoined => BoundaryEvidenceKind::HonestSplit,
+            Self::ProviderOutcomeTwo => BoundaryEvidenceKind::HonestSplit,
             Self::None
             | Self::GenesisReleased
             | Self::ProviderDispatchOne

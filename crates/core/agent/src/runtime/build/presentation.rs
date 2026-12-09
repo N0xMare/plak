@@ -1,5 +1,5 @@
 use super::{
-    AgentBuilder, AgentError, AgentErrorKind, Arc, Digest, DigestDomain, ExecutionEnvironment,
+    AgentBuilder, AgentError, AgentErrorKind, Arc, Digest, ExecutionEnvironment,
     FrozenToolRegistryDescriptor, PreparedToolInvocation, ProjectedToolPresentationV2,
     ReconstructiveComponent, StableRequestPrefix, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
     TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, ToolCallBlock, ToolExposureMap, ToolInputContract,
@@ -8,7 +8,7 @@ use super::{
     validate_custom_process_presentation_v2,
 };
 
-pub(in crate::runtime) fn tool_registry_descriptor(
+pub(crate) fn tool_registry_descriptor(
     component: &ReconstructiveComponent,
 ) -> Result<FrozenToolRegistryDescriptor, AgentError> {
     match component.codec_revision() {
@@ -26,56 +26,6 @@ pub(in crate::runtime) fn tool_registry_descriptor(
         }
     }
     .map_err(tool_descriptor_error)
-}
-
-pub(in crate::runtime) fn validate_local_composition_binding_slot(
-    already_bound: bool,
-) -> Result<(), AgentError> {
-    if already_bound {
-        return Err(AgentError::new(
-            AgentErrorKind::InvalidInput,
-            "an agent may bind only one local composition profile",
-        ));
-    }
-    Ok(())
-}
-
-pub(in crate::runtime) fn local_composition_binding_identity(
-    attachment: &crate::local_composition::LocalCompositionAttachmentIdentity,
-) -> Result<Digest, AgentError> {
-    let profile = attachment.profile.identity_bytes();
-    let artifact = attachment.artifact.identity_bytes();
-    let engine_contract = attachment.engine_contract.identity_bytes();
-    let evidence = attachment
-        .evidence_receipt
-        .map(|value| value.identity_bytes());
-    let mut parts = vec![
-        b"plakous.local-composition.attachment.v1".as_slice(),
-        profile.as_slice(),
-        artifact.as_slice(),
-        engine_contract.as_slice(),
-    ];
-    if let Some(value) = evidence.as_ref() {
-        parts.push(value.as_slice());
-    }
-    Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &parts).map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Identity,
-            "local composition binding identity could not be validated",
-        )
-    })
-}
-
-pub(in crate::runtime) fn validate_local_composition_attachment_identity(
-    attachment: &crate::local_composition::LocalCompositionAttachmentIdentity,
-) -> Result<(), AgentError> {
-    if attachment.binding != local_composition_binding_identity(attachment)? {
-        return Err(AgentError::new(
-            AgentErrorKind::InvalidInput,
-            "local composition binding identity is invalid",
-        ));
-    }
-    Ok(())
 }
 
 impl ToolPresentation {
@@ -111,22 +61,6 @@ impl ToolPresentation {
             }),
         };
         resolved.unwrap_or_else(|| exposed.clone())
-    }
-
-    /// Whether `name` presents a composition `wait` marker, judged by the
-    /// canonical identity it resolves to, never by its spelling.
-    pub(in crate::runtime) fn is_cell_wait_marker(&self, name: &ToolName) -> bool {
-        match self {
-            Self::V1(exposure) => exposure
-                .canonical_identity(name)
-                .is_some_and(plakous_tools::is_cell_wait_marker),
-            Self::V2(projection) => projection.by_exposed(name).is_some_and(|entry| {
-                entry
-                    .canonical_operations()
-                    .values()
-                    .all(plakous_tools::is_cell_wait_marker)
-            }),
-        }
     }
 
     pub(in crate::runtime) fn registry_arguments<'a>(
@@ -299,18 +233,7 @@ pub(in crate::runtime) fn construction_tool_presentation(
 ) -> Result<ToolPresentation, AgentError> {
     match builder.tool_projection.as_ref() {
         Some(projection) => {
-            let admission = if let Some(local_composition) = builder.local_composition.as_ref() {
-                local_composition
-                    .integration
-                    .validate_configuration(
-                        builder.job_config,
-                        &local_composition.descriptor,
-                        projection,
-                        builder.tools.clone(),
-                        &builder.provider_configuration,
-                    )
-                    .map_err(|error| error.to_string())
-            } else if projection.target().integration_class()
+            let admission = if projection.target().integration_class()
                 == plakous_model::IntegrationClass::Custom
             {
                 validate_custom_process_presentation_v2(

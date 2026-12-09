@@ -400,29 +400,6 @@ impl AgentSessions {
         super::FrozenSessionPresentation::from_checkpoint(&exact.checkpoint)
     }
 
-    /// Verifies and loads the exact recorded evaluator before runtime compilation.
-    /// No current sidecar locator participates, and this read never changes a head.
-    ///
-    /// # Errors
-    /// Returns typed exact-lookup failures or incompatibility when the recorded
-    /// executable, canonical path, hash or engine contract no longer agrees.
-    #[cfg(feature = "composition")]
-    pub async fn created_composition_artifact(
-        &self,
-        locator: SessionLocator,
-    ) -> Result<Option<crate::local_composition::LocalCompositionEngineArtifact>, AgentSessionsError>
-    {
-        let exact = self.load_exact(locator, "reopen_binding").await?;
-        plakous_agent::internal::facade_support::checkpoint_composition_artifact(&exact.checkpoint)
-            .and_then(|stored| {
-                stored
-                    .as_ref()
-                    .map(crate::local_composition::restore_stored_artifact)
-                    .transpose()
-            })
-            .map_err(|error| runtime_error(&error).for_session(locator.session_id))
-    }
-
     /// The instruction sources (`AGENTS.md` and the like) the session at this
     /// exact locator was compiled from, without opening it.
     ///

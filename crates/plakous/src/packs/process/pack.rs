@@ -29,7 +29,6 @@ pub struct ProcessPackConfig {
 pub struct ProcessToolPack {
     pub(crate) job_config: plakous_tools::JobConfig,
     pub(crate) process: Option<Arc<ProcessSessionTools>>,
-    sealed_codex_permissions: Option<bool>,
 }
 
 impl fmt::Debug for ProcessToolPack {
@@ -38,7 +37,6 @@ impl fmt::Debug for ProcessToolPack {
             .debug_struct("ProcessToolPack")
             .field("job_config", &self.job_config)
             .field("registers", &self.process.is_some())
-            .field("sealed_codex_permissions", &self.sealed_codex_permissions)
             .finish()
     }
 }
@@ -52,7 +50,6 @@ impl ProcessToolPack {
         Self {
             job_config,
             process: Some(process),
-            sealed_codex_permissions: None,
         }
     }
 
@@ -62,17 +59,6 @@ impl ProcessToolPack {
         Self {
             job_config,
             process: None,
-            sealed_codex_permissions: None,
-        }
-    }
-
-    pub(crate) fn sealed_codex_menu(
-        job_config: plakous_tools::JobConfig,
-        permissions: bool,
-    ) -> Self {
-        Self {
-            sealed_codex_permissions: Some(permissions),
-            ..Self::menu_only(job_config)
         }
     }
 
@@ -99,14 +85,7 @@ impl ToolPack for ProcessToolPack {
     }
 
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        self.process_menu(presentation, false)
-    }
-
-    fn cell_menu(
-        &self,
-        presentation: CodingPresentation,
-    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        self.process_menu(presentation, true)
+        self.process_menu(presentation)
     }
 
     fn verify(
@@ -126,7 +105,6 @@ impl ProcessToolPack {
     fn process_menu(
         &self,
         presentation: CodingPresentation,
-        cell: bool,
     ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         let kind = Self::kind(presentation);
         let start = tool_name(
@@ -145,14 +123,7 @@ impl ProcessToolPack {
             PROCESS_SESSION_TERMINATE_NAME,
             "canonical process operation name is invalid",
         )?;
-        let tools = if kind == ProcessToolProjectionKind::CodexUnifiedExec
-            && let Some(permissions) = self.sealed_codex_permissions
-        {
-            super::projection::sealed_codex_process_tools(self.job_config, permissions)?
-        } else {
-            kind.tools_with_cell_schema(self.job_config, cell)?
-        };
-        tools
+        kind.tools(self.job_config)?
             .into_iter()
             .map(|tool| {
                 let (lowering, defaults, bindings) = match (kind, tool.name().as_str()) {

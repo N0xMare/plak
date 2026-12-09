@@ -1,6 +1,6 @@
 //! Durable genesis, publication recovery and lease bootstrap.
 
-use crate::recovery_scope::require_recoverable;
+use crate::recovery_scope::{holds_retired_composition, require_recoverable};
 use crate::runtime::admission::SealedRuntimeAdmission;
 use crate::runtime::build::{
     construction_tool_presentation, initial_memory_checkpoint, resolve_construction_harness_plan,
@@ -20,8 +20,8 @@ use crate::runtime::{
 };
 use crate::tool_runtime::ToolRuntime;
 use crate::{
-    AgentError, AgentErrorKind, BranchLease, CheckpointId, CreateSession, DurableOperationKind,
-    RuntimeCheckpoint, RuntimeDurability, SessionRef, SessionStore, SessionStoreError,
+    AgentError, AgentErrorKind, BranchLease, CheckpointId, CreateSession, RuntimeCheckpoint,
+    RuntimeDurability, SessionRef, SessionStore, SessionStoreError,
 };
 use plakous_model::{BranchId, CanonicalHistory, RunId, SessionId};
 use std::fmt;
@@ -112,28 +112,6 @@ impl fmt::Debug for DurableRuntimeOpen {
                 .finish(),
         }
     }
-}
-
-pub(super) fn checkpoint_has_code_cell_obligation(checkpoint: &RuntimeCheckpoint) -> bool {
-    checkpoint
-        .manifest()
-        .lifecycle()
-        .obligations()
-        .iter()
-        .any(|obligation| {
-            checkpoint
-                .manifest()
-                .ledger()
-                .operation(obligation.operation_id())
-                .is_some_and(|record| {
-                    matches!(
-                        record.kind(),
-                        DurableOperationKind::CompositionEvaluation { .. }
-                            | DurableOperationKind::CompositionContinuation { .. }
-                            | DurableOperationKind::CompositionChild { .. }
-                    )
-                })
-        })
 }
 
 impl fmt::Debug for DurableRuntimeBootstrap {
@@ -313,6 +291,13 @@ impl DurableRuntimeBootstrap {
                 "durable runtime bootstrap object root disagrees with the branch head",
             ));
         }
+        if holds_retired_composition(&checkpoint) {
+            return Err(AgentError::new(
+                AgentErrorKind::IncompatibleSession,
+                "durable checkpoint holds retired local-composition state; the session stays \
+                 readable but cannot resume",
+            ));
+        }
         require_recoverable(&checkpoint).map_err(|_| {
             AgentError::new(
                 AgentErrorKind::IncompatibleSession,
@@ -406,7 +391,6 @@ pub(super) fn prepare_durable_genesis(
         &tools,
         &presentation,
         builder.workspace.as_ref(),
-        builder.local_composition.as_ref(),
         admission.fact.observed_at(),
         Some(admission.fact),
         durability,

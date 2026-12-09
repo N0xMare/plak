@@ -9,35 +9,23 @@ pub(super) use plan::{
     resolve_construction_harness_plan, stable_prefix_from_effective_configuration,
 };
 
-use checkpoint::{
-    fresh_checkpoint_authority, reopened_checkpoint_authority, reopened_interpreter_observation,
-    restore_startup,
-};
+use checkpoint::{fresh_checkpoint_authority, reopened_checkpoint_authority, restore_startup};
 pub(super) use checkpoint::{
     harness_plan_component, initial_memory_checkpoint, runtime_manifest_binding_and_tools,
 };
 
 pub use environment::compile_explicit_runtime_profile;
 use environment::stable_workspace_environment_digest;
+pub(crate) use environment::{environment_has_composition, stored_job_config};
 pub(super) use environment::{
     live_job_config, require_same_runner, stable_runtime_environment_component,
     stable_workspace_environment_bytes,
 };
-pub(crate) use environment::{stored_composition_artifact, stored_job_config};
 
-#[cfg(test)]
-pub(super) use presentation::local_composition_binding_identity;
+pub(crate) use presentation::tool_registry_descriptor;
+pub(super) use presentation::{construction_tool_presentation, validate_reopened_projection};
 
-pub(super) use presentation::{
-    construction_tool_presentation, tool_registry_descriptor,
-    validate_local_composition_attachment_identity, validate_local_composition_binding_slot,
-    validate_reopened_projection,
-};
-
-use crate::local_composition::{LocalCompositionConstruction, LocalCompositionLifecycle};
-use crate::manifest::{
-    InterpreterAvailability, InterpreterObservation, InterpreterResetReason, RuntimeContextState,
-};
+use crate::manifest::RuntimeContextState;
 use crate::profile::compile_construction_bound_plan;
 use crate::runtime::RequestSlots;
 use crate::runtime::admission::{
@@ -312,7 +300,6 @@ impl AgentBuilder {
             policy: Arc::new(ReadOnlyToolPolicy),
             telemetry: Arc::new(TelemetryEmitter::disabled()),
             tool_scheduler: None,
-            local_composition: None,
             post_compaction_note: None,
             compaction_trigger_percent: None,
             decision_barrier: DecisionBarrier::Restore,
@@ -435,43 +422,6 @@ impl AgentBuilder {
     pub fn host_process_options(mut self, options: plakous_tools::HostProcessOptions) -> Self {
         self.host_process_options = options;
         self
-    }
-
-    /// Enables one exact driver-mediated local programmatic-composition profile.
-    ///
-    /// The descriptor owns the exact outer and seven-tool nested projections;
-    /// the integration has already passed its exact release admission.
-    /// Construction revalidates that the descriptor owns this builder's frozen
-    /// registry and replaces the provider-visible projection with its exact
-    /// `exec`/`wait` surface.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the descriptor disagrees with the exact frozen registry or target.
-    #[doc(hidden)]
-    pub fn local_programmatic_composition(
-        mut self,
-        construction: LocalCompositionConstruction,
-    ) -> Result<Self, AgentError> {
-        validate_local_composition_binding_slot(self.local_composition.is_some())?;
-        let descriptor = &construction.descriptor;
-        let registry_identity = self
-            .tools
-            .registry_identity_digest()
-            .map_err(|error| AgentError::from_tool(&error))?;
-        if descriptor.outer_projection.registry_digest() != registry_identity
-            || descriptor.nested_projection.registry_digest() != registry_identity
-            || descriptor.outer_projection.target() != descriptor.nested_projection.target()
-        {
-            return Err(AgentError::new(
-                AgentErrorKind::InvalidInput,
-                "local composition descriptor does not own this builder's exact registry and target",
-            ));
-        }
-        validate_local_composition_attachment_identity(&construction.attachment)?;
-        self.tool_projection = Some(descriptor.outer_projection.clone());
-        self.local_composition = Some(construction);
-        Ok(self)
     }
 
     /// Replaces the fresh process-local executor table used for durable reopen.
@@ -694,10 +644,9 @@ impl AgentBuilder {
     /// The executor this builder's agent runs on.
     pub(crate) fn executor(&self) -> Result<crate::executor::Executor, AgentError> {
         // Wasm hosts run host-executed local tools without a workspace
-        // backend; composition, jobs, runners and hosted tools stay native.
+        // backend; jobs, runners and hosted tools stay native.
         #[cfg(target_arch = "wasm32")]
-        if self.local_composition.is_some()
-            || self.job_host.is_some()
+        if self.job_host.is_some()
             || self.runner_backend.is_some()
             || self.local_daemon.is_some()
             || !self
@@ -979,7 +928,6 @@ impl PreparedAgent {
                 &BTreeMap::new(),
                 authority.durable_facts().is_some(),
             )?;
-        let interpreter_observation = reopened_interpreter_observation(&builder, &authority)?;
         let events = EventHub::new(
             agent_id,
             session_id,
@@ -1036,8 +984,6 @@ impl PreparedAgent {
             telemetry: builder.telemetry,
             telemetry_context,
             restored,
-            local_composition: builder.local_composition,
-            interpreter_observation,
             post_compaction_note: builder.post_compaction_note,
             compaction_trigger_percent: builder.compaction_trigger_percent,
             decision_barrier: builder.decision_barrier,
@@ -1103,8 +1049,7 @@ impl PreparedAgent {
 }
 
 /// Adopts the persisted harness plan, job environment and tool presentation of
-/// a reopened session, then checks any local composition against the tool
-/// semantics it will run with.
+/// a reopened session.
 fn adopt_persisted_tool_semantics(
     builder: &mut AgentBuilder,
     bootstrap: Option<&DurableRuntimeBootstrap>,
@@ -1142,57 +1087,10 @@ fn adopt_persisted_tool_semantics(
             ToolPresentation::V1(_) => None,
             ToolPresentation::V2(projection) => Some(projection.as_ref().clone()),
         };
-        if let Some(local_composition) = builder.local_composition.as_mut() {
-            let target = builder
-                .tool_projection
-                .as_ref()
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::InvalidInput,
-                        "durable local composition reconstruction has no V2 outer projection",
-                    )
-                })?
-                .target()
-                .clone();
-            let reconstructed = local_composition
-                .integration
-                .rebuild_descriptor(builder.job_config, builder.tools.clone(), target)
-                .map_err(|error| {
-                    AgentError::new(AgentErrorKind::InvalidInput, error.to_string())
-                })?;
-            if reconstructed.identity != local_composition.descriptor.identity {
-                return Err(AgentError::new(
-                    AgentErrorKind::InvalidInput,
-                    "durable local composition descriptor disagrees with reconstructed tool semantics",
-                )
-                .with_binding_change(crate::BindingChange::ToolPresentation));
-            }
-            local_composition.descriptor = reconstructed;
-        }
         Some(presentation)
     } else {
         None
     };
-    if persisted_presentation.is_none()
-        && let Some(local_composition) = builder.local_composition.as_mut()
-    {
-        let target = local_composition
-            .descriptor
-            .outer_projection
-            .target()
-            .clone();
-        let reconstructed = local_composition
-            .integration
-            .rebuild_descriptor(builder.job_config, builder.tools.clone(), target)
-            .map_err(|error| AgentError::new(AgentErrorKind::InvalidInput, error.to_string()))?;
-        if reconstructed.identity != local_composition.descriptor.identity {
-            return Err(AgentError::new(
-                AgentErrorKind::InvalidInput,
-                "fresh local composition descriptor disagrees with reconstructed tool semantics",
-            ));
-        }
-        local_composition.descriptor = reconstructed;
-    }
     Ok(persisted_presentation)
 }
 

@@ -1,7 +1,7 @@
 use super::{
     AgentError, AgentErrorKind, Digest, DigestDomain, ExecutionBackendDescriptor, WorkspacePolicy,
-    append_job_config, require_same_runner, stable_workspace_environment_bytes,
-    stored_composition_artifact, stored_job_config,
+    append_job_config, environment_has_composition, require_same_runner,
+    stable_runtime_environment_component, stable_workspace_environment_bytes, stored_job_config,
 };
 
 #[test]
@@ -87,41 +87,32 @@ fn a_transition_onto_another_runner_is_refused_by_name() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// The Direct execution environment is the workspace facts then the job
+/// limits, byte for byte, and only the retired attachment suffix reads as
+/// local composition.
 #[test]
-fn composition_environment_reader_is_length_framed_and_fail_closed()
--> Result<(), Box<dyn std::error::Error>> {
+fn the_environment_is_workspace_facts_then_job_limits() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let workspace = WorkspacePolicy::host(directory.path(), ".")?;
-    let mut bytes = stable_workspace_environment_bytes(
-        &workspace,
-        &ExecutionBackendDescriptor::local_runner(),
-    )?;
-    let workspace_len = bytes.len();
-    append_job_config(&mut bytes, plakous_tools::JobConfig::default());
-    assert!(stored_composition_artifact(&bytes)?.is_none());
-    bytes.truncate(workspace_len);
-    bytes.extend_from_slice(b"\0plakous-agent/local-composition-attachment-v2\0");
-    let identity =
-        Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[b"fixture"])?.identity_bytes();
-    for _ in 0..9 {
-        bytes.extend_from_slice(&identity);
-    }
-    bytes.extend_from_slice(&10_000_u64.to_be_bytes());
-    bytes.extend_from_slice(&10_000_u64.to_be_bytes());
-    let host_length_offset = bytes.len();
-    let host = b"rquickjs-host/fixture\0plakous-agent/job-limits-v1\0";
-    bytes.extend_from_slice(&u64::try_from(host.len())?.to_be_bytes());
-    bytes.extend_from_slice(host);
-    append_job_config(&mut bytes, plakous_tools::JobConfig::default());
-    let saved = stored_composition_artifact(&bytes)?.ok_or("missing artifact")?;
-    assert_eq!(saved.host, host);
-    assert_eq!(saved.artifact_identity, identity);
-    assert_eq!(saved.engine_contract_identity, identity);
-    for end in 0..bytes.len() {
-        assert!(stored_composition_artifact(&bytes[..end]).is_err());
-    }
-    bytes[host_length_offset..host_length_offset + 8].copy_from_slice(&u64::MAX.to_be_bytes());
-    assert!(stored_composition_artifact(&bytes).is_err());
+    let backend = ExecutionBackendDescriptor::local_runner();
+    let job_config = plakous_tools::JobConfig::default();
+    let mut expected = stable_workspace_environment_bytes(&workspace, &backend)?;
+    let workspace_len = expected.len();
+    expected.extend_from_slice(b"\0plakous-agent/job-limits-v1\0");
+    expected.extend_from_slice(&job_config.foreground_seconds().to_be_bytes());
+    expected.extend_from_slice(&job_config.max_runtime_hours().to_be_bytes());
+    let component = stable_runtime_environment_component(&workspace, &backend, job_config)?;
+    assert_eq!(component.bytes(), expected);
+    assert!(!environment_has_composition(component.bytes()));
+
+    let mut composed = expected[..workspace_len].to_vec();
+    composed.extend_from_slice(b"\0plakous-agent/local-composition-attachment-v2\0");
+    composed.extend_from_slice(
+        &Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[b"fixture"])?.identity_bytes(),
+    );
+    append_job_config(&mut composed, job_config);
+    assert!(environment_has_composition(&composed));
+    assert_eq!(stored_job_config(&composed)?, job_config);
     Ok(())
 }
 

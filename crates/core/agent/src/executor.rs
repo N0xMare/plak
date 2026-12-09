@@ -245,19 +245,6 @@ impl Executor {
         }
     }
 
-    pub(crate) async fn timeout_at<F: Future>(
-        &self,
-        deadline: Instant,
-        future: F,
-    ) -> Result<F::Output, Elapsed> {
-        let expiry = self.sleep_until(deadline);
-        tokio::select! {
-            biased;
-            output = future => Ok(output),
-            () = expiry => Err(Elapsed),
-        }
-    }
-
     /// Starts `future` as a task in this executor's scope.
     pub(crate) fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
@@ -353,14 +340,6 @@ pub(crate) async fn timeout<F: Future>(
     future: F,
 ) -> Result<F::Output, Elapsed> {
     Executor::current().timeout(duration, future).await
-}
-
-/// [`Executor::timeout_at`] on the current executor.
-pub(crate) async fn timeout_at<F: Future>(
-    deadline: Instant,
-    future: F,
-) -> Result<F::Output, Elapsed> {
-    Executor::current().timeout_at(deadline, future).await
 }
 
 /// [`Executor::spawn_blocking`] on the current executor.

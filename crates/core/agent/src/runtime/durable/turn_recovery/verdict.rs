@@ -112,9 +112,7 @@ pub(in crate::runtime) fn recovery_verdict(evidence: RecoveryEvidence<'_>) -> Re
         Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => error,
         Err(error) => return RecoveryVerdict::Refuse(RecoveryRefusal::Integrity(error)),
     };
-    if decode_restored_continuation(head).is_ok()
-        || crate::recovery_scope::in_release_scope(head, *recovery_phase)
-    {
+    if decode_restored_continuation(head).is_ok() {
         return RecoveryVerdict::Restore(*recovery_phase);
     }
     RecoveryVerdict::Refuse(RecoveryRefusal::Integrity(refusal))
@@ -148,10 +146,7 @@ pub fn checkpoint_recovery_verdict(checkpoint: &RuntimeCheckpoint) -> Checkpoint
         RecoveryVerdict::RecoverCommit => CheckpointRecoveryVerdict::RecoverCommit,
         RecoveryVerdict::Restore(phase) => CheckpointRecoveryVerdict::Restore(phase),
         RecoveryVerdict::Close(closure) => match *closure {
-            RootClosure::Abandon { .. }
-            | RootClosure::FinalizeRecorded {
-                code_cell: Some(_), ..
-            } => CheckpointRecoveryVerdict::Abandon,
+            RootClosure::Abandon { .. } => CheckpointRecoveryVerdict::Abandon,
             RootClosure::FinalizeRecorded { .. } | RootClosure::Complete(_) => {
                 CheckpointRecoveryVerdict::Finish
             }

@@ -9,7 +9,6 @@ mod custom_model;
 mod custom_tool;
 mod inventory;
 mod lifecycle;
-mod local_composition;
 mod prompts;
 mod providers;
 mod sessions;
@@ -23,7 +22,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _registered = custom_model::register_custom_model().expect("custom model registers");
     custom_tool::surface_is_nameable();
     let _tools = custom_tool::register_custom_tool().expect("custom tool registers");
-    local_composition::surface_is_nameable();
     sessions::surface_is_nameable();
     providers::surface_is_nameable();
     prompts::consumer_reader_drives_discovery()?;
@@ -33,14 +31,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn inventory_workflows() -> Result<(), Box<dyn std::error::Error>> {
-    use inventory::codex_local_composition_reconstruction as reconstruction;
-
     inventory::construction_helpers_are_supported_facade_workflows();
     inventory::shared_api_key_source_is_a_supported_facade_workflow()?;
     inventory::application_accepts_caller_supplied_cancellation_without_subscription_features();
-    inventory::local_composition_attachment_is_a_capability_poor_facade_workflow();
-    reconstruction::four_and_seven_tool_profiles_reconstruct_exactly_and_refuse_cross_profile_substitution()?;
-    reconstruction::in_process_engine_attaches_minimal_code_mode_profile()?;
     inventory::exact_supported_root_inventory_is_importable();
     inventory::exact_context_source_workflow_is_nameable_through_the_facade();
     inventory::agent_workflow_is_nameable_through_the_facade();

@@ -4,7 +4,7 @@ fn base_registry() -> TestResult<FrozenToolRegistry> {
     // The two canonical files definitions that changed since the sealed build.
     let descriptions: BTreeMap<String, String> =
         serde_json::from_str(include_str!("base_files_descriptions.json"))?;
-    let current = lineage_registry()?;
+    let current = coding_registry()?;
     let mut builder = ToolRegistryBuilder::default();
     let executor: Arc<dyn plakous_tools::ToolExecutor> =
         Arc::new(plakous_test_support::ScriptedTool::new([]));
@@ -90,7 +90,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
 -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = neutral_composition_test_descriptor()?;
+    let descriptor = standard_image_test_descriptor()?;
     let authority = artifact_authority(&descriptor, 1)?;
     let model = Arc::new(ArtifactModel::new(
         descriptor,
@@ -122,7 +122,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
         .open(
             "open:new-files",
             address,
-            v2_direct_patch_decision_builder(workspace.clone(), &model, lineage_registry()?)?,
+            v2_direct_patch_decision_builder(workspace.clone(), &model, coding_registry()?)?,
         )
         .await;
     let error = result.err().ok_or("description drift silently reopened")?;

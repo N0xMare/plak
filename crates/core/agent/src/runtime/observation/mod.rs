@@ -4,13 +4,12 @@ use crate::runtime::checkpoint::owner::CheckpointOwner;
 use crate::{
     AgentCompactSessionOutcome, AgentCompactionReason, AgentError, AgentErrorKind,
     AgentSessionEndpointError, CompactionEventOutcome, CompactionEventReason, ControlError,
-    ControlErrorKind, EffectDecisionRef, TelemetryTerminalStatus, ToolCallObservation,
-    ToolResultObservation,
+    ControlErrorKind, EffectDecisionRef, ToolCallObservation, ToolResultObservation,
 };
 use plakous_model::{
     Actor, CallId, ContentBlock, ContextOverflow, ConversationItem, EntryId, MediaSource,
     ModelError, ModelEvent, Provenance, TextBlock, ToolCallBlock, ToolCallerLineage,
-    ToolExecutionOwner, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, Usage,
+    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, Usage,
 };
 use plakous_tools::{ToolRuntimeError, internal::preview};
 /// First output item or delta, including activity from suppressed tool input.
@@ -111,36 +110,6 @@ pub(super) fn tool_result_content_bytes(result: &ToolResultBlock) -> u64 {
         total.saturating_add(tool_result_part_content_bytes(part))
     }))
     .unwrap_or(u64::MAX)
-}
-
-pub(super) fn conversation_item_tool_result(item: &ConversationItem) -> Option<&ToolResultBlock> {
-    item.blocks().iter().rev().find_map(|block| match block {
-        ContentBlock::ToolResult(result) => Some(result),
-        _ => None,
-    })
-}
-
-pub(super) fn tool_result_telemetry_status(
-    result: &ToolResultBlock,
-    shutting_down: bool,
-) -> TelemetryTerminalStatus {
-    match result.kind() {
-        ToolResultKind::Success => TelemetryTerminalStatus::Completed,
-        ToolResultKind::Failure if shutting_down => TelemetryTerminalStatus::Shutdown,
-        // `ToolResultKind` is non-exhaustive; any future kind is not a success.
-        _ => TelemetryTerminalStatus::Failed,
-    }
-}
-
-pub(super) fn composition_tool_error_telemetry_status(
-    error: &AgentError,
-    shutting_down: bool,
-) -> TelemetryTerminalStatus {
-    match error.kind() {
-        AgentErrorKind::Cancelled if shutting_down => TelemetryTerminalStatus::Shutdown,
-        AgentErrorKind::Cancelled => TelemetryTerminalStatus::Cancelled,
-        _ => TelemetryTerminalStatus::Failed,
-    }
 }
 
 pub(super) fn retained_tool_exchange_failure(
@@ -449,18 +418,6 @@ fn observation_bytes(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
-pub(super) fn local_composition_result_observation(
-    item: &ConversationItem,
-) -> Option<ToolResultObservation> {
-    item.blocks().iter().rev().find_map(|block| match block {
-        ContentBlock::ToolResult(result) => Some(tool_result_observation_with_subject(
-            result,
-            item.presentation_subject(),
-        )),
-        _ => None,
-    })
-}
-
 pub(crate) fn tool_call_observation(call: &ToolCallBlock) -> ToolCallObservation {
     let subject = call.arguments().and_then(call_subject).map(|value| {
         let value = preview::text(&value)
@@ -518,6 +475,7 @@ pub(in crate::runtime) fn bounded_rejection_detail(message: &str) -> String {
     bounded_text(&preview::text(message), TOOL_OBSERVATION_PREVIEW_BYTES)
 }
 
+#[cfg(test)]
 pub(crate) fn tool_result_observation(result: &ToolResultBlock) -> ToolResultObservation {
     tool_result_observation_with_subject(result, None)
 }
@@ -625,21 +583,6 @@ pub(crate) fn history_tool_call_observation(call: &ToolCallBlock) -> ToolCallObs
         subject,
         bounded_text(&preview, TOOL_OBSERVATION_PREVIEW_BYTES),
     )
-}
-
-/// The presentation subject a call's arguments would give its live
-/// `ToolStarted`, with the history variant above [`HISTORY_EXACT_BYTES`] of
-/// raw arguments, for a call read back without its call block.
-pub(crate) fn arguments_presentation_subject(
-    arguments: &serde_json::Value,
-    raw_bytes: usize,
-) -> Option<String> {
-    let subject = if raw_bytes > HISTORY_EXACT_BYTES {
-        history_call_subject(arguments)
-    } else {
-        call_subject(arguments)
-    };
-    subject.map(|value| bounded_observation_subject(&preview::text(&value)))
 }
 
 /// [`call_subject`] without copying a long subject string: a patch is only
@@ -985,36 +928,6 @@ pub(crate) fn normalized_tool_failure(
         call.correlation().clone(),
     )
     .map_err(|_| AgentError::from_tool(error))
-}
-
-/// The answer to a composition `wait` made while no cell is running.
-///
-/// A successful, empty, typed result: no cell is active, so there is nothing to
-/// wait for and nothing was dispatched. It is deliberately not a failure. The
-/// model asked a reasonable question and gets the reasonable answer, and the
-/// turn keeps the tool call it would otherwise have spent on a rejection.
-pub(super) fn no_active_cell_wait_result(
-    call: &ToolCallBlock,
-) -> Result<ToolResultBlock, AgentError> {
-    let internal = || {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "local composition wait result could not be constructed",
-        )
-    };
-    let text = TextBlock::new(
-        "no local composition cell is active; there is nothing to wait for".to_owned(),
-        None,
-    )
-    .map_err(|_| internal())?;
-    ToolResultBlock::new(
-        call.call_id(),
-        ToolExecutionOwner::Local,
-        ToolResultKind::Success,
-        vec![ToolResultPart::Text(text)],
-        call.correlation().clone(),
-    )
-    .map_err(|_| internal())
 }
 
 pub(super) fn canonical_tool_result_item(

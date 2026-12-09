@@ -169,7 +169,7 @@ async fn recorded_terminal_fallback_finalizes_proven_unrun_control() -> TestResu
         false,
     )?;
     let fold = local_terminal_recovery_fold(&cut)?;
-    let closed = terminal_closure_state(&cut, fold, false, cut.id())?;
+    let closed = terminal_closure_state(&cut, fold, cut.id())?;
     assert!(controls::has_unapplied_steering(
         &closed.ledger,
         last_root_turn(&closed.ledger)?

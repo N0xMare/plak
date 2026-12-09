@@ -25,8 +25,7 @@ use std::collections::BTreeSet;
 mod headroom;
 mod provider_outcome;
 pub(super) use headroom::{
-    BATCH_HEADROOM_REFUSAL, NESTED_HEADROOM_REFUSAL, TOOL_REQUEST_RECORD_RESERVATION,
-    has_operation_headroom,
+    BATCH_HEADROOM_REFUSAL, TOOL_REQUEST_RECORD_RESERVATION, has_operation_headroom,
 };
 mod retirement;
 
@@ -698,6 +697,60 @@ pub(in crate::runtime) fn is_accepted_root(command: &DurableCommandRecord) -> bo
     command.disposition() == DurableCommandDisposition::Accepted
         && serde_json::from_slice::<DurableCommandEnvelope>(command.command_component().bytes())
             .is_ok_and(|envelope| matches!(envelope.effect, DurableActorCommandEffect::Root))
+}
+
+/// Whether an operation is the accepted steer queued for `turn_id`.
+pub(in crate::runtime) fn pending_steering(
+    checkpoint: &RuntimeCheckpoint,
+    record: &DurableOperationRecord,
+    turn_id: TurnId,
+) -> bool {
+    operation_turn_id(record) == Some(turn_id)
+        && checkpoint
+            .manifest()
+            .ledger()
+            .commands()
+            .into_iter()
+            .any(|command| {
+                command.turn_id() == Some(turn_id)
+                    && command.disposition() == DurableCommandDisposition::Accepted
+                    && command.command_component().bytes() == record.request().bytes()
+                    && serde_json::from_slice::<DurableCommandEnvelope>(
+                        command.command_component().bytes(),
+                    )
+                    .is_ok_and(|envelope| {
+                        matches!(
+                            envelope.effect,
+                            DurableActorCommandEffect::SteerQueued { .. }
+                        )
+                    })
+            })
+}
+
+/// Whether a prepared command operation is a root queued behind `active_turn`.
+pub(in crate::runtime) fn queued_root(
+    checkpoint: &RuntimeCheckpoint,
+    record: &DurableOperationRecord,
+    active_turn: TurnId,
+) -> bool {
+    let DurableOperationKind::Command {
+        turn_id: Some(turn_id),
+    } = record.kind()
+    else {
+        return false;
+    };
+    *turn_id != active_turn
+        && matches!(record.state(), DurableOperationState::Prepared)
+        && checkpoint
+            .manifest()
+            .ledger()
+            .commands()
+            .into_iter()
+            .any(|command| {
+                command.turn_id() == Some(*turn_id)
+                    && is_accepted_root(command)
+                    && record.request().bytes() == command.command_component().bytes()
+            })
 }
 
 pub(super) fn operation_turn_id(record: &DurableOperationRecord) -> Option<TurnId> {

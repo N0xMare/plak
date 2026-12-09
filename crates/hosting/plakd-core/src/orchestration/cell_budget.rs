@@ -6,19 +6,15 @@
 //! children. The bound is enforced **here**, host-side, on the topology tool
 //! dispatch entry, and never in Plakous L0: `docs/architecture-canon.md:165`
 //! keeps multi-agent topology outside L0, and a
-//! counter that recognises `spawn_agent` by name is exactly that. In
-//! particular this module is *not* a second home for
-//! `reserve_local_composition_nested_slot`'s `sequence > 100` literal
-//! (`crates/plakous/agent/src/runtime/body.rs:27437`), which stays L0's.
+//! counter that recognises `spawn_agent` by name is exactly that.
 //!
 //! **Keying.** The budget is keyed on the invocation's
 //! `ToolCallerLineage::LocalProgrammatic` identity
-//! (`crates/plakous/model/src/content.rs:570`), which is what identifies "this
+//! (`crates/core/model/src/content/tool.rs`), which is what identifies "this
 //! cell". It is deliberately **not** keyed on the `operation_id` the topology
 //! tool receives (`agent_tree_tools.rs`, `spawn_with`): that is the derived
-//! *child* call id (`local_composition_child_call_id`, `body.rs:27449`), which
-//! is a fresh digest per nested request and would give every call its own
-//! budget.
+//! *child* call id, a fresh digest per nested request, which would give every
+//! call its own budget.
 //!
 //! **Why in memory.** A cell cannot outlive the process. One cell is one
 //! nested evaluation inside a single in-process tool call driven by an

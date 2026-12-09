@@ -59,7 +59,7 @@ bundled application-client SDK.
 
 A Rust application that owns construction, credentials, tools and persistence
 can depend on the `plakous` facade instead of launching the product.
-Default features are empty. Provider access, local composition, MCP and SQLite
+Default features are empty. Provider access, Code Mode, MCP and SQLite
 are explicit feature choices; complete-workflow consumers need only the facade.
 
 ```sh

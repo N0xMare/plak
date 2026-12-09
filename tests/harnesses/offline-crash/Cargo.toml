@@ -15,8 +15,7 @@ class = "repository-only"
 
 [dependencies]
 futures-util = { workspace = true, features = ["std"] }
-# `composition`: the local-composition API the scripted Code Mode binding attaches.
-plakous = { workspace = true, features = ["composition", "sessions-sqlite", "test-support"] }
+plakous = { workspace = true, features = ["coding-tools", "sessions-sqlite", "test-support"] }
 plakous-agent.workspace = true
 plakous-model.workspace = true
 plakous-runner = { workspace = true, features = ["native"] }

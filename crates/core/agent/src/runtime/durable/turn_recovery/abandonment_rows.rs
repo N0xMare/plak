@@ -12,9 +12,8 @@ use crate::runtime::continuation::{
     RestoredContinuationFrame, decode_restored_continuation, runtime_component,
     runtime_manifest_error,
 };
-use crate::runtime::durable::composition_recovery::{code_cell_abandonment_fold, pending_steering};
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
-use crate::runtime::operation_record::operation_turn_id;
+use crate::runtime::operation_record::{operation_turn_id, pending_steering};
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
     TERMINAL_RESULT_RECORD_VERSION, encode_pending_terminal_record, finalized_operation_evidence,
@@ -33,8 +32,6 @@ use plakous_model::{Digest, HistorySegment, TurnId};
 pub(super) enum TurnRow {
     /// The turn's root command.
     Root,
-    /// Completed root-command evidence a Code Cell turn keeps as it is.
-    Retained,
     /// Completed or proven-unrun evidence that owes only finalization.
     Settled,
     /// A completed effect whose result never reached model history.
@@ -53,12 +50,7 @@ pub(super) enum TurnRow {
 pub(super) struct TurnFoldFacts<'a> {
     pub(super) ledger: &'a RuntimeOperationLedger,
     pub(super) turn_id: TurnId,
-    /// A Code Cell fold owns this turn's abandonment.
-    pub(super) code_cell: bool,
     pub(super) root_dispatched: bool,
-    /// The root's last round completed with a tool batch whose results were
-    /// never added.
-    pub(super) batch_pending: bool,
     /// The decision operation of the effect-decision barrier this open
     /// closes, when it closes one.
     pub(super) closed_decision: Option<u64>,
@@ -78,7 +70,6 @@ pub(super) fn turn_row(
     let (action, state) = (obligation.action(), record.state());
     match obligation.kind() {
         RecoveryObligationKind::Command => command_row(facts, record, action, state, root_open),
-        RecoveryObligationKind::CodeCell => code_cell_row(facts, action, state),
         RecoveryObligationKind::Effect => effect_row(facts, record, action, state),
         RecoveryObligationKind::ProviderAttempt => provider_row(action, state),
         RecoveryObligationKind::ProcessSession => process_row(action, state),
@@ -94,6 +85,7 @@ pub(super) fn turn_row(
         }
         RecoveryObligationKind::EffectDecision
         | RecoveryObligationKind::HostedContinuation
+        | RecoveryObligationKind::CodeCell
         | RecoveryObligationKind::Commit
         | RecoveryObligationKind::Compaction => None,
     }
@@ -109,19 +101,13 @@ fn command_row(
     match (action, state) {
         (RecoveryAction::ProvenNotDispatched, DurableOperationState::Prepared)
             if root_open
-                && (facts.code_cell
-                    || root_is_only_turn_operation(
-                        facts.ledger,
-                        facts.turn_id,
-                        OperationId(record.operation_id()),
-                    )) =>
+                && root_is_only_turn_operation(
+                    facts.ledger,
+                    facts.turn_id,
+                    OperationId(record.operation_id()),
+                ) =>
         {
             Some(TurnRow::Root)
-        }
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_))
-            if facts.code_cell =>
-        {
-            Some(TurnRow::Retained)
         }
         (RecoveryAction::FinalizationRequired, DurableOperationState::Dispatched) if root_open => {
             Some(TurnRow::Root)
@@ -157,25 +143,6 @@ fn continuation_row(action: RecoveryAction, state: &DurableOperationState) -> Op
     }
 }
 
-fn code_cell_row(
-    facts: &TurnFoldFacts<'_>,
-    action: RecoveryAction,
-    state: &DurableOperationState,
-) -> Option<TurnRow> {
-    match (action, state) {
-        (
-            RecoveryAction::FinalizationRequired,
-            DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_),
-        ) if facts.code_cell => Some(TurnRow::Settled),
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_))
-            if facts.batch_pending =>
-        {
-            Some(TurnRow::CompletedUnadded)
-        }
-        _ => None,
-    }
-}
-
 fn effect_row(
     facts: &TurnFoldFacts<'_>,
     record: &DurableOperationRecord,
@@ -183,15 +150,6 @@ fn effect_row(
     state: &DurableOperationState,
 ) -> Option<TurnRow> {
     match (action, state) {
-        (
-            RecoveryAction::FinalizationRequired,
-            DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_),
-        ) if facts.code_cell => Some(TurnRow::Settled),
-        (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_))
-            if facts.root_dispatched && replay::settled_nested_effect(facts.ledger, record) =>
-        {
-            Some(TurnRow::Settled)
-        }
         (RecoveryAction::FinalizationRequired, DurableOperationState::Completed(_))
             if facts.root_dispatched && asking_round_completed(facts, record) =>
         {
@@ -356,16 +314,6 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
             "this turn was abandoned after a tool finished, but its result was not added \
              to the conversation. It may have changed the workspace and is not retried. \
              Check the workspace before relying on what came before this point.",
-        );
-    }
-    if claim == AbandonedTurnClaim::NothingStarted
-        && code_cell_abandonment_fold(source).is_ok_and(|cell| cell.turn_abandonment)
-    {
-        return abandoned_turn_segment_with_note(
-            turn_id,
-            "this turn's remaining Code Cell work was abandoned before dispatch. The abandoned \
-     operations never started and are not retried; completed work retains its own \
-     evidence. No cell result is inferred from this abandonment.",
         );
     }
     if claim == AbandonedTurnClaim::NothingStarted
@@ -553,26 +501,6 @@ pub(super) fn close_root(
         }
         AbandonedRoot::Dispatched => {
             cancel_dispatched_root(&ledger, facts, checkpoint_id, history_identity)
-        }
-        AbandonedRoot::PendingTerminal => {
-            let evidence = ledger
-                .operation(fold.root_operation.0)
-                .and_then(|record| match record.state() {
-                    DurableOperationState::Completed(evidence) => Some(evidence),
-                    _ => None,
-                })
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            let finalized =
-                finalized_operation_evidence(evidence, checkpoint_id, history_identity)?;
-            ledger
-                .transition_operation(
-                    fold.root_operation.0,
-                    DurableOperationTransition::new(
-                        checkpoint_id,
-                        DurableOperationState::Finalized(finalized),
-                    ),
-                )
-                .map_err(runtime_manifest_error)
         }
         AbandonedRoot::AlreadyTerminal => Ok(ledger),
     }

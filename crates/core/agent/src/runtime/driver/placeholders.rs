@@ -823,9 +823,9 @@ impl Driver {
 /// fit to go on, which is the hard requirement the caller already checked.
 ///
 /// This compares the successor's own unanchored measure to the window. The
-/// fence that scheduled the compact used the anchored measure plus the
-/// nested-observation tokens (`tool_group_fence_occupied_tokens`); a committed
-/// compaction clears both, so until the next round re-anchors, the successor's
+/// fence that scheduled the compact used the anchored measure
+/// (`tool_group_fence_occupied_tokens`); a committed compaction clears it, so
+/// until the next round re-anchors, the successor's
 /// unanchored estimate is what the meter reads and the fence cannot fire.
 /// This predicate asks where that reading lands.
 fn placeholders_clear_the_fence(status: &ContextStatus, occupied: u64) -> bool {

@@ -62,8 +62,7 @@ use plakous_agent::internal::facade_support::{
     checkpoint_registers_tool,
 };
 use plakous_agent::internal::{
-    ArchiveSession, DeleteSession, DurableCodeCellAbandonmentOutcome,
-    DurableCodeCellAbandonmentRequest, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
+    ArchiveSession, DeleteSession, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
     DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
     DurableRuntimeBranchOutcome, DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
     LoadedBranch, RecoveryAction, RecoveryObligation, RuntimeLifecycle, RuntimeWorkingRoot,
@@ -188,13 +187,13 @@ use error::{runtime_error, store_error};
 use read::{committed_compaction_facts, history_page_preflight, project_history_page};
 use registry::{DriverRegistry, SessionBranchKey};
 pub use types::{
-    AbandonCodeCellOutcome, AbandonCodeCellRequest, AbandonCompactionOutcome,
-    AbandonCompactionRequest, AgentSessionsErrorKind, ArchiveSessionReport, ArchivedSessionReport,
-    ArtifactPortability, CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
-    ContextStatusRequest, CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport,
-    ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest,
-    PruneHistoryOutcome, PruneHistoryReport, RebindRefused, RebindSessionOutcome,
-    RebindSessionRequest, RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
+    AbandonCompactionOutcome, AbandonCompactionRequest, AgentSessionsErrorKind,
+    ArchiveSessionReport, ArchivedSessionReport, ArtifactPortability, CompactReason,
+    CompactSessionOutcome, CompactSessionRequest, ContextQuery, ContextStatusRequest,
+    CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport, ForkSessionOutcome,
+    ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest, PruneHistoryOutcome,
+    PruneHistoryReport, RebindRefused, RebindSessionOutcome, RebindSessionRequest,
+    RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
     RecoverEffectEvidenceRequest, RecoverSessionOutcome, RecoverSessionRequest,
     RecoveryObligationReport, RecoveryRequiredReport, SESSION_HISTORY_VISIBILITY_REVISION,
     SessionBindingReport, SessionContextStatus, SessionContextStatusKind, SessionEffectEvidence,

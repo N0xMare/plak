@@ -1,7 +1,6 @@
 //! Runtime telemetry context and emission.
 
 use crate::runtime::compaction::request::total_context_window_tokens;
-use crate::runtime::composition::LocalCompositionShutdownTelemetry;
 use crate::runtime::driver::Driver;
 use crate::{
     CompactionMeasurement, ModelMeasurement, TelemetryContext, TelemetryObservation,
@@ -9,7 +8,6 @@ use crate::{
 };
 use plakous_model::{ContextStatus, StableRequestPrefix, TurnId};
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::time::Duration;
 
 impl Driver {
@@ -22,17 +20,6 @@ impl Driver {
             self.telemetry
                 .emit(TelemetryObservation::new(context, self.clock.now(), *kind));
         }));
-    }
-
-    pub(super) fn local_composition_shutdown_telemetry_for_turn(
-        &self,
-        turn_id: TurnId,
-    ) -> LocalCompositionShutdownTelemetry {
-        LocalCompositionShutdownTelemetry {
-            emitter: Arc::clone(&self.telemetry),
-            clock: Arc::clone(&self.clock),
-            context: self.telemetry_context.with_turn(turn_id),
-        }
     }
 
     pub(super) const fn telemetry_context_for_turn(

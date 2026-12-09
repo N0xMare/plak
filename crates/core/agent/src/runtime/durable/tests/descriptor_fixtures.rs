@@ -710,3 +710,51 @@ impl ProjectionCandidateAdmission for FakeProjectionAdmission {
         }
     }
 }
+
+/// A standard Responses-family descriptor whose route accepts images.
+pub(super) fn standard_image_test_descriptor() -> TestResult<ResolvedModelDescriptor> {
+    let observed_at = Timestamp::new(1, 0)?;
+    let base = durable_test_descriptor_at("test.subscription_route", observed_at)?;
+    let protocol = ProtocolId::new("test.protocol")?;
+    let mut features = base.capabilities().features().clone();
+    features.insert(
+        Capability::ImageInput,
+        base.capabilities()
+            .get(Capability::Tools)
+            .ok_or("tools support")?
+            .clone(),
+    );
+    Ok(ResolvedModelDescriptor::new(
+        &plakous_model::StandardIntegrationAuthority::release_owned(),
+        protocol.clone(),
+        RouteId::new("test.subscription_route")?,
+        ModelId::new("gpt-5.6-sol")?,
+        None,
+        Some(ModelFamilyId::new("responses-family")?),
+        ModelAdapterProfileId::new("test.compat.2026-07-31.r1")?,
+        CapabilitySet::new(features, BTreeMap::new()),
+    )
+    .with_context_contract(durable_test_context_contract(protocol, observed_at)?))
+}
+
+/// The process-presentation projection target of one configured model.
+pub(super) fn projection_target_for(
+    configured: &ConfiguredLanguageModel,
+    descriptor: &ResolvedModelDescriptor,
+) -> TestResult<ProviderModelProjectionIdentityV2> {
+    let configuration = configured.configuration();
+    Ok(ProviderModelProjectionIdentityV2::new(
+        descriptor.integration_class(),
+        descriptor.protocol().as_str(),
+        descriptor.route().as_str(),
+        descriptor.profile().as_str(),
+        descriptor
+            .model_family()
+            .ok_or("descriptor omitted its family")?
+            .as_str(),
+        descriptor.requested_model().as_str(),
+        configuration.effective().effective_model().as_str(),
+        configuration.effective_identity(),
+        plakous_tools::PROCESS_TOOL_PROJECTION_REVISION,
+    )?)
+}

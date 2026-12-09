@@ -16,7 +16,6 @@ use crate::runtime::continuation::{
     runtime_component, runtime_manifest_error,
 };
 use crate::runtime::control::{effect_intent_bytes, provider_artifact_transition};
-use crate::runtime::driver::ToolDispatchOrigin;
 use crate::runtime::driver::execution::{
     canonicalize_observed_tool_execution, publish_observation_clip,
 };
@@ -50,7 +49,7 @@ use crate::{
 };
 use futures_util::FutureExt;
 use plakous_model::{
-    Actor, AttemptId, CallId, ContentBlock, ConversationItem, Digest, EntryId, HistorySegment,
+    Actor, AttemptId, ContentBlock, ConversationItem, Digest, EntryId, HistorySegment,
     HistorySegmentKind, ModelError, ModelErrorKind, ModelErrorPhase, ModelOperationRoot,
     ModelRequest, ModelResponse, ModelRetryRisk, ModelRetryability, Provenance, TextBlock,
     ToolCallBlock, TurnId, Usage, ValidatedRequestPlan, WorkingProjection,

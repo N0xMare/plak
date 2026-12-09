@@ -64,6 +64,7 @@ impl ObservationBudget {
         self.capacity_exhausted = true;
     }
 
+    #[cfg(test)]
     pub(in crate::runtime) fn clip_text(&mut self, body: &str) -> String {
         let capacity_limited = self.capacity_limited();
         if capacity_limited
@@ -119,6 +120,7 @@ const OBSERVATION_OMITTED: &str = prompts::PLAKOUS_RUNTIME_OBSERVATION_OMITTED;
 /// Builds and test runs print their failures last, so the tail gets most.
 const HEAD_SHARE_PERCENT: usize = 30;
 
+#[cfg(test)]
 pub(in crate::runtime) fn budgeted_observation_text(
     body: &str,
     remaining: usize,
@@ -149,6 +151,7 @@ pub(in crate::runtime) enum ObservationShape {
     ReadPage(Box<RaisedReadPage>),
 }
 
+#[cfg(test)]
 pub(super) fn clip_observation_text(body: &str, remaining: usize) -> String {
     clip_observation(body, remaining, true, &ObservationShape::Text)
 }

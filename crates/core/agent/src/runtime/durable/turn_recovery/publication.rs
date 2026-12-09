@@ -39,12 +39,8 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
         RootClosure::Abandon { fold, claim } => {
             abandonment_closure_state(source, fold, claim, checkpoint_id)?
         }
-        RootClosure::FinalizeRecorded {
-            terminal,
-            code_cell,
-        } => terminal_closure_state(source, terminal, code_cell.is_some(), checkpoint_id)?,
-        RootClosure::Complete(terminal) => {
-            terminal_closure_state(source, terminal, false, checkpoint_id)?
+        RootClosure::FinalizeRecorded { terminal } | RootClosure::Complete(terminal) => {
+            terminal_closure_state(source, terminal, checkpoint_id)?
         }
     };
     if let Some(report) = report {

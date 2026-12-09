@@ -82,69 +82,31 @@ impl Driver {
         }
         let authority = self.authority.checkpoint();
         let mut effects = std::collections::BTreeMap::new();
-        let mut markers = std::collections::BTreeMap::new();
         for record in authority.manifest().ledger().operations() {
-            let (turn_id, recorded_attempt, call_id, source_index, marker) = match record.kind() {
-                DurableOperationKind::Effect {
-                    turn_id,
-                    attempt_id,
-                    call_id,
-                    source_index,
-                } => (turn_id, attempt_id, call_id, source_index, false),
-                DurableOperationKind::CompositionEvaluation {
-                    turn_id,
-                    attempt_id,
-                    call_id,
-                    source_index,
-                }
-                | DurableOperationKind::CompositionContinuation {
-                    turn_id,
-                    attempt_id,
-                    call_id,
-                    source_index,
-                    ..
-                } => (turn_id, attempt_id, call_id, source_index, true),
-                _ => continue,
+            let DurableOperationKind::Effect {
+                turn_id,
+                attempt_id: recorded_attempt,
+                call_id,
+                source_index,
+            } = record.kind()
+            else {
+                continue;
             };
             if *turn_id == command.turn_id
                 && *recorded_attempt == attempt_id
                 && calls
                     .get(*source_index as usize)
                     .is_some_and(|call| call.call_id() == *call_id)
-            {
-                let target = if marker { &mut markers } else { &mut effects };
-                if target
+                && effects
                     .insert(*source_index as usize, (*record).clone())
                     .is_some()
-                {
-                    return Err(AgentError::from_store(SessionStoreError::corrupt()));
-                }
+            {
+                return Err(AgentError::from_store(SessionStoreError::corrupt()));
             }
         }
         let mut items = provider_response.output().to_vec();
         let mut operations = vec![provider_operation];
         for (index, (call, result_entry_id)) in calls.iter().zip(result_entry_ids).enumerate() {
-            if let Some(record) = markers.remove(&index) {
-                // A cell that yielded earlier in this batch is still live and
-                // owned here: its marker already holds the yielded result, and
-                // the root boundary terminates the cell and settles the marker.
-                let live_yield = matches!(record.state(), DurableOperationState::LocatorBound(_))
-                    && self.local_composition.as_ref().and_then(
-                        crate::runtime::composition::CompositionOwner::evaluation_operation,
-                    ) == Some(OperationId(record.operation_id()));
-                let (item, nested_operations) =
-                    self.cancelled_composition_result(call, *result_entry_id, &record, live_yield)?;
-                if matches!(
-                    record.state(),
-                    DurableOperationState::Completed(_)
-                        | DurableOperationState::ProvenNotDispatched(_)
-                ) {
-                    operations.push(OperationId(record.operation_id()));
-                }
-                operations.extend(nested_operations);
-                items.push(item);
-                continue;
-            }
             let outcome = effects.remove(&index);
             let item = if let Some(record) = outcome {
                 if matches!(record.state(), DurableOperationState::Prepared) {
@@ -207,7 +169,7 @@ impl Driver {
             };
             items.push(item);
         }
-        if !effects.is_empty() || !markers.is_empty() || calls.len() != result_entry_ids.len() {
+        if !effects.is_empty() || calls.len() != result_entry_ids.len() {
             return Err(AgentError::from_store(SessionStoreError::corrupt()));
         }
         self.promote_completed_operations_with_history(

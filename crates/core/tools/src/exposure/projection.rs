@@ -1004,30 +1004,12 @@ impl ToolProjectionMap {
                 let input_schema = entry.input_schema().ok_or_else(|| {
                     registration_error("structured projection is missing its input schema")
                 })?;
-                // An accepted superset, applied before validation and only for
-                // the composition `wait` markers, recognised by canonical
-                // identity: a `cell_id` the model echoed as the numeral it was
-                // shown becomes the string the contract declares. The presented
-                // schema is unchanged and still decides. No active cell is known
-                // here; the agent driver applies the same normalisation with the
-                // running cell in hand before it builds the request, and this
-                // call is idempotent over that.
                 let raw = if entry.lowering() == ToolProjectionLoweringV2::CodexExecCommand {
                     normalize_exec_command(input_schema, request.raw_arguments())
                 } else if entry.lowering() == ToolProjectionLoweringV2::PiEdit {
                     normalize_pi_edit(request.raw_arguments())
                 } else {
-                    entry
-                        .canonical_operations()
-                        .values()
-                        .all(crate::composition_markers::is_cell_wait_marker)
-                        .then(|| {
-                            crate::composition_markers::normalized_wait_arguments(
-                                request.raw_arguments(),
-                                None,
-                            )
-                        })
-                        .flatten()
+                    None
                 };
                 input_schema
                     .parse_instance(raw.as_deref().unwrap_or_else(|| request.raw_arguments()))

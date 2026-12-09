@@ -558,8 +558,7 @@ waited on; a late release clears its slot and schedules recovery on return,
 not on the joiner's deadline. Pre-settlement refusal never faults or settles
 the attempt, although reopen can advance the locator. Distinguish lease held,
 live owner, unavailable storage/session, missing executor-owned evidence and
-ambiguous VCS. Local finalization debt or Code Cell abandonment alone is not
-missing evidence. Report post-settlement VCS/publication failure separately.
+ambiguous VCS. Local finalization debt alone is not missing evidence. Report post-settlement VCS/publication failure separately.
 Section 14.2 owns exact recovery and its terminal outcomes.
 
 Only executor-evidence refusal and incompatible-build session reconstruction

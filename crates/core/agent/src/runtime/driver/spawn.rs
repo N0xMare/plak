@@ -1,7 +1,6 @@
 //! Consume prepared resources once and publish the owning actor.
 
 use crate::input::UserInput;
-use crate::runtime::composition::{CompositionOwner, CompositionSlot};
 use crate::runtime::driver::Driver;
 use crate::runtime::terminal::{actor_panic_error, insert_known_turn};
 use crate::runtime::{
@@ -240,9 +239,7 @@ impl PreparedAgent {
             exit_probe: Arc::clone(&exit_probe),
             steering: VecDeque::new(),
             tool_preempt: watch::channel(plakous_tools::ToolPreempt::None).0,
-            foreground_steer: watch::channel(plakous_tools::ToolPreempt::None).0,
             dispatch_preempts: Arc::new(Mutex::new(Vec::new())),
-            nested_notice_preempts: Arc::new(Mutex::new(Vec::new())),
             roots: VecDeque::new(),
             active_root: None,
             retention_due: None,
@@ -257,7 +254,6 @@ impl PreparedAgent {
             artifact_producer_prefix: None,
             context_anchor,
             request_anchor,
-            nested_committed_observation_tokens: 0,
             seed_compaction_pending,
             post_compaction_note: self.post_compaction_note,
             compaction_trigger_percent: self.compaction_trigger_percent,
@@ -284,9 +280,6 @@ impl PreparedAgent {
             shutdown: shutdown.clone(),
             telemetry: Arc::clone(&self.telemetry),
             telemetry_context: self.telemetry_context,
-            local_composition: CompositionSlot::from(self.local_composition.map(|construction| {
-                CompositionOwner::new(construction, self.interpreter_observation.clone())
-            })),
             access_salt,
             request_footprint,
             last_provider_request_at: None,

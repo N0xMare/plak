@@ -121,7 +121,6 @@ pub(super) struct ArtifactModel {
     pub(super) tool_owner: ToolExecutionOwner,
     pub(super) tool_correlation: ToolCorrelation,
     pub(super) secondary_tool_correlation: Option<ToolCorrelation>,
-    pub(super) secondary_tool_name: Option<String>,
     pub(super) secondary_tool_on: Option<usize>,
     pub(super) scripted_tool_calls: BTreeMap<usize, (String, String)>,
     pub(super) script_tools_by_ordinary_call: AtomicBool,
@@ -268,7 +267,6 @@ impl ArtifactModel {
             tool_owner: ToolExecutionOwner::Local,
             tool_correlation: ToolCorrelation::default(),
             secondary_tool_correlation: None,
-            secondary_tool_name: None,
             secondary_tool_on: None,
             scripted_tool_calls: BTreeMap::new(),
             script_tools_by_ordinary_call: AtomicBool::new(false),
@@ -423,12 +421,6 @@ impl ArtifactModel {
             None,
             plakous_model::ToolCallerLineage::Direct,
         )?);
-        Ok(self)
-    }
-
-    pub(super) fn with_second_direct_tool_named(mut self, name: &str) -> TestResult<Self> {
-        self = self.with_second_direct_tool()?;
-        self.secondary_tool_name = Some(name.to_owned());
         Ok(self)
     }
 
@@ -1348,8 +1340,7 @@ impl LanguageModel for ArtifactModel {
                                     "artifact fixture secondary tool call is invalid",
                                 )
                             })?,
-                            ToolName::new(self.secondary_tool_name.as_deref().unwrap_or("probe"))
-                                .map_err(|_| {
+                            ToolName::new("probe").map_err(|_| {
                                 ModelError::new(
                                     ModelErrorKind::InvalidEvent,
                                     "artifact fixture secondary tool name is invalid",

@@ -4,8 +4,7 @@
 
 use plakous_model::ToolName;
 use plakous_tools::{
-    CompositionRuntime, NamespaceClashReason, NamespacePresentation, PresentationProvider,
-    resolve_namespace,
+    NamespaceClashReason, NamespacePresentation, PresentationProvider, resolve_namespace,
 };
 
 fn name(value: &str) -> ToolName {
@@ -168,44 +167,5 @@ fn resolution_is_permutation_invariant_per_presentation() {
             c[i] = 0;
             i += 1;
         }
-    }
-}
-
-/// A runtime's markers hold their names in the nested namespace too: a nested
-/// `wait` of another slot beside the native-ptc `wait` marker takes its
-/// declared alternate, and without one the construction fails.
-#[test]
-fn a_nested_wait_beside_a_wait_marker_takes_its_alternate() {
-    let markers = CompositionRuntime::CodexNative
-        .marker_presentations()
-        .expect("markers");
-    let pi_wait = p("pi", "wait", &["plakous_wait_jobs"]);
-    let resolved = resolve_namespace(
-        &[
-            markers.clone(),
-            vec![pi_wait.clone().with_alternate(name("wait_jobs"))],
-        ]
-        .concat(),
-    )
-    .expect("resolves");
-    assert_eq!(strs(&resolved), ["exec", "wait", "wait_jobs"]);
-    let clash = resolve_namespace(&[markers, vec![pi_wait]].concat()).expect_err("clash");
-    assert_eq!(clash.reason(), NamespaceClashReason::NoAlternate);
-    assert_eq!(clash.first(), PresentationProvider::Runtime("native-ptc"));
-    assert_eq!(clash.second(), PresentationProvider::Pack("pi"));
-}
-
-/// Every runtime's markers resolve among themselves, and two runtimes' markers
-/// never coexist in one construction (no runtime x runtime clash path).
-#[test]
-fn runtime_marker_sets_are_internally_disjoint() {
-    for runtime in [
-        CompositionRuntime::CodexNative,
-        CompositionRuntime::ProductJavaScript,
-        CompositionRuntime::PythonPtc,
-    ] {
-        let markers = runtime.marker_presentations().expect("markers");
-        let resolved = resolve_namespace(&markers).expect("markers resolve");
-        assert_eq!(strs(&resolved), runtime.marker_names());
     }
 }

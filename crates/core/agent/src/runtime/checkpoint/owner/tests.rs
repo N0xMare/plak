@@ -692,7 +692,7 @@ async fn a_commit_refused_as_not_line_head_fences_the_owner() -> TestResult {
         ),
     };
     let refused = owner
-        .publish(facts()?, None, &telemetry, StoreAdmission::Ordinary)
+        .publish(facts()?, &telemetry, StoreAdmission::Ordinary)
         .await
         .err()
         .ok_or("a superseded commit published")?;
@@ -707,7 +707,7 @@ async fn a_commit_refused_as_not_line_head_fences_the_owner() -> TestResult {
     );
     assert!(
         owner
-            .publish(facts()?, None, &telemetry, StoreAdmission::Ordinary)
+            .publish(facts()?, &telemetry, StoreAdmission::Ordinary)
             .await
             .is_err()
     );

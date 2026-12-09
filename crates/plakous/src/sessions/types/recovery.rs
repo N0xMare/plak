@@ -1,8 +1,8 @@
 use super::{
-    AbandonCodeCellRequest, AbandonCompactionRequest, Digest, RecoverEffectEvidenceRequest,
-    RecoverSessionRequest, RecoveryObligationReport, RecoveryRequiredReport, SessionEffectEvidence,
-    SessionLocator, SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase,
-    SessionRuntimeBinding, ToolExecutorId, ToolOutcome, fmt,
+    AbandonCompactionRequest, Digest, RecoverEffectEvidenceRequest, RecoverSessionRequest,
+    RecoveryObligationReport, RecoveryRequiredReport, SessionEffectEvidence, SessionLocator,
+    SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionRuntimeBinding,
+    ToolExecutorId, ToolOutcome, fmt,
 };
 
 impl RecoverSessionRequest {
@@ -17,17 +17,6 @@ impl RecoverSessionRequest {
             operation_id,
             locator,
             runtime,
-        }
-    }
-}
-
-impl AbandonCodeCellRequest {
-    /// Binds one retry-stable abandonment operation to the exact working root.
-    #[must_use]
-    pub const fn new(operation_id: SessionOperationId, locator: SessionLocator) -> Self {
-        Self {
-            operation_id,
-            locator,
         }
     }
 }

@@ -460,12 +460,6 @@ impl ToolRuntime {
             .map(RegisteredToolIdentity::owner)
     }
 
-    /// Reports whether one exact registered identity belongs to this executable snapshot.
-    #[must_use]
-    pub(crate) fn owns_registration(&self, identity: &RegisteredToolIdentity) -> bool {
-        self.registry.identity(identity.name()) == Some(identity)
-    }
-
     /// Returns a digest of every complete identity in the frozen executable registry.
     ///
     /// Unlike [`Self::definitions`], this binds application registration IDs,

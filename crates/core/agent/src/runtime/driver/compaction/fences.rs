@@ -7,7 +7,6 @@ use super::{
     paid_fold_failed_since_last_round,
 };
 use crate::input::UserInput;
-use crate::runtime::compaction::fold::nested_observation_token_upper_bound;
 use crate::runtime::compaction::record::compaction_checkpoint_id;
 use crate::runtime::compaction::request::{
     compaction_recency_ceiling, native_compaction_facet_enrolled,
@@ -125,15 +124,6 @@ impl Driver {
             self.turn_budgets.pressure_fold_spent =
                 self.pressure_folds_committed >= COMMITTED_PRESSURE_FOLD_CAP;
         }
-    }
-
-    pub(in crate::runtime::driver) fn record_nested_committed_observation(
-        &mut self,
-        item: &ConversationItem,
-    ) {
-        self.nested_committed_observation_tokens = self
-            .nested_committed_observation_tokens
-            .saturating_add(nested_observation_token_upper_bound(item));
     }
 
     pub(in crate::runtime::driver) async fn promote_tool_exchange_then_maybe_compact(
@@ -331,12 +321,10 @@ impl Driver {
                     anchor.matches_descriptor(self.provider_configuration.effective().descriptor())
                 })
                 .and_then(|_| status.occupancy_tokens())
-                .map(|tokens| tokens.saturating_add(self.nested_committed_observation_tokens))
         } else {
             tool_group_fence_occupied_tokens(
                 status.occupancy_estimate_tokens(),
                 self.context_anchor,
-                self.nested_committed_observation_tokens,
             )
         }
     }

@@ -306,7 +306,6 @@ async fn run_turn_case(
         presentation,
         ToolRegistryBuilder::default(),
         target,
-        None,
     )?;
     let call = ToolCallBlock::new(
         CallId::from_str("00000000-0000-0000-0000-000000000100")?,

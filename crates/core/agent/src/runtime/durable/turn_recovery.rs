@@ -52,17 +52,12 @@ use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::continuation::{
     runtime_component, runtime_manifest_error, terminal_record_for_command,
 };
-use crate::runtime::durable::bootstrap::checkpoint_has_code_cell_obligation;
-use crate::runtime::durable::composition_recovery::{
-    code_cell_abandonment_fold, code_cell_abandonment_state, pending_steering, queued_root,
-    reopen_code_cell_abandonment_identity,
-};
 use crate::runtime::durable::{
-    AbandonedRoot, AbandonedTurnRecoveryFold, DurableCodeCellAbandonmentDisposition,
-    DurableSessionAddress, LocalTerminalRecoveryFold,
+    AbandonedRoot, AbandonedTurnRecoveryFold, DurableSessionAddress, LocalTerminalRecoveryFold,
 };
 use crate::runtime::operation_record::{
-    RoundDecision, is_accepted_root, operation_turn_id, provider_outcome, working_lifecycle,
+    RoundDecision, is_accepted_root, operation_turn_id, pending_steering, provider_outcome,
+    working_lifecycle,
 };
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
@@ -169,7 +164,6 @@ pub(crate) enum DecisionBarrier {
 pub(in crate::runtime) enum RootClosure {
     FinalizeRecorded {
         terminal: LocalTerminalRecoveryFold,
-        code_cell: Option<Box<super::CodeCellAbandonmentFold>>,
     },
     Complete(LocalTerminalRecoveryFold),
     Abandon {
@@ -206,37 +200,12 @@ fn newest_root_turn_closure(
     if !checkpoint_requires_closed_recovery(checkpoint) {
         return Ok(None);
     }
-    let cell = if checkpoint_has_code_cell_obligation(checkpoint) {
-        match code_cell_abandonment_fold(checkpoint) {
-            Ok(cell) => Some(cell),
-            Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => None,
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
-    if let Some(cell) = cell
-        && !cell.operations.is_empty()
-        && !cell.turn_abandonment
-    {
-        let identity = reopen_code_cell_abandonment_identity(checkpoint)?;
-        let (_, ledger, lifecycle) =
-            code_cell_abandonment_state(checkpoint, identity, checkpoint.id())?;
-        let terminal = local_terminal_from_ledger(checkpoint, &ledger, &lifecycle, false)?;
-        return Ok(Some(RootClosure::FinalizeRecorded {
-            terminal,
-            code_cell: Some(Box::new(cell)),
-        }));
-    }
     let refusal = match terminal_evidence_fold(checkpoint) {
         Ok(terminal) => {
             return Ok(Some(if terminal.synthesized.is_some() {
                 RootClosure::Complete(terminal)
             } else {
-                RootClosure::FinalizeRecorded {
-                    terminal,
-                    code_cell: None,
-                }
+                RootClosure::FinalizeRecorded { terminal }
             }));
         }
         Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => error,
@@ -256,10 +225,7 @@ fn newest_root_turn_closure(
                 checkpoint.manifest().lifecycle(),
                 true,
             ) {
-                Ok(terminal) => Ok(Some(RootClosure::FinalizeRecorded {
-                    terminal,
-                    code_cell: None,
-                })),
+                Ok(terminal) => Ok(Some(RootClosure::FinalizeRecorded { terminal })),
                 Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => Err(refusal),
                 Err(error) => Err(error),
             }
@@ -341,12 +307,8 @@ pub(in crate::runtime::durable) fn closure_for_test(
         RootClosure::Abandon { fold, claim } => {
             abandonment_closure_state(checkpoint, fold, claim, target)?
         }
-        RootClosure::FinalizeRecorded {
-            terminal,
-            code_cell,
-        } => terminal_closure_state(checkpoint, terminal, code_cell.is_some(), target)?,
-        RootClosure::Complete(terminal) => {
-            terminal_closure_state(checkpoint, terminal, false, target)?
+        RootClosure::FinalizeRecorded { terminal } | RootClosure::Complete(terminal) => {
+            terminal_closure_state(checkpoint, terminal, target)?
         }
     };
     Ok((closed.history, report))
@@ -369,6 +331,7 @@ pub(crate) fn reopen_closes_working_turn_at(
 
 /// The closure the one predicate assigns to this head: `None` for a head it
 /// does not close, an error for a refusal.
+#[cfg(test)]
 pub(in crate::runtime) fn verdict_closure(
     checkpoint: &RuntimeCheckpoint,
 ) -> Result<Option<RootClosure>, AgentError> {
@@ -412,14 +375,7 @@ pub(crate) fn recovery_verdict_refuses(checkpoint: &RuntimeCheckpoint) -> bool {
 #[cfg(test)]
 pub(in crate::runtime) fn reopen_abandons_working_turn(checkpoint: &RuntimeCheckpoint) -> bool {
     match recovery_verdict(RecoveryEvidence::head(checkpoint)) {
-        RecoveryVerdict::Close(closure) => matches!(
-            *closure,
-            RootClosure::Abandon { .. }
-                | RootClosure::FinalizeRecorded {
-                    code_cell: Some(_),
-                    ..
-                }
-        ),
+        RecoveryVerdict::Close(closure) => matches!(*closure, RootClosure::Abandon { .. }),
         _ => false,
     }
 }
@@ -513,12 +469,8 @@ fn closure_facts<'a>(
     cause: AbandonmentCause,
 ) -> Result<ClosureFacts<'a>, AgentError> {
     // A fold row words its own note when its claim is the strongest one.
-    let row = if code_cell_abandonment_fold(source).is_ok_and(|cell| cell.turn_abandonment) {
-        None
-    } else {
-        fold_rows::fold_row(source, fold.turn_id, fold.root_operation)?
-            .filter(|row| row.claim() == claim)
-    };
+    let row = fold_rows::fold_row(source, fold.turn_id, fold.root_operation)?
+        .filter(|row| row.claim() == claim);
     let facts = ClosureFacts {
         source,
         fold,
@@ -682,21 +634,12 @@ fn recovery_required_note(
 fn terminal_closure_state(
     source: &RuntimeCheckpoint,
     fold: LocalTerminalRecoveryFold,
-    code_cell: bool,
     checkpoint_id: CheckpointId,
 ) -> Result<RootClosureState, AgentError> {
     let abandoned = recovery_required_fold(source, &fold)?;
     let source_manifest = source.manifest();
-    let (mut history, ledger) = if code_cell {
-        let identity = reopen_code_cell_abandonment_identity(source)?;
-        let (history, ledger, _) = code_cell_abandonment_state(source, identity, checkpoint_id)?;
-        (history, ledger)
-    } else {
-        (
-            source_manifest.canonical().history().clone(),
-            source_manifest.ledger().clone(),
-        )
-    };
+    let mut history = source_manifest.canonical().history().clone();
+    let ledger = source_manifest.ledger().clone();
     if fold.withhold_prompt {
         let mut retained = history.segments().to_vec();
         retained.pop();

@@ -592,17 +592,6 @@ pub enum TelemetryObservationKind {
         /// Removed checkpoints.
         pruned_checkpoints: u64,
     },
-    /// A plakous-owned local-composition child process exited.
-    ChildProcessExited {
-        /// Which local-composition worker process exited.
-        child: ChildProcessKind,
-        /// User CPU time attributed to the exit sample.
-        user_cpu: Duration,
-        /// System CPU time attributed to the exit sample.
-        system_cpu: Duration,
-        /// Peak resident set size when available.
-        peak_rss_bytes: Option<u64>,
-    },
     /// One claimed OAuth refresh (or revoke) ladder step.
     ///
     /// Content-free: no tokens, subjects, URLs, or account identifiers.
@@ -625,16 +614,6 @@ pub enum TelemetryObservationKind {
         /// Sub-reason label and response timing numbers of a failure.
         detail: CredentialRefreshDetail,
     },
-}
-
-/// Neutral local-composition child process kind for exit telemetry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ChildProcessKind {
-    /// JavaScript evaluator sidecar process owned by local composition.
-    JsEvalSidecar,
-    /// Python worker process owned by local composition.
-    PythonWorker,
 }
 
 const MAX_CREDENTIAL_PROVIDER_LABEL_BYTES: usize = 16;

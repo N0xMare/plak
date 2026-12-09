@@ -59,11 +59,9 @@ packages are not yanked. No retired `plak` alias or shim ships.
 
 Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
-nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
-metadata/lints and depends on no workspace crate. The facade's private
-composition compiler may use packs; its prompt module depends on neither
-packs nor composition. Product selection stays in the
-product. The facade re-exports no host
+nested exclusions; `.plak` is excluded. The facade's private coding menus
+may use packs; its prompt module depends on neither packs nor the coding
+menus. Product selection stays in the product. The facade re-exports no host
 authority. The host layer includes protocol contracts and `plakd-core`,
 which owns hosted execution, orchestration and the tree store.
 The core has no supported Rust API or dependency on an executable package.
@@ -124,9 +122,9 @@ notice and provenance.
 Features are additive; add a feature only for an independently useful
 capability or cost boundary. Build flags do not change serialized
 capability vocabulary or supply account readiness. The host owns route
-metadata and presentation. Native routes do not imply composition. Composition witnesses link no provider or credential;
-the `codemode` feature links the in-process evaluator engines, which also
-build for `wasm32-unknown-unknown`. The neutral named-state
+metadata and presentation. Native routes do not imply Code Mode. The
+`codemode` feature links only the in-process evaluator engines, no provider
+or credential, and also builds for `wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
 implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
@@ -158,7 +156,7 @@ raised without review. Use 2n+3 closure witnesses (none, single,
 all-minus-single, default, full/public union), not a cross-product.
 Repository-only seam features are excluded. Verify named transitive
 exclusions and actual standalone compile profiles, including minimal
-composition and default and all-features executable builds; a Cargo graph is not a
+Code Mode and default and all-features executable builds; a Cargo graph is not a
 compile result. Cache hits still validate checkout-specific inputs;
 without a Git inventory bypass the cache. Build/no-cache selections
 query Cargo directly.
@@ -232,8 +230,8 @@ tools. It needs a Clang with the wasm32 target (§7.1).
 
 ### Embeddable library build
 
-Select facade capabilities; `codemode` (implied by `composition`) links the
-in-process evaluator engines. There is no evaluator executable to build or
+Select facade capabilities; `codemode` links the in-process evaluator
+engines. There is no evaluator executable to build or
 ship.
 
 #### Which patch tables a consumer needs
@@ -384,15 +382,14 @@ permission for a source or license kind.
 Include supplemental upstream attributions and full licenses in release
 notices; the allowlist and confidence threshold live in cargo-deny policy.
 
-### 7.3 Dependency overrides and the Code Mode protocol
+### 7.3 Dependency overrides and the Code Mode engines
 
 No dependency uses a workspace patch. The only Git sources are the
 in-process Code Mode engines, djs and micro-monty, each pinned to one
 reviewed revision in the workspace manifest and allowed by the cargo-deny
 policy.
 
-Code Mode uses the reviewed `crates/plakous/vendor/codex-code-mode-protocol`
-snapshot and the facade's in-process djs and micro-monty evaluators. No
+Code Mode uses the facade's in-process djs and micro-monty evaluators. No
 upstream Codex remote client or official native host binary is part of this
 execution path.
 

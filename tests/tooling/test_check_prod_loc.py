@@ -56,7 +56,7 @@ class ResponsibilityReportTests(unittest.TestCase):
     def test_nested_src_tests_directory_is_not_counted(self):
         with tempfile.TemporaryDirectory() as directory:
             crate = Path(directory)
-            suite = crate / "src/composition/tests/integration"
+            suite = crate / "src/coding/tests/integration"
             suite.mkdir(parents=True)
             (suite / "listing.rs").write_text("fn only_for_tests() {}\n", encoding="utf-8")
             (suite.parent.parent / "compile.rs").write_text(

@@ -25,11 +25,7 @@ fn distinct_names_resolve_unchanged_in_declaration_order() {
 #[test]
 fn a_different_slot_clash_takes_the_declared_alternate() {
     let resolved = resolve_namespace(&[
-        NamespacePresentation::new(
-            PresentationProvider::Runtime("native-ptc"),
-            name("wait"),
-            [name("wait")],
-        ),
+        pack("orchestration", "wait", "wait_agent"),
         pack("pi", "wait", "plakous_wait_jobs").with_alternate(name("wait_jobs")),
     ])
     .expect("the alternate resolves the clash");

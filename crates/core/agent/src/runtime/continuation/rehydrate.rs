@@ -4,9 +4,9 @@ use super::{
     DurableCommandDisposition, DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableTerminalResultRecord,
     FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2, FrozenToolRegistry,
-    FrozenToolRegistryDescriptor, LanguageModel, LocalCompositionConstruction, RuntimeCheckpoint,
-    RuntimeComponentKind, RuntimeLifecycle, RuntimeManifest, RuntimeOperationLedger,
-    RuntimeRevalidationWitness, RuntimeWorkingRoot, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
+    FrozenToolRegistryDescriptor, LanguageModel, RuntimeCheckpoint, RuntimeComponentKind,
+    RuntimeLifecycle, RuntimeManifest, RuntimeOperationLedger, RuntimeRevalidationWitness,
+    RuntimeWorkingRoot, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
     TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
     TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, TerminalRecordRejection, Timestamp,
     ToolBindingError, ToolExecutorBindings, ToolPresentation, ToolRuntime, WorkspacePolicy,
@@ -21,7 +21,6 @@ pub(in crate::runtime) fn runtime_revalidation_witness(
     tools: &ToolRuntime,
     presentation: &ToolPresentation,
     workspace: &WorkspacePolicy,
-    local_composition: Option<&LocalCompositionConstruction>,
     admission: crate::RevalidationFact,
     checked_at: Timestamp,
 ) -> Result<RuntimeRevalidationWitness, AgentError> {
@@ -72,8 +71,6 @@ pub(in crate::runtime) fn runtime_revalidation_witness(
     let environment = stable_runtime_environment_component(
         workspace,
         tools.environment().descriptor().backend(),
-        local_composition,
-        provider_configuration,
         crate::runtime::build::live_job_config(tools)?,
     )?;
     let policy_revision = tools.policy_revision();
@@ -193,9 +190,7 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
         let queued_followup = active_turn.is_some_and(|turn_id| {
             ledger.operations().into_iter().any(|operation| {
                 operation.request().bytes() == record.command_component().bytes()
-                    && crate::runtime::durable::composition_recovery::queued_root(
-                        authority, operation, turn_id,
-                    )
+                    && crate::runtime::operation_record::queued_root(authority, operation, turn_id)
             })
         });
         let terminal = if matches!(effect, ActorCommandEffect::Root)

@@ -7,14 +7,13 @@ use super::{
     AgentBuilder, AgentError, AgentErrorKind, Arc, BindingReference, BranchId, CanonicalHistory,
     CheckpointId, CommandId, CompiledProviderConfiguration, ContinuationToolSlot, Digest,
     DigestDomain, DurableRuntimeBootstrap, FrozenToolExposureDescriptor,
-    FrozenToolProjectionDescriptorV2, HarnessPlanComponentEnvelope, InterpreterAvailability,
-    InterpreterObservation, InterpreterResetReason, LanguageModel, LocalCompositionConstruction,
-    LocalCompositionLifecycle, ModelRouteBinding, PreparedCheckpoint, ProducerProvenance,
-    ReconstructiveComponent, ResolvedHarnessPlan, RestoredContinuationFrame,
-    RestoredEffectDecision, RestoredStartup, RunId, RuntimeCanonicalState, RuntimeCheckpoint,
-    RuntimeCheckpointCodec, RuntimeComponentKind, RuntimeContextState, RuntimeDurability,
-    RuntimeLifecycle, RuntimeManifest, RuntimeOperationLedger, RuntimeRehydration, RuntimeTopology,
-    SessionId, SessionStoreError, StableRequestPrefix, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
+    FrozenToolProjectionDescriptorV2, HarnessPlanComponentEnvelope, LanguageModel,
+    ModelRouteBinding, PreparedCheckpoint, ProducerProvenance, ReconstructiveComponent,
+    ResolvedHarnessPlan, RestoredContinuationFrame, RestoredEffectDecision, RestoredStartup, RunId,
+    RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec, RuntimeComponentKind,
+    RuntimeContextState, RuntimeDurability, RuntimeLifecycle, RuntimeManifest,
+    RuntimeOperationLedger, RuntimeRehydration, RuntimeTopology, SessionId, SessionStoreError,
+    StableRequestPrefix, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
     TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
     TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, Timestamp, ToolInvocationRequest, ToolPresentation,
     ToolRuntime, ToolRuntimeManifest, WorkingProjection, WorkspacePolicy, checkpoint_bundle_error,
@@ -70,7 +69,6 @@ pub(super) fn reopened_checkpoint_authority(
         tools,
         tool_presentation,
         builder.workspace.as_ref(),
-        builder.local_composition.as_ref(),
         refreshed_reopen_admission(
             manifest,
             &builder.provider_configuration,
@@ -137,7 +135,6 @@ pub(super) fn fresh_checkpoint_authority(
         tools,
         tool_presentation,
         builder.workspace.as_ref(),
-        builder.local_composition.as_ref(),
         builder.clock.now(),
         None,
         RuntimeDurability::Disabled,
@@ -149,49 +146,6 @@ pub(super) fn fresh_checkpoint_authority(
     let bundle =
         RuntimeCheckpointCodec::bundle(&checkpoint, None).map_err(checkpoint_bundle_error)?;
     Ok(PreparedCheckpoint::new(Arc::new(checkpoint), bundle, None))
-}
-
-/// A persistent interpreter restarts on every reopen: the next generation is
-/// recorded as reset by the process reopen.
-pub(super) fn reopened_interpreter_observation(
-    builder: &AgentBuilder,
-    authority: &PreparedCheckpoint,
-) -> Result<Option<InterpreterObservation>, AgentError> {
-    let observation = if builder.local_composition.as_ref().is_some_and(|value| {
-        value.integration.lifecycle() == LocalCompositionLifecycle::AgentIncarnationPersistent
-    }) {
-        let generation = authority
-            .checkpoint()
-            .manifest()
-            .interpreter_observation()
-            .map(InterpreterObservation::generation)
-            .map_or(Ok(1), |generation| {
-                generation.checked_add(1).ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Session,
-                        "interpreter generation identity space was exhausted on reopen",
-                    )
-                })
-            })?;
-        Some(
-            InterpreterObservation::new(
-                generation,
-                InterpreterAvailability::Reset,
-                Some(InterpreterResetReason::ProcessReopen),
-                authority
-                    .checkpoint()
-                    .manifest()
-                    .interpreter_observation()
-                    .and_then(InterpreterObservation::affected_cell)
-                    .map(str::to_owned),
-                None,
-            )
-            .map_err(runtime_manifest_error)?,
-        )
-    } else {
-        None
-    };
-    Ok(observation)
 }
 
 /// Re-arms a restored continuation frame, including a still-pending effect
@@ -285,7 +239,6 @@ pub(in crate::runtime) fn runtime_manifest_binding_and_tools(
     tools: &ToolRuntime,
     presentation: &ToolPresentation,
     workspace: &WorkspacePolicy,
-    local_composition: Option<&LocalCompositionConstruction>,
     observed_at: Timestamp,
     fresh_admission: Option<crate::RevalidationFact>,
 ) -> Result<(ModelRouteBinding, ToolRuntimeManifest), AgentError> {
@@ -375,8 +328,6 @@ pub(in crate::runtime) fn runtime_manifest_binding_and_tools(
     let environment = stable_runtime_environment_component(
         workspace,
         tools.environment().descriptor().backend(),
-        local_composition,
-        provider_configuration,
         live_job_config(tools)?,
     )?;
     let policy_revision = tools.policy_revision();
@@ -417,7 +368,6 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
     tools: &ToolRuntime,
     presentation: &ToolPresentation,
     workspace: &WorkspacePolicy,
-    local_composition: Option<&LocalCompositionConstruction>,
     observed_at: Timestamp,
     fresh_admission: Option<crate::RevalidationFact>,
     durability: RuntimeDurability,
@@ -431,7 +381,6 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
         tools,
         presentation,
         workspace,
-        local_composition,
         observed_at,
         fresh_admission,
     )?;

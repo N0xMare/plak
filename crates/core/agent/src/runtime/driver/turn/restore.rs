@@ -1,13 +1,13 @@
 use super::{
     AdmittedToolCall, AdmittedToolExecution, AgentError, AgentErrorKind, AttemptId,
-    AuthorizationOutcome, AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2, CallId,
+    AuthorizationOutcome, AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2,
     ContinuationToolSlot, ConversationItem, Digest, Driver, DurableEffectIntentEnvelope,
     DurableOperationKind, EntryId, ModelRequest, OperationId, PendingEffectDecision, PromptCommand,
     RestoredHostedFrame, SessionStoreError, StoreAdmission, ToolAdmission, ToolAuditIdentity,
-    ToolBatchContinuation, ToolBatchResult, ToolCallBlock, ToolDispatchOrigin, ToolExecutionResult,
-    ToolInvocation, ToolProjectionReceiptV2, TurnResult, ValidatedRequestPlan,
-    canonical_tool_operation_binding, canonicalize_observed_tool_execution, effect_intent_bytes,
-    history_segment_kind, provider_artifact_transition, publish_observation_clip,
+    ToolBatchContinuation, ToolBatchResult, ToolCallBlock, ToolExecutionResult, ToolInvocation,
+    ToolProjectionReceiptV2, TurnResult, ValidatedRequestPlan, canonical_tool_operation_binding,
+    canonicalize_observed_tool_execution, effect_intent_bytes, history_segment_kind,
+    provider_artifact_transition, publish_observation_clip,
 };
 
 impl Driver {
@@ -291,7 +291,6 @@ impl Driver {
                         operations.push(operation);
                     }
                     ToolAdmission::Admitted { execution, .. } => {
-                        let parent_call_id = self.active_composition_marker_call();
                         Box::pin(self.execute_restored_admitted(
                             command,
                             frame.attempt_id,
@@ -302,8 +301,6 @@ impl Driver {
                             &mut items,
                             &mut operations,
                             &mut dispatched,
-                            ToolDispatchOrigin::TopLevel,
-                            parent_call_id,
                         ))
                         .await?;
                     }
@@ -473,7 +470,6 @@ impl Driver {
                     operations.push(operation);
                 }
                 ToolAdmission::Admitted { execution, .. } => {
-                    let parent_call_id = self.active_composition_marker_call();
                     Box::pin(self.execute_restored_admitted(
                         command,
                         frame.attempt_id,
@@ -484,8 +480,6 @@ impl Driver {
                         &mut items,
                         &mut operations,
                         &mut dispatched,
-                        ToolDispatchOrigin::TopLevel,
-                        parent_call_id,
                     ))
                     .await?;
                 }
@@ -605,7 +599,6 @@ impl Driver {
             AuthorizationOutcome::Authorized(authorized) => {
                 let admitted =
                     self.admitted_tool_execution(invocation, projection_receipt, *authorized)?;
-                let parent_call_id = self.active_composition_marker_call();
                 Box::pin(self.execute_restored_admitted(
                     command,
                     attempt_id,
@@ -616,8 +609,6 @@ impl Driver {
                     items,
                     operations,
                     dispatched,
-                    ToolDispatchOrigin::TopLevel,
-                    parent_call_id,
                 ))
                 .await
                 .map(|_| ())
@@ -640,8 +631,6 @@ impl Driver {
         items: &mut [Option<ConversationItem>],
         operations: &mut Vec<OperationId>,
         dispatched: &mut usize,
-        origin: ToolDispatchOrigin,
-        parent_call_id: Option<CallId>,
     ) -> Result<Option<plakous_tools::ExecutionValue>, AgentError> {
         let mut value = None;
         let source_index = u32::try_from(index)
@@ -696,8 +685,6 @@ impl Driver {
                             },
                         }],
                         &mut one,
-                        origin,
-                        parent_call_id,
                     ))
                     .await?,
                 );
@@ -749,8 +736,6 @@ impl Driver {
                     call,
                     &audit_identity,
                     result_entry_id,
-                    origin,
-                    parent_call_id,
                 ))
                 .await?;
                 *dispatched = dispatched.saturating_add(usize::from(execution.dispatched));

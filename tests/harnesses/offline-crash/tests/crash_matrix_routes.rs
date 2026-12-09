@@ -11,7 +11,7 @@
 //! placeholder rung, and inside an effect-decision frame. Seams with no public hook
 //! (the interval between a model response and its tool-batch journal, the
 //! interval between a tool result and the next admission, the placeholder pass
-//! transformation itself, a running Code Cell) are bracketed by the boundary on
+//! transformation itself) are bracketed by the boundary on
 //! either side and said so in the cell table, never faked.
 //!
 //! **Routes.** For a custom `LanguageModel` the durable layer is route-inert: a
@@ -21,8 +21,7 @@
 //! recovered history, abandonment note included, has to lower on every wire
 //! the product speaks. So every cell lowers its recovered canonical history
 //! through the three real request builders (Anthropic Messages, `OpenAI`
-//! Responses, Chat Completions) and asserts the note reaches each body. Code
-//! Mode composition is a genuinely different binding and gets its own cuts.
+//! Responses, Chat Completions) and asserts the note reaches each body.
 //!
 //! **Face.** The in-process durable session (this file's child mode, which
 //! re-executes the test binary itself so a scenario can be selected by data).
@@ -70,9 +69,8 @@ use plakous_offline_crash_harness::evidence::{EvidenceKind, EvidenceRecord, read
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
 use plakous_offline_crash_harness::{
-    BoundaryController, parallel_effect_registration, scripted_code_mode_runtime_binding,
-    scripted_pi_runtime_binding, scripted_runtime_binding_with_cursor,
-    scripted_runtime_binding_with_extensions,
+    BoundaryController, parallel_effect_registration, scripted_pi_runtime_binding,
+    scripted_runtime_binding_with_cursor, scripted_runtime_binding_with_extensions,
 };
 use plakous_providers::families::chat_completions::{
     ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ReasoningAliasPolicy,
@@ -130,8 +128,6 @@ enum Scenario {
     Decision,
     /// Two quiescent turns and then a manual fold through the summary binding.
     Fold,
-    /// A real Code Mode attachment: the model emits a cell, the in-process engine runs it.
-    CodeMode,
 }
 
 /// Where the child is parked for `SIGKILL`.
@@ -315,27 +311,6 @@ fn fold_script() -> Value {
     script
 }
 
-/// A cell that calls `exec_command` twice and emits both results.
-const TWO_NESTED_CALLS: &str = r#"
-const one = await tools.exec_command({ cmd: "printf nested-one" });
-const two = await tools.exec_command({ cmd: "printf nested-two" });
-if (one.output !== "nested-one" || one.exit_code !== 0) throw new Error("bad first process object");
-if (two.output !== "nested-two" || two.exit_code !== 0) throw new Error("bad second process object");
-text(one.output + "|" + two.output);
-"#;
-
-fn code_mode_script() -> Value {
-    json!({
-        "version": 1,
-        "code_mode": true,
-        "repeat_last_step": true,
-        "steps": [
-            {"output": {"cell": TWO_NESTED_CALLS}, "finish": "tool_calls"},
-            {"output": {"text": FINAL_TEXT}}
-        ]
-    })
-}
-
 fn script_for(scenario: Scenario, workspace: &Path) -> ChildResult<Arc<ScriptPlan>> {
     let document = match scenario {
         Scenario::Direct => direct_script(),
@@ -352,7 +327,6 @@ fn script_for(scenario: Scenario, workspace: &Path) -> ChildResult<Arc<ScriptPla
         Scenario::Growth => growth_script(),
         Scenario::Decision => decision_script(),
         Scenario::Fold => fold_script(),
-        Scenario::CodeMode => code_mode_script(),
     };
     let plan: ScriptPlan = serde_json::from_value(document)?;
     plan.validate()?;
@@ -441,13 +415,6 @@ fn main_binding(
     let controller = BoundaryController::quiet_from_evidence_path(boundary, &command.evidence)?;
     let script = script_for(command.scenario, &command.workspace)?;
     match command.scenario {
-        Scenario::CodeMode => scripted_code_mode_runtime_binding(
-            &command.workspace,
-            controller,
-            script,
-            Arc::clone(cursor),
-            None,
-        ),
         Scenario::ParallelEffects => scripted_runtime_binding_with_extensions(
             &command.workspace,
             controller.clone(),
@@ -1693,13 +1660,6 @@ fn with_remote_correlation(item: &Value) -> Value {
 }
 
 /// The recovered history lowers on every wire, and the note reaches each body.
-///
-/// A Code Mode history carries the free-form `exec` marker, which neither the
-/// Messages route ("does not admit free-form local tools") nor Chat V1
-/// ("free-form tools are outside Chat V1") admits as a local tool; both
-/// refusals are the routes' contract and are asserted as such, and the
-/// history is required to lower on Responses, the one wire that carries
-/// composition.
 fn assert_lowers_on_every_wire(label: &str, items: &[Value]) -> TestResult {
     let items: Vec<ConversationItem> = items
         .iter()
@@ -1713,31 +1673,7 @@ fn assert_lowers_on_every_wire(label: &str, items: &[Value]) -> TestResult {
         }
         _ => None,
     });
-    let free_form = items.iter().any(|item| {
-        item.blocks().iter().any(|block| {
-            matches!(block, ContentBlock::ToolCall(call)
-                if serde_json::from_str::<Value>(call.raw_arguments())
-                    .is_ok_and(|arguments| arguments.is_string()))
-        })
-    });
     for wire in WIRES {
-        let refusal = match wire {
-            Wire::Messages if free_form => Some("does not admit free-form local tools"),
-            Wire::ChatCompletions if free_form => Some("free-form tools are outside Chat V1"),
-            _ => None,
-        };
-        if let Some(refusal) = refusal {
-            match lower_on(wire, &items) {
-                Err(error) if error.to_string().contains(refusal) => continue,
-                other => {
-                    return Err(format!(
-                        "{label}: {wire:?} must refuse a free-form marker in history with \
-                         {refusal:?}, got {other:?}"
-                    )
-                    .into());
-                }
-            }
-        }
         let body = lower_on(wire, &items).map_err(|error| {
             format!("{label}: recovered history does not lower on {wire:?}: {error}")
         })?;
@@ -2166,42 +2102,6 @@ fn a_cut_inside_an_effect_decision_frame_has_one_contract() -> TestResult {
         expect: Expect::Restored(1),
         killed_by: "M-no-restore",
     }])
-}
-
-/// The Code Mode composition route: cuts around the cell. A cut inside a
-/// running cell has no boundary hook; the expected contract there, from the
-/// protocol vocabulary, is recovery-only with `EvaluationAbandonmentRequired`.
-#[test]
-fn code_mode_route_cuts_have_one_deterministic_reopen_contract_each() -> TestResult {
-    run_cells(&[
-        Cell {
-            scenario: Scenario::CodeMode,
-            cut: Cut::Boundary(CrashBoundary::ProviderDispatchOne),
-            expect: Expect::AbandonedRequest(&[2], 2),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::CodeMode,
-            cut: Cut::Boundary(CrashBoundary::ProviderOutcomeOne),
-            expect: Expect::AbandonedRequest(&[2], 2),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::CodeMode,
-            cut: Cut::Boundary(CrashBoundary::ProviderDispatchTwo),
-            // Operation 8, not 4: the cell, its evaluation and its two
-            // nested calls each take a ledger operation before the second
-            // round is admitted.
-            expect: Expect::AbandonedRequest(&[8], 4),
-            killed_by: "M-note-actor, M-note-text",
-        },
-        Cell {
-            scenario: Scenario::CodeMode,
-            cut: Cut::Boundary(CrashBoundary::CheckpointReleased),
-            expect: Expect::Exact(4),
-            killed_by: "M-probe-prompt",
-        },
-    ])
 }
 
 // ---------------------------------------------------------------------------

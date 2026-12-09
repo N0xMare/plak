@@ -1,11 +1,10 @@
 use super::{
-    Actor, CODE_MODE_EXEC_NAME, CODE_MODE_WAIT_NAME, CallId, ContentBlock, ConversationItem,
-    Digest, EntryId, FINAL_TEXT, FinishDetails, FinishReason, LoopbackScenario, ModelError,
-    ModelErrorKind, ModelEvent, ModelResponse, ModelStream, NamespaceId, Provenance,
-    ResolvedModelDescriptor, ScriptErrorKind, ScriptFinish, ScriptOutput, ScriptStep,
-    ScriptStreamEvent, StreamExt, TextBlock, TextPhase, ToolCallBlock, ToolCallState,
-    ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultPart, Uuid, ValidatedRequestPlan,
-    future, json, stream,
+    Actor, CallId, ContentBlock, ConversationItem, Digest, EntryId, FINAL_TEXT, FinishDetails,
+    FinishReason, LoopbackScenario, ModelError, ModelErrorKind, ModelEvent, ModelResponse,
+    ModelStream, NamespaceId, Provenance, ResolvedModelDescriptor, ScriptErrorKind, ScriptFinish,
+    ScriptOutput, ScriptStep, ScriptStreamEvent, StreamExt, TextBlock, TextPhase, ToolCallBlock,
+    ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultPart, Uuid,
+    ValidatedRequestPlan, future, json, stream,
 };
 
 /// The provider error one scripted fault reports.
@@ -615,42 +614,6 @@ fn scripted_response(
                 )
             })
             .collect::<Result<_, _>>()?,
-        // The exec marker's contract is `ToolInputContract::Utf8`, which is a
-        // claim about the *decoded* value, not the wire bytes. The runtime
-        // requires `call.arguments()` to parse to a JSON string and takes the
-        // program from inside it (`runtime/composition/projection.rs`, "local
-        // composition exec input is not a custom UTF-8 string"). Sending the
-        // program as bare text is refused, because bare JavaScript is not
-        // valid JSON.
-        ScriptOutput::Cell(program) => vec![scripted_tool_call(
-            call_identity,
-            CODE_MODE_EXEC_NAME,
-            serde_json::to_string(program).map_err(invalid_model_fixture)?,
-            ToolCorrelation::default(),
-        )?],
-        ScriptOutput::Wait(wait) => {
-            let mut arguments = serde_json::Map::new();
-            arguments.insert(
-                "cell_id".to_owned(),
-                serde_json::Value::from(wait.cell_id.clone()),
-            );
-            if let Some(yield_time_ms) = wait.yield_time_ms {
-                arguments.insert(
-                    "yield_time_ms".to_owned(),
-                    serde_json::Value::from(yield_time_ms),
-                );
-            }
-            if wait.terminate {
-                arguments.insert("terminate".to_owned(), serde_json::Value::from(true));
-            }
-            vec![scripted_tool_call(
-                call_identity,
-                CODE_MODE_WAIT_NAME,
-                serde_json::to_string(&serde_json::Value::Object(arguments))
-                    .map_err(invalid_model_fixture)?,
-                ToolCorrelation::default(),
-            )?]
-        }
     };
     if hosted_tool_call_final
         && matches!(step.output, ScriptOutput::Text(_) | ScriptOutput::FinalText)

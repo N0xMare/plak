@@ -22,8 +22,8 @@ use crate::coding_presentation::CodingPresentation;
 use crate::prompt_digest::PromptPin;
 use crate::schema::object_schema;
 use crate::{
-    CanonicalProcessOperationV2, CompositionRuntime, FrozenToolRegistry, NamespaceClash,
-    NamespacePresentation, NestedToolEligibility, PortableToolSchemaV2, PresentationProvider,
+    CanonicalProcessOperationV2, FrozenToolRegistry, NamespaceClash, NamespacePresentation,
+    NestedToolEligibility, PortableToolSchemaV2, PresentationProvider,
     ProviderModelProjectionIdentityV2, ToolProjectionExposureV2, ToolProjectionLoweringV2,
     ToolProjectionMap, ToolProjectionRaisingV2, ToolRegistration, ToolRegistryBuilder,
     ToolRuntimeError, ToolRuntimeErrorKind, resolve_namespace,
@@ -414,17 +414,6 @@ pub trait ToolPack: Send + Sync {
     /// Returns an invariant error when a declared entry is not valid.
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError>;
 
-    /// The menu used to reconstruct a version-one cell's nested descriptor.
-    ///
-    /// # Errors
-    /// Returns an invariant error when a declared entry is not valid.
-    fn cell_menu(
-        &self,
-        presentation: CodingPresentation,
-    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        self.menu(presentation)
-    }
-
     /// Fails closed when the frozen registry does not carry this pack's exact
     /// durable identities.
     ///
@@ -557,8 +546,8 @@ impl CompiledSurface {
 
 /// Registers an ordered pack list into a registry builder that is still open.
 ///
-/// For a composition root that adds its own non-pack enrollment — composition
-/// markers — after the packs.
+/// For a composition root that adds its own non-pack enrollment after the
+/// packs.
 ///
 /// # Errors
 ///
@@ -592,11 +581,10 @@ pub fn compile(
     presentation: CodingPresentation,
     builder: ToolRegistryBuilder,
     target: ProviderModelProjectionIdentityV2,
-    runtime: Option<CompositionRuntime>,
 ) -> Result<CompiledSurface, ToolRuntimeError> {
     let mut builder = builder;
     register_packs(packs, &mut builder)?;
-    compile_over(packs, presentation, builder.freeze(), target, runtime)
+    compile_over(packs, presentation, builder.freeze(), target)
 }
 
 /// Compiles an ordered pack list over an already frozen registry.
@@ -604,12 +592,8 @@ pub fn compile(
 /// The menu half of [`compile`], for the callers that must project onto the
 /// exact registry a session already holds.
 ///
-/// This is the one place a model-visible name is decided. Without a runtime
-/// the request is Direct and the surface is its one (outer) namespace. Under a
-/// program runtime the surface is the nested namespace, and the runtime's outer
-/// markers hold their names there too: an entry of another slot spelled like a
-/// marker takes its declared alternate. The resolved names are the surface's
-/// exposed names, so the Direct projection and every nested catalog read them.
+/// This is the one place a model-visible name is decided. The resolved names
+/// are the surface's exposed names, so the Direct projection reads them.
 ///
 /// # Errors
 ///
@@ -621,7 +605,6 @@ pub fn compile_over(
     presentation: CodingPresentation,
     registry: FrozenToolRegistry,
     target: ProviderModelProjectionIdentityV2,
-    runtime: Option<CompositionRuntime>,
 ) -> Result<CompiledSurface, ToolRuntimeError> {
     let mut declared = Vec::new();
     for pack in packs {
@@ -634,7 +617,7 @@ pub fn compile_over(
         }
     }
     let declared = apply_claims(declared, Some(&registry))?;
-    let names = resolve_declared(&declared, runtime)?;
+    let names = resolve_declared(&declared)?;
     let mut entries = Vec::with_capacity(declared.len());
     for ((_, mut entry), name) in declared.into_iter().zip(names) {
         entry.exposed = Arc::from(name.as_str());
@@ -775,23 +758,16 @@ fn apply_claims(
         .collect())
 }
 
-/// Resolves the namespace of declared `(pack id, entry)` pairs, with the
-/// runtime's markers holding their names, and returns the entries' resolved
-/// names in declaration order.
+/// Resolves the namespace of declared `(pack id, entry)` pairs and returns
+/// the entries' resolved names in declaration order.
 fn resolve_declared(
     declared: &[(&'static str, MenuEntry)],
-    runtime: Option<CompositionRuntime>,
 ) -> Result<Vec<ToolName>, ToolRuntimeError> {
-    let mut presentations = match runtime {
-        Some(runtime) => runtime.marker_presentations()?,
-        None => Vec::new(),
-    };
-    let markers = presentations.len();
-    for (id, entry) in declared {
-        presentations.push(entry.presentation(PresentationProvider::Pack(id))?);
-    }
-    let mut names = resolve_namespace(&presentations)?;
-    Ok(names.split_off(markers))
+    let presentations = declared
+        .iter()
+        .map(|(id, entry)| entry.presentation(PresentationProvider::Pack(id)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(resolve_namespace(&presentations)?)
 }
 
 /// The ordered model-visible names an ordered pack list presents under one
@@ -817,7 +793,7 @@ pub fn menu_names(
         }
     }
     let declared = apply_claims(declared, None)?;
-    let names = resolve_declared(&declared, None)?;
+    let names = resolve_declared(&declared)?;
     let mut entries = declared
         .iter()
         .map(|(_, entry)| entry.ordinal())

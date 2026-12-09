@@ -160,13 +160,6 @@ pub struct AbandonCompactionRequest {
     pub(super) locator: SessionLocator,
 }
 
-/// Explicit no-replay abandonment of one exact recovery-only Code Cell root.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AbandonCodeCellRequest {
-    pub(super) operation_id: SessionOperationId,
-    pub(super) locator: SessionLocator,
-}
-
 /// Original claim/dispatch evidence for one Working effect recovery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionEffectEvidence {
@@ -843,35 +836,6 @@ pub enum AbandonCompactionOutcome {
     /// The selected working state could not be safely abandoned.
     RecoveryRequired {
         /// Exact operation identity.
-        operation_id: SessionOperationId,
-        /// Persisted recovery-only authority.
-        recovery: RecoveryRequiredReport,
-    },
-}
-
-/// Result of explicitly abandoning one recovery-only local Code Cell.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum AbandonCodeCellOutcome {
-    /// The selected source is already quiescent and required no abandonment.
-    NotRequired {
-        /// Exact caller operation identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-    },
-    /// The no-replay abandonment was finalized in one quiescent descendant.
-    Finalized {
-        /// Exact caller operation identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged recovery-only source.
-        source: SessionLocator,
-        /// Exact quiescent descendant.
-        target: SessionLocator,
-    },
-    /// The exact working root still requires certified recovery.
-    RecoveryRequired {
-        /// Exact caller operation identity.
         operation_id: SessionOperationId,
         /// Persisted recovery-only authority.
         recovery: RecoveryRequiredReport,

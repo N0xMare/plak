@@ -5,7 +5,6 @@ mod interrupted;
 use crate::runtime::ArtifactTransition;
 use crate::runtime::continuation::{ContinuationToolSlot, ToolBatchContinuation};
 use crate::runtime::control::effect_intent_bytes;
-use crate::runtime::driver::ToolDispatchOrigin;
 use crate::runtime::driver::execution::{
     canonicalize_observed_tool_execution, execute_indexed_tool, publish_observation_clip,
 };
@@ -15,11 +14,8 @@ use crate::runtime::driver::{
     ToolAdmission, ToolBatchResult,
 };
 use crate::runtime::observation::{
-    bounded_rejection_detail, composition_tool_error_telemetry_status,
-    conversation_item_tool_result, local_composition_result_observation,
-    no_active_cell_wait_result, normalized_tool_failure, rejected_tool_call_observation,
-    tool_call_observation, tool_result_content_bytes, tool_result_observation,
-    tool_result_observation_with_subject, tool_result_telemetry_status,
+    bounded_rejection_detail, normalized_tool_failure, rejected_tool_call_observation,
+    tool_result_observation_with_subject,
 };
 use crate::runtime::operation_record::{
     canonical_tool_operation_binding, tool_operation_binding, tool_operation_terminal_state,
@@ -31,8 +27,8 @@ use crate::runtime::{
 use crate::tool_runtime::{AuthorizedToolInvocation, EffectDispatchIntent, PendingEffectDecision};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, DurableOperationState,
-    EventContext, SessionStoreError, StoreAdmission, TelemetryTerminalStatus, ToolAuditIdentity,
-    ToolCallAttemptIdentity, ToolCallerLineageView,
+    EventContext, SessionStoreError, StoreAdmission, ToolAuditIdentity, ToolCallAttemptIdentity,
+    ToolCallerLineageView,
 };
 use futures_util::StreamExt;
 
@@ -42,7 +38,7 @@ pub(super) struct AdmissionPresentation {
 }
 use futures_util::stream::FuturesUnordered;
 use plakous_model::{
-    AttemptId, CallId, ConversationItem, EntryId, HistorySegmentKind, ModelResponse, TextBlock,
+    AttemptId, ConversationItem, EntryId, HistorySegmentKind, ModelResponse, TextBlock,
     ToolCallBlock, ToolConcurrency, ToolEffect, ToolName, ToolResourceKey, ToolResultBlock,
     ToolResultKind, ToolResultPart, TurnId, ValidatedRequestPlan,
 };
@@ -224,7 +220,10 @@ impl Driver {
                         EventContext::call(command.turn_id, attempt_id, call.call_id()),
                         AgentEventKind::ToolPreparationRejected {
                             attempt,
-                            lineage: self.tool_caller_lineage(&call),
+                            lineage: ToolCallerLineageView::from_lineage(
+                                call.correlation().caller_lineage(),
+                                None,
+                            ),
                             reason,
                             detail: Some(Arc::from(bounded_rejection_detail(&detail))),
                             // A rejected call never starts, so nothing else in
@@ -318,15 +317,12 @@ impl Driver {
         Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
         self.prepare_pending_reads(batch, &mut progress).await?;
         if !progress.read_only.is_empty() {
-            let parent_call_id = self.active_composition_marker_call();
             progress.dispatched = progress.dispatched.saturating_add(
                 Box::pin(self.execute_read_only_group(
                     command,
                     attempt_id,
                     progress.read_only,
                     &mut progress.items,
-                    ToolDispatchOrigin::TopLevel,
-                    parent_call_id,
                 ))
                 .await?,
             );
@@ -421,81 +417,6 @@ impl Driver {
             result_entry_ids,
             ..
         } = batch;
-        if self.is_local_composition_marker(&execution) {
-            Box::pin(self.flush_mutating_group(batch, progress)).await?;
-            self.prepare_pending_reads(batch, progress).await?;
-            if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
-                return self
-                    .settle_superseded_tool(batch, progress, index, source_index, &call)
-                    .await;
-            }
-            let result_entry_id = result_entry_ids[index];
-            // Outer exec_*/wait_* skip ToolRuntime, so drive the
-            // same observer Direct tools use: one ToolStarted and
-            // one ToolFinished per model-visible call. Nested calls
-            // inside the cell are separate calls and observe
-            // themselves on the ordinary dispatch paths.
-            let observer = self.tool_dispatch_observer(
-                command,
-                attempt_id,
-                call.call_id(),
-                audit_identity.clone(),
-                self.local_composition_marker_lineage(),
-                tool_call_observation(&call),
-            );
-            observer.observe_started()?;
-            let local_composition = match Box::pin(self.execute_local_composition_outer(
-                command,
-                attempt_id,
-                source_index,
-                &call,
-                result_entry_id,
-                *execution,
-            ))
-            .await
-            {
-                Ok(local_composition) => local_composition,
-                Err(error) => {
-                    observer.emit_finished(
-                        composition_tool_error_telemetry_status(
-                            &error,
-                            command.cancellation.is_cancelled() || self.shutdown.is_cancelled(),
-                        ),
-                        0,
-                        None,
-                        None,
-                    );
-                    if let Some(error) = observer.take_error() {
-                        return Err(error);
-                    }
-                    return Err(error);
-                }
-            };
-            let output_bytes = conversation_item_tool_result(&local_composition.item)
-                .map_or(0, tool_result_content_bytes);
-            let status = conversation_item_tool_result(&local_composition.item)
-                .map_or(TelemetryTerminalStatus::Failed, |result| {
-                    tool_result_telemetry_status(result, self.shutdown.is_cancelled())
-                });
-            observer.emit_finished(status, output_bytes, None, None);
-            if let Some(error) = observer.take_error() {
-                return Err(error);
-            }
-            let _ = command.shared.events.publish(
-                EventContext::call(command.turn_id, attempt_id, call.call_id()),
-                AgentEventKind::ToolCompleted {
-                    identity: audit_identity.clone(),
-                    lineage: self.local_composition_marker_terminal_lineage(),
-                    observation: local_composition_result_observation(&local_composition.item),
-                },
-            );
-            progress.dispatched = progress
-                .dispatched
-                .saturating_add(local_composition.dispatched);
-            progress.items[index] = Some(local_composition.item);
-            progress.operations.extend(local_composition.operations);
-            return Ok(());
-        }
         let kind = DurableOperationKind::Effect {
             turn_id: command.turn_id,
             attempt_id,
@@ -582,7 +503,6 @@ impl Driver {
                     .claim_mutating_effect(command.turn_id, operation_id, *intent, *authorized)
                     .await?;
                 let result_entry_id = result_entry_ids[index];
-                let parent_call_id = self.active_composition_marker_call();
                 let execution = Box::pin(self.execute_mutating_effect(
                     command,
                     attempt_id,
@@ -593,8 +513,6 @@ impl Driver {
                     &call,
                     &audit_identity,
                     result_entry_id,
-                    ToolDispatchOrigin::TopLevel,
-                    parent_call_id,
                 ))
                 .await?;
                 progress.dispatched = progress
@@ -700,7 +618,6 @@ impl Driver {
                     .zip(mutations.iter().map(|pending| pending.intent.as_ref())),
             )
             .await?;
-        let parent_call_id = self.active_composition_marker_call();
         let executions = FuturesUnordered::<IndexedToolFuture>::new();
         let mut dispatch = Vec::with_capacity(operations.len());
         for ((pending, operation_id), claim) in mutations.into_iter().zip(operations).zip(claims) {
@@ -711,8 +628,6 @@ impl Driver {
             executions.push(self.indexed_tool_future(
                 command,
                 attempt_id,
-                ToolDispatchOrigin::TopLevel,
-                parent_call_id,
                 operation_id,
                 pending.index,
                 pending.call,
@@ -761,53 +676,13 @@ impl Driver {
             provider_response,
             ..
         } = batch;
-        if self.is_local_composition_invocation(&invocation) {
-            drop(pending);
-            let error = ToolRuntimeError::new(
-                ToolRuntimeErrorKind::Policy,
-                "local composition nested continuation cannot pause safely for a decision",
-            );
-            let execution =
-                ToolExecutionResult::new(normalized_tool_failure(&call, &error)?, false);
-            let operation_id = self
-                .prepare_rejected_tool_operation(
-                    command.turn_id,
-                    attempt_id,
-                    source_index,
-                    &call,
-                    result_entry_ids[index],
-                    &execution,
-                )
-                .await?;
-            let (item, clip) = canonicalize_observed_tool_execution(
-                result_entry_ids[index],
-                execution,
-                &mut self.observation_budget,
-            )?;
-
-            publish_observation_clip(
-                &command.shared,
-                command.turn_id,
-                attempt_id,
-                call.call_id(),
-                call.exposed_name(),
-                clip,
-            );
-
-            progress.items[index] = Some(item);
-            progress.operations.push(operation_id);
-            return Ok(());
-        }
         if !progress.read_only.is_empty() {
-            let parent_call_id = self.active_composition_marker_call();
             progress.dispatched = progress.dispatched.saturating_add(
                 Box::pin(self.execute_read_only_group(
                     command,
                     attempt_id,
                     std::mem::take(&mut progress.read_only),
                     &mut progress.items,
-                    ToolDispatchOrigin::TopLevel,
-                    parent_call_id,
                 ))
                 .await?,
             );
@@ -874,7 +749,10 @@ impl Driver {
                     EventContext::call(command.turn_id, attempt_id, call.call_id()),
                     AgentEventKind::ToolAuthorized {
                         identity: audit_identity.clone(),
-                        lineage: self.tool_caller_lineage(&call),
+                        lineage: ToolCallerLineageView::from_lineage(
+                            call.correlation().caller_lineage(),
+                            None,
+                        ),
                     },
                 );
                 let execution =
@@ -960,7 +838,6 @@ impl Driver {
                                 *authorized,
                             )
                             .await?;
-                        let parent_call_id = self.active_composition_marker_call();
                         let execution = Box::pin(self.execute_mutating_effect(
                             command,
                             attempt_id,
@@ -971,8 +848,6 @@ impl Driver {
                             &call,
                             &audit_identity,
                             result_entry_ids[index],
-                            ToolDispatchOrigin::TopLevel,
-                            parent_call_id,
                         ))
                         .await?;
                         progress.dispatched = progress
@@ -1108,78 +983,6 @@ impl Driver {
                 execution: self.superseded_tool_execution(call)?,
             });
         }
-        if self.local_composition.as_ref().is_some_and(|state| {
-            call.exposed_name().as_str() == state.descriptor().wait_name.as_ref()
-                && state.evaluation_operation().is_none()
-        }) {
-            // Asking what a cell is doing when none is running is a question
-            // with an answer, not a malformed call. Rejecting it punished a
-            // model for checking, and cost the turn a tool call it could learn
-            // nothing from. Answer it: nothing is running, so there is nothing
-            // to wait for. The call is recorded as proven not dispatched.
-            //
-            // The question still has to be well formed. A malformed `wait` is
-            // malformed whether or not a cell is running, so the presented
-            // contract validates it first and an invalid one is refused exactly
-            // as it would have been mid-evaluation. `"none"`, `"null"` and
-            // `"all"` are ordinary non-empty strings, so every such spelling
-            // validates and is answered; an absent or empty
-            // `cell_id` is refused for the field it omits, which is what the
-            // model needs to hear when there is no cell to name either.
-            let request = ToolInvocationRequest::new(
-                self.run_id,
-                command.turn_id,
-                attempt_id,
-                call.call_id(),
-                call.exposed_name().clone(),
-                call.correlation().clone(),
-                Arc::<str>::from(call.raw_arguments()),
-            );
-            let prepared = match self
-                .tool_presentation
-                .clone()
-                .prepare(request, self.tools.environment())
-            {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    return Ok(ToolAdmission::RejectedBeforeValidation {
-                        execution: ToolExecutionResult::new(
-                            normalized_tool_failure(call, &error)?,
-                            false,
-                        ),
-                        attempt: ToolCallAttemptIdentity::new(
-                            call.exposed_name().clone(),
-                            Some(self.tool_presentation.digest()),
-                        ),
-                        reason: error.kind(),
-                        detail: error.to_string(),
-                    });
-                }
-            };
-            let result = no_active_cell_wait_result(call)?;
-            // The model is told this call succeeded, so every face says so too.
-            // Without this the call appears on the JSONL and TUI streams with no
-            // result line, which reads as a call that never finished.
-            let _ = command.shared.events.publish(
-                EventContext::call(command.turn_id, attempt_id, call.call_id()),
-                AgentEventKind::ToolCompleted {
-                    identity: ToolAuditIdentity::from_invocation(&prepared.invocation),
-                    lineage: self.tool_caller_lineage(call),
-                    observation: Some(tool_result_observation(&result)),
-                },
-            );
-            return Ok(ToolAdmission::RejectedAfterValidation {
-                execution: ToolExecutionResult::new(result, false),
-            });
-        }
-        if self.local_composition.as_ref().is_some_and(|state| {
-            call.exposed_name().as_str() == state.descriptor().execute_name.as_ref()
-        }) {
-            return self
-                .admit_local_composition_exec(command, attempt_id, call)
-                .await;
-        }
-        let parent_call_id = self.active_composition_marker_call();
         self.admit_tool_with_presentation(
             command,
             attempt_id,
@@ -1188,17 +991,11 @@ impl Driver {
                 presentation: self.tool_presentation.clone(),
                 want_value: false,
             },
-            ToolDispatchOrigin::TopLevel,
-            parent_call_id,
         )
         .await
     }
 
     /// Admits one call, publishing its authorization with caller lineage.
-    ///
-    /// `parent_call_id` names the outer local-composition marker call when the
-    /// caller is a cell. The nested scheduler borrows the driver out of `self`,
-    /// so it supplies the parent explicitly rather than through `self`.
     pub(super) async fn admit_tool_with_presentation(
         &mut self,
         command: &PromptCommand,
@@ -1208,24 +1005,7 @@ impl Driver {
             presentation,
             want_value,
         }: AdmissionPresentation,
-        origin: ToolDispatchOrigin,
-        parent_call_id: Option<CallId>,
     ) -> Result<ToolAdmission, AgentError> {
-        // The composition `wait` markers accept "no particular cell", which
-        // only the driver can lower, because only the driver knows what is
-        // running. Every other tool, whatever its spelling, passes through
-        // untouched.
-        let normalized = presentation
-            .is_cell_wait_marker(call.exposed_name())
-            .then(|| {
-                plakous_tools::normalized_wait_arguments(
-                    call.raw_arguments(),
-                    self.local_composition
-                        .as_ref()
-                        .and_then(|state| state.cell()),
-                )
-            })
-            .flatten();
         let prepared = match presentation.registry_arguments(call).and_then(|arguments| {
             let request = ToolInvocationRequest::new(
                 self.run_id,
@@ -1234,7 +1014,7 @@ impl Driver {
                 call.call_id(),
                 call.exposed_name().clone(),
                 call.correlation().clone(),
-                Arc::<str>::from(normalized.as_deref().unwrap_or(arguments)),
+                Arc::<str>::from(arguments),
             );
             presentation.prepare(request, self.tools.environment())
         }) {
@@ -1282,9 +1062,7 @@ impl Driver {
                 });
             }
         };
-        if origin == ToolDispatchOrigin::TopLevel
-            && *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer
-        {
+        if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
             return Ok(ToolAdmission::RejectedAfterValidation {
                 execution: self.superseded_tool_execution(call)?,
             });
@@ -1295,7 +1073,7 @@ impl Driver {
                 identity: audit_identity.clone(),
                 lineage: ToolCallerLineageView::from_lineage(
                     call.correlation().caller_lineage(),
-                    parent_call_id,
+                    None,
                 ),
             },
         );
@@ -1361,13 +1139,9 @@ impl Driver {
         attempt_id: AttemptId,
         calls: Vec<AdmittedToolCall>,
         items: &mut [Option<ConversationItem>],
-        origin: ToolDispatchOrigin,
-        parent_call_id: Option<CallId>,
     ) -> Result<usize, AgentError> {
         let executions = FuturesUnordered::<IndexedToolFuture>::new();
-        if origin == ToolDispatchOrigin::TopLevel
-            && *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer
-        {
+        if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
             for call in calls {
                 let execution = self.superseded_tool_execution(&call.call)?;
                 let terminal = tool_operation_terminal_state(
@@ -1412,8 +1186,6 @@ impl Driver {
             executions.push(self.indexed_tool_future(
                 command,
                 attempt_id,
-                origin,
-                parent_call_id,
                 call.operation_id,
                 call.index,
                 call.call,
@@ -1432,8 +1204,6 @@ impl Driver {
         &self,
         command: &PromptCommand,
         attempt_id: AttemptId,
-        origin: ToolDispatchOrigin,
-        parent_call_id: Option<CallId>,
         operation_id: OperationId,
         index: usize,
         call: ToolCallBlock,
@@ -1443,16 +1213,14 @@ impl Driver {
         projection_receipt: Option<ToolProjectionReceiptV2>,
         authorization: IndexedToolAuthority,
     ) -> IndexedToolFuture {
-        let lineage = ToolCallerLineageView::from_lineage(
-            call.correlation().caller_lineage(),
-            parent_call_id,
-        );
+        let lineage =
+            ToolCallerLineageView::from_lineage(call.correlation().caller_lineage(), None);
         let telemetry_context = self
             .telemetry_context
             .with_turn(command.turn_id)
             .with_attempt(attempt_id)
             .with_call(call.call_id());
-        let (preempt, preempt_guard) = self.preempt_for_dispatch(origin);
+        let (preempt, preempt_guard) = self.preempt_for_dispatch();
         Box::pin(execute_indexed_tool(IndexedToolRequest {
             authority: self.start_authority(),
             operation_id,

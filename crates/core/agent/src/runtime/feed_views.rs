@@ -12,12 +12,11 @@ use super::compaction::{
     DurableCompactionIdentity, DurableCompactionPublicationEvidence,
     DurableCompactionRequestRecord, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
 };
-use super::composition::record::decode_local_composition_evaluation_request;
 use super::control::control_error_from_durable;
 use super::durable::DurableSessionAddress;
 use super::durable::effect_recovery::decode_effect_call;
 use super::durable::turn_recovery::controls::steering_not_applied;
-use super::observation::{arguments_presentation_subject, history_tool_call_observation};
+use super::observation::history_tool_call_observation;
 use super::terminal::{DurableTerminalOutcome, read_terminal_result_record, terminal_turn_result};
 use super::{DurableActorCommandEffect, DurableCommandEnvelope};
 use crate::feed::{
@@ -84,20 +83,10 @@ pub(crate) struct EffectView {
     pub(crate) subject: Option<String>,
 }
 
-/// The recursion depth every local Code Cell nested call carries.
-pub(crate) const LOCAL_COMPOSITION_DEPTH: u16 = 1;
-
 /// The exposed tool name, caller lineage and presentation subject of a direct
 /// effect, from its committed call block.
 pub(crate) fn effect_view(record: &DurableOperationRecord) -> Result<EffectView, AgentError> {
     Ok(call_view(decode_effect_call(record)?.call()))
-}
-
-/// A Code Cell's outer call, from its evaluation record.
-pub(crate) fn code_cell_view(record: &DurableOperationRecord) -> Result<EffectView, AgentError> {
-    let request = decode_local_composition_evaluation_request(record.request())
-        .ok_or_else(|| integrity("Code Cell evaluation request could not be reconstructed"))?;
-    Ok(call_view(&request.call))
 }
 
 fn call_view(call: &ToolCallBlock) -> EffectView {
@@ -130,24 +119,6 @@ fn call_view(call: &ToolCallBlock) -> EffectView {
             .subject()
             .map(str::to_owned),
     }
-}
-
-/// The tool name and presentation subject of a Code Cell's nested call. Its
-/// lineage is the record's own; the caller fills it in.
-pub(crate) fn nested_effect_view(
-    record: &DurableOperationRecord,
-) -> Result<EffectView, AgentError> {
-    let (exposed_name, arguments) = nested_request(record)?;
-    // The nested call's raw arguments are the compact JSON of its input, so
-    // the subject takes the same history variant a live `ToolStarted` does.
-    let subject = arguments.as_ref().and_then(|arguments| {
-        arguments_presentation_subject(&serde_json::from_str(arguments).ok()?, arguments.len())
-    });
-    Ok(EffectView {
-        exposed_name,
-        lineage: FeedCallerLineage::Direct,
-        subject,
-    })
 }
 
 /// The command operation the ledger recorded for an accepted command.
@@ -529,6 +500,8 @@ pub fn checkpoint_operation_call(
     })
 }
 
+/// The name and arguments of a retired Code Cell nested call, for reads of
+/// a v0.0.5 ledger.
 fn nested_request(
     record: &DurableOperationRecord,
 ) -> Result<(ToolName, Option<String>), AgentError> {

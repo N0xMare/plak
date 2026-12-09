@@ -6,8 +6,6 @@ use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::cleanup::{
     combine_cleanup_results, contain_cleanup_panic, error_with_cleanup_disposition,
 };
-use crate::runtime::composition::LocalCompositionShutdownTelemetry;
-use crate::runtime::composition::projection::local_composition_started_error;
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::driver::Driver;
 use crate::runtime::terminal::tool_cleanup_error;
@@ -63,16 +61,6 @@ impl Driver {
             &self.job_sessions,
             &self.agent_id.to_string(),
         );
-        let shutdown_telemetry = LocalCompositionShutdownTelemetry {
-            emitter: Arc::clone(&self.telemetry),
-            clock: Arc::clone(&self.clock),
-            context: self.telemetry_context,
-        };
-        let local_composition_result = if let Some(composition) = self.local_composition.as_mut() {
-            contain_cleanup_panic(composition.retire_session(shutdown_telemetry)).await
-        } else {
-            Ok(())
-        };
         let tool_started = crate::executor::now();
         let tool_result = contain_cleanup_panic(async {
             crate::executor::timeout(
@@ -123,7 +111,6 @@ impl Driver {
         })
         .await;
         combine_cleanup_results([
-            local_composition_result,
             tool_result,
             jobs_result,
             job_records_result,
@@ -207,9 +194,7 @@ impl Driver {
                 if !self.observed_job_terminals.contains(&number) {
                     self.observed_job_terminals.push(number);
                 }
-                if !self.local_composition.is_in_flight()
-                    && !self.pending_job_consumptions.contains(&number)
-                {
+                if !self.pending_job_consumptions.contains(&number) {
                     self.pending_job_consumptions.push(number);
                 }
                 return Ok(());
@@ -220,11 +205,9 @@ impl Driver {
                         self.observed_job_terminals.push(*number);
                     }
                 }
-                if !self.local_composition.is_in_flight() {
-                    for number in numbers {
-                        if !self.pending_job_consumptions.contains(&number) {
-                            self.pending_job_consumptions.push(number);
-                        }
+                for number in numbers {
+                    if !self.pending_job_consumptions.contains(&number) {
+                        self.pending_job_consumptions.push(number);
                     }
                 }
                 return Ok(());
@@ -442,15 +425,10 @@ impl Driver {
         &mut self,
         turn_id: TurnId,
     ) -> Result<(), AgentError> {
-        let local_result = Box::pin(contain_cleanup_panic(
-            self.cleanup_local_composition(turn_id),
-        ))
-        .await;
-        let process_result = Box::pin(contain_cleanup_panic(
+        Box::pin(contain_cleanup_panic(
             self.cleanup_joined_process_sessions(turn_id),
         ))
-        .await;
-        combine_cleanup_results([local_result, process_result])
+        .await
     }
 
     async fn cleanup_joined_process_sessions(&mut self, turn_id: TurnId) -> Result<(), AgentError> {
@@ -607,33 +585,6 @@ impl Driver {
         }
         if let Some(error) = update_error {
             return Err(error);
-        }
-        Ok(())
-    }
-
-    async fn cleanup_local_composition(&mut self, turn_id: TurnId) -> Result<(), AgentError> {
-        let shutdown_telemetry = self.local_composition_shutdown_telemetry_for_turn(turn_id);
-        let Some(state) = self.local_composition.as_mut() else {
-            return if self.local_composition.is_in_flight() {
-                Err(local_composition_started_error(
-                    "local composition cleanup owner was lost while an evaluation might be active",
-                ))
-            } else {
-                Ok(())
-            };
-        };
-        let evaluation = state.cleanup_at_root_boundary(shutdown_telemetry).await?;
-        if let Some(evaluation) = evaluation {
-            self.transition_operation(
-                turn_id,
-                evaluation,
-                DurableOperationState::Completed(runtime_component(
-                    RuntimeComponentKind::Operation,
-                    b"local-composition-cell-terminated-shutdown-joined".to_vec(),
-                )?),
-            )
-            .await?;
-            self.finalize_operation(turn_id, evaluation).await?;
         }
         Ok(())
     }

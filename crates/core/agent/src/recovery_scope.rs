@@ -1,68 +1,19 @@
 //! The working checkpoints this build can recover, and exact reopen rehydration.
 //!
-//! A quiescent checkpoint of the current format epoch always reopens. A
-//! working checkpoint reopens when a newly opened owner abandons its unfinished
-//! turn — the abandonment fold is the one authority for that — or when its
-//! recovery phase and the set of (obligation kind, action) pairs it carries is
-//! a row of [`RECOVERABLE`]. There are no ranges, wildcards or
-//! checkpoint-supplied authority.
+//! A quiescent checkpoint of the current format epoch reopens unless it holds
+//! retired local-composition state. A working checkpoint reopens when a newly
+//! opened owner abandons its unfinished turn — the abandonment fold is the
+//! one authority for that — or restores its recorded continuation. There are
+//! no ranges, wildcards or checkpoint-supplied authority.
 
-use std::collections::BTreeSet;
-
-use plakous_model::{Digest, Timestamp};
+use plakous_model::{Digest, Timestamp, ToolPresentationMode};
 use thiserror::Error;
 
 use crate::{
-    BindingReference, RecoveryAction, RecoveryObligationKind, ResolvedHarnessPlan,
-    RevalidationFact, RuntimeCheckpoint, RuntimeCheckpointKind, RuntimeLifecycle, RuntimeManifest,
-    RuntimeManifestError, WorkingRecoveryPhase,
+    BindingReference, DurableOperationKind, DurableOperationState, RecoveryObligationKind,
+    ResolvedHarnessPlan, RevalidationFact, RuntimeCheckpoint, RuntimeCheckpointKind,
+    RuntimeManifest, RuntimeManifestError,
 };
-
-use RecoveryAction::{EvaluationAbandonmentRequired, FinalizationRequired, ProvenNotDispatched};
-use RecoveryObligationKind::{CodeCell, Command};
-use WorkingRecoveryPhase::{EffectReconciliation, Finalization};
-
-type Handler = (RecoveryObligationKind, RecoveryAction);
-
-/// Every working shape this build restores, finalizes or reconciles, as
-/// (phase, exact handler set).
-///
-/// Closures are not here: which unfinished turns and admitted session-workflow
-/// compactions a reopen closes is the recovery verdict's decision alone, so no
-/// row claims `EffectEvidenceRequired`.
-/// Any other reading of that obligation would mean acting on a tool whose
-/// outcome this process cannot see.
-static RECOVERABLE: &[(WorkingRecoveryPhase, &[Handler])] = &[
-    (
-        EffectReconciliation,
-        &[
-            (Command, FinalizationRequired),
-            (CodeCell, EvaluationAbandonmentRequired),
-        ],
-    ),
-    (
-        EffectReconciliation,
-        &[
-            (Command, FinalizationRequired),
-            (CodeCell, ProvenNotDispatched),
-        ],
-    ),
-    (
-        EffectReconciliation,
-        &[
-            (Command, FinalizationRequired),
-            (CodeCell, EvaluationAbandonmentRequired),
-            (CodeCell, ProvenNotDispatched),
-        ],
-    ),
-    (
-        Finalization,
-        &[
-            (Command, FinalizationRequired),
-            (CodeCell, FinalizationRequired),
-        ],
-    ),
-];
 
 /// A working checkpoint whose phase and obligations this build cannot recover.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
@@ -70,40 +21,49 @@ static RECOVERABLE: &[(WorkingRecoveryPhase, &[Handler])] = &[
 pub struct UnsupportedRecoveryScope;
 
 /// Accepts every head the one recovery predicate does not refuse (spec 01
-/// §5.5). Quiescent checkpoints always pass.
+/// §5.5) and that holds no retired local-composition state.
 pub(crate) fn require_recoverable(
     checkpoint: &RuntimeCheckpoint,
 ) -> Result<(), UnsupportedRecoveryScope> {
-    if crate::runtime::recovery_verdict_refuses(checkpoint) {
+    if holds_retired_composition(checkpoint) || crate::runtime::recovery_verdict_refuses(checkpoint)
+    {
         Err(UnsupportedRecoveryScope)
     } else {
         Ok(())
     }
 }
 
-/// Whether a working head's exact phase and obligations are one of the
-/// release-owned scopes an explicit workflow or a restore owns.
-pub(crate) fn in_release_scope(
-    checkpoint: &RuntimeCheckpoint,
-    phase: WorkingRecoveryPhase,
-) -> bool {
-    let RuntimeLifecycle::Working { obligations, .. } = checkpoint.manifest().lifecycle() else {
-        return false;
-    };
-    let handlers = obligations
-        .iter()
-        .map(|obligation| {
-            let signature = obligation.signature();
-            (signature.kind(), signature.action())
+/// Whether a checkpoint holds state only the retired local-composition stack
+/// of v0.0.5 wrote: a composition tool mode, a marker in its tool registry,
+/// the attachment suffix in its execution environment, an interpreter
+/// observation, a Code Cell obligation, or a composition operation that never
+/// finalized. The session still decodes and reads; no build resumes it.
+pub(crate) fn holds_retired_composition(checkpoint: &RuntimeCheckpoint) -> bool {
+    let manifest = checkpoint.manifest();
+    let tools = manifest.tools();
+    manifest
+        .provider_configuration()
+        .effective()
+        .behavior()
+        .tool_mode
+        != ToolPresentationMode::Direct
+        || crate::runtime::environment_has_composition(tools.environment().bytes())
+        || crate::runtime::tool_registry_descriptor(tools.registry())
+            .is_ok_and(|registry| registry.holds_composition_marker())
+        || manifest.interpreter_observation().is_some()
+        || manifest
+            .lifecycle()
+            .obligations()
+            .iter()
+            .any(|obligation| obligation.kind() == RecoveryObligationKind::CodeCell)
+        || manifest.ledger().operations().into_iter().any(|record| {
+            matches!(
+                record.kind(),
+                DurableOperationKind::CompositionEvaluation { .. }
+                    | DurableOperationKind::CompositionChild { .. }
+                    | DurableOperationKind::CompositionContinuation { .. }
+            ) && !matches!(record.state(), DurableOperationState::Finalized(_))
         })
-        .collect::<BTreeSet<_>>();
-    recoverable_working_scope(phase, &handlers)
-}
-
-fn recoverable_working_scope(phase: WorkingRecoveryPhase, handlers: &BTreeSet<Handler>) -> bool {
-    RECOVERABLE.iter().any(|(row_phase, row)| {
-        *row_phase == phase && row.iter().copied().collect::<BTreeSet<_>>() == *handlers
-    })
 }
 
 /// Fresh externally owned facts a reopen must match.
@@ -260,69 +220,4 @@ pub enum RuntimeRehydrationError {
     /// Exact canonical reconstruction failed.
     #[error(transparent)]
     Manifest(#[from] RuntimeManifestError),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::RecoveryObligationKind::{Commit, Effect, ProcessSession};
-
-    #[test]
-    fn rows_are_distinct() {
-        for (index, (phase, handlers)) in RECOVERABLE.iter().enumerate() {
-            let set = handlers.iter().copied().collect::<BTreeSet<_>>();
-            assert_eq!(set.len(), handlers.len(), "row {index} repeats a handler");
-            assert!(
-                !RECOVERABLE[..index].iter().any(|(prior_phase, prior)| {
-                    prior_phase == phase && prior.iter().copied().collect::<BTreeSet<_>>() == set
-                }),
-                "row {index} duplicates an earlier row"
-            );
-        }
-    }
-
-    /// This build claims no handler it does not own. No row acts on an
-    /// unseen tool outcome: abandonment belongs to the fold, not the table.
-    #[test]
-    fn no_row_claims_an_unseen_tool_outcome() {
-        for (_, handlers) in RECOVERABLE {
-            for (kind, action) in *handlers {
-                assert_ne!(*kind, Commit);
-                assert_ne!(*kind, ProcessSession);
-                assert_ne!(*action, RecoveryAction::EffectEvidenceRequired);
-            }
-        }
-    }
-
-    #[test]
-    fn an_unlisted_shape_is_not_recoverable() {
-        let effect_only = [(Effect, RecoveryAction::EffectEvidenceRequired)]
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        assert!(!recoverable_working_scope(
-            EffectReconciliation,
-            &effect_only
-        ));
-        let listed = [(Command, FinalizationRequired)]
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        assert!(!recoverable_working_scope(Finalization, &listed));
-        assert!(!recoverable_working_scope(
-            WorkingRecoveryPhase::DispatchEvidence,
-            &listed
-        ));
-    }
-
-    /// An admitted session-workflow compaction is closed by the verdict's
-    /// workflow rows at open, never restored through this table.
-    #[test]
-    fn no_row_restores_a_workflow_compaction() {
-        for (_, handlers) in RECOVERABLE {
-            assert!(
-                !handlers
-                    .iter()
-                    .any(|(kind, _)| *kind == RecoveryObligationKind::Compaction)
-            );
-        }
-    }
 }

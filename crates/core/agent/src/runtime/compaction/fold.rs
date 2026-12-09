@@ -30,7 +30,7 @@ use plakous_model::{
     Digest, DigestDomain, EntryId, FinishReason, HistorySegment, HistorySegmentKind, LanguageModel,
     ModelCacheAffinity, ModelError, ModelErrorKind, ModelPreparationContext, ModelPreparationError,
     ModelRequest, ModelResponse, OpaqueFallback, PreparedCallRecord, Provenance, RequestMetadata,
-    SemanticCompactionCut, ToolResultPart, ValidationMode, WorkingProjection,
+    SemanticCompactionCut, ValidationMode, WorkingProjection,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -182,30 +182,6 @@ fn native_compaction_keeps_item(item: &ConversationItem) -> bool {
 fn native_compaction_text_token_upper_bound(text: &str) -> u64 {
     let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     bytes.saturating_add(3) / 4
-}
-
-pub(in crate::runtime) fn nested_observation_token_upper_bound(item: &ConversationItem) -> u64 {
-    let mut tokens = 0u64;
-    for block in item.blocks() {
-        tokens = tokens.saturating_add(match block {
-            ContentBlock::ToolResult(result) => result
-                .parts()
-                .iter()
-                .map(|part| match part {
-                    ToolResultPart::Text(text) => {
-                        native_compaction_text_token_upper_bound(text.text())
-                    }
-                    _ => 1,
-                })
-                .fold(0, u64::saturating_add),
-            ContentBlock::ToolResultUpdate(update) => {
-                native_compaction_text_token_upper_bound(update.text().text())
-            }
-            ContentBlock::Text(text) => native_compaction_text_token_upper_bound(text.text()),
-            _ => 1,
-        });
-    }
-    tokens.max(1)
 }
 
 pub(super) fn native_compaction_item_token_upper_bound(item: &ConversationItem) -> u64 {

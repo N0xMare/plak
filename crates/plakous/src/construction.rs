@@ -11,24 +11,16 @@
 //! back to a neighbouring route. An input that disagrees with the descriptor is
 //! refused rather than repaired.
 
-use std::sync::Arc;
-
-use plakous_agent::internal::{
-    AgentError, AgentErrorKind, HarnessProfileId, HarnessProfileSpecBuilder, ResolvedHarnessPlan,
-    ToolExposureStrategy, compile_explicit_runtime_profile,
-};
+use plakous_agent::internal::{AgentError, AgentErrorKind};
 use plakous_model::{
     CompiledProviderConfiguration, ContextContract, CredentialSelectionId, Digest,
-    EffectiveProviderConfiguration, FamilyPolicyEnvelope, LanguageModel, ModelAdapterProfileId,
+    EffectiveProviderConfiguration, FamilyPolicyEnvelope, ModelAdapterProfileId,
     ModelImplementationIdentity, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
     ProviderConfigurationError, ProviderProfileRevisionId, ProviderRouteSelection,
     ProviderSemanticEvidence, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     RuntimeModelAuthority, RuntimeModelAuthorityError, SelectedProviderConfiguration, Timestamp,
 };
-use plakous_tools::{
-    FrozenToolRegistry, PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2,
-    WorkspacePolicy,
-};
+use plakous_tools::{PROCESS_TOOL_PROJECTION_REVISION, ProviderModelProjectionIdentityV2};
 
 #[cfg(feature = "store")]
 pub use self::session::AgentBuilderSessionExt;
@@ -218,48 +210,6 @@ pub fn provider_model_projection_identity(
             format!("projection target is not portable: {error}"),
         )
     })
-}
-
-/// Compiles the harness plan a local-composition deployment needs.
-///
-/// A composition deployment exposes its nested catalog through the evaluator,
-/// so the provider-visible exposure strategy is [`ToolExposureStrategy::None`].
-/// Naming that, the registry, the workspace, and the configuration once is all
-/// this plan requires. The plan is compiled for the local runner
-/// ([`ExecutionBackendDescriptor::local_runner`](crate::tools::ExecutionBackendDescriptor::local_runner));
-/// a deployment on another runner compiles through
-/// [`compile_explicit_runtime_profile`] with that runner's descriptor.
-///
-/// # Errors
-///
-/// Returns the error the profile specification or the explicit profile
-/// compilation reports.
-pub fn compile_local_composition_plan(
-    profile: HarnessProfileId,
-    model: &Arc<dyn LanguageModel>,
-    configuration: &CompiledProviderConfiguration,
-    tools: &FrozenToolRegistry,
-    workspace: &WorkspacePolicy,
-) -> Result<ResolvedHarnessPlan, AgentError> {
-    let spec = HarnessProfileSpecBuilder::new()
-        .id(profile)
-        .tool_exposure_strategy(ToolExposureStrategy::None)
-        .build()
-        .map_err(|error| {
-            AgentError::new(
-                AgentErrorKind::InvalidInput,
-                format!("local-composition harness profile is invalid: {error}"),
-            )
-        })?;
-    compile_explicit_runtime_profile(
-        &spec,
-        model.as_ref(),
-        configuration,
-        tools,
-        workspace,
-        &plakous_tools::ExecutionBackendDescriptor::local_runner(),
-        Vec::new(),
-    )
 }
 
 #[cfg(test)]

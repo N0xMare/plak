@@ -542,7 +542,6 @@ impl Driver {
             if let Some(usage) = response.usage().filter(|_| same_served_model) {
                 apply_completed_model_round_occupancy(
                     &mut self.context_anchor,
-                    &mut self.nested_committed_observation_tokens,
                     (usage.input_tokens() > 0)
                         .then_some(usage.input_tokens().saturating_add(usage.output_tokens())),
                     operation

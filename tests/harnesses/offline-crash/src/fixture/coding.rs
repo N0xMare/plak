@@ -1,12 +1,11 @@
 use super::{
     AgentBuilder, AgentRequestPolicy, AlwaysAllowPolicy, Arc, AtomicU64, BoundaryController,
-    CODE_MODE_EXEC_NAME, CODE_MODE_WAIT_NAME, CachePolicy, CompiledProviderConfiguration,
-    ConfiguredLanguageModel, ConfiguredTool, ContextAdmissionRequirement, CredentialSelectionId,
-    Digest, DigestDomain, EffectiveProviderConfiguration, FamilyPolicyEnvelope, FinishReason,
-    FixedClock, GenerationLimits, HarnessResult, InMemoryPlanState, LOOPBACK_PROTOCOL,
-    LanguageModel, LocalDurabilityDisposition, LoopbackModel, LoopbackScenario,
-    ModelAdapterProfileId, ModelErrorKind, ModelId, ModelImplementationIdentity, NamespaceId,
-    NonZeroU32, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, Path,
+    CachePolicy, CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool,
+    ContextAdmissionRequirement, CredentialSelectionId, EffectiveProviderConfiguration,
+    FamilyPolicyEnvelope, FinishReason, FixedClock, GenerationLimits, HarnessResult,
+    InMemoryPlanState, LOOPBACK_PROTOCOL, LanguageModel, LocalDurabilityDisposition, LoopbackModel,
+    LoopbackScenario, ModelAdapterProfileId, ModelErrorKind, ModelId, ModelImplementationIdentity,
+    NamespaceId, NonZeroU32, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, Path,
     PlanStateIdentity, ProcessSessionTools, ProviderAuthorityClassId,
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
     ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
@@ -18,262 +17,9 @@ use super::{
     ToolInputContract, ToolName, ToolOutputContract, ToolRegistration, ToolRegistryBuilder,
     WorkspacePolicy, authority_bindings, descriptor, descriptor_over_protocol,
     descriptor_with_projected_input, fixture_time, json, script_descriptor, scripted_agent_config,
-    scripted_code_mode_descriptor, scripted_runtime_binding_with_cursor_inner,
-    scripted_tool_policy, scripted_topology_runtime_binding_inner,
+    scripted_runtime_binding_with_cursor_inner, scripted_tool_policy,
+    scripted_topology_runtime_binding_inner,
 };
-
-/// [`super::scripted_code_mode_runtime_binding`] whose nested catalog also lists a
-/// host's bound nested-eligible tool `extensions` (a template's MCP tools),
-/// in order after the core tools, as the product's Code Mode catalogs do.
-///
-/// # Errors
-///
-/// Returns an error when the registry, projection target, profile
-/// or workspace fixture is invalid, or an extension is not
-/// nested-eligible or collides with a core tool.
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the caller hands the script's ownership to the binding it builds"
-)]
-pub fn scripted_code_mode_runtime_binding_with_extensions(
-    workspace: &Path,
-    controller: BoundaryController,
-    script: Arc<ScriptPlan>,
-    cursor: Arc<AtomicU64>,
-    telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
-    extensions: Vec<ToolRegistration>,
-) -> HarnessResult<SessionRuntimeBinding> {
-    scripted_code_mode_runtime_binding_inner(
-        workspace,
-        controller,
-        &script,
-        ScriptedOperation::Turn(cursor),
-        telemetry,
-        extensions,
-    )
-}
-
-fn scripted_code_mode_runtime_binding_inner(
-    workspace: &Path,
-    controller: BoundaryController,
-    script: &Arc<ScriptPlan>,
-    operation: ScriptedOperation,
-    telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
-    extensions: Vec<ToolRegistration>,
-) -> HarnessResult<SessionRuntimeBinding> {
-    let account = b"offline-scripted-code-mode-account";
-    let descriptor = super::profile_descriptor(
-        scripted_code_mode_descriptor(account, script.maximum_projected_input)?,
-        script,
-    )?;
-    let model = operation.model(controller, account, descriptor.clone(), script)?;
-
-    // The Codex minimal catalog plus the two outer markers, which is exactly
-    // what `CodexMinimalLocalCodeModeV1::compile` requires to be present.
-    //
-    // **Not `standard_coding_packs_in_memory`.** That helper mints its plan
-    // state with `InMemoryPlanState::new()`, whose authority is
-    // `memory.plan.<pid>.<counter>` (`crates/plakous/src/packs/files/plan.rs`). The harness plan
-    // binds that authority, so a session created in one process compiles a
-    // different plan from the one that reopens it in another, and revalidation
-    // refuses with "builder harness plan disagrees with durable semantics". A
-    // spawned-binary harness reopens across processes by definition, so the
-    // identity has to be stable. Everything else here is what that helper
-    // passes, `posix_sh` included.
-    let plan_state = Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
-        "offline.scripted.code-mode.plan-state",
-        1,
-    )?));
-    let mut registry = ToolRegistryBuilder::default();
-    plakous::tools::register_packs(
-        &plakous::tools::standard_coding_packs(
-            plan_state,
-            Arc::new(ProcessSessionTools::posix_sh()?),
-        ),
-        &mut registry,
-    )?;
-    let extension_names = extensions
-        .iter()
-        .map(|extension| extension.name().clone())
-        .collect::<Vec<_>>();
-    for extension in extensions {
-        registry.register(extension)?;
-    }
-    if script.js_ptc {
-        plakous::tools::ProductJavaScriptCompositionV1::register_markers_into(&mut registry)?;
-    } else {
-        plakous::tools::CodexMinimalLocalCodeModeV1::register_markers_into(&mut registry)?;
-    }
-    let registry = registry.freeze();
-
-    // The projection target is *derived from the compiled configuration*, the
-    // same way the qualification check derives the one it compares against.
-    // Inventing it by hand produces a descriptor the check rejects even when
-    // the target is enrolled.
-    //
-    // The configuration owns **exactly** the two outer markers, not the whole
-    // registry, because that is what the enrolment gate requires of a Code Mode
-    // provider configuration (`codex_code_mode.rs`, "does not own the exact
-    // local exec/wait markers"). The nested catalog is reached through the
-    // registry, which the agent is still built over; exposing it here as well
-    // is what made this refuse.
-    let marker_names = if script.js_ptc {
-        ["exec_js", "wait_js"]
-    } else {
-        [CODE_MODE_EXEC_NAME, CODE_MODE_WAIT_NAME]
-    };
-    let markers = marker_names
-        .into_iter()
-        .map(|name| {
-            registry
-                .definition(&ToolName::new(name)?)
-                .cloned()
-                .ok_or_else(|| format!("Code Mode marker {name} is not registered").into())
-        })
-        .collect::<HarnessResult<Vec<ToolDefinition>>>()?;
-    let configured = configured_model_with_tools(
-        Arc::clone(&model),
-        &descriptor,
-        markers,
-        account,
-        None,
-        plakous::model::ToolPresentationMode::LocalCompositionOnly,
-        script.profile_effort,
-    )?;
-    let attachment = scripted_local_composition_attachment(
-        script.js_ptc,
-        &registry,
-        &configured,
-        &extension_names,
-    )?;
-
-    let workspace = Arc::new(WorkspacePolicy::host(workspace, ".")?);
-    // A composition deployment exposes its nested catalog through the
-    // evaluator, never to the provider, so the harness plan's exposure strategy
-    // is `None` and the derived exposure map is empty. The default plan exposes
-    // the whole registry, which the agent then finds disagrees with a
-    // configuration that owns only the two markers. The explicit profile also
-    // freezes the selected effort instead of the convenience plan's disabled
-    // reasoning default.
-    let plan = plakous::agent::compile_explicit_runtime_profile(
-        &code_mode_profile(script.profile_effort)?,
-        model.as_ref(),
-        configured.configuration(),
-        &registry,
-        &workspace,
-        &plakous::tools::ExecutionBackendDescriptor::local_runner(),
-        Vec::new(),
-    )?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .harness_plan(plan)
-        .config(scripted_agent_config(script))
-        .tool_policy(scripted_tool_policy(script))
-        .identity_sources(
-            Arc::new(FixedClock::new(fixture_time()?)),
-            Arc::new(SystemIdGenerator),
-        );
-    let builder = if script.scheduled_compaction {
-        builder.with_scheduled_compaction_enabled(true)
-    } else {
-        builder
-    };
-    let builder = if let Some(telemetry) = telemetry {
-        builder.telemetry(telemetry)
-    } else {
-        builder
-    };
-    Ok(SessionRuntimeBinding::new(
-        plakous::agent::attach_local_composition(builder, Some(attachment))?,
-    ))
-}
-
-fn code_mode_profile(
-    effort: Option<plakous::model::ReasoningEffort>,
-) -> HarnessResult<plakous::agent::HarnessProfileSpec> {
-    let mut profile = plakous::agent::HarnessProfileSpecBuilder::new()
-        .id(plakous::agent::HarnessProfileId::new(
-            "offline.scripted.code-mode",
-        )?)
-        .tool_exposure_strategy(plakous::agent::ToolExposureStrategy::None);
-    if let Some(effort) = effort {
-        profile = profile
-            .reasoning_strategy(plakous::agent::ReasoningPreferenceStrategy::PreferEffort)
-            .preferred_reasoning_effort(Some(effort));
-    }
-    Ok(profile.build()?)
-}
-
-fn scripted_local_composition_attachment(
-    js_ptc: bool,
-    registry: &plakous::tools::FrozenToolRegistry,
-    configured: &ConfiguredLanguageModel,
-    extensions: &[ToolName],
-) -> HarnessResult<plakous::agent::LocalCompositionAttachment> {
-    let effective = configured.configuration().effective();
-    let model_facts = effective.descriptor();
-    let family = model_facts
-        .model_family()
-        .ok_or("scripted Code Mode descriptor has no model family")?;
-    let target = plakous::tools::ProviderModelProjectionIdentityV2::new(
-        model_facts.integration_class(),
-        model_facts.protocol().as_str(),
-        model_facts.route().as_str(),
-        model_facts.profile().as_str(),
-        family.as_str(),
-        model_facts.requested_model().as_str(),
-        effective.effective_model().as_str(),
-        configured.configuration().effective_identity(),
-        plakous::tools::PROCESS_TOOL_PROJECTION_REVISION,
-    )?;
-    let artifact = plakous::agent::LocalCompositionEngineArtifact::javascript_v1()?;
-    let attachment = if js_ptc {
-        let compiled = plakous::tools::ProductJavaScriptCompositionV1::compile_for_kind(
-            plakous::tools::JobConfig::default(),
-            registry.clone(),
-            target,
-            plakous::tools::CodingPresentation::Codex,
-            [
-                ToolName::new("exec_command")?,
-                ToolName::new("write_stdin")?,
-            ]
-            .into_iter()
-            .chain(extensions.iter().cloned()),
-        )?;
-        assert!(compiled.outer_projection().is_for_registry(registry));
-        let profile = plakous::agent::LocalCompositionProfile::cell(&(&compiled).into())?;
-        let identity = Digest::sha256(
-            DigestDomain::ExecutionEnvironment,
-            1,
-            &[b"offline.scripted.js-ptc"],
-        )?;
-        let evidence = plakous::agent::ProductExtensionEvidence::cell(
-            &profile,
-            &artifact,
-            identity,
-            identity,
-            configured.configuration(),
-        )?;
-        plakous::agent::LocalCompositionAttachment::builder(profile)
-            .engine_artifact(artifact)
-            .product_extension_evidence(evidence)
-            .coding_presentation_kind(plakous::tools::CodingPresentation::Codex)
-            .build()?
-    } else {
-        let compiled = plakous::tools::CodexMinimalLocalCodeModeV1::compile_with_extensions(
-            plakous::tools::JobConfig::default(),
-            registry.clone(),
-            target,
-            extensions,
-        )?;
-        assert!(compiled.outer_projection().is_for_registry(registry));
-        let profile = plakous::agent::LocalCompositionProfile::cell(&(&compiled).into())?;
-        plakous::agent::LocalCompositionAttachment::builder(profile)
-            .engine_artifact(artifact)
-            .build()?
-    };
-
-    Ok(attachment)
-}
 
 impl ScriptedOperation {
     pub(super) fn model(
@@ -318,7 +64,7 @@ impl ScriptedOperation {
 /// # Errors
 ///
 /// Returns an error when the source configuration, topology registrations,
-/// Code Mode attachment or compaction output policy cannot be built.
+/// or compaction output policy cannot be built.
 pub fn scripted_compaction_runtime_binding(
     workspace: &Path,
     controller: BoundaryController,
@@ -358,15 +104,6 @@ pub fn scripted_compaction_runtime_binding_with_finish(
             tree_tools,
             Arc::new(FixedClock::new(fixture_time()?)),
             None,
-        )?
-    } else if script.code_mode {
-        scripted_code_mode_runtime_binding_inner(
-            workspace,
-            controller,
-            script,
-            ScriptedOperation::Compact(finish),
-            None,
-            extensions,
         )?
     } else {
         scripted_runtime_binding_with_cursor_inner(

@@ -1,17 +1,16 @@
 use super::{
     AbandonedRoot, AbandonedTurnClaim, AbandonedTurnRecoveryFold, AbandonmentCause, Actor,
     AgentError, AgentErrorKind, CheckpointId, CommandId, ContentBlock, ConversationItem, Digest,
-    DurableAgentError, DurableCodeCellAbandonmentDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, DurableTerminalOutcome, HistorySegment, HistorySegmentKind,
-    ModelOperationRoot, OperationId, PendingTerminalResultRecord, Provenance,
+    DurableAgentError, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
+    DurableOperationState, DurableOperationTransition, DurableTerminalOutcome, HistorySegment,
+    HistorySegmentKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord, Provenance,
     ReconstructiveComponent, RecoveryAction, RecoveryObligationKind, RuntimeCheckpoint,
     RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
     SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock, TurnFoldFacts, TurnId, TurnRow,
-    TurnUsage, abandoned_turn_entry_id, abandonment_rows, code_cell_abandonment_fold, controls,
-    encode_pending_terminal_record, finalized_operation_evidence, fold_rows, in_turn_compaction,
-    is_accepted_root, last_root_turn, operation_turn_id, pending_steering, provider_outcome,
-    queued_root, replay, runtime_component, runtime_manifest_error, terminal_record_for_command,
+    TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls, encode_pending_terminal_record,
+    finalized_operation_evidence, fold_rows, in_turn_compaction, is_accepted_root, last_root_turn,
+    operation_turn_id, provider_outcome, replay, runtime_component, runtime_manifest_error,
+    terminal_record_for_command,
 };
 use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
 
@@ -79,9 +78,6 @@ pub(super) fn abandonment_fold(
             && record.request().bytes() == root_command.command_component().bytes()
             && matches!(record.state(), DurableOperationState::Dispatched)
     });
-    // P is Completed with a ToolBatch decision: every batch record that
-    // completed keeps its own evidence and its result was never added.
-    let batch_pending = root_dispatched && replay::completed_tool_batch(ledger, turn_id)?;
     let mut provider_operations = Vec::with_capacity(obligations.len());
     let mut settled_operations = Vec::with_capacity(obligations.len());
     let mut uncommitted_effect_operations = Vec::new();
@@ -92,11 +88,6 @@ pub(super) fn abandonment_fold(
     let mut compaction_workflow = None;
     let mut compaction_records = 0_usize;
     let mut root_operation = None;
-    // A terminal root needs only a turn-level uncertainty note, not another
-    // outer Code Cell call/result exchange.
-    let code_cell = code_cell_abandonment_fold(checkpoint)
-        .ok()
-        .filter(|fold| fold.turn_abandonment && !fold.operations.is_empty());
     // A barrier this open closes is the one decision its restorable frame
     // names; any other decision record keeps its own rule.
     // So is a promoted server pause, whose response is already in history: its
@@ -118,9 +109,7 @@ pub(super) fn abandonment_fold(
     let facts = TurnFoldFacts {
         ledger,
         turn_id,
-        code_cell: code_cell.is_some(),
         root_dispatched,
-        batch_pending,
         closed_decision,
         closed_continuation,
     };
@@ -144,31 +133,6 @@ pub(super) fn abandonment_fold(
         {
             settled_operations.push(OperationId(record.operation_id()));
             continue;
-        }
-        if let Some(fold) = &code_cell {
-            if pending_steering(checkpoint, record, turn_id) {
-                settled_operations.push(OperationId(record.operation_id()));
-                continue;
-            }
-            if queued_root(checkpoint, record, turn_id) {
-                unrun_effect_operations.push(OperationId(record.operation_id()));
-                continue;
-            }
-            if let Some((operation, disposition)) = fold
-                .operations
-                .iter()
-                .find(|(operation, _)| operation.0 == record.operation_id())
-            {
-                match disposition {
-                    DurableCodeCellAbandonmentDisposition::PossiblyStarted => {
-                        effect_operations.push(*operation);
-                    }
-                    DurableCodeCellAbandonmentDisposition::ProvenNotDispatched => {
-                        unrun_effect_operations.push(*operation);
-                    }
-                }
-                continue;
-            }
         }
         // A compaction and its provider attempt belong to the compaction's
         // workflow, not to the turn, and neither was applied: a compaction's
@@ -205,7 +169,6 @@ pub(super) fn abandonment_fold(
         let operation = OperationId(record.operation_id());
         match abandonment_rows::turn_row(&facts, obligation, record, root_operation.is_none()) {
             Some(TurnRow::Root) => root_operation = Some(operation),
-            Some(TurnRow::Retained) => {}
             Some(TurnRow::Settled) => {
                 barrier_closed |= closed_continuation == Some(operation.0);
                 settled_operations.push(operation);
@@ -241,40 +204,38 @@ pub(super) fn abandonment_fold(
     // provider-hosted call the provider already ran — keeps its own recovery
     // rule.
     let asked_for_a_tool = replay::completed_tool_batch(ledger, turn_id)?;
-    let root_without_work = code_cell.is_none()
-        && root_operation.is_some_and(|operation| {
-            root_is_only_turn_operation(ledger, turn_id, operation)
-                && ledger.operations().into_iter().any(|record| {
-                    record.operation_id() == operation.0
-                        && matches!(
-                            record.state(),
-                            DurableOperationState::Prepared | DurableOperationState::Dispatched
-                        )
-                        && root_turn_command(ledger, turn_id).is_ok_and(|command| {
-                            record.request().bytes() == command.command_component().bytes()
-                        })
-                })
-        });
-    let tool_round_completed = match (code_cell.is_none(), root_operation) {
-        (true, Some(operation)) => replay::closing_round_boundary(
+    let root_without_work = root_operation.is_some_and(|operation| {
+        root_is_only_turn_operation(ledger, turn_id, operation)
+            && ledger.operations().into_iter().any(|record| {
+                record.operation_id() == operation.0
+                    && matches!(
+                        record.state(),
+                        DurableOperationState::Prepared | DurableOperationState::Dispatched
+                    )
+                    && root_turn_command(ledger, turn_id).is_ok_and(|command| {
+                        record.request().bytes() == command.command_component().bytes()
+                    })
+            })
+    });
+    let tool_round_completed = match root_operation {
+        Some(operation) => replay::closing_round_boundary(
             ledger,
             turn_id,
             operation,
             closed_continuation.map(OperationId),
         )?
         .is_some(),
+        None => false,
+    };
+    let decision_unsent = match root_operation {
+        Some(operation) => replay::unsent_decision(ledger, turn_id, operation)?.is_some(),
         _ => false,
     };
-    let decision_unsent = match (code_cell.is_none(), root_operation) {
-        (true, Some(operation)) => replay::unsent_decision(ledger, turn_id, operation)?.is_some(),
-        _ => false,
+    let fold_row = match root_operation {
+        Some(operation) => fold_rows::fold_row(checkpoint, turn_id, operation)?,
+        None => None,
     };
-    let fold_row = match (code_cell.is_none(), root_operation) {
-        (true, Some(operation)) => fold_rows::fold_row(checkpoint, turn_id, operation)?,
-        _ => None,
-    };
-    let root_dispatched_without_result = code_cell.is_none()
-        && asked_for_a_tool
+    let root_dispatched_without_result = asked_for_a_tool
         && settled_operations.iter().all(|operation| {
             ledger.operations().into_iter().any(|record| {
                 record.operation_id() == operation.0
@@ -307,23 +268,7 @@ pub(super) fn abandonment_fold(
     }
     let command_id = CommandId::new(root_command.command_id())
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let pending_root = code_cell
-        .as_ref()
-        .filter(|cell| !cell.root_finalized)
-        .and_then(|_| {
-            ledger.operations().into_iter().find(|record| {
-                matches!(record.kind(),
-            DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn_id)
-                    && record.request().bytes() == root_command.command_component().bytes()
-                    && matches!(record.state(), DurableOperationState::Completed(_))
-            })
-        });
-    let (root_operation, root) = if let Some(record) = pending_root {
-        (
-            OperationId(record.operation_id()),
-            AbandonedRoot::PendingTerminal,
-        )
-    } else if let Some(operation) = root_operation {
+    let (root_operation, root) = if let Some(operation) = root_operation {
         let prepared = ledger.operations().into_iter().any(|record| {
             record.operation_id() == operation.0
                 && matches!(record.state(), DurableOperationState::Prepared)
@@ -679,9 +624,7 @@ pub(in crate::runtime) const fn abandonment_cause(
     }
     match fold.root {
         AbandonedRoot::Prepared | AbandonedRoot::Dispatched => AbandonmentCause::ProcessLost,
-        AbandonedRoot::AlreadyTerminal | AbandonedRoot::PendingTerminal => {
-            AbandonmentCause::Interrupted
-        }
+        AbandonedRoot::AlreadyTerminal => AbandonmentCause::Interrupted,
     }
 }
 

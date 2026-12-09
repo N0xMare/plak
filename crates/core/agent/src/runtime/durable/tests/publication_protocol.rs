@@ -1,6 +1,5 @@
 use super::landed_round_abandonment::root_without_provider_cut;
 use super::*;
-use crate::runtime::checkpoint::storage_pause::StoragePause;
 use crate::runtime::durable::{
     DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
 };
@@ -49,37 +48,6 @@ fn effect_request(
     )?)
 }
 
-async fn code_cell_fixture() -> TestResult<(
-    Arc<TestCreateStore>,
-    DurableSessionRuntime,
-    DurableSessionAddress,
-)> {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
-    let model = artifact_test_model(0, 89_900)?;
-    let agent = runtime
-        .create(
-            "create:publication-protocol",
-            durable_artifact_test_builder(workspace, model),
-        )
-        .await?;
-    store.fail_quiescent_terminal();
-    let turn = agent.prompt("publication protocol").await?;
-    let turn_id = turn.id();
-    let _ = turn.result().await?;
-    let checkpoint = agent.checkpoint();
-    let _ = agent.shutdown().await;
-    let source = seed_code_cell_recovery_checkpoint(&store, checkpoint, turn_id).await?;
-    *lock_mutex(&store.admission_jobs) = Some(Vec::new());
-    Ok((store, runtime, source))
-}
-
 #[tokio::test]
 async fn effect_receipts_precede_owner_load_and_release_the_fence() -> TestResult {
     let cut = root_without_provider_cut(false).await?;
@@ -106,30 +74,6 @@ async fn effect_receipts_precede_owner_load_and_release_the_fence() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
-async fn code_cell_receipts_precede_owner_load_and_publish_end_to_end() -> TestResult {
-    let (store, runtime, source) = code_cell_fixture().await?;
-    let request = DurableCodeCellAbandonmentRequest::new("protocol:code-cell", source)?;
-    let outcome = runtime.abandon_code_cell(request.clone()).await?;
-    assert!(
-        matches!(outcome, DurableCodeCellAbandonmentOutcome::Finalized { source: exact, .. } if exact == source)
-    );
-    assert_eq!(
-        &lock_mutex(&store.captured_admission_jobs)[..6],
-        &[
-            "recover_commit",
-            "load_branch",
-            "acquire",
-            "recover_commit",
-            "load_branch",
-            "load_branch",
-        ]
-    );
-    assert!(store.active_lease().is_none());
-    assert_eq!(runtime.abandon_code_cell(request).await?, outcome);
-    Ok(())
-}
-
 fn loaded(
     checkpoint: &RuntimeCheckpoint,
     session: crate::SessionHead,
@@ -147,48 +91,6 @@ fn loaded(
         ),
         StoredCheckpoint::from_store(reference, bundle)?,
     ))
-}
-
-#[tokio::test]
-async fn publication_error_wins_over_release_error_but_success_does_not_hide_it() -> TestResult {
-    for publication_fails in [false, true] {
-        let (store, runtime, source) = code_cell_fixture().await?;
-        if publication_fails {
-            *lock_mutex(&store.reject_next_commit) = Some(SessionStoreError::corrupt());
-        }
-        store.full_on_release.store(true, Ordering::Release);
-        let releases = store.releases.load(Ordering::Acquire);
-        let pause = StoragePause::default();
-        pause.cancel();
-        let request = DurableCodeCellAbandonmentRequest::new("protocol:cleanup", source)?;
-        let error = pause
-            .scope(runtime.abandon_code_cell(request.clone()))
-            .await
-            .unwrap_err();
-        if publication_fails {
-            assert_eq!(error.kind(), AgentErrorKind::Internal);
-            assert_eq!(
-                error.message(),
-                "Code Cell abandonment evidence checkpoint was invalid"
-            );
-        } else {
-            assert_eq!(error.store_error(), Some(SessionStoreError::StorageFull));
-        }
-        assert!(store.full_writes.load(Ordering::Acquire));
-        assert_eq!(store.releases.load(Ordering::Acquire), releases + 1);
-        store.full_writes.store(false, Ordering::Release);
-        store
-            .release(store.active_lease().ok_or("missing lease")?)
-            .await?;
-        assert!(store.active_lease().is_none());
-        if !publication_fails {
-            assert!(matches!(
-                runtime.abandon_code_cell(request).await?,
-                DurableCodeCellAbandonmentOutcome::Finalized { .. }
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[tokio::test]

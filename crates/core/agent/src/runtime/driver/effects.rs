@@ -7,7 +7,6 @@ use crate::runtime::continuation::{
     runtime_component, runtime_manifest_error,
 };
 use crate::runtime::control::{command_binding, command_canonical_bytes, event_error};
-use crate::runtime::driver::ToolDispatchOrigin;
 use crate::runtime::driver::commands::settlement_capacity_refusal;
 use crate::runtime::driver::execution::{
     canonicalize_observed_tool_execution, drain_tool_progress, publish_observation_clip,
@@ -35,9 +34,7 @@ use crate::{
     EffectDecisionStatus, EventContext, PendingEffectDecisionState, RuntimeComponentKind,
     StoreAdmission, ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
 };
-use plakous_model::{
-    AttemptId, CallId, Digest, EntryId, EventId, ToolCallBlock, WorkingProjection,
-};
+use plakous_model::{AttemptId, Digest, EntryId, EventId, ToolCallBlock, WorkingProjection};
 use plakous_tools::{
     EffectDecision, ProgressSink, ToolInvocation, ToolOutcomeKind, ToolPolicyDenial,
     ToolProjectionReceiptV2, ToolRuntimeError, ToolRuntimeErrorKind,
@@ -56,8 +53,6 @@ impl Driver {
         call: &ToolCallBlock,
         audit_identity: &ToolAuditIdentity,
         result_entry_id: EntryId,
-        origin: ToolDispatchOrigin,
-        parent_call_id: Option<CallId>,
     ) -> Result<MutatingExecution, AgentError> {
         self.authority.check_heartbeat()?;
         self.transition_operation(
@@ -68,10 +63,8 @@ impl Driver {
         .await?;
         self.authority.check_heartbeat()?;
         let call_id = call.call_id();
-        let lineage = ToolCallerLineageView::from_lineage(
-            call.correlation().caller_lineage(),
-            parent_call_id,
-        );
+        let lineage =
+            ToolCallerLineageView::from_lineage(call.correlation().caller_lineage(), None);
         let (progress, progress_receiver) = ProgressSink::channel(
             self.config.tool_progress_capacity,
             call_id,
@@ -108,7 +101,7 @@ impl Driver {
             progress,
         )
         .with_durable_dispatch_observer(observer.clone());
-        let (preempt, _preempt_guard) = self.preempt_for_dispatch(origin);
+        let (preempt, _preempt_guard) = self.preempt_for_dispatch();
         let control = control.with_preempt(preempt);
         let tools = self.tools.clone();
         let mut execution = Box::pin(tools.execute_claimed(claimed, control));

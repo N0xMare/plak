@@ -105,16 +105,6 @@ impl Driver {
         family_artifact: Option<FamilyArtifact>,
         notice_consumptions: &[u32],
     ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
-        // Inside a running Code Cell every store failure is recovery
-        // authoritative, so its commits are settlement; each nested call
-        // meets the ordinary threshold before it journals anything instead
-        // (`refuse_nested_under_store_pressure`).
-        let admission =
-            if admission == StoreAdmission::Ordinary && self.local_composition.is_in_flight() {
-                StoreAdmission::Settlement
-            } else {
-                admission
-            };
         // Both anchors ride every publication, so a recovered finish of a
         // turn's decision commit restores the measure its live terminal had.
         let context = context
@@ -122,10 +112,6 @@ impl Driver {
             .and_then(|context| context.with_request_anchor(self.request_anchor.clone()))
             .map_err(runtime_manifest_error)?;
         let (ledger, retain) = self.retained_checkpoint_ledger(&lifecycle, ledger)?;
-        let observation = self
-            .local_composition
-            .as_ref()
-            .and_then(|state| state.interpreter_observation().cloned());
         let telemetry = DurabilityCommitTelemetry {
             emitter: Arc::clone(&self.telemetry),
             clock: Arc::clone(&self.clock),
@@ -176,7 +162,6 @@ impl Driver {
                 context,
                 family: family_artifact,
             },
-            observation,
             &telemetry,
             admission,
         )))
@@ -204,7 +189,6 @@ impl Driver {
             .collect();
         let prior = self.authority.checkpoint();
         let ledger = if lifecycle != &RuntimeLifecycle::Quiescent
-            && !self.local_composition.is_in_flight()
             && crate::runtime::operation_record::has_retirement_boundary(
                 prior.manifest().ledger(),
                 &ledger,

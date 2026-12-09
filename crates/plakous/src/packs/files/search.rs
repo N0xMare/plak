@@ -1079,14 +1079,7 @@ impl ToolPack for SearchToolPack {
     }
 
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        search_menu(presentation, false)
-    }
-
-    fn cell_menu(
-        &self,
-        presentation: CodingPresentation,
-    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        search_menu(presentation, true)
+        search_menu(presentation)
     }
 
     fn pins(&self) -> &'static [PromptPin] {
@@ -1094,10 +1087,7 @@ impl ToolPack for SearchToolPack {
     }
 }
 
-fn search_menu(
-    presentation: CodingPresentation,
-    cell: bool,
-) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+fn search_menu(presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
     let search = tool_name(
         SEARCH_REPOSITORY_CAPABILITY_NAME,
         "canonical coding capability name is invalid",
@@ -1112,31 +1102,21 @@ fn search_menu(
                 "grep",
                 vec![MenuBinding::by_effect(search.clone())],
                 MenuShape::Structured {
-                    description: Arc::from(if cell {
-                        text::CELL_PLAKOUS_GROK_GREP_DESCRIPTION
-                    } else {
-                        PLAKOUS_GROK_GREP_DESCRIPTION
-                    }),
-                    schema: {
-                        let mut schema = object_schema(
-                            json!({
-                                "pattern": {"type": "string"},
-                                "path": {"type": "string"},
-                                "glob": {"type": "string"},
-                                "-B": {"type": "integer"},
-                                "-A": {"type": "integer"},
-                                "-C": {"type": "integer"},
-                                "-i": {"type": "boolean"},
-                                "type": {"type": "string"},
-                                "head_limit": {"type": "integer", "maximum": 4096}
-                            }),
-                            &["pattern"],
-                        );
-                        if cell {
-                            schema["properties"]["multiline"] = json!({"type": "boolean"});
-                        }
-                        schema
-                    },
+                    description: Arc::from(PLAKOUS_GROK_GREP_DESCRIPTION),
+                    schema: object_schema(
+                        json!({
+                            "pattern": {"type": "string"},
+                            "path": {"type": "string"},
+                            "glob": {"type": "string"},
+                            "-B": {"type": "integer"},
+                            "-A": {"type": "integer"},
+                            "-C": {"type": "integer"},
+                            "-i": {"type": "boolean"},
+                            "type": {"type": "string"},
+                            "head_limit": {"type": "integer", "maximum": 4096}
+                        }),
+                        &["pattern"],
+                    ),
                 },
                 ToolProjectionLoweringV2::GrokGrep,
             ),
@@ -1144,11 +1124,7 @@ fn search_menu(
                 "list_dir",
                 vec![MenuBinding::by_effect(search)],
                 MenuShape::Structured {
-                    description: Arc::from(if cell {
-                        text::CELL_PLAKOUS_GROK_LIST_DIR_DESCRIPTION
-                    } else {
-                        PLAKOUS_GROK_LIST_DIR_DESCRIPTION
-                    }),
+                    description: Arc::from(PLAKOUS_GROK_LIST_DIR_DESCRIPTION),
                     schema: object_schema(
                         json!({
                             "target_directory": {"type": "string"}

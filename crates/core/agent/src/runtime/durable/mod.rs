@@ -1,7 +1,6 @@
 //! Durable session storage and private recovery publication state.
 
 use crate::runtime::compaction::DurableCompactionRequestRecord;
-use crate::runtime::composition::record::DurableLocalCompositionEvaluationRequestV2;
 use crate::runtime::{
     Agent, AgentBuilder, OperationId, RecoveredTurnHandle, RuntimeInstanceNonce, StoreTimeouts,
 };
@@ -26,7 +25,6 @@ mod compaction_inspection;
 pub(in crate::runtime) mod compaction_recovery;
 pub(in crate::runtime) use compaction_inspection::checkpoint_can_abandon_compaction;
 pub(in crate::runtime) mod carry;
-pub(in crate::runtime) mod composition_recovery;
 pub(in crate::runtime) mod effect_recovery;
 pub use carry::{DurableCarryHead, DurableCarrySource};
 mod line_head;
@@ -245,31 +243,6 @@ pub enum DurableCompactionRecoveryOutcome {
     RecoveryRequired(DurableSessionAddress),
 }
 
-/// Exact caller-authorized reconciliation of one recovery-only Code Cell root.
-#[doc(hidden)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DurableCodeCellAbandonmentRequest {
-    operation_id: String,
-    source: DurableSessionAddress,
-}
-
-/// Receipt-first outcome of explicit Code Cell abandonment and root finalization.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DurableCodeCellAbandonmentOutcome {
-    /// The exact operation already committed its one quiescent successor.
-    Finalized {
-        /// Exact unchanged `RecoveryRequired` source.
-        source: DurableSessionAddress,
-        /// Exact committed quiescent successor.
-        target: DurableSessionAddress,
-    },
-    /// The named checkpoint is quiescent and no abandonment was required.
-    NotRequired(DurableSessionAddress),
-    /// The exact root remains recovery-only; no source or child was replayed.
-    RecoveryRequired(DurableSessionAddress),
-}
-
 /// Exact caller-authorized finalization of one Working effect without re-execution.
 #[doc(hidden)]
 #[derive(Clone, Debug)]
@@ -375,14 +348,6 @@ pub(in crate::runtime) struct DurableGenesisIdentities {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::runtime) struct DurableCodeCellAbandonmentIdentity {
-    pub(in crate::runtime) source: DurableSessionAddress,
-    pub(in crate::runtime) workflow: Digest,
-    pub(in crate::runtime) evidence_checkpoint: CheckpointId,
-    pub(in crate::runtime) final_checkpoint: CheckpointId,
-}
-
-#[derive(Clone, Copy)]
 pub(in crate::runtime) struct DurableEffectEvidenceIdentity {
     source: DurableSessionAddress,
     recovery_operation: u64,
@@ -485,8 +450,6 @@ pub(in crate::runtime) enum AbandonedRoot {
     /// Already finalized as recovery-required. That result was delivered, so
     /// the publisher leaves the root untouched and writes no second one.
     AlreadyTerminal,
-    /// A delivered recovery-required result still owes its finalization.
-    PendingTerminal,
 }
 
 pub(in crate::runtime) struct LocalTerminalRecoveryFold {
@@ -500,33 +463,6 @@ pub(in crate::runtime) struct LocalTerminalRecoveryFold {
     /// The note a failed finish row appends, as the live terminal commit does.
     tail: Option<HistorySegment>,
     family_artifact: Option<crate::FamilyArtifact>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::runtime) enum DurableCodeCellAbandonmentDisposition {
-    ProvenNotDispatched,
-    PossiblyStarted,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::runtime) struct DurableCodeCellAbandonmentEvidence {
-    version: u32,
-    workflow: Digest,
-    source_checkpoint: CheckpointId,
-    source_history: Digest,
-    operation_id: u64,
-    request_identity: Digest,
-    disposition: DurableCodeCellAbandonmentDisposition,
-}
-
-pub(in crate::runtime) struct CodeCellAbandonmentFold {
-    pub(in crate::runtime) turn_id: TurnId,
-    pub(in crate::runtime) root_finalized: bool,
-    pub(in crate::runtime) turn_abandonment: bool,
-    evaluation_request: DurableLocalCompositionEvaluationRequestV2,
-    pub(in crate::runtime) operations: Vec<(OperationId, DurableCodeCellAbandonmentDisposition)>,
 }
 
 /// What a checkpoint's ledger holds for one compaction workflow identity.

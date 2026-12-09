@@ -43,21 +43,8 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 # `code_mode_registrations` packages them as the durable `code_js` and
 # `code_py` tools over an embedder's nested tools and suspended-cell store.
 codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:thiserror"]
-# Code Mode and JavaScript cells on the in-process engines; Python is
-# selected explicitly by composition-python. Neither carries credential,
-# subscription, or HTTP machinery.
-composition = [
-    "codemode",
-    "coding-tools",
-    "dep:plakous-codex-code-mode-protocol",
-    "dep:thiserror",
-    "dep:uuid",
-    "dep:sha2",
-]
-composition-python = ["composition"]
-# The native coding tools: the files, search, plan and process packs, the
-# standard coding menus and their Code Mode and PTC compositions
-# (`plakous::tools`). Off for hosts that present no local workspace tools.
+# The native coding tools: the files, search, plan and process packs and the
+# standard coding menus (`plakous::tools`). Off for hosts that present no local workspace tools.
 coding-tools = ["dep:diffy"]
 # External cloud agents (`plakous::external_agents`): the provider seam, the
 # Amp Threads API v2 client over the portable `HttpTransport` and the
@@ -72,9 +59,8 @@ runner-protocol = ["dep:plakous-runner"]
 full = [
     "anthropic",
     "auth",
+    "codemode",
     "coding-tools",
-    "composition",
-    "composition-python",
     "external-agents",
     "gateway",
     "mcp",
@@ -137,7 +123,6 @@ micro-monty = { workspace = true, optional = true }
 plakous-model.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
 plakous-runner = { workspace = true, optional = true }
 
@@ -147,7 +132,6 @@ futures-channel = { workspace = true, optional = true }
 libsqlite3-sys = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = ["backup", "hooks"] }
 tracing = { workspace = true, optional = true }
-plakous-codex-code-mode-protocol = { workspace = true, optional = true }
 thiserror.workspace = true
 diffy = { workspace = true, optional = true }
 htmd = { version = "0.5.6", optional = true }

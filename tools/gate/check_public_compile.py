@@ -47,13 +47,6 @@ SUPPORTED_API_FIXTURES = (
     ("plakous-tools", "plakous-tools", Path("tests/fixtures/tools-consumer/Cargo.toml")),
 )
 EXPECTED_SUPPORTED_PACKAGES = ("plakous-agent", "plakous", "plakous-model", "plakous-tools")
-# One workflow fixture per embedding deployment that is not the broad inventory.
-# `facade-consumer` above is the complete supported surface and still reaches
-# the Python evaluator; this one pins that the JavaScript-only workflow compiles
-# from a manifest with no `[patch]` table at all.
-EMBEDDING_WORKFLOW_FIXTURES = (
-    ("js-embedder", Path("tests/fixtures/js-embedder-consumer/Cargo.toml")),
-)
 # Each embedding example and the exact facade features it selects. Every
 # example runs to completion offline. `provider_direct` runs, says what it
 # needs, and exits: with no key file there is nothing to do, because it
@@ -72,11 +65,7 @@ SUPPORTED_INVENTORY_SOURCES = tuple(
 )
 # The embedding examples are external consumer workflows and must stay
 # test-support free. The repository scripted quickstart is an integration test.
-EMBEDDING_SOURCES = tuple(
-    source
-    for _, manifest in EMBEDDING_WORKFLOW_FIXTURES
-    for source in sorted((ROOT / manifest.parent / "src").rglob("*.rs"))
-) + tuple(source for source in sorted((ROOT / "crates/plakous/examples").rglob("*.rs")))
+EMBEDDING_SOURCES = tuple(sorted((ROOT / "crates/plakous/examples").rglob("*.rs")))
 NAMEABILITY_POLICY_SOURCES = SUPPORTED_INVENTORY_SOURCES + EMBEDDING_SOURCES
 RUNTIME_ONLY_TOOL_NAMES = (
     "AuthorizedToolInvocation",
@@ -120,12 +109,6 @@ SUPPORTED_POSITIVE = tuple(
         ),
     )
     for label, _, manifest in SUPPORTED_API_FIXTURES
-) + tuple(
-    (
-        f"positive-{label}",
-        ("cargo", "check", "--manifest-path", str(manifest), "--locked", "--offline"),
-    )
-    for label, manifest in EMBEDDING_WORKFLOW_FIXTURES
 )
 
 
@@ -188,57 +171,37 @@ EXAMPLE_POSITIVE = tuple(
     )
     for name, features in EMBEDDING_EXAMPLES
 )
-LOCK_PREFLIGHT = (
-    tuple(
+LOCK_PREFLIGHT = tuple(
+    (
+        f"locked-preflight-{label}",
         (
-            f"locked-preflight-{label}",
-            (
-                "cargo",
-                "metadata",
-                "--manifest-path",
-                str(manifest),
-                "--locked",
-                "--offline",
-                "--format-version",
-                "1",
-                "--no-deps",
-            ),
-        )
-        for label, _, manifest in SUPPORTED_API_FIXTURES
-    )
-    + tuple(
-        (
-            f"locked-preflight-{label}",
-            (
-                "cargo",
-                "metadata",
-                "--manifest-path",
-                str(manifest),
-                "--locked",
-                "--offline",
-                "--format-version",
-                "1",
-                "--no-deps",
-            ),
-        )
-        for label, manifest in EMBEDDING_WORKFLOW_FIXTURES
-    )
-    + (
-        (
-            "locked-preflight-authority-negative",
-            (
-                "cargo",
-                "metadata",
-                "--manifest-path",
-                "tests/fixtures/authority-negative/Cargo.toml",
-                "--locked",
-                "--offline",
-                "--format-version",
-                "1",
-                "--no-deps",
-            ),
+            "cargo",
+            "metadata",
+            "--manifest-path",
+            str(manifest),
+            "--locked",
+            "--offline",
+            "--format-version",
+            "1",
+            "--no-deps",
         ),
     )
+    for label, _, manifest in SUPPORTED_API_FIXTURES
+) + (
+    (
+        "locked-preflight-authority-negative",
+        (
+            "cargo",
+            "metadata",
+            "--manifest-path",
+            "tests/fixtures/authority-negative/Cargo.toml",
+            "--locked",
+            "--offline",
+            "--format-version",
+            "1",
+            "--no-deps",
+        ),
+    ),
 )
 FETCH_FIXTURES = tuple(
     (
@@ -248,17 +211,6 @@ FETCH_FIXTURES = tuple(
     for label, command in LOCK_PREFLIGHT
 )
 DEPENDENCY_POSITIVE = (
-    (
-        "positive-js-embedder-lifecycle",
-        (
-            "cargo",
-            "run",
-            "--manifest-path",
-            "tests/fixtures/js-embedder-consumer/Cargo.toml",
-            "--locked",
-            "--offline",
-        ),
-    ),
     (
         "positive-facade-lifecycle",
         (
@@ -283,7 +235,7 @@ DEPENDENCY_POSITIVE = (
         ),
     ),
 )
-# The composition-only manifest spec 06 and the embedding guide document on its
+# The Code Mode-only manifest spec 06 and the embedding guide document on its
 # own. Other positives also pull a session backend or the product closure. `check`
 # rather than `build`: the question is whether the crate compiles under the
 # feature gates, not whether it links.
@@ -302,7 +254,7 @@ CONSUMER_MANIFEST_POSITIVE = tuple(
             feature,
         ),
     )
-    for feature in ("composition",)
+    for feature in ("codemode",)
 )
 DOCUMENTATION_NEGATIVE = (
     (
@@ -346,7 +298,6 @@ AUTHORITY_NEGATIVE_BINS = (
     "anthropic_transport",
     "openrouter_model_lane",
     "xai_platform_authority",
-    "local_composition_session",
 )
 AUTHORITY_NEGATIVE_IMPORTS = {
     "tools_runtime": "use plakous_tools::{ToolRuntime, ToolScheduler};",
@@ -375,7 +326,6 @@ AUTHORITY_NEGATIVE_IMPORTS = {
     "anthropic_transport": "use plakous::anthropic::AnthropicMessagesTransport;",
     "openrouter_model_lane": "use plakous::openrouter::OpenRouterLanguageModel;",
     "xai_platform_authority": "use plakous::xai::XaiPlatformApiKeyAuthority;",
-    "local_composition_session": "use plakous::agent::LocalCompositionSession;",
 }
 AUTHORITY_NEGATIVE_MARKERS = {
     binary: statement.rsplit("::", maxsplit=1)[-1].rstrip(";").split(",", maxsplit=1)[0].strip("{}")
@@ -503,14 +453,6 @@ def validate_supported_inventory_policy() -> bool:
             print(
                 f"error: {source} depends on a repository test-support crate; "
                 "an external consumer cannot copy it",
-                file=sys.stderr,
-            )
-            return False
-    for _label, manifest in EMBEDDING_WORKFLOW_FIXTURES:
-        if "[patch" in (ROOT / manifest).read_text(encoding="utf-8"):
-            print(
-                f"error: {manifest} carries a [patch] table; the embedding "
-                "workflow fixtures pin that a consumer needs none",
                 file=sys.stderr,
             )
             return False

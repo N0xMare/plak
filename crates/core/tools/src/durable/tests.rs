@@ -535,31 +535,24 @@ fn registry_interface_identity_allows_executor_rebinding_only() -> TestResult {
     Ok(())
 }
 
+/// A descriptor saved with a retired composition marker has no canonical
+/// authority, so no rebind or reopen can carry it forward.
 #[test]
-fn canonical_authority_excludes_only_exact_composition_markers() -> TestResult {
-    let empty = FrozenToolRegistryDescriptor::capture(&ToolRegistryBuilder::default().freeze())?;
-    let mut markers = ToolRegistryBuilder::default();
-    crate::composition_markers::register_product_javascript_markers_into(&mut markers)?;
-    let markers = FrozenToolRegistryDescriptor::capture(&markers.freeze())?;
-    assert_eq!(
-        empty.canonical_authority_identity()?,
-        markers.canonical_authority_identity()?
-    );
-
-    let mut spoofed = ToolRegistryBuilder::default();
-    spoofed.register(ToolRegistration::new(
-        RegisteredToolId::new("spoofed-composition-marker")?,
+fn canonical_authority_refuses_retired_composition_markers() -> TestResult {
+    let mut marker = ToolRegistryBuilder::default();
+    marker.register(ToolRegistration::new(
+        RegisteredToolId::new("plakous.product-javascript-composition.run-marker.v1")?,
         ToolExecutorId::new(
             crate::composition_markers::PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1,
         )?,
-        ToolExecutorBindingIdentity::new(1, &[b"spoofed-binding"])?,
-        structured_definition("spoofed")?,
+        ToolExecutorBindingIdentity::new(1, &[b"marker-binding"])?,
+        structured_definition("exec_js")?,
         Arc::new(CountingExecutor {
             calls: Arc::new(AtomicUsize::new(0)),
         }),
     ))?;
-    let spoofed = FrozenToolRegistryDescriptor::capture(&spoofed.freeze())?;
-    assert!(spoofed.canonical_authority_identity().is_err());
+    let marker = FrozenToolRegistryDescriptor::capture(&marker.freeze())?;
+    assert!(marker.canonical_authority_identity().is_err());
     Ok(())
 }
 

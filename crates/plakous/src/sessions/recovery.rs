@@ -1,13 +1,11 @@
 use super::{
-    AbandonCodeCellOutcome, AbandonCodeCellRequest, AbandonCompactionOutcome,
-    AbandonCompactionRequest, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
-    DurableCodeCellAbandonmentOutcome, DurableCodeCellAbandonmentRequest, DurableCompactionReceipt,
-    DurableCompactionRecoveryOutcome, DurableEffectEvidenceRecoveryOutcome,
-    DurableEffectEvidenceRecoveryRequest, RecoverEffectEvidenceOutcome,
-    RecoverEffectEvidenceRequest, RecoverSessionOutcome, RecoverSessionRequest, RuntimeLifecycle,
-    RuntimeWorkingRoot, SessionLocator, SessionOperationId, SessionWorkflowUnavailable,
-    runtime_error, validate_compaction_operation_id, validate_compaction_publication,
-    validate_compaction_source,
+    AbandonCompactionOutcome, AbandonCompactionRequest, AgentSessions, AgentSessionsError,
+    AgentSessionsErrorKind, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
+    DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
+    RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest, RecoverSessionOutcome,
+    RecoverSessionRequest, RuntimeLifecycle, RuntimeWorkingRoot, SessionLocator,
+    SessionOperationId, SessionWorkflowUnavailable, runtime_error,
+    validate_compaction_operation_id, validate_compaction_publication, validate_compaction_source,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use {
@@ -243,55 +241,6 @@ impl AgentSessions {
             }
             DurableCompactionRecoveryOutcome::RecoveryRequired(address) => {
                 AbandonCompactionOutcome::RecoveryRequired {
-                    operation_id,
-                    recovery: self
-                        .load_recovery_required(SessionLocator::from_durable(address))
-                        .await?,
-                }
-            }
-        })
-    }
-
-    /// Finalizes one exact recovery-only Code Cell without evaluating source,
-    /// redispatching a nested child, or emitting another root turn result.
-    /// Exact repetition returns the first committed target.
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, identity, ownership, integrity, or backend failure.
-    pub async fn abandon_code_cell(
-        &self,
-        request: AbandonCodeCellRequest,
-    ) -> Result<AbandonCodeCellOutcome, AgentSessionsError> {
-        let AbandonCodeCellRequest {
-            operation_id,
-            locator,
-        } = request;
-        let request =
-            DurableCodeCellAbandonmentRequest::new(operation_id.as_str(), locator.durable())
-                .map_err(|error| runtime_error(&error))?;
-        let outcome = self
-            .runtime
-            .abandon_code_cell(request)
-            .await
-            .map_err(|error| runtime_error(&error))?;
-        Ok(match outcome {
-            DurableCodeCellAbandonmentOutcome::NotRequired(source) => {
-                AbandonCodeCellOutcome::NotRequired {
-                    operation_id,
-                    source: validate_compaction_source(locator, source)?,
-                }
-            }
-            DurableCodeCellAbandonmentOutcome::Finalized { source, target } => {
-                let (source, target) = validate_compaction_publication(locator, source, target)?;
-                AbandonCodeCellOutcome::Finalized {
-                    operation_id,
-                    source,
-                    target,
-                }
-            }
-            DurableCodeCellAbandonmentOutcome::RecoveryRequired(address) => {
-                AbandonCodeCellOutcome::RecoveryRequired {
                     operation_id,
                     recovery: self
                         .load_recovery_required(SessionLocator::from_durable(address))

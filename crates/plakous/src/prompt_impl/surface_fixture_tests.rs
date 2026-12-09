@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use crate::composition::standard_coding_packs_in_memory;
+use crate::coding::standard_coding_packs_in_memory;
 use plakous_model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ToolConcurrency,
     ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
@@ -104,7 +104,7 @@ pub(crate) fn surface(presentation: CodingPresentation, names: &[&str]) -> Compi
             .register(registration(name.as_str()))
             .expect("fixture extension registers");
     }
-    compile(&packs, presentation, builder, target(), None).expect("fixture surface")
+    compile(&packs, presentation, builder, target()).expect("fixture surface")
 }
 
 /// The contributions `compile` earns for the given fake extensions.

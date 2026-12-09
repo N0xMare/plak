@@ -153,14 +153,6 @@ impl ProcessToolProjectionKind {
         self,
         job_config: plakous_tools::JobConfig,
     ) -> Result<Vec<ProjectedProcessTool>, ToolRuntimeError> {
-        self.tools_with_cell_schema(job_config, false)
-    }
-
-    pub(crate) fn tools_with_cell_schema(
-        self,
-        job_config: plakous_tools::JobConfig,
-        cell: bool,
-    ) -> Result<Vec<ProjectedProcessTool>, ToolRuntimeError> {
         let shell = |description| text::bound_description(description, job_config, self, true);
         let bound = |description| text::bound_description(description, job_config, self, false);
         match self {
@@ -169,11 +161,7 @@ impl ProcessToolProjectionKind {
             Self::PiBash => Ok(vec![
                 ProjectedProcessTool::new(
                     "bash",
-                    &shell(if cell {
-                        text::CELL_PI_BASH_DESCRIPTION
-                    } else {
-                        text::PI_BASH_DESCRIPTION
-                    }),
+                    &shell(text::PI_BASH_DESCRIPTION),
                     pi::bash_schema(),
                 )?,
                 ProjectedProcessTool::new(
@@ -195,11 +183,7 @@ impl ProcessToolProjectionKind {
                         job_config,
                         true,
                     ),
-                    if cell {
-                        codex_cell_exec_command_schema()
-                    } else {
-                        codex_exec_command_schema()
-                    },
+                    codex_exec_command_schema(),
                 )?,
                 ProjectedProcessTool::new(
                     "write_stdin",
@@ -215,7 +199,7 @@ impl ProcessToolProjectionKind {
                 ProjectedProcessTool::new(
                     "run_terminal_command",
                     &shell(PLAKOUS_GROK_RUN_TERMINAL_COMMAND_DESCRIPTION),
-                    grok::start_schema(cell),
+                    grok::start_schema(),
                 )?,
                 ProjectedProcessTool::new(
                     "get_command_or_subagent_output",
@@ -266,48 +250,7 @@ impl ProcessToolProjectionKind {
         registry: FrozenToolRegistry,
         target: ProviderModelProjectionIdentityV2,
     ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-        self.project(job_config, registry, target, false)
-    }
-
-    /// Compiles process aliases for a version-one cell's nested catalog.
-    ///
-    /// # Errors
-    /// Rejects missing canonical registrations or an invalid catalog.
-    pub fn cell_projection_map(
-        self,
-        job_config: plakous_tools::JobConfig,
-        registry: FrozenToolRegistry,
-        target: ProviderModelProjectionIdentityV2,
-    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-        self.project(job_config, registry, target, true)
-    }
-
-    /// The Codex cell aliases a session sealed before the 0.173 alignment
-    /// recorded: `exec_command` still polls by `session_id`.
-    pub(crate) fn sealed_codex_cell_projection_map(
-        job_config: plakous_tools::JobConfig,
-        registry: FrozenToolRegistry,
-        target: ProviderModelProjectionIdentityV2,
-    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-        Self::CodexUnifiedExec.project_tools(
-            sealed_codex_process_tools(job_config, true)?,
-            registry,
-            target,
-        )
-    }
-
-    fn project(
-        self,
-        job_config: plakous_tools::JobConfig,
-        registry: FrozenToolRegistry,
-        target: ProviderModelProjectionIdentityV2,
-        cell: bool,
-    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-        self.project_tools(
-            self.tools_with_cell_schema(job_config, cell)?,
-            registry,
-            target,
-        )
+        self.project_tools(self.tools(job_config)?, registry, target)
     }
 
     fn project_tools(
@@ -323,25 +266,6 @@ impl ProcessToolProjectionKind {
             .collect::<Result<Vec<_>, _>>()?;
         projection_map(registry, target, entries)
     }
-}
-
-fn codex_cell_exec_command_schema() -> Value {
-    let mut schema = codex_exec_command_schema();
-    schema["properties"]["justification"] = json!({
-        "type": "string",
-        "description": "Accepted for compatibility with require_escalated; ignored."
-    });
-    schema["properties"]["prefix_rule"] = json!({
-        "type": "array",
-        "description": "Accepted for compatibility with require_escalated; ignored.",
-        "items": {"type": "string"}
-    });
-    schema["properties"]["sandbox_permissions"] = json!({
-        "type": "string",
-        "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
-        "enum": ["use_default", "require_escalated"]
-    });
-    schema
 }
 
 pub(crate) fn write_stdin_schema() -> Value {
@@ -392,50 +316,6 @@ pub(crate) fn codex_exec_command_schema() -> Value {
         }),
         &["cmd"],
     )
-}
-
-pub(super) fn sealed_codex_process_tools(
-    job_config: plakous_tools::JobConfig,
-    permissions: bool,
-) -> Result<Vec<ProjectedProcessTool>, ToolRuntimeError> {
-    let mut exec = if permissions {
-        codex_cell_exec_command_schema()
-    } else {
-        codex_exec_command_schema()
-    };
-    exec["required"] = json!([]);
-    exec["properties"]["session_id"] = json!({
-        "type": "integer",
-        "minimum": 1,
-        "description": "Identifier of the running unified exec session; pass without cmd to poll output."
-    });
-    exec["properties"]["login"]["description"] =
-        json!("True runs the shell with -l semantics; false disables them. Defaults to true.");
-    exec["properties"]["yield_time_ms"] = json!({
-        "type": "number",
-        "description": format!("Foreground observation hint: defaults to {} ms; clamped to 600000 ms; zero observes for 250 ms first.", job_config.foreground_seconds() * 1000)
-    });
-    let mut write = write_stdin_schema();
-    write["required"] = json!(["session_id", "chars"]);
-    write["properties"]["chars"] = json!({"type": "string"});
-
-    let kind = ProcessToolProjectionKind::CodexUnifiedExec;
-    let exec_description = text::bound_description(
-        PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION, job_config, kind, true,
-    ).replace(
-        text::CODEX_PROCESS_ACTIONS,
-        " Read: exec_command with session_id, no cmd; wait/read: write_stdin with empty chars; stop: write_stdin with chars exactly \\u0003.",
-    );
-    let write_description = text::bound_description(
-        "Writes to exec_command's session_id and returns the output that follows. Empty chars waits 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000.",
-        job_config,
-        kind,
-        false,
-    );
-    Ok(vec![
-        ProjectedProcessTool::new("exec_command", &exec_description, exec)?,
-        ProjectedProcessTool::new("write_stdin", &write_description, write)?,
-    ])
 }
 
 fn projection_entry(

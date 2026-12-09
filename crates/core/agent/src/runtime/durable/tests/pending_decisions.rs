@@ -576,7 +576,7 @@ fn v2_direct_builder(
         &plakous_tools::ExecutionBackendDescriptor::local_runner(),
         Vec::new(),
     )?;
-    let target = composition_projection_target(&configured, &descriptor)?;
+    let target = projection_target_for(&configured, &descriptor)?;
     let projection = presentation.projection_map(
         plakous_tools::JobConfig::default(),
         registry.clone(),
@@ -602,8 +602,8 @@ fn v2_direct_builder(
 async fn pending_v2_custom_patch_reopens_and_executes_without_provider_replay() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let registry = lineage_registry()?;
-    let descriptor = neutral_composition_test_descriptor()?;
+    let registry = coding_registry()?;
+    let descriptor = standard_image_test_descriptor()?;
     let authority = artifact_authority(&descriptor, 1)?;
     let patch = "*** Begin Patch\n*** Add File: restored.txt\n+restored λ\n*** End Patch";
     let model = Arc::new(
@@ -751,8 +751,8 @@ async fn maximum_read_pages_raise_commit_and_reopen_on_every_direct_read_present
         std::fs::write(directory.path().join("bulk.txt"), &bulk)?;
         std::fs::write(directory.path().join("escaped.txt"), &escaped)?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-        let registry = lineage_registry()?;
-        let descriptor = neutral_composition_test_descriptor()?;
+        let registry = coding_registry()?;
+        let descriptor = standard_image_test_descriptor()?;
         let authority = artifact_authority(&descriptor, 1)?;
         let read = |file: &str| {
             serde_json::json!({ path_key: file, "offset": 1, "limit": 2_000 }).to_string()
@@ -863,7 +863,7 @@ fn pending_custom_patch_refuses_stale_encoded_argument_binding_before_effect() -
         ".",
         ExecutionEnvironmentConfig::default(),
     )?);
-    let registry = lineage_registry()?;
+    let registry = coding_registry()?;
     let configuration = serde_json::from_value(serde_json::to_value(Digest::sha256(
         DigestDomain::EffectiveProviderConfiguration,
         5,

@@ -20,7 +20,6 @@ pub(super) use rehydrate::runtime_revalidation_witness;
 pub(super) use rehydrate::terminal_record_at_checkpoint;
 pub(super) use rehydrate::terminal_record_for_command;
 
-use crate::local_composition::LocalCompositionConstruction;
 use crate::runtime::build::stable_runtime_environment_component;
 use crate::runtime::config::{AgentConfig, RUNTIME_COMPONENT_CODEC_REVISION};
 use crate::runtime::control::{actor_command_effect, control_error_from_durable};

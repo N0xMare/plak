@@ -5,18 +5,16 @@ Plakous is an embeddable single-agent library. The Plak host, `plak-gateway` and
 Use Rust **1.100.0** or later and edition **2024**. Supported platforms are Linux
 x86_64 musl and Apple Silicon macOS.
 
-## Four explicit choices
+## Three explicit choices
 
-Choose your model, tool presentation, evaluator and session backend explicitly.
-They are separate inputs, not arbitrary independent combinations: admission
-refuses unsupported combinations without switching routes or interpreters.
+Choose your model, tool presentation and session backend explicitly. They are
+separate inputs, not arbitrary independent combinations: admission refuses
+unsupported combinations without switching routes.
 
-- A Custom `LanguageModel` can expose tools directly without an evaluator.
-- Native Codex Code Mode requires an enrolled Codex/OpenAI target. A Custom
-  descriptor cannot gain enrollment by copying Codex protocol or model names.
-- A Custom model can use `ProductJavaScriptV1` with the neutral
-  `CodingPresentation::Pi` vocabulary and its own extension evidence. This is
-  consumer-owned composition, not a provider-native claim.
+- A Custom `LanguageModel` exposes its tools directly. Every agent tool call
+  is a Direct call.
+- A Custom descriptor cannot gain native enrollment by copying a provider's
+  protocol or model names.
 - SQLite sessions can be released and reopened; mutating tools require a
   required-durability backend, not merely the `sessions-sqlite` feature.
 
@@ -29,18 +27,16 @@ need `store`, which includes the SQLite engine on native targets.
 | Feature | Adds |
 | --- | --- |
 | `codemode` | `plakous::codemode`: the in-process djs (JavaScript/TypeScript) and micro-monty (Python) engines with bounded memory, fuel and recursion and durable suspend/resume; pure Rust, also builds for `wasm32-unknown-unknown` |
-| `composition` | Code Mode and JavaScript PTC on the in-process engines; implies `codemode`; no credentials or HTTP |
-| `composition-python` | Python PTC and the typed Python SDK; implies `composition` |
 | `store` | `plakous::sessions` with `SessionBackend::memory` (`:memory:` SQLite) and `SessionBackend::sqlite` |
 | `sessions-sqlite` | Alias of `store` |
 | `sessions-wasm-sql` | wasm32 only: `SessionBackend::open_wasm_sql` over a Durable Object's SQL storage; implies `store` |
 | `anthropic`, `openrouter` | Provider integrations and explicit credential/model inputs |
 | `openai`, `xai` | Provider integration exports; the native `OpenAiLanguageModel`/`XaiLanguageModel` additionally require `codex`/`grok`, respectively |
 | `auth` | Credential store, OAuth, pins and account binding; API exports remain explicit |
-| `codex`, `grok`, `claude` | Independent native subscription admission/authentication; evaluator and API re-export selection remain explicit |
+| `codex`, `grok`, `claude` | Independent native subscription admission/authentication; API re-export selection remains explicit |
 | `mcp` | MCP client integration |
 | `web-fetch` | Local page fetching |
-| `full` | All of these features, including Python and subscription dependencies |
+| `full` | All of these features, including the engines and subscription dependencies |
 
 The always-on `application::run_once_until_signal` takes your cancellation
 future. It does not install Ctrl-C handling, open browsers or read terminal
@@ -59,7 +55,7 @@ edition = "2024"
 rust-version = "1.100.0"
 
 [dependencies]
-plakous = { version = "0.0.5", features = ["composition", "sessions-sqlite"] }
+plakous = { version = "0.0.5", features = ["sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v4"] }
@@ -73,13 +69,10 @@ To build from a matching source checkout, replace `version = "0.0.5"` with
 Select `openrouter` as well for `provider_direct`. These utility dependencies
 belong to the examples, not the facade's API. Keep a downstream `Cargo.lock`,
 fetch its closure, then use `--locked --offline` for reproducible offline runs.
-The manifest plus lockfile in `tests/fixtures/js-embedder-consumer` additionally
-pins the JavaScript-only API's external nameability; it is a compile fixture,
-not a second runnable agent implementation.
 
-No facade feature selection needs a `[patch]` table, including those that reach
-the Python evaluator. The evaluators are linked into your program in process;
-there is no evaluator executable to build, ship or locate.
+No facade feature selection needs a `[patch]` table, including `codemode`. The
+engines are linked into your program in process; there is no evaluator
+executable to build, ship or locate.
 
 ## Examples
 
@@ -110,133 +103,28 @@ For a portable runtime, see the Cloudflare host in
 
 ## Pick a presentation
 
-Compile the desired presentation, convert its typed descriptor into
-`plakous::tools::CellDescriptor`, and select it with the single profile constructor:
+Expose your tools directly. Put your frozen registry's selected definitions
+into `ProviderBehaviorConfiguration.tools` as local `ConfiguredTool` entries
+with `tool_mode: ToolPresentationMode::Direct`; registering an executor alone
+does not expose it. `direct_custom_tool` shows this, together with streamed
+turn events and a reopen from a persisted locator string.
 
-```rust,ignore
-let descriptor: plakous::tools::CellDescriptor = compiled.into();
-let profile = plakous::agent::LocalCompositionProfile::cell(&descriptor)?;
-```
+The agent has no programmatic-composition mode. Sessions an earlier release
+recorded with a local-composition tool mode or cell still read, but reopening
+one returns an incompatible-session error; nothing is dispatched or migrated.
 
-The descriptor selects the exact engine contract; supply the matching
-in-process JavaScript or Python engine artifact. Product JavaScript and Python require
-`ProductExtensionEvidence::cell` and the coding presentation kind. Native
-Codex profiles forbid product extension evidence. Python has no separate
-component identities: its receipt binds the complete descriptor and its exact
-outer/nested projections, just as JavaScript does.
-
-Use Direct for the smallest Custom-tool integration. Put your frozen registry's
-selected definitions into `ProviderBehaviorConfiguration.tools` as local
-`ConfiguredTool` entries; registering an executor alone does not expose it.
-`direct_custom_tool` shows this, together with streamed turn events and a
-reopen from a persisted locator string.
-
-For enrolled Codex/OpenAI Code Mode, `CodexMinimalLocalCodeModeV1` exposes
-`exec`/`wait` over a minimal nested coding catalog. Use
-`CodexNativeLocalCodeModeV1` only when you need the exact seven-tool reference.
-Custom models instead select `ProductJavaScriptCompositionV1` (`exec_js` and
-`wait_js`), compile the Pi nested vocabulary, and attach independent
-`ProductExtensionEvidence` with caller issuer and qualification-candidate
-identities. Such a receipt is self-attestation, not successful live qualification.
-`PythonPtcV1` is the explicit Python alternative on the micro-monty engine,
-using the `composition-python` feature. Attach at most one profile/engine; there is no
-language switching or fallback.
-
-Select the profile from its compiled descriptor, then take the engine artifact
-from `LocalCompositionEngineArtifact::javascript_v1()` or `python_v1()`; neither
-takes a path. For either product-owned profile, derive the receipt with
-`ProductExtensionEvidence::cell(&profile, &artifact, issuer, qualification,
-&configuration)`; its limits come from the profile. Close the binding with
-`LocalCompositionAttachment::builder(profile)`, supplying the artifact,
-product evidence and coding presentation kind, and pass it to
-`attach_local_composition(builder, Some(attachment))`. Native Codex profiles
-use that same builder and attach path but forbid product evidence.
-
-The attached session runs its cells on one evaluator thread inside your
-process. The engines bound memory, fuel and recursion and capture stdout and
-stderr, but they give no OS isolation from your process: use a container or
-VM for that boundary. A session recorded by an earlier out-of-process
-evaluator worker is refused on reopen as an incompatible session ("recorded …
-evaluator engine contract changed; no inference was dispatched"); it is not
-migrated.
+## Run code cells yourself
 
 Hosts that drive cells themselves can use `plakous::codemode` directly (the
-`codemode` feature). A cell waiting on `call_tool(name, args)` can be
-suspended to bytes as a `SuspendedCell`, dropped, and later restored and
-resumed with the tool results, for example in a Durable Object across
-hibernation. Python suspends on a single synchronous call and on
-`await`/`asyncio.gather` batches.
-
-## Typed Python SDK
-
-The SDK is an explicit embedding choice through `composition-python`. It uses the
-same in-process micro-monty engine, but exposes only `run_py` and starts each cell
-with fresh globals. Select it on a Direct-capable route. The Plak host does
-not offer it: hosted lines use the `direct` composition only.
-
-Register the coding packs and SDK extensions with the same process service:
-
-```rust,ignore
-use std::sync::Arc;
-use plakous::tools::{
-    InMemoryPlanState, ProcessSessionTools, PythonHarnessSdkV1,
-    ToolRegistryBuilder, register_packs, standard_coding_packs,
-};
-
-let process = Arc::new(ProcessSessionTools::posix_sh()?);
-let mut registry = ToolRegistryBuilder::default();
-register_packs(
-    &standard_coding_packs(Arc::new(InMemoryPlanState::new()), process.clone()),
-    &mut registry,
-)?;
-PythonHarnessSdkV1::register_into(&mut registry, process)?;
-let registry = registry.freeze();
-let sdk = PythonHarnessSdkV1::compile(job_config, registry.clone(), target)?;
-let profile = LocalCompositionProfile::cell(&(&sdk).into())?;
-let artifact = LocalCompositionEngineArtifact::python_v1()?;
-let receipt = ProductExtensionEvidence::cell(
-    &profile, &artifact, issuer, qualification, &configuration,
-)?;
-let attachment = LocalCompositionAttachment::builder(profile)
-    .engine_artifact(artifact)
-    .product_extension_evidence(receipt)
-    .build()?;
-let builder = attach_local_composition(builder, Some(attachment))?;
-```
-
-Here `target` is the exact projection identity for your compiled provider
-configuration; expose the `run_py` marker as a local ordinary function. Attach
-the matching SDK outer projection, not a Direct coding menu. The SDK needs no
-coding-presentation kind. Mutations require an explicitly permitting tool
-policy and a required-durability backend, such as `SessionBackend::sqlite`.
-
-SDK code awaits `ctx.read/list/grep`, `fs.apply([fs.Write(...), ...])`,
-`proc.run/shell/start/poll/stdin/cancel/join`, `plan.update` and
-`state.get/put/list/drop`. For example:
-
-```python
-files = await asyncio.gather(ctx.read("a.txt"), ctx.read("b.txt"))
-await fs.apply([fs.Write("combined.txt", files[0].text + files[1].text,
-                        expect="absent")])
-await state.put("last_files", [file.path for file in files])
-print(await state.get("last_files"))
-```
-
-Use keyword arguments or one argument dictionary. `help(tool)` prints the
-typed signature; there is no pre-run type checker. Named state survives exact reopen and
-publishes only with a successful presented terminal; globals do not survive.
-Invalid state keys/values raise `ValueError`, capacity refusals raise
-`OverflowError`, and nested tool failures raise `ToolError`. Values are bounded
-by their encoded representation (1 MiB per result, 16 MiB per cell); the
-foreground budget is 300 seconds. There is no wait tool: use `proc.start` for
-long jobs. Processes have the user's full authority and are not sandboxed.
-The library has no tree
-or root/child distinction; an embedder can attach the SDK to any isolated
-single agent with the required fixed catalog and authority. Output over
-16 KiB carries a `Ref` that `ctx.read` can page when available;
-references evict oldest-first. Export v14 carries the committed named values;
-v13 imports retain them and v12 and older are refused. Oversized puts are refused before storing a value
-that could not be read back within the per-result quota.
+`codemode` feature). A cell runs JavaScript or TypeScript on djs, or Python on
+micro-monty, in your process. The engines bound memory, fuel and recursion and
+capture stdout and stderr, but they give no OS isolation from your process:
+use a container or VM for that boundary. A cell waiting on
+`call_tool(name, args)` can be suspended to bytes as a `SuspendedCell`,
+dropped, and later restored and resumed with the tool results, for example in
+a Durable Object across hibernation. Python suspends on a single synchronous
+call and on `await`/`asyncio.gather` batches. Your host answers each tool call;
+the cell never receives credentials, stores or executors.
 
 ## Construction
 
@@ -267,9 +155,8 @@ Use `retrieval_port()` and `image_gen_port()` for its bound side requests.
 `plakous::construction` computes facts the library already owns:
 `CustomProviderConfigurationRequest` derives descriptor selection fields;
 `bind_custom_model_authority` binds authority after the context contract is
-sealed; `provider_model_projection_identity` derives a projection target; and
-`compile_local_composition_plan` compiles the no-Direct-exposure harness plan
-for an attached evaluator. You still supply your own issuer identities, policy
+sealed; and `provider_model_projection_identity` derives a projection target.
+You still supply your own issuer identities, policy
 and evidence. Conflicting inputs are refused, not repaired.
 
 ## Durability and lifecycle

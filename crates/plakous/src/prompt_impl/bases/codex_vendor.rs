@@ -1,8 +1,8 @@
 //! The reviewed Codex base-instruction sections, read from the vendor snapshot.
 //!
 //! `vendor/codex-prompt` holds contiguous line ranges of the OpenAI Codex
-//! base instructions at the revision `crates/plakous/vendor/codex-code-mode-protocol` already
-//! pins, copied with no edit inside a range. Its `PROVENANCE.md` records the
+//! base instructions at one reviewed upstream revision, copied with no edit
+//! inside a range. Its `PROVENANCE.md` records the
 //! upstream paths, the ranges, and both digest columns.
 //!
 //! This module is the only place those bytes enter the crate. It joins the

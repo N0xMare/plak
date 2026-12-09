@@ -164,10 +164,6 @@ fn model_evidence_error(error: io::Error) -> ModelError {
     )
 }
 
-/// The two Code Mode outer marker names (`composition_markers.rs`).
-const CODE_MODE_EXEC_NAME: &str = "exec";
-const CODE_MODE_WAIT_NAME: &str = "wait";
-
 struct LoopbackEffect {
     controller: BoundaryController,
     /// When set, the effect reports a bounded execution failure instead of a

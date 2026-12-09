@@ -1,8 +1,8 @@
 use super::{
     AgentError, AgentErrorKind, CompiledProviderConfiguration, Digest, DigestDomain,
-    FrozenToolRegistry, HarnessProfileSpec, LanguageModel, LocalCompositionConstruction,
-    ReconstructiveComponent, ResolvedContextSourceFact, ResolvedHarnessPlan, RuntimeComponentKind,
-    ToolRuntime, WorkspacePolicy, profile_construction_error, runtime_component,
+    FrozenToolRegistry, HarnessProfileSpec, LanguageModel, ReconstructiveComponent,
+    ResolvedContextSourceFact, ResolvedHarnessPlan, RuntimeComponentKind, ToolRuntime,
+    WorkspacePolicy, profile_construction_error, runtime_component,
 };
 use plakous_tools::ExecutionBackendDescriptor;
 
@@ -10,6 +10,10 @@ use plakous_tools::ExecutionBackendDescriptor;
 mod tests;
 
 const JOB_CONFIG_ENVIRONMENT_TAG: &[u8] = b"\0plakous-agent/job-limits-v1\0";
+
+// v0.0.5 inserted a local-composition attachment between the workspace facts
+// and the job limits; no build writes it now.
+const COMPOSITION_ENVIRONMENT_TAG: &[u8] = b"\0plakous-agent/local-composition-attachment-v2\0";
 
 // v2: the runner follows the operating system.
 const WORKSPACE_ENVIRONMENT_TAG: &[u8] = b"plakous-agent/workspace-environment-v2\0";
@@ -89,133 +93,20 @@ pub fn compile_explicit_runtime_profile(
 pub(in crate::runtime) fn stable_runtime_environment_component(
     workspace: &WorkspacePolicy,
     backend: &ExecutionBackendDescriptor,
-    local_composition: Option<&LocalCompositionConstruction>,
-    provider_configuration: &CompiledProviderConfiguration,
     job_config: plakous_tools::JobConfig,
 ) -> Result<ReconstructiveComponent, AgentError> {
     let mut bytes = stable_workspace_environment_bytes(workspace, backend)?;
-    let Some(local_composition) = local_composition else {
-        append_job_config(&mut bytes, job_config);
-        return runtime_component(RuntimeComponentKind::ExecutionEnvironment, bytes);
-    };
-    bytes.extend_from_slice(b"\0plakous-agent/local-composition-attachment-v2\0");
-    for identity in [
-        local_composition.attachment.profile,
-        local_composition.attachment.artifact,
-        local_composition.attachment.binding,
-        local_composition.attachment.engine_contract,
-        local_composition.descriptor.identity,
-        local_composition.descriptor.outer_projection.digest(),
-        local_composition.descriptor.nested_projection.digest(),
-        provider_configuration.selected_identity().digest(),
-        provider_configuration.effective_identity().digest(),
-    ] {
-        bytes.extend_from_slice(&identity.identity_bytes());
-    }
-    bytes.extend_from_slice(
-        &local_composition
-            .integration
-            .max_yield_time_ms()
-            .to_be_bytes(),
-    );
-    bytes.extend_from_slice(
-        &u64::try_from(local_composition.integration.max_output_tokens())
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::InvalidInput,
-                    "local composition output limit exceeds the runtime bound",
-                )
-            })?
-            .to_be_bytes(),
-    );
-    let host = local_composition.integration.environment_identity();
-    bytes.extend_from_slice(
-        &u64::try_from(host.len())
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::InvalidInput,
-                    "local composition host identity exceeds the runtime bound",
-                )
-            })?
-            .to_be_bytes(),
-    );
-    bytes.extend_from_slice(&host);
     append_job_config(&mut bytes, job_config);
     runtime_component(RuntimeComponentKind::ExecutionEnvironment, bytes)
 }
 
-pub(crate) fn stored_composition_artifact(
-    mut bytes: &[u8],
-) -> Result<Option<crate::facade_support::StoredCompositionArtifact>, AgentError> {
-    fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
-        let value = bytes.get(..len)?;
-        *bytes = &bytes[len..];
-        Some(value)
-    }
-    fn framed<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
-        let len = u64::from_be_bytes(take(bytes, 8)?.try_into().ok()?);
-        take(bytes, usize::try_from(len).ok()?)
-    }
-    fn digest(bytes: &mut &[u8]) -> Option<Vec<u8>> {
-        let original = *bytes;
-        framed(bytes)?;
-        framed(bytes)?;
-        take(bytes, 36)?;
-        Some(original[..original.len() - bytes.len()].to_vec())
-    }
-    let invalid = || {
-        AgentError::new(
-            AgentErrorKind::IncompatibleSession,
-            "stored composition environment is invalid",
-        )
-    };
-    if take(&mut bytes, WORKSPACE_ENVIRONMENT_TAG.len()) != Some(WORKSPACE_ENVIRONMENT_TAG) {
-        return Err(invalid());
-    }
-    for _ in ["operating system", "runner"] {
-        let end = bytes
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or_else(invalid)?;
-        take(&mut bytes, end + 1).ok_or_else(invalid)?;
-    }
-    let policy = b"host-path-policy-only\0";
-    if take(&mut bytes, policy.len()) != Some(policy.as_slice()) {
-        return Err(invalid());
-    }
-    framed(&mut bytes).ok_or_else(invalid)?;
-    framed(&mut bytes).ok_or_else(invalid)?;
-    if bytes.starts_with(JOB_CONFIG_ENVIRONMENT_TAG) {
-        if bytes.len() != JOB_CONFIG_ENVIRONMENT_TAG.len() + 16 {
-            return Err(invalid());
-        }
-        stored_job_config(bytes)?;
-        return Ok(None);
-    }
-    let tag = b"\0plakous-agent/local-composition-attachment-v2\0";
-    if take(&mut bytes, tag.len()) != Some(tag.as_slice()) {
-        return Err(invalid());
-    }
-    let profile_identity = digest(&mut bytes).ok_or_else(invalid)?;
-    let artifact_identity = digest(&mut bytes).ok_or_else(invalid)?;
-    let binding_identity = digest(&mut bytes).ok_or_else(invalid)?;
-    let engine_contract_identity = digest(&mut bytes).ok_or_else(invalid)?;
-    for _ in 0..5 {
-        digest(&mut bytes).ok_or_else(invalid)?;
-    }
-    take(&mut bytes, 16).ok_or_else(invalid)?; // presentation limits
-    let host = framed(&mut bytes).ok_or_else(invalid)?.to_vec();
-    if bytes.len() != JOB_CONFIG_ENVIRONMENT_TAG.len() + 16 {
-        return Err(invalid());
-    }
-    stored_job_config(bytes)?;
-    Ok(Some(crate::facade_support::StoredCompositionArtifact {
-        profile_identity,
-        artifact_identity,
-        binding_identity,
-        engine_contract_identity,
-        host,
-    }))
+/// Whether recorded environment bytes carry the retired local-composition
+/// attachment suffix. Workspace paths hold no NUL, so the tag cannot occur
+/// anywhere else.
+pub(crate) fn environment_has_composition(bytes: &[u8]) -> bool {
+    bytes
+        .windows(COMPOSITION_ENVIRONMENT_TAG.len())
+        .any(|window| window == COMPOSITION_ENVIRONMENT_TAG)
 }
 
 fn append_job_config(bytes: &mut Vec<u8>, config: plakous_tools::JobConfig) {

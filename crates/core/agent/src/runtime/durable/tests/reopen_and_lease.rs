@@ -170,7 +170,6 @@ fn revalidation_witness_for(
         &tools,
         &presentation,
         builder.workspace.as_ref(),
-        builder.local_composition.as_ref(),
         admission.fact,
         builder.clock.now(),
     )

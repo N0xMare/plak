@@ -135,7 +135,6 @@ classes and directory policy.
 | `plak-runner` | `bin/plak-runner` | `bin` | The standalone runner binary over `plakd-runner`: `serve`, `connect --stdio`/`--edge`, `allow`, `edge-key`, `ps`, `status`; links no provider or Code Mode crate |
 | `plak-gateway` | `bin/plak-gateway` | `bin` | The standalone credential gateway binary over `plakd-gateway`: `serve`, `init`, `status`, `check`, `doctor`, `caller`, `disable`, `enable`, `drain`, `audit`, and the account verbs `accounts`, `login`, `logout`, `refresh`, `key`, `remove`; accepts `plakd gateway`'s group word; links no runner or Code Mode crate |
 | `plakd-cloudflare` | `deploy/cloudflare/host` | `bin` | Preview hosted composition root: Worker and object entry points and platform adapters over `plakd-core`; no runtime, tree or wire logic of its own |
-| `plakous-codex-code-mode-protocol` | `crates/plakous/vendor/codex-code-mode-protocol` | `vendor` | Pinned Codex prompt and schema renderer |
 | `plakous-test-support` | `tests/support/plakous-test-support` | `test` | Shared offline fixtures |
 | `plakous-offline-crash-harness` | `tests/harnesses/offline-crash` | `test` | Offline crash and recovery driver |
 | `plakous-mcp-fake-server` | `tests/fixtures/mcp-fake-server` | `test` | Scripted stdio and Streamable HTTP server |
@@ -145,17 +144,6 @@ djs (JavaScript and TypeScript) and micro-monty (Python) git dependencies
 in process under `codemode`. The product ships `plakd`; runner machines may
 run the standalone `plak-runner`, and credential gateway machines the
 standalone `plak-gateway`, instead.
-
-The facade's private `composition::cell::codex_exec` consumes the reviewed vendor snapshot at
-`crates/plakous/vendor/codex-code-mode-protocol`, packaged as
-`plakous-codex-code-mode-protocol` (upstream `codex-code-mode-protocol`, renamed),
-which carries only the description and schema-rendering closure Plakous calls,
-with its upstream identity and license recorded in its `PROVENANCE.md`. It is
-the one member of the `vendor` layer, with no internal dependencies, and keeps
-its upstream edition, rust-version, license and lints. Its independent
-manifest keeps the Apache license and NOTICE in the release inventory. The
-facade depends on it by path and exact version; no consumer needs a Codex
-`[patch]` table.
 
 ## Facade features
 
@@ -168,8 +156,6 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` โ€
 | `auth` | `plakous::auth` secret, credential-store, OAuth, pin, and account-binding foundations; enables no provider |
 | `web-fetch` | The independent plakd-run `fetch_url` HTTP tool and HTML-to-Markdown converter; enables no provider |
 | `codemode` | `plakous::codemode`: the in-process djs and micro-monty engines with bounded resources and durable suspend and resume; pure Rust, builds for `wasm32-unknown-unknown` |
-| `composition` | The local composition attachment seam in `plakous::agent` (`LocalCompositionAttachment`, `attach_local_composition`): Code Mode and JavaScript on the in-process engines. Implies `codemode`; reaches no credential, HTTP or subscription machinery |
-| `composition-python` | Explicitly admits Python PTC and Python SDK profiles on the same engines; implies `composition` |
 | `codex`, `grok`, `claude` | Each selects exactly its native subscription implementation, without a provider re-export or evaluator. Subscription vocabulary remains readable without any route |
 | `mcp` | The MCP client (Streamable HTTP over the portable `HttpTransport`, native stdio, and the tool pack) through `plakous::mcp`; it builds for `wasm32-unknown-unknown`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. It enables only `plakous-providers/transport` of the provider crate |
 | `gateway` | The credential gateway (chapter 01 ยง7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, and as they land the remote custodian and the relay server core. Implies `auth`; enables no provider and no JWT crypto. plakd always enables it |
@@ -180,9 +166,9 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` โ€
 | `sessions-wasm-sql` | The Durable Object SQLite `SessionStore` on wasm32 (`SessionBackend::open_wasm_sql`); implies `store`. Not in `full` |
 | `full` | All of the supported features above, plus the unsupported `gateway` and `runner` integrations |
 
-Evaluator capability and subscription authentication are separate choices. A
-Custom-model embedder that wants JavaScript or Python selects `composition` and links
-the in-process engines without shared auth or transport. No facade consumer needs a `[patch]` table.
+Evaluator capability and subscription authentication are separate choices. An
+embedder that wants JavaScript or Python selects `codemode` and links the
+in-process engines without shared auth or transport. No facade consumer needs a `[patch]` table.
 
 ## Persisted versions
 
@@ -223,6 +209,15 @@ epoch component at the last declared cut, separate from the writer epoch
 cuts. Running host upgrades stay within their current key. Migrate across
 keys offline, never by opening a foreign key as native session authority.
 Settled export and import is the portable carrier (chapter 02 ยง2.5.1).
+
+Sessions the retired local-composition stack wrote stay under the same key.
+Their checkpoints still decode and read, through decode-only composition
+vocabulary (tool modes, caller lineage, operation and obligation tags, feed
+kinds and evidence labels). Reopening one returns `IncompatibleSession`: a
+non-Direct tool mode, a composition marker in the tool registry, the
+attachment suffix in the execution environment, an interpreter observation,
+a Code Cell obligation or an unfinalized composition operation each refuse
+the reopen. Direct sessions reopen unchanged.
 
 The first exception is the session export document. A build MUST import
 export documents of its own version and of the immediately previous version;

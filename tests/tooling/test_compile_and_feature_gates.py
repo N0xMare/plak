@@ -215,7 +215,7 @@ class FacadeProfileTests(unittest.TestCase):
             [
                 base + tail,
                 base + ["--features", "full"] + tail,
-                base + ["--features", "composition"] + tail,
+                base + ["--features", "codemode"] + tail,
                 base + ["--features", "claude"] + tail,
                 base + ["--features", "openai"] + tail,
                 base + ["--features", "openai-compat"] + tail,
@@ -255,7 +255,7 @@ class FacadeProfileTests(unittest.TestCase):
             [
                 "plakous [none]: cargo check failed",
                 "plakous [full]: cargo check reported 1 warning(s)",
-                "plakous [composition]: cargo check failed",
+                "plakous [codemode]: cargo check failed",
             ],
         )
         self.assertIn("error[E0433]: x", stderr)
@@ -519,7 +519,7 @@ class PublicCompileGateTests(unittest.TestCase):
                     for _, command in compile_gate.LOCK_PREFLIGHT
                 ],
             )
-            self.assertEqual(len(commands), 6)
+            self.assertEqual(len(commands), 5)
 
     def test_fetch_failure_stops_before_other_fixtures(self):
         with (
@@ -667,7 +667,7 @@ class PublicCompileGateTests(unittest.TestCase):
             sorted(label for labels, _ in batches for label in labels),
             sorted(label for label, _ in pins),
         )
-        self.assertEqual(len(batches), len(pins) - 7)
+        self.assertEqual(len(batches), len(pins) - 6)
         self.assertIn(
             (
                 ('positive-example-build-mcp-tools', 'positive-example-run-mcp-tools'),
@@ -898,7 +898,7 @@ class FeatureGateTests(unittest.TestCase):
             False,
             manifests,
         )
-        self.assertIn("plakous-codex-code-mode-protocol", closure)
+        self.assertIn("plakous-providers", closure)
         self.assertNotIn("plakd-compose-protocol", closure)
 
     def test_feature_profiles_are_per_package_and_capped(self) -> None:

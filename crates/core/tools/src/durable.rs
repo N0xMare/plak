@@ -270,29 +270,6 @@ impl ToolExecutorBindingsBuilder {
     }
 }
 
-fn exact_composition_marker_registrations() -> Result<Vec<RegistrationWireV1>, ToolDescriptorError>
-{
-    let mut registrations = Vec::new();
-    // The durable identity of cell markers lives in `composition_markers`
-    // beside the rest of the descriptor vocabulary, so this authority never
-    // reaches the crates that compile the presentations they belong to.
-    for register in [
-        crate::composition_markers::register_codex_code_mode_markers_into,
-        crate::composition_markers::register_product_javascript_markers_into,
-        crate::composition_markers::register_python_ptc_markers_into,
-        crate::composition_markers::register_python_sdk_marker_into,
-    ] {
-        let mut registry = ToolRegistryBuilder::default();
-        register(&mut registry).map_err(invalid_runtime)?;
-        registrations.extend(
-            FrozenToolRegistryDescriptor::capture(&registry.freeze())?
-                .wire
-                .registrations,
-        );
-    }
-    Ok(registrations)
-}
-
 fn canonical_executor_authority(
     registration: &RegistrationWireV1,
 ) -> Result<(String, Digest), ToolDescriptorError> {
@@ -615,20 +592,22 @@ impl FrozenToolRegistryDescriptor {
             .map_err(|_| ToolDescriptorError::InvalidSemantics)
     }
 
-    /// Returns the exact canonical executor/capability authority while
-    /// excluding the closed set of driver-mediated composition markers.
-    ///
-    /// This permits an explicitly authorized target presentation to add or
-    /// remove its outer composition entrypoints without allowing canonical
-    /// tools, executor bindings, effects, validation bounds, or nesting
-    /// eligibility to drift.
+    /// Whether any registration binds a retired composition marker executor.
+    #[must_use]
+    pub fn holds_composition_marker(&self) -> bool {
+        self.wire.registrations.iter().any(|registration| {
+            crate::composition_markers::is_composition_marker_executor(&registration.executor_id)
+        })
+    }
+
+    /// Returns the exact canonical executor/capability authority.
     ///
     /// # Errors
     ///
-    /// Returns an error if the descriptor is invalid or cannot be bounded.
+    /// Returns an error if the descriptor is invalid, cannot be bounded, or
+    /// holds a retired composition marker.
     pub fn canonical_authority_identity(&self) -> Result<Digest, ToolDescriptorError> {
         self.validate()?;
-        let exact_markers = exact_composition_marker_registrations()?;
         let limits = serde_json::to_vec(&self.wire.limits)
             .map_err(|_| ToolDescriptorError::InvalidSemantics)?;
         let mut parts = vec![
@@ -637,17 +616,9 @@ impl FrozenToolRegistryDescriptor {
         ];
         let mut authorities = Vec::new();
         for registration in &self.wire.registrations {
-            if matches!(
-                registration.executor_id.as_str(),
-                crate::composition_markers::CODEX_NATIVE_CODE_MODE_DRIVER_MARKER_EXECUTOR_ID_V1
-                    | crate::composition_markers::PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1
-                    | crate::composition_markers::PYTHON_PTC_DRIVER_MARKER_EXECUTOR_ID_V1
-                    | crate::composition_markers::PYTHON_SDK_DRIVER_MARKER_EXECUTOR_ID_V1
-            ) {
-                if !exact_markers.contains(registration) {
-                    return Err(ToolDescriptorError::InvalidSemantics);
-                }
-                continue;
+            if crate::composition_markers::is_composition_marker_executor(&registration.executor_id)
+            {
+                return Err(ToolDescriptorError::InvalidSemantics);
             }
             let identity = &registration.identity;
             let (executor_id, executor_binding_identity) =

@@ -4,7 +4,7 @@ use crate::input::UserInput;
 use crate::runtime::compaction::CompactOrigin;
 use crate::runtime::continuation::runtime_component;
 use crate::runtime::control::{command_binding, command_canonical_bytes};
-use crate::runtime::driver::{Driver, EffectDecisionTombstone, ToolDispatchOrigin};
+use crate::runtime::driver::{Driver, EffectDecisionTombstone};
 use crate::runtime::durable::turn_recovery::observe_live_abandonment;
 use crate::runtime::terminal::{
     cancelled_error, insert_known_turn, queued_turn_machine, remove_known_turn,
@@ -66,18 +66,11 @@ impl Drop for DispatchPreemptGuard {
 impl Driver {
     pub(super) fn preempt_for_dispatch(
         &self,
-        origin: ToolDispatchOrigin,
     ) -> (
         watch::Receiver<plakous_tools::ToolPreempt>,
         Option<DispatchPreemptGuard>,
     ) {
-        let (preempt, guard) = match origin {
-            ToolDispatchOrigin::TopLevel => self.dispatch_preempt(),
-            ToolDispatchOrigin::NestedComposition => self.nested_notice_preempt(),
-            ToolDispatchOrigin::NestedForegroundWait => {
-                return (self.foreground_steer.subscribe(), None);
-            }
-        };
+        let (preempt, guard) = self.dispatch_preempt();
         (preempt, Some(guard))
     }
 
@@ -112,45 +105,6 @@ impl Driver {
         )
     }
 
-    pub(super) fn nested_notice_preempt(
-        &self,
-    ) -> (
-        watch::Receiver<plakous_tools::ToolPreempt>,
-        DispatchPreemptGuard,
-    ) {
-        let (sender, receiver) = watch::channel(
-            if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
-                plakous_tools::ToolPreempt::Notice(false)
-            } else {
-                plakous_tools::ToolPreempt::None
-            },
-        );
-        let mut dispatches = self
-            .nested_notice_preempts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        dispatches.retain(|sender| sender.receiver_count() != 0);
-        dispatches.push(sender.clone());
-        (
-            receiver,
-            DispatchPreemptGuard {
-                senders: Arc::clone(&self.nested_notice_preempts),
-                sender,
-            },
-        )
-    }
-
-    pub(super) fn preempt_nested_waits(&self) {
-        for sender in self
-            .nested_notice_preempts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
-            update_dispatch_preempt(sender, plakous_tools::ToolPreempt::Notice(false));
-        }
-    }
-
     pub(super) fn raise_tool_notice(&self, unread_mail: bool) {
         let current = *self.tool_preempt.borrow();
         if current != plakous_tools::ToolPreempt::Steer
@@ -158,32 +112,10 @@ impl Driver {
         {
             self.set_tool_preempt(plakous_tools::ToolPreempt::Notice(unread_mail));
         }
-        for sender in self
-            .nested_notice_preempts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
-            update_dispatch_preempt(sender, plakous_tools::ToolPreempt::Notice(unread_mail));
-        }
     }
 
     pub(super) fn set_tool_preempt(&self, preempt: plakous_tools::ToolPreempt) {
-        use plakous_tools::ToolPreempt;
-
         self.tool_preempt.send_replace(preempt);
-        let steer = if preempt == ToolPreempt::Steer {
-            ToolPreempt::Steer
-        } else {
-            ToolPreempt::None
-        };
-        self.foreground_steer.send_if_modified(|current| {
-            if *current == steer {
-                return false;
-            }
-            *current = steer;
-            true
-        });
         for sender in self
             .dispatch_preempts
             .lock()
@@ -693,7 +625,6 @@ impl Driver {
             operation_id,
         });
         self.set_tool_preempt(plakous_tools::ToolPreempt::Steer);
-        self.preempt_nested_waits();
         if let Some(root) = active {
             let _ = root.shared.events.publish(
                 EventContext::turn(turn_id),

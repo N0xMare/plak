@@ -119,80 +119,6 @@ async fn delayed_exact_dispatch_recovery_preserves_receipt_but_not_expired_autho
 }
 
 #[tokio::test(start_paused = true)]
-async fn evaluator_source_wait_rechecks_lease_before_heap_execution_and_joins() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let registry = neutral_composition_test_registry()?;
-    let descriptor = neutral_composition_test_descriptor()?;
-    let authority = artifact_authority(&descriptor, 1)?;
-    let model = Arc::new(
-        ArtifactModel::new(descriptor.clone(), authority.clone(), 0, 0xc0de_5100, false)
-            .with_scripted_tool_calls([
-                (0, "exec", serde_json::to_string("store bounded state")?),
-                (2, "exec", serde_json::to_string("load bounded state")?),
-            ]),
-    );
-    let composition_descriptor =
-        neutral_composition_for(&model, &descriptor, &authority, &registry)?;
-    let evidence = Arc::new(FakeCompositionEvidence::default());
-    let builder = composition_test_builder(
-        Arc::clone(&workspace),
-        registry.clone(),
-        &model,
-        descriptor.clone(),
-        authority.clone(),
-        composition_descriptor.clone(),
-        (
-            Arc::clone(&evidence),
-            LocalCompositionLifecycle::AgentIncarnationPersistent,
-        ),
-    )?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(3).ok_or("nonzero lease")?,
-    )?;
-    let agent = sessions
-        .create("create:delayed-source-admission", builder)
-        .await?;
-
-    let initial = store.active_lease().ok_or("initial lease")?;
-    *lock_mutex(&store.publication_clock) = Some((
-        tokio::time::Instant::now(),
-        initial.expires_at().seconds() - 3,
-    ));
-    evidence.delay_source.store(true, Ordering::Release);
-    let prompt_agent = agent.clone();
-    let task = tokio::spawn(async move {
-        prompt_agent
-            .prompt("store evaluator state")
-            .await?
-            .result()
-            .await
-    });
-    evidence.source_waiting.notified().await;
-    assert_eq!(evidence.executes.load(Ordering::Acquire), 1);
-    assert_eq!(evidence.physical_cell_starts.load(Ordering::Acquire), 0);
-    tokio::time::advance(Duration::from_secs(3)).await;
-    evidence.source_release.notify_one();
-    let result = task.await?;
-    let _shutdown = agent.shutdown().await;
-    assert_eq!(evidence.physical_cell_starts.load(Ordering::Acquire), 0);
-    assert_eq!(
-        evidence.counters.session_shutdowns.load(Ordering::Acquire),
-        1
-    );
-    assert!(
-        result.is_err()
-            || result.as_ref().is_ok_and(|turn| {
-                matches!(turn.outcome(), TurnResultOutcome::RecoveryRequired(_))
-            })
-    );
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
 async fn paid_compaction_expired_dispatch_ack_never_consumes_start() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
@@ -254,10 +180,10 @@ async fn paid_compaction_expired_dispatch_ack_never_consumes_start() -> TestResu
 }
 
 #[derive(Default)]
-pub(super) struct LeasePermitTool {
-    pub(super) starts: AtomicUsize,
-    pub(super) entered: Notify,
-    pub(super) release: Notify,
+struct LeasePermitTool {
+    starts: AtomicUsize,
+    entered: Notify,
+    release: Notify,
 }
 
 impl plakous_tools::ToolExecutor for LeasePermitTool {
@@ -275,7 +201,7 @@ impl plakous_tools::ToolExecutor for LeasePermitTool {
     }
 }
 
-pub(super) fn lease_permit_builder(
+fn lease_permit_builder(
     workspace: Arc<WorkspacePolicy>,
     tool: Arc<LeasePermitTool>,
     scheduler: ToolScheduler,
@@ -832,176 +758,6 @@ async fn successful_compaction_controls(as_stream: bool) -> TestResult {
     assert_eq!(model.calls.load(Ordering::Acquire), 7);
     agent.shutdown().await?;
     Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn nested_delivery_cleanup_bounds_missing_receipts_without_certifying_acceptance() {
-    let mut pending = PendingNestedDeliveries::default();
-    pending.push(Box::pin(std::future::pending()));
-    let errors = settle_local_composition_deliveries(&mut pending).await;
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].kind(), AgentErrorKind::OutcomeUnknown);
-    assert!(pending.is_empty());
-}
-
-#[tokio::test]
-async fn pending_delivery_capacity_counts_each_unresolved_duplicate() {
-    let mut pending = PendingNestedDeliveries::default();
-    let mut releases = Vec::new();
-    for _ in 0..16 {
-        let (release, receipt) = tokio::sync::oneshot::channel();
-        releases.push(release);
-        pending.push(Box::pin(async move {
-            receipt
-                .await
-                .map_err(|_| local_composition_started_error("lost test receipt"))
-        }));
-    }
-    assert_eq!(pending.len(), 16);
-    assert!(reserve_local_composition_nested_slot(pending.len(), 16, 1).is_err());
-    releases
-        .pop()
-        .expect("first sender")
-        .send(crate::runtime::composition::NestedDeliveryReceipt::Accepted)
-        .expect("release one");
-    pending.next().await.expect("receipt").expect("accepted");
-    assert_eq!(pending.len(), 15);
-    assert!(reserve_local_composition_nested_slot(pending.len(), 16, 1).is_ok());
-    for release in releases {
-        release
-            .send(crate::runtime::composition::NestedDeliveryReceipt::Accepted)
-            .expect("release remaining");
-    }
-    while let Some(result) = pending.next().await {
-        result.expect("accepted");
-    }
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn nested_delivery_panics_preserve_remaining_shutdown_stages_and_prior_failures() -> TestResult {
-    for scenario in [
-        DriverSchedulerScenario::DeliveryPanics,
-        DriverSchedulerScenario::DeliveryPanicsAfterIntegrationLoss,
-    ] {
-        run_driver_scheduler_scenario(scenario)?;
-    }
-    Ok(())
-}
-
-#[test]
-fn failed_nested_edge_publication_retains_tool_evidence_without_delivery_or_replay() -> TestResult {
-    run_driver_scheduler_scenario(DriverSchedulerScenario::EdgePublicationFailure)
-}
-
-pub(super) fn assert_publication_failure_witness(
-    store: &TestCreateStore,
-    evidence: &DriverSchedulerEvidence,
-    result: &TurnResult,
-) -> TestResult {
-    let (before, rejected) = lock_mutex(&store.rejected_nested_edge)
-        .clone()
-        .ok_or("the exact nested child edge publication was not reached")?;
-    let edge = rejected
-        .manifest()
-        .ledger()
-        .operations()
-        .into_iter()
-        .find(|record| {
-            matches!(
-                record.kind(),
-                DurableOperationKind::CompositionChild {
-                    request_sequence: 1,
-                    ..
-                }
-            )
-        })
-        .ok_or("rejected proposal omitted child edge")?;
-    let DurableOperationKind::CompositionChild { call_id, .. } = edge.kind() else {
-        unreachable!()
-    };
-    assert!(matches!(edge.state(), DurableOperationState::Completed(_)));
-    let prior_edge = before
-        .manifest()
-        .ledger()
-        .operations()
-        .into_iter()
-        .find(|record| record.operation_id() == edge.operation_id())
-        .ok_or("durable edge is missing")?;
-    assert!(matches!(
-        prior_edge.state(),
-        DurableOperationState::Dispatched
-    ));
-    let tool = before.manifest().ledger().operations().into_iter().find(|record|
-        matches!(record.kind(), DurableOperationKind::Effect { call_id: candidate, .. } if candidate == call_id))
-        .ok_or("definite tool terminal was not persisted before child edge proposal")?;
-    let DurableOperationState::Completed(terminal) = tool.state() else {
-        return Err("tool terminal was not completed".into());
-    };
-    let (tag, _, completed): (String, EntryId, ToolExecutionResult) =
-        serde_json::from_slice(terminal.bytes())?;
-    assert_eq!(tag, "completed-tool-outcome-v1");
-    assert!(completed.dispatched);
-    assert!(
-        matches!(completed.result.parts(), [ToolResultPart::Text(text)] if text.text() == "read-a")
-    );
-    let last = lock_mutex(&store.state)
-        .stored
-        .as_ref()
-        .ok_or("stored checkpoint")?
-        .checkpoint()
-        .clone();
-    assert_eq!(last.id(), before.id());
-    assert_eq!(result.checkpoint_id(), before.id());
-    assert_ne!(last.id(), rejected.id());
-    assert_eq!(evidence.read_a_entries.load(Ordering::Acquire), 1);
-    assert_eq!(evidence.source_starts.load(Ordering::Acquire), 1);
-    assert!(lock_mutex(&evidence.mutation_order).is_empty());
-    assert!(
-        lock_mutex(&evidence.deliveries)
-            .iter()
-            .all(|(identity, _, _)| identity != "A" && identity != "A_DUPLICATE")
-    );
-    let drops = lock_mutex(&evidence.responder_drops);
-    assert_eq!(
-        drops.iter().filter(|(identity, _)| identity == "A").count(),
-        1
-    );
-    assert_eq!(
-        drops
-            .iter()
-            .filter(|(identity, _)| identity == "A_DUPLICATE")
-            .count(),
-        1
-    );
-    assert!(
-        drops
-            .iter()
-            .any(|(identity, shutdowns)| identity == "A" && *shutdowns == 0)
-    );
-    assert!(
-        drops
-            .iter()
-            .any(|(identity, shutdowns)| identity == "A_DUPLICATE" && *shutdowns >= 1)
-    );
-    assert_eq!(evidence.counters.terminates.load(Ordering::Acquire), 1);
-    assert_eq!(
-        evidence.counters.session_shutdowns.load(Ordering::Acquire),
-        1
-    );
-    Ok(())
-}
-
-#[test]
-fn lost_nested_delivery_receipt_preserves_committed_tool_result_without_replay() -> TestResult {
-    run_driver_scheduler_scenario(DriverSchedulerScenario::DeliveryHostLost)
-}
-
-/// A refused acknowledgement is not a loss: the composition keeps running, the
-/// turn keeps its own terminal, and no child result is replayed.
-#[test]
-fn refused_nested_delivery_keeps_the_composition_and_its_single_terminal() -> TestResult {
-    run_driver_scheduler_scenario(DriverSchedulerScenario::DeliveryRefused)
 }
 
 // ---------------------------------------------------------------------------

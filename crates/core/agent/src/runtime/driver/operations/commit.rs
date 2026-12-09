@@ -205,8 +205,8 @@ impl Driver {
                 .map_err(runtime_manifest_error)?;
         }
         // Make the closed debt reclaimable before a continuation's append can
-        // hit capacity. Nested settlements never run this planner.
-        if finalizing && !finalize_turn && !self.local_composition.is_in_flight() {
+        // hit capacity.
+        if finalizing && !finalize_turn {
             let owned = self
                 .active_root
                 .iter()

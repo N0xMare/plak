@@ -1,10 +1,7 @@
 //! Shared private construction and turn storage for the single-owner runtime.
 
 use crate::input::UserInput;
-use crate::local_composition::LocalCompositionConstruction;
-use crate::manifest::InterpreterObservation;
 use crate::runtime::checkpoint::owner::{CheckpointReader, DurableBranchFacts, PreparedCheckpoint};
-use crate::runtime::cleanup::settle_local_composition_deliveries;
 use crate::runtime::continuation::RestoredContinuationFrame;
 use crate::runtime::terminal::DurableTerminalResultRecord;
 use crate::state::{TurnMachine, TurnTransition};
@@ -51,8 +48,6 @@ pub enum CredentialWait {
     SessionWorkflow,
 }
 
-pub use durable::DurableCodeCellAbandonmentOutcome;
-pub use durable::DurableCodeCellAbandonmentRequest;
 pub use durable::DurableCompactionReceipt;
 pub use durable::DurableCompactionRecoveryOutcome;
 pub use durable::DurableEffectEvidenceRecoveryOutcome;
@@ -76,7 +71,7 @@ pub use durable::{DurableCarryHead, DurableCarrySource};
 
 mod build;
 pub use build::compile_explicit_runtime_profile;
-pub(crate) use build::{stored_composition_artifact, stored_job_config};
+pub(crate) use build::{environment_has_composition, stored_job_config, tool_registry_descriptor};
 
 mod admission;
 
@@ -111,8 +106,6 @@ mod operation_record;
 mod cleanup;
 
 mod compaction;
-
-mod composition;
 
 mod driver;
 pub(crate) use driver::{DurableEffectIntentEnvelope, DurableUndispatchedToolRequest};
@@ -194,7 +187,6 @@ pub struct AgentBuilder {
     /// Optional process-local scheduler override (multi-session isolation).
     /// When `None`, [`ToolRuntime::new`] uses the process-wide default scheduler.
     tool_scheduler: Option<(ToolScheduler, ToolRuntimeConfig)>,
-    local_composition: Option<LocalCompositionConstruction>,
     post_compaction_note: Option<PostCompactionNote>,
     compaction_trigger_percent: Option<CompactionTriggerPolicy>,
     /// What a durable reopen does with a turn waiting at an effect decision.
@@ -269,8 +261,6 @@ struct PreparedAgent {
     telemetry: Arc<TelemetryEmitter>,
     telemetry_context: TelemetryContext,
     restored: Option<RestoredStartup>,
-    local_composition: Option<LocalCompositionConstruction>,
-    interpreter_observation: Option<InterpreterObservation>,
     post_compaction_note: Option<PostCompactionNote>,
     compaction_trigger_percent: Option<CompactionTriggerPolicy>,
     decision_barrier: durable::turn_recovery::DecisionBarrier,

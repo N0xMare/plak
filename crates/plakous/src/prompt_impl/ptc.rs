@@ -64,7 +64,7 @@ pub static PTC_PROMPT_PINS: &[PromptPin] = &[
 #[allow(clippy::expect_used, reason = "unit tests may assert with expect")]
 mod tests {
     use super::*;
-    use crate::composition::standard_coding_menus;
+    use crate::coding::standard_coding_menus;
     use plakous_model::ToolName;
     use plakous_tools::{CodingPresentation, menu_names};
 

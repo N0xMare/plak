@@ -1,10 +1,8 @@
 //! Single-owner event pump and private mutable actor state.
 
-use crate::local_composition::LocalCompositionResponse;
 use crate::runtime::checkpoint::identity::deterministic_checkpoint_id;
 use crate::runtime::checkpoint::owner::{CheckpointOwner, StartAuthority};
 use crate::runtime::cleanup::{combine_cleanup_results, contain_cleanup_panic};
-use crate::runtime::composition::CompositionSlot;
 use crate::runtime::config::AgentConfig;
 use crate::runtime::operation_record::TurnBudgets;
 use crate::runtime::terminal::{
@@ -47,7 +45,6 @@ mod admitted_round;
 mod cleanup;
 mod commands;
 mod compaction;
-mod composition;
 mod context;
 mod effects;
 #[cfg(test)]
@@ -65,13 +62,6 @@ mod residency;
 mod spawn;
 mod terminal;
 mod tools;
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum ToolDispatchOrigin {
-    TopLevel,
-    NestedComposition,
-    NestedForegroundWait,
-}
 
 mod credential_wait;
 mod operator_input;
@@ -121,9 +111,7 @@ struct Driver {
     exit_probe: Arc<exit_probe::ExitProbe>,
     steering: VecDeque<QueuedSteering>,
     tool_preempt: tokio::sync::watch::Sender<plakous_tools::ToolPreempt>,
-    foreground_steer: tokio::sync::watch::Sender<plakous_tools::ToolPreempt>,
     dispatch_preempts: Arc<Mutex<Vec<tokio::sync::watch::Sender<plakous_tools::ToolPreempt>>>>,
-    nested_notice_preempts: Arc<Mutex<Vec<tokio::sync::watch::Sender<plakous_tools::ToolPreempt>>>>,
     roots: VecDeque<PromptCommand>,
     active_root: Option<PromptCommand>,
     retention_due: Option<TurnId>,
@@ -151,10 +139,6 @@ struct Driver {
     /// counted; cleared by a committed compaction (spec 01, 10.3).
     context_anchor: Option<plakous_model::ContextAnchor>,
     request_anchor: Option<plakous_model::ContextRequestAnchor>,
-    /// `ceil(utf8/4)` of nested local-composition results, which canonical
-    /// `ToolExchange` cannot hold. Fence (b) adds it to the parts estimate;
-    /// it resets when a round sets a new anchor or a compaction commits.
-    nested_committed_observation_tokens: u64,
     seed_compaction_pending: bool,
     /// Derives the note a committed compaction leaves behind.
     post_compaction_note: Option<crate::runtime::PostCompactionNote>,
@@ -190,7 +174,6 @@ struct Driver {
     shutdown: CancellationToken,
     telemetry: Arc<TelemetryEmitter>,
     telemetry_context: TelemetryContext,
-    local_composition: CompositionSlot,
     /// The turn whose user prompt is in canonical history. A cancelled or
     /// failed turn in it gets a note after the prompt; one that ended before
     /// its prompt was appended has nothing to annotate.
@@ -626,19 +609,6 @@ pub(in crate::runtime) struct ToolBatchResult {
     items: Vec<ConversationItem>,
     dispatched: usize,
     operations: Vec<OperationId>,
-}
-
-pub(in crate::runtime) struct LocalCompositionOuterExecution {
-    item: ConversationItem,
-    dispatched: usize,
-    operations: Vec<OperationId>,
-}
-
-pub(in crate::runtime) struct LocalCompositionCallResponse {
-    response: LocalCompositionResponse,
-    terminal_state: Option<(String, crate::manifest::NamedState)>,
-    max_output_tokens: usize,
-    wall_time: Duration,
 }
 
 pub(in crate::runtime) enum ModelStartAdmission {

@@ -185,11 +185,9 @@ pub(in crate::runtime) fn occupancy_gauge_percent(occupied: u64, total_window: u
 pub(in crate::runtime) fn tool_group_fence_occupied_tokens(
     estimate: Option<u64>,
     anchor: Option<ContextAnchor>,
-    nested_committed: u64,
 ) -> Option<u64> {
     let anchor = anchor?;
-    let estimate = estimate?.saturating_add(nested_committed);
-    Some(context_occupancy_tokens(estimate, Some(anchor)))
+    Some(context_occupancy_tokens(estimate?, Some(anchor)))
 }
 
 /// Re-anchors on a completed model round's provider input. A round without a
@@ -197,7 +195,6 @@ pub(in crate::runtime) fn tool_group_fence_occupied_tokens(
 /// since that older request is still the estimate's difference.
 pub(in crate::runtime) fn apply_completed_model_round_occupancy(
     anchor: &mut Option<ContextAnchor>,
-    nested_committed: &mut u64,
     provider_input: Option<u64>,
     request_estimate: Option<u64>,
 ) {
@@ -208,7 +205,6 @@ pub(in crate::runtime) fn apply_completed_model_round_occupancy(
         return;
     };
     *anchor = Some(next);
-    *nested_committed = 0;
 }
 
 /// The tool-group boundary's verdict: on an overflow disposition, on

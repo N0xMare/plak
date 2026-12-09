@@ -36,11 +36,6 @@ platform = 'cfg(target_os = "macos")'
 filter = 'all()'
 leak-timeout = { period = "1s", result = "pass" }
 
-# Each store's long-turn fixture executes real nested calls.
-[[profile.default.overrides]]
-filter = 'test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_memory) | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_sqlite)'
-slow-timeout = { period = "60s", terminate-after = 60 }
-
 [[profile.default.overrides]]
 filter = '''
 test(ledger_retirement_5000_direct_batch_calls)
@@ -102,15 +97,9 @@ not (
   |
   test(a_daemon_exits_when_its_endpoint_disappears_or_is_replaced)
   | test(=foreground_owner_lease_expiry_stops_without_a_successor)
-  | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_memory)
-  | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_sqlite)
   | test(ledger_retirement_5000_direct_batch_calls)
-  | test(ledger_retirement_nested_refusal_cell_finishes_and_next_cell_succeeds)
   | test(explicit_leftover_disown_is_released_and_reopen_is_read_only)
   | test(dropping_the_last_pooled_hyper_h1_client_closes_its_socket)
-  | test(a_stuck_worker_request_is_killed_and_reported_as_session_loss)
-  | test(a_stuck_worker_request_after_nested_reply_is_killed)
-  | test(real_python_sdk_driver_foreground_stop)
   | test(exec_command_with_zero_yield_returns_the_joined_output)
   | test(leftover_jobs_leader_exit_wakes_an_already_held_quiet_poll)
   | test(leftover_jobs_unreaped_leader_pins_the_owned_group)
@@ -126,7 +115,6 @@ not (
   | test(joined_process_pty_captures_output_written_immediately_before_leader_exit)
   | test(pipes_initial_stdin_rollback_terminates_group_before_join)
   | test(pty_reader_drains_after_leader_exit_before_io_stop)
-  | test(cancel_during_a_cell_running_a_real_process_command_joins_inside_the_settle_window)
   | test(admitted_exchange_deadline_is_conservative_and_joins_work)
   | test(flushed_request_head_deadline_is_precise_and_joins_work)
   | test(stalled_request_write_after_body_poll_keeps_write_deadline)
@@ -228,15 +216,9 @@ default-filter = '''
   |
   test(a_daemon_exits_when_its_endpoint_disappears_or_is_replaced)
   | test(=foreground_owner_lease_expiry_stops_without_a_successor)
-  | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_memory)
-  | test(ledger_retirement_5000_real_leaf_calls_in_closed_cells_sqlite)
   | test(ledger_retirement_5000_direct_batch_calls)
-  | test(ledger_retirement_nested_refusal_cell_finishes_and_next_cell_succeeds)
   | test(explicit_leftover_disown_is_released_and_reopen_is_read_only)
   | test(dropping_the_last_pooled_hyper_h1_client_closes_its_socket)
-  | test(a_stuck_worker_request_is_killed_and_reported_as_session_loss)
-  | test(a_stuck_worker_request_after_nested_reply_is_killed)
-  | test(real_python_sdk_driver_foreground_stop)
   | test(exec_command_with_zero_yield_returns_the_joined_output)
   | test(leftover_jobs_leader_exit_wakes_an_already_held_quiet_poll)
   | test(leftover_jobs_unreaped_leader_pins_the_owned_group)
@@ -252,7 +234,6 @@ default-filter = '''
   | test(joined_process_pty_captures_output_written_immediately_before_leader_exit)
   | test(pipes_initial_stdin_rollback_terminates_group_before_join)
   | test(pty_reader_drains_after_leader_exit_before_io_stop)
-  | test(cancel_during_a_cell_running_a_real_process_command_joins_inside_the_settle_window)
   | test(admitted_exchange_deadline_is_conservative_and_joins_work)
   | test(flushed_request_head_deadline_is_precise_and_joins_work)
   | test(stalled_request_write_after_body_poll_keeps_write_deadline)

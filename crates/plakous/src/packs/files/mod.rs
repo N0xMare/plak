@@ -41,11 +41,10 @@ pub use search::{
     PLAKOUS_TOOL_SEARCH_REQUIRES_QUERY, PLAKOUS_TOOL_SEARCH_RESULT_BOUND,
 };
 pub use text::{
-    PLAKOUS_CODEX_APPLY_PATCH_FREEFORM_DESCRIPTION, PLAKOUS_GROK_READ_CELL_DESCRIPTION,
-    PLAKOUS_GROK_READ_DESCRIPTION, PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION,
-    PLAKOUS_GROK_WRITE_DESCRIPTION, PLAKOUS_TOOL_APPLY_PATCH_DESCRIPTION,
-    PLAKOUS_TOOL_INSPECT_IMAGE_DESCRIPTION, PLAKOUS_TOOL_READ_FILE_DESCRIPTION,
-    PLAKOUS_TOOL_WRITE_STALE, PLAKOUS_TOOL_WRITE_UNREAD,
+    PLAKOUS_CODEX_APPLY_PATCH_FREEFORM_DESCRIPTION, PLAKOUS_GROK_READ_DESCRIPTION,
+    PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION, PLAKOUS_GROK_WRITE_DESCRIPTION,
+    PLAKOUS_TOOL_APPLY_PATCH_DESCRIPTION, PLAKOUS_TOOL_INSPECT_IMAGE_DESCRIPTION,
+    PLAKOUS_TOOL_READ_FILE_DESCRIPTION, PLAKOUS_TOOL_WRITE_STALE, PLAKOUS_TOOL_WRITE_UNREAD,
 };
 #[cfg(test)]
 pub use text::{
@@ -213,16 +212,9 @@ const PI_READ_DESCRIPTION: &str = "Read a text file; images and binary files are
 const PI_EDIT_DESCRIPTION: &str = "Edit a single file with exact text replacements. Old text must match uniquely and without overlap in the original file; all edits apply together or none do. Returns changed_files=N, then A/M/D and each JSON-quoted changed path.";
 const PI_WRITE_DESCRIPTION: &str = "Write content to a file, creating missing parent directories. To overwrite an existing file, first read it with read; read again after any change to it or after resume/reload. Returns changed_files=N, then A/M/D and each JSON-quoted changed path.";
 
-// Version-one cells and exact reopen retain these adaptations from pi 1.1.0 (MIT).
-const CELL_PI_READ_DESCRIPTION: &str = "Read the contents of a text file; images and binary files are refused. Output is truncated to 2000 lines or 50 KiB (50 * 1024 bytes), whichever is hit first, and lines longer than 2000 characters are clipped. Use offset/limit for large files. When you need the full file, continue with offset until complete. path is relative to the workspace or absolute under it, or exactly a path a bash result or completion notice named on its `full output:` line.";
-const CELL_PI_EDIT_DESCRIPTION: &str = "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. The edits apply together or not at all. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
-const CELL_PI_WRITE_DESCRIPTION: &str = "Write content to a file. Creates missing files and parent directories. Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const CLAUDE_READ_DESCRIPTION: &str = "Reads a file from the local filesystem.\n\n- Reads up to 2000 lines by default.\n- If you already know which part of the file to read, only read that part. This is important for larger files/context efficiency.\n- `offset` is the 1-indexed first line (omit to start at line 1). `limit` is how many lines to return (default 2000, max 2000).\n- The result is cat -n text: a 6-character file line number, a tab, then the line. Numbers are the file's real line numbers (offset 10 starts at line 10).\n- If truncated, a last line `... more lines; next_offset=N` means call again with that offset.\n- Lines longer than 2000 characters are clipped.\n- PNG, JPEG, GIF and WebP are returned as an image when this route's model accepts image input. Other binary files are refused.\n- A model that does not accept images is refused with the route and model named.\n- `file_path` is an absolute path under the workspace root, a workspace-relative path without `..`, or exactly a path a Bash result or completion notice named on its `full output:` line; other paths are refused, as is a `full output:` path issued by an earlier process (before a restart or reload) or another agent.\n- A read of an output file whose writing failed ends with `[output file incomplete: write failed after N bytes]`; the file stops there.\n- An empty file succeeds with an empty body, missing file/directory returns an error.";
 const CLAUDE_EDIT_DESCRIPTION: &str = "Performs exact string replacement in a file.\n\n- `old_string` must be non-empty and match the file exactly, including indentation, and be unique — the edit fails otherwise.\n- `replace_all: true` replaces every occurrence instead.\n- Use Write to create a new file.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const CLAUDE_WRITE_DESCRIPTION: &str = "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwriting an existing file may require a prior Read in this attachment; if a Write is refused for that, Read the file and retry. Notebooks and non-text files always require it, and a Read made before the file changed must be repeated.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
-/// The Claude `Write` text sealed before unread replacement; cells and exact
-/// reopen of those projections keep it.
-const PRECEDING_CLAUDE_WRITE_DESCRIPTION: &str = "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const VIEW_IMAGE_DESCRIPTION: &str = "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk. path is an absolute path under the workspace root or a workspace-relative path without `..`; other paths are refused. PNG, JPEG, GIF and WebP are returned as an image. A model that does not accept image input is refused with the route and model named.";
 
 /// The Codex freeform patch envelope: the same apply-patch executor under the
@@ -362,14 +354,7 @@ impl ToolPack for FilesToolPack {
     }
 
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        files_menu(presentation, false)
-    }
-
-    fn cell_menu(
-        &self,
-        presentation: CodingPresentation,
-    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        files_menu(presentation, true)
+        files_menu(presentation)
     }
 
     fn verify(
@@ -404,10 +389,7 @@ impl ToolPack for FilesToolPack {
     }
 }
 
-fn files_menu(
-    presentation: CodingPresentation,
-    cell: bool,
-) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+fn files_menu(presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
     let read_file = tool_name(
         READ_FILE_CAPABILITY_NAME,
         "canonical coding capability name is invalid",
@@ -417,7 +399,7 @@ fn files_menu(
         "canonical coding capability name is invalid",
     )?;
     Ok(match presentation {
-        CodingPresentation::Pi => pi_menu(&read_file, &apply_patch, cell),
+        CodingPresentation::Pi => pi_menu(&read_file, &apply_patch),
         CodingPresentation::Codex => {
             let view_image = tool_name(
                 VIEW_IMAGE_CAPABILITY_NAME,
@@ -458,11 +440,7 @@ fn files_menu(
                 "search_replace",
                 vec![MenuBinding::by_effect(apply_patch.clone())],
                 MenuShape::Structured {
-                    description: Arc::from(if cell {
-                        text::CELL_PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION
-                    } else {
-                        PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION
-                    }),
+                    description: Arc::from(PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION),
                     schema: object_schema(
                         json!({
                             "file_path": {"type": "string"},
@@ -479,11 +457,7 @@ fn files_menu(
                 "write",
                 vec![MenuBinding::by_effect(apply_patch)],
                 MenuShape::Structured {
-                    description: Arc::from(if cell {
-                        text::CELL_PLAKOUS_GROK_WRITE_DESCRIPTION
-                    } else {
-                        PLAKOUS_GROK_WRITE_DESCRIPTION
-                    }),
+                    description: Arc::from(PLAKOUS_GROK_WRITE_DESCRIPTION),
                     schema: object_schema(
                         json!({
                             "file_path": {"type": "string"},
@@ -501,17 +475,14 @@ fn files_menu(
                 vec![MenuBinding::by_effect(read_file)],
                 MenuShape::Structured {
                     description: Arc::from(CLAUDE_READ_DESCRIPTION),
-                    schema: claude_read_hints(
-                        object_schema(
-                            json!({
-                                "file_path": {"type": "string"},
-                                "offset": {"type": "integer", "minimum": 1},
-                                "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
-                            }),
-                            &["file_path"],
-                        ),
-                        cell,
-                    ),
+                    schema: claude_read_hints(object_schema(
+                        json!({
+                            "file_path": {"type": "string"},
+                            "offset": {"type": "integer", "minimum": 1},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
+                        }),
+                        &["file_path"],
+                    )),
                 },
                 ToolProjectionLoweringV2::ClaudeReadFile,
             ),
@@ -536,11 +507,7 @@ fn files_menu(
                 "Write",
                 vec![MenuBinding::by_effect(apply_patch)],
                 MenuShape::Structured {
-                    description: Arc::from(if cell {
-                        PRECEDING_CLAUDE_WRITE_DESCRIPTION
-                    } else {
-                        CLAUDE_WRITE_DESCRIPTION
-                    }),
+                    description: Arc::from(CLAUDE_WRITE_DESCRIPTION),
                     schema: object_schema(
                         json!({
                             "file_path": {"type": "string"},
@@ -549,29 +516,22 @@ fn files_menu(
                         &["file_path", "content"],
                     ),
                 },
-                if cell {
-                    ToolProjectionLoweringV2::ClaudeWrite
-                } else {
-                    ToolProjectionLoweringV2::ClaudeWriteUnreadText
-                },
+                ToolProjectionLoweringV2::ClaudeWriteUnreadText,
             ),
         ],
     })
 }
 
-/// Adds the Claude Code `Read` hints to the Direct schema. Cells keep the
-/// preceding schema, which exact reopen of earlier projections reconstructs.
-fn claude_read_hints(mut schema: serde_json::Value, cell: bool) -> serde_json::Value {
-    if !cell {
-        schema["properties"]["pages"] = json!({
-            "type": "string",
-            "description": "PDF page range; PDF page reads are not supported."
-        });
-        schema["properties"]["allow_large"] = json!({
-            "type": "boolean",
-            "description": "Large-file hint; does not bypass workspace or output limits."
-        });
-    }
+/// Adds the Claude Code `Read` hints to the Direct schema.
+fn claude_read_hints(mut schema: serde_json::Value) -> serde_json::Value {
+    schema["properties"]["pages"] = json!({
+        "type": "string",
+        "description": "PDF page range; PDF page reads are not supported."
+    });
+    schema["properties"]["allow_large"] = json!({
+        "type": "boolean",
+        "description": "Large-file hint; does not bypass workspace or output limits."
+    });
     schema
 }
 
@@ -579,21 +539,7 @@ fn claude_read_hints(mut schema: serde_json::Value, cell: bool) -> serde_json::V
 fn pi_menu(
     read_file: &plakous_model::ToolName,
     apply_patch: &plakous_model::ToolName,
-    cell: bool,
 ) -> Vec<MenuEntry> {
-    let (read_description, edit_description, write_description) = if cell {
-        (
-            CELL_PI_READ_DESCRIPTION,
-            CELL_PI_EDIT_DESCRIPTION,
-            CELL_PI_WRITE_DESCRIPTION,
-        )
-    } else {
-        (
-            PI_READ_DESCRIPTION,
-            PI_EDIT_DESCRIPTION,
-            PI_WRITE_DESCRIPTION,
-        )
-    };
     let path = |verb: &str| {
         json!({
             "type": "string",
@@ -605,7 +551,7 @@ fn pi_menu(
             "read",
             vec![MenuBinding::by_effect(read_file.clone())],
             MenuShape::Structured {
-                description: Arc::from(read_description),
+                description: Arc::from(PI_READ_DESCRIPTION),
                 schema: object_schema(
                     json!({
                         "path": path("read"),
@@ -629,7 +575,7 @@ fn pi_menu(
             "edit",
             vec![MenuBinding::by_effect(apply_patch.clone())],
             MenuShape::Structured {
-                description: Arc::from(edit_description),
+                description: Arc::from(PI_EDIT_DESCRIPTION),
                 schema: object_schema(
                     json!({
                         "path": path("edit"),
@@ -663,7 +609,7 @@ fn pi_menu(
             "write",
             vec![MenuBinding::by_effect(apply_patch.clone())],
             MenuShape::Structured {
-                description: Arc::from(write_description),
+                description: Arc::from(PI_WRITE_DESCRIPTION),
                 schema: object_schema(
                     json!({
                         "path": path("write"),
@@ -677,10 +623,7 @@ fn pi_menu(
     ]
 }
 
-/// The Codex freeform `apply_patch` envelope, shared by the Direct menu and the
-/// Codex Code Mode outer surface.
-/// The Codex freeform `apply_patch` menu entry, for the compositions that
-/// re-raise it inside a cell.
+/// The Codex freeform `apply_patch` envelope of the Direct menu.
 ///
 /// # Errors
 ///
@@ -787,11 +730,6 @@ static FILES_PROMPT_PINS: &[PromptPin] = &[
         "d68418264094b82ce787a03e6772c13924cdc4857d332481fd53436e1dacee5e",
     ),
     PromptPin::new(
-        "files.grok.read_file.cell",
-        PLAKOUS_GROK_READ_CELL_DESCRIPTION,
-        "f74959e098fe21179a684b49f651c606072ef48d89f1b3b113ae525f77723e7a",
-    ),
-    PromptPin::new(
         "files.grok.search_replace",
         PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION,
         "aa293968d3638940b983da41254afda3a22d55b45bde18ddb9b830ef615108f9",
@@ -835,10 +773,5 @@ static FILES_PROMPT_PINS: &[PromptPin] = &[
         "files.claude.Write",
         CLAUDE_WRITE_DESCRIPTION,
         "5b1471579d9bc38036d08d114edb78143deee1e7490134e27e02229fa70a6e74",
-    ),
-    PromptPin::new(
-        "files.claude.Write.preceding",
-        PRECEDING_CLAUDE_WRITE_DESCRIPTION,
-        "da2d0dd9555cc899559b2acb7026767964661a1c57cae321aee22ab252e35ef4",
     ),
 ];

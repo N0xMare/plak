@@ -374,16 +374,16 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             [],
         )
 
-    def test_facade_prompt_code_cannot_reach_composition_or_packs(self) -> None:
+    def test_facade_prompt_code_cannot_reach_coding_or_packs(self) -> None:
         errors = checker.validate_facade_prompt_imports(
             {
-                "src/prompt_impl/plan.rs": "use crate::{composition, mcp, packs, tools};",
+                "src/prompt_impl/plan.rs": "use crate::{coding, mcp, packs, tools};",
                 "src/prompt_impl/profiles.rs": "use plakous_tools::ToolPack;",
-                "src/local_composition/mod.rs": "use crate::composition;",
+                "src/sessions/mod.rs": "use crate::coding;",
             }
         )
         self.assertEqual(len(errors), 1)
-        self.assertIn("['composition', 'mcp', 'packs', 'tools']", errors[0])
+        self.assertIn("['coding', 'mcp', 'packs', 'tools']", errors[0])
         errors = checker.validate_facade_prompt_imports(
             {
                 "src/prompt_impl/mod.rs": "mod nested { use super::super::packs; }",

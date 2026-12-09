@@ -15,7 +15,7 @@ Named exclusion profiles independently pin complete external closures.
 
 `EXCLUDED_CLOSURE_PACKAGES` additionally pins, over the complete external
 closure Cargo reports, the packages a named feature profile must not reach.
-This is what makes the facade's evaluator decoupling provable: `composition`
+This is what makes the facade's evaluator decoupling provable: `codemode`
 buys in-process Code Mode and nothing else.
 
 Named `cargo check --lib` profiles prove feature-conditioned code for the
@@ -210,7 +210,7 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
 }
 # Named feature profiles and the packages their complete closure must exclude.
-# `composition` is in-process Code Mode on its own: no credential, HTTP or
+# `codemode` is in-process Code Mode on its own: no credential, HTTP or
 # subscription machinery.
 REPOSITORY_ONLY_PACKAGES = (
     "plakous-offline-crash-harness",
@@ -258,8 +258,8 @@ EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ("claude",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous-providers", ("openai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous-providers", ("xai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
-    ("plakous", ("composition",)): ("htmd", "plakous-providers"),
-    ("plakous", ("composition", "sessions-sqlite")): ("plakous-providers",),
+    ("plakous", ("codemode",)): ("htmd", "plakous-providers"),
+    ("plakous", ("codemode", "sessions-sqlite")): ("plakous-providers",),
     # Credential-store, MCP and Claude closures never acquire JWT crypto.
     ("plakous", ("auth",)): ("jsonwebtoken",),
     ("plakous", ("openai",)): ("htmd", "jsonwebtoken"),
@@ -841,7 +841,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
             for name, selected in (
                 ("none", ()),
                 ("full", ("full",)),
-                ("composition", ("composition",)),
+                ("codemode", ("codemode",)),
                 ("claude", ("claude",)),
                 ("openai", ("openai",)),
                 ("openai-compat", ("openai-compat",)),

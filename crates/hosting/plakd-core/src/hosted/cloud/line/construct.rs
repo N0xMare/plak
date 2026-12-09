@@ -101,13 +101,8 @@ pub fn harness_plan(
         .map(|definition| definition.name().clone());
     let packs: [std::sync::Arc<dyn ToolPack>; 1] =
         [std::sync::Arc::new(PassthroughPack::new(names))];
-    let surface = plakous::tools::compile_over(
-        &packs,
-        CodingPresentation::Pi,
-        registry.clone(),
-        target,
-        None,
-    )?;
+    let surface =
+        plakous::tools::compile_over(&packs, CodingPresentation::Pi, registry.clone(), target)?;
     let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
         (Path::new(&placement.root), Path::new(&placement.cwd))
     });

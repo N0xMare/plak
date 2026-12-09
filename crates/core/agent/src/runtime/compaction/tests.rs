@@ -3,17 +3,14 @@
     reason = "unit tests use expect for fixture construction"
 )]
 
-use crate::runtime::compaction::fold::nested_observation_token_upper_bound;
 use crate::runtime::compaction::request::{
     apply_completed_model_round_occupancy, compaction_fence_base_tokens, occupancy_gauge_percent,
     tool_group_fence_occupied_tokens, tool_group_fence_verdict, total_context_window_tokens,
 };
 use plakous_model::{
-    Actor, CallId, CapacityRule, ContentBlock, ContextAnchor, ContextHeadroom, ContextOverflow,
-    ContextStatusKind, ConversationItem, EntryId, Provenance, QualifiedTokens, TextBlock,
-    ToolCorrelation, ToolExecutionOwner, ToolResultBlock, ToolResultKind, ToolResultPart,
+    CapacityRule, ContextAnchor, ContextHeadroom, ContextOverflow, ContextStatusKind,
+    QualifiedTokens,
 };
-use uuid::Uuid;
 
 fn fixture_overflow() -> ContextOverflow {
     serde_json::from_value(serde_json::json!({
@@ -51,29 +48,6 @@ fn occupancy_gauge_percent_rounds_to_nearest_whole_percent() {
     assert_eq!(occupancy_gauge_percent(0, 0), None);
 }
 
-#[test]
-fn tool_group_fence_occupied_tokens_adds_nested_local_composition_observations() {
-    // An anchor whose request estimate equals its provider count measures the
-    // live estimate as is.
-    let anchor = ContextAnchor::new(201_582, 201_582);
-    assert_eq!(tool_group_fence_occupied_tokens(None, anchor, 0), None);
-    assert_eq!(
-        tool_group_fence_occupied_tokens(Some(201_582), anchor, 0),
-        Some(201_582)
-    );
-    // Three 40 KiB cats ≈ 30_720 utf8/4; enough to cross 85% of luna's
-    // 258_400 admitted envelope from the live 74% estimate.
-    let occupied = tool_group_fence_occupied_tokens(Some(201_582), anchor, 30_720);
-    assert_eq!(occupied, Some(232_302));
-    assert!(occupancy_gauge_percent(201_582, 258_400).expect("gauge") < 85);
-    assert!(occupancy_gauge_percent(232_302, 258_400).expect("gauge") >= 85);
-    let fits = ContextStatusKind::Fits {
-        headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
-    };
-    assert!(!tool_group_fence_verdict(&fits, None, None, false, 0).is_due());
-    assert!(tool_group_fence_verdict(&fits, occupied, Some(232_000), false, 0).is_due());
-}
-
 /// While the measure is unanchored (before a session's first completed
 /// round, which includes a session carried forward from another build, and
 /// after a compaction or branch transition) the whole-request
@@ -81,7 +55,7 @@ fn tool_group_fence_occupied_tokens_adds_nested_local_composition_observations()
 /// high, while an overflow disposition still does.
 #[test]
 fn an_unanchored_measure_never_schedules_the_tool_group_fence() {
-    let unanchored = tool_group_fence_occupied_tokens(Some(950_000), None, 30_720);
+    let unanchored = tool_group_fence_occupied_tokens(Some(950_000), None);
     assert_eq!(unanchored, None);
     let fits = ContextStatusKind::Fits {
         headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
@@ -109,12 +83,8 @@ fn tool_group_fence_is_anchored_on_the_last_provider_input() {
     // A 40 KiB tool result and 4 KiB of assistant text since the request.
     let estimate = 850_715 + 10_240 + 1_024;
     assert_eq!(
-        tool_group_fence_occupied_tokens(Some(estimate), anchor, 0),
+        tool_group_fence_occupied_tokens(Some(estimate), anchor),
         Some(298_468 + 10_240 + 1_024)
-    );
-    assert_eq!(
-        tool_group_fence_occupied_tokens(Some(estimate), anchor, 2_048),
-        Some(298_468 + 10_240 + 1_024 + 2_048)
     );
     // The 400k trigger of a 500k window: the whole estimate would fire it,
     // the anchored measure does not.
@@ -122,14 +92,14 @@ fn tool_group_fence_is_anchored_on_the_last_provider_input() {
     let fits = ContextStatusKind::Fits {
         headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
     };
-    let anchored = tool_group_fence_occupied_tokens(Some(estimate), anchor, 0);
+    let anchored = tool_group_fence_occupied_tokens(Some(estimate), anchor);
     assert!(!tool_group_fence_verdict(&fits, anchored, trigger, false, 0).is_due());
     // The same estimate on the anchor's own scale would have fired it.
     let identity = ContextAnchor::new(850_715, 850_715);
-    let whole = tool_group_fence_occupied_tokens(Some(estimate), identity, 0);
+    let whole = tool_group_fence_occupied_tokens(Some(estimate), identity);
     assert!(tool_group_fence_verdict(&fits, whole, trigger, false, 0).is_due());
     // Growth past the trigger on the anchored scale still fires it.
-    let grown = tool_group_fence_occupied_tokens(Some(850_715 + 110_000), anchor, 0);
+    let grown = tool_group_fence_occupied_tokens(Some(850_715 + 110_000), anchor);
     assert!(tool_group_fence_verdict(&fits, grown, trigger, false, 0).is_due());
 }
 
@@ -264,53 +234,17 @@ fn exhausted_admission_headroom_fences_even_below_anchored_occupancy() {
 }
 
 #[test]
-fn nested_observation_token_upper_bound_counts_tool_result_text() {
-    let call = CallId::try_from(Uuid::from_u128(7)).expect("call");
-    let correlation = ToolCorrelation::new(None, None, plakous_model::ToolCallerLineage::Direct)
-        .expect("correlation");
-    let body = "x".repeat(40_960);
-    let result = ToolResultBlock::new(
-        call,
-        ToolExecutionOwner::Local,
-        ToolResultKind::Success,
-        vec![ToolResultPart::Text(
-            TextBlock::new(body, None).expect("text"),
-        )],
-        correlation,
-    )
-    .expect("result");
-    let item = ConversationItem::new(
-        EntryId::try_from(Uuid::from_u128(8)).expect("entry"),
-        Actor::Tool,
-        vec![ContentBlock::ToolResult(result)],
-        Provenance::ToolExecution,
-    )
-    .expect("item");
-    assert_eq!(nested_observation_token_upper_bound(&item), 10_240);
-    assert_eq!(
-        crate::runtime::compaction::fold::native_compaction_item_token_upper_bound(&item),
-        1,
-        "native compact retain meter ignores tool-result text; fence occupancy must not"
-    );
-}
-
-#[test]
 fn a_round_re_anchors_only_on_a_positive_provider_count_with_its_request_estimate() {
     let previous = ContextAnchor::new(163_173, 400_000);
     let mut anchor = previous;
-    let mut nested = 20_480;
-    apply_completed_model_round_occupancy(&mut anchor, &mut nested, Some(0), Some(410_000));
+    apply_completed_model_round_occupancy(&mut anchor, Some(0), Some(410_000));
     assert_eq!(anchor, previous);
-    assert_eq!(nested, 20_480);
-    apply_completed_model_round_occupancy(&mut anchor, &mut nested, None, Some(410_000));
+    apply_completed_model_round_occupancy(&mut anchor, None, Some(410_000));
     assert_eq!(anchor, previous);
-    assert_eq!(nested, 20_480);
-    apply_completed_model_round_occupancy(&mut anchor, &mut nested, Some(170_000), None);
+    apply_completed_model_round_occupancy(&mut anchor, Some(170_000), None);
     assert_eq!(anchor, previous);
-    assert_eq!(nested, 20_480);
-    apply_completed_model_round_occupancy(&mut anchor, &mut nested, Some(170_000), Some(410_000));
+    apply_completed_model_round_occupancy(&mut anchor, Some(170_000), Some(410_000));
     assert_eq!(anchor, ContextAnchor::new(170_000, 410_000));
-    assert_eq!(nested, 0);
 }
 
 mod placeholders {

@@ -217,41 +217,6 @@ pub fn checkpoint_registers_tool(
     Ok(descriptor.executor_id_for_name(name).is_some())
 }
 
-/// Exact evaluator reconstruction facts for facade implementation only.
-#[derive(Eq, Hash, PartialEq)]
-pub struct StoredCompositionArtifact {
-    /// Complete recorded profile digest identity.
-    pub profile_identity: Vec<u8>,
-    /// Complete canonical artifact digest identity.
-    pub artifact_identity: Vec<u8>,
-    /// Complete recorded attachment binding digest identity.
-    pub binding_identity: Vec<u8>,
-    /// Complete canonical engine contract digest identity.
-    pub engine_contract_identity: Vec<u8>,
-    /// Length-delimited integration host preimage, including product evidence.
-    pub host: Vec<u8>,
-}
-
-/// Reads exact evaluator reconstruction facts, without exposing the checkpoint.
-///
-/// # Errors
-/// Returns an incompatible-session error for an invalid stored environment.
-pub fn checkpoint_composition_artifact(
-    checkpoint: &RuntimeCheckpoint,
-) -> Result<Option<StoredCompositionArtifact>, AgentError> {
-    tool_runtime_composition_artifact(checkpoint.manifest().tools())
-}
-
-/// Reads exact evaluator reconstruction facts from a binding-only projection.
-///
-/// # Errors
-/// Returns an incompatible-session error for an invalid stored environment.
-pub fn tool_runtime_composition_artifact(
-    tools: &crate::manifest::ToolRuntimeManifest,
-) -> Result<Option<StoredCompositionArtifact>, AgentError> {
-    crate::runtime::stored_composition_artifact(tools.environment().bytes())
-}
-
 /// Returns the private-driver inspection endpoint only to facade composition.
 #[must_use]
 pub fn agent_session_endpoint(agent: &Agent) -> AgentSessionEndpoint {

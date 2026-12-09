@@ -131,13 +131,9 @@ pub(super) fn local_terminal_from_ledger(
             (DurableOperationKind::Command { .. }, RecoveryObligationKind::Command) => {
                 !root_finalized
             }
-            (DurableOperationKind::Provider { .. }, RecoveryObligationKind::ProviderAttempt)
-            | (
-                DurableOperationKind::CompositionEvaluation { .. }
-                | DurableOperationKind::CompositionContinuation { .. }
-                | DurableOperationKind::CompositionChild { .. },
-                RecoveryObligationKind::CodeCell,
-            ) => true,
+            (DurableOperationKind::Provider { .. }, RecoveryObligationKind::ProviderAttempt) => {
+                true
+            }
             (DurableOperationKind::Effect { .. }, RecoveryObligationKind::Effect)
             | (
                 DurableOperationKind::ProcessSession { .. },
@@ -458,6 +454,8 @@ pub(super) fn terminal_turn_usage(
                     .record_model_operation(reported)
                     .map_err(|_| overflow())?;
             }
+            // A finalized v0.0.5 composition evaluation or wait still counts
+            // as the local tool attempt it was when a history keeps it.
             DurableOperationKind::Effect { .. }
             | DurableOperationKind::CompositionEvaluation { .. }
             | DurableOperationKind::CompositionContinuation { .. }

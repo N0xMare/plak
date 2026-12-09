@@ -1,7 +1,6 @@
 //! Single checkpoint publication, lease admission and joined heartbeat owner.
 
 use crate::feed::FeedSeq;
-use crate::manifest::InterpreterObservation;
 use crate::recovery_scope::require_recoverable;
 use crate::runtime::checkpoint::candidate::{
     CheckpointCandidate, SuccessorFacts, successor_candidate,
@@ -19,7 +18,6 @@ use crate::runtime::checkpoint::owner::heartbeat::{
 };
 use crate::runtime::cleanup::{combine_cleanup_results, contain_cleanup_panic};
 use crate::runtime::continuation::checkpoint_bundle_error;
-use crate::runtime::durable::DurableCodeCellAbandonmentDisposition;
 use crate::runtime::durable::turn_recovery::{
     DecisionBarrier, RootClosure, abandoned_turn_claim, abandonment_cause, recover_relay_round,
     recover_root_turn_publication, recovery_required_fold, verdict_closure_at,
@@ -29,7 +27,6 @@ use crate::runtime::durable::workflow_closure::{
     WorkflowClosureBranch, WorkflowClosureRuntime, publish_workflow_closure,
 };
 use crate::runtime::terminal::{cancelled_error, lock_mutex};
-use crate::runtime::{AbandonedTurnClaim, AbandonmentCause};
 use crate::runtime::{DEFAULT_STORE_OPERATION_TIMEOUT, StoreTimeouts};
 use crate::{
     AgentError, AgentErrorKind, BranchHead, BranchLease, BranchRevision, CheckpointId,
@@ -444,7 +441,6 @@ impl CheckpointOwner {
     pub(in crate::runtime) async fn publish(
         &mut self,
         facts: SuccessorFacts,
-        observation: Option<InterpreterObservation>,
         telemetry: &DurabilityCommitTelemetry,
         admission: StoreAdmission,
     ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
@@ -541,7 +537,7 @@ impl CheckpointOwner {
             &prior_bundle,
             facts,
             lease_fence,
-            observation.or_else(|| prior_manifest.interpreter_observation().cloned()),
+            prior_manifest.interpreter_observation().cloned(),
         )?;
         let mut accepted_head = None;
         if durable.is_some() {
@@ -1393,39 +1389,7 @@ pub(in crate::runtime) fn root_closure_report(
             abandonment_cause(fold),
             fold.tool_round_completed,
         ),
-        RootClosure::FinalizeRecorded {
-            code_cell: Some(cell),
-            ..
-        } => {
-            let effects = cell
-                .operations
-                .iter()
-                .filter(|(_, disposition)| {
-                    *disposition == DurableCodeCellAbandonmentDisposition::PossiblyStarted
-                })
-                .map(|(operation, _)| operation.0)
-                .collect::<Vec<_>>();
-            let claim = if effects.is_empty() {
-                AbandonedTurnClaim::NothingStarted
-            } else {
-                AbandonedTurnClaim::RunningTool
-            };
-            (
-                cell.turn_id,
-                cell.operations
-                    .iter()
-                    .map(|(operation, _)| operation.0)
-                    .collect::<Vec<_>>(),
-                effects,
-                claim,
-                AbandonmentCause::Interrupted,
-                false,
-            )
-        }
-        RootClosure::FinalizeRecorded {
-            code_cell: None, ..
-        }
-        | RootClosure::Complete(_) => {
+        RootClosure::FinalizeRecorded { .. } | RootClosure::Complete(_) => {
             return Ok(None);
         }
     };

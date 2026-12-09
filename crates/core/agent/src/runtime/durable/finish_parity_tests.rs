@@ -334,19 +334,6 @@ async fn the_turn_after_a_recovered_finish_starts_from_the_live_occupancy_anchor
     Ok(())
 }
 
-/// Code Cell usage parity: a turn that ran a cell and then answered finishes
-/// on reopen with the usage the live counters reported.
-#[tokio::test]
-async fn a_recovered_code_cell_turn_reports_the_live_usage() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().to_path_buf();
-    assert_finish_parity("finish-parity:code-cell", false, || {
-        code_cell_builder(&path)
-    })
-    .await?;
-    Ok(())
-}
-
 #[tokio::test]
 async fn a_recovered_context_limit_finish_preserves_the_withheld_prompt_remedy_and_note()
 -> TestResult {
@@ -474,32 +461,6 @@ async fn dispatch_rejected_finish_parity(refused: bool) -> TestResult {
         text_of(note).starts_with("the turn handling the request above failed (ResourceLimit)")
     );
     Ok(())
-}
-
-fn code_cell_builder(directory: &std::path::Path) -> TestResult<AgentBuilder> {
-    let workspace = Arc::new(WorkspacePolicy::host(directory, ".")?);
-    let registry = neutral_composition_test_registry()?;
-    let descriptor = neutral_composition_test_descriptor()?;
-    let authority = artifact_authority(&descriptor, 1)?;
-    let model = Arc::new(
-        ArtifactModel::new(descriptor.clone(), authority.clone(), 0, 0xc0de_f150, false)
-            .with_report_usage()
-            .with_scripted_tool_calls([(0, "exec", serde_json::to_string("load bounded state")?)]),
-    );
-    let composition_descriptor =
-        neutral_composition_for(&model, &descriptor, &authority, &registry)?;
-    composition_test_builder(
-        workspace,
-        registry,
-        &model,
-        descriptor,
-        authority,
-        composition_descriptor,
-        (
-            Arc::new(FakeCompositionEvidence::default()),
-            LocalCompositionLifecycle::AgentIncarnationPersistent,
-        ),
-    )
 }
 
 /// What else is outstanding when a turn's outcome-unknown `FailTurn` is

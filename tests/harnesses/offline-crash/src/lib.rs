@@ -11,7 +11,6 @@ mod artifact_fixture;
 mod crossed_root;
 /// Fsynced physical provider/effect evidence records.
 pub mod evidence;
-mod finalization_debt;
 mod fixture;
 /// Explicit in-process and cross-process scripted provider gates.
 pub mod gate;
@@ -26,10 +25,6 @@ mod saturated_ledger;
 pub mod script;
 
 pub use crossed_root::seed_crossed_root;
-pub use finalization_debt::{
-    seed_fenced_code_cell, seed_finalization_debt, seed_lease_fence,
-    seed_uncertain_terminal_siblings,
-};
 pub use saturated_ledger::seed_saturated_operation_ledger;
 
 pub use fixture::{
@@ -42,7 +37,6 @@ pub use fixture::{
     projected_scripted_runtime_binding_named, projected_scripted_runtime_binding_with,
     projected_terminal_failure_runtime_binding, runtime_binding, runtime_binding_for_account,
     runtime_binding_for_account_with_identity_namespace, scripted_artifact_runtime_binding,
-    scripted_code_mode_runtime_binding, scripted_code_mode_runtime_binding_with_extensions,
     scripted_compaction_runtime_binding, scripted_compaction_runtime_binding_with_finish,
     scripted_pi_runtime_binding, scripted_pi_runtime_binding_for_presentation,
     scripted_pi_runtime_binding_with_extensions, scripted_runtime_binding,

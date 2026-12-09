@@ -140,7 +140,7 @@ async fn both_recovery_terminal_paths_preserve_retired_attempts() -> TestResult 
         let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_998))?;
         let closure = if completed {
             let terminal = local_terminal_recovery_fold(&cut)?;
-            terminal_closure_state(&cut, terminal, false, checkpoint_id)?
+            terminal_closure_state(&cut, terminal, checkpoint_id)?
         } else {
             let fold = abandoned_turn_recovery_fold(&cut)?;
             let claim = abandoned_turn_claim(&fold);
@@ -669,7 +669,6 @@ async fn recovery_recorded_terminal_settles_uncertain_siblings_without_replacing
                     let settled = terminal_closure_state(
                         &changed,
                         fold,
-                        false,
                         CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_989))?,
                     )?;
                     assert_eq!(settled.history, closed.history);

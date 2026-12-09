@@ -1,4 +1,4 @@
-//! Plakous's dependency-thin public facade and optional composition services.
+//! Plakous's dependency-thin public facade.
 //!
 //! The facade re-exports selected components while preserving their independent
 //! usability. Optional services compose the same public model, agent, tool, and
@@ -54,63 +54,9 @@ pub mod exchange_observation {
 
 #[cfg(feature = "codemode")]
 pub mod codemode;
-#[cfg(feature = "composition")]
-mod local_composition;
-
 #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
-mod composition;
-#[cfg(all(test, feature = "composition"))]
-extern crate self as plakous;
+mod coding;
 mod prompt_impl;
-
-/// An environmental fault at a recorded evaluator artifact.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EvaluatorArtifactFault {
-    /// The recorded evaluator file does not exist.
-    Missing,
-    /// The recorded evaluator file no longer has its saved content digest.
-    BytesMismatch,
-    /// The recorded file cannot be read at its canonical path.
-    Unavailable,
-}
-
-#[cfg(all(
-    feature = "store",
-    not(target_arch = "wasm32"),
-    feature = "composition"
-))]
-fn verify_saved_evaluator(
-    stored: &plakous_agent::internal::facade_support::StoredCompositionArtifact,
-) -> Result<(), sessions::rehearsal::ChildBindingInspectionError> {
-    use local_composition::StoredArtifactError;
-    use sessions::rehearsal::ChildBindingInspectionError;
-    local_composition::inspect_stored_artifact(stored)
-        .map(drop)
-        .map_err(|error| match error {
-            StoredArtifactError::Binding(error) => {
-                ChildBindingInspectionError::evaluator_binding(error.message())
-            }
-            StoredArtifactError::Record(error) => {
-                ChildBindingInspectionError::evaluator_record(error.message())
-            }
-        })
-}
-
-#[cfg(all(
-    feature = "store",
-    not(target_arch = "wasm32"),
-    not(feature = "composition")
-))]
-fn verify_saved_evaluator(
-    _stored: &plakous_agent::internal::facade_support::StoredCompositionArtifact,
-) -> Result<(), sessions::rehearsal::ChildBindingInspectionError> {
-    Err(
-        sessions::rehearsal::ChildBindingInspectionError::evaluator_binding(
-            "recorded evaluator is unavailable in this build",
-        ),
-    )
-}
 
 /// The Plakous library version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -234,12 +180,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// use plakous::agent::facade_support;
 /// ```
 pub mod agent {
-    #[cfg(feature = "composition")]
-    pub use crate::local_composition::{
-        LocalCompositionAttachment, LocalCompositionAttachmentBuilder, LocalCompositionContainment,
-        LocalCompositionEngineArtifact, LocalCompositionLanguage, LocalCompositionProfile,
-        ProductExtensionEvidence, ProductExtensionLimits, attach_local_composition,
-    };
     /// Unsupported runner selection for official hosting (spec 01 §8.5).
     #[doc(hidden)]
     pub use plakous_agent::internal::select_runner_services;
@@ -270,8 +210,6 @@ pub mod agent {
         // Model policy types re-exported for harness construction
         CapabilityRequirement,
         CheckpointId,
-        ChildProcessExit,
-        ChildProcessKind,
         CommandAck,
         CommandAckDisposition,
         CommandId,
@@ -1615,12 +1553,8 @@ pub mod openrouter {
 /// ```
 pub mod tools {
     #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
-    pub use crate::composition::{
-        CellDescriptor, CodexMinimalLocalCodeModeDescriptorV1, CodexMinimalLocalCodeModeV1,
-        CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1, CodingPresentationExt,
-        ProductJavaScriptCompositionDescriptorV1, ProductJavaScriptCompositionV1,
-        PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1, PythonPtcDescriptorV1, PythonPtcLimitsV1,
-        PythonPtcPresentationV1, PythonPtcV1, process_presentation_candidate_v2,
+    pub use crate::coding::{
+        CodingPresentationExt, process_presentation_candidate_v2,
         process_presentation_candidate_with_extensions_v2, standard_coding_menus,
         standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
         validate_process_presentation_candidate_v2,
@@ -1697,7 +1631,7 @@ pub mod tools {
     #[doc(hidden)]
     pub use plakous_tools::internal::runner;
     pub use plakous_tools::{
-        AlwaysAllowPolicy, ArgumentLimits, CodingPresentation, CompiledSurface, CompositionRuntime,
+        AlwaysAllowPolicy, ArgumentLimits, CodingPresentation, CompiledSurface,
         DelegationSourceRevision, Earned, EffectAuthorizationBinding, EffectDecision,
         EffectDecisionAuditId, EffectDecisionDisposition, EffectDecisionPrompt,
         EnvironmentDelegation, EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackend,
@@ -1718,26 +1652,24 @@ pub mod tools {
         MenuOperation, MenuOrdinal, MenuOutput, MenuShape, NamespaceClash, NamespaceClashReason,
         NamespacePresentation, NetworkContainment, OperationClass, OperationContext,
         PROCESS_OBSERVATION_BYTES, PROCESS_SESSION_CAPABILITY_NAME,
-        PROCESS_TOOL_PROJECTION_REVISION, PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1,
-        PRODUCT_JAVASCRIPT_RUN_NAME_V1, PRODUCT_JAVASCRIPT_WAIT_NAME_V1,
-        PYTHON_PTC_DRIVER_MARKER_EXECUTOR_ID_V1, PYTHON_PTC_RUN_NAME_V1, PYTHON_PTC_WAIT_NAME_V1,
-        PassthroughPack, PlanStateIdentity, PreparedLiteralProcess, PresentationProvider,
-        PresentationRoute, PresentationRouteTuple, PresentationRoutes, ProbeError,
-        ProcessContainment, ProjectionCandidateAdmission, PromptContribution, PromptDigest,
-        PromptPin, ProviderModelProjectionIdentityV2, ReadOnlyToolPolicy, RegisteredToolId,
-        RegisteredToolIdentity, RepositoryMatchCase, RepositoryQuery, RepositoryQueryLimits,
-        RepositoryQueryMatch, RepositoryQueryResult, RepositoryQueryStopReason, RunnerId,
-        SafeErrorMessage, SchemaLimits, SemanticToolRegistration, ToolBindingError, ToolContext,
-        ToolDescriptorError, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorBindings,
-        ToolExecutorBindingsBuilder, ToolExecutorId, ToolExposure, ToolExposureBinding,
-        ToolExposureMap, ToolFuture, ToolInvocation, ToolInvocationRequest, ToolOutcome,
-        ToolOutcomeKind, ToolOutcomeLimits, ToolOwnerClass, ToolPack, ToolPolicy,
-        ToolPolicyDecision, ToolPolicyDenial, ToolPolicyFuture, ToolPolicyRequest,
-        ToolPolicyRevision, ToolPreempt, ToolProgress, ToolProjectionLoweringV2, ToolProjectionMap,
-        ToolRegistration, ToolRegistryBuilder, ToolRegistryLimits, ToolRuntimeError,
-        ToolRuntimeErrorKind, ValidatedArguments, ValidatedToolSchema, WaitFact, WaitWake,
-        WorkspaceContentIdentity, WorkspaceExpectedFileState, WorkspaceMutation,
-        WorkspaceMutationDisposition, WorkspaceMutationResultItem, WorkspaceMutationTransaction,
+        PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, PlanStateIdentity,
+        PreparedLiteralProcess, PresentationProvider, PresentationRoute, PresentationRouteTuple,
+        PresentationRoutes, ProbeError, ProcessContainment, ProjectionCandidateAdmission,
+        PromptContribution, PromptDigest, PromptPin, ProviderModelProjectionIdentityV2,
+        ReadOnlyToolPolicy, RegisteredToolId, RegisteredToolIdentity, RepositoryMatchCase,
+        RepositoryQuery, RepositoryQueryLimits, RepositoryQueryMatch, RepositoryQueryResult,
+        RepositoryQueryStopReason, RunnerId, SafeErrorMessage, SchemaLimits,
+        SemanticToolRegistration, ToolBindingError, ToolContext, ToolDescriptorError, ToolExecutor,
+        ToolExecutorBindingIdentity, ToolExecutorBindings, ToolExecutorBindingsBuilder,
+        ToolExecutorId, ToolExposure, ToolExposureBinding, ToolExposureMap, ToolFuture,
+        ToolInvocation, ToolInvocationRequest, ToolOutcome, ToolOutcomeKind, ToolOutcomeLimits,
+        ToolOwnerClass, ToolPack, ToolPolicy, ToolPolicyDecision, ToolPolicyDenial,
+        ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision, ToolPreempt, ToolProgress,
+        ToolProjectionLoweringV2, ToolProjectionMap, ToolRegistration, ToolRegistryBuilder,
+        ToolRegistryLimits, ToolRuntimeError, ToolRuntimeErrorKind, ValidatedArguments,
+        ValidatedToolSchema, WaitFact, WaitWake, WorkspaceContentIdentity,
+        WorkspaceExpectedFileState, WorkspaceMutation, WorkspaceMutationDisposition,
+        WorkspaceMutationResultItem, WorkspaceMutationTransaction,
         WorkspaceMutationTransactionResult, WorkspacePolicy, WorkspaceProbe, WorkspaceReadCursor,
         WorkspaceReadSlice, WorkspaceReadSliceRequest, WorkspaceReplacement, compile, compile_over,
         drifted_pins, menu_names, register_packs,

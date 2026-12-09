@@ -45,10 +45,8 @@ allow = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The pinned Codex 0.153.3 Code Mode grammar is the reviewed vendor snapshot at
-# `crates/plakous/vendor/codex-code-mode-protocol`. The only git sources are the
-# in-process Code Mode engines, each pinned to one reviewed revision in the
-# root manifest.
+# The only git sources are the in-process Code Mode engines, each pinned to one
+# reviewed revision in the root manifest.
 allow-git = [
     "https://github.com/earendil-works/djs",
     "https://github.com/N0xMare/micro-monty",

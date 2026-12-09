@@ -184,7 +184,7 @@ async fn recovery_completed_newest_provider_settles_queued_steer_unapplied() -> 
             transition_count,
         )?;
         let fold = local_terminal_recovery_fold(&cut)?;
-        let closed = terminal_closure_state(&cut, fold, false, cut.id())?;
+        let closed = terminal_closure_state(&cut, fold, cut.id())?;
         assert!(matches!(
             working_lifecycle(last_root_turn(&closed.ledger)?, &closed.ledger)?,
             RuntimeLifecycle::Quiescent

@@ -13,7 +13,6 @@ use super::{
     WorkspacePolicy, artifact_fixture_descriptor, configured_model,
     configured_model_with_configured_tools, configured_model_with_tools,
     descriptor_with_projected_input, direct_configured_tools, fixture_time, json,
-    scripted_code_mode_runtime_binding_with_extensions,
 };
 
 pub(super) fn descriptor(account: &[u8]) -> HarnessResult<ResolvedModelDescriptor> {
@@ -230,38 +229,6 @@ pub(super) fn descriptor_over_protocol(
         CapabilitySet::new(features, BTreeMap::new()),
     )
     .with_context_contract(contract))
-}
-
-/// The scripted Code Mode descriptor, whose ids are the enrolled target.
-///
-/// Every field carries a `scripted` marker and matches the extra enrolment
-/// the facade adds under `test-support`, so this can
-/// never be mistaken for a Codex model and never widens anything when that
-/// feature is off.
-pub(super) fn scripted_code_mode_descriptor(
-    account: &[u8],
-    maximum_projected_input: u64,
-) -> HarnessResult<ResolvedModelDescriptor> {
-    let base = descriptor_over_protocol(
-        account,
-        maximum_projected_input,
-        "offline.scripted.code-mode.responses",
-        false,
-    )?;
-    Ok(ResolvedModelDescriptor::new_custom(
-        ProtocolId::new("offline.scripted.code-mode.responses")?,
-        RouteId::new("offline.scripted.code-mode")?,
-        ModelId::new("offline-scripted-code-mode-v1")?,
-        None,
-        Some(ModelFamilyId::new("offline.scripted.code-mode.responses")?),
-        ModelAdapterProfileId::new("offline-scripted-code-mode-adapter-v1")?,
-        base.capabilities().clone(),
-    )
-    .with_context_contract(
-        base.context_contract()
-            .cloned()
-            .ok_or("scripted Code Mode descriptor lost its context contract")?,
-    ))
 }
 
 pub(super) fn authority_bindings(account: &[u8]) -> HarnessResult<(Digest, Digest)> {
@@ -1231,40 +1198,4 @@ pub(super) fn scripted_request_policy(script: &ScriptPlan) -> plakous::agent::Ag
                 }
             });
     plakous::agent::AgentRequestPolicy::default().with_reasoning(reasoning)
-}
-
-/// The scripted binding that attaches a real Code Mode profile.
-///
-/// A `composition` label on the session record changes nothing on its own: the
-/// binding still exposes the bare tools and the turn takes the ordinary direct
-/// path. This is what actually puts the model behind the `exec` and `wait`
-/// markers over the Codex minimal nested catalog, so a scripted cell runs a
-/// JavaScript program in the in-process engine and its nested calls are real.
-///
-/// Built the way the `tests/fixtures/facade-consumer` inventory builds it, over
-/// the public surface only.
-///
-/// # Errors
-///
-/// Returns an error when the registry, projection target, profile
-/// or workspace fixture is invalid.
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the caller hands the script's ownership to the binding it builds"
-)]
-pub fn scripted_code_mode_runtime_binding(
-    workspace: &Path,
-    controller: BoundaryController,
-    script: Arc<ScriptPlan>,
-    cursor: Arc<AtomicU64>,
-    telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
-) -> HarnessResult<SessionRuntimeBinding> {
-    scripted_code_mode_runtime_binding_with_extensions(
-        workspace,
-        controller,
-        script,
-        cursor,
-        telemetry,
-        Vec::new(),
-    )
 }
