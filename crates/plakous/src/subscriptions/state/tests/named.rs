@@ -74,7 +74,7 @@ async fn named_native_paths_preserve_defaults_and_reads_never_create_accounts()
         assert_eq!(
             paths.provider_record(provider),
             root.path()
-                .join("state/plak/subscriptions")
+                .join("state/plakous/subscriptions")
                 .join(provider.as_str())
                 .join("credential.json")
         );
@@ -88,7 +88,7 @@ async fn named_native_paths_preserve_defaults_and_reads_never_create_accounts()
         assert_eq!(
             named.state.provider_record(provider),
             root.path()
-                .join("state/plak/subscriptions/accounts")
+                .join("state/plakous/subscriptions/accounts")
                 .join(vertical)
                 .join("work/credential.json")
         );

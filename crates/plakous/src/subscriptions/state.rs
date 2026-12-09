@@ -137,7 +137,7 @@ impl SubscriptionPaths {
     }
 
     fn layout_root(&self) -> PathBuf {
-        let root = self.state_root.join("plak/subscriptions");
+        let root = self.subscriptions_root();
         self.named.as_ref().map_or_else(
             || root.clone(),
             |slot| root.join("accounts").join(slot.vertical).join(&slot.name),
@@ -146,7 +146,7 @@ impl SubscriptionPaths {
 
     fn prepare(&self) -> Result<(), NativeSubscriptionError> {
         if let Some(slot) = &self.named {
-            if !filesystem::existing_named_layout(&self.state_root, slot.vertical, &slot.name)? {
+            if !filesystem::existing_named_layout(self, slot.vertical, &slot.name)? {
                 return Err(NativeSubscriptionError::CredentialUnavailable);
             }
             let (directory, _) = open_private_parent(&self.layout_root().join("credential.json"))?;
@@ -156,8 +156,9 @@ impl SubscriptionPaths {
             return Ok(());
         }
         let state = ensure_state_root(&self.state_root)?;
-        let plak = open_or_create_private_child(&state, OsStr::new("plak"))?;
-        let subscriptions = open_or_create_private_child(&plak, OsStr::new("subscriptions"))?;
+        let application = open_or_create_private_child(&state, OsStr::new(&self.application))?;
+        let subscriptions =
+            open_or_create_private_child(&application, OsStr::new("subscriptions"))?;
         for name in ["codex", "xai", "claude", "catalog", "compatibility"] {
             let _ = open_or_create_private_child(&subscriptions, OsStr::new(name))?;
         }
@@ -670,10 +671,8 @@ impl SubscriptionState {
     }
     pub(super) fn layout_exists(&self) -> Result<bool, NativeSubscriptionError> {
         self.paths.named.as_ref().map_or_else(
-            || existing_layout(&self.paths.state_root),
-            |slot| {
-                filesystem::existing_named_layout(&self.paths.state_root, slot.vertical, &slot.name)
-            },
+            || existing_layout(&self.paths),
+            |slot| filesystem::existing_named_layout(&self.paths, slot.vertical, &slot.name),
         )
     }
     /// Compatibility of a provider whose storage does not exist: no receipt

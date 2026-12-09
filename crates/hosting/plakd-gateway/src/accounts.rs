@@ -10,7 +10,7 @@ use plakous::application::ApplicationExecutor;
 use plakous::model::SubscriptionUsageRead;
 use plakous::subscriptions::{
     CompatibilityStatus, NativeAuthStatus, NativeLoginMode, NativeProvider,
-    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, SubscriptionPaths,
+    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin,
 };
 
 /// The routes the account roster lists, in registry order. A configured
@@ -121,7 +121,7 @@ impl NativeAccounts {
     /// # Errors
     /// The state root is unsafe or the executor cannot start.
     pub fn open(state_root: std::path::PathBuf, home: AccountHome) -> Result<Self, String> {
-        let paths = SubscriptionPaths::from_xdg_state_home(state_root)
+        let paths = crate::custody::subscription_paths(state_root)
             .map_err(|error| format!("subscription store: {error}"))?;
         let executor = ApplicationExecutor::new()
             .map_err(|_| "application executor construction failed".to_owned())?;

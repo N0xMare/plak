@@ -20,7 +20,7 @@ async fn read_only_ready_recheck_precedes_a_fresh_exact_fenced_cache() -> TestRe
     let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths
             .state_root
-            .join("plak/subscriptions/codex/credential.json"),
+            .join("plakous/subscriptions/codex/credential.json"),
         plakous_providers::auth::SubscriptionIntegrationProfileId::new(
             plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
         )?,

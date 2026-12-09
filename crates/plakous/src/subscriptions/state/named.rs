@@ -181,8 +181,7 @@ impl SubscriptionState {
             .named
             .as_ref()
             .ok_or(NativeSubscriptionError::Internal)?;
-        let Some(directory) = super::filesystem::named_parent(&selected.state_root, slot.vertical)?
-        else {
+        let Some(directory) = super::filesystem::named_parent(&selected, slot.vertical)? else {
             return Ok((Vec::new(), 0, false));
         };
         let entries = rustix::fs::Dir::read_from(&directory)
@@ -235,8 +234,10 @@ impl SubscriptionState {
             return Ok(self);
         };
         let state = ensure_state_root(&self.paths.state_root)?;
-        let plak = open_or_create_private_child(&state, OsStr::new("plak"))?;
-        let subscriptions = open_or_create_private_child(&plak, OsStr::new("subscriptions"))?;
+        let application =
+            open_or_create_private_child(&state, OsStr::new(&self.paths.application))?;
+        let subscriptions =
+            open_or_create_private_child(&application, OsStr::new("subscriptions"))?;
         let accounts = open_or_create_private_child(&subscriptions, OsStr::new("accounts"))?;
         let vertical = open_or_create_private_child(&accounts, OsStr::new(selected.vertical))?;
         let created = match rustix::fs::mkdirat(

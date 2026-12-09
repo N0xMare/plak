@@ -94,7 +94,8 @@ fn scoped_entry(
 ) -> Option<Arc<Entry>> {
     let mut registry = lock(registry());
     let scope = Scope(
-        paths.state_root.clone(),
+        // Two applications on one state root keep separate observations.
+        paths.state_root.join(&paths.application),
         provider,
         paths.named.as_ref().map(|slot| slot.name.clone()),
         gateway,

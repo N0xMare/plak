@@ -116,7 +116,12 @@ impl NativeSubscriptions {
     /// Creates a subscription facade without I/O.
     #[must_use]
     pub fn new(paths: SubscriptionPaths) -> Self {
-        let SubscriptionPaths { state_root, named } = paths;
+        let SubscriptionPaths {
+            state_root,
+            application,
+            named,
+        } = paths;
+        let _ = application;
         if let Some(slot) = named {
             let _ = (slot.provider, slot.vertical, slot.name);
         }

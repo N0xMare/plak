@@ -442,7 +442,7 @@ async fn a_gateway_catalog_round_trips_through_only_the_host_cache() -> TestResu
     assert!(
         !root
             .path()
-            .join("gateway/plak/subscriptions/catalog/codex.json")
+            .join("gateway/plakous/subscriptions/catalog/codex.json")
             .exists()
     );
     Ok(())

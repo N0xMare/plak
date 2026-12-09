@@ -150,7 +150,7 @@ pub(in crate::subscriptions) fn named_account(
     paths.prepare()?;
     let named = paths.for_named_account(provider, name)?;
     let slot = named.named.as_ref().ok_or("named slot")?;
-    let accounts = paths.state_root.join("plak/subscriptions/accounts");
+    let accounts = paths.state_root.join("plakous/subscriptions/accounts");
     for directory in [
         accounts.clone(),
         accounts.join(slot.vertical),

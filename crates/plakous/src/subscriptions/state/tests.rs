@@ -1448,6 +1448,58 @@ fn paths_reject_relative_and_parent_traversing_roots() {
 
 #[cfg(unix)]
 #[test]
+fn each_application_owns_its_own_store_under_one_state_root() -> Result<(), Box<dyn Error>> {
+    let root = unique_test_root("applications")?;
+    let notice = fixture_notice();
+    // An embedder that names itself never creates or reads Plak's store.
+    let acme = SubscriptionPaths::for_application(&root, "acme-agent")?;
+    assert!(!existing_layout(&acme)?);
+    store_acceptance(&acme, notice, 1_800_000_001)?;
+    assert!(existing_layout(&acme)?);
+    assert!(root.join("acme-agent/subscriptions/compatibility").is_dir());
+    assert!(!root.join("plak").exists());
+    assert!(!root.join("plakous").exists());
+    assert!(
+        acme.receipt_path(NativeProvider::Codex)
+            .starts_with(root.join("acme-agent/subscriptions"))
+    );
+
+    // Plak's own name is its existing layout, and holds no other
+    // application's acceptance.
+    let plak = SubscriptionPaths::for_application(&root, "plak")?;
+    assert!(!existing_layout(&plak)?);
+    assert!(load_acceptance(&plak, notice, 1_800_000_002).is_err());
+    store_acceptance(&plak, notice, 1_800_000_003)?;
+    assert!(root.join("plak/subscriptions/compatibility").is_dir());
+    assert_eq!(
+        load_acceptance(&acme, notice, 1_800_000_004)?,
+        1_800_000_001
+    );
+    let named = plak.for_named_account(NativeProvider::Codex, "work")?;
+    assert!(
+        named
+            .receipt_path(NativeProvider::Codex)
+            .starts_with(root.join("plak/subscriptions/accounts/codex/work"))
+    );
+
+    // The library's own name when the embedder names none.
+    let library = SubscriptionPaths::from_xdg_state_home(&root)?;
+    assert!(!existing_layout(&library)?);
+    store_acceptance(&library, notice, 1_800_000_005)?;
+    assert!(root.join("plakous/subscriptions/compatibility").is_dir());
+
+    for refused in ["", "Plak", "1plak", "plak/x", "..", "plak_x"] {
+        assert!(matches!(
+            SubscriptionPaths::for_application(&root, refused),
+            Err(NativeSubscriptionError::UnsafeStorage)
+        ));
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn absent_state_root_is_created_componentwise_and_privately() -> Result<(), Box<dyn Error>> {
     let sandbox = unique_test_root("create-root")?;
     let intermediate = sandbox.join("new-parent");
@@ -1560,11 +1612,11 @@ fn exact_receipt_round_trip_and_drift_rejection() -> Result<(), Box<dyn Error>> 
     assert_eq!(metadata.uid(), rustix::process::geteuid().as_raw());
     for directory in [
         root.clone(),
-        root.join("plak"),
-        root.join("plak/subscriptions"),
-        root.join("plak/subscriptions/codex"),
-        root.join("plak/subscriptions/xai"),
-        root.join("plak/subscriptions/compatibility"),
+        root.join("plakous"),
+        root.join("plakous/subscriptions"),
+        root.join("plakous/subscriptions/codex"),
+        root.join("plakous/subscriptions/xai"),
+        root.join("plakous/subscriptions/compatibility"),
     ] {
         let metadata = fs::metadata(directory)?;
         assert!(metadata.is_dir());
@@ -1867,14 +1919,14 @@ fn state_root_accepts_safe_shared_mode_and_rejects_writable_mode() -> Result<(),
 
     paths.prepare()?;
     assert_eq!(
-        fs::metadata(root.join("plak"))?.permissions().mode() & 0o7777,
+        fs::metadata(root.join("plakous"))?.permissions().mode() & 0o7777,
         0o700
     );
 
-    fs::remove_dir_all(root.join("plak"))?;
+    fs::remove_dir_all(root.join("plakous"))?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o775))?;
     assert_eq!(paths.prepare(), Err(NativeSubscriptionError::UnsafeStorage));
-    assert!(!root.join("plak").exists());
+    assert!(!root.join("plakous").exists());
 
     fs::remove_dir_all(sandbox)?;
     Ok(())

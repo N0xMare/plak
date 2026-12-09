@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
-use super::super::paths::validate_state_root;
+use super::super::paths::{SubscriptionPaths, validate_state_root};
 
 #[cfg(unix)]
 pub(super) fn ensure_state_root(path: &Path) -> Result<File, NativeSubscriptionError> {
@@ -98,10 +98,11 @@ fn open_absolute_directory(_path: &Path) -> Result<File, NativeSubscriptionError
     Err(NativeSubscriptionError::UnsupportedPlatform)
 }
 
-/// Reports whether the fixed Plak layout under `state_root` exists, without
-/// creating anything; present directories are still validated.
+/// Reports whether the application's fixed layout under its state root
+/// exists, without creating anything; present directories are still validated.
 #[cfg(unix)]
-pub(super) fn existing_layout(state_root: &Path) -> Result<bool, NativeSubscriptionError> {
+pub(super) fn existing_layout(paths: &SubscriptionPaths) -> Result<bool, NativeSubscriptionError> {
+    let state_root = paths.state_root.as_path();
     validate_state_root(state_root)?;
     let mut directory = open_filesystem_root()?;
     for component in state_root.components() {
@@ -119,7 +120,7 @@ pub(super) fn existing_layout(state_root: &Path) -> Result<bool, NativeSubscript
         }
     }
     validate_external_state_root(&directory)?;
-    for name in ["plak", "subscriptions"] {
+    for name in [paths.application.as_str(), "subscriptions"] {
         let Some(child) = open_existing_child(&directory, OsStr::new(name))? else {
             return Ok(false);
         };
@@ -130,7 +131,7 @@ pub(super) fn existing_layout(state_root: &Path) -> Result<bool, NativeSubscript
 }
 
 #[cfg(not(unix))]
-pub(super) fn existing_layout(_state_root: &Path) -> Result<bool, NativeSubscriptionError> {
+pub(super) fn existing_layout(_paths: &SubscriptionPaths) -> Result<bool, NativeSubscriptionError> {
     Err(NativeSubscriptionError::UnsupportedPlatform)
 }
 
@@ -153,13 +154,13 @@ fn open_existing_child(
 
 #[cfg(unix)]
 pub(super) fn named_parent(
-    state_root: &Path,
+    paths: &SubscriptionPaths,
     vertical: &str,
 ) -> Result<Option<File>, NativeSubscriptionError> {
-    if !existing_layout(state_root)? {
+    if !existing_layout(paths)? {
         return Ok(None);
     }
-    let mut directory = open_absolute_directory(&state_root.join("plak/subscriptions"))?;
+    let mut directory = open_absolute_directory(&paths.subscriptions_root())?;
     for name in ["accounts", vertical] {
         let Some(child) = open_existing_child(&directory, OsStr::new(name))? else {
             return Ok(None);
@@ -172,7 +173,7 @@ pub(super) fn named_parent(
 
 #[cfg(not(unix))]
 pub(super) fn named_parent(
-    _state_root: &Path,
+    _paths: &SubscriptionPaths,
     _vertical: &str,
 ) -> Result<Option<File>, NativeSubscriptionError> {
     Err(NativeSubscriptionError::UnsupportedPlatform)
@@ -194,14 +195,14 @@ pub(super) fn open_or_create_private_child(
 
 #[cfg(unix)]
 pub(super) fn existing_named_layout(
-    state_root: &Path,
+    paths: &SubscriptionPaths,
     vertical: &str,
     name: &str,
 ) -> Result<bool, NativeSubscriptionError> {
-    if !existing_layout(state_root)? {
+    if !existing_layout(paths)? {
         return Ok(false);
     }
-    let mut directory = open_absolute_directory(&state_root.join("plak/subscriptions"))?;
+    let mut directory = open_absolute_directory(&paths.subscriptions_root())?;
     for name in ["accounts", vertical, name] {
         let Some(child) = open_existing_child(&directory, OsStr::new(name))? else {
             return Ok(false);
@@ -214,7 +215,7 @@ pub(super) fn existing_named_layout(
 
 #[cfg(not(unix))]
 pub(super) fn existing_named_layout(
-    _state_root: &Path,
+    _paths: &SubscriptionPaths,
     _vertical: &str,
     _name: &str,
 ) -> Result<bool, NativeSubscriptionError> {

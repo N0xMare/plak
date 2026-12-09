@@ -116,9 +116,17 @@ fn register_subscriptions(custody: LocalCustody, state_root: &std::path::Path) -
 }
 
 fn open_subscriptions(state_root: &std::path::Path) -> Option<NativeSubscriptions> {
-    SubscriptionPaths::from_xdg_state_home(state_root)
+    subscription_paths(state_root)
         .ok()
         .map(NativeSubscriptions::new)
+}
+
+/// Plak's subscription store under `state_root`: `plak/subscriptions`, the
+/// layout every existing gateway home already holds.
+pub(crate) fn subscription_paths(
+    state_root: impl Into<std::path::PathBuf>,
+) -> Result<SubscriptionPaths, plakous::subscriptions::NativeSubscriptionError> {
+    SubscriptionPaths::for_application(state_root, plakd_accounts::APPLICATION)
 }
 
 fn injection_for(kind: &str) -> Option<KeyInjection> {

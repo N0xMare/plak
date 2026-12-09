@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use plakous::model::{FixedClock, Timestamp};
-use plakous::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
+use plakous::subscriptions::{NativeProvider, NativeSubscriptions};
 
 pub(crate) const CODEX_EPOCH: &str = "seeded-login-selection-epoch-0123456789abcd";
 pub(crate) const GROK_EPOCH: &str = "grok-login-selection-epoch-0123456789abcdef";
@@ -18,7 +18,7 @@ pub(crate) fn primary_record(state: &Path, provider: NativeProvider) -> PathBuf 
 }
 
 pub(crate) fn seed(state: &Path, provider: NativeProvider, name: Option<&str>, expires_at: u64) {
-    let paths = SubscriptionPaths::from_xdg_state_home(state).unwrap();
+    let paths = crate::custody::subscription_paths(state).unwrap();
     let notice = NativeSubscriptions::notice(provider).unwrap();
     let clock = Arc::new(FixedClock::new(
         Timestamp::new(notice.reviewed_at() + 60, 0).unwrap(),

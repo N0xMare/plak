@@ -12,7 +12,7 @@ use plakous::gateway::protocol::{Endpoint, GatewayAccount, call};
 use plakous::gateway::server::{RelayServer, http1_upstream};
 use plakous::gateway::{GatewayEndpoint, InMemoryGateway, RelayClient};
 use plakous::subscriptions::custody::SubscriptionCustodian;
-use plakous::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
+use plakous::subscriptions::{NativeProvider, NativeSubscriptions};
 
 use crate::address::GatewayAddress;
 use crate::product::ProductGateway;
@@ -49,7 +49,7 @@ fn v2_and_v3_preserve_native_subscription_authority() {
     let (codex_host, grok_host, v3, v2) = runtime.block_on(async {
         let (v3, v2) = versioned_facts(server, paths.home().join("test.sock"), body).await;
         let subscriptions =
-            NativeSubscriptions::new(SubscriptionPaths::from_xdg_state_home(&state).unwrap());
+            NativeSubscriptions::new(crate::custody::subscription_paths(&state).unwrap());
         let codex = SubscriptionCustodian::new(subscriptions.clone(), NativeProvider::Codex);
         let grok = SubscriptionCustodian::new(subscriptions, NativeProvider::Xai);
         let codex_facts = codex
