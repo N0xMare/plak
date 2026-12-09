@@ -1012,6 +1012,65 @@ fn scripted_runtime_binding_for(
             telemetry,
         );
     }
+    let builder = scripted_loopback_builder(
+        workspace,
+        controller,
+        script,
+        (model, &descriptor, account),
+        extensions,
+    )?;
+    let builder = match telemetry {
+        Some(telemetry) => builder.telemetry(telemetry),
+        None => builder,
+    };
+    Ok(SessionRuntimeBinding::new(builder))
+}
+
+/// The agent builder [`scripted_runtime_binding_with_cursor`] binds, for a
+/// host that builds its own session binding from a builder, as a hosted
+/// line does.
+///
+/// # Errors
+///
+/// As [`scripted_runtime_binding_with_cursor`]; the script may not ask for
+/// the process tools.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the caller hands the script's ownership to the builder"
+)]
+pub fn scripted_agent_builder(
+    workspace: &Path,
+    controller: BoundaryController,
+    script: Arc<ScriptPlan>,
+    cursor: Arc<AtomicU64>,
+) -> HarnessResult<AgentBuilder> {
+    if script.process_tools {
+        return Err("the scripted agent builder takes no process tools".into());
+    }
+    let account = b"offline-loopback-account";
+    let descriptor = script_descriptor(account, &script)?;
+    let model = ScriptedOperation::Turn(cursor).model(
+        controller.clone(),
+        account,
+        descriptor.clone(),
+        &script,
+    )?;
+    scripted_loopback_builder(
+        workspace,
+        controller,
+        &script,
+        (model, &descriptor, account),
+        Vec::new(),
+    )
+}
+
+fn scripted_loopback_builder(
+    workspace: &Path,
+    controller: BoundaryController,
+    script: &ScriptPlan,
+    (model, descriptor, account): (Arc<dyn LanguageModel>, &ResolvedModelDescriptor, &[u8]),
+    extensions: Vec<ToolRegistration>,
+) -> HarnessResult<AgentBuilder> {
     let definition = ToolDefinition::new(
         ToolName::new("loopback_effect")?,
         "1.0.0",
@@ -1046,7 +1105,7 @@ fn scripted_runtime_binding_for(
     let registry = registry.freeze();
     let configured = configured_model_with_configured_tools(
         Arc::clone(&model),
-        &descriptor,
+        descriptor,
         direct_configured_tools(&registry)?,
         account,
         None,
@@ -1063,16 +1122,11 @@ fn scripted_runtime_binding_for(
             Arc::new(FixedClock::new(fixture_time()?)),
             Arc::new(SystemIdGenerator),
         );
-    let builder = if script.scheduled_compaction {
+    Ok(if script.scheduled_compaction {
         builder.with_scheduled_compaction_enabled(true)
     } else {
         builder
-    };
-    let builder = match telemetry {
-        Some(telemetry) => builder.telemetry(telemetry),
-        None => builder,
-    };
-    Ok(SessionRuntimeBinding::new(builder))
+    })
 }
 
 // Loopback media are opaque fixture bytes, never sent to a provider.
