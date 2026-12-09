@@ -3054,8 +3054,16 @@ async fn sqlite_prune_returns_freed_pages_to_the_file_system() -> Result<(), Box
     let before = SqliteSessionStore::inspect_file_usage(&db.path)?.ok_or("current store")?;
     assert_eq!(before.file_bytes, grown);
 
+    let inspection = Connection::open(&db.path)?;
+    let page_size: u64 =
+        u64::try_from(
+            inspection.pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))?,
+        )?;
+    drop(inspection);
+
     let store =
         SqliteSessionStore::open_with_clock(&db.path, Arc::new(ObservedLeaseClock::new(100)))?;
+    let objects = store.stats().await?.objects();
     let receipt = store
         .prune(PruneBranch::new(
             chain.created.lease().clone(),
@@ -3065,18 +3073,12 @@ async fn sqlite_prune_returns_freed_pages_to_the_file_system() -> Result<(), Box
         ))
         .await?;
     assert_eq!(receipt.pruned_checkpoints(), COMMITS - 2);
-    let inspection = Connection::open(&db.path)?;
-    let page_size: u64 =
-        u64::try_from(
-            inspection.pragma_query_value(None, "page_size", |row| row.get::<_, i64>(0))?,
-        )?;
-    drop(inspection);
-    let free_bytes = SqliteSessionStore::inspect_file_usage(&db.path)?
-        .ok_or("current store")?
-        .free_bytes;
-    // Each vacuum batch costs at most two background steps; every 32
-    // foreground jobs guarantees a step even if the actor never becomes idle.
-    let background_steps = free_bytes.div_ceil(page_size * 1024) * 2 + 2;
+    // The bound comes from the store before the prune: a free list read now
+    // may precede the collection that turns pruned objects into free pages.
+    // Every collection step but the last reclaims an object, and each vacuum
+    // batch costs at most two steps; every 32 foreground jobs guarantees a
+    // step even if the actor never becomes idle.
+    let background_steps = objects + 1 + grown.div_ceil(page_size * 1024) * 2;
     for _ in 0..background_steps {
         for _ in 0..32 {
             store.stats().await?;
