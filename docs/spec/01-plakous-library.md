@@ -3856,10 +3856,17 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   Because binds cross builds, any change to shared native payloads or
   semantics, including holder, fence, key, refusal, journal, floors or
   frame meaning, bumps `PROTOCOL_VERSION`. An independently advertised
-  capability can add a frame without a bump. `CarryLines` requires
+  capability can add a frame or a verb without a bump. `CarryLines` requires
   advertised `carry-lines` and a matching bind protocol, checked by both
   ends. It includes
   unadopted retention candidates and refuses incomplete inventory.
+  `workspace.directories` requires advertised `workspace-directories`: a
+  host sends it to no other runner, and a runner without it answers
+  Unsupported. It is an ownerless, unkeyed read on a bound connection that
+  lists directories strictly inside the runner's configured roots, without
+  following a link or running a process, under count, depth and time
+  bounds that `crates/runtimes/runner/src/workspace.rs` owns. A runner
+  without configured roots lists nothing.
   Ordinary Lines, including protocol-only embedded inspection, never
   probes foreign endpoints.
 

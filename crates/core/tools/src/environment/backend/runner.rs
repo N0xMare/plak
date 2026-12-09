@@ -85,6 +85,8 @@ pub enum RunnerVerb {
     WorkspaceOptions,
     /// Bounded checkout discovery on the runner.
     WorkspaceDiscover,
+    /// Bounded directory listing inside the runner's roots.
+    WorkspaceDirectories,
     /// Fresh canonical workspace admission on the runner.
     WorkspaceValidate,
     /// Fixed operator status or single-entry diff read.
@@ -156,10 +158,11 @@ pub enum RunnerVerbFamily {
 
 impl RunnerVerb {
     /// Every verb.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::ForegroundStop,
         Self::WorkspaceOptions,
         Self::WorkspaceDiscover,
+        Self::WorkspaceDirectories,
         Self::WorkspaceValidate,
         Self::WorkspaceChanges,
         Self::ReadWorkspace,
@@ -190,6 +193,7 @@ impl RunnerVerb {
         match self {
             Self::WorkspaceOptions => "workspace.options",
             Self::WorkspaceDiscover => "workspace.discover",
+            Self::WorkspaceDirectories => "workspace.directories",
             Self::WorkspaceValidate => "workspace.validate",
             Self::WorkspaceChanges => "workspace.changes",
             Self::ForegroundStop => "process.foreground_stop",
@@ -226,9 +230,10 @@ impl RunnerVerb {
     #[must_use]
     pub const fn family(self) -> RunnerVerbFamily {
         match self {
-            Self::WorkspaceOptions | Self::WorkspaceDiscover | Self::WorkspaceValidate => {
-                RunnerVerbFamily::Workspace
-            }
+            Self::WorkspaceOptions
+            | Self::WorkspaceDiscover
+            | Self::WorkspaceDirectories
+            | Self::WorkspaceValidate => RunnerVerbFamily::Workspace,
             Self::ReadWorkspace
             | Self::WorkspaceChanges
             | Self::QueryRepository
@@ -258,6 +263,7 @@ impl RunnerVerb {
             self,
             Self::WorkspaceOptions
                 | Self::WorkspaceDiscover
+                | Self::WorkspaceDirectories
                 | Self::WorkspaceValidate
                 | Self::WorkspaceChanges
                 | Self::ReadWorkspace

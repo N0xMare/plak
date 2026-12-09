@@ -357,3 +357,305 @@ fn a_home_started_service_has_no_implicit_workspace_and_keeps_the_home_protected
         Ok(workspace.to_str().unwrap().into())
     );
 }
+
+fn listed(listing: &DirectoryListing, root: &Path) -> Vec<String> {
+    listing
+        .entries
+        .iter()
+        .map(|entry| {
+            let below = Path::new(&entry.path).strip_prefix(root).unwrap();
+            below.to_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn list(
+    catalog: &WorkspaceCatalog,
+    query: Option<&str>,
+    prefix: Option<&Path>,
+) -> DirectoryListing {
+    catalog
+        .directories(&DirectoryRequest {
+            query: query.map(str::to_owned),
+            prefix: prefix.map(|prefix| prefix.to_str().unwrap().to_owned()),
+        })
+        .unwrap()
+}
+
+/// Added under the `workspace-directories` capability, so it is pinned apart
+/// from the protocol's own payloads, as `carry-lines` is.
+#[test]
+fn directory_listing_payloads_are_pinned_separately() {
+    assert_eq!(
+        crate::protocol::capabilities::WORKSPACE_DIRECTORIES,
+        "workspace-directories"
+    );
+    assert_eq!(
+        crate::protocol::verbs::WORKSPACE_DIRECTORIES,
+        plakous_tools::internal::runner::RunnerVerb::WorkspaceDirectories.as_str()
+    );
+    let request = serde_json::json!({"query": "plak", "prefix": "/workspace/dev"});
+    let decoded: DirectoryRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), request);
+    assert_eq!(
+        serde_json::from_value::<DirectoryRequest>(serde_json::json!({})).unwrap(),
+        DirectoryRequest::default()
+    );
+    assert!(serde_json::from_value::<DirectoryRequest>(serde_json::json!({"depth": 9})).is_err());
+    let listing = DirectoryListing {
+        roots: vec!["/workspace".into()],
+        entries: vec![ListedDirectory {
+            path: "/workspace/dev/plak".into(),
+            name: "plak".into(),
+            root: "/workspace".into(),
+            is_git: true,
+            is_jj: false,
+        }],
+        truncated: false,
+    };
+    assert_eq!(
+        serde_json::to_value(Ok::<_, WorkspaceRefusal>(listing)).unwrap(),
+        serde_json::json!({"Ok": {
+            "roots": ["/workspace"],
+            "entries": [{"path": "/workspace/dev/plak", "name": "plak", "root": "/workspace",
+                "is_git": true, "is_jj": false}],
+            "truncated": false,
+        }})
+    );
+    assert_eq!(
+        serde_json::to_value(Err::<DirectoryListing, _>(WorkspaceRefusal::OutsideRoots)).unwrap(),
+        serde_json::json!({"Err": {"kind": "outside_roots"}})
+    );
+}
+
+#[test]
+fn directories_list_nearest_first_with_markers_and_without_noise() {
+    let home = tempfile::tempdir().unwrap();
+    let protected = directory(home.path(), "protected");
+    let root = directory(home.path(), "root");
+    let second = directory(home.path(), "second");
+    directory(&root, "b/deep/deeper/deepest");
+    checkout(&root, "a", COMMIT);
+    directory(&root, "a/src");
+    directory(&root, "a/.jj");
+    // A linked worktree's `.git` is a file; `.jj` counts only as a directory.
+    std::fs::write(directory(&root, "worktree").join(".git"), "gitdir: x\n").unwrap();
+    std::fs::write(root.join("worktree/.jj"), "").unwrap();
+    directory(&root, ".config");
+    std::fs::write(root.join("file"), "").unwrap();
+    for noisy in NOISY_DIRECTORIES {
+        directory(&root, noisy);
+        directory(&root, &format!("{noisy}/inside"));
+        directory(&root, &format!("c/{noisy}"));
+    }
+    directory(&second, "only");
+    let catalog =
+        WorkspaceCatalog::machine(vec![root.clone(), second.clone()], &protected, false).unwrap();
+    let listing = list(&catalog, None, None);
+    assert!(!listing.truncated);
+    assert_eq!(
+        listing.roots,
+        [root.to_str().unwrap(), second.to_str().unwrap()]
+    );
+    // Each level in path order, the first root before the second; the
+    // fourth level and every noisy directory are absent.
+    assert_eq!(
+        listing
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            root.join(".config"),
+            root.join("a"),
+            root.join("b"),
+            root.join("c"),
+            root.join("worktree"),
+            second.join("only"),
+            root.join("a/src"),
+            root.join("b/deep"),
+            root.join("b/deep/deeper"),
+        ]
+        .iter()
+        .map(|path| path.to_str().unwrap())
+        .collect::<Vec<_>>()
+    );
+    let entry = |name: &str| {
+        let found = listing.entries.iter().find(|entry| entry.name == name);
+        found.unwrap().clone()
+    };
+    assert_eq!(
+        entry("a"),
+        ListedDirectory {
+            path: root.join("a").to_str().unwrap().into(),
+            name: "a".into(),
+            root: root.to_str().unwrap().into(),
+            is_git: true,
+            is_jj: true,
+        }
+    );
+    assert!(entry("worktree").is_git && !entry("worktree").is_jj);
+    assert!(!entry("b").is_git && !entry("b").is_jj);
+    // The markers are read even though neither is listed or entered.
+    assert!(entry("c").is_git && entry("c").is_jj);
+    assert_eq!(entry("only").root, second.to_str().unwrap());
+    // A prefix lists three levels below itself and nothing beside it.
+    let below = list(&catalog, None, Some(&root.join("b/deep")));
+    assert_eq!(
+        listed(&below, &root),
+        ["b/deep/deeper", "b/deep/deeper/deepest"]
+    );
+    assert_eq!(below.roots, listing.roots);
+    assert_eq!(
+        listed(&list(&catalog, None, Some(&second)), &second),
+        ["only"]
+    );
+}
+
+#[test]
+fn directories_stop_at_the_count_bound_and_report_truncation() {
+    let home = tempfile::tempdir().unwrap();
+    let protected = directory(home.path(), "protected");
+    let root = directory(home.path(), "root");
+    for index in 0..DIRECTORY_LIMIT {
+        directory(&root, &format!("d{index:03}"));
+    }
+    let catalog = WorkspaceCatalog::machine(vec![root.clone()], &protected, false).unwrap();
+    let exact = list(&catalog, None, None);
+    assert_eq!(exact.entries.len(), DIRECTORY_LIMIT);
+    assert!(!exact.truncated);
+    directory(&root, "d000/nested");
+    let over = list(&catalog, None, None);
+    assert!(over.truncated);
+    assert_eq!(listed(&over, &root), listed(&exact, &root));
+    // A query ranks every match before it cuts: the nested match is kept.
+    let matched = list(&catalog, Some("D"), None);
+    assert!(matched.truncated);
+    assert_eq!(matched.entries.len(), DIRECTORY_LIMIT);
+    assert_eq!(matched.entries[0].name, "d000");
+    assert!(!listed(&matched, &root).contains(&"d000/nested".to_owned()));
+    let narrow = list(&catalog, Some("nest"), None);
+    assert_eq!(listed(&narrow, &root), ["d000/nested"]);
+    assert!(!narrow.truncated);
+}
+
+#[test]
+fn directory_queries_match_case_insensitively_and_rank_names_first() {
+    let home = tempfile::tempdir().unwrap();
+    let protected = directory(home.path(), "protected");
+    let root = directory(home.path(), "root");
+    for path in [
+        "dev/Plak-Clients",
+        "dev/other",
+        "plak",
+        "p/l/a-k",
+        "zzz/dev",
+    ] {
+        directory(&root, path);
+    }
+    let catalog = WorkspaceCatalog::machine(vec![root.clone()], &protected, false).unwrap();
+    // A name match, then a path match, then the characters in order.
+    assert_eq!(
+        listed(&list(&catalog, Some(" PLAK "), None), &root),
+        ["plak", "dev/Plak-Clients", "p/l/a-k"]
+    );
+    assert_eq!(
+        listed(&list(&catalog, Some("dev/o"), None), &root),
+        ["dev/other"]
+    );
+    assert_eq!(
+        listed(&list(&catalog, Some("dev"), None), &root),
+        ["dev", "zzz/dev", "dev/Plak-Clients", "dev/other"]
+    );
+    let none: [&str; 0] = [];
+    assert_eq!(
+        listed(&list(&catalog, Some("nothing-here"), None), &root),
+        none
+    );
+    // The root's own path is never matched: only what lies below it.
+    assert_eq!(listed(&list(&catalog, Some("root"), None), &root), none);
+    // A blank query lists everything.
+    assert_eq!(list(&catalog, Some("  "), None), list(&catalog, None, None));
+}
+
+#[cfg(unix)]
+#[test]
+fn directories_never_leave_the_roots_through_a_link_or_a_prefix() {
+    let home = tempfile::tempdir().unwrap();
+    let protected = directory(home.path(), "protected");
+    let root = directory(home.path(), "root");
+    let outside = directory(home.path(), "outside");
+    directory(&outside, "secret/deeper");
+    directory(&root, "real/inner");
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("real/escape")).unwrap();
+    std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
+    std::os::unix::fs::symlink(home.path().join("missing"), root.join("dangling")).unwrap();
+    let catalog = WorkspaceCatalog::machine(vec![root.clone()], &protected, false).unwrap();
+    // No link is listed or entered, whether it points outside or inside.
+    let listing = list(&catalog, None, None);
+    assert_eq!(listed(&listing, &root), ["real", "real/inner"]);
+    let none: [&str; 0] = [];
+    assert_eq!(listed(&list(&catalog, Some("secret"), None), &root), none);
+    assert_eq!(listed(&list(&catalog, Some("escape"), None), &root), none);
+    let refused = |prefix: &Path| {
+        catalog.directories(&DirectoryRequest {
+            query: None,
+            prefix: Some(prefix.to_str().unwrap().to_owned()),
+        })
+    };
+    for prefix in [
+        root.join("escape"),
+        root.join("escape/secret"),
+        root.join("real/escape"),
+        root.join("dangling"),
+        outside.clone(),
+        home.path().to_path_buf(),
+        protected.clone(),
+        PathBuf::from("/"),
+    ] {
+        assert_eq!(
+            refused(&prefix),
+            Err(WorkspaceRefusal::OutsideRoots),
+            "{}",
+            prefix.display()
+        );
+    }
+    assert_eq!(
+        refused(&root.join("real/../../outside")),
+        Err(WorkspaceRefusal::InvalidPath)
+    );
+    assert_eq!(
+        refused(Path::new("root/real")),
+        Err(WorkspaceRefusal::InvalidPath)
+    );
+    assert_eq!(
+        refused(&root.join("missing")),
+        Err(WorkspaceRefusal::NotFound)
+    );
+    // A link that stays inside the roots lists its target by its real path.
+    assert_eq!(
+        listed(&list(&catalog, None, Some(&root.join("alias"))), &root),
+        ["real/inner"]
+    );
+    // A root that became a link after startup is no longer listed.
+    let moved = home.path().join("moved");
+    std::fs::rename(&root, &moved).unwrap();
+    std::os::unix::fs::symlink(&outside, &root).unwrap();
+    let swapped = list(&catalog, None, None);
+    assert!(swapped.roots.is_empty() && swapped.entries.is_empty());
+}
+
+#[test]
+fn a_catalog_without_configured_roots_lists_no_directories() {
+    let home = tempfile::tempdir().unwrap();
+    let protected = directory(home.path(), "protected");
+    let startup = directory(home.path(), "startup");
+    directory(&startup, "child");
+    let catalog = WorkspaceCatalog::local(Some(&startup), &[], &protected).unwrap();
+    assert_eq!(list(&catalog, None, None), DirectoryListing::default());
+    assert_eq!(
+        list(&catalog, None, Some(&startup)),
+        DirectoryListing::default()
+    );
+}

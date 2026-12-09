@@ -47,8 +47,8 @@ pub use machine::machine_id;
 
 #[cfg(feature = "native")]
 pub use workspace::{
-    DiscoveredWorkspace, RepositoryHead, RepositoryMetadata, WorkspaceCatalog, WorkspaceDiscovery,
-    WorkspaceOptions, WorkspaceRefusal,
+    DirectoryListing, DirectoryRequest, DiscoveredWorkspace, ListedDirectory, RepositoryHead,
+    RepositoryMetadata, WorkspaceCatalog, WorkspaceDiscovery, WorkspaceOptions, WorkspaceRefusal,
 };
 
 #[cfg(feature = "native")]

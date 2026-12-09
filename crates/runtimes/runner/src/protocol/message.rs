@@ -13,6 +13,9 @@ pub mod verbs {
     pub const WORKSPACE_OPTIONS: &str = "workspace.options";
     /// Bounded checkout discovery on the runner.
     pub const WORKSPACE_DISCOVER: &str = "workspace.discover";
+    /// Bounded directory listing inside the runner's roots. Sent only to a
+    /// runner that advertises [`super::capabilities::WORKSPACE_DIRECTORIES`].
+    pub const WORKSPACE_DIRECTORIES: &str = "workspace.directories";
     /// Fresh workspace admission on the runner.
     pub const WORKSPACE_VALIDATE: &str = "workspace.validate";
     /// Fixed bounded operator status or single-entry diff read.
@@ -66,6 +69,8 @@ pub mod capabilities {
     /// Process sessions and job control on the owner's line, and services
     /// whose stdio is a credit-paced stream.
     pub const STREAMS: &str = "streams";
+    /// The read-only `workspace.directories` verb for a workspace picker.
+    pub const WORKSPACE_DIRECTORIES: &str = "workspace-directories";
 }
 
 /// Diagnostic report of a foreground process stopped when authority ended.

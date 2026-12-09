@@ -76,6 +76,84 @@ pub struct WorkspaceDiscovery {
     pub truncated: bool,
 }
 
+/// What a workspace picker asks of [`WorkspaceCatalog::directories`].
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryRequest {
+    /// Case-insensitive filter on each directory's path below its root: a
+    /// substring, or its characters in order. Blank lists everything.
+    pub query: Option<String>,
+    /// The admitted directory to list below instead of every root.
+    pub prefix: Option<String>,
+}
+
+/// One directory strictly inside a consent root.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListedDirectory {
+    /// Canonical UTF-8 path.
+    pub path: String,
+    /// The path's last component.
+    pub name: String,
+    /// The consent root that holds it.
+    pub root: String,
+    /// Whether it holds a `.git` entry. No Git executable is run.
+    pub is_git: bool,
+    /// Whether it holds a `.jj` directory. No `jj` executable is run.
+    pub is_jj: bool,
+}
+
+/// A bounded, deterministically ordered directory listing.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryListing {
+    /// The canonical consent roots; empty without configured roots.
+    pub roots: Vec<String>,
+    /// At most 200 directories at most three levels below their start.
+    pub entries: Vec<ListedDirectory>,
+    /// A count, traversal or deadline bound was reached.
+    pub truncated: bool,
+}
+
+/// Levels below a root or prefix that a listing reaches.
+const DIRECTORY_DEPTH: usize = 3;
+/// Directories one listing returns.
+const DIRECTORY_LIMIT: usize = 200;
+/// Directory entries one listing examines.
+const DIRECTORY_VISITS: usize = 20_000;
+/// How long one listing reads the filesystem.
+const DIRECTORY_DEADLINE: Duration = Duration::from_secs(1);
+/// Build and tool directories a listing neither returns nor enters.
+const NOISY_DIRECTORIES: [&str; 11] = [
+    ".git",
+    ".jj",
+    "node_modules",
+    "target",
+    ".venv",
+    "__pycache__",
+    "dist",
+    "build",
+    ".next",
+    ".svelte-kit",
+    ".cache",
+];
+
+/// How well a directory matches a query: lower sorts first.
+fn query_rank(query: &str, name: &str, relative: &str) -> Option<u8> {
+    let relative = relative.to_lowercase();
+    if name.to_lowercase().contains(query) {
+        Some(0)
+    } else if relative.contains(query) {
+        Some(1)
+    } else {
+        let mut haystack = relative.chars();
+        query
+            .chars()
+            .all(|wanted| haystack.any(|found| found == wanted))
+            .then_some(2)
+    }
+}
+
 /// Workspace admission failure, not a transport failure.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -351,6 +429,133 @@ impl WorkspaceCatalog {
         discovery
     }
 
+    /// Lists directories strictly inside the consent roots, breadth first:
+    /// below `prefix` when given, else below every root. It reads names and
+    /// two marker entries per returned directory, runs nothing, and never
+    /// follows a link, so a linked directory is neither listed nor entered.
+    /// A catalog without configured roots lists nothing.
+    ///
+    /// # Errors
+    /// Refuses a `prefix` that [`Self::validate`] does not admit.
+    pub fn directories(
+        &self,
+        request: &DirectoryRequest,
+    ) -> Result<DirectoryListing, WorkspaceRefusal> {
+        let Some(roots) = &self.roots else {
+            return Ok(DirectoryListing::default());
+        };
+        // A root replaced by a link since startup is no longer listed.
+        let roots = roots
+            .iter()
+            .filter(|root| root.is_dir() && canonical(root).is_ok_and(|now| now == **root))
+            .filter_map(|root| Some((root.as_path(), utf8(root).ok()?)))
+            .collect::<Vec<_>>();
+        let mut level = match request.prefix.as_deref() {
+            Some(prefix) => {
+                let start = PathBuf::from(self.validate(prefix, false)?);
+                let root = roots
+                    .iter()
+                    .position(|(root, _)| start.starts_with(root))
+                    .ok_or(WorkspaceRefusal::OutsideRoots)?;
+                vec![(start, root)]
+            }
+            None => roots
+                .iter()
+                .enumerate()
+                .map(|(index, (root, _))| (root.to_path_buf(), index))
+                .collect(),
+        };
+        let query = request
+            .query
+            .as_deref()
+            .map(|query| query.trim().to_lowercase())
+            .filter(|query| !query.is_empty());
+        let started = Instant::now();
+        let mut visits = DIRECTORY_VISITS;
+        let mut truncated = false;
+        let mut found = Vec::new();
+        'walk: for depth in 1..=DIRECTORY_DEPTH {
+            let mut next = Vec::new();
+            for (directory, root) in level {
+                // A directory replaced by a link since it was named is not entered.
+                if !canonical(&directory).is_ok_and(|real| real == directory) {
+                    continue;
+                }
+                let Ok(entries) = std::fs::read_dir(&directory) else {
+                    continue;
+                };
+                let mut names = Vec::new();
+                for entry in entries {
+                    if visits == 0 || started.elapsed() >= DIRECTORY_DEADLINE {
+                        truncated = true;
+                        break 'walk;
+                    }
+                    visits -= 1;
+                    let Ok(entry) = entry else {
+                        continue;
+                    };
+                    // The entry's own type: a link to a directory is skipped.
+                    if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        continue;
+                    }
+                    if let Ok(name) = entry.file_name().into_string()
+                        && !NOISY_DIRECTORIES.contains(&name.as_str())
+                    {
+                        names.push(name);
+                    }
+                }
+                names.sort_unstable();
+                for name in names {
+                    let path = directory.join(&name);
+                    let Ok(text) = utf8(&path) else {
+                        continue;
+                    };
+                    let relative = text[roots[root].1.len()..].trim_start_matches('/');
+                    let rank = match &query {
+                        Some(query) => query_rank(query, &name, relative),
+                        None => Some(0),
+                    };
+                    if let Some(rank) = rank {
+                        if query.is_none() && found.len() == DIRECTORY_LIMIT {
+                            truncated = true;
+                            break 'walk;
+                        }
+                        found.push((rank, depth, root, text, name));
+                    }
+                    next.push((path, root));
+                }
+            }
+            level = next;
+        }
+        // Without a query the walk order stands: nearest first, then by path.
+        if query.is_some() {
+            found.sort();
+        }
+        truncated |= found.len() > DIRECTORY_LIMIT;
+        let entries = found
+            .into_iter()
+            .take(DIRECTORY_LIMIT)
+            .map(|(_, _, root, path, name)| {
+                let directory = Path::new(&path);
+                ListedDirectory {
+                    is_git: directory.join(".git").symlink_metadata().is_ok(),
+                    is_jj: directory
+                        .join(".jj")
+                        .symlink_metadata()
+                        .is_ok_and(|kind| kind.is_dir()),
+                    root: roots[root].1.clone(),
+                    path,
+                    name,
+                }
+            })
+            .collect();
+        Ok(DirectoryListing {
+            roots: roots.into_iter().map(|(_, root)| root).collect(),
+            entries,
+            truncated,
+        })
+    }
+
     fn repository(&self, path: &Path) -> RepositoryMetadata {
         let mut repo = RepositoryMetadata {
             name: path
@@ -607,6 +812,11 @@ pub(super) fn serve(
                 }
                 RunnerVerb::WorkspaceDiscover if payload == serde_json::json!({}) => {
                     serde_json::to_value(catalog.discover())
+                }
+                RunnerVerb::WorkspaceDirectories => {
+                    let request: DirectoryRequest =
+                        serde_json::from_value(payload).map_err(|_| ServeFailure::Unsupported)?;
+                    serde_json::to_value(catalog.directories(&request))
                 }
                 RunnerVerb::WorkspaceValidate => {
                     let request: ValidationRequest =

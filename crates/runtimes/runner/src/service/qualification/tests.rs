@@ -180,6 +180,81 @@ async fn paired_qualification_reads_under_root_admission_without_persisting_any_
     fixture.untouched();
 }
 
+/// The picker read is a paired host's unkeyed read on a bound connection. It
+/// is advertised, answers inside the roots, and leaves no authority behind.
+#[tokio::test]
+async fn a_bound_paired_host_lists_directories_and_keeps_no_authority() {
+    let fixture = Fixture::new();
+    let workspace = fixture.root.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("repo/.git")).unwrap();
+    let advertised = &fixture.service.hello().capabilities;
+    assert!(
+        advertised
+            .iter()
+            .any(|capability| capability == crate::protocol::capabilities::WORKSPACE_DIRECTORIES)
+    );
+    let bind = |host: &str| {
+        HostFrame::Bind(Bind {
+            host_id: host.into(),
+            host_instance: "picker".into(),
+            version: fixture.service.hello().version.clone(),
+            inspect: false,
+        })
+    };
+    let request = |payload: Value| {
+        let mut request = fixture.request(RunnerVerb::WorkspaceDirectories);
+        request.operation.payload = payload;
+        request.digest = crate::client::digest(&request.operation);
+        HostFrame::Request(request)
+    };
+    let mut peer = Peer::connect(&fixture, bind("paired")).await;
+    peer.send(request(json!({"query": null, "prefix": null})))
+        .await;
+    let root = workspace.canonicalize().unwrap();
+    let root = root.to_str().unwrap();
+    let RunnerFrame::Result { payload, .. } = peer.next().await else {
+        panic!("the listing was not answered");
+    };
+    assert_eq!(
+        payload,
+        json!({"Ok": {
+            "roots": [root],
+            "entries": [{"path": format!("{root}/repo"), "name": "repo", "root": root,
+                "is_git": true, "is_jj": false}],
+            "truncated": false,
+        }})
+    );
+    peer.send(request(
+        json!({"query": null, "prefix": fixture.root.path().join("home")}),
+    ))
+    .await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::Result { payload, .. } if payload == json!({"Err": {"kind": "outside_roots"}})
+    ));
+    peer.send(request(json!({"depth": 9}))).await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::Refused {
+            refusal: Refusal::Unsupported { .. },
+            ..
+        }
+    ));
+    peer.close().await;
+    fixture.untouched();
+    // An unpaired host is refused before any request.
+    let mut peer = Peer::connect(&fixture, bind("unpaired")).await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::Refused {
+            refusal: Refusal::NotPaired { .. },
+            ..
+        }
+    ));
+    peer.close().await;
+    fixture.untouched();
+}
+
 #[tokio::test]
 async fn qualification_requires_pairing_and_the_protocol_version() {
     let fixture = Fixture::new();

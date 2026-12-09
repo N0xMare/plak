@@ -315,6 +315,12 @@ impl RunnerService {
         if operator.is_some() {
             hello.capabilities.push(capabilities::OPERATOR_PTY.into());
         }
+        // A home-local runner refuses every workspace verb.
+        if options.workspace_catalog.is_some() && options.home_local.is_none() {
+            hello
+                .capabilities
+                .push(capabilities::WORKSPACE_DIRECTORIES.into());
+        }
         Ok(Self {
             inner: Arc::new(Inner {
                 retention: retention::State::default(),
