@@ -71,14 +71,18 @@ it without rewriting. Session counts have no settlement reserve; aggregate
 hard caps also stop growing settlement and recovery (chapter 01 §5).
 
 The home-only `[openai_compat]` table binds one account, with no named
-variants or discovery. The endpoint allows HTTP only to `127.0.0.1` or
-`[::1]`; use publicly trusted HTTPS otherwise. A configured bearer is
-gateway-held on the exact POST pin; changing the URL or secret reference
-requires a gateway restart and never retargets saved sessions.
+variants or discovery. The endpoint allows plain HTTP only to a numeric
+loopback or private address literal (chapter 04 §2.7); use publicly trusted
+HTTPS otherwise. A hosted home carries the table, without a secret
+reference, in its settings document, and its gateway names the same base URL
+under `[openai_compat]` in `gateway.toml` and holds the optional bearer as
+its `openai-compat` API key. The bearer is gateway-held on the exact POST
+pin; changing the URL requires a gateway restart and never retargets saved
+sessions.
 
 | key | type | default | constraint | meaning |
 | --- | --- | --- | --- | --- |
-| `openai_compat.base_url` | string | `(unset)` | HTTPS or HTTP to a loopback literal; home-scoped | Base URL; the route appends /chat/completions. |
+| `openai_compat.base_url` | string | `(unset)` | HTTPS, or HTTP to a loopback or private address literal; home-scoped | Base URL; the route appends /chat/completions. |
 | `openai_compat.api_key_secret` | string | `(unset)` | named secret; home-scoped | Optional gateway-held bearer by secret name, never literal key text. |
 | `openai_compat.context_window` | integer | `(unset)` | positive tokens, greater than max_output_tokens; home-scoped | Operator-declared context window for model literals on this endpoint. |
 | `openai_compat.max_output_tokens` | integer | `4096` | 1..=4294967295; home-scoped | Reserve and request at most this many completion tokens. |

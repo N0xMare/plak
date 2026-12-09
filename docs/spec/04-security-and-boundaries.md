@@ -210,8 +210,12 @@ evidence that an object or dependency is absent.
 
 ### 2.7 Network destination policy
 
-The common HTTP transport admits HTTPS and only the two literal loopback
-HTTP origins; it supplies neither a proxy nor redirects. Exact route,
+The common HTTP transport admits HTTPS and plain HTTP only to a numeric
+address literal: the two loopback literals, and, for an operator-configured
+endpoint alone, a private address (RFC 1918, the RFC 6598 shared range and
+IPv6 unique local addresses outside the instance-metadata prefix). Plain
+HTTP never names a host and never reaches a public, link-local or
+IPv4-mapped address. The transport supplies neither a proxy nor redirects. Exact route,
 audience and URL checks are independent. If the client does not choose the
 destination, check AddressPolicy on the exact resolved connect address and
 every fresh connection, including embedded IPv4 in IPv6. Chapter 01 §13.1
@@ -687,12 +691,17 @@ same exchange. A failed write may have emitted ciphertext, but the peer can
 have received at most an incomplete request prefix. A failure after the TLS
 stream accepts any request plaintext is not replaced (chapter 01 §13.1).
 
-For `openai-compat`, the gateway latches the home's exact POST URL and
-named-secret reference. Only the gateway reads that bearer; URL, method,
-unnamed account, custodied header names and credential fence must match.
-Never redirect or fall back. Plain HTTP requires a numeric loopback literal;
-LAN requires publicly trusted HTTPS. With no configured bearer, the route
-sends directly without credentials. Response bodies and credential fields
+For `openai-compat`, the gateway latches the one exact POST URL its own
+configuration names and reports that pin's digest; a route requires the
+digest of its own endpoint, so a home and a gateway that name different
+endpoints never exchange a request. Only the gateway reads the optional
+bearer; URL, method, unnamed account, custodied header names and credential
+fence must match. Never redirect or fall back. Plain HTTP requires a numeric
+loopback or private address literal, named by the operator; every other
+destination requires publicly trusted HTTPS. With no stored bearer the
+gateway drops the custodied credential entry and relays the request without
+one, under the same pin and fence checks; storing or removing the bearer
+moves the fence. Response bodies and credential fields
 do not appear in diagnostics.
 
 A custodied placeholder that reaches a direct exchange is refused unsent,

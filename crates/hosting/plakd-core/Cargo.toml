@@ -28,13 +28,13 @@ serde_json_canonicalizer.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
-plakous = { workspace = true, features = ["runner-protocol", "store"] }
+plakous = { workspace = true, features = ["gateway-client", "openai-compat", "runner-protocol", "store"] }
 sha2.workspace = true
 uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-util = { workspace = true, features = ["std"] }
-plakous = { workspace = true, features = ["anthropic", "openai", "openrouter", "runner-protocol", "sessions-sqlite", "store", "xai"] }
+plakous = { workspace = true, features = ["anthropic", "openai", "openai-compat", "openrouter", "runner-protocol", "sessions-sqlite", "store", "xai"] }
 rusqlite.workspace = true
 sha2.workspace = true
 uuid.workspace = true

@@ -52,6 +52,7 @@ refused at every level.
 | `max_model_rounds` | 1 to 1024 | Model rounds allowed in one turn. |
 | `compaction_enabled` | bool | Validated and stored. Hosted lines do not compact automatically; a client compacts with the wire `compact` intent. |
 | `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. |
+| `openai_compat` | endpoint, optional | The home's OpenAI-compatible Chat endpoint; see [`openai_compat`](#openai_compat). Leave the key out when the home has none. |
 
 ### Profiles
 
@@ -70,7 +71,7 @@ range, and refuse the rest when the line is built.
 
 | Key | Type | Hosted behavior |
 | --- | --- | --- |
-| `account` | account kind | One of `codex`, `claude`, `grok`, `openai`, `anthropic`, `xai-api`, `openrouter`. A kind, never a named account. `openai-compat` is refused. |
+| `account` | account kind | One of `codex`, `claude`, `grok`, `openai`, `anthropic`, `xai-api`, `openrouter`, `openai-compat`. A kind, never a named account. `openai-compat` needs the [`openai_compat`](#openai_compat) table. |
 | `model` | string | The exact model id. See [Providers and accounts](providers-and-accounts.md#hosted-routes). |
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
 | `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
@@ -109,6 +110,26 @@ A character is one Unicode scalar value, and none may be a control character.
 A value outside its bound refuses the whole document with `400`. An absent
 value is left out of the document the host returns, so a document saved
 without these keys reads back unchanged.
+
+### `openai_compat`
+
+One OpenAI-compatible Chat Completions server, such as `llama.cpp`, vLLM or
+Ollama, that `openai-compat` templates use. The gateway dials it, so the
+address is the one the gateway machine reaches, and `gateway.toml` must name
+the same `base_url`; see [the gateway guide](gateway.md#a-local-or-lan-model-server).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `base_url` | string | The server's base URL; the route posts to `<base_url>/chat/completions`. HTTPS, or plain HTTP to a numeric loopback, private (`10/8`, `172.16/12`, `192.168/16`), tailnet (`100.64/10`) or IPv6 unique-local (`fc00::/7`) address. A host name or public address over plain HTTP is refused. |
+| `context_window` | positive integer | The context window, in tokens, every model on this server is treated as having. Must exceed `max_output_tokens`. |
+| `max_output_tokens` | positive integer, optional | Completion tokens reserved and requested per round. `4096` when left out. |
+| `reasoning_field` | bool, optional | Reads the server's visible reasoning fields. `false` when left out. |
+| `strict_tool_schemas` | bool, optional | Sends the optional `strict` field on tool functions. `false` when left out. |
+
+An `openai-compat` template names the server's model literal in `model`,
+leaves `effort` `null`, and uses the `direct` or `plakous-default`
+composition. The document holds no key: a server that needs one gets it from
+the gateway's `openai-compat` API key.
 
 ### Tool policy
 
@@ -183,6 +204,7 @@ secrets in it.
 | `max_inflight_per_caller` | `128` | In-flight calls per caller, at least 1. |
 | `max_request_body_bytes` | the server default | The largest request body accepted. |
 | `allow_non_tailnet` | `false` | Admits a TCP address outside loopback and the tailnet. A wildcard address is never admitted. |
+| `[openai_compat]` `base_url` | none | The OpenAI-compatible server the gateway relays the `openai-compat` account to, under the same rules as the settings document's [`openai_compat`](#openai_compat) `base_url`. Unset, the gateway has no such account. |
 
 API keys stay in `$PLAK_HOME/secrets/`, not in this file.
 

@@ -57,6 +57,7 @@ fn settings() -> HostedSettings {
         max_model_rounds: 16,
         compaction_enabled: false,
         compaction_trigger_percent: None,
+        openai_compat: None,
     }
 }
 
@@ -181,5 +182,186 @@ fn admission_refuses_invalid_hosted_settings() {
             panic!("the admission check must refuse invalid {field}");
         };
         assert!(message.contains(field), "{message}");
+    }
+}
+
+fn compat_settings() -> HostedSettings {
+    let mut settings = settings();
+    settings.openai_compat = Some(HostedOpenAiCompat {
+        base_url: "http://192.168.50.3:8080/v1".into(),
+        context_window: 32_768,
+        max_output_tokens: None,
+        reasoning_field: true,
+        strict_tool_schemas: false,
+    });
+    let lead = settings.templates.get_mut("lead").unwrap();
+    lead.account = "openai-compat".into();
+    lead.model = "qwen3-coder".into();
+    lead.effort = None;
+    lead.tools = Vec::new();
+    settings
+}
+
+fn bind_compat<'a>(
+    settings: &'a HostedSettings,
+    account: &str,
+) -> Result<LineSettings<'a>, HostedSettingsError> {
+    resolve_line(
+        settings,
+        &settings.templates["lead"],
+        account.parse().expect("account"),
+        "build",
+        None,
+        false,
+        // A catalog composition never applies: the endpoint has no catalog.
+        CompositionSelection::NativePtc,
+        &[],
+    )
+}
+
+#[test]
+fn an_openai_compat_line_binds_the_configured_endpoint_and_a_literal_model() {
+    let settings = compat_settings();
+    assert!(admit_hosted_settings(&settings).is_ok());
+    let line = bind_compat(&settings, "openai-compat").expect("compatible Chat line");
+    assert_eq!(line.account.as_str(), "openai-compat");
+    assert_eq!(line.model.as_str(), "qwen3-coder");
+    assert_eq!(line.effort, None);
+    assert_eq!(line.protocol, ResolvedProtocol::Chat);
+    assert_eq!(
+        line.target,
+        TargetSelection::Platform {
+            provider: crate::hosted::binding::PlatformProvider::OpenAiCompat
+        }
+    );
+    let route = line.openai_compat.expect("configured endpoint");
+    assert_eq!(
+        route.endpoint.request_url(),
+        "http://192.168.50.3:8080/v1/chat/completions"
+    );
+    assert_eq!(route.context_window, 32_768);
+    assert_eq!(
+        route.max_output_tokens.get(),
+        OPENAI_COMPAT_DEFAULT_OUTPUT_TOKENS
+    );
+    assert!(route.profile.reasoning_field);
+    assert!(!route.profile.strict_tool_schemas);
+    // Every other route carries no endpoint.
+    let mut other = settings.clone();
+    let lead = other.templates.get_mut("lead").unwrap();
+    lead.account = "openrouter".into();
+    lead.composition = CompositionSelection::Direct.into();
+    assert!(
+        bind_compat(&other, "openrouter")
+            .expect("openrouter line")
+            .openai_compat
+            .is_none()
+    );
+}
+
+#[test]
+fn an_openai_compat_line_refuses_a_missing_endpoint_and_an_off_contract_template() {
+    type Change = fn(&mut HostedTemplate);
+    let configured = compat_settings();
+    // Without the table the route stays refused, as on every earlier home.
+    let mut unset = configured.clone();
+    unset.openai_compat = None;
+    assert_eq!(
+        bind_compat(&unset, "openai-compat").unwrap_err(),
+        HostedSettingsError::Unsupported {
+            feature: "openai-compat without a configured openai_compat endpoint".into()
+        }
+    );
+    let cases: [(&str, Change); 6] = [
+        ("requires a model", |lead| lead.model = " ".into()),
+        ("does not accept an effort", |lead| {
+            lead.effort = Some("low".into());
+        }),
+        ("does not accept an effort", |lead| {
+            lead.effort = Some("none".into());
+        }),
+        ("direct or plakous-default", |lead| {
+            lead.composition = CompositionSelection::NativePtc.into();
+        }),
+        ("direct or plakous-default", |lead| {
+            lead.composition = CompositionSelection::JsPtc.into();
+        }),
+        ("not configurable on this route", |lead| {
+            lead.protocol = plakd_wire_types::ProtocolSelection::Responses;
+        }),
+    ];
+    for (expected, change) in cases {
+        let mut settings = configured.clone();
+        change(settings.templates.get_mut("lead").unwrap());
+        let Err(HostedSettingsError::InvalidInput(message)) =
+            bind_compat(&settings, "openai-compat")
+        else {
+            panic!("the line must refuse a template that {expected}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
+    // `direct` binds like `plakous-default`; a named account does not exist.
+    let mut direct = configured.clone();
+    direct.templates.get_mut("lead").unwrap().composition = CompositionSelection::Direct.into();
+    assert!(bind_compat(&direct, "openai-compat").is_ok());
+    assert!("openai-compat/work".parse::<AccountRef>().is_err());
+    assert_eq!(
+        bind_compat(&configured, "openrouter").unwrap_err(),
+        HostedSettingsError::RouteMismatch
+    );
+}
+
+#[test]
+fn admission_refuses_an_invalid_openai_compat_endpoint() {
+    type Change = fn(&mut HostedOpenAiCompat);
+    let valid = compat_settings();
+    let cases: [(&str, Change); 9] = [
+        ("base_url", |compat| {
+            compat.base_url = "http://8.8.8.8:8080/v1".into();
+        }),
+        ("base_url", |compat| {
+            compat.base_url = "http://tars3.lan:8080/v1".into();
+        }),
+        ("base_url", |compat| {
+            compat.base_url = "http://localhost:8080/v1".into();
+        }),
+        ("base_url", |compat| {
+            compat.base_url = "http://169.254.169.254/v1".into();
+        }),
+        ("base_url", |compat| {
+            compat.base_url = "https://user:secret@llm.example.test/v1".into();
+        }),
+        ("base_url", |compat| compat.base_url = String::new()),
+        ("context_window", |compat| compat.context_window = 4096),
+        ("context_window", |compat| {
+            compat.max_output_tokens = Some(32_768);
+        }),
+        ("max_output_tokens", |compat| {
+            compat.max_output_tokens = Some(0);
+        }),
+    ];
+    for (field, change) in cases {
+        let mut invalid = valid.clone();
+        change(invalid.openai_compat.as_mut().unwrap());
+        let Err(HostedSettingsError::InvalidInput(message)) = admit_hosted_settings(&invalid)
+        else {
+            panic!("the admission check must refuse invalid openai_compat {field}");
+        };
+        assert!(message.contains(field), "{message}");
+        // A line never binds a document admission would refuse.
+        assert!(bind_compat(&invalid, "openai-compat").is_err());
+    }
+    for base_url in [
+        "http://127.0.0.1:8080/v1",
+        "http://[::1]:11434/v1",
+        "http://10.0.0.7:8000",
+        "http://172.20.1.9:8000/v1",
+        "http://100.101.102.103:8080/v1",
+        "http://[fd7a:115c:a1e0::53]:8080/v1",
+        "https://llm.example.test/v1",
+    ] {
+        let mut settings = valid.clone();
+        settings.openai_compat.as_mut().unwrap().base_url = base_url.into();
+        assert!(admit_hosted_settings(&settings).is_ok(), "{base_url}");
     }
 }

@@ -1,6 +1,7 @@
 // Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
-// Anthropic Messages, xAI Responses and the Claude, Codex and SuperGrok
-// subscription routes over relay frames with a synthetic upstream, plus the
+// Anthropic Messages, xAI Responses, the Claude, Codex and SuperGrok
+// subscription routes and an operator-configured OpenAI-compatible Chat
+// server on the LAN, over relay frames with a synthetic upstream, plus the
 // custodied `amp` token's Threads API v2 upstream. Counters live in this
 // service, so they survive Line object resets. No real credential or network
 // is used.
@@ -26,7 +27,19 @@ const inference = new Map([
     ["claude", "https://api.anthropic.com/v1/messages?beta=true"],
     ["codex", "https://chatgpt.com/backend-api/codex/responses"],
     ["grok", "https://cli-chat-proxy.grok.com/v1/responses"],
+    // The gateway's `[openai_compat]` pin: a plain-HTTP server on the LAN.
+    ["openai-compat", "http://192.168.50.3:8080/v1/chat/completions"],
 ]);
+// The digest a gateway reports for its configured compatible Chat pin: the
+// exact POST URL under the route's domain. The line derives the same value
+// from its settings and refuses a gateway that reports another.
+let compatPin;
+async function compatPinBinding() {
+    compatPin ??= Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+        encoder.encode("plakous.openai-compat.exact-post.v1\0" + inference.get("openai-compat")))),
+        byte => byte.toString(16).padStart(2, "0")).join("");
+    return compatPin;
+}
 // Ready subscription logins a gateway holds: the wire facts the facade's
 // subscription custodian answers for the custody tests' seeded fixture logins
 // (`subscriptions::state::tests::child_catalog`), so each identity digest is
@@ -96,6 +109,18 @@ function facts(account) {
                 selection_epoch_digest: null },
             identity: null, wire_identity: {}, profile: null,
             key: { source: "missing", fingerprint: null, env_var: "AMP_PAT" },
+        };
+    }
+    // A configured compatible endpoint with no key stored: ready, and the
+    // gateway drops the custodied `authorization` entry at relay.
+    if (account === "openai-compat") {
+        return {
+            account, instance, observed_at_unix_ms: Date.now(),
+            credential: { status: "ready", generation: 1, access_expires_at_unix_ms: null,
+                selection_epoch_digest: null },
+            identity: { account_binding: binding, credential_authority: "22".repeat(32), email: null, plan: null },
+            wire_identity: { configured_post_binding: compatPin }, profile: null,
+            key: { source: "missing", fingerprint: null, env_var: null },
         };
     }
     const login = subscriptions[account];
@@ -290,6 +315,7 @@ export default {
             if (accounts.length !== 1 || !(inference.has(accounts[0]) || accounts[0] === "amp")) {
                 return invalid("facts account");
             }
+            await compatPinBinding();
             return Response.json({ facts: accounts.map(facts) });
         }
         // A conditional refresh of a login that is not due answers its facts.
@@ -347,11 +373,25 @@ export default {
             if (["xai-api", "codex", "grok"].includes(envelope.account) && selected.store !== false) {
                 return invalid(envelope.account + " storage");
             }
+            if (envelope.account === "openai-compat") {
+                // The route holds no bearer: its one credential header is the
+                // custodied entry, and the body is plain Chat Completions.
+                const authorization = envelope.headers.filter(([name]) => name === "authorization");
+                if (authorization.length !== 1 || authorization[0][1] !== null) {
+                    return invalid("openai-compat credential header");
+                }
+                if (selected.max_tokens !== 512 || selected.provider !== undefined) {
+                    return invalid("openai-compat lowering");
+                }
+            }
             counts.dispatches++;
             counts.prompts.push(text);
             counts.routes.push(envelope.account);
             counts.models.push(selected.model);
             reservations.delete(id);
+            if (envelope.account === "openai-compat") {
+                return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
+            }
             return ["anthropic", "claude"].includes(envelope.account)
                 ? response(200, "text/event-stream", messagesEvents(selected.model, "echo " + text), false)
                 : response(200, "text/event-stream", responsesEvents(selected.model, "echo " + text), false);

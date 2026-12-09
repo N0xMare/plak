@@ -58,6 +58,35 @@ pub struct HostedSettings {
     pub max_model_rounds: u16,
     pub compaction_enabled: bool,
     pub compaction_trigger_percent: Option<u8>,
+    /// The home's one operator-configured compatible Chat endpoint, which
+    /// `openai-compat` templates run on. Omitted when unset, so a document
+    /// without it encodes exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_compat: Option<HostedOpenAiCompat>,
+}
+
+/// One OpenAI-compatible Chat Completions server (`llama.cpp`, vLLM,
+/// Ollama and the like) the home's credential gateway relays to. It names no
+/// credential: an optional bearer stays with the gateway, which must pin the
+/// same endpoint.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedOpenAiCompat {
+    /// Base URL; the route appends `/chat/completions`. HTTPS, or HTTP to a
+    /// loopback or private address literal.
+    pub base_url: String,
+    /// Operator-declared context window, in tokens, of the models served.
+    pub context_window: u64,
+    /// Completion tokens reserved and requested at most; the route's default
+    /// when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    /// Read visible reasoning fields without requesting a reasoning effort.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_field: bool,
+    /// Emit the optional `strict` field for tool functions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_tool_schemas: bool,
 }
 
 /// Default or exact named profile selection, resolved on the native side.

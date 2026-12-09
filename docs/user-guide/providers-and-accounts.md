@@ -15,6 +15,7 @@ accounts it may relay. The host never sees a key or token.
 | `anthropic` | Anthropic API | `plak-gateway key set anthropic` |
 | `xai-api` | xAI API; its key file is `xai.key` | `plak-gateway key set xai-api` |
 | `openrouter` | OpenRouter API | `plak-gateway key set openrouter` |
+| `openai-compat` | One OpenAI-compatible server the operator names, such as `llama.cpp`, vLLM or Ollama | `[openai_compat]` in `gateway.toml`; `plak-gateway key set openai-compat` only when the server wants a key |
 | `amp` | Amp token for external-agent tools, not a model route | `plak-gateway key set amp` |
 
 Subscription and API accounts have separate credentials and billing. The bare
@@ -101,6 +102,7 @@ through gateway protocol v3.
 | `anthropic` | Anthropic Messages | The usable rows of the reviewed bundled Anthropic table | Required, one the model publishes |
 | `xai-api` | xAI Platform Responses | The usable rows of the reviewed bundled xAI table | Required, one the model publishes |
 | `openrouter` | OpenRouter Chat | Models OpenRouter lists, with strict retention | Optional |
+| `openai-compat` | Chat Completions on the configured server | Any non-empty model literal; nothing is discovered or checked | Must be left out |
 | `claude` | Claude subscription Messages | `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5-2`, `claude-opus-5`, `claude-opus-5-5` | Admitted by the enrollment |
 | `codex` | Codex subscription Responses | Models the Codex catalog, read through the gateway, admits | Admitted by the catalog |
 | `grok` | SuperGrok subscription Responses | Models the Grok catalog, read through the gateway, admits | Admitted by the catalog |

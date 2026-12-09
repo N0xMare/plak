@@ -205,8 +205,12 @@ silently replay under it.
 **Hosted routes.** A hosted line calls OpenAI Platform Responses, Anthropic
 Messages, xAI Platform Responses or OpenRouter Chat through gateway v3
 custody, and the Claude, Codex and SuperGrok subscriptions through the
-login the gateway holds for the account. `openai-compat` is refused on a
-hosted line. The Anthropic and xAI routes take a reviewed model and require
+login the gateway holds for the account. An `openai-compat` line calls the
+home's one operator-configured compatible Chat endpoint through the same
+custody: the settings document names the endpoint and its declared bounds,
+the gateway pins the same exact POST URL, and a line refuses a gateway that
+pins another. Its template binds a model literal without an effort or a
+catalog. The Anthropic and xAI routes take a reviewed model and require
 a template effort that model publishes; they bound input at the model's
 working window and output at its own limit. Claude takes an enrolled model;
 Codex and SuperGrok read their catalogs through the gateway. A subscription
@@ -677,7 +681,8 @@ topology tools with the create; the line presents them directly and each call tr
 
 A hosted line compiles the Direct composition only. Template tool
 selections the route or deployment does not support, a template without a
-paired runner, `openai-compat`, and native mint configuration on a spawned
+paired runner, an `openai-compat` template in a home whose settings name no
+endpoint, and native mint configuration on a spawned
 child all refuse line settings rather than being skipped
 (`crates/hosting/plakd-core/src/hosted/line_settings.rs`). The deployment's
 `LINE_TOOLS` document adds MCP servers, Code Mode and external agent tools

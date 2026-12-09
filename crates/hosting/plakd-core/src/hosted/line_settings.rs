@@ -3,7 +3,9 @@
 
 use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
-use plakd_wire_types::hosted_settings::{HostedPromptVariant, HostedTemplate, HostedToolPolicy};
+use plakd_wire_types::hosted_settings::{
+    HostedOpenAiCompat, HostedPromptVariant, HostedTemplate, HostedToolPolicy,
+};
 use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
 use plakous::model::{ModelId, ReasoningEffort};
@@ -56,6 +58,59 @@ impl From<String> for HostedSettingsError {
     }
 }
 
+/// Completion tokens an `openai-compat` route reserves and requests when the
+/// settings name no `max_output_tokens`.
+pub const OPENAI_COMPAT_DEFAULT_OUTPUT_TOKENS: u32 = 4096;
+
+/// The home's compatible Chat endpoint, validated: the exact endpoint the
+/// gateway must pin, and the operator-declared bounds every model literal on
+/// it is configured with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenAiCompatRoute {
+    /// The endpoint, sealed to its one Chat Completions resource.
+    pub endpoint: plakous::openai_compat::Endpoint,
+    /// Declared context window, in tokens.
+    pub context_window: u64,
+    /// Completion tokens reserved and requested at most.
+    pub max_output_tokens: std::num::NonZeroU32,
+    /// Optional wire features of the server.
+    pub profile: plakous::openai_compat::ChatProfile,
+}
+
+/// Validates the settings' `openai_compat` table.
+///
+/// # Errors
+/// Refuses a base URL that is not HTTPS or HTTP to a loopback or private
+/// address literal, a zero output bound, and a context window that leaves no
+/// input after the output reservation.
+pub fn openai_compat_route(
+    compat: &HostedOpenAiCompat,
+) -> Result<OpenAiCompatRoute, HostedSettingsError> {
+    use HostedSettingsError::InvalidInput;
+    let endpoint = plakous::openai_compat::Endpoint::parse(&compat.base_url)
+        .map_err(|error| InvalidInput(format!("openai_compat {error}")))?;
+    let max_output_tokens = std::num::NonZeroU32::new(
+        compat
+            .max_output_tokens
+            .unwrap_or(OPENAI_COMPAT_DEFAULT_OUTPUT_TOKENS),
+    )
+    .ok_or_else(|| InvalidInput("openai_compat max_output_tokens must be positive".into()))?;
+    if compat.context_window <= u64::from(max_output_tokens.get()) {
+        return Err(InvalidInput(format!(
+            "openai_compat context_window must exceed max_output_tokens ({max_output_tokens})"
+        )));
+    }
+    Ok(OpenAiCompatRoute {
+        endpoint,
+        context_window: compat.context_window,
+        max_output_tokens,
+        profile: plakous::openai_compat::ChatProfile {
+            reasoning_field: compat.reasoning_field,
+            strict_tool_schemas: compat.strict_tool_schemas,
+        },
+    })
+}
+
 /// The native and hosted home bounds for a web search call.
 pub const WEB_SEARCH_MAX_USES: std::ops::RangeInclusive<i64> = 1..=20;
 pub(crate) const MAX_MODEL_ROUNDS_CEILING: usize = 1_024;
@@ -87,6 +142,9 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
         return Err(InvalidInput(
             "compaction trigger_percent must be in 1..=100".into(),
         ));
+    }
+    if let Some(compat) = &settings.openai_compat {
+        openai_compat_route(compat)?;
     }
     for (name, template) in &settings.templates {
         if let Err(error) = TemplateName::parse(name) {
@@ -213,6 +271,8 @@ pub struct LineSettings<'a> {
     pub optional_tools: Vec<OptionalTool>,
     /// Resolved options for the optional tool adapters.
     pub tool_policy: &'a HostedToolPolicy,
+    /// The home's compatible Chat endpoint, on an `openai-compat` line only.
+    pub openai_compat: Option<OpenAiCompatRoute>,
 }
 
 impl LineSettings<'_> {
@@ -293,18 +353,46 @@ pub fn resolve_line<'a>(
     if kind.is_named() || kind.vertical() != vertical {
         return Err(RouteMismatch);
     }
-    if vertical == Vertical::OpenAiCompat {
-        return Err(Unsupported {
-            feature: "openai-compat".into(),
-        });
-    }
     let configured = if spawned_child {
         template.composition.into()
     } else {
         root_composition.unwrap_or_else(|| template.composition.into())
     };
+    // An operator-configured endpoint has no catalog: its template binds a
+    // model literal without an effort, and `plakous-default` binds direct.
+    let openai_compat = if vertical == Vertical::OpenAiCompat {
+        let compat = settings.openai_compat.as_ref().ok_or_else(|| Unsupported {
+            feature: "openai-compat without a configured openai_compat endpoint".into(),
+        })?;
+        if template.model.trim().is_empty() {
+            return Err(InvalidInput(
+                "an openai-compat template requires a model".into(),
+            ));
+        }
+        if template.effort.is_some() {
+            return Err(InvalidInput(
+                "an openai-compat template does not accept an effort".into(),
+            ));
+        }
+        if !matches!(
+            configured,
+            CompositionSelection::Direct | CompositionSelection::FollowCatalog
+        ) {
+            return Err(InvalidInput(
+                "an openai-compat template accepts only direct or plakous-default composition"
+                    .into(),
+            ));
+        }
+        Some(openai_compat_route(compat)?)
+    } else {
+        None
+    };
     let composition = if configured == CompositionSelection::FollowCatalog {
-        catalog_composition
+        if openai_compat.is_some() {
+            CompositionSelection::Direct
+        } else {
+            catalog_composition
+        }
     } else {
         configured
     };
@@ -353,6 +441,7 @@ pub fn resolve_line<'a>(
         },
         optional_tools,
         tool_policy: &settings.tools,
+        openai_compat,
     })
 }
 

@@ -187,3 +187,64 @@ fn human_metadata_out_of_bounds_refuses_the_document() {
         }
     }
 }
+
+#[test]
+fn openai_compat_is_optional_and_absent_documents_encode_unchanged() -> serde_json::Result<()> {
+    // A document without the table decodes to none and encodes byte-identically.
+    let plain = document();
+    let settings: HostedSettings = serde_json::from_value(plain.clone())?;
+    assert_eq!(settings.openai_compat, None);
+    let mut expected = plain.clone();
+    // The fixture omits the one always-present optional of the base shape.
+    expected["compaction_trigger_percent"] = serde_json::Value::Null;
+    expected["templates"]["lead"]["processing_tier"] = serde_json::Value::Null;
+    expected["templates"]["lead"]["cost_tier"] = serde_json::Value::Null;
+    expected["templates"]["lead"]["max_turns"] = serde_json::Value::Null;
+    expected["templates"]["lead"]["compaction_trigger_percent"] = serde_json::Value::Null;
+    let encoded = serde_json::to_value(&settings)?;
+    assert_eq!(encoded, expected);
+    assert!(encoded.get("openai_compat").is_none());
+    assert!(!serde_json::to_string(&settings)?.contains("openai_compat"));
+
+    let mut configured = plain;
+    configured["openai_compat"] = serde_json::json!({
+        "base_url": "http://192.168.50.3:8080/v1",
+        "context_window": 32768,
+    });
+    let settings: HostedSettings = serde_json::from_value(configured.clone())?;
+    assert_eq!(
+        settings.openai_compat,
+        Some(HostedOpenAiCompat {
+            base_url: "http://192.168.50.3:8080/v1".into(),
+            context_window: 32_768,
+            max_output_tokens: None,
+            reasoning_field: false,
+            strict_tool_schemas: false,
+        })
+    );
+    // Defaults stay omitted; set values round-trip.
+    assert_eq!(
+        serde_json::to_value(&settings)?["openai_compat"],
+        configured["openai_compat"]
+    );
+    configured["openai_compat"]["max_output_tokens"] = 2048.into();
+    configured["openai_compat"]["reasoning_field"] = true.into();
+    configured["openai_compat"]["strict_tool_schemas"] = true.into();
+    let settings: HostedSettings = serde_json::from_value(configured.clone())?;
+    assert_eq!(
+        serde_json::to_value(&settings)?["openai_compat"],
+        configured["openai_compat"]
+    );
+    for wrong in [
+        serde_json::json!({"context_window": 32768}),
+        serde_json::json!({"base_url": "http://192.168.50.3:8080/v1"}),
+        serde_json::json!({"base_url": "http://192.168.50.3:8080/v1", "context_window": 32768,
+            "api_key": "literal"}),
+        serde_json::json!({"base_url": "http://192.168.50.3:8080/v1", "context_window": -1}),
+    ] {
+        let mut document = configured.clone();
+        document["openai_compat"] = wrong;
+        assert!(serde_json::from_value::<HostedSettings>(document).is_err());
+    }
+    Ok(())
+}

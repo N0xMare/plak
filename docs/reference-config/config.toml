@@ -118,7 +118,7 @@ enabled = true
 # [openai_compat]
 
 # Base URL; the route appends /chat/completions.
-# type: string · default: (unset) · HTTPS or HTTP to a loopback literal; home-scoped
+# type: string · default: (unset) · HTTPS, or HTTP to a loopback or private address literal; home-scoped
 # base_url = "http://127.0.0.1:8080/v1"
 
 # Optional gateway-held bearer by secret name, never literal key text.

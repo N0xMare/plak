@@ -25,6 +25,7 @@ use plakd_core::hosted::cloud::runner::RunnerRoute;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
+use plakd_core::hosted::line_settings::OpenAiCompatRoute;
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentConfig, AgentRequestPolicy};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
@@ -34,11 +35,12 @@ use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::model::LineId;
 use plakous::model::{
     CachePolicy, CapabilityRequirement, Clock, ConfiguredLanguageModel, ConfiguredTool,
-    GenerationLimits, ModelAdapterProfileId, OutputBoundDisposition, ParallelToolDisposition,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
-    ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
-    ReasoningSummaryDisposition, ReplayDisposition, RetentionDisposition,
-    SelectedProviderConfiguration, SessionLineage, ToolCallerDisposition, ToolExecutionDisposition,
+    GenerationLimits, LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition,
+    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
+    RetentionDisposition, SelectedProviderConfiguration, SessionLineage, ToolCallerDisposition,
+    ToolExecutionDisposition,
 };
 use plakous::openai::{
     CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
@@ -532,12 +534,14 @@ async fn configure(
         // OpenAI Platform and OpenRouter name no efforts here; the
         // subscription catalog, read through the gateway, admits the model and
         // its efforts when the route configures.
+        // A compatible Chat endpoint binds a model literal without an
+        // effort or a catalog; the settings' `openai_compat` table admits it.
         Vertical::OpenAi
         | Vertical::OpenRouter
         | Vertical::Claude
         | Vertical::Codex
-        | Vertical::Grok => None,
-        Vertical::OpenAiCompat => return Err(refused("this account's route is not hosted yet")),
+        | Vertical::Grok
+        | Vertical::OpenAiCompat => None,
     };
     let line = construct::resolve(settings, binding, account.clone()).map_err(refused)?;
     if let Some(efforts) = efforts
@@ -642,7 +646,8 @@ async fn configure(
         Vertical::Claude => claude(route).await,
         Vertical::Codex => codex(route).await,
         Vertical::Grok => grok(route).await,
-        _ => openrouter(route).await,
+        Vertical::OpenRouter => openrouter(route).await,
+        Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref()).await,
     }
     .map_err(|error| transient(&error))?;
     let workspace = Arc::new(WorkspacePolicy::without_workspace());
@@ -1191,6 +1196,47 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
         evidence,
         router.custom_context_contract(context, input)?,
         behavior,
+    )?)
+}
+
+/// Chat Completions on the home's operator-configured compatible server
+/// (`llama.cpp`, vLLM, Ollama and the like), which a Worker cannot reach
+/// itself: every exchange relays through the gateway. The gateway must pin
+/// this exact endpoint, and it alone holds the optional bearer. The model is
+/// a literal bounded by the operator's declared window and output.
+async fn openai_compat(
+    route: Route<'_>,
+    compat: Option<&OpenAiCompatRoute>,
+) -> Result<ConfiguredLanguageModel, HostError> {
+    let Route {
+        gateway,
+        utc,
+        account,
+        model,
+        tools,
+        ..
+    } = route;
+    let compat = compat.ok_or_else(|| host_error("the line has no openai_compat endpoint"))?;
+    let client = plakous::openai_compat::connect_gateway(
+        gateway,
+        utc,
+        compat.endpoint.clone(),
+        account.as_str(),
+    )
+    .await
+    .map_err(|_| {
+        host_error(
+            "the gateway does not hold this home's openai_compat endpoint; set the same \
+             base_url under [openai_compat] in gateway.toml and restart the gateway",
+        )
+    })?;
+    Ok(client.configure(
+        model,
+        compat.context_window,
+        compat.max_output_tokens,
+        compat.profile,
+        tools,
+        LocalDurabilityDisposition::DurableRequired,
     )?)
 }
 

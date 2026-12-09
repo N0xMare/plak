@@ -111,9 +111,10 @@ gateway accepted, not bytes confirmed upstream. Retention is
 ## What the gateway relays
 
 The gateway relays the subscription logins `codex`, `claude` and `grok`, the
-API-key accounts `openai`, `anthropic`, `xai-api` and `openrouter`, and the
-`amp` service key that hosted external-agent tools use. Each goes only to its
-provider's pinned upstream. Facts, status, allowance and refresh for those
+API-key accounts `openai`, `anthropic`, `xai-api` and `openrouter`, the
+`amp` service key that hosted external-agent tools use, and, when
+`gateway.toml` names one, the [`openai-compat`](#a-local-or-lan-model-server)
+server. Each goes only to its provider's pinned upstream. Facts, status, allowance and refresh for those
 accounts come from the same custody.
 
 These environment variables in the gateway's environment override the stored
@@ -123,6 +124,35 @@ key files: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`,
 `the gateway environment variable <NAME> overrides the stored key`. Named
 accounts (`openai/work`) never read the environment. No `.env` file is read.
 Changing the environment needs a gateway restart.
+
+## A local or LAN model server
+
+The gateway can relay one OpenAI-compatible Chat Completions server, such as
+`llama.cpp`, vLLM or Ollama, as the `openai-compat` account. Name it in
+`gateway.toml` and restart the gateway:
+
+```toml
+[openai_compat]
+base_url = "http://192.168.50.3:8080/v1"
+```
+
+The gateway relays that account only to `POST <base_url>/chat/completions`.
+`base_url` is HTTPS, or plain HTTP to a numeric address that is loopback,
+private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), on the tailnet
+(`100.64.0.0/10`) or IPv6 unique-local (`fc00::/7`). Plain HTTP to a host
+name or a public address is refused; put TLS in front of such a server.
+
+A server without authentication needs nothing more: `accounts` and `check`
+show `openai-compat` as ready, and the gateway sends no `Authorization`
+header. For a server that wants a key, run
+`plak-gateway key set openai-compat`; the gateway then sends it as a bearer
+token, and `key clear openai-compat` goes back to sending none. No
+environment variable supplies this key.
+
+A caller key must list `openai-compat` in `--relay` to use it. The home's
+settings document names the same `base_url` in its
+[`openai_compat`](configuration.md#openai_compat) table; a line refuses to
+start while the two differ.
 
 ## Protocol versions and recovery
 

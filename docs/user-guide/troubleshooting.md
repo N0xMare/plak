@@ -134,7 +134,8 @@ The reason names the cause:
 | Reason | Fix |
 | --- | --- |
 | `a hosted line requires a paired runner` | Create the session on a paired runner. |
-| `this account's route is not hosted yet` | The template's account kind has no hosted route (`openai-compat`). |
+| `openai-compat without a configured openai_compat endpoint is unsupported on this hosted route` | Add the [`openai_compat`](configuration.md#openai_compat) table to the settings document. |
+| `the gateway does not hold this home's openai_compat endpoint` | `gateway.toml` has no `[openai_compat]` table, or its `base_url` differs from the settings document's. Make them the same and restart the gateway. |
 | `model is not a reviewed OpenAI Platform model` (or Anthropic API, xAI API), `model is not an enrolled Claude subscription model`, `model is not an enrolled Grok subscription model` | Use a model from [the hosted routes](providers-and-accounts.md#hosted-routes). |
 | `this route requires a template effort the model publishes` | Set `effort` to one the model publishes. |
 | `<feature> is unsupported on this hosted route` | The template asks for a composition other than `direct`, an optional tool, or `requires_native_mint` on a child. |
