@@ -307,16 +307,19 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
     def test_facade_only_sources_forbid_component_crates(self) -> None:
         self.assertEqual(
             checker.validate_facade_only_sources(
-                "plak-runner",
-                {"src/a.rs": "use plakous::model::Turn; use plakous_host_protocol::Core;"},
-                permitted=("plakous-host-protocol",),
+                "plakd-gateway",
+                {
+                    "src/a.rs": "use plakous::model::Turn; "
+                    "use plakous_offline_crash_harness::fixture;"
+                },
+                permitted=("plakous-offline-crash-harness",),
             ),
             [],
         )
         bad = checker.validate_facade_only_sources(
-            "plak-runner",
+            "plakd-gateway",
             {"src/a.rs": "use plakous_model::Turn;"},
-            permitted=("plakous-host-protocol",),
+            permitted=("plakous-offline-crash-harness",),
         )
         self.assertEqual(len(bad), 1)
         self.assertIn("plakous-model", bad[0])

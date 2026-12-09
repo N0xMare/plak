@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::topology::NodeStatus;
 use plakd_wire_types::v14::{
     self, AttentionReason, Cost, LiveWork, PlacementReasonV14, ProfileRole, ProfileRow,
     ProfilesView, RunnerPhase, ServiceTier, SessionRow, TreeCost,
 };
-use plakous_host_protocol::topology::NodeStatus;
-use plakous_host_protocol::views::ReadyCatalog;
-use plakous_host_protocol::wire::{
+use plakd_wire_types::views::ReadyCatalog;
+use plakd_wire_types::wire::{
     AttachmentId, NodeAddress, PlacementReason as SharedPlacementReason, RecentWorkspace,
     RequestId, RunnerLabel, SessionActivity, SessionEnvironment, SessionResidency, WireError,
     WorkspaceProbe, WorkspaceRefusalKind,

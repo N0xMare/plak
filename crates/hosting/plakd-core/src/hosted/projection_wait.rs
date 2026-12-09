@@ -1,7 +1,7 @@
 //! Durable transcript facts of a wait, derived from its arguments and result.
 
-use plakous_host_protocol::topology::WaitAgentRequest;
-use plakous_host_protocol::views::transcript::WaitFacts;
+use plakd_wire_types::topology::WaitAgentRequest;
+use plakd_wire_types::views::transcript::WaitFacts;
 use serde_json::Value;
 
 /// The facts a wait starts with: its requested ceiling. `None` for a call
@@ -18,15 +18,15 @@ pub(crate) fn wait_started(
                 args.and_then(|args| args.get("timeout_ms"))
                     .and_then(Value::as_u64)
                     .unwrap_or(0)
-                    .min(plakous_host_protocol::topology::MAX_WAIT_TIMEOUT_MS),
+                    .min(plakd_wire_types::topology::MAX_WAIT_TIMEOUT_MS),
             )
         } else if name == "wait_agent" && args.is_some_and(|args| args.get("ids").is_some()) {
             // Pi's `wait` over children: an omitted timeout is 300000 ms.
             Some(
                 args.and_then(|args| args.get("timeout_ms"))
                     .and_then(Value::as_u64)
-                    .unwrap_or(plakous_host_protocol::topology::DEFAULT_WAIT_TIMEOUT_MS)
-                    .min(plakous_host_protocol::topology::MAX_WAIT_TIMEOUT_MS),
+                    .unwrap_or(plakd_wire_types::topology::DEFAULT_WAIT_TIMEOUT_MS)
+                    .min(plakd_wire_types::topology::MAX_WAIT_TIMEOUT_MS),
             )
         } else if name == "wait_agent" {
             args.and_then(|args| serde_json::from_value::<WaitAgentRequest>(args.clone()).ok())

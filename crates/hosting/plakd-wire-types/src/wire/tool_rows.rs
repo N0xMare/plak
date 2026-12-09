@@ -1,44 +1,31 @@
 //! Tool-operation projection at the framed boundary, never at store/export serde sites.
 
-use std::marker::PhantomData;
-
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::WireToolItem;
+use crate::SessionObservation;
 use crate::views::ToolOperation;
 use crate::views::transcript::{ToolItem, TranscriptItem, TranscriptRow, TranscriptStreamDelta};
-use crate::{ProtocolExtension, SessionObservation};
 
 /// An observation encoded with the framed tool-operation overlay.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    transparent,
-    bound(
-        serialize = "P::Intent: Serialize, P::Observation: Serialize",
-        deserialize = "P::Intent: DeserializeOwned, P::Observation: DeserializeOwned"
-    )
-)]
-pub struct FramedObservation<P: ProtocolExtension>(
+#[serde(transparent)]
+pub struct FramedObservation(
     #[serde(
         serialize_with = "serialize_observation",
         deserialize_with = "deserialize_observation"
     )]
-    pub SessionObservation<P>,
+    pub SessionObservation,
 );
 
-impl<P: ProtocolExtension> schemars::JsonSchema for FramedObservation<P>
-where
-    P::Intent: schemars::JsonSchema,
-    P::Observation: schemars::JsonSchema,
-{
+impl schemars::JsonSchema for FramedObservation {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "FramedObservation".into()
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        ObservationSchema::<P>::json_schema(generator)
+        ObservationSchema::json_schema(generator)
     }
 }
 
@@ -184,14 +171,10 @@ fn encode_items(value: &mut Value, items: &[TranscriptItem]) -> Result<(), serde
     Ok(())
 }
 
-pub(super) fn serialize_observation<S: serde::Serializer, P: ProtocolExtension>(
-    value: &SessionObservation<P>,
+pub(super) fn serialize_observation<S: serde::Serializer>(
+    value: &SessionObservation,
     serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    P::Intent: Serialize,
-    P::Observation: Serialize,
-{
+) -> Result<S::Ok, S::Error> {
     if matches!(
         value,
         SessionObservation::TranscriptStream {
@@ -228,13 +211,9 @@ where
     encoded.serialize(serializer)
 }
 
-pub(super) fn deserialize_observation<'de, D: serde::Deserializer<'de>, P: ProtocolExtension>(
+pub(super) fn deserialize_observation<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<SessionObservation<P>, D::Error>
-where
-    P::Intent: DeserializeOwned,
-    P::Observation: DeserializeOwned,
-{
+) -> Result<SessionObservation, D::Error> {
     let mut value = Value::deserialize(deserializer)?;
     let single = value
         .pointer("/body")
@@ -354,18 +333,14 @@ fn schema<T: schemars::JsonSchema>(generator: &mut schemars::SchemaGenerator) ->
     schema
 }
 
-pub(super) struct ObservationSchema<P>(PhantomData<P>);
+pub(super) struct ObservationSchema;
 
-impl<P: ProtocolExtension> schemars::JsonSchema for ObservationSchema<P>
-where
-    P::Intent: schemars::JsonSchema,
-    P::Observation: schemars::JsonSchema,
-{
+impl schemars::JsonSchema for ObservationSchema {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "WireSessionObservation".into()
     }
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schema::<SessionObservation<P>>(generator)
+        schema::<SessionObservation>(generator)
     }
 }
 

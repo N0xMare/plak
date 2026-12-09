@@ -66,10 +66,10 @@ authority. The host layer includes protocol contracts and `plakd-core`,
 which owns hosted execution, orchestration and the tree store.
 The core has no supported Rust API or dependency on an executable package.
 
-`plakd-wire-types` owns product DTOs over neutral host protocol without
-runtime, store or configuration dependencies. DTO placement alone does
-not change wire bytes; typed and extension-free Core fixtures prove
-nameability, not support. Runner implementation lives behind the
+`plakd-wire-types` owns the host wire and the product DTOs it carries,
+without runtime, store or configuration dependencies, so the runner and
+gateway libraries may name its vocabulary. DTO placement alone does not
+change wire bytes; typed fixtures prove nameability, not support. Runner implementation lives behind the
 doc-hidden facade.
 
 Tools' wire fixtures may use the runner protocol through a dev-only edge

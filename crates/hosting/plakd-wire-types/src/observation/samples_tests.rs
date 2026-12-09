@@ -1,10 +1,10 @@
 //! Observations constructible from plain values, shared by the class and
 //! serde tests.
 
-use crate::intent::{Core, Draft, SessionIntent};
+use crate::intent::{Draft, SessionIntent};
 use crate::observation::SessionObservation;
 
-type Observation = SessionObservation<Core>;
+type Observation = SessionObservation;
 
 /// Observations constructible from plain values, one or more per class.
 pub(crate) fn class_samples() -> Vec<Observation> {

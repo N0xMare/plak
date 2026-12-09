@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use plakous_host_protocol::topology::{Delegation, Tier};
-use plakous_host_protocol::{CompositionSelection, ProtocolSelection};
+use crate::topology::{Delegation, Tier};
+use crate::{CompositionSelection, ProtocolSelection};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The only settings document revision this reader accepts.

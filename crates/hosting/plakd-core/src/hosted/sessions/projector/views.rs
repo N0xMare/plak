@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::intents::{HostPauseCause, ProductIntents};
 use crate::hosted::sessions::TranscriptRow;
 
-pub use plakous_host_protocol::views::transcript::{Lane, RowKey};
+pub use plakd_wire_types::views::transcript::{Lane, RowKey};
 
 /// Delivery done-ness of one submission, by its command id.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

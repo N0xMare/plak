@@ -1437,7 +1437,7 @@ fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the
     views.state.row_bytes = views
         .rows
         .values()
-        .map(|row| plakous_host_protocol::views::presentation::row_bytes(row) as u64)
+        .map(|row| plakd_wire_types::views::presentation::row_bytes(row) as u64)
         .sum();
     feed.advance(Vec::new(), Reads::default());
     let bounded = project(
@@ -1545,7 +1545,7 @@ fn recovered_call(undispatched: bool, truncated: bool) {
         running.state.row_bytes = running
             .rows
             .values()
-            .map(|row| plakous_host_protocol::views::presentation::row_bytes(row) as u64)
+            .map(|row| plakd_wire_types::views::presentation::row_bytes(row) as u64)
             .sum();
         before = project(
             running.clone(),
@@ -1973,7 +1973,7 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
     let bytes: usize = rebuilt
         .transcript(&every)
         .iter()
-        .map(|(_, row)| plakous_host_protocol::views::presentation::row_bytes(row))
+        .map(|(_, row)| plakd_wire_types::views::presentation::row_bytes(row))
         .sum();
     assert!(bytes <= crate::hosted::sessions::MAX_TRANSCRIPT_BYTES);
 }

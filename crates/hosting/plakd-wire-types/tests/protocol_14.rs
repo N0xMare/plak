@@ -1,8 +1,7 @@
 //! Offline protocol 14 example and strict-decoding contracts.
 
-use plakd_wire_types::PlakExtension;
 use plakd_wire_types::v14::{ClientFrame, HostFrame, SessionPreview};
-use plakous_host_protocol::wire;
+use plakd_wire_types::wire;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -131,7 +130,7 @@ fn draft_replaces_legacy_cases_instead_of_accepting_both() -> Result<(), serde_j
             "reason":{"reason":"runner_unreachable","phase":"reconcile","timed_out":true}}}}),
     ];
     for frame in legacy {
-        serde_json::from_value::<wire::HostFrame<PlakExtension>>(frame.clone())?;
+        serde_json::from_value::<wire::HostFrame>(frame.clone())?;
         assert!(
             serde_json::from_value::<HostFrame>(frame.clone()).is_err(),
             "{frame}"
@@ -141,7 +140,7 @@ fn draft_replaces_legacy_cases_instead_of_accepting_both() -> Result<(), serde_j
         line.contains("\"frame\":\"blob_refused\"") || line.contains("\"frame\":\"history_page\"")
     }) {
         assert!(
-            serde_json::from_str::<wire::HostFrame<PlakExtension>>(frame).is_err(),
+            serde_json::from_str::<wire::HostFrame>(frame).is_err(),
             "{frame}"
         );
     }
@@ -169,7 +168,7 @@ fn profile_reads_do_not_accept_legacy_tiers() -> Result<(), Box<dyn std::error::
     profile["cards"][0] = json!({
         "label":"worker","account":"codex","model":"gpt-6.2-sol","effort":"low","fast":false,"depth":0
     });
-    serde_json::from_value::<wire::HostFrame<PlakExtension>>(old.clone())?;
+    serde_json::from_value::<wire::HostFrame>(old.clone())?;
     assert!(serde_json::from_value::<HostFrame>(old).is_err());
     Ok(())
 }

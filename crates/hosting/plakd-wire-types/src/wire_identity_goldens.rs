@@ -6,7 +6,7 @@
 //! never a refactor.
 //!
 //! Re-pin deliberately with
-//! `PLAK_PRINT_WIRE_PINS=1 cargo test -p plakous-host-protocol wire_identity -- --nocapture`.
+//! `PLAK_PRINT_WIRE_PINS=1 cargo test -p plakd-wire-types wire_identity -- --nocapture`.
 
 use serde::Serialize;
 
@@ -129,7 +129,7 @@ fn report(kind: &str, table: &str, rows: &[String], failures: &[String]) {
     }
     assert!(
         failures.is_empty(),
-        "{kind} drift; a change here is a wire/durable-format change and needs the maintainers' decision (re-pin with PLAK_PRINT_WIRE_PINS=1 cargo test -p plakous-host-protocol wire_identity -- --nocapture):\n\n{}",
+        "{kind} drift; a change here is a wire/durable-format change and needs the maintainers' decision (re-pin with PLAK_PRINT_WIRE_PINS=1 cargo test -p plakd-wire-types wire_identity -- --nocapture):\n\n{}",
         failures.join("\n\n")
     );
 }

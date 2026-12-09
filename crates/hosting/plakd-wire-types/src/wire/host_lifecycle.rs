@@ -1,22 +1,22 @@
-//! Generic host lifecycle envelope and closed pre-handshake discovery reasons.
+//! Host lifecycle envelope and closed pre-handshake discovery reasons.
 
-use super::{HostFrame, ProtocolExtension};
+use super::HostFrame;
+use crate::lifecycle::{HostLifecyclePhase, HostLifecycleReason, HostLifecycleTarget};
 use serde::{Deserialize, Serialize};
 
-/// Advisory lifecycle envelope; the product owns phase, reason and target DTOs.
+/// Advisory lifecycle envelope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields, bound(serialize = "", deserialize = ""))]
-#[schemars(rename = "HostLifecycle", bound = "")]
-pub struct HostLifecycle<P: ProtocolExtension> {
+#[serde(deny_unknown_fields)]
+pub struct HostLifecycle {
     /// This process's generation, also carried by welcome.
     pub host_generation: u64,
     /// Planned transition phase.
-    pub phase: P::HostLifecyclePhase,
+    pub phase: HostLifecyclePhase,
     /// Planned transition reason.
-    pub reason: P::HostLifecycleReason,
+    pub reason: HostLifecycleReason,
     /// A validated destination, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<P::HostLifecycleTarget>,
+    pub target: Option<HostLifecycleTarget>,
     /// Advisory retry hint; never permission to replay a request.
     #[serde(
         default,
@@ -27,8 +27,8 @@ pub struct HostLifecycle<P: ProtocolExtension> {
     pub retry_after_ms: Option<u32>,
 }
 
-impl<P: ProtocolExtension> From<HostLifecycle<P>> for HostFrame<P> {
-    fn from(notice: HostLifecycle<P>) -> Self {
+impl From<HostLifecycle> for HostFrame {
+    fn from(notice: HostLifecycle) -> Self {
         Self::HostLifecycle {
             host_generation: notice.host_generation,
             phase: notice.phase,

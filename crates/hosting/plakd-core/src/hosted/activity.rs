@@ -13,8 +13,8 @@
 //! their payloads, and both are the hosted session's own vocabulary.
 
 #[cfg(test)]
-use plakous_host_protocol::views::presentation::ActivityItem;
-use plakous_host_protocol::views::presentation::ActivityKind;
+use plakd_wire_types::views::presentation::ActivityItem;
+use plakd_wire_types::views::presentation::ActivityKind;
 
 /// Canonical outer markers of a Plakous local-composition cell.
 ///
@@ -149,7 +149,7 @@ pub fn tool_detail_text_for(
     result: Option<&str>,
 ) -> Option<String> {
     let arguments = arguments.map(|raw| {
-        use plakous_host_protocol::views::ToolOperation as O;
+        use plakd_wire_types::views::ToolOperation as O;
         let operation = O::classify(
             name,
             exposed_name,
@@ -175,7 +175,7 @@ pub fn tool_detail_text_for(
 
 fn detail_text(arguments: Option<String>, result: Option<&str>) -> Option<String> {
     if let Some(raw) = result
-        && plakous_host_protocol::refusal::ToolRefusal::decode(raw)
+        && plakd_wire_types::refusal::ToolRefusal::decode(raw)
             .is_some_and(|refusal| refusal.has_help())
     {
         return Some(raw.to_owned());

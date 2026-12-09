@@ -1,12 +1,12 @@
 //! Reuse the unchanged cases of the common dispatcher DTOs.
 
-use plakous_host_protocol::wire;
-use plakous_host_protocol::{SessionObservation, views::transcript::TranscriptPatch};
+use crate::wire;
+use crate::{SessionObservation, views::transcript::TranscriptPatch};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::{PlakExtension, SurfaceObservation};
+use crate::SurfaceObservation;
 
 // Use the same set of tags in the decoder and schema. No unchecked constructor
 // is exposed: each constructor admits only the cases shared by protocol 14.
@@ -86,15 +86,15 @@ impl<T: Cases + JsonSchema> JsonSchema for Shared<T> {
     }
 }
 
-pub type SharedClientFrame = Shared<wire::ClientFrame<PlakExtension>>;
-impl Cases for wire::ClientFrame<PlakExtension> {
+pub type SharedClientFrame = Shared<wire::ClientFrame>;
+impl Cases for wire::ClientFrame {
     const NAME: &'static str = "SharedClientFrame";
     const TAG: &'static str = "frame";
     const REPLACED: &'static [&'static str] = &["request"];
 }
 
-pub type SharedHostFrame = Shared<wire::HostFrame<PlakExtension>>;
-impl Cases for wire::HostFrame<PlakExtension> {
+pub type SharedHostFrame = Shared<wire::HostFrame>;
+impl Cases for wire::HostFrame {
     const NAME: &'static str = "SharedHostFrame";
     const TAG: &'static str = "frame";
     const REPLACED: &'static [&'static str] = &[
@@ -109,7 +109,7 @@ impl Cases for wire::HostFrame<PlakExtension> {
 
 impl super::HostFrame {
     /// Reuse the handshake, delivery and connection controls unchanged.
-    pub fn unchanged(frame: wire::HostFrame<PlakExtension>) -> Option<Self> {
+    pub fn unchanged(frame: wire::HostFrame) -> Option<Self> {
         use wire::HostFrame as F;
         match frame {
             F::Welcome(_)
@@ -130,22 +130,22 @@ impl super::HostFrame {
     }
 }
 
-pub type SharedOp = Shared<wire::Op<PlakExtension>>;
-impl Cases for wire::Op<PlakExtension> {
+pub type SharedOp = Shared<wire::Op>;
+impl Cases for wire::Op {
     const NAME: &'static str = "SharedOp";
     const TAG: &'static str = "op";
     const REPLACED: &'static [&'static str] = &["attach", "host"];
 }
 
-pub type SharedAnswer = Shared<wire::Answer<PlakExtension>>;
-impl Cases for wire::Answer<PlakExtension> {
+pub type SharedAnswer = Shared<wire::Answer>;
+impl Cases for wire::Answer {
     const NAME: &'static str = "SharedAnswer";
     const TAG: &'static str = "answer";
     const REPLACED: &'static [&'static str] = &["attached", "sessions", "options", "host"];
 }
 
 impl super::Answer {
-    pub fn unchanged(answer: wire::Answer<PlakExtension>) -> Option<Self> {
+    pub fn unchanged(answer: wire::Answer) -> Option<Self> {
         use wire::Answer as A;
         match answer {
             A::Attached { .. } | A::Sessions { .. } | A::Options { .. } | A::Host { .. } => None,
@@ -213,7 +213,7 @@ impl super::SurfaceObservation {
     }
 }
 
-pub type SharedObservation = Shared<wire::FramedObservation<PlakExtension>>;
+pub type SharedObservation = Shared<wire::FramedObservation>;
 
 impl From<TranscriptPatch> for super::Observation {
     fn from(patch: TranscriptPatch) -> Self {
@@ -224,7 +224,7 @@ impl From<TranscriptPatch> for super::Observation {
 }
 
 impl super::Observation {
-    pub fn unchanged(observation: SessionObservation<PlakExtension>) -> Option<Self> {
+    pub fn unchanged(observation: SessionObservation) -> Option<Self> {
         use SessionObservation as O;
         match observation {
             O::AssistantDelta(_)
@@ -241,7 +241,7 @@ impl super::Observation {
     }
 }
 
-impl Cases for wire::FramedObservation<PlakExtension> {
+impl Cases for wire::FramedObservation {
     const NAME: &'static str = "SharedObservation";
     const TAG: &'static str = "kind";
     const REPLACED: &'static [&'static str] = &[

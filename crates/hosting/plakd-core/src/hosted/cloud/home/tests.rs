@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use plakd_wire_types::HostedSettings;
-use plakous_host_protocol::wire::RunnerLabel;
+use plakd_wire_types::wire::RunnerLabel;
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -548,7 +548,7 @@ fn lifecycle_overrides_survive_later_tree_projections_and_usage_and_blobs_work()
         assert_eq!(
             tx.rename_session("sess-life", Some("   "), 99)?,
             LifecycleResult::InvalidTitle {
-                reason: plakous_host_protocol::wire::InvalidTitleKind::Empty,
+                reason: plakd_wire_types::wire::InvalidTitleKind::Empty,
             }
         );
         assert_eq!(

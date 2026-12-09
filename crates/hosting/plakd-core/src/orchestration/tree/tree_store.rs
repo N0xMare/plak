@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use plakous_host_protocol::topology::CandidateId;
+use plakd_wire_types::topology::CandidateId;
 
 use super::{ProductAgentTree, TopologyError, TopologyErrorCode};
 

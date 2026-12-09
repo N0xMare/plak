@@ -5,13 +5,13 @@
 
 use std::collections::BTreeMap;
 
+use plakd_wire_types::views::presentation::{ActivityKind, ActivityState, row_bytes};
+use plakd_wire_types::views::transcript::{ProcessNotice, ProcessOutcome};
 use plakous::sessions::feed::{
     FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind,
     FeedFact, FeedHeadKind, FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord,
     FeedSeq, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
 };
-use plakous_host_protocol::views::presentation::{ActivityKind, ActivityState, row_bytes};
-use plakous_host_protocol::views::transcript::{ProcessNotice, ProcessOutcome};
 
 use super::intents::ProductIntents;
 use super::reads::{

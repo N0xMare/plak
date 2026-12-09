@@ -1,8 +1,8 @@
 //! Bounds for stored product transcript rows and the image chip they show.
 
-use plakous_host_protocol::labelled_chip;
-use plakous_host_protocol::views::presentation::row_bytes;
-use plakous_host_protocol::views::transcript::TranscriptRow;
+use plakd_wire_types::labelled_chip;
+use plakd_wire_types::views::presentation::row_bytes;
+use plakd_wire_types::views::transcript::TranscriptRow;
 
 use super::MAX_THINKING_ACTIVITY_BYTES;
 
@@ -66,7 +66,7 @@ pub(crate) fn bound_row(mut row: TranscriptRow) -> TranscriptRow {
         _ => {}
     }
     // Leave room for the keyed item envelope, not just the row itself.
-    let limit = plakous_host_protocol::wire::MAX_SNAPSHOT_ROW_BYTES - 1024;
+    let limit = plakd_wire_types::wire::MAX_SNAPSHOT_ROW_BYTES - 1024;
     let size = row_bytes(&row);
     if size <= limit {
         return row;

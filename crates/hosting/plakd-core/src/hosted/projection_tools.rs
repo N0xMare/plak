@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use super::projection_text::redact_text_preview;
 
 pub(crate) fn process_label(name: &str, args: &serde_json::Value) -> Option<&'static str> {
-    plakous_host_protocol::views::ToolOperation::process_operation(name, None, args)
-        .and_then(plakous_host_protocol::views::ToolOperation::process_label)
+    plakd_wire_types::views::ToolOperation::process_operation(name, None, args)
+        .and_then(plakd_wire_types::views::ToolOperation::process_label)
 }
 
 pub(crate) fn process_ids(args: &serde_json::Value) -> Vec<String> {
@@ -55,7 +55,7 @@ pub(crate) fn process_subject(
     label: &str,
     args: &serde_json::Value,
     locator: Option<plakous::sessions::SessionLocator>,
-    processes: &[plakous_host_protocol::views::ProcessView],
+    processes: &[plakd_wire_types::views::ProcessView],
     wait_result: Option<&serde_json::Value>,
 ) -> String {
     if label == "Shell" {
@@ -85,7 +85,7 @@ pub(crate) fn process_subject_for_ids(
     ids: &[String],
     input: Option<&str>,
     locator: Option<plakous::sessions::SessionLocator>,
-    processes: &[plakous_host_protocol::views::ProcessView],
+    processes: &[plakd_wire_types::views::ProcessView],
     wait_result: Option<&serde_json::Value>,
     start_commands: &HashMap<String, String>,
 ) -> String {
@@ -261,7 +261,7 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
         "web_search" | "WebSearch" | "x_search" => {
             first_str(&["query"]).map(|query| format!("\"{query}\""))
         }
-        name if plakous_host_protocol::views::presentation::McpCall::parse(name).is_some() => {
+        name if plakd_wire_types::views::presentation::McpCall::parse(name).is_some() => {
             mcp_arguments_subject(obj)
         }
         "search_replace" | "edit_file" | "write_file" | "create_file" | "Edit" | "Write"
@@ -308,7 +308,7 @@ pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Op
                 .map(|ids| {
                     ids.iter()
                         .filter_map(serde_json::Value::as_str)
-                        .filter(|id| !plakous_host_protocol::topology::is_process_task_id(id))
+                        .filter(|id| !plakd_wire_types::topology::is_process_task_id(id))
                         .collect::<Vec<_>>()
                         .join(",")
                 })
@@ -373,7 +373,7 @@ pub(crate) fn is_web_or_mcp_row(name: &str) -> bool {
             | "WebSearch"
             | "x_search"
             | "image_gen"
-    ) || plakous_host_protocol::views::presentation::McpCall::parse(name).is_some()
+    ) || plakd_wire_types::views::presentation::McpCall::parse(name).is_some()
 }
 
 /// The host a fetch row names: never the scheme, credentials, path, query

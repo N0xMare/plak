@@ -80,5 +80,5 @@ pub mod epoch;
 pub mod store;
 pub mod tree;
 
-// The tree implements the canonical host-protocol vocabulary.
-pub(crate) use plakous_host_protocol::topology as protocol;
+// The tree implements the canonical host wire vocabulary.
+pub(crate) use plakd_wire_types::topology as protocol;

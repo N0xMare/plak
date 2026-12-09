@@ -60,7 +60,7 @@ pub use ops::{
 pub use refresh::{RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest};
 pub use transfer::{BUNDLE_CHUNK_BYTES, BundleFacts, transfer_ref};
 
-use plakous_host_protocol::topology::WorkspaceMode;
+use plakd_wire_types::topology::WorkspaceMode;
 
 /// One `snapshot(path)` result. For git `content` is the written
 /// tree id and `commit` is the `commit-tree` commit; for JJ `content` hashes
@@ -105,7 +105,7 @@ pub struct MintedCopy {
     pub base: VcsSnapshot,
 }
 
-pub use plakous_host_protocol::topology::ConflictPath;
+pub use plakd_wire_types::topology::ConflictPath;
 
 /// A pinned textual merge which has not changed the target checkout.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

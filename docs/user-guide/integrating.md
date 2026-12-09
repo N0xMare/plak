@@ -55,10 +55,10 @@ revision. The [protocol 14 contract](../protocol/14/README.md) links the
 schema pin and the client and host JSONL examples, and describes snapshot
 assembly, live text, row repair and attachment status in detail. Rust
 integrators can read the frame types in
-[`plakd-wire-types`](../../crates/hosting/plakd-wire-types/src/v14.rs) and the
-shared intents and views in
-[`plakous-host-protocol`](../../crates/hosting/host-protocol/src/lib.rs). These
-are repository-only packages, not a supported SDK.
+[`plakd-wire-types::v14`](../../crates/hosting/plakd-wire-types/src/v14.rs) and the
+shared intents and views in the same
+[`plakd-wire-types`](../../crates/hosting/plakd-wire-types/src/lib.rs) package. It
+is a repository-only package, not a supported SDK.
 
 Versions match exactly. A Hello for any other protocol receives only
 `version_mismatch` naming version 14. The operator console and terminal

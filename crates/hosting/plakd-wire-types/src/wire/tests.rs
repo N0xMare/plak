@@ -1,9 +1,9 @@
 use super::*;
-use crate::intent::{Core, DraftImage};
+use crate::intent::DraftImage;
 use crate::views::transcript::{Lane, RowKey};
 
-type Client = ClientFrame<Core>;
-type Host = HostFrame<Core>;
+type Client = ClientFrame;
+type Host = HostFrame;
 
 fn hello(proto: u32) -> Hello {
     Hello {
@@ -13,7 +13,7 @@ fn hello(proto: u32) -> Hello {
     }
 }
 
-fn welcome() -> Welcome<Core> {
+fn welcome() -> Welcome {
     Welcome {
         state_key: String::new(),
         extension: None,
@@ -414,7 +414,7 @@ fn the_directory_answers_and_frames_round_trip_with_pinned_bytes() {
     for (frame, pinned) in host {
         let line = encode_line(&frame).unwrap();
         assert_eq!(line.trim_end(), pinned);
-        assert_eq!(decode_host_line::<Core>(&line).unwrap(), frame);
+        assert_eq!(decode_host_line(&line).unwrap(), frame);
     }
 }
 
@@ -426,7 +426,7 @@ fn the_directory_answers_and_frames_round_trip_with_pinned_bytes() {
 #[test]
 fn a_usage_event_decodes() {
     use crate::views::presentation::ContextUsage;
-    let observation = SessionObservation::<Core>::Usage(ContextUsage {
+    let observation = SessionObservation::Usage(ContextUsage {
         breakdown: None,
         prepared_input: None,
         total_window: Some(272_000),
@@ -447,7 +447,7 @@ fn a_usage_event_decodes() {
         blobs: Vec::new(),
     };
     let line = encode_line(&frame).unwrap();
-    assert_eq!(decode_host_line::<Core>(&line).unwrap(), frame);
+    assert_eq!(decode_host_line(&line).unwrap(), frame);
 }
 
 #[test]
@@ -497,7 +497,7 @@ fn images_travel_as_blobs() {
         "look".into(),
         vec![image(BLOB_CHUNK_BYTES * 2 + 5), image(0)],
     );
-    let original = SessionIntent::<Core>::Prompt(draft);
+    let original = SessionIntent::Prompt(draft);
     let mut sent = original.clone();
     let taken = take_images(&mut sent, "r1");
     assert_eq!(taken.ids, ["r1.0", "r1.1"]);
@@ -638,8 +638,7 @@ fn failed_restore_reports_staged_but_not_missing_ids_and_transfers_no_bytes() {
     use BlobRejectionReason as Reason;
     let mut assembler = BlobAssembler::default();
     assembler.push(chunk("one", 3)).unwrap();
-    let mut intent =
-        SessionIntent::<Core>::Prompt(Draft::new("x".into(), vec![image(0), image(0)]));
+    let mut intent = SessionIntent::Prompt(Draft::new("x".into(), vec![image(0), image(0)]));
     let original = intent.clone();
     let (result, rejected) =
         assembler.restore_images_reported(&mut intent, &["one".into(), "missing".into()]);
@@ -697,9 +696,9 @@ fn blobs_held_are_bounded_and_dropped_when_unnamed() {
     );
 
     // A frame that names no blob drops them: they cannot be named later.
-    let mut intent = SessionIntent::<Core>::Interrupt;
+    let mut intent = SessionIntent::Interrupt;
     assembler.restore_images(&mut intent, &[]).unwrap();
-    let mut prompt = SessionIntent::<Core>::Prompt(Draft::new("x".into(), vec![image(1)]));
+    let mut prompt = SessionIntent::Prompt(Draft::new("x".into(), vec![image(1)]));
     assert!(
         assembler
             .restore_images(&mut prompt, &["b0".into()])
@@ -745,7 +744,7 @@ fn a_received_frame_is_checked() {
     let line = encode_line(&event).unwrap();
     assert!(decode_line::<Host>(&line).is_ok());
     assert!(matches!(
-        decode_host_line::<Core>(&line),
+        decode_host_line(&line),
         Err(WireError::Malformed(_))
     ));
     assert!(

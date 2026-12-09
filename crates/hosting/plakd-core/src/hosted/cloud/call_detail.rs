@@ -8,15 +8,15 @@
 
 use std::str::FromStr as _;
 
+use plakd_wire_types::views::presentation::ActivityState;
+use plakd_wire_types::views::transcript::ToolItem;
+use plakd_wire_types::views::{
+    CallDetail, CallDetailOutcome, CallDetailSource, parse_source_links,
+};
 use plakous::model::CallId;
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, MAX_CALL_DETAIL_SIDE_BYTES, SessionCallDetailOutcome,
     SessionLocator,
-};
-use plakous_host_protocol::views::presentation::ActivityState;
-use plakous_host_protocol::views::transcript::ToolItem;
-use plakous_host_protocol::views::{
-    CallDetail, CallDetailOutcome, CallDetailSource, parse_source_links,
 };
 use serde::{Deserialize, Serialize};
 

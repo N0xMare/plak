@@ -25,25 +25,25 @@ Plakous agents and compose them, but each agent stays an isolated single-agent
 runtime, and multi-agent composition does not enter L0 without a change to this
 chapter.
 
-Except for the product-owned `plakd-core` and `plakd-wire-types`, every
-other `crates/**` package is a Plakous library in one of two positions.
-**Below the facade** — `plakous-providers` and the engines — composed
-behind the facade. Direct package nameability does not confer a support
-promise. **Above the facade**,
-`plakous-host-protocol` owns the neutral wire protocol and is never re-exported
-by the facade. The facade is the only L0 complete-workflow surface.
+Except for the product-owned host libraries under `crates/hosting`, every
+other `crates/**` package is a Plakous library **below the facade** —
+`plakous-providers` and the engines — composed behind the facade. Direct
+package nameability does not confer a support promise. The facade is the
+only L0 complete-workflow surface.
 
-`plakd-wire-types` occupies the existing `host` layer and depends on
-`plakous-host-protocol` for serialized product extension vocabulary. It owns
-no product handlers, configuration, persistence or runtime authority.
+`plakd-wire-types` occupies the `host` layer and owns the host wire: the
+session intents and observations, the typed views, the topology vocabulary,
+the framed protocol and the serialized product DTOs. The facade never
+re-exports it. It owns no product handlers, configuration, persistence or
+runtime authority.
 
 The `plakd` binary package owns product policy and composition. Its
 repository-only `plakd-core` dependency owns hosted execution, the agent
 tree and its store; its `plakd-runner` dependency owns the runner machine and
 the `git`/`jj` workspaces it serves; its `plakd-gateway` dependency owns the
 credential gateway service; `plakd-accounts` owns account identity and the
-home's secret files, shared by all of them. The core consumes the facade, host protocol and
-`plakd-wire-types` (the hosted settings document), selects image normalization
+home's secret files, shared by all of them. The core consumes the facade and
+`plakd-wire-types` (the host wire and the hosted settings document), selects image normalization
 directly (chapter 06 §3), and never depends on the binary package. Neither
 product library supplies a supported Rust API.
 
@@ -62,7 +62,7 @@ consume the same product-owned catalog facts.
 | Position | Owns | Does not own |
 | --- | --- | --- |
 | Plakous L0 (`plakous-model`, `plakous-tools`, `plakous-agent`, `plakous`) | the loop, canonical history, checkpoints, tools and effects, profiles and resolved plans, providers and dialects, credentials, admission, revalidation, durable store and its change feed, recovery | UI, product configuration and defaults, queues, workflow, live-test procedure, topology |
-| Plakous above the facade (`plakous-host-protocol`) | neutral host wire vocabulary, typed views and JSONL projection | runtime, stores, product configuration and defaults |
+| Host wire (`plakd-wire-types`) | host wire vocabulary, typed views and serialized product DTOs | runtime, stores, product configuration and defaults |
 | plakd (`bin/plakd`) | operator CLI and host transports, hosted session and its feed-derived projector, workspaces, agent tree and tree store, product configuration and defaults, home, product and telemetry stores | agent loop, canonical history, provider dispatch, credentials and checkpoint authority |
 
 plakd resolves its defaults, makes them visible, and passes a **complete**
@@ -125,8 +125,7 @@ classes and directory policy.
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Provider dialects, three wire families, shared exchange, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
-| `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
-| `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
+| `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | The host wire shared by the hosted session, the product and its clients: session intents and observations, the typed views, the topology wire vocabulary, the presentation limits, the framed protocol and its protocol 14 dialect, and the serialized product DTOs; no settings, store, probe or mailbox authority |
 | `plakd-accounts` | `crates/hosting/plakd-accounts` | `host` | Account identity (`AccountRef`, `Vertical`) and its admission errors, the product and state homes, no-follow private secret reads and, under `api-keys`, the home's API-key store and named secret shelves, and under `usage`, the Usage projection of one native subscription allowance read; portable identity, native files; no provider, subscription login, Code Mode or agent tree |
 | `plakd-runner` | `crates/hosting/plakd-runner` | `host` | The runner machine: runner home, native daemon serve and ssh bridge, edge uplink, operator-terminal admission and the `git`/`jj` workspace operations the daemon serves; no provider, credential store, Code Mode or agent tree |
 | `plakd-gateway` | `crates/hosting/plakd-gateway` | `host` | The credential gateway service: holder lock, Unix and TCP listeners, caller keys and scopes, the kill switch, audit, local API-key and subscription custody with an optional host custody extension, the account worker, the service verbs and the account admin verbs; no runner, Code Mode, agent tree or product configuration |

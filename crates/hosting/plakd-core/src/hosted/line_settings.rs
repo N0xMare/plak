@@ -4,11 +4,11 @@
 use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{HostedPromptVariant, HostedTemplate, HostedToolPolicy};
+use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
 use plakous::model::{ModelId, ReasoningEffort};
 use plakous::prompts::{bases::PromptVariant, identity::PromptWorkspace};
 use plakous::tools::CompiledSurface;
-use plakous_host_protocol::topology::{TemplateName, WorkingSet};
 
 use super::account::{AccountRef, Vertical};
 use super::binding::{CompositionSelection, ResolvedProtocol, TargetSelection, WireBinding};

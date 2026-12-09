@@ -124,9 +124,9 @@ proptest::proptest! {
 /// alone, is redacted. A row this build bounded is a fixed point.
 #[test]
 fn stored_rows_are_bounded_again_on_read() {
-    let stale = TranscriptRow::Process(plakous_host_protocol::views::transcript::ProcessNotice {
+    let stale = TranscriptRow::Process(plakd_wire_types::views::transcript::ProcessNotice {
         job_id: "p1".to_owned(),
-        outcome: plakous_host_protocol::views::transcript::ProcessOutcome::Exited { code: Some(0) },
+        outcome: plakd_wire_types::views::transcript::ProcessOutcome::Exited { code: Some(0) },
         duration_ms: Some(5),
         subject: Some(
             "gh auth login --with-token <<EOF\\nghp_abcdefghijklmnopqrstuvwxyz0123\\nEOF"

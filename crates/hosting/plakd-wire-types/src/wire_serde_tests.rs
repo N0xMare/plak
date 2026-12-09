@@ -5,14 +5,14 @@
 
 use serde_json::{Value, json};
 
-use crate::intent::{ApprovalChoice, Core, Draft, DraftImage, SessionIntent};
+use crate::intent::{ApprovalChoice, Draft, DraftImage, SessionIntent};
 use crate::observation::SessionObservation;
 use crate::status::DiagnosticText;
 use crate::views::PresentationSnapshot;
 use crate::views::transcript::{TranscriptPatch, TranscriptScope};
 
-type Intent = SessionIntent<Core>;
-type Observation = SessionObservation<Core>;
+type Intent = SessionIntent;
+type Observation = SessionObservation;
 
 fn round_trips<T>(value: &T) -> Value
 where

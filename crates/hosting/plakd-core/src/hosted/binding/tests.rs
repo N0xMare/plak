@@ -25,7 +25,7 @@ fn config_labels_round_trip_through_the_binding_vocabulary() {
             CompositionSelection::parse_config(composition.as_str()),
             Ok(composition)
         );
-        let wire = plakous_host_protocol::CompositionSelection::from(composition);
+        let wire = plakd_wire_types::CompositionSelection::from(composition);
         assert_eq!(wire.as_str(), composition.as_str());
         assert_eq!(CompositionSelection::from(wire), composition);
         assert_eq!(
@@ -45,7 +45,7 @@ fn config_labels_round_trip_through_the_binding_vocabulary() {
     );
     for protocol in PROTOCOLS {
         assert_eq!(ProtocolSelection::parse(protocol.as_str()), Ok(protocol));
-        let wire = plakous_host_protocol::ProtocolSelection::from(protocol);
+        let wire = plakd_wire_types::ProtocolSelection::from(protocol);
         assert_eq!(wire.as_str(), protocol.as_str());
         assert_eq!(ProtocolSelection::from(wire), protocol);
     }

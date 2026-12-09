@@ -1,7 +1,7 @@
 //! The hosted topology navigator: the committed roster as the protocol's
 //! `TreeView`, for an operator's explicit refresh.
 
-use plakous_host_protocol::views::{AttemptUsage, BlockedObservation, NodeView, TreeView};
+use plakd_wire_types::views::{AttemptUsage, BlockedObservation, NodeView, TreeView};
 
 use crate::orchestration::protocol::{AttemptId, WorkspaceMode};
 use crate::orchestration::tree::{MailDurableState, ProductAgentTree};
@@ -50,8 +50,8 @@ fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
     attempts.sort_unstable();
     Some(NodeView {
         runner: node.placement.runner_id.as_ref().map_or_else(
-            plakous_host_protocol::wire::RunnerLabel::local,
-            |runner_id| plakous_host_protocol::wire::RunnerLabel {
+            plakd_wire_types::wire::RunnerLabel::local,
+            |runner_id| plakd_wire_types::wire::RunnerLabel {
                 name: runner_id.clone(),
                 runner_id: runner_id.clone(),
             },
@@ -129,10 +129,10 @@ fn node_view(tree: &ProductAgentTree, id: &str) -> Option<NodeView> {
         recovery_abandoned: false,
         fault: None,
         waiting_on: None,
-        dormancy: plakous_host_protocol::views::NodeDormancy {
+        dormancy: plakd_wire_types::views::NodeDormancy {
             closed: node.parent_agent_id.is_some()
                 && node.presentation_status(tree.state)
-                    == plakous_host_protocol::topology::NodeStatus::Closed,
+                    == plakd_wire_types::topology::NodeStatus::Closed,
             ..Default::default()
         },
         interrupt_cause: None,

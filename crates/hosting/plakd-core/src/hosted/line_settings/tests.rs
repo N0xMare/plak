@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use plakd_wire_types::hosted_settings::{HostedProfile, HostedPrompts, HostedSettingsRevision};
-use plakous_host_protocol::topology::{Delegation, Tier};
+use plakd_wire_types::topology::{Delegation, Tier};
 
 fn settings() -> HostedSettings {
     HostedSettings {
@@ -24,7 +24,7 @@ fn settings() -> HostedSettings {
                 effort: Some("none".to_owned()),
                 processing_tier: None,
                 composition: CompositionSelection::FollowCatalog.into(),
-                protocol: plakous_host_protocol::ProtocolSelection::Auto,
+                protocol: plakd_wire_types::ProtocolSelection::Auto,
                 description: String::new(),
                 max_tier: Tier::Mutate,
                 tools: vec!["image_gen".to_owned(), "web_search".to_owned()],

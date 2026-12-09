@@ -1,5 +1,5 @@
-use plakous_host_protocol::views::UsageRepair;
-use plakous_host_protocol::views::presentation::{SessionLedgerView, UsageVertical};
+use crate::views::UsageRepair;
+use crate::views::presentation::{SessionLedgerView, UsageVertical};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

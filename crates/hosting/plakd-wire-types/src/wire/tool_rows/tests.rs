@@ -1,5 +1,4 @@
 use super::*;
-use crate::Core;
 use crate::views::transcript::{
     Lane, RowKey, TranscriptPatch, TranscriptRow, TranscriptScope, TranscriptStreamDelta,
 };
@@ -96,7 +95,7 @@ fn canonical_and_native_process_writes_classify_input_bytes_not_subject_prose() 
         tool.detail = Some("\u{3}".into());
         let persisted = serde_json::to_string(&tool).unwrap();
         let observation = SessionObservation::Row(TranscriptRow::Tool(tool));
-        let frame: HostFrame<Core> = HostFrame::Event {
+        let frame: HostFrame = HostFrame::Event {
             attachment: 1,
             seq: 1,
             class: observation.class(),
@@ -113,7 +112,7 @@ fn canonical_and_native_process_writes_classify_input_bytes_not_subject_prose() 
         let HostFrame::Event {
             observation: SessionObservation::Row(TranscriptRow::Tool(decoded)),
             ..
-        } = decode_host_line::<Core>(&encoded).unwrap()
+        } = decode_host_line(&encoded).unwrap()
         else {
             panic!("not a tool event")
         };
@@ -207,7 +206,7 @@ fn snapshots_patches_rows_and_streams_all_carry_the_host_operation() {
         ("unknown_tool", ActivityKind::Tool, "generic"),
     ] {
         let item = item(name, kind);
-        let observations: [(SessionObservation<Core>, &str); 4] = [
+        let observations: [(SessionObservation, &str); 4] = [
             (
                 SessionObservation::Row(TranscriptRow::Tool(item.clone())),
                 "/observation/body/operation",
@@ -251,17 +250,17 @@ fn snapshots_patches_rows_and_streams_all_carry_the_host_operation() {
             let line = encode_line(&frame).unwrap();
             let mut value: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(value.pointer(pointer).unwrap(), operation);
-            assert_eq!(decode_host_line::<Core>(&line).unwrap(), frame);
+            assert_eq!(decode_host_line(&line).unwrap(), frame);
             // The wire is authoritative even for a verb today's classifier
             // never emits. Decode must not erase it through shared-row serde.
             *value.pointer_mut(pointer).unwrap() = Value::String("read_process".into());
-            let decoded = decode_host_line::<Core>(&value.to_string()).unwrap();
+            let decoded = decode_host_line(&value.to_string()).unwrap();
             let round_trip: Value = serde_json::from_str(&encode_line(&decoded).unwrap()).unwrap();
             assert_eq!(round_trip.pointer(pointer).unwrap(), "read_process");
             *value.pointer_mut(pointer).unwrap() = Value::String("not_an_operation".into());
-            assert!(decode_host_line::<Core>(&value.to_string()).is_err());
+            assert!(decode_host_line(&value.to_string()).is_err());
         }
-        let page: HostFrame<Core> = HostFrame::Snapshot(SnapshotPage {
+        let page: HostFrame = HostFrame::Snapshot(SnapshotPage {
             attachment: 1,
             schema: crate::views::presentation::PRESENTATION_SCHEMA_V3,
             scope: TranscriptScope::Root,
@@ -275,7 +274,7 @@ fn snapshots_patches_rows_and_streams_all_carry_the_host_operation() {
             serde_json::from_str::<Value>(&line).unwrap()["items"][0]["row"]["operation"],
             operation
         );
-        assert_eq!(decode_host_line::<Core>(&line).unwrap(), page);
+        assert_eq!(decode_host_line(&line).unwrap(), page);
     }
 }
 
@@ -315,7 +314,7 @@ fn wire_schema_requires_operation_but_shared_tool_schema_does_not() {
             _ => {}
         }
     }
-    let schema = serde_json::to_value(schemars::schema_for!(HostFrame<Core>)).unwrap();
+    let schema = serde_json::to_value(schemars::schema_for!(HostFrame)).unwrap();
     let wire = &schema["$defs"]["WireToolItem"];
     assert!(
         wire["required"]

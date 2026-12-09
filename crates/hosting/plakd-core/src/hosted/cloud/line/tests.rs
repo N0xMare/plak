@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use plakous_host_protocol::topology::AttemptId;
+use plakd_wire_types::topology::AttemptId;
 use rusqlite::Connection;
 use serde_json::Value;
 

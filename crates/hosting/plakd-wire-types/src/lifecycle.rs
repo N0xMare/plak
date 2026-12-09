@@ -2,8 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub type HostLifecycle = plakous_host_protocol::wire::HostLifecycle<crate::PlakExtension>;
-pub use plakous_host_protocol::wire::BridgeUnavailableReason;
+pub use crate::wire::{BridgeUnavailableReason, HostLifecycle};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -1,4 +1,4 @@
-use plakous_host_protocol::selection::CompositionSelection;
+use plakd_wire_types::selection::CompositionSelection;
 
 use super::lineage::{NodeLineId, NodePlacement};
 use super::{
@@ -271,7 +271,7 @@ pub struct CandidateRecord {
     /// Only this node may land the conflict or a resolver derived from it.
     pub conflict_target: Option<String>,
     /// Exact paths and kinds observed when the conflict was pinned.
-    pub conflict_paths: Vec<plakous_host_protocol::topology::ConflictPath>,
+    pub conflict_paths: Vec<plakd_wire_types::topology::ConflictPath>,
     /// Original work which this resolver's candidate accepts.
     pub resolves: Option<CandidateId>,
     /// Candidate which accepted this work or superseded this resolution.
@@ -329,7 +329,7 @@ pub struct WorkspaceRecord {
     /// Original adopter whose checkout may accept the resolution.
     pub conflict_target: Option<String>,
     /// Immutable marker-inspection paths captured at mint.
-    pub conflict_paths: Vec<plakous_host_protocol::topology::ConflictPath>,
+    pub conflict_paths: Vec<plakd_wire_types::topology::ConflictPath>,
     /// Candidate this copy was minted over, absent for a live-state fork.
     pub input_candidate_id: Option<CandidateId>,
     /// Durable id; `ws-<agent>` for a minted copy.

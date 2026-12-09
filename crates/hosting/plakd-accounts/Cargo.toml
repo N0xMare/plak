@@ -25,7 +25,7 @@ zeroize.workspace = true
 # `api-keys`: the API-key store's staging sweep and fingerprints; `usage`:
 # the model's allowance types. A runner machine needs neither.
 plakous = { workspace = true, features = ["auth"], optional = true }
-plakous-host-protocol = { workspace = true, optional = true }
+plakd-wire-types = { workspace = true, optional = true }
 time = { version = "0.3", features = ["formatting", "local-offset"], optional = true }
 getrandom = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
@@ -40,7 +40,7 @@ tempfile.workspace = true
 api-keys = ["dep:plakous", "dep:getrandom", "dep:sha2"]
 # The Usage projection of one native subscription allowance read, shared by
 # the host's Usage surfaces and the credential gateway's allowance answer.
-usage = ["dep:plakous", "dep:plakous-host-protocol", "dep:time"]
+usage = ["dep:plakous", "dep:plakd-wire-types", "dep:time"]
 
 [lints]
 workspace = true

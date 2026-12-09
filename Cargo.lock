@@ -1524,8 +1524,8 @@ name = "plakd-accounts"
 version = "0.0.5"
 dependencies = [
  "getrandom 0.4.3",
+ "plakd-wire-types",
  "plakous",
- "plakous-host-protocol",
  "proptest",
  "rustix",
  "sha2",
@@ -1564,7 +1564,6 @@ dependencies = [
  "plakd-accounts",
  "plakd-wire-types",
  "plakous",
- "plakous-host-protocol",
  "plakous-offline-crash-harness",
  "proptest",
  "rusqlite",
@@ -1584,8 +1583,8 @@ dependencies = [
  "getrandom 0.4.3",
  "jiff",
  "plakd-accounts",
+ "plakd-wire-types",
  "plakous",
- "plakous-host-protocol",
  "plakous-offline-crash-harness",
  "rustix",
  "serde",
@@ -1607,8 +1606,8 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "plakd-accounts",
+ "plakd-wire-types",
  "plakous",
- "plakous-host-protocol",
  "ring",
  "rustix",
  "rustls",
@@ -1633,11 +1632,13 @@ dependencies = [
 name = "plakd-wire-types"
 version = "0.0.5"
 dependencies = [
- "plakous-host-protocol",
+ "base64 0.22.1",
  "regex",
  "schemars",
  "serde",
  "serde_json",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1703,18 +1704,6 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-host-protocol"
-version = "0.0.5"
-dependencies = [
- "base64 0.22.1",
- "schemars",
- "serde",
- "serde_json",
- "uuid",
- "zeroize",
 ]
 
 [[package]]

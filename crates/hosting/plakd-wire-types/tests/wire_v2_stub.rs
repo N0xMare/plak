@@ -7,17 +7,17 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
-use plakous_host_protocol::intent::{Core, Draft, DraftImage, SessionIntent};
-use plakous_host_protocol::observation::{ObservationClass, SessionObservation};
-use plakous_host_protocol::views::PresentationSnapshot;
-use plakous_host_protocol::wire::{
+use plakd_wire_types::intent::{Draft, DraftImage, SessionIntent};
+use plakd_wire_types::observation::{ObservationClass, SessionObservation};
+use plakd_wire_types::views::PresentationSnapshot;
+use plakd_wire_types::wire::{
     Answer, BlobAssembler, ClientFrame, HandshakeRefusal, Hello, HostFrame, LineReader,
     NEUTRAL_WIRE_VERSION, NodeAddress, Op, Outcome, RequestRefusal, SnapshotAssembler, Welcome,
     WelcomeSession, admit_hello, decode_line, encode_line, page_snapshot, take_images,
 };
 
-type Client = ClientFrame<Core>;
-type Host = HostFrame<Core>;
+type Client = ClientFrame;
+type Host = HostFrame;
 
 /// One end of the connection: writes frames, reads them line by line.
 struct End {
@@ -170,7 +170,7 @@ fn answer_intent(
     blobs: &mut BlobAssembler,
     seq: &mut u64,
     (id, attachment): (u64, u64),
-    mut intent: SessionIntent<Core>,
+    mut intent: SessionIntent,
     ids: &[String],
 ) {
     blobs.restore_images(&mut intent, ids).unwrap();
@@ -179,10 +179,8 @@ fn answer_intent(
         outcome: Outcome::Ok(Answer::Accepted { duplicate: false }),
     });
     let mut observation = SessionObservation::DraftAccepted(intent);
-    let taken = plakous_host_protocol::wire::take_observation_images(
-        &mut observation,
-        &format!("e{}", *seq),
-    );
+    let taken =
+        plakd_wire_types::wire::take_observation_images(&mut observation, &format!("e{}", *seq));
     for chunk in taken.chunks {
         end.send(&Host::Blob(chunk));
     }
@@ -213,7 +211,7 @@ fn hello(proto: u32) -> Client {
 }
 
 /// Attaches to `t1/<agent>` as request `id` and returns its outcome.
-fn attach(end: &mut End, id: u64, agent: &str) -> Outcome<Core> {
+fn attach(end: &mut End, id: u64, agent: &str) -> Outcome {
     end.send(&Client::Request {
         id,
         op: Op::Attach {
@@ -234,7 +232,7 @@ fn attach(end: &mut End, id: u64, agent: &str) -> Outcome<Core> {
 
 /// The next `count` events, their images put back from the blobs that
 /// precede them.
-fn events(end: &mut End, count: usize) -> Vec<(u64, ObservationClass, SessionObservation<Core>)> {
+fn events(end: &mut End, count: usize) -> Vec<(u64, ObservationClass, SessionObservation)> {
     let mut blobs = BlobAssembler::default();
     let mut events = Vec::new();
     while events.len() < count {

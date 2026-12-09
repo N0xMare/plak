@@ -86,7 +86,7 @@ impl Applier<'_> {
                             crate::hosted::projection_text::RECOVERY_PENDING_NOTE,
                         )
                         .with_remedy(
-                            plakous_host_protocol::notice_remedy::NoticeRemedy::RecoverSession {},
+                            plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {},
                         ),
                     );
                 }

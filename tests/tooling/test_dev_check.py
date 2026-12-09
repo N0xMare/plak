@@ -305,7 +305,7 @@ if sys.argv[1].endswith('check_workspace.py') and '--wasm-libraries' in sys.argv
 if sys.argv[1].endswith('nextest_layout.py'):
     print(max(1, min(16, int(os.environ.get('GATE_AVAILABLE_PARALLELISM', '16')))))
 if sys.argv[1].endswith('check_workspace.py') and '--standalone-packages' in sys.argv:
-    print('plakous-model\nplakous-host-protocol')
+    print('plakous-model\nplakd-wire-types')
 ''',
         )
         self.executable(
@@ -704,7 +704,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                     'clippy',
                     '--locked',
                     '-p',
-                    'plakous-host-protocol',
+                    'plakd-wire-types',
                     '--lib',
                     '--bins',
                     '--target',

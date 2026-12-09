@@ -342,7 +342,7 @@ Rename sets or clears a Home title override, not the generated title,
 binding or history. A title is at most 128 Unicode scalars and 512 UTF-8
 bytes, has some non-whitespace and no control characters, and is never
 trimmed or truncated (`validate_title` in
-`crates/hosting/host-protocol/src/wire/lifecycle.rs`). An invalid title
+`crates/hosting/plakd-wire-types/src/wire/lifecycle.rs`). An invalid title
 answers `invalid_title` with its closed reason.
 
 Archive sets or clears the archive override. It is reversible, starts and
@@ -510,7 +510,7 @@ through reload, sorts after committed rows and deduplicates by durable
 intent id. Apply atomic, ordered, disjoint, bounded patches only to the exact
 scope and baseline with an advancing revision; a refusal keeps the baseline
 and requests a fresh snapshot. Revisions are not durable cursors. Exact
-fields, bounds and repair ordinals are owned by `plakous-host-protocol` and
+fields, bounds and repair ordinals are owned by `plakd-wire-types` and
 the hosted presentation code.
 
 **Exactly-once submission.**
@@ -772,7 +772,8 @@ are owned by `crates/hosting/plakd-core/src/hosted/cloud/call_detail.rs`.
 
 The host serves client protocol **14** only, with no negotiation, on the
 authenticated `/wire` WebSocket (section 4.5). Wire values belong to
-`plakd-wire-types::v14` and the neutral envelope to `plakous-host-protocol`;
+`plakd-wire-types`, the protocol 14 dialect to its `v14` module and the
+shared envelope to its `wire` module;
 they are vocabulary, not authority. Home decodes each text message exactly
 as one protocol 14 frame (`crates/hosting/plakd-core/src/hosted/cloud/home/wire.rs`)
 and the Worker's socket code in `deploy/cloudflare/host/src/wire.mjs` carries
@@ -1251,7 +1252,7 @@ not busy, tool or compaction changes. Tool detail is readable text, never
 an `Arguments:`/`Result:` envelope or raw JSON dump
 (`crates/hosting/plakd-core/src/hosted/activity.rs`). A group is a run of
 tool items inside one root turn, with closing rows defined by
-`crates/hosting/host-protocol/src/views/transcript.rs`. Wait detail shows the
+`crates/hosting/plakd-wire-types/src/views/transcript.rs`. Wait detail shows the
 requested timeout, wake reason and targets. Retry and clipped notices
 belong inside a group. Diagnostics go only to the log. Conversation and
 lifecycle notices persist as sourced rows; other feedback is live only.
@@ -1426,7 +1427,7 @@ the host facts:
   tells a spawner to keep concurrent writers disjoint or isolated and that a
   plan or todo records intentions rather than controlling child work.
 - The **completion-channel paragraph** follows `PromptHostFacts.host_wakes`
-  from `plakous-host-protocol`, a per-node fact: true when the node's host
+  from `plakd-wire-types`, a per-node fact: true when the node's host
   starts a new turn on the node's tracked work (chapter 03 section 5.2).
   With it a root may end its turn while children run, their results and
   questions arriving in escaped `<child_message>` blocks with the next turn;

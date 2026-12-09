@@ -1,6 +1,6 @@
 mod profile;
 
-use plakous_host_protocol::wire::RunnerLabel;
+use plakd_wire_types::wire::RunnerLabel;
 use serde::{Deserialize, Serialize};
 
 use super::super::sql::Bind::{I64, Text, U64};

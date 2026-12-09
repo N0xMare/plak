@@ -21,7 +21,7 @@ neutral = false
 # Only the native runner: no provider, credential, Code Mode or session store
 # crate reaches a runner machine.
 plakous = { workspace = true, features = ["coding-tools", "runner"] }
-plakous-host-protocol.workspace = true
+plakd-wire-types.workspace = true
 # Home resolution and private secret reads only; no API-key store.
 plakd-accounts.workspace = true
 base64.workspace = true

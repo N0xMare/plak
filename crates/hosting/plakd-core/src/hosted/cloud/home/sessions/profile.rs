@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::topology::TemplateName;
 use plakous::model::{ProcessingTierDisposition, ProviderServiceTierId};
-use plakous_host_protocol::topology::TemplateName;
 
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::line_settings::{HostedSettingsError, resolve_profile};

@@ -1,18 +1,18 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 
-use plakd_wire_types::{PlakExtension, v14};
-use plakous_host_protocol::observation::{
+use plakd_wire_types::observation::{
     Delivery, ObservationClass, QueueDrainState, QueueItem, TurnLifecycle, TurnPhase,
 };
-use plakous_host_protocol::views::TreeView;
-use plakous_host_protocol::views::transcript::{
+use plakd_wire_types::v14;
+use plakd_wire_types::views::TreeView;
+use plakd_wire_types::views::transcript::{
     Lane, RowKey, TranscriptItem, TranscriptPatch, TranscriptRow, TranscriptScope,
 };
-use plakous_host_protocol::wire::{
+use plakd_wire_types::wire::{
     AttachmentId, ClientDraftId, FramedTranscriptRow, RequestId, RequestRefusal, WireError,
 };
-use plakous_host_protocol::{SessionIntent, SessionObservation};
+use plakd_wire_types::{SessionIntent, SessionObservation};
 use serde::{Deserialize, Serialize};
 
 use super::{answer, refused, text};
@@ -504,7 +504,7 @@ fn lifecycle(
 fn event(
     attachment: AttachmentId,
     seq: u64,
-    observation: SessionObservation<PlakExtension>,
+    observation: SessionObservation,
 ) -> Result<String, WireError> {
     let class = observation.class();
     let observation = v14::Observation::unchanged(observation).ok_or_else(invalid)?;

@@ -1,4 +1,4 @@
-use plakous_host_protocol::topology::AttemptId;
+use plakd_wire_types::topology::AttemptId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

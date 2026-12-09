@@ -22,7 +22,6 @@ base64 = { workspace = true }
 futures-channel.workspace = true
 plakd-accounts.workspace = true
 plakd-wire-types.workspace = true
-plakous-host-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_json_canonicalizer.workspace = true
@@ -42,14 +41,14 @@ uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 plakous = { workspace = true, features = ["runner", "test-support"] }
-plakous-host-protocol = { workspace = true, features = ["test-support"] }
+plakd-wire-types = { workspace = true, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [features]
-test-support = ["plakous/test-support", "plakous-host-protocol/test-support"]
+test-support = ["plakous/test-support", "plakd-wire-types/test-support"]
 
 [lints]
 workspace = true

@@ -2,8 +2,8 @@
 
 #![allow(clippy::unwrap_used, reason = "contract-owned codec values")]
 
+use plakd_wire_types::wire::{self, HandshakeRefusal, WIRE_VERSION};
 use plakd_wire_types::{lifecycle::BridgeUnavailableReason, v14::HostFrame};
-use plakous_host_protocol::wire::{self, HandshakeRefusal, WIRE_VERSION};
 use serde_json::json;
 
 #[test]

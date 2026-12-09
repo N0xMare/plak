@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use plakous_host_protocol::topology::WorkspaceMode;
+use plakd_wire_types::topology::WorkspaceMode;
 
 use super::{adopt, jj_ahead_behind, jj_snapshot, validate_jj_copy_base};
 use crate::workspace::occupancy_vcs::{

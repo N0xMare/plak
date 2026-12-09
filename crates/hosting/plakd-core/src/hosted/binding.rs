@@ -5,8 +5,8 @@
 //! them, but neither owns their meaning.
 //!
 //! The operator-facing selections are the host protocol's own
-//! [`plakous_host_protocol::CompositionSelection`] and
-//! [`plakous_host_protocol::ProtocolSelection`]; the product types here add
+//! [`plakd_wire_types::CompositionSelection`] and
+//! [`plakd_wire_types::ProtocolSelection`]; the product types here add
 //! the CLI/config parse rules and the resolution the wire binding records.
 
 use crate::hosted::account::VerticalRoute as _;
@@ -294,7 +294,7 @@ impl CompositionSelection {
     }
 }
 
-impl From<CompositionSelection> for plakous_host_protocol::CompositionSelection {
+impl From<CompositionSelection> for plakd_wire_types::CompositionSelection {
     fn from(value: CompositionSelection) -> Self {
         match value {
             CompositionSelection::Direct => Self::Direct,
@@ -307,31 +307,31 @@ impl From<CompositionSelection> for plakous_host_protocol::CompositionSelection 
     }
 }
 
-impl From<plakous_host_protocol::CompositionSelection> for CompositionSelection {
-    fn from(value: plakous_host_protocol::CompositionSelection) -> Self {
+impl From<plakd_wire_types::CompositionSelection> for CompositionSelection {
+    fn from(value: plakd_wire_types::CompositionSelection) -> Self {
         match value {
-            plakous_host_protocol::CompositionSelection::Direct => Self::Direct,
-            plakous_host_protocol::CompositionSelection::FollowCatalog => Self::FollowCatalog,
-            plakous_host_protocol::CompositionSelection::NativePtc => Self::NativePtc,
-            plakous_host_protocol::CompositionSelection::JsPtc => Self::JsPtc,
-            plakous_host_protocol::CompositionSelection::PyPtc => Self::PyPtc,
-            plakous_host_protocol::CompositionSelection::PySdk => Self::PySdk,
+            plakd_wire_types::CompositionSelection::Direct => Self::Direct,
+            plakd_wire_types::CompositionSelection::FollowCatalog => Self::FollowCatalog,
+            plakd_wire_types::CompositionSelection::NativePtc => Self::NativePtc,
+            plakd_wire_types::CompositionSelection::JsPtc => Self::JsPtc,
+            plakd_wire_types::CompositionSelection::PyPtc => Self::PyPtc,
+            plakd_wire_types::CompositionSelection::PySdk => Self::PySdk,
         }
     }
 }
 
-impl From<plakous_host_protocol::ProtocolSelection> for ProtocolSelection {
-    fn from(value: plakous_host_protocol::ProtocolSelection) -> Self {
+impl From<plakd_wire_types::ProtocolSelection> for ProtocolSelection {
+    fn from(value: plakd_wire_types::ProtocolSelection) -> Self {
         match value {
-            plakous_host_protocol::ProtocolSelection::Auto => Self::Auto,
-            plakous_host_protocol::ProtocolSelection::Chat => Self::Chat,
-            plakous_host_protocol::ProtocolSelection::Responses => Self::Responses,
-            plakous_host_protocol::ProtocolSelection::Messages => Self::Messages,
+            plakd_wire_types::ProtocolSelection::Auto => Self::Auto,
+            plakd_wire_types::ProtocolSelection::Chat => Self::Chat,
+            plakd_wire_types::ProtocolSelection::Responses => Self::Responses,
+            plakd_wire_types::ProtocolSelection::Messages => Self::Messages,
         }
     }
 }
 
-impl From<ProtocolSelection> for plakous_host_protocol::ProtocolSelection {
+impl From<ProtocolSelection> for plakd_wire_types::ProtocolSelection {
     fn from(value: ProtocolSelection) -> Self {
         match value {
             ProtocolSelection::Auto => Self::Auto,

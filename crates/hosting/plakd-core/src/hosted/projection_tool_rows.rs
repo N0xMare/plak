@@ -5,7 +5,7 @@ use crate::hosted::projection_text::{
 };
 use crate::hosted::projection_wait::{wait_settled, wait_started};
 use crate::hosted::sessions::ToolItem;
-use plakous_host_protocol::views::transcript::WaitFacts;
+use plakd_wire_types::views::transcript::WaitFacts;
 
 pub(crate) struct CanonicalToolText {
     pub(crate) subject: Option<String>,

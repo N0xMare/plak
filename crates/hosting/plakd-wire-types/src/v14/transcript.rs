@@ -1,5 +1,5 @@
-use plakous_host_protocol::views::transcript::{RowKey, TranscriptScope};
-use plakous_host_protocol::wire::{AttachmentId, FramedTranscriptRow};
+use crate::views::transcript::{RowKey, TranscriptScope};
+use crate::wire::{AttachmentId, FramedTranscriptRow};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

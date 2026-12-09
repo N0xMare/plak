@@ -2,171 +2,16 @@
 
 use std::fmt;
 
-/// The product-specific payloads a driver threads through the protocol's
-/// mailboxes beside the closed intents and observations.
-///
-/// The protocol never reads them. The bounded channels only need to classify
-/// an observation for eviction, which is what [`ObservationExtension`] says.
-/// [`Core`] is the extension-free protocol every external client speaks.
-pub trait ProtocolExtension: Clone + fmt::Debug + Eq + Send + Sync + 'static {
-    /// Applies narrower product payload bounds before decoding an
-    /// attachment-free request. The transport's outer cap still applies.
-    #[must_use]
-    fn host_request_size_allowed(_line: &str) -> bool {
-        true
-    }
-    /// Driver-owned intent payload.
-    type Intent: Clone + fmt::Debug + Eq + Send + serde::Serialize + 'static;
-    /// Driver-owned observation payload.
-    type Observation: ObservationExtension;
-    /// Attachment-free product request; never enters an agent mailbox.
-    type HostRequest: Clone
-        + fmt::Debug
-        + Eq
-        + Send
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-    /// Private product response, addressed by the original request id.
-    type HostResponse: Clone
-        + fmt::Debug
-        + Eq
-        + Send
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-    /// Product stream events, independent of session observations and sequences.
-    type HostStreamEvent: Clone
-        + fmt::Debug
-        + Eq
-        + Send
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-    /// Product-owned advisory host lifecycle phase.
-    type HostLifecyclePhase: Clone
-        + fmt::Debug
-        + Eq
-        + Send
-        + Sync
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-    /// Product-owned advisory host lifecycle reason.
-    type HostLifecycleReason: Clone
-        + fmt::Debug
-        + Eq
-        + Send
-        + Sync
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-    /// Product-owned advisory host lifecycle target.
-    type HostLifecycleTarget: Clone
-        + fmt::Debug
-        + Eq
-        + Send
-        + Sync
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-    /// Face-effective product capabilities included in the handshake.
-    type WelcomeExtension: Clone
-        + fmt::Debug
-        + Default
-        + Eq
-        + Send
-        + serde::Serialize
-        + serde::de::DeserializeOwned
-        + schemars::JsonSchema
-        + 'static;
-
-    /// Whether `intent` asks for the usage view, which a node's attachment
-    /// reads as that node's ([`SessionIntent::ReadTopologyNodeUsage`]).
-    fn reads_usage(intent: &Self::Intent) -> bool {
-        let _ = intent;
-        false
-    }
-
-    /// Whether `intent` is for a local face only: it execs or hands off the
-    /// host's own build, or answers with the host machine's paths and its
-    /// same-user channels. A connection whose transport is not a local face
-    /// refuses it.
-    fn local_only(intent: &Self::Intent) -> bool {
-        let _ = intent;
-        false
-    }
-}
-
-/// Mailbox classification the observation channel applies to an extension.
-pub trait ObservationExtension:
-    Clone + fmt::Debug + Eq + Send + serde::Serialize + 'static
-{
-    /// Whether the observation replaces its own older value in the mailbox
-    /// (a snapshot) rather than accumulating (a delta or a note).
-    fn latest_state(&self) -> bool;
-    /// Whether two latest-state observations replace each other.
-    fn same_kind(&self, other: &Self) -> bool;
-    /// Content-free kind label for diagnostics.
-    fn kind_label(&self) -> &'static str;
-    /// Who receives it once several attachments share a node; by default
-    /// [`crate::observation::default_extension_class`].
-    fn wire_class(&self) -> crate::observation::ObservationClass
-    where
-        Self: Sized,
-    {
-        crate::observation::default_extension_class(self)
-    }
-    /// Whether only a local face may receive it (an answer to a
-    /// [`ProtocolExtension::local_only`] intent, or what names the host's
-    /// own build); by default none is.
-    fn local_only(&self) -> bool {
-        false
-    }
-}
-
-/// The closed protocol with no extension traffic.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Core;
-
-/// Uninhabited: the [`Core`] protocol has no extension payload.
+/// Uninhabited: the payload of a wire slot this protocol leaves empty (the
+/// attachment-free host request and response, the terminal stream event and
+/// the welcome extension).
+// The pinned protocol 14 schema carries this description verbatim.
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+#[schemars(description = "Uninhabited: the [`Core`] protocol has no extension payload.")]
 pub enum Never {}
-
-impl ObservationExtension for Never {
-    fn latest_state(&self) -> bool {
-        match *self {}
-    }
-
-    fn same_kind(&self, _other: &Self) -> bool {
-        match *self {}
-    }
-
-    fn kind_label(&self) -> &'static str {
-        match *self {}
-    }
-}
-
-impl ProtocolExtension for Core {
-    type Intent = Never;
-    type Observation = Never;
-    type HostRequest = Never;
-    type HostResponse = Never;
-    type HostStreamEvent = Never;
-    type HostLifecyclePhase = Never;
-    type HostLifecycleReason = Never;
-    type HostLifecycleTarget = Never;
-    type WelcomeExtension = Option<Never>;
-}
 
 /// Typed intents a driver sends to the hosted session (today the client, the
 /// JSONL face, and `plakd run`).
@@ -179,14 +24,9 @@ impl ProtocolExtension for Core {
     tag = "kind",
     content = "body",
     rename_all = "snake_case",
-    deny_unknown_fields,
-    bound(
-        serialize = "P::Intent: serde::Serialize",
-        deserialize = "P::Intent: serde::de::DeserializeOwned"
-    )
+    deny_unknown_fields
 )]
-#[schemars(rename = "SessionIntent", bound = "P::Intent: schemars::JsonSchema")]
-pub enum SessionIntent<P: ProtocolExtension = Core> {
+pub enum SessionIntent {
     /// Idle submit — start a new turn.
     Prompt(Draft),
     /// Busy submit — queue for delivery on turn complete.
@@ -415,10 +255,10 @@ pub enum SessionIntent<P: ProtocolExtension = Core> {
     /// Product-owned traffic the protocol carries but never interprets.
     ///
     /// Ordinary lane: never urgent, never coalesced, never non-repeatable.
-    Extension(P::Intent),
+    Extension(crate::SurfaceIntent),
 }
 
-impl<P: ProtocolExtension> fmt::Debug for SessionIntent<P> {
+impl fmt::Debug for SessionIntent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Prompt(_) => "Prompt(..)",

@@ -18,7 +18,7 @@ plakous = { version = "0.0.5", path = "../../../crates/plakous", features = ["fu
 plakous-agent = { version = "0.0.5", path = "../../../crates/core/agent" }
 plakous-tools = { version = "0.0.5", path = "../../../crates/core/tools" }
 plakd-core = { version = "0.0.5", path = "../../../crates/hosting/plakd-core" }
-plakous-host-protocol = { version = "0.0.5", path = "../../../crates/hosting/host-protocol" }
+plakd-wire-types = { version = "0.0.5", path = "../../../crates/hosting/plakd-wire-types" }
 
 [[bin]]
 name = "tools_internal_process_dispatch"

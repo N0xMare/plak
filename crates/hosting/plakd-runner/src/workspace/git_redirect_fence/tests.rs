@@ -375,7 +375,7 @@ fn jj_shim_immutability_and_secret_auto_track() {
                 agent_id,
                 namespace: &crate::workspace::occupancy_vcs::digest_text("shim-immutability"),
                 parent_cwd: launch.path(),
-                mode: plakous_host_protocol::topology::WorkspaceMode::Fork,
+                mode: plakd_wire_types::topology::WorkspaceMode::Fork,
                 base: None,
             })
             .unwrap()

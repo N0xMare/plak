@@ -1,12 +1,78 @@
-//! Product wire DTOs and extension classification for Plak hosts and clients.
+//! The Plak host wire: the protocol between a hosted session and whoever
+//! drives it, and the product DTOs that ride it.
+//!
+//! One vocabulary crosses every hosted seam:
+//!
+//! * [`SessionIntent`] in and [`SessionObservation`] out, with the immutable
+//!   [`views`] an observation carries and the [`selection`] enums both share;
+//! * the [`limits`] the host and its clients agree on;
+//! * framed wire v2 in [`wire`], and the protocol 14 dialect in [`v14`] that
+//!   the hosted Home speaks to its clients. The current
+//!   [`wire::WIRE_VERSION`] must match exactly, without negotiation;
+//! * the [`topology`] request/receipt shapes and the tree, node, attempt and
+//!   workspace row vocabularies serialized into tree snapshots and tool
+//!   receipts. [`topology::TopologyErrorCode`] is the closed refusal
+//!   vocabulary; its wire spelling is `snake_case`;
+//! * Plak's own surface traffic, [`SurfaceIntent`] and
+//!   [`SurfaceObservation`], carried in the `extension` slot of an intent or
+//!   observation.
+//!
+//! This crate holds every type that crosses those seams and nothing that
+//! decides what to do about one: dispatch, the tree runtime, the session
+//! store, and the presentation projection live above it.
 
 #![deny(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]
 
-use plakous_host_protocol::observation::ObservationClass;
-use plakous_host_protocol::{
-    CompositionSelection, Never, ObservationExtension, ProtocolExtension, ProtocolSelection,
-};
 use std::fmt;
+
+#[deny(missing_docs)]
+pub mod intent;
+#[deny(missing_docs)]
+pub mod limits;
+#[deny(missing_docs)]
+pub mod notice_remedy;
+#[deny(missing_docs)]
+pub mod observation;
+#[deny(missing_docs)]
+pub mod refusal;
+#[deny(missing_docs)]
+pub mod selection;
+#[deny(missing_docs)]
+pub mod status;
+#[deny(missing_docs)]
+pub mod topology;
+#[deny(missing_docs)]
+pub mod views;
+#[deny(missing_docs)]
+pub mod wire;
+
+pub use intent::{ApprovalChoice, Draft, DraftImage, Never, SessionIntent, labelled_chip};
+pub use observation::{
+    ContentObservation, ContextCapacityRecovery, ModelRetryNotice, ObservationClass,
+    PendingContinuation, QueueDrainState, QueueItem, SessionObservation, TurnLifecycle, TurnPhase,
+};
+pub use selection::{CompositionSelection, ProtocolSelection};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+mod wire_identity_goldens;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+mod round_trip_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
+mod wire_serde_tests;
+
+/// Host facts that determine a node's prompt completion channel, not its tool grants.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PromptHostFacts {
+    /// True when this node's host starts a new turn on the node's tracked work:
+    /// an attached root with continuation enabled, and every child of the
+    /// product's agent tree. False for JSONL roots and embedders without a
+    /// wake loop.
+    pub host_wakes: bool,
+}
 
 mod accounts;
 pub use accounts::{AccountChoice, AccountChoiceRefusal, Vertical};
@@ -128,7 +194,7 @@ pub struct SettingsCompositionOption {
     pub unavailable_reason: Option<String>,
 }
 
-pub use plakous_host_protocol::views::{ProfileDifference, ProfileRole, ProfileRow, ProfilesView};
+pub use views::{ProfileDifference, ProfileRole, ProfileRow, ProfilesView};
 
 /// Where an applied profile takes effect.
 #[derive(
@@ -168,50 +234,6 @@ pub enum ProfileOutcome {
 
 /// Complete typed settings replacement sent to the product host.
 pub type SettingsUpdate = SettingsView;
-
-/// Plak's product traffic beside the closed host protocol: the typed settings
-/// pane and the usage overlay ride the same mailboxes as extension payloads.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PlakExtension;
-
-impl ProtocolExtension for PlakExtension {
-    type HostLifecyclePhase = lifecycle::HostLifecyclePhase;
-    type HostLifecycleReason = lifecycle::HostLifecycleReason;
-    type HostLifecycleTarget = lifecycle::HostLifecycleTarget;
-    type HostStreamEvent = Never;
-    type Intent = SurfaceIntent;
-    type Observation = SurfaceObservation;
-    type HostRequest = Never;
-    type HostResponse = Never;
-    type WelcomeExtension = Option<Never>;
-
-    fn reads_usage(intent: &SurfaceIntent) -> bool {
-        matches!(
-            intent,
-            SurfaceIntent::OpenUsage | SurfaceIntent::RereadUsage
-        )
-    }
-
-    /// The installed-build check and probe (they exec the installed build
-    /// and answer with its path, its configuration errors and the carry's
-    /// capacity) and the reload-request handover (a same-user local
-    /// channel, spec 04 §4.6).
-    fn local_only(intent: &SurfaceIntent) -> bool {
-        matches!(
-            intent,
-            SurfaceIntent::CheckBuild
-                | SurfaceIntent::SaveSettings(_)
-                | SurfaceIntent::ApplyProfile {
-                    apply: ProfileApply::Default,
-                    ..
-                }
-                | SurfaceIntent::RefreshUsageCredential { .. }
-                | SurfaceIntent::ProbeReload
-                | SurfaceIntent::AcceptReloadRequest { .. }
-                | SurfaceIntent::RefuseReloadRequest { .. }
-        )
-    }
-}
 
 /// One acknowledged attention occurrence.
 ///
@@ -340,6 +362,36 @@ pub enum SurfaceIntent {
     },
 }
 
+impl SurfaceIntent {
+    /// Whether the intent asks for the usage view, which a node's attachment
+    /// reads as that node's ([`SessionIntent::ReadTopologyNodeUsage`]).
+    #[must_use]
+    pub const fn reads_usage(&self) -> bool {
+        matches!(self, Self::OpenUsage | Self::RereadUsage)
+    }
+
+    /// Whether the intent is for a local face only: it execs or hands off
+    /// the host's own build, or answers with the host machine's paths and
+    /// its same-user channels (spec 04 §4.6). A connection whose transport
+    /// is not a local face refuses it.
+    #[must_use]
+    pub const fn local_only(&self) -> bool {
+        matches!(
+            self,
+            Self::CheckBuild
+                | Self::SaveSettings(_)
+                | Self::ApplyProfile {
+                    apply: ProfileApply::Default,
+                    ..
+                }
+                | Self::RefreshUsageCredential { .. }
+                | Self::ProbeReload
+                | Self::AcceptReloadRequest { .. }
+                | Self::RefuseReloadRequest { .. }
+        )
+    }
+}
+
 impl fmt::Debug for SurfaceIntent {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
@@ -466,20 +518,11 @@ pub enum SurfaceObservation {
     },
 }
 
-impl ObservationExtension for SurfaceObservation {
-    /// Every product observation replaces its own older value: a settings
-    /// snapshot, a settings verdict, or the overlay request.
-    fn latest_state(&self) -> bool {
-        true
-    }
-
-    fn same_kind(&self, other: &Self) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
-    }
-
+impl SurfaceObservation {
     /// The views a surface opens answer the attachment that asked; the
     /// session's profile and workspace chrome are the session's state.
-    fn wire_class(&self) -> ObservationClass {
+    #[must_use]
+    pub const fn wire_class(&self) -> ObservationClass {
         match self {
             Self::SessionProfile(_)
             | Self::WorkspaceChrome(_)
@@ -506,10 +549,12 @@ impl ObservationExtension for SurfaceObservation {
         }
     }
 
-    /// What answers or announces a local-face-only intent, and the
-    /// launch's lookup progress: each names this machine's installed build
-    /// or what the launch is reaching.
-    fn local_only(&self) -> bool {
+    /// Whether only a local face may receive it: what answers or announces
+    /// a [`SurfaceIntent::local_only`] intent, and the launch's lookup
+    /// progress. Each names this machine's installed build or what the
+    /// launch is reaching.
+    #[must_use]
+    pub const fn local_only(&self) -> bool {
         matches!(
             self,
             Self::BuildStatus { .. }
@@ -520,7 +565,9 @@ impl ObservationExtension for SurfaceObservation {
         )
     }
 
-    fn kind_label(&self) -> &'static str {
+    /// Content-free kind label for diagnostics.
+    #[must_use]
+    pub const fn kind_label(&self) -> &'static str {
         match self {
             Self::SettingsView(_) => "settings_view",
             Self::SettingsViewApplied(_) => "settings_view_applied",

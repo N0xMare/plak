@@ -21,7 +21,6 @@
 //! only to attachments that hold its scope; scope is routing, not class.
 
 use super::SessionObservation;
-use crate::intent::{ObservationExtension, ProtocolExtension};
 use crate::views::transcript::TranscriptRow;
 
 /// Whether a broadcast event may be lost.
@@ -66,7 +65,7 @@ pub enum ObservationClass {
     Addressed,
 }
 
-impl<P: ProtocolExtension> SessionObservation<P> {
+impl SessionObservation {
     /// Text preview which has no row key or byte offsets.
     #[must_use]
     pub const fn is_unkeyed_text_preview(&self) -> bool {
@@ -160,7 +159,7 @@ impl<P: ProtocolExtension> SessionObservation<P> {
     }
 
     /// Whether only a local face may receive this observation
-    /// ([`crate::ObservationExtension::local_only`]).
+    /// ([`crate::SurfaceObservation::local_only`]).
     #[must_use]
     pub fn local_only(&self) -> bool {
         matches!(self, Self::Extension(extension) if extension.local_only())
@@ -171,18 +170,6 @@ impl<P: ProtocolExtension> SessionObservation<P> {
 /// resnapshot.
 fn row_is_required(row: &TranscriptRow) -> bool {
     row.is_error()
-}
-
-/// The class an extension observation takes when the extension does not
-/// say: latest-state values are [`ObservationClass::State`], anything else a
-/// droppable event.
-#[must_use]
-pub fn default_extension_class<O: ObservationExtension>(observation: &O) -> ObservationClass {
-    if observation.latest_state() {
-        ObservationClass::State
-    } else {
-        ObservationClass::Event(Delivery::Droppable)
-    }
 }
 
 #[cfg(test)]

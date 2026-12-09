@@ -1,8 +1,7 @@
 use super::*;
-use crate::Core;
 
-type Client = ClientFrame<Core>;
-type Host = HostFrame<Core>;
+type Client = ClientFrame;
+type Host = HostFrame;
 
 #[test]
 fn rename_title_schema_requires_a_nullable_bounded_string() {
@@ -113,10 +112,8 @@ fn protocol_five_verdicts_distinguish_mailbox_durable_pending_and_runner_stop_de
         pin_host(response);
     }
     assert!(
-        decode_host_line::<Core>(
-            r#"{"frame":"response","id":1,"outcome":{"ok":{"answer":"accepted"}}}"#
-        )
-        .is_err()
+        decode_host_line(r#"{"frame":"response","id":1,"outcome":{"ok":{"answer":"accepted"}}}"#)
+            .is_err()
     );
 }
 

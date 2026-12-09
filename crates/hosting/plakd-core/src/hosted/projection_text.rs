@@ -160,7 +160,7 @@ pub(crate) fn completed_tool_state(name: &str, result: Option<(bool, &str)>) -> 
         Some((false, _)) => "failed".to_owned(),
         Some((true, preview))
             if crate::hosted::activity::tool_activity_kind(name)
-                == plakous_host_protocol::views::presentation::ActivityKind::Process =>
+                == plakd_wire_types::views::presentation::ActivityKind::Process =>
         {
             crate::hosted::activity::process_failure(preview)
                 .map_or_else(|| "succeeded".to_owned(), |how| format!("failed:{how}"))

@@ -16,11 +16,11 @@ pub mod topology;
 use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome};
 use std::collections::BTreeMap;
 
+use plakd_wire_types::topology::AttemptId;
 use plakous::model::{HistorySegment, ModelId};
 use plakous::sessions::{
     AgentSessions, PortableSessionHistory, SessionLocator, SessionOperationId,
 };
-use plakous_host_protocol::topology::AttemptId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

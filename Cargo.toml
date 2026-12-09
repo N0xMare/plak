@@ -9,7 +9,6 @@ members = [
     "bin/plak-gateway",
     "bin/plak-runner",
     "deploy/cloudflare/host",
-    "crates/hosting/host-protocol",
     "crates/hosting/plakd-wire-types",
     "crates/hosting/plakd-core",
     "crates/hosting/plakd-accounts",
@@ -113,7 +112,6 @@ zeroize = "1"
 # edge takes default features only when enabled by the member.
 plakous = { version = "0.0.5", path = "crates/plakous", default-features = false }
 plakous-agent = { version = "0.0.5", path = "crates/core/agent", default-features = false }
-plakous-host-protocol = { version = "0.0.5", path = "crates/hosting/host-protocol", default-features = false }
 plakd-core = { version = "0.0.5", path = "crates/hosting/plakd-core", default-features = false }
 plakd-accounts = { version = "0.0.5", path = "crates/hosting/plakd-accounts", default-features = false }
 plakd-gateway = { version = "0.0.5", path = "crates/hosting/plakd-gateway", default-features = false }
@@ -154,15 +152,14 @@ test = ["*"]
 # re-export it rather than own a second one.
 plakous-tools = ["plakous-image"]
 plakd-cloudflare = ["plakd-core", "plakd-wire-types"]
-plakd-wire-types = ["plakous-host-protocol"]
-plakd-core = ["plakd-wire-types", "plakous-host-protocol"]
+plakd-core = ["plakd-wire-types"]
 # The runner machine's VCS workspaces name the canonical copy-shape vocabulary.
-plakd-runner = ["plakous-host-protocol"]
+plakd-runner = ["plakd-wire-types"]
 # The `usage` projection builds the host's Usage view of one allowance read.
-plakd-accounts = ["plakous-host-protocol"]
+plakd-accounts = ["plakd-wire-types"]
 # The allowance answer serializes the host's Usage view; the gateway's
 # repository test hook dials a loopback upstream.
-plakd-gateway = ["plakous-host-protocol", "plakous-offline-crash-harness"]
+plakd-gateway = ["plakd-wire-types", "plakous-offline-crash-harness"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]

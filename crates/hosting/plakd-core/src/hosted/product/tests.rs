@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use plakd_wire_types::topology::WriterMode;
 use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed::FeedSeq};
-use plakous_host_protocol::topology::WriterMode;
 
 use crate::hosted::binding::{CompositionSelection, TargetSelection};
 use crate::hosted::cloud::Delivery;
@@ -420,7 +420,7 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     // Over the DO cell limit, but within the product transcript row limit.
     view.rows.insert(
         RowKey::new(view.cursor.get(), Lane::Runtime, 0),
-        plakous_host_protocol::views::transcript::TranscriptRow::assistant("é".repeat(1_100_000)),
+        plakd_wire_types::views::transcript::TranscriptRow::assistant("é".repeat(1_100_000)),
     );
     let writes = ViewWrites::between(&SessionViews::empty(), &view);
     let (revision, effect) = store

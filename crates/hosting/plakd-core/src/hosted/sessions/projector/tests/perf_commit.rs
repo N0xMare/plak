@@ -30,7 +30,7 @@ fn projection_800_rows_per_commit() {
     views.state.row_bytes = views
         .rows
         .values()
-        .map(|row| plakous_host_protocol::views::presentation::row_bytes(row) as u64)
+        .map(|row| plakd_wire_types::views::presentation::row_bytes(row) as u64)
         .sum();
     let call: CallId = id(900);
     let turn: TurnId = id(901);

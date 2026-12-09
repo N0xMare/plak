@@ -5,7 +5,7 @@
 //! module is the one place the product's own enums are translated into them,
 //! and the only place that has to change when either side does.
 
-use plakous_host_protocol::topology::Tier;
+use plakd_wire_types::topology::Tier;
 
 use crate::hosted::binding::CompositionSelection as ProductCompositionSelection;
 use plakous::prompts::vocabulary::AgentTier;

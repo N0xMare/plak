@@ -3,8 +3,8 @@
     reason = "schemars qualifies nullable schema helpers in generated code"
 )]
 
-use plakous_host_protocol::views::ReadyCatalog;
-use plakous_host_protocol::wire::{
+use crate::views::ReadyCatalog;
+use crate::wire::{
     DiscoveredWorkspace, HostedElsewhere, KindAccounts, NodeAddress, RecentWorkspace, RunnerLabel,
     SessionActivity, SessionEnvironment, SessionResidency,
 };

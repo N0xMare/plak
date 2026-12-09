@@ -1,10 +1,8 @@
 //! Protocol 14 client frames and their product DTOs.
 
-use plakous_host_protocol::observation::ObservationClass;
-use plakous_host_protocol::views::transcript::{RowKey, TranscriptScope};
-use plakous_host_protocol::wire::{
-    AttachmentId, ClientDraftId, NodeAddress, RequestId, RunnerLabel,
-};
+use crate::observation::ObservationClass;
+use crate::views::transcript::{RowKey, TranscriptScope};
+use crate::wire::{AttachmentId, ClientDraftId, NodeAddress, RequestId, RunnerLabel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +24,7 @@ mod usage;
 pub use usage::*;
 
 /// The exact client and host handshake version.
-pub use plakous_host_protocol::wire::WIRE_VERSION;
+pub use crate::wire::WIRE_VERSION;
 pub const PAGE_TARGET_BYTES: usize = 256 * 1024;
 pub const SESSION_PREVIEW_BYTES: usize = 160;
 pub const ATTACHMENT_STATUS_INTERVAL_SECONDS: u64 = 10;
@@ -279,7 +277,7 @@ pub enum ObservationV14 {
     TranscriptStream(TranscriptStream),
     TranscriptToolStream {
         scope: TranscriptScope,
-        tool: Box<plakous_host_protocol::wire::WireToolItem>,
+        tool: Box<crate::wire::WireToolItem>,
     },
     UsageLimits(Box<UsageLimitsView>),
 }

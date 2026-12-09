@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::intent::{Draft, ProtocolExtension, SessionIntent};
+use crate::intent::{Draft, Never, SessionIntent};
 use crate::observation::{ObservationClass, SessionObservation};
 use crate::views::PresentationSnapshot;
 use crate::views::transcript::{TranscriptItem, TranscriptScope};
@@ -144,23 +144,13 @@ pub struct Hello {
 
 /// The host's answer to an admitted [`Hello`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(
-    deny_unknown_fields,
-    bound(
-        serialize = "P::WelcomeExtension: Serialize",
-        deserialize = "P::WelcomeExtension: DeserializeOwned"
-    )
-)]
-#[schemars(
-    rename = "Welcome",
-    bound = "P::WelcomeExtension: schemars::JsonSchema"
-)]
-pub struct Welcome<P: ProtocolExtension> {
+#[serde(deny_unknown_fields)]
+pub struct Welcome {
     /// Product capabilities for this connection; required even when null.
     #[serde(deserialize_with = "required_extension")]
     #[schemars(required)]
-    #[schemars(schema_with = "welcome_extension_schema::<P>")]
-    pub extension: P::WelcomeExtension,
+    #[schemars(schema_with = "welcome_extension_schema")]
+    pub extension: Option<Never>,
     /// The host's [`WIRE_VERSION`].
     pub proto: u32,
     /// The host binary's build id.
@@ -184,10 +174,8 @@ fn required_extension<'de, D: serde::Deserializer<'de>, T: DeserializeOwned>(
     T::deserialize(deserializer)
 }
 
-fn welcome_extension_schema<P: ProtocolExtension>(
-    generator: &mut schemars::SchemaGenerator,
-) -> schemars::Schema {
-    <P::WelcomeExtension as schemars::JsonSchema>::json_schema(generator)
+fn welcome_extension_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    <Option<Never> as schemars::JsonSchema>::json_schema(generator)
 }
 
 /// The one session a connection serves, as its welcome names it.
@@ -247,10 +235,7 @@ pub enum HandshakeRefusal {
 ///
 /// [`HandshakeRefusal::VersionMismatch`] unless `hello.proto` is exactly the
 /// version the endpoint advertised in `welcome`.
-pub fn admit_hello<P: ProtocolExtension>(
-    hello: &Hello,
-    welcome: Welcome<P>,
-) -> Result<Welcome<P>, HandshakeRefusal> {
+pub fn admit_hello(hello: &Hello, welcome: Welcome) -> Result<Welcome, HandshakeRefusal> {
     if hello.proto != welcome.proto {
         return Err(HandshakeRefusal::VersionMismatch {
             host: welcome.proto,
@@ -262,21 +247,12 @@ pub fn admit_hello<P: ProtocolExtension>(
 
 /// One request a client sends.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(
-    tag = "op",
-    rename_all = "snake_case",
-    deny_unknown_fields,
-    bound(
-        serialize = "P::Intent: Serialize",
-        deserialize = "P::Intent: DeserializeOwned"
-    )
-)]
-#[schemars(rename = "Op", bound = "P::Intent: schemars::JsonSchema")]
-pub enum Op<P: ProtocolExtension> {
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
     /// Attachment-free product operation, routed outside session admission.
     Host {
         /// Product-owned closed request vocabulary.
-        request: P::HostRequest,
+        request: Never,
     },
     /// Attach to a node.
     Attach {
@@ -293,7 +269,7 @@ pub enum Op<P: ProtocolExtension> {
         /// The attachment.
         attachment: AttachmentId,
         /// The intent, its images' bytes taken out into `blobs`.
-        intent: SessionIntent<P>,
+        intent: SessionIntent,
         /// Wire-only submission identity; required by the multi-session host
         /// for prompt, follow-up, steer and topology mail, ignored by local acceptors.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,7 +428,7 @@ fn required_nullable_title<'de, D: serde::Deserializer<'de>>(
     Option::<String>::deserialize(deserializer)
 }
 
-impl<P: ProtocolExtension> Op<P> {
+impl Op {
     /// The op's wire name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -481,21 +457,12 @@ impl<P: ProtocolExtension> Op<P> {
 
 /// The answer to an admitted request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(
-    tag = "answer",
-    rename_all = "snake_case",
-    deny_unknown_fields,
-    bound(
-        serialize = "P::HostResponse: Serialize",
-        deserialize = "P::HostResponse: DeserializeOwned"
-    )
-)]
-#[schemars(rename = "Answer", bound = "P::HostResponse: schemars::JsonSchema")]
-pub enum Answer<P: ProtocolExtension> {
+#[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Answer {
     /// Private attachment-free product response.
     Host {
         /// Product-owned closed response vocabulary.
-        response: P::HostResponse,
+        response: Never,
     },
     /// Attached; the attach snapshot follows as events and pages.
     Attached {
@@ -728,17 +695,10 @@ pub enum ConsoleCapability {
 
 /// A request's outcome.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(
-    rename_all = "snake_case",
-    bound(
-        serialize = "P::HostResponse: Serialize",
-        deserialize = "P::HostResponse: DeserializeOwned"
-    )
-)]
-#[schemars(rename = "Outcome", bound = "P::HostResponse: schemars::JsonSchema")]
-pub enum Outcome<P: ProtocolExtension> {
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
     /// Done.
-    Ok(Answer<P>),
+    Ok(Answer),
     /// Refused.
     Refused(RequestRefusal),
 }
@@ -785,17 +745,8 @@ pub struct SnapshotPage {
 
 /// Frames a client sends.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(
-    tag = "frame",
-    rename_all = "snake_case",
-    deny_unknown_fields,
-    bound(
-        serialize = "P::Intent: Serialize",
-        deserialize = "P::Intent: DeserializeOwned"
-    )
-)]
-#[schemars(rename = "ClientFrame", bound = "P::Intent: schemars::JsonSchema")]
-pub enum ClientFrame<P: ProtocolExtension> {
+#[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClientFrame {
     /// The handshake.
     Hello(Hello),
     /// A request.
@@ -803,7 +754,7 @@ pub enum ClientFrame<P: ProtocolExtension> {
         /// Its id.
         id: RequestId,
         /// What it asks.
-        op: Op<P>,
+        op: Op,
     },
     /// A blob part, sent before the request that references it.
     Blob(BlobChunk),
@@ -817,31 +768,19 @@ pub enum ClientFrame<P: ProtocolExtension> {
     reason = "an event carries one observation by value"
 )]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(
-    tag = "frame",
-    rename_all = "snake_case",
-    deny_unknown_fields,
-    bound(
-        serialize = "P::Intent: Serialize, P::Observation: Serialize, P::HostStreamEvent: Serialize",
-        deserialize = "P::Intent: DeserializeOwned, P::Observation: DeserializeOwned, P::HostStreamEvent: DeserializeOwned"
-    )
-)]
-#[schemars(
-    rename = "HostFrame",
-    bound = "P::Intent: schemars::JsonSchema, P::Observation: schemars::JsonSchema, P::HostStreamEvent: schemars::JsonSchema"
-)]
-pub enum HostFrame<P: ProtocolExtension> {
+#[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostFrame {
     /// Advisory product lifecycle; never an acknowledgement of a client request.
     HostLifecycle {
         /// This process's generation, also carried by welcome.
         host_generation: u64,
         /// Product-owned lifecycle phase.
-        phase: P::HostLifecyclePhase,
+        phase: crate::lifecycle::HostLifecyclePhase,
         /// Product-owned planned transition reason.
-        reason: P::HostLifecycleReason,
+        reason: crate::lifecycle::HostLifecycleReason,
         /// A validated destination, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<P::HostLifecycleTarget>,
+        target: Option<crate::lifecycle::HostLifecycleTarget>,
         /// Advisory retry hint, not admission or replay permission.
         #[serde(
             default,
@@ -860,10 +799,10 @@ pub enum HostFrame<P: ProtocolExtension> {
         /// Sequence from zero, independent of attachments.
         seq: u64,
         /// Product-owned raw-byte or lifecycle event.
-        event: P::HostStreamEvent,
+        event: Never,
     },
     /// The handshake's answer.
-    Welcome(Welcome<P>),
+    Welcome(Welcome),
     /// The handshake was refused; the host closes.
     Refused(HandshakeRefusal),
     /// A request's outcome.
@@ -871,7 +810,7 @@ pub enum HostFrame<P: ProtocolExtension> {
         /// The request's id.
         id: RequestId,
         /// Its outcome.
-        outcome: Outcome<P>,
+        outcome: Outcome,
     },
     /// One observation on an attachment.
     Event {
@@ -887,8 +826,8 @@ pub enum HostFrame<P: ProtocolExtension> {
             serialize_with = "tool_rows::serialize_observation",
             deserialize_with = "tool_rows::deserialize_observation"
         )]
-        #[schemars(with = "tool_rows::ObservationSchema<P>")]
-        observation: SessionObservation<P>,
+        #[schemars(with = "tool_rows::ObservationSchema")]
+        observation: SessionObservation,
         /// Process-local wire origin of accepted/rejected/restored drafts;
         /// never inserted in their shared bodies or stored rows.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1017,13 +956,8 @@ pub fn decode_line<T: DeserializeOwned>(line: &str) -> Result<T, WireError> {
 /// # Errors
 ///
 /// As [`decode_line`], and [`WireError::Malformed`] for a mismatched class.
-pub fn decode_host_line<P>(line: &str) -> Result<HostFrame<P>, WireError>
-where
-    P: ProtocolExtension,
-    P::Intent: DeserializeOwned,
-    P::Observation: DeserializeOwned,
-{
-    let frame: HostFrame<P> = decode_line(line)?;
+pub fn decode_host_line(line: &str) -> Result<HostFrame, WireError> {
+    let frame: HostFrame = decode_line(line)?;
     if let HostFrame::Event {
         class, observation, ..
     } = &frame
@@ -1086,7 +1020,7 @@ impl std::fmt::Debug for LineReader {
 }
 
 /// The drafts an intent carries.
-fn intent_drafts<P: ProtocolExtension>(intent: &mut SessionIntent<P>) -> Vec<&mut Draft> {
+fn intent_drafts(intent: &mut SessionIntent) -> Vec<&mut Draft> {
     match intent {
         SessionIntent::Prompt(draft)
         | SessionIntent::FollowUp(draft)
@@ -1098,9 +1032,7 @@ fn intent_drafts<P: ProtocolExtension>(intent: &mut SessionIntent<P>) -> Vec<&mu
 }
 
 /// The drafts an observation carries.
-fn observation_drafts<P: ProtocolExtension>(
-    observation: &mut SessionObservation<P>,
-) -> Vec<&mut Draft> {
+fn observation_drafts(observation: &mut SessionObservation) -> Vec<&mut Draft> {
     match observation {
         SessionObservation::DraftAccepted(intent) | SessionObservation::DraftRejected(intent) => {
             intent_drafts(intent)
@@ -1150,18 +1082,12 @@ fn take_from(drafts: Vec<&mut Draft>, prefix: &str) -> TakenImages {
 }
 
 /// Takes the image bytes out of `intent` into blobs named `<prefix>.<n>`.
-pub fn take_images<P: ProtocolExtension>(
-    intent: &mut SessionIntent<P>,
-    prefix: &str,
-) -> TakenImages {
+pub fn take_images(intent: &mut SessionIntent, prefix: &str) -> TakenImages {
     take_from(intent_drafts(intent), prefix)
 }
 
 /// [`take_images`] for an observation.
-pub fn take_observation_images<P: ProtocolExtension>(
-    observation: &mut SessionObservation<P>,
-    prefix: &str,
-) -> TakenImages {
+pub fn take_observation_images(observation: &mut SessionObservation, prefix: &str) -> TakenImages {
     take_from(observation_drafts(observation), prefix)
 }
 
@@ -1339,9 +1265,9 @@ impl BlobAssembler {
     ///
     /// Refuses a blob that never completed, or a count that does not match
     /// the images.
-    pub fn restore_images<P: ProtocolExtension>(
+    pub fn restore_images(
         &mut self,
-        intent: &mut SessionIntent<P>,
+        intent: &mut SessionIntent,
         ids: &[String],
     ) -> Result<(), WireError> {
         self.restore(intent_drafts(intent), ids)
@@ -1349,9 +1275,9 @@ impl BlobAssembler {
 
     /// Transfers named blobs to an intent atomically and reports any discarded
     /// staging. A missing id is not evidence that the host staged that blob.
-    pub fn restore_images_reported<P: ProtocolExtension>(
+    pub fn restore_images_reported(
         &mut self,
-        intent: &mut SessionIntent<P>,
+        intent: &mut SessionIntent,
         ids: &[String],
     ) -> (Result<(), WireError>, Vec<BlobRejection>) {
         let drafts = intent_drafts(intent);
@@ -1379,9 +1305,9 @@ impl BlobAssembler {
     /// # Errors
     ///
     /// As [`Self::restore_images`].
-    pub fn restore_observation_images<P: ProtocolExtension>(
+    pub fn restore_observation_images(
         &mut self,
-        observation: &mut SessionObservation<P>,
+        observation: &mut SessionObservation,
         ids: &[String],
     ) -> Result<(), WireError> {
         self.restore(observation_drafts(observation), ids)

@@ -179,7 +179,6 @@ PORTABLE_CRATES = (
     "plakd-cloudflare",
     "plakd-core",
     "plakd-wire-types",
-    "plakous-host-protocol",
     "plakous-model",
     "plakous-image",
     "plakous-tools",
@@ -318,7 +317,6 @@ STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
         *CODE_MODE_ENGINE_CRATES,
         "plakous-providers",
         "plakd-core",
-        "plakd-wire-types",
         "hyper",
         "rusqlite",
     ),
@@ -327,7 +325,6 @@ STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
         "plakous-runner",
         "plakd-runner",
         "plakd-core",
-        "plakd-wire-types",
         "rusqlite",
     ),
 }
@@ -346,18 +343,6 @@ FORBIDDEN_NEUTRAL_DEPENDENCY_PARTS = ("anthropic", "gemini", "openai", "openrout
 PROVIDER_NAMES = frozenset({"anthropic", "gemini", "openai", "openrouter", "xai"})
 PRODUCT_ACCOUNT_NAMES = frozenset({"claude", "codex", "grok", "supergrok"})
 PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
-    ("plakous-host-protocol", "src/notice_remedy.rs"): {
-        "anthropic",
-        "chatgpt",
-        "claude",
-        "codex",
-        "grok",
-        "openrouter",
-        "openai",
-        "supergrok",
-        "xai",
-        "xai-oauth",
-    },
     ("plakous-tools", "src/coding_presentation.rs"): {"codex", "grok", "claude"},
     ("plakous-tools", "src/exposure/projection.rs"): {"codex", "grok", "claude"},
     ("plakous-tools", "src/exposure/lowering.rs"): {"claude"},

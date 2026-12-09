@@ -3,14 +3,14 @@
 //! gateway returns for an allowance read. The product's full Usage roster,
 //! `OpenRouter` keys and the session ledger stay with the host.
 
+use plakd_wire_types::views::presentation::{
+    UsageBalanceView, UsageMeterReading, UsageMeterView, UsageMoney, UsageMoneyOverflow,
+    UsageMoneyView, UsageVertical, VerticalUsageState, VerticalUsageView,
+};
 use plakous::model::{
     SUBSCRIPTION_BALANCE_PAY_AS_YOU_GO, SUBSCRIPTION_BALANCE_PREPAID_CREDITS,
     SubscriptionUsageBalance, SubscriptionUsageCredentialState, SubscriptionUsagePeriod,
     SubscriptionUsageRead, SubscriptionUsageSnapshot, SubscriptionUsageUnavailable,
-};
-use plakous_host_protocol::views::presentation::{
-    UsageBalanceView, UsageMeterReading, UsageMeterView, UsageMoney, UsageMoneyOverflow,
-    UsageMoneyView, UsageVertical, VerticalUsageState, VerticalUsageView,
 };
 
 use crate::{AccountRef, Vertical};
@@ -54,7 +54,7 @@ pub fn project_native(vertical: UsageVertical, read: &SubscriptionUsageRead) -> 
             };
             let repair = match reason {
                 SubscriptionUsageUnavailable::CredentialState(state) => {
-                    Some(plakous_host_protocol::views::UsageRepair::Credential(
+                    Some(plakd_wire_types::views::UsageRepair::Credential(
                         usage_credential_state(*state),
                     ))
                 }
@@ -134,8 +134,8 @@ fn native_money(
 
 fn usage_credential_state(
     state: SubscriptionUsageCredentialState,
-) -> plakous_host_protocol::views::UsageCredentialState {
-    use plakous_host_protocol::views::UsageCredentialState as S;
+) -> plakd_wire_types::views::UsageCredentialState {
+    use plakd_wire_types::views::UsageCredentialState as S;
     match state {
         SubscriptionUsageCredentialState::RefreshRequired => S::RefreshRequired,
         SubscriptionUsageCredentialState::Quarantined => S::Quarantined,

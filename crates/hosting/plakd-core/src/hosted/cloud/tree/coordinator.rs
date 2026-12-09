@@ -469,7 +469,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         read: &crate::hosted::cloud::home::wire::AttachmentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
         use crate::hosted::cloud::home::wire::Viewport;
-        use plakous_host_protocol::views::transcript::TranscriptScope;
+        use plakd_wire_types::views::transcript::TranscriptScope;
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
                 return Ok(None);
@@ -517,7 +517,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         call_id: &str,
     ) -> Result<Option<crate::hosted::cloud::call_detail::CallTarget>> {
         use crate::hosted::cloud::call_detail::CallTarget;
-        use plakous_host_protocol::views::transcript::TranscriptRow;
+        use plakd_wire_types::views::transcript::TranscriptRow;
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
                 return Ok(None);
@@ -562,7 +562,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         read: &crate::hosted::cloud::home::wire::AgentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AgentView>> {
         use crate::hosted::cloud::home::wire::Viewport;
-        use plakous_host_protocol::views::transcript::TranscriptScope;
+        use plakd_wire_types::views::transcript::TranscriptScope;
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
                 return Ok(None);
@@ -596,7 +596,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// The committed tree as the navigator's `TreeView`, re-read on every
     /// call so an explicit refresh answers even when nothing changed.
-    pub fn topology_view(&self) -> Result<Option<plakous_host_protocol::views::TreeView>> {
+    pub fn topology_view(&self) -> Result<Option<plakd_wire_types::views::TreeView>> {
         self.store
             .coordinate(|_, tree| Ok(tree.as_ref().map(navigator::tree_view)))
     }

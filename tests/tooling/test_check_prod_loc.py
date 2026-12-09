@@ -121,7 +121,7 @@ class ResponsibilityReportTests(unittest.TestCase):
             ("plakous-providers", "src/anthropic/native_auth/manager.rs"): "auth",
             ("plakous-providers", "src/xai/native_auth/manager.rs"): "auth",
             ("plakd-core", "src/hosted/cloud/mod.rs"): "product",
-            ("plakous-host-protocol", "src/lib.rs"): "product",
+            ("plakd-wire-types", "src/lib.rs"): "product",
         }
         for (name, relative), expected in cases.items():
             with self.subTest(path=f"{name}:{relative}"):

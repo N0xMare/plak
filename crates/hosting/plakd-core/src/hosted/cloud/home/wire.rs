@@ -4,9 +4,9 @@
 mod directory;
 mod viewport;
 
-use plakd_wire_types::{PlakExtension, v14};
-use plakous_host_protocol::views::transcript::TranscriptScope;
-use plakous_host_protocol::{SessionIntent, wire};
+use plakd_wire_types::v14;
+use plakd_wire_types::views::transcript::TranscriptScope;
+use plakd_wire_types::{SessionIntent, wire};
 use serde::{Deserialize, Serialize};
 use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
 
@@ -23,8 +23,8 @@ pub use viewport::{
 };
 pub use wire::WorkspaceProbe;
 
-type Answer = wire::Answer<PlakExtension>;
-type Frame = wire::HostFrame<PlakExtension>;
+type Answer = wire::Answer;
+type Frame = wire::HostFrame;
 
 /// Non-byte metadata for an attached image paired with a staged blob id.
 #[derive(Serialize)]
@@ -132,7 +132,7 @@ enum Action {
     /// Read an exact row body slice.
     Row {
         attachment: AttachmentId,
-        row: plakous_host_protocol::views::transcript::RowKey,
+        row: plakd_wire_types::views::transcript::RowKey,
         offset: u64,
     },
     /// The existing client can explicitly request a replacement baseline,
@@ -206,7 +206,7 @@ pub fn hello(home: &Home, line: &str, binary: &str) -> Result<Dispatch, WireErro
     };
     let admitted = match wire::decode_line::<v14::ClientFrame>(line) {
         Ok(v14::ClientFrame::Shared(frame)) => match frame.into_inner() {
-            wire::ClientFrame::Hello(hello) => wire::admit_hello::<PlakExtension>(&hello, welcome),
+            wire::ClientFrame::Hello(hello) => wire::admit_hello(&hello, welcome),
             _ => Err(expected_hello()),
         },
         _ => Err(expected_hello()),
@@ -283,7 +283,7 @@ pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
     })
 }
 
-fn operation(id: RequestId, op: wire::Op<PlakExtension>) -> Result<Action, WireError> {
+fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
     use wire::Op;
     Ok(match op {
         Op::Ping => Action::Reply {
@@ -433,7 +433,7 @@ fn submit_action(
     attachment: AttachmentId,
     client_id: Option<wire::ClientDraftId>,
     mode: SubmitMode,
-    draft: plakous_host_protocol::Draft,
+    draft: plakd_wire_types::Draft,
     blobs: Vec<String>,
 ) -> Result<Action, WireError> {
     let Some(client_id) = client_id else {

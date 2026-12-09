@@ -22,8 +22,8 @@ use crate::orchestration::tree::text::{
     PLAK_TEMPLATE_CARDS_HEADER, PLAK_TEMPLATE_CARDS_NONE, delegation_policy_sentence,
     template_card_tools,
 };
+use plakd_wire_types::selection::{CompositionSelection, ProtocolSelection};
 use plakous::model::ProcessingTierDisposition;
-use plakous_host_protocol::selection::{CompositionSelection, ProtocolSelection};
 
 /// One template frozen into one tree epoch: its bind tuple plus the
 /// authority the spawner reads.

@@ -163,8 +163,8 @@ impl WorkflowRequest {
 
     /// The semantic repair for a definitely unstarted workflow.
     #[must_use]
-    pub const fn withdrawal_remedy(&self) -> plakous_host_protocol::notice_remedy::NoticeRemedy {
-        use plakous_host_protocol::notice_remedy::NoticeRemedy;
+    pub const fn withdrawal_remedy(&self) -> plakd_wire_types::notice_remedy::NoticeRemedy {
+        use plakd_wire_types::notice_remedy::NoticeRemedy;
         match self.kind {
             SessionWorkflowKind::Compact(_) => NoticeRemedy::RetryCompaction {},
             SessionWorkflowKind::Fork => NoticeRemedy::RetryFork {},

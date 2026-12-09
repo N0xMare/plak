@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
-use plakous_host_protocol::wire::{InvalidTitleKind, validate_title};
+use plakd_wire_types::wire::{InvalidTitleKind, validate_title};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -216,7 +216,7 @@ pub enum LifecycleResult {
     UnknownSession,
     /// Session has pending outbox work or an active turn.
     Busy,
-    /// Invalid title per `plakous_host_protocol::wire::validate_title`.
+    /// Invalid title per `plakd_wire_types::wire::validate_title`.
     InvalidTitle {
         /// Exact validation failure kind.
         reason: InvalidTitleKind,

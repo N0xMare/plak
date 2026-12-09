@@ -207,7 +207,7 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plak-gateway", "test-support", "plakd-gateway/test-support"),
     ("plakd-gateway", "test-support", "plakous/test-support"),
     ("plakd-core", "test-support", "plakous/test-support"),
-    ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
+    ("plakd-core", "test-support", "plakd-wire-types/test-support"),
 }
 # Named feature profiles and the packages their complete closure must exclude.
 # `codemode` is in-process Code Mode on its own: no credential, HTTP or

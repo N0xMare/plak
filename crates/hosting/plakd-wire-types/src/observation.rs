@@ -19,10 +19,9 @@ mod samples;
 #[cfg(test)]
 pub(crate) use samples::class_samples;
 
-pub use class::{Delivery, ObservationClass, default_extension_class};
+pub use class::{Delivery, ObservationClass};
 
 define_observations! {
-    P;
     /// A process entered the session-owned job ledger.
     JobStarted {
         /// Vendor-independent process id (`p<N>`).
@@ -131,9 +130,9 @@ define_observations! {
     /// that action; `None` means they belong to no caller's command.
     IntentStarted(Option<String>),
     /// One text action crossed the host's durable product admission boundary.
-    DraftAccepted(SessionIntent<P>),
+    DraftAccepted(SessionIntent),
     /// One text action was refused before durable product admission.
-    DraftRejected(SessionIntent<P>),
+    DraftRejected(SessionIntent),
     /// Restore a prompt, its images included, after runtime admission without
     /// changing caller correlation.
     DraftRestored(Draft),
@@ -451,9 +450,9 @@ define_observations! {
     },
     /// Product-owned traffic the protocol carries but never interprets.
     ///
-    /// The mailbox classifies it through [`ObservationExtension`](crate::intent::ObservationExtension) and nothing
-    /// else reads it; the JSONL projection drops it.
-    Extension(P::Observation),
+    /// Its class is [`SurfaceObservation::wire_class`](crate::SurfaceObservation::wire_class);
+    /// the JSONL projection drops it.
+    Extension(crate::SurfaceObservation),
 }
 
 /// The idle pending-work snapshot carried by
