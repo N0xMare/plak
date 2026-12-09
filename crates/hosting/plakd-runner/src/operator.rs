@@ -15,7 +15,7 @@ pub fn workspace(product: &Path, roots: Option<Vec<PathBuf>>) -> Result<Arc<Oper
     let excluded = product.to_path_buf();
     let state = plakd_accounts::application_state_home()
         .map_err(Failure::new)?
-        .join("plak");
+        .join(plakd_accounts::APPLICATION);
     let path = crate::environment::inherited_path()
         .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
     let fallback = crate::environment::login_shell()

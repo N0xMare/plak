@@ -391,23 +391,24 @@ pub(super) fn protected_roots_from(
     home: Option<&std::ffi::OsStr>,
     product: Option<&std::ffi::OsStr>,
     state: Option<&std::ffi::OsStr>,
+    paths: &crate::ProductPaths,
 ) -> Result<Vec<PathBuf>, ChangesRefusal> {
     let home = home.filter(|value| !value.is_empty()).map(PathBuf::from);
     let product = product
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".plak")));
+        .or_else(|| home.as_ref().map(|home| home.join(paths.home_directory())));
     let state = state
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|home| home.join(".local/state")))
-        .map(|state| state.join("plak"));
+        .map(|state| state.join(paths.state_directory()));
     let mut roots = vec![
         product.ok_or(ChangesRefusal::UnsafeRepository)?,
         state.ok_or(ChangesRefusal::UnsafeRepository)?,
     ];
     if let Some(home) = home {
-        let default = home.join(".plak");
+        let default = home.join(paths.home_directory());
         if !roots.contains(&default) {
             roots.push(default);
         }

@@ -14,6 +14,11 @@ pub fn user_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The application name Plak's machines give the library, which names its
+/// home variable (`PLAK_HOME`), its home (`~/.plak`), its state directory
+/// (`plak`) and its client identity after it.
+pub const APPLICATION: &str = "plak";
+
 /// The product home: `$PLAK_HOME` when set, else `$HOME/.plak`.
 pub fn product_home() -> Result<PathBuf, String> {
     resolve_product_home(

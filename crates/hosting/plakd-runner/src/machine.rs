@@ -117,7 +117,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
     let outside = excluded.clone();
     let protected_state = plakd_accounts::application_state_home()
         .map_err(Failure::new)?
-        .join("plak");
+        .join(plakd_accounts::APPLICATION);
     let workspaces = Arc::new(move |root: &Path, cwd: &Path| {
         admitted_environment(
             scope,
@@ -194,8 +194,23 @@ pub fn initial_environment(
     scope: ExecutionEnvironmentScope,
     root: &Path,
 ) -> Result<ExecutionEnvironment> {
-    ExecutionEnvironment::host(scope, root, root, ExecutionEnvironmentConfig::default())
+    host_environment(scope, root, root)
         .map_err(|error| Failure::new(format!("runner root {}: {error}", root.display())))
+}
+
+/// A host environment that knows Plak's own names: its backend protects
+/// `PLAK_HOME`, `~/.plak` and the `plak` state directory from repository
+/// commands and prefixes its temporary entries `.plak-`.
+fn host_environment(
+    scope: ExecutionEnvironmentScope,
+    root: &Path,
+    cwd: &Path,
+) -> std::result::Result<ExecutionEnvironment, plakous::tools::ExecutionEnvironmentError> {
+    let paths = plakous::tools::ProductPaths::for_application(plakd_accounts::APPLICATION)?;
+    Ok(
+        ExecutionEnvironment::host(scope, root, cwd, ExecutionEnvironmentConfig::default())?
+            .with_product_paths(paths),
+    )
 }
 
 fn admitted_environment(
@@ -211,7 +226,7 @@ fn admitted_environment(
     {
         return Err(plakous::tools::runner::workspace_refusal());
     }
-    ExecutionEnvironment::host(scope, root, cwd, ExecutionEnvironmentConfig::default())
+    host_environment(scope, root, cwd)
 }
 
 /// `runner serve --local`: the product home's home-local runner (spec 01
@@ -231,25 +246,15 @@ pub async fn serve_local(machine: &Machine) -> Result<()> {
                 .map_err(|error| Failure::new(error.to_string()))?,
         ))
     };
-    let environment = ExecutionEnvironment::host(
-        scope()?,
-        &empty,
-        &empty,
-        ExecutionEnvironmentConfig::default(),
-    )
-    .map_err(|error| Failure::new(format!("{}: {error}", empty.display())))?;
+    let environment = host_environment(scope()?, &empty, &empty)
+        .map_err(|error| Failure::new(format!("{}: {error}", empty.display())))?;
     let workspace_scope = scope()?;
     let excluded = machine.home.clone();
     let workspaces = Arc::new(move |root: &Path, cwd: &Path| {
         if !root.is_absolute() || home::overlaps_home(root, &excluded) {
             return Err(plakous::tools::runner::workspace_refusal());
         }
-        ExecutionEnvironment::host(
-            workspace_scope,
-            root,
-            cwd,
-            ExecutionEnvironmentConfig::default(),
-        )
+        host_environment(workspace_scope, root, cwd)
     });
     let floors = FileOwnerFloors::open(home.floors_path())
         .map_err(|error| Failure::new(error.to_string()))?;

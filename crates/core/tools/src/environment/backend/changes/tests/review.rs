@@ -204,10 +204,14 @@ fn default_product_home_stays_protected_when_the_configured_home_moves() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().canonicalize().unwrap();
     let product = home.join("alternate");
-    let roots =
-        repository::protected_roots_from(Some(home.as_os_str()), Some(product.as_os_str()), None)
-            .unwrap();
-    assert!(roots.contains(&home.join(".plak")));
+    let roots = repository::protected_roots_from(
+        Some(home.as_os_str()),
+        Some(product.as_os_str()),
+        None,
+        &crate::ProductPaths::default(),
+    )
+    .unwrap();
+    assert!(roots.contains(&home.join(".plakous")));
     assert!(roots.contains(&product));
 }
 

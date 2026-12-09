@@ -72,7 +72,7 @@ impl ExecutionBackend for HostExecutionBackend {
         let machine = super::changes::ChangesEnvironment {
             path: std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
             home: std::env::var_os("HOME"),
-            product_home: std::env::var_os("PLAK_HOME"),
+            product_home: std::env::var_os(workspace.product_paths().home_variable()),
             state_home: std::env::var_os("XDG_STATE_HOME"),
         };
         super::changes::execute(workspace, request, control, machine)

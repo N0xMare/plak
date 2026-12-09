@@ -35,7 +35,7 @@ pub(super) fn check_path_aliases(
         if names.len() < 2 || !changed {
             continue;
         }
-        let mut probe = AliasProbe::new(parent)?;
+        let mut probe = AliasProbe::new(parent, workspace.product_paths())?;
         for name in names {
             probe.add(name)?;
         }
@@ -54,10 +54,10 @@ struct AliasProbe {
 }
 
 impl AliasProbe {
-    fn new(parent: fs::File) -> Result<Self, ExecutionBackendError> {
+    fn new(parent: fs::File, product: &crate::ProductPaths) -> Result<Self, ExecutionBackendError> {
         for _ in 0..32 {
             let sequence = NEXT_MUTATION_TEMP.fetch_add(1, Ordering::Relaxed);
-            let name = PathBuf::from(format!(".plak-alias-{}-{sequence}", std::process::id()));
+            let name = PathBuf::from(product.temporary_name("alias", sequence));
             match mkdirat(&parent, &name, Mode::from_raw_mode(0o700)) {
                 Ok(()) => {
                     let opened = openat(

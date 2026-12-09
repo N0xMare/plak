@@ -24,6 +24,7 @@ mod identity;
 mod limits;
 mod metadata;
 mod process_options;
+mod product_paths;
 mod read_observations;
 
 pub use config::{
@@ -51,6 +52,7 @@ pub use limits::{
     MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_OUTPUT_BYTES,
 };
 pub use process_options::HostProcessOptions;
+pub use product_paths::ProductPaths;
 
 pub(crate) use backend::runner;
 pub(crate) use backend::workspace_path_not_found;

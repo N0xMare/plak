@@ -36,6 +36,49 @@ fn parent_creation_rollback_leaves_the_directory_won_by_another_writer() -> Test
 }
 
 #[test]
+fn staged_files_carry_the_environment_products_prefix() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let host = |paths: Option<crate::ProductPaths>| -> Result<ExecutionWorkspace, Box<dyn std::error::Error>> {
+        let environment = ExecutionEnvironment::host(
+            ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000998".parse()?),
+            root.path(),
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )?;
+        Ok(ExecutionWorkspace::from_environment(&match paths {
+            Some(paths) => environment.with_product_paths(paths),
+            None => environment,
+        }))
+    };
+    let only_entry = || -> Result<String, Box<dyn std::error::Error>> {
+        let mut names = fs::read_dir(root.path())?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, std::io::Error>>()?;
+        assert_eq!(names.len(), 1, "{names:?}");
+        Ok(names.remove(0))
+    };
+    for (paths, prefix) in [
+        (None, ".plakous-"),
+        (
+            Some(crate::ProductPaths::for_application("plak")?),
+            ".plak-",
+        ),
+        (
+            Some(crate::ProductPaths::for_application("acme")?),
+            ".acme-",
+        ),
+    ] {
+        let workspace = host(paths)?;
+        let target = Path::new("file");
+        let (staged, _file) = super::MutationTemporaryFile::create(&workspace, target)?;
+        assert!(only_entry()?.starts_with(&format!("{prefix}mutation-")));
+        drop(staged);
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn create_recovers_when_a_sibling_rolls_back_the_shared_parent() -> TestResult {
     let root = tempfile::tempdir()?;
     let environment = ExecutionEnvironment::host(
@@ -54,7 +97,12 @@ fn create_recovers_when_a_sibling_rolls_back_the_shared_parent() -> TestResult {
         if winner.is_some() {
             let (parent, name) = super::open_workspace_parent(&workspace, target)?;
             drop(winner.take());
-            let result = super::MutationTemporaryFile::create_in(parent, name, target);
+            let result = super::MutationTemporaryFile::create_in(
+                parent,
+                name,
+                target,
+                workspace.product_paths(),
+            );
             assert!(
                 matches!(&result, Err(error) if error.kind() == ExecutionBackendErrorKind::NotFound)
             );

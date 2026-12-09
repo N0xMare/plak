@@ -28,19 +28,68 @@ fn protected_roots_match_empty_variable_fallbacks_and_fail_closed_without_author
     use std::ffi::OsStr;
     let root = tempfile::tempdir().unwrap();
     let home = root.path().canonicalize().unwrap();
+    let library = crate::ProductPaths::default();
     assert_eq!(
         protected_roots_from(
             Some(home.as_os_str()),
             Some(OsStr::new("")),
-            Some(OsStr::new(""))
+            Some(OsStr::new("")),
+            &library,
         )
         .unwrap(),
-        vec![home.join(".plak"), home.join(".local/state/plak")]
+        vec![home.join(".plakous"), home.join(".local/state/plakous")]
     );
-    assert!(protected_roots_from(None, None, None).is_err());
+    assert!(protected_roots_from(None, None, None, &library).is_err());
     assert!(
-        protected_roots_from(Some(home.as_os_str()), None, Some(OsStr::new("relative"))).is_err()
+        protected_roots_from(
+            Some(home.as_os_str()),
+            None,
+            Some(OsStr::new("relative")),
+            &library
+        )
+        .is_err()
     );
+}
+
+#[test]
+fn a_product_protects_the_home_and_state_it_names_and_no_other() {
+    use crate::environment::backend::changes::repository::protected_roots_from;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let state = home.join("xdg");
+    for (application, variable) in [("plak", "PLAK_HOME"), ("acme-agent", "ACME_AGENT_HOME")] {
+        let paths = crate::ProductPaths::for_application(application).unwrap();
+        assert_eq!(paths.home_variable(), variable);
+        // No variable set: the product's default home and state.
+        assert_eq!(
+            protected_roots_from(Some(home.as_os_str()), None, None, &paths).unwrap(),
+            vec![
+                home.join(format!(".{application}")),
+                home.join(".local/state").join(application)
+            ]
+        );
+        // A moved home and state keep the default home protected too.
+        let moved = home.join("moved");
+        assert_eq!(
+            protected_roots_from(
+                Some(home.as_os_str()),
+                Some(moved.as_os_str()),
+                Some(state.as_os_str()),
+                &paths,
+            )
+            .unwrap(),
+            vec![
+                moved,
+                state.join(application),
+                home.join(format!(".{application}"))
+            ]
+        );
+    }
+    // Another product's names never include Plak's.
+    let acme = crate::ProductPaths::for_application("acme-agent").unwrap();
+    let roots = protected_roots_from(Some(home.as_os_str()), None, None, &acme).unwrap();
+    assert!(!roots.contains(&home.join(".plak")));
+    assert!(!roots.contains(&home.join(".local/state/plak")));
 }
 
 #[tokio::test]

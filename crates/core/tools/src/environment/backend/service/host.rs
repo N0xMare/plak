@@ -116,7 +116,9 @@ pub(in crate::environment::backend) fn spawn_host_service(
         let private_cwd = workspace
             .private_service_home
             .as_ref()
-            .map(|excluded| PrivateCwd::new(excluded, process.home.as_deref()))
+            .map(|excluded| {
+                PrivateCwd::new(excluded, process.home.as_deref(), workspace.product_paths())
+            })
             .transpose()?;
         let program =
             resolve_host_process_program(request.request.program(), &process, &environment)
@@ -197,6 +199,7 @@ impl PrivateCwd {
     fn new(
         excluded: &std::path::Path,
         user_home: Option<&std::path::Path>,
+        product: &crate::ProductPaths,
     ) -> Result<Self, ExecutionBackendError> {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -209,11 +212,8 @@ impl PrivateCwd {
             .map_err(|_| io_error("service temporary directory unavailable"))?;
         let user_home = user_home.and_then(|home| home.canonicalize().ok());
         for _ in 0..64 {
-            let path = base.join(format!(
-                ".plak-mcp-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
+            let path =
+                base.join(product.temporary_name("mcp", NEXT.fetch_add(1, Ordering::Relaxed)));
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => {
                     let directory = Self(path);
@@ -267,9 +267,14 @@ mod private_cwd_tests {
     fn each_service_gets_an_empty_private_directory_outside_protected_home() {
         use std::os::unix::fs::PermissionsExt as _;
         let product = tempfile::tempdir().unwrap();
-        let first = PrivateCwd::new(product.path(), Some(product.path())).unwrap();
-        let second = PrivateCwd::new(product.path(), Some(product.path())).unwrap();
+        let paths = crate::ProductPaths::for_application("acme").unwrap();
+        let first = PrivateCwd::new(product.path(), Some(product.path()), &paths).unwrap();
+        let second = PrivateCwd::new(product.path(), Some(product.path()), &paths).unwrap();
         assert_ne!(first.0, second.0);
+        for directory in [&first.0, &second.0] {
+            let name = directory.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with(".acme-mcp-"), "{name}");
+        }
         assert_eq!(std::fs::read_dir(&first.0).unwrap().count(), 0);
         assert_eq!(
             std::fs::metadata(&first.0).unwrap().permissions().mode() & 0o777,

@@ -31,4 +31,6 @@ pub mod usage;
 
 pub use account::{AccountAdmissionError, AccountName, AccountRef, ServiceKey, Vertical};
 #[cfg(not(target_arch = "wasm32"))]
-pub use home::{application_state_home, product_home, resolve_product_home, user_home};
+pub use home::{
+    APPLICATION, application_state_home, product_home, resolve_product_home, user_home,
+};

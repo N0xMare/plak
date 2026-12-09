@@ -1372,17 +1372,18 @@ impl MutationTemporaryFile {
         target: &Path,
     ) -> Result<(Self, fs::File), ExecutionBackendError> {
         let (parent, target_name) = open_workspace_parent(workspace, target)?;
-        Self::create_in(parent, target_name, target)
+        Self::create_in(parent, target_name, target, workspace.product_paths())
     }
 
     fn create_in(
         parent: fs::File,
         target_name: PathBuf,
         target: &Path,
+        product: &crate::ProductPaths,
     ) -> Result<(Self, fs::File), ExecutionBackendError> {
         for _ in 0..32 {
             let sequence = NEXT_MUTATION_TEMP.fetch_add(1, Ordering::Relaxed);
-            let name = PathBuf::from(format!(".plak-mutation-{}-{sequence}", std::process::id()));
+            let name = PathBuf::from(product.temporary_name("mutation", sequence));
             match openat(
                 &parent,
                 &name,

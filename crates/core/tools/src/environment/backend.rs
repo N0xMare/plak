@@ -341,6 +341,8 @@ impl fmt::Debug for EnvironmentVariableValue {
 pub struct ExecutionWorkspace {
     #[cfg(unix)]
     private_service_home: Option<Arc<PathBuf>>,
+    #[cfg(unix)]
+    product_paths: Arc<super::ProductPaths>,
     root: Arc<PathBuf>,
     cwd: Arc<PathBuf>,
     #[cfg_attr(
@@ -360,6 +362,8 @@ impl ExecutionWorkspace {
         Self {
             #[cfg(unix)]
             private_service_home: environment.private_service_home.clone(),
+            #[cfg(unix)]
+            product_paths: Arc::clone(&environment.product_paths),
             root: Arc::new(environment.root().to_path_buf()),
             cwd: Arc::new(environment.cwd().to_path_buf()),
             root_device: environment.descriptor().root_object().device(),
@@ -377,6 +381,11 @@ impl ExecutionWorkspace {
     #[must_use]
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    #[cfg(unix)]
+    fn product_paths(&self) -> &super::ProductPaths {
+        &self.product_paths
     }
 }
 
@@ -736,6 +745,17 @@ impl ExecutionEnvironment {
     #[must_use]
     pub fn with_private_service_cwd(mut self, product_home: PathBuf) -> Self {
         self.private_service_home = Some(Arc::new(product_home));
+        self
+    }
+
+    /// Names the embedding product's home variable, its home and state
+    /// directories and its temporary entries. The host backend protects that
+    /// home and state from repository commands and prefixes the temporary
+    /// entries it creates. This live policy is not identity material; an
+    /// environment that names none uses the library's own names.
+    #[must_use]
+    pub fn with_product_paths(mut self, paths: super::ProductPaths) -> Self {
+        self.product_paths = Arc::new(paths);
         self
     }
 

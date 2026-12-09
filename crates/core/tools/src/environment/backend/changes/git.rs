@@ -27,11 +27,13 @@ pub(super) async fn execute(
     };
     executor.resolve(workspace.root(), known.as_deref()).await?;
     supported(&executor, workspace.root()).await?;
+    let product = workspace.product_paths().clone();
     let protected = blocking(move || {
         super::repository::protected_roots_from(
             machine.home.as_deref(),
             machine.product_home.as_deref(),
             machine.state_home.as_deref(),
+            &product,
         )
     })
     .await?;
