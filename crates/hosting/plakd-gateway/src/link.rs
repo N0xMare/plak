@@ -115,14 +115,14 @@ impl std::fmt::Display for GatewayUnavailable<'_> {
         formatter.write_str("gateway_unavailable: ")?;
         match self {
             Self::MissingAddress => formatter.write_str(
-                "set [gateway] address and start the service; run `plakd gateway install` for a local gateway",
+                "set [gateway] address and start the service; run `plak-gateway serve` for a local gateway",
             ),
             Self::CustodyCall => formatter.write_str(
-                "the configured gateway did not answer; start its service (run `plakd gateway install` if the local service is absent)",
+                "the configured gateway did not answer; start its service with `plak-gateway serve`",
             ),
             Self::Unreachable(address @ GatewayAddress::Unix(_)) => write!(
                 formatter,
-                "cannot reach {}; start the gateway service (install it with `plakd gateway install` if absent)",
+                "cannot reach {}; start the gateway service with `plak-gateway serve`",
                 address.label(),
             ),
             Self::Unreachable(address @ GatewayAddress::Tcp(_)) => write!(
