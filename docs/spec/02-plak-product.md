@@ -881,8 +881,9 @@ configuration refuses every request with `503`.
 
 - **Browser traffic** requires HTTPS on the exact configured web origin.
   Only `GET` and `HEAD` are served, plus `PUT /api/settings`,
-  `POST /api/gateway/status` and `POST /api/gateway/account/<account>`,
-  which require the app's own `Origin`. No API route takes a query. The
+  `POST /api/gateway/status`, `POST /api/gateway/account/<account>` and
+  `POST /api/runners/<name>/dirs`, which require the app's own `Origin`.
+  No API route takes a query. The
   `/wire` upgrade requires `GET`, the exact `Origin` and no query. Ingress
   verifies the Cloudflare Access assertion (signature, audience, issuer and
   expiry) and passes only the verified principal and expiry to Home as call
@@ -904,8 +905,19 @@ configuration refuses every request with `503`.
   read, with `GET /api/gateway/accounts` and
   `GET /api/gateway/account/<account>` as its account list and per-account
   forms (section 4.7). `GET /api/runners/status` reports each paired
-  runner's live relay presence, unknown when the relay cannot say, and
+  runner's live relay presence, unknown when the relay cannot say, with
+  the roots its last directory listing named, and
   `GET /api/settings` returns the settings document and its ETag.
+- **Runner directories.** `POST /api/runners/<name>/dirs` is the workspace
+  picker's read. Home binds the paired runner as an instance of its own,
+  sends one `workspace.directories` read (chapter 01 section 8.4) and
+  closes the connection; it owns no line and transfers no owner. The
+  runner alone decides what is listed. Home passes on only entries below
+  the roots the runner named, and remembers those roots until the runner is
+  unpaired. An unpaired name answers `404` and a body outside its bounds
+  `400`. A runner that does not list, did not answer or refused the prefix
+  still answers `200` with an empty listing that says which, so a client
+  falls back to a typed path.
 
 **Local mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
 place of Access through its own entry module, `local/worker-local.mjs`. The

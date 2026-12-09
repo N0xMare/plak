@@ -142,6 +142,13 @@ export async function testIngress() {
                             { name: "mac", runner_id: "machine", online: true, channels: 0 },
                         ] }, { headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" } });
                     },
+                    async runnerDirectories(identity, runner, body, ...rest) {
+                        calls.push(["runnerDirectories", identity, runner, body && await new Response(body).text(),
+                            rest.length]);
+                        return Response.json({ runner, roots: ["/work"], entries: [], truncated: false }, {
+                            headers: { "set-cookie": "fixture=1", "x-test-extra": "drop" },
+                        });
+                    },
                 };
             },
         },
@@ -479,6 +486,58 @@ export async function testIngress() {
         check(await refused.text() === "", label + ": no relayed body");
     }
     check(requests === settingsAssets && calls.length === 0, "runner status never falls back to assets");
+
+    // The workspace picker's listing: a same-Origin POST and nothing else.
+    const dirs = "/api/runners/mac/dirs";
+    const query = JSON.stringify({ query: "plak", prefix: "/work/dev" });
+    const list = (headers, token = browser, path = dirs, body = query) =>
+        route(path, token, { method: "POST", body, headers });
+    await expect(list({ origin }, null), 403, "directory listing without JWT");
+    await expect(list({ origin }, admin), 403, "admin token on a directory listing");
+    await expect(list({}), 403, "directory listing without Origin");
+    await expect(list({ origin: "https://other.example.test" }), 403, "directory listing from wrong Origin");
+    await expect(list({ origin }, browser, dirs + "?query=plak"), 403, "directory listing rejects query");
+    await expect(list({ origin, upgrade: "websocket" }), 403, "directory listing upgrade");
+    for (const method of ["GET", "HEAD", "PUT", "DELETE"]) {
+        const refused = await expect(route(dirs, browser, { method, headers: { origin } }), 405,
+            "directory listing is POST only: " + method);
+        check(refused.headers.get("allow") === "POST", "directory listing Allow header: " + method);
+    }
+    // Outside the runner-name grammar the path is no listing: a write is refused.
+    for (const invalid of ["/api/runners/Mac/dirs", "/api/runners/1mac/dirs", "/api/runners//dirs",
+        "/api/runners/mac/dirs/", "/api/runners/mac/dirs/x", "/api/runners/" + "a".repeat(33) + "/dirs",
+        "/api/runners/mac%2Fx/dirs", "/api/runners/status"]) {
+        const refused = await expect(list({ origin }, browser, invalid), 405, "no listing at " + invalid);
+        check(refused.headers.get("allow") === "GET, HEAD", "no write at " + invalid);
+    }
+    check(calls.length === 0 && requests === settingsAssets, "a refused listing reaches neither Home nor assets");
+    for (const name of ["mac", "a", "build-2", "a".repeat(32)]) {
+        const listed = await expect(list({ origin }, browser, "/api/runners/" + name + "/dirs"), 200,
+            "directory listing: " + name);
+        check(JSON.stringify(calls.shift()) === JSON.stringify(
+            ["runnerDirectories", { principal: email, exp }, name, query, 0]),
+        "the signed identity, the runner and the body reach Home: " + name);
+        check(JSON.stringify(await listed.json()) === JSON.stringify(
+            { runner: name, roots: ["/work"], entries: [], truncated: false })
+            && listed.headers.get("content-type") === "application/json"
+            && listed.headers.get("cache-control") === "private, no-store" && !listed.headers.has("set-cookie")
+            && !listed.headers.has("x-test-extra"), "secured JSON listing: " + name);
+    }
+    const dirsHome = reply => ({ HOME: { getByName: () => ({ runnerDirectories: reply }) } });
+    for (const [label, reply, code] of [
+        ["unpaired runner", () => new Response("detail", { status: 404 }), 404],
+        ["listing body outside its bounds", () => new Response("detail", { status: 400 }), 400],
+        ["principal outside the Home allowlist", () => ({ kind: "refused" }), 403],
+        ["Home retry later", () => ({ kind: "retry_later" }), 503],
+        ["Home failure body is not relayed", () => new Response("leak", { status: 500 }), 503],
+        ["unexpected Home status", () => new Response("leak", { status: 501 }), 503],
+        ["listing RPC failure", () => { throw new Error("fixture"); }, 503],
+    ]) {
+        const refused = await expect(send(dirs, browser, { method: "POST", body: query, headers: { origin } },
+            dirsHome(reply)), code, label);
+        check(await refused.text() === "", label + ": no relayed body");
+    }
+    check(requests === settingsAssets && calls.length === 0, "a listing never falls back to assets");
 
     await expect(route("/admin/settings", browser), 403, "browser token on admin route");
     await expect(route("/admin/settings", await jwt({ ...service, aud: [service.aud, human.aud] })), 403, "admin both audiences");

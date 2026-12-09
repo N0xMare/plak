@@ -19,6 +19,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::line::actor::{HostError, LocalFuture};
 
+pub mod directories;
+
 /// The start intent a binding host writes inside the authenticated channel
 /// before the runner's Hello, as the native edge host does.
 const INTENT_BIND: u8 = 1;

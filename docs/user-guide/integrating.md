@@ -16,7 +16,8 @@ the agent runtime itself instead, see [Embedding](embedding.md).
 | `/api/gateway/status` | `GET`, `HEAD`, `POST` | Gateway readiness; `POST` also refreshes due subscription tokens. |
 | `/api/gateway/accounts` | `GET`, `HEAD` | Gateway readiness without allowances; see [Gateway](gateway.md#gateway-status-on-the-host). |
 | `/api/gateway/account/<account>` | `GET`, `HEAD`, `POST` | One account's row and allowance; `POST` also refreshes that account's token if due. |
-| `/api/runners/status` | `GET`, `HEAD` | Relay presence of each paired runner. |
+| `/api/runners/status` | `GET`, `HEAD` | Relay presence and known roots of each paired runner. |
+| `/api/runners/<name>/dirs` | `POST` | Directories inside a paired runner's roots; see [Runners](runners.md#list-directories). |
 | any other path | `GET`, `HEAD` | The web client build, if the deployment serves one. |
 
 Every route requires an allowlisted principal: a name in the settings

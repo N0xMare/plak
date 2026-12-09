@@ -71,3 +71,6 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # The owner pairs, unpairs and re-pairs a rotated runner key through the real Home and relay.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:pairing"
+# An allowlisted principal lists a paired runner's directories through the real Home and relay.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:dirs"

@@ -31,7 +31,8 @@ function frame(value) {
 
 export class FakeRunner extends DurableObject {
     #state = { accepted: null, holder: null, leaseUntil: 0, journal: new Map(), executions: [],
-        jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0 };
+        jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0,
+        capabilities: ["workspace-verbs"], listing: null, directories: [] };
     #primary;
     #key;
 
@@ -40,6 +41,16 @@ export class FakeRunner extends DurableObject {
         initSync({ module: wasm });
         this.version = JSON.parse(fixture_version());
         this.#key = env.FAKE_RUNNER_KEY;
+    }
+
+    /** What later channels' Hello advertises. */
+    advertise(capabilities) {
+        this.#state.capabilities = capabilities;
+    }
+
+    /** The payload that answers `workspace.directories`; `null` refuses the verb. */
+    script(listing) {
+        this.#state.listing = listing;
     }
 
     /** Later channels present the second runner key, as after a key rotation. */
@@ -146,13 +157,14 @@ export class FakeRunner extends DurableObject {
         joined.set(conn.buffered);
         joined.set(bytes, conn.buffered.length);
         let rest = joined;
+        const state = this.#state;
         if (!conn.intent) {
             if (rest[0] !== 1) throw new Error("host did not declare a bind");
             conn.intent = true;
             rest = rest.subarray(1);
             this.#send(conn, { kind: "hello", version: this.version, binary_id: null, runner_id: "fake-runner",
                 instance: "fake-runner-instance", boot_id: "boot", machine_id: MACHINE, descriptor: {},
-                capabilities: ["workspace-verbs"], path: null, home: null, job_bound: 4 });
+                capabilities: state.capabilities, path: null, home: null, job_bound: 4 });
         }
         while (rest.length >= 4) {
             const size = new DataView(rest.buffer, rest.byteOffset).getUint32(0);
@@ -232,6 +244,13 @@ export class FakeRunner extends DurableObject {
         const state = this.#state;
         const instance = conn.bound.host_instance;
         const { request_id: id, class: klass, owner, digest, replay, operation } = request;
+        // The picker's read: unkeyed, ownerless, and answered as scripted.
+        if (klass.class === "build_read" && operation.verb === "workspace.directories") {
+            state.directories.push({ instance, owner, replay, age: request.age_ms ?? null, payload: operation.payload });
+            return this.#send(conn, state.listing === null
+                ? { kind: "refused", request_id: id, refusal: { refusal: "unsupported", what: "verb" } }
+                : { kind: "result", request_id: id, payload: state.listing });
+        }
         if (klass.class !== "effect_call" || !owner) throw new Error("unexpected request class");
         const refused = () => this.#send(conn, { kind: "refused", request_id: id,
             refusal: { refusal: "owner_not_transferred" } });
@@ -298,6 +317,7 @@ export class FakeRunner extends DurableObject {
         const state = this.#state;
         return { executions: state.executions, binds: state.binds, transfers: state.transfers,
             renewals: state.renewals, closed: state.closed, notSeen: state.notSeen, lines: this.lines(),
+            directories: state.directories,
             journal: [...state.journal].map(([key, entry]) => ({ key, acked: entry.acked, requests: entry.requests })) };
     }
 }
@@ -502,5 +522,123 @@ export const pairing = {
         check(second.status === 200 && second.body.pin.runner_key === env.FAKE_RUNNER_PUBLIC_2,
             "re-paired with the rotated key", second);
         console.log("runner pairing passed: pair, unpair and re-pair with a new key");
+    },
+};
+
+// The workspace picker's read through the real Home and relay: an allowlisted
+// principal lists a paired runner's directories, a runner that cannot list
+// degrades to an empty listing, and the roots it named reach runner status.
+export const dirs = {
+    async test(_ctrl, env) {
+        const home = env.PAIR_HOME.getByName("home");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const exp = Math.floor(Date.now() / 1000) + 300;
+        const owner = { principal: "pair-owner", exp };
+        const member = { principal: "member@example.invalid", exp };
+        const template = { account: "openai", model: "gpt-5.6-luna", effort: "low", composition: "direct",
+            protocol: "auto", description: "Root coder", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+            delegation: "explicit", requires_native_mint: false, show_model: false };
+        const settings = { revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
+            templates: { coder: template }, prompts: { variant: "parity" }, principals: [member.principal],
+            subagents: true, max_model_rounds: 16, compaction_enabled: false,
+            tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
+                x_search_allowed_handles: [] } };
+        const body = value => new Response(typeof value === "string" ? value : JSON.stringify(value)).body;
+        const put = await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body(settings));
+        check(put.status === 204, "settings pushed", put.status);
+        const list = async (request = {}, name = "fake", identity = member) => {
+            const reply = await home.runnerDirectories(identity, name, body(request));
+            return reply instanceof Response
+                ? { status: reply.status, body: reply.status === 200 ? await reply.json() : await reply.text() } : reply;
+        };
+        const empty = { runner: "fake", roots: [], entries: [], truncated: false };
+        const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+        await fake.start();
+
+        check((await list({}, "fake", { principal: "stranger@example.invalid", exp })).kind === "refused",
+            "a directory listing needs the Home allowlist");
+        check((await list({}, "fake", { ...member, exp: 0 })).kind === "refused", "an expired principal is refused");
+        const unpaired = await list();
+        check(unpaired.status === 404 && unpaired.body === "", "a runner this home has not paired", unpaired);
+        const pair = await home.admin(owner, { kind: "pair", runner: "fake" },
+            body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }));
+        check(pair.status === 200, "paired", pair.status);
+        const status = async () => (await (await home.runnersStatus(member)).json()).runners;
+        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, roots: null }]),
+            "an unlisted runner's roots are unknown", await status());
+
+        // A runner without the capability is bound, asked nothing, and degrades.
+        const before = (await fake.report()).binds.length;
+        const old = await list({ query: "plak" });
+        let report = await fake.report();
+        check(old.status === 200 && same(old.body, { ...empty, unsupported: true }),
+            "a runner that does not advertise the listing", old);
+        check(report.binds.length === before + 1 && report.binds.at(-1).startsWith("home:")
+            && report.directories.length === 0, "an older runner is sent no listing request", report);
+        // One that advertises it and then refuses the verb degrades the same way.
+        await fake.advertise(["workspace-verbs", "workspace-directories"]);
+        const refusing = await list();
+        check(same(refusing.body, { ...empty, unsupported: true }) && (await fake.report()).directories.length === 1,
+            "a runner that refuses the verb", refusing);
+        check(same(await status(), [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, roots: null }]),
+            "an unsupported listing records no roots");
+
+        const entries = [
+            { path: "/work/dev/plak", name: "plak", root: "/work", is_git: true, is_jj: true },
+            { path: "/work/dev/plak-clients", name: "plak-clients", root: "/work", is_git: true, is_jj: false },
+            { path: "/srv/notes", name: "notes", root: "/srv", is_git: false, is_jj: false },
+        ];
+        await fake.script({ Ok: { roots: ["/work", "/srv"], truncated: true, entries: [...entries,
+            { path: "/elsewhere/escape", name: "escape", root: "/work", is_git: false, is_jj: false }] } });
+        const listed = await list({ query: "plak", prefix: "/work/dev" });
+        check(listed.status === 200 && same(listed.body,
+            { runner: "fake", roots: ["/work", "/srv"], entries, truncated: true }),
+        "the runner's listing, without the entry outside its roots", listed);
+        report = await fake.report();
+        const sent = report.directories.at(-1);
+        const asked = ({ query, prefix, ...rest }) => JSON.stringify([query, prefix, Object.keys(rest)]);
+        check(asked(sent.payload) === '["plak","/work/dev",[]]' && sent.owner === null && sent.replay === false
+            && sent.age === null && sent.instance.startsWith("home:") && sent.instance === report.binds.at(-1),
+        "one unkeyed ownerless read on the listing's own bind", sent);
+        check(new Set(report.binds).size === report.binds.length, "each listing binds as its own host instance", report);
+        check(report.transfers.length === 0 && report.journal.length === 0 && report.lines.length === 0,
+            "a listing transfers no owner and journals nothing", report);
+        check(same((await list()).body.entries, entries)
+            && asked((await fake.report()).directories.at(-1).payload) === "[null,null,[]]",
+        "an empty body lists every root");
+        check(same(await status(),
+            [{ name: "fake", runner_id: MACHINE, online: true, channels: 0, roots: ["/work", "/srv"] }]),
+        "runner status carries the roots the listing named", await status());
+
+        await fake.script({ Err: { kind: "not_canonical", canonical: "/work/real" } });
+        const refused = await list({ prefix: "/work/alias" });
+        check(refused.status === 200 && same(refused.body, { ...empty, refused: "not_canonical" }),
+            "a refused prefix passes on only its reason", refused);
+        await fake.script({ Ok: { roots: ["/work"], entries: [], truncated: false, extra: 1 } });
+        check(same((await list()).body, { ...empty, unavailable: true }), "a malformed listing is not passed on");
+        check(same((await status())[0].roots, ["/work", "/srv"]), "a failed listing keeps the last roots");
+
+        // A body outside its bounds is refused before anything is sent.
+        const bound = (await fake.report()).binds.length;
+        for (const invalid of [{ query: 7 }, { prefix: "relative" }, { depth: 9 }, { query: "q".repeat(257) }, [],
+            "not json", JSON.stringify({ query: "x".repeat(17 * 1024) })]) {
+            const bad = await list(invalid);
+            check(bad.status === 400 && bad.body === "", "a listing body outside its bounds", { invalid, bad });
+        }
+        check((await fake.report()).binds.length === bound, "a refused body opens no channel");
+
+        // A runner that no longer proves the pinned key is unavailable, not an error.
+        await fake.rekey();
+        const gone = await list();
+        check(gone.status === 200 && same(gone.body, { ...empty, unavailable: true }), "a runner that fails its pin", gone);
+
+        // Unpairing forgets the roots: a new pairing starts unknown.
+        check((await home.admin(owner, { kind: "unpair", runner: "fake" }, null)).status === 204, "unpaired");
+        check((await list()).status === 404 && same(await status(), []), "an unpaired runner lists nothing");
+        const again = await home.admin(owner, { kind: "pair", runner: "fake" },
+            body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC_2 }));
+        check(again.status === 200 && (await status())[0].roots === null, "a new pairing has no known roots",
+            await status());
+        console.log("runner directories passed: " + JSON.stringify(listed.body));
     },
 };

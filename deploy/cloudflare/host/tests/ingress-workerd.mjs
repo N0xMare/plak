@@ -59,6 +59,12 @@ export class TestHome extends DurableObject {
         return Response.json({ checked_at: 1, runners: [], principal: identity.principal });
     }
 
+    async runnerDirectories(identity, runner, body) {
+        if (runner === "gone") return new Response(null, { status: 404 });
+        return Response.json({ runner, roots: [], entries: [], truncated: false, unsupported: true,
+            principal: identity.principal, body: await new Response(body).text() });
+    }
+
     webSocketClose(socket, code, reason) {
         socket.close(code, reason);
     }
@@ -129,6 +135,18 @@ export const ingress = {
         const runners = await send("/api/runners/status", browser, {}, env);
         check(runners.status === 200 && (await runners.json()).principal === human.email,
             "runner status Response crossed RPC");
+        const picker = JSON.stringify({ query: "plak" });
+        const listing = await send("/api/runners/mac/dirs", browser, { method: "POST", body: picker,
+            headers: { origin } }, env);
+        const listed = await listing.json();
+        check(listing.status === 200 && listed.runner === "mac" && listed.unsupported === true
+            && listed.principal === human.email && listed.body === picker,
+        "the directory listing and its body stream crossed RPC", listed);
+        check((await send("/api/runners/gone/dirs", browser, { method: "POST", body: picker,
+            headers: { origin } }, env)).status === 404, "an unpaired runner's 404 crossed RPC");
+        check((await send("/api/runners/mac/dirs", browser, { method: "POST", body: picker }, env)).status === 403,
+            "a directory listing needs Origin");
+        check((await send("/api/runners/mac/dirs", browser, {}, env)).status === 405, "a directory listing is POST only");
         const reply = await send("/admin/settings", admin, { method: "PUT", body: "{}", headers: { "if-match": '"7"' } }, env);
         check(reply.status === 200, "admin stream and response crossed RPC");
         const data = await reply.json();

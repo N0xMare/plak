@@ -677,8 +677,15 @@ export const e2e = {
         const runnersBody = await runners.json();
         check(runners.status === 200 && Number.isSafeInteger(runnersBody.checked_at)
             && JSON.stringify(runnersBody.runners) === JSON.stringify(
-                [{ name: "remote", runner_id: pin.machine, online: null, channels: 0 }]),
+                [{ name: "remote", runner_id: pin.machine, online: null, channels: 0, roots: null }]),
         "runner status without a relay binding is unknown", runnersBody);
+        // Without a relay binding or a deployment route the listing degrades and sends nothing.
+        const noRelay = await home.runnerDirectories(browser(), "remote", new Response("{}").body);
+        check(noRelay.status === 200 && JSON.stringify(await noRelay.json()) === JSON.stringify(
+            { runner: "remote", roots: [], entries: [], truncated: false, unavailable: true }),
+        "a directory listing without a runner route is unavailable");
+        check((await home.runnerDirectories(browser(), "absent", new Response("{}").body)).status === 404,
+            "a directory listing names a paired runner");
 
         const client = wireClient(await openSocket(home));
         client.hello();

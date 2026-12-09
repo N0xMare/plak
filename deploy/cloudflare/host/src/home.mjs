@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
-import { HomeActivation, HomeTreeRequest, initSync, prove_runner_pairing } from "../plakd_cloudflare.js";
+import {
+    HomeActivation, HomeTreeRequest, initSync, list_runner_directories, prove_runner_pairing,
+} from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
@@ -8,6 +10,9 @@ import { WireSockets } from "./wire.mjs";
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
 const PAIR_BYTES = 4_096;
+const DIRECTORIES_BYTES = 16 * 1024;
+// Home's own key-value entry per runner: the roots its last listing named.
+const ROOTS_KEY = "plak:runner-roots:";
 const LIVE_BATCH_BYTES = 64 * 1024;
 const LIVE_STREAM_LIMIT = 64;
 const LINE_OWNER_LIMIT = 256;
@@ -232,6 +237,7 @@ export class Home extends DurableObject {
                 return this.#pairRunner(operation.runner, body, admission, verified, owner);
             case "unpair": {
                 const { kind } = JSON.parse(this.#activation.unpair_runner(operation.runner));
+                if (kind === "unpaired") await this.ctx.storage.delete(ROOTS_KEY + operation.runner);
                 return response(kind === "unpaired" ? 204 : kind === "unknown" ? 404 : 409);
             }
             case "testRunnerPin":
@@ -589,13 +595,87 @@ export class Home extends DurableObject {
             .map(({ name, machine }) => ({ name, machine }));
     }
 
-    /** Live relay presence of each paired runner, for an allowlisted browser principal. */
+    /**
+     * Live relay presence of each paired runner, for an allowlisted browser
+     * principal, with the roots that runner's last directory listing named,
+     * or `null` when this home has not listed it since it was paired.
+     */
     async runnersStatus(identity) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
-        const runners = await runnerPresence(this.env, this.#runnerPins());
-        return Response.json({ checked_at: Date.now(), runners });
+        const pins = this.#runnerPins();
+        const keys = pins.slice(0, 128).map(({ name }) => ROOTS_KEY + name);
+        const [runners, known] = await Promise.all([
+            runnerPresence(this.env, pins),
+            keys.length ? this.ctx.storage.get(keys) : new Map(),
+        ]);
+        return Response.json({ checked_at: Date.now(), runners: runners.map(row => {
+            const seen = known.get(ROOTS_KEY + row.name);
+            return { ...row, roots: seen?.machine === row.runner_id ? seen.roots : null };
+        }) });
+    }
+
+    /**
+     * The workspace picker's read, for an allowlisted browser principal: the
+     * paired runner `name` lists directories inside its own roots, bounded
+     * and read-only, over the relay. `body` is the JSON `{query?, prefix?}`.
+     * Answers 404 for a runner this home has not paired and 400 for a body
+     * outside its bounds. Every other answer is 200 with the same shape; a
+     * runner that cannot list sets `unsupported`, one that did not answer
+     * `unavailable`, and a prefix the runner refuses `refused`.
+     */
+    async runnerDirectories(identity, name, body) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const request = await readBody(body, DIRECTORIES_BYTES);
+        if (!this.#allows(identity)) return { kind: "refused" };
+        if (request === null) return response(400);
+        const pin = typeof name === "string" ? JSON.parse(this.#activation.runner_pin(name)) : null;
+        if (pin === null) return response(404);
+        // The deployment's route must still name the machine this home pinned.
+        let paired = null;
+        try {
+            const configured = JSON.parse(this.env.RUNNERS ?? "{}");
+            if (Object.hasOwn(configured ?? {}, name) && configured[name]?.machine_id === pin.machine) {
+                paired = configured[name];
+            }
+        } catch { /* No usable route: the runner is unavailable. */ }
+        const opener = {
+            openRunner: (deployment, machine, route) =>
+                openRunnerLeg(this.env.RUNNER_LINK, deployment, machine, route),
+        };
+        let listed;
+        try {
+            // A bound connection of its own: concurrent reads never displace each other.
+            listed = JSON.parse(await list_runner_directories(
+                opener, this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
+                paired === null ? "" : JSON.stringify({ [name]: paired }), name,
+                "home:" + crypto.randomUUID(), request,
+            ));
+        } catch {
+            listed = { kind: "unavailable" };
+        }
+        const reply = fields => Response.json({ runner: name, roots: [], entries: [], truncated: false, ...fields });
+        switch (listed.kind) {
+            case "invalid":
+                return response(400);
+            case "listed": {
+                const { roots, entries, truncated } = listed;
+                const seen = { machine: pin.machine, roots };
+                if (JSON.stringify(await this.ctx.storage.get(ROOTS_KEY + name)) !== JSON.stringify(seen)) {
+                    await this.ctx.storage.put(ROOTS_KEY + name, seen);
+                }
+                return reply({ roots, entries, truncated });
+            }
+            case "refused":
+                return reply({ refused: listed.reason });
+            case "unsupported":
+                return reply({ unsupported: true });
+            default:
+                return reply({ unavailable: true });
+        }
     }
 
     /** Wire `session_options`: each runner's known presence by name; unknown is left out. */

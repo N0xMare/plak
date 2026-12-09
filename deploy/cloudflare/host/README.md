@@ -68,6 +68,16 @@ They answer `404` `{error: "unknown_account"}` for an account the gateway
 does not know or the key may not relay, and for a path outside the account
 grammar a bare `404`.
 
+`POST /api/runners/<name>/dirs` (same-origin `Origin` required, body
+`{query?, prefix?}`) asks the paired runner for a bounded listing of the
+directories inside its roots and answers `{runner, roots, entries,
+truncated}`, where each entry is `{path, name, root, is_git, is_jj}`. Home
+opens one relay channel, binds as `home:<uuid>`, sends one read and closes.
+A runner that cannot list still answers `200` with empty `roots` and
+`entries` and `unsupported: true`, `unavailable: true` or
+`refused: "<reason>"`. `GET /api/runners/status` adds each runner's `roots`
+from its last listing, `null` until one succeeds.
+
 The private Home RPCs receive `{principal, exp}`, with expiry in Unix seconds.
 For a successful `openWire`, Home must issue a short-lived, single-use UUID
 ticket as `{kind: "upgrade", ticket}`. The Worker redeems it over the private

@@ -173,8 +173,48 @@ the pairing to it, keyed by the runner name, using the reply's `relay`,
 ```
 
 `GET /api/runners/status` reports each paired runner's relay presence as
-`{name, runner_id, online, channels}`; `online` is `null` when the host cannot
-tell.
+`{name, runner_id, online, channels, roots}`; `online` is `null` when the host
+cannot tell. `roots` is the list of roots the runner named in its last
+directory listing, or `null` if the host has not listed it since pairing.
+
+### List directories
+
+`POST /api/runners/<name>/dirs` lists directories on a paired runner so a
+client can offer a workspace instead of asking for a typed path. It requires
+a same-origin `Origin` and a JSON body, at most 16 KiB, with two optional
+keys:
+
+| Key | Meaning |
+| --- | --- |
+| `query` | Case-insensitive filter, at most 256 bytes. It matches a directory whose path below its root contains the text, or contains its characters in order. Name matches sort first. |
+| `prefix` | An absolute path inside a root. The listing starts there instead of at every root. |
+
+The runner lists only directories inside the `roots` of its `runner.toml`, at
+most three levels below each root or the prefix and at most 200 entries. It
+skips links, and neither lists nor enters `.git`, `.jj`, `node_modules`,
+`target`, `.venv`, `__pycache__`, `dist`, `build`, `.next`, `.svelte-kit` and
+`.cache`. It reads names only and runs no `git` or `jj`.
+
+The answer is `200` with:
+
+```json
+{"runner": "build", "roots": ["/home/me/dev"], "truncated": false,
+ "entries": [{"path": "/home/me/dev/plak", "name": "plak", "root": "/home/me/dev", "is_git": true, "is_jj": false}]}
+```
+
+`is_git` and `is_jj` say whether the directory holds a `.git` entry or a `.jj`
+directory. `truncated` is `true` when a bound cut the listing short; narrow it
+with `query` or `prefix`. When the runner cannot list, `roots` and `entries`
+are empty and one more key says why:
+
+| Key | When |
+| --- | --- |
+| `"unsupported": true` | The runner's build has no directory listing. Upgrade the runner. |
+| `"unavailable": true` | The runner is offline, the deployment's `RUNNERS` has no route for it, or it did not answer. |
+| `"refused": "<reason>"` | The runner refused `prefix`: `outside_roots`, `not_found`, `not_directory`, `not_canonical`, `invalid_path`, `product_home` or `permission_denied`. |
+
+A runner name the host has not paired answers `404`. A body that is not such
+an object, or is over its bounds, answers `400`.
 
 ### Unpair
 

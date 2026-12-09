@@ -495,9 +495,13 @@ upgrades, discards client-supplied identity headers and passes the verified
 principal and expiry to the home object as call arguments. The home object
 admits only allowlisted principals and closes a socket when its verified
 expiry passes. The host sets no cookie of its own. Objects are reachable
-only through the Worker's bindings. The browser application serves only
-GET/HEAD and the upgrade; CSP, framing, CORS and consent rules are those
-of §2.10. The web static build is an operator-supplied artifact deployed
+only through the Worker's bindings. The browser application serves
+GET/HEAD, the upgrade and the same-Origin writes of chapter 02 §4.5; CSP,
+framing, CORS and consent rules are those of §2.10. An allowlisted
+principal may read the names of directories inside a paired runner's
+consent roots (chapter 02 §4.5). That read reaches no file content, no
+path outside the roots and nothing through a link, and grants no
+workspace: creation still validates the chosen path on the runner. The web static build is an operator-supplied artifact deployed
 with the Worker, never checked into the repository. A preview deployment
 may name one Access service token as a browser principal for a scripted
 client and may stage a runner pin without pairing proof through the admin
