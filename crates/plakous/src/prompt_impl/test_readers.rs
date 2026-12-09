@@ -153,6 +153,8 @@ pub(crate) enum Misbehavior {
     DuplicatesEntries,
     /// The chain drops its last entry.
     DropsEntry,
+    /// Directory listings repeat every name and add one that escapes.
+    MalformedListing,
 }
 
 /// The local reader with one [`Misbehavior`].
@@ -204,7 +206,7 @@ impl InstructionSourceReader for ScriptedReader {
             Misbehavior::DropsEntry => {
                 entries.pop();
             }
-            Misbehavior::Unavailable => {}
+            Misbehavior::Unavailable | Misbehavior::MalformedListing => {}
         }
         Ok(entries)
     }
@@ -224,7 +226,15 @@ impl InstructionSourceReader for ScriptedReader {
         directory: &Path,
     ) -> Result<Option<Vec<OsString>>, SourceReadError> {
         self.available()?;
-        LocalInstructionSourceReader.directory_entries(directory)
+        let entries = LocalInstructionSourceReader.directory_entries(directory)?;
+        Ok(match self.0 {
+            Misbehavior::MalformedListing => entries.map(|mut names| {
+                names.extend(names.clone());
+                names.push(OsString::from("../escape"));
+                names
+            }),
+            _ => entries,
+        })
     }
 
     fn read_file(
