@@ -34,6 +34,20 @@ impl GatewayFixture {
     /// # Panics
     /// The fixture cannot start; it is a test fixture.
     pub fn start_with(paths: &AccountHome, state: &Path, composition: super::Composition) -> Self {
+        Self::start_configured(paths, state, composition, "")
+    }
+
+    /// Serves `paths`' gateway with `tables` appended to its `gateway.toml`,
+    /// such as an `[openai_compat]` table.
+    ///
+    /// # Panics
+    /// The fixture cannot start; it is a test fixture.
+    pub fn start_configured(
+        paths: &AccountHome,
+        state: &Path,
+        composition: super::Composition,
+        tables: &str,
+    ) -> Self {
         paths.ensure_layout().unwrap();
         let base = if cfg!(target_os = "macos") {
             std::path::PathBuf::from("/tmp")
@@ -49,7 +63,7 @@ impl GatewayFixture {
         let config = ServerConfig::parse(
             paths,
             &format!(
-                "socket = {:?}\nstate_root = {:?}\n",
+                "socket = {:?}\nstate_root = {:?}\n{tables}",
                 listener.to_str().unwrap(),
                 state.to_str().unwrap(),
             ),
@@ -61,7 +75,8 @@ impl GatewayFixture {
                 super::accounts::NativeAccounts::open(config.state_root.clone(), paths.clone())?
                     .with_before_refresh(composition.before_refresh);
             let instance = plakous::gateway::server::new_instance().unwrap();
-            let bridge = super::ops::OpsBridge::new(accounts, instance);
+            let bridge = super::ops::OpsBridge::new(accounts, instance)
+                .with_openai_compat(config.openai_compat.is_some());
             let gateway = super::service::Gateway::open_with(
                 &paths,
                 config,

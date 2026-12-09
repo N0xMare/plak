@@ -5,8 +5,8 @@ use std::sync::Arc;
 use plakous::api_key::{ApiKey, CredentialProviderTag};
 use plakous::gateway::custody::CustodySlot;
 use plakous::gateway::custody::{
-    CustodyError, KeyHeaderForm, KeyInjection, KeySource as CustodyKeySource, LocalKey,
-    LocalKeyCustodian, LocalKeyStore, UpstreamPin,
+    CustodyError, IdentityDigest, KeyHeaderForm, KeyInjection, KeySource as CustodyKeySource,
+    LocalKey, LocalKeyCustodian, LocalKeyStore, UpstreamPin,
 };
 use plakous::gateway::server::LocalCustody;
 use plakous::subscriptions::{NativeSubscriptions, SubscriptionPaths};
@@ -35,20 +35,46 @@ struct CustodiedKeyKind {
     pins: &'static [UpstreamPin],
 }
 
+/// The account of the operator's compatible Chat endpoint. It has no named
+/// variant.
+pub(crate) const OPENAI_COMPAT: &str = "openai-compat";
+/// The one credential header a compatible Chat relay names.
+const OPENAI_COMPAT_HEADERS: &[&str] = &["authorization"];
+
 /// API-key custody over `home`'s key files and environment, for gateway
-/// process `instance`.
+/// process `instance`. `openai_compat`, when `gateway.toml` names one,
+/// custodies the `openai-compat` account on that endpoint's exact POST URL.
 pub(crate) fn local_custody(
     home: &AccountHome,
     instance: plakous::gateway::protocol::UuidText,
     state_root: &std::path::Path,
+    openai_compat: Option<&plakous::openai_compat::Endpoint>,
     extension: Option<&dyn CustodyExtension>,
 ) -> LocalCustody {
     let store = Arc::new(HomeKeyStore { home: home.clone() });
-    let custodian: Arc<dyn plakous::gateway::custody::CredentialCustodian> =
-        Arc::new(LocalKeyCustodian::new(store, injection_for));
+    let custodian: Arc<dyn plakous::gateway::custody::CredentialCustodian> = Arc::new(
+        LocalKeyCustodian::new(Arc::clone(&store) as _, injection_for),
+    );
     let mut custody = LocalCustody::new(instance);
     for kind in custodied_key_kinds() {
         custody = custody.with_kind(kind.name, Arc::clone(&custodian), kind.pins);
+    }
+    if let Some(endpoint) = openai_compat {
+        // The bearer is optional: a local server often takes none. The key
+        // and the endpoint both bind the account fence, so a request prepared
+        // for one endpoint or key is never sent to another.
+        let binding = endpoint.pin_binding();
+        let scope = IdentityDigest::derive(b"plak.configured-chat-key.v1", &[binding.as_bytes()]);
+        let custodian = LocalKeyCustodian::new(store, openai_compat_injection)
+            .with_key_binding_scope(scope)
+            .with_optional_key();
+        custody = custody.with_exact_post(
+            OPENAI_COMPAT,
+            Arc::new(custodian),
+            endpoint.request_url(),
+            binding,
+            OPENAI_COMPAT_HEADERS,
+        );
     }
     if let Some(extension) = extension {
         custody = extension.register(custody);
@@ -60,9 +86,11 @@ pub(crate) fn local_custody(
 /// than the account bridge.
 pub(crate) fn custodied(
     account: &GatewayAccount,
+    openai_compat: bool,
     extension: Option<&dyn CustodyExtension>,
 ) -> bool {
     extension.is_some_and(|extension| extension.custodies(account))
+        || (openai_compat && account.as_str() == OPENAI_COMPAT)
         || custodied_api_key(account)
         || subscription_enabled(account.kind())
 }
@@ -105,6 +133,14 @@ fn injection_for(kind: &str) -> Option<KeyInjection> {
         } else {
             KeyHeaderForm::Raw
         },
+    })
+}
+
+fn openai_compat_injection(kind: &str) -> Option<KeyInjection> {
+    (kind == OPENAI_COMPAT).then_some(KeyInjection {
+        provider: CredentialProviderTag::OpenAiCompat,
+        header: OPENAI_COMPAT_HEADERS[0],
+        form: KeyHeaderForm::Bearer,
     })
 }
 

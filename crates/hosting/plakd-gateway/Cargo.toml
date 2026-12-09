@@ -22,7 +22,7 @@ neutral = false
 # relay server core. No runner, Code Mode engine, session store or agent tree.
 plakous = { workspace = true, features = [
     "anthropic", "auth", "claude", "codex", "external-agents", "gateway", "grok", "openai",
-    "openrouter", "xai",
+    "openai-compat", "openrouter", "xai",
 ] }
 # The allowance answer serializes the host's Usage view.
 plakd-wire-types.workspace = true

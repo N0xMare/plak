@@ -87,12 +87,9 @@ pub fn serve(home: &AccountHome, composition: Composition) -> std::result::Resul
     // even when the shared home's config.toml names this one.
     let accounts = accounts::NativeAccounts::open(config.state_root.clone(), home.clone())?
         .with_before_refresh(composition.before_refresh);
-    let gateway = service::Gateway::open_with(
-        home,
-        config,
-        Box::new(ops::OpsBridge::new(accounts, fresh_instance()?)),
-        composition.custody,
-    )?;
+    let bridge = ops::OpsBridge::new(accounts, fresh_instance()?)
+        .with_openai_compat(config.openai_compat.is_some());
+    let gateway = service::Gateway::open_with(home, config, Box::new(bridge), composition.custody)?;
     gateway.serve_foreground()
 }
 

@@ -25,6 +25,16 @@ pub struct ServerConfig {
     pub max_inflight_per_caller: u32,
     pub max_request_body_bytes: u64,
     pub allow_non_tailnet: bool,
+    /// The one compatible Chat endpoint the `openai-compat` account relays
+    /// to, when `[openai_compat]` names one.
+    pub openai_compat: Option<plakous::openai_compat::Endpoint>,
+}
+
+/// `[openai_compat]`: the operator's compatible Chat server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenAiCompatFile {
+    base_url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +48,7 @@ struct File {
     max_inflight_per_caller: Option<u32>,
     max_request_body_bytes: Option<u64>,
     allow_non_tailnet: Option<bool>,
+    openai_compat: Option<OpenAiCompatFile>,
 }
 
 impl ServerConfig {
@@ -79,6 +90,7 @@ impl ServerConfig {
                 max_inflight_per_caller: None,
                 max_request_body_bytes: None,
                 allow_non_tailnet: None,
+                openai_compat: None,
             }
         } else {
             toml::from_str(text).map_err(|error| format!("gateway.toml: {error}"))?
@@ -127,6 +139,13 @@ impl ServerConfig {
         let max_request_body_bytes = file
             .max_request_body_bytes
             .unwrap_or(plakous::gateway::server::DEFAULT_MAX_REQUEST_BODY_BYTES as u64);
+        let openai_compat = file
+            .openai_compat
+            .map(|table| {
+                plakous::openai_compat::Endpoint::parse(&table.base_url)
+                    .map_err(|error| format!("openai_compat.{error}"))
+            })
+            .transpose()?;
         Ok(Self {
             socket,
             listen_tcp,
@@ -136,6 +155,7 @@ impl ServerConfig {
             max_inflight_per_caller,
             max_request_body_bytes,
             allow_non_tailnet,
+            openai_compat,
         })
     }
 
@@ -191,6 +211,12 @@ fn render(config: &ServerConfig) -> String {
         config.max_request_body_bytes,
         config.allow_non_tailnet,
     ));
+    if let Some(endpoint) = &config.openai_compat {
+        // The pinned POST URL is the base URL plus the one resource.
+        let url = endpoint.request_url();
+        let base = url.strip_suffix("/chat/completions").unwrap_or(&url);
+        body.push_str(&format!("\n[openai_compat]\nbase_url = \"{base}\"\n"));
+    }
     body
 }
 
@@ -233,6 +259,61 @@ pub fn audit_failures_path(home: &dyn SecretHome) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openai_compat_names_one_exact_endpoint_and_refuses_public_cleartext() -> Result<(), String> {
+        let load = |table: &str| {
+            ServerConfig::parse_with_socket(
+                &format!("state_root = '/state'\n{table}"),
+                PathBuf::from("/gateway.sock"),
+            )
+        };
+        assert_eq!(load("")?.openai_compat, None);
+        for (base, pinned) in [
+            (
+                "http://127.0.0.1:8080/v1",
+                "http://127.0.0.1:8080/v1/chat/completions",
+            ),
+            (
+                "http://192.168.50.3:8080/v1",
+                "http://192.168.50.3:8080/v1/chat/completions",
+            ),
+            (
+                "http://100.101.102.103:8000/v1/",
+                "http://100.101.102.103:8000/v1/chat/completions",
+            ),
+            (
+                "http://[fd7a:115c:a1e0::53]:11434/v1",
+                "http://[fd7a:115c:a1e0::53]:11434/v1/chat/completions",
+            ),
+            (
+                "https://llm.example.test/v1",
+                "https://llm.example.test/v1/chat/completions",
+            ),
+        ] {
+            let config = load(&format!("[openai_compat]\nbase_url = '{base}'\n"))?;
+            let endpoint = config.openai_compat.clone().ok_or("no endpoint")?;
+            assert_eq!(endpoint.request_url(), pinned);
+            // The rendered file names the same pin.
+            assert_eq!(
+                ServerConfig::parse_with_socket(&render(&config), PathBuf::from("/gateway.sock"))?,
+                config
+            );
+        }
+        for refused in [
+            "[openai_compat]\nbase_url = 'http://8.8.8.8:8080/v1'\n",
+            "[openai_compat]\nbase_url = 'http://tars3.lan:8080/v1'\n",
+            "[openai_compat]\nbase_url = 'http://localhost:8080/v1'\n",
+            "[openai_compat]\nbase_url = 'http://[fe80::1]:8080/v1'\n",
+            "[openai_compat]\nbase_url = 'http://169.254.169.254/v1'\n",
+            "[openai_compat]\nbase_url = 'https://user@llm.example.test/v1'\n",
+            "[openai_compat]\nbase_url = 'http://192.168.50.3:8080/v1'\napi_key = 'literal'\n",
+            "[openai_compat]\n",
+        ] {
+            assert!(load(refused).is_err(), "{refused}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn max_inflight_is_capped_by_enabled_listeners() -> Result<(), String> {

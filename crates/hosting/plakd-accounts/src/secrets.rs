@@ -35,13 +35,14 @@ impl std::fmt::Display for ApiKeyWriteError {
 impl std::error::Error for ApiKeyWriteError {}
 
 /// API-key account ids (not OAuth subscription accounts), including the
-/// service keys ([`ServiceKey`]).
+/// service keys ([`ServiceKey`]). `openai-compat` has one optional key: the
+/// bearer the credential gateway sends to its configured endpoint.
 #[must_use]
 pub fn is_api_key_account(account: &str) -> bool {
     ServiceKey::parse(account).is_some()
-        || account.parse::<AccountRef>().is_ok_and(|account| {
-            account.vertical().is_api() && account.vertical() != Vertical::OpenAiCompat
-        })
+        || account
+            .parse::<AccountRef>()
+            .is_ok_and(|account| account.vertical().is_api())
 }
 
 #[must_use]

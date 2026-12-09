@@ -61,6 +61,8 @@ pub(crate) struct OpsBridge {
     app: NativeAccounts,
     attempts: AttemptBook<LiveLogin>,
     instance: UuidText,
+    /// Whether `gateway.toml` names a compatible Chat endpoint.
+    openai_compat: bool,
 }
 
 impl OpsBridge {
@@ -69,7 +71,15 @@ impl OpsBridge {
             app,
             attempts: AttemptBook::new(),
             instance,
+            openai_compat: false,
         }
+    }
+
+    /// Lists the `openai-compat` account, ready with or without a key,
+    /// because the service relays it to its configured endpoint.
+    pub(crate) const fn with_openai_compat(mut self, configured: bool) -> Self {
+        self.openai_compat = configured;
+        self
     }
 
     fn account(text: &GatewayAccount) -> Result<AccountRef, AdminRefusal> {
@@ -96,7 +106,12 @@ impl OpsBridge {
                 (credential_status(status.credential), None)
             } else {
                 let key = key_facts(account.as_str(), self.app.home())?;
+                let compat = account.as_str() == super::custody::OPENAI_COMPAT;
                 let status = match key.source {
+                    // A compatible endpoint is the operator's own: it is
+                    // usable only once configured, and its key is optional.
+                    _ if compat && !self.openai_compat => CredentialStatus::SignedOut,
+                    KeySource::Missing if compat => CredentialStatus::Ready,
                     KeySource::Environment | KeySource::File => CredentialStatus::Ready,
                     KeySource::Missing => CredentialStatus::SignedOut,
                 };
@@ -126,6 +141,10 @@ impl OpsBridge {
             .map_err(|_| AdminRefusal::Unavailable {})?
             .into_iter()
             .map(|account| account.to_string())
+            .chain(
+                self.openai_compat
+                    .then(|| super::custody::OPENAI_COMPAT.to_owned()),
+            )
             .chain(ServiceKey::ALL.map(|key| key.as_str().to_owned()))
             .map(|account| GatewayAccount::new(account).map_err(|_| AdminRefusal::Unavailable {}))
             .collect()

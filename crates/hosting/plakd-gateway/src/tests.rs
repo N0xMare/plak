@@ -22,6 +22,7 @@ use plakd_accounts::home::{AccountHome, SecretHome as _};
 
 mod adoption;
 pub(crate) mod gateway_seed;
+mod openai_compat;
 mod resume;
 
 pub(crate) fn home() -> (tempfile::TempDir, AccountHome) {
