@@ -247,7 +247,10 @@ const RESPONSES_EXACT_WIRE_ACCOUNTING_REVISION: &str = "responses-exact-wire-acc
 const PROFILE_REVIEWED_AT: u64 = CODEX_PROFILE.reviewed_at_unix;
 const PROFILE_REVIEW_DUE_AT: u64 = CODEX_PROFILE.review_due_at_unix;
 const PROFILE_KILLED: bool = CODEX_PROFILE.killed;
-const USER_AGENT: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
+/// The `User-Agent` of the client identity in effect for this process.
+fn user_agent() -> &'static str {
+    crate::transport::identity::client_identity().user_agent()
+}
 /// Exact native-option namespace for Codex OAuth remote compact.
 const CODEX_NATIVE_COMPACTION_NAMESPACE: &str = "plakous.compaction";
 const MAX_AUTH_BODY_BYTES: usize = 256 * 1024;

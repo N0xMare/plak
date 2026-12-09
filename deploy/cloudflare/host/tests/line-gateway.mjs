@@ -373,6 +373,14 @@ export default {
             if (["xai-api", "codex", "grok"].includes(envelope.account) && selected.store !== false) {
                 return invalid(envelope.account + " storage");
             }
+            if (["codex", "grok"].includes(envelope.account)) {
+                // The Worker names itself Plak, never the library. The envelope
+                // carries header values as base64.
+                const agent = envelope.headers.find(([name]) => name === "user-agent")?.[1];
+                if (!/^plak\/\d+\.\d+\.\d+$/u.test(agent ? atob(agent) : "")) {
+                    return invalid(envelope.account + " client identity");
+                }
+            }
             if (envelope.account === "openai-compat") {
                 // The route holds no bearer: its one credential header is the
                 // custodied entry, and the body is plain Chat Completions.

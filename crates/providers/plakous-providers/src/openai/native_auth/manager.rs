@@ -9,8 +9,8 @@ use super::{
     NativeCodexCatalogWitness, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, PROFILE_KILLED,
     ProfileEndpoints, ResolvedModelDescriptor, SelectedAccount, SubscriptionRequestGate,
     SubscriptionUsageCredentialState, SubscriptionUsageRead, SubscriptionUsageUnavailable,
-    SystemClock, Timestamp, USER_AGENT, execute_bounded, fmt, require_json_media_type,
-    usage_credential_refusal, validate_profile, validate_profile_policy_at,
+    SystemClock, Timestamp, execute_bounded, fmt, require_json_media_type,
+    usage_credential_refusal, user_agent, validate_profile, validate_profile_policy_at,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
@@ -456,7 +456,7 @@ impl CodexSubscriptionCredentialManager {
             headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
             headers.insert(
                 HeaderName::from_static("user-agent"),
-                HeaderValue::from_static(USER_AGENT),
+                HeaderValue::from_static(user_agent()),
             );
             let reply = match execute_bounded(
                 &self.client,
@@ -558,7 +558,7 @@ impl CodexSubscriptionCredentialManager {
         headers.insert(HeaderName::from_static("chatgpt-account-id"), account);
         headers.insert(
             HeaderName::from_static("user-agent"),
-            HeaderValue::from_static(USER_AGENT),
+            HeaderValue::from_static(user_agent()),
         );
         let reply = match execute_bounded(
             &self.client,

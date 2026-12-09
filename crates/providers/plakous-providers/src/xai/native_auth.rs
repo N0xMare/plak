@@ -357,7 +357,10 @@ const REVOCATION_PATH: &str = XAI_OAUTH.revoke_path;
 const JWKS_PATH: &str = XAI_OAUTH.jwks_path;
 const CATALOG_PATH: &str = crate::xai::responses_dialect::SUPERGROK_MODELS_PATH;
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
-const USER_AGENT: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
+/// The `User-Agent` of the client identity in effect for this process.
+fn user_agent() -> &'static str {
+    crate::transport::identity::client_identity().user_agent()
+}
 const COMPATIBILITY_REVIEWED_UNIX: u64 = XAI_PROFILE.reviewed_at_unix;
 const COMPATIBILITY_REVIEW_DUE_UNIX: u64 = XAI_PROFILE.review_due_at_unix;
 const COMPATIBILITY_KILLED: bool = XAI_PROFILE.killed;
@@ -969,7 +972,7 @@ fn now_timestamp() -> Result<Timestamp, XaiNativeAuthError> {
 fn fixed_headers(content_type: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(HEADER_CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(user_agent()));
     headers
 }
 

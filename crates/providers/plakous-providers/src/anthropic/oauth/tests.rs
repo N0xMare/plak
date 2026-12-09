@@ -119,8 +119,6 @@ fn compatibility_envelope_is_pinned_to_claude_code_messages_costume() {
     assert!(!CLAUDE_OAUTH_BASELINE_BETAS.contains("context-1m"));
     assert!(!CLAUDE_OAUTH_BASELINE_BETAS.contains("per-turn-control"));
     assert_eq!(CLAUDE_OAUTH_STAINLESS_PACKAGE_VERSION, "0.128.0");
-    #[cfg(feature = "anthropic-native-auth")]
-    assert!(CLAUDE_OAUTH_USER_AGENT.starts_with("plak/"));
     assert_eq!(
         CLAUDE_OAUTH_MESSAGES_USER_AGENT,
         "claude-cli/2.1.336 (external, cli)"

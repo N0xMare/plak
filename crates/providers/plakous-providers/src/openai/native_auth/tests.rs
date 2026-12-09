@@ -5004,7 +5004,7 @@ async fn device_jwks_userinfo_catalog_and_lite_inference_are_exact() -> TestResu
     assert!(head.contains("authorization: Bearer opaque-access-device\r\n"));
     assert!(head.contains("chatgpt-account-id: account-device\r\n"));
     assert!(head.contains("originator: plak\r\n"));
-    assert!(head.contains(&format!("user-agent: {USER_AGENT}\r\n")));
+    assert!(head.contains(&format!("user-agent: {}\r\n", user_agent())));
     assert!(head.contains("x-openai-internal-codex-responses-lite: true\r\n"));
     assert!(!head.contains("x-codex-beta-features:"));
     assert!(!head.to_ascii_lowercase().contains("x-api-key:"));
@@ -8450,4 +8450,24 @@ async fn attached_catalog_refresh_is_single_attempt_on_transient_status() -> Tes
     assert_eq!(requests.len(), 1);
     assert!(!unexpected);
     Ok(())
+}
+
+#[test]
+fn requests_carry_the_embedders_installed_client_identity() {
+    // The identity is process-wide; the gate runs each test in its own
+    // process, so this install is the first read.
+    let acme = crate::transport::identity::ClientIdentity::new("acme-agent", "9.9.9").unwrap();
+    crate::transport::identity::install_client_identity(acme).unwrap();
+    assert_eq!(
+        base_headers().get("user-agent").unwrap(),
+        "acme-agent/9.9.9"
+    );
+    // The reviewed consent profile's originator is not the client identity.
+    assert_eq!(base_headers().get("originator").unwrap(), CODEX_ORIGINATOR);
+    assert_eq!(
+        crate::transport::identity::install_client_identity(
+            crate::transport::identity::ClientIdentity::new("plak", "9.9.9").unwrap()
+        ),
+        Err(crate::transport::identity::ClientIdentityError::AlreadyInEffect)
+    );
 }

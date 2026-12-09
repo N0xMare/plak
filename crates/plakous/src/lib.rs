@@ -35,6 +35,15 @@
     reason = "facade docs name provider brands and exact feature identifiers"
 )]
 
+/// The embedding product's client identity on subscription provider
+/// requests. An embedder that installs none speaks as `plakous/<version>`.
+#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
+pub mod identity {
+    pub use plakous_providers::transport::identity::{
+        ClientIdentity, ClientIdentityError, client_identity, install_client_identity,
+    };
+}
+
 /// Optional observational exchange hooks. These carry no dispatch authority.
 #[cfg(any(
     feature = "codex",

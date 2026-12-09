@@ -4286,9 +4286,10 @@ normalization. A case-only rename on a case-insensitive filesystem is refused
 as a conflict. Distinct hardlinked entries may be edited independently;
 replacement uses a temporary file and rename, breaking the edited path's link
 to the original inode. For a multi-name parent with at least one changed target,
-preflight creates and removes a private `.plak-alias-*` directory in that
+preflight creates and removes a private alias-probe directory in that
 parent to probe names. An all-Unchanged parent needs no probe or write access.
-Host loss can leave probe directories, like `.plak-mutation-*` staging files;
+Host loss can leave probe directories, like mutation staging files, both
+named with the embedding product's temporary prefix (§12);
 neither is replay authority. After revalidating all preconditions it publishes
 per file, with no rollback once publication starts. A publication failure is
 `RecoveryRequired`; some targets may already have changed. Cancellation before
@@ -6584,6 +6585,19 @@ from the registry cohort or by path from a source checkout (chapter 06 §6.5).
 Narrow component embedders may use the explicit supported `plakous-agent`,
 `plakous-model` (Custom model integration), or `plakous-tools` (Custom tool
 integration) roots.
+
+The library carries no product's name. An embedder names its application
+once and the library derives every product-owned name from it: the home
+variable, the home and state directories the host backend protects, the
+temporary-entry prefix (`ProductPaths`), the subscription store's directory
+(`SubscriptionPaths::for_application`), and the user agent of login,
+refresh, usage, catalog and subscription inference traffic
+(`ClientIdentity`, installed once per process before the first provider
+request). An embedder that names none gets the library's own, `plakous`; the
+library never reads or writes another product's home, state or store. These
+names are live host policy, not descriptor or session identity. A reviewed
+consent profile's pinned facts, wire media types and persisted identifiers
+are not product names and do not follow the application name.
 
 The curated facade exposes stable semantic construction inputs and validated
 outputs: agent construction and verified resume, recover, fork and rebind;

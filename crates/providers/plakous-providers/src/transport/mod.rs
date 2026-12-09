@@ -36,6 +36,7 @@ mod gateway_wire;
     all(feature = "exchange", target_arch = "wasm32")
 ))]
 pub(crate) mod host_http;
+pub mod identity;
 mod limits;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;

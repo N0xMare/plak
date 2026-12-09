@@ -1442,7 +1442,7 @@ async fn device_login_validates_es256_jwks_userinfo_and_exact_wire() -> TestResu
     let requests = peer.requests.lock().await;
     let device = String::from_utf8_lossy(&requests[0]).to_ascii_lowercase();
     assert!(device.starts_with("post /oauth2/device/code http/1.1"));
-    assert!(device.contains("user-agent: plak/"));
+    assert!(device.contains(&format!("user-agent: {}\r\n", user_agent())));
     assert!(device.contains("client_id=b1a00492-073a-47ea-816f-4c329264a828"));
     assert!(!device.contains("opencode/"));
     assert!(!device.contains("grok-build"));
@@ -5136,7 +5136,7 @@ async fn native_subscription_uses_direct_responses_and_retains_grant_to_head() -
     assert!(wire.contains("authorization: bearer subscription-access"));
     assert!(wire.contains("accept: text/event-stream"));
     assert!(wire.contains("content-type: application/json"));
-    assert!(wire.contains("user-agent: plak/"));
+    assert!(wire.contains(&format!("user-agent: {}\r\n", user_agent())));
     assert!(wire.contains("x-xai-token-auth: xai-grok-cli"));
     assert!(wire.contains("x-authenticateresponse: authenticate-response"));
     assert!(wire.contains("x-grok-client-version: 1.0.100"));

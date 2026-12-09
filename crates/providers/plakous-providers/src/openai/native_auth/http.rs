@@ -4,8 +4,8 @@ use super::{
     Arc, CODEX_ORIGINATOR, CancellationToken, Client, Deserialize, EndpointOrigin, ExchangeControl,
     HeaderMap, HeaderName, HeaderValue, Instant, MAX_AUTH_BODY_BYTES, MAX_CATALOG_BODY_BYTES,
     MAX_TOKEN_BYTES, Method, NativeCodexAuthError, Origin, Request, SensitiveBytes, StatusCode,
-    SubscriptionRequestGate, USER_AGENT, Url, Zeroizing, decode_json_bounded,
-    map_oauth_workflow_error, network_failure, sensitive_header_value, urlencoded_form_bytes,
+    SubscriptionRequestGate, Url, Zeroizing, decode_json_bounded, map_oauth_workflow_error,
+    network_failure, sensitive_header_value, urlencoded_form_bytes, user_agent,
     validate_oauth_value,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -289,7 +289,7 @@ pub(super) fn base_headers() -> HeaderMap {
     );
     headers.insert(
         HeaderName::from_static("user-agent"),
-        HeaderValue::from_static(USER_AGENT),
+        HeaderValue::from_static(user_agent()),
     );
     headers
 }

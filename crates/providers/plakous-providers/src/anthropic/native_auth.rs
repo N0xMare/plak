@@ -60,7 +60,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 use crate::anthropic::oauth::{
     CLAUDE_OAUTH_CLIENT_ID, CLAUDE_OAUTH_INFERENCE_SCOPE, CLAUDE_OAUTH_MESSAGES_ORIGIN,
     CLAUDE_OAUTH_MESSAGES_USER_AGENT, CLAUDE_OAUTH_REDIRECT_URI, CLAUDE_OAUTH_TOKEN_ORIGIN,
-    CLAUDE_OAUTH_TOKEN_PATH, CLAUDE_OAUTH_USER_AGENT, ClaudeOAuthTokenGrant, claude_authorize_url,
+    CLAUDE_OAUTH_TOKEN_PATH, ClaudeOAuthTokenGrant, claude_authorize_url,
     claude_oauth_scope_admits_inference, claude_token_code_body, claude_token_refresh_body,
     parse_claude_oauth_authorization_input, parse_claude_oauth_token_grant,
 };
@@ -109,7 +109,10 @@ use refresh::ClaudeRefreshHooks;
 type RefreshForce = crate::auth::oauth_workflow::RefreshForce<CredentialGeneration>;
 
 #[cfg(not(target_arch = "wasm32"))]
-const USER_AGENT: &str = CLAUDE_OAUTH_USER_AGENT;
+/// The `User-Agent` of the client identity in effect for this process.
+fn user_agent() -> &'static str {
+    crate::transport::identity::client_identity().user_agent()
+}
 #[cfg(not(target_arch = "wasm32"))]
 const STORED_VERSION: u32 = 3;
 #[cfg(not(target_arch = "wasm32"))]

@@ -7,7 +7,7 @@ use super::{
     ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesPreflightFuture,
     ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest, ResponsesRequestAuthority,
     ResponsesRevalidationRequest, SUBSCRIPTION_INPUT_TOKEN_OVERHEAD, SensitiveBytes, StorageMode,
-    SubscriptionRequestPermit, USER_AGENT,
+    SubscriptionRequestPermit, user_agent,
 };
 
 /// Immutable native Codex facts supplied to the shared Responses attempt host.
@@ -249,7 +249,7 @@ pub(in crate::openai) fn codex_responses_preflight<'a>(
             },
             ResponsesHeaderBinding::PublicExact {
                 name: HeaderName::from_static("user-agent"),
-                value: USER_AGENT.as_bytes().to_vec(),
+                value: user_agent().as_bytes().to_vec(),
             },
         ];
         for (name, value) in compact_headers {

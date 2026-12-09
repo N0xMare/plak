@@ -3,8 +3,8 @@
 use super::{
     AuthError, CODEX_ORIGINATOR, CredentialFence, CredentialGenerationFingerprint, Digest,
     HeaderMap, HeaderName, HeaderValue, NativeCodexPreflightRequest, OpenAiTarget,
-    ReadyCredentialLease, ResponsesPhysicalRequestBinding, StoredCredential, USER_AGENT, fmt,
-    sensitive_header_value,
+    ReadyCredentialLease, ResponsesPhysicalRequestBinding, StoredCredential, fmt,
+    sensitive_header_value, user_agent,
 };
 use crate::auth::custody::CredentialField;
 
@@ -159,7 +159,7 @@ impl NativeCodexAuthorization {
         );
         headers.insert(
             HeaderName::from_static("user-agent"),
-            HeaderValue::from_static(USER_AGENT),
+            HeaderValue::from_static(user_agent()),
         );
         self.headers_consumed = true;
         Ok(())

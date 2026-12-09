@@ -315,10 +315,6 @@ pub fn claude_oauth_request_max_tokens(model: &str) -> Option<u32> {
 /// Observed Claude Code second system block (gateway identity).
 pub const CLAUDE_OAUTH_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 
-/// Plak User-Agent used by OAuth token exchange and non-inference traffic.
-#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
-pub(in crate::anthropic) const CLAUDE_OAUTH_USER_AGENT: &str =
-    concat!("plak/", env!("CARGO_PKG_VERSION"));
 /// Claude Code 2.1.336 Messages `User-Agent` (edge costume, not token exchange).
 pub const CLAUDE_OAUTH_MESSAGES_USER_AGENT: &str = "claude-cli/2.1.336 (external, cli)";
 /// Stainless `x-stainless-lang` observed on Claude Code 2.1.270 Messages.

@@ -79,7 +79,7 @@ async fn codex_search_posts_the_search_body_under_the_codex_costume_and_one_perm
     assert!(head.contains("authorization: Bearer opaque-seeded-access\r\n"));
     assert!(head.contains("chatgpt-account-id: account-search\r\n"));
     assert!(head.contains("originator: plak\r\n"));
-    assert!(head.contains(&format!("user-agent: {USER_AGENT}\r\n")));
+    assert!(head.contains(&format!("user-agent: {}\r\n", user_agent())));
     assert!(head.contains("accept: application/json\r\n"));
     assert!(!head.contains("x-openai-internal-codex-responses-lite"));
     assert_eq!(body["model"], MODEL);

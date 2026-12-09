@@ -34,8 +34,8 @@ use super::{
     ResponsesHeaderBinding, ResponsesPreflightFuture, ResponsesPreflightRequest,
     ResponsesPreparedPhysicalRequest, ResponsesRevalidationRequest,
     SUBSCRIPTION_INPUT_TOKEN_OVERHEAD, SUPERGROK_CLIENT_COMPATIBILITY_VERSION, SensitiveBytes,
-    SubscriptionRequestPermit, USER_AGENT, XAI_TOKEN_AUTH_VALUE, XaiDialect, XaiResolvedModel, fmt,
-    insert_subscription_inference_headers,
+    SubscriptionRequestPermit, XAI_TOKEN_AUTH_VALUE, XaiDialect, XaiResolvedModel, fmt,
+    insert_subscription_inference_headers, user_agent,
 };
 
 /// Immutable native SuperGrok construction data used by shared preflight.
@@ -173,7 +173,7 @@ pub(in crate::xai) fn supergrok_responses_preflight<'a>(
                 .authorization()
                 .ok_or(ResponsesDispatchRejection::Authentication)?,
         );
-        headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(USER_AGENT));
+        headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(user_agent()));
         insert_subscription_inference_headers(&mut headers);
         let conv_id = request
             .authority()
@@ -230,7 +230,7 @@ pub(in crate::xai) fn supergrok_responses_preflight<'a>(
             },
             ResponsesHeaderBinding::PublicExact {
                 name: HEADER_USER_AGENT,
-                value: USER_AGENT.as_bytes().to_vec(),
+                value: user_agent().as_bytes().to_vec(),
             },
         ];
         if let Some(ref conv_id) = conv_id {
@@ -315,7 +315,7 @@ pub(in crate::xai) async fn supergrok_side_request(
             .authorization()
             .ok_or("SuperGrok grant is not a header value")?,
     );
-    headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(user_agent()));
     insert_subscription_inference_headers(&mut headers);
     let wire = Request::new(
         origin,

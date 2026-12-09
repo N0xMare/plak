@@ -197,7 +197,7 @@ async fn supergrok_x_search_carries_the_oauth_costume_under_one_authorized_permi
             "x-grok-client-version: {}",
             SUPERGROK_CLIENT_COMPATIBILITY_VERSION.to_ascii_lowercase()
         ),
-        format!("user-agent: {}", USER_AGENT.to_ascii_lowercase()),
+        format!("user-agent: {}", user_agent().to_ascii_lowercase()),
     ] {
         assert!(head.contains(&header), "{header} missing from {head}");
     }

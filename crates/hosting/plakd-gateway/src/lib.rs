@@ -79,8 +79,21 @@ pub struct Composition {
     pub before_refresh: Option<Box<dyn FnMut() + Send>>,
 }
 
+/// Names this process Plak to the providers: `plak/<version>`, the user agent
+/// every existing login was made and is refreshed under.
+///
+/// # Errors
+/// Another identity is already in effect for this process.
+pub fn install_client_identity() -> std::result::Result<(), String> {
+    use plakous::identity::ClientIdentity;
+    let identity = ClientIdentity::at_library_version(plakd_accounts::APPLICATION)
+        .map_err(|error| error.to_string())?;
+    plakous::identity::install_client_identity(identity).map_err(|error| error.to_string())
+}
+
 /// Runs `gateway serve` until a signal or an admin drain.
 pub fn serve(home: &AccountHome, composition: Composition) -> std::result::Result<(), String> {
+    install_client_identity()?;
     let config = ServerConfig::load(home)?;
     ServerConfig::require_host_state_root(&config.state_root)?;
     // The service is the store's custodian: it never relays to a gateway,

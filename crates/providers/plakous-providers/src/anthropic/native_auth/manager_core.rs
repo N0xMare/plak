@@ -7,8 +7,8 @@ use super::{
     Duration, ExchangeControl, HEADER_ACCEPT, HEADER_CONTENT_TYPE, HEADER_USER_AGENT, HeaderMap,
     HeaderValue, Instant, MAX_CLAUDE_SUBSCRIPTION_USAGE_BODY_BYTES, MAX_TOKEN_BYTES, Method,
     Origin, PrivateCredentialStore, REQUEST_TIMEOUT, Request, SensitiveBytes, StatusCode,
-    StoredTokens, USER_AGENT, Zeroizing, credential_record_from_grant, network_failure,
-    remaining_until,
+    StoredTokens, Zeroizing, credential_record_from_grant, network_failure, remaining_until,
+    user_agent,
 };
 use super::{ClaudeNativeAuthError, ManagerCore, validate_acceptance};
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,7 +134,7 @@ impl ManagerCore {
             HeaderValue::from_static("application/json"),
         );
         headers.insert(HEADER_ACCEPT, HeaderValue::from_static("application/json"));
-        headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(USER_AGENT));
+        headers.insert(HEADER_USER_AGENT, HeaderValue::from_static(user_agent()));
         Request::new(
             Origin::parse(&self.token_origin)?,
             Method::POST,

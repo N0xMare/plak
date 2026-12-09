@@ -28,3 +28,15 @@ mod tree;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use admission::install_panic_hook;
+
+/// Names the isolate Plak to the providers before any object builds a
+/// request: `plak/<version>`, the user agent the gateway's logins carry.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+fn name_client_identity() {
+    // The module starts once per isolate, before any other identity can be
+    // in effect, so the install cannot be refused.
+    if let Ok(identity) = plakous::identity::ClientIdentity::at_library_version("plak") {
+        let _ = plakous::identity::install_client_identity(identity);
+    }
+}

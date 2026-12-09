@@ -1551,7 +1551,8 @@ its own first-party client. The law is narrow and it is stated once:
   route -- headers, attribution, and the provider's own leading system
   blocks.
 - **Login and token exchange retain the project's truthful identity** on
-  every vertical, with a `plak/<version>` user agent.
+  every vertical, with a `plak/<version>` user agent: the gateway and the
+  host install Plak's client identity at start (chapter 01 §12).
 - A costume is never permission. It is observational compatibility, it
   carries no endorsement claim, it expires on unreviewed drift rather than
   drifting silently, and its kill switch disables the whole route rather
