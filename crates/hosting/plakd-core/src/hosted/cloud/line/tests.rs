@@ -764,6 +764,51 @@ fn the_seed_commitment_is_stable_across_builds_and_transfer() {
     assert_ne!(received.line_seed_digest(line, moved).unwrap(), digest);
 }
 
+#[test]
+fn an_export_carrying_provider_replay_survives_transfer() {
+    use plakous::model::{
+        Actor, ContentBlock, ConversationItem, DataClassification, HistorySegmentKind, OpaqueBlock,
+        OpaqueFallback, ProtocolId, Provenance, ReplayEnvelope, ReplayKindId, ReplayScope,
+    };
+    let (history, line, source) = seed_fixture().unwrap();
+    let replay = ReplayEnvelope::new(
+        ProtocolId::new("test.protocol").unwrap(),
+        None,
+        ReplayScope::Protocol,
+        ReplayKindId::new("test.replay").unwrap(),
+        1,
+        DataClassification::Public,
+        serde_json::value::RawValue::from_string(r#"{"encrypted":"opaque"}"#.to_owned()).unwrap(),
+    )
+    .unwrap();
+    let opaque = ConversationItem::new(
+        "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        Actor::Assistant,
+        vec![ContentBlock::Opaque(
+            OpaqueBlock::new(
+                replay,
+                OpaqueFallback::SemanticSummary("summary".to_owned()),
+            )
+            .unwrap(),
+        )],
+        Provenance::ModelOutput,
+    )
+    .unwrap();
+    let mut exported = LineHistory::from_portable(&history).unwrap();
+    exported
+        .segments
+        .push(HistorySegment::new(HistorySegmentKind::ReasoningReplay, vec![opaque]).unwrap());
+    let sent = ExportReply::Export(Box::new(LineExport {
+        line: NodeLineId::parse(&line.to_string()).unwrap(),
+        head: source.to_string(),
+        history: exported,
+        history_digest: "00".repeat(32),
+    }));
+    let received: ExportReply =
+        serde_json::from_slice(&serde_json::to_vec(&sent).unwrap()).unwrap();
+    assert_eq!(received, sent);
+}
+
 fn line_id_genesis() -> SessionLocator {
     let operation = SessionOperationId::new(OPERATION).unwrap();
     AgentSessions::genesis_locator_for(&operation).unwrap()

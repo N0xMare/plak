@@ -367,7 +367,7 @@ export const line = {
         // A seeded line admits only the recorded source line, head and history.
         const { state: closed } = await probe();
         const exported = JSON.parse(await stub().exportHistory(closed.head));
-        const seed = { source_line: id, source_head: closed.head, history_digest: exported.history_digest };
+        const seed = { source_line: id, source_head: closed.head, history_digest: exported.export.history_digest };
         const forkOperation = "tree:t1:fork:create";
         const forkId = line_for_operation(forkOperation);
         const fork = () => env.LINE.getByName("line:" + forkId);

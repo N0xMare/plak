@@ -1006,9 +1006,11 @@ impl LineExport {
     }
 }
 
-/// A source line's answer to an export request.
+/// A source line's answer to an export request. Externally tagged: an
+/// internally tagged enum buffers its content, and that buffer cannot hold
+/// the raw provider replay payloads a history carries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ExportReply {
     /// The exact export.
     Export(Box<LineExport>),
