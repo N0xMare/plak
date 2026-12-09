@@ -814,8 +814,11 @@ attachment loss accounting.
   `one_in_flight`. Tree objects publish directory rows to Home as
   latest-wins projections fenced by tree revision; a missing row is a
   tombstone whose revision still fences delayed updates. Rows report
-  `environment: host` and never `hosted_elsewhere`. Directory reads never
-  open a tree or a line.
+  `environment: host` and never `hosted_elsewhere`. A row is `resident`
+  unless its session is archived: Home holds every session it lists, and an
+  attach wakes nothing. A row names the profile its session runs as; a
+  session created with the default profile names the profile that default
+  was, when it was a named one. Directory reads never open a tree or a line.
 - **Creation.** `new_session {runner, workspace, profile?, request_id}` is
   idempotent on `request_id`. Home reserves one tree per creation request
   and answers `created` only after the new tree's committed genesis receipt;

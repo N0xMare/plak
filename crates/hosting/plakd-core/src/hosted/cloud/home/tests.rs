@@ -270,6 +270,88 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
 }
 
 #[test]
+fn a_session_of_the_default_profile_is_listed_under_that_profile() {
+    use super::super::tree::TreeRequest;
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let identity = identity("browser");
+    let request = |id: &str, profile: Option<&str>| NewSession {
+        request_id: id.into(),
+        runner: RunnerLabel {
+            name: "remote".into(),
+            runner_id: pin().machine,
+        },
+        workspace: "/work".into(),
+        profile: profile.map(str::to_owned),
+    };
+    // The default is the named `main`; `other` binds something else.
+    let mut named = settings(&["browser"]);
+    let mut main = named.default_profile.clone();
+    main.display_name = Some("Main".into());
+    named.profiles.insert("main".into(), main);
+    let mut other = named.default_profile.clone();
+    other.working_set = vec!["coder".into()];
+    named.profiles.insert("other".into(), other);
+    let row = |tree: &str, revision, profile: Option<&str>| DirectoryProjection {
+        proto: 1,
+        stream: Stream {
+            src: format!("tree:{tree}"),
+            dst: "home".into(),
+        },
+        revision,
+        body: Some(json!({"session": tree, "profile": profile})),
+    };
+    let listed = |tx: &HomeTransaction<'_, NativeTransaction<'_>>| -> Result<Vec<_>> {
+        Ok(tx
+            .directory()?
+            .into_iter()
+            .map(|row| {
+                let body = row.body.unwrap();
+                (body["session"].clone(), body["profile"].clone())
+            })
+            .collect())
+    };
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &named)?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        // Home passes the tree the profile the session runs as.
+        for (id, tree, profile, expected) in [
+            (REQUEST, TREE, None, "main"),
+            (STOP, OTHER_TREE, Some("other"), "other"),
+        ] {
+            tx.new_session(&identity, &request(id, profile), tree, tree, 0)?;
+            let envelope = tx.protocol().pending(&format!("tree:{tree}"), 1)?.remove(0);
+            let TreeRequest::CreateTree(create) = serde_json::from_value(envelope.body)? else {
+                panic!("expected a create");
+            };
+            assert_eq!(create.profile.name.as_deref(), Some(expected));
+        }
+        // A tree created before that recorded no name for the default.
+        // Home names it from the settings revision its creation pinned.
+        tx.project_directory(&row(TREE, 1, None))?;
+        tx.project_directory(&row(OTHER_TREE, 1, Some("other")))?;
+        // A tree Home has no creation record of stays unnamed.
+        tx.project_directory(&row(SESSION, 1, None))?;
+        let expected = vec![
+            (json!(TREE), json!("main")),
+            (json!(OTHER_TREE), json!("other")),
+            (json!(SESSION), json!(null)),
+        ];
+        assert_eq!(listed(&tx)?, expected);
+        // A later default does not rename a session that froze the old one.
+        let mut changed = named.clone();
+        changed.default_profile.working_set = vec!["coder".into()];
+        tx.put_settings(1, &changed)?;
+        assert_eq!(listed(&tx)?, expected);
+        Ok(())
+    });
+}
+
+#[test]
 fn terminal_creation_refusals_settle_and_replay() {
     use crate::orchestration::protocol::TopologyErrorCode;
 

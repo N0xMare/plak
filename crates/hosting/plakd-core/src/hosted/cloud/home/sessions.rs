@@ -10,6 +10,7 @@ use super::super::tree::{
 };
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
+use crate::hosted::line_settings::default_profile_name;
 use crate::{hosted::sessions::RunnerDisplay, orchestration::protocol::TopologyErrorCode};
 
 /// Placement selected for a new hosted session. W15 translates wire requests
@@ -355,7 +356,12 @@ impl<S: Sql> HomeTransaction<'_, S> {
                         settings_revision: settings.revision,
                         runner,
                         profile: TreeProfile {
-                            name: request.profile.clone(),
+                            // The directory row shows the profile the
+                            // session runs as, so the default is named.
+                            name: request
+                                .profile
+                                .clone()
+                                .or_else(|| default_profile_name(&document).map(str::to_owned)),
                             epoch,
                             composition,
                         },

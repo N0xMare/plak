@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 use super::{answer, text};
 use crate::hosted::cloud::home::{DirectoryProjection, RunnerPin};
+use crate::hosted::line_settings::default_profile_name;
 use crate::hosted::sessions::RunnerDisplay;
 
 const ROW_LIMIT: usize = 256;
@@ -102,7 +103,14 @@ fn rows(projections: Vec<DirectoryProjection>, read: &DirectoryRead) -> Vec<Sess
                 differences: Vec::new(),
                 created_at: row.created_at / 1000,
                 updated_at,
-                residency: SessionResidency::Dormant,
+                // Home holds every session it lists: an attach renders the
+                // tree's committed viewport and wakes nothing. Only an
+                // archived session, which runs nothing, is released.
+                residency: if row.archived {
+                    SessionResidency::Dormant
+                } else {
+                    SessionResidency::Resident
+                },
                 activity: if row.busy.unwrap_or(row.status == NodeStatus::Running) {
                     SessionActivity::Busy
                 } else if row.status == NodeStatus::Interrupted {
@@ -191,6 +199,7 @@ fn build_profiles(settings: Option<&HostedSettings>) -> ProfilesView {
     };
     let mut rows = Vec::new();
     let mut current = None;
+    let default = default_profile_name(settings);
     for (id, profile) in &settings.profiles {
         let Some(root_name) = profile.root.as_deref() else {
             continue;
@@ -203,7 +212,7 @@ fn build_profiles(settings: Option<&HostedSettings>) -> ProfilesView {
             .iter()
             .filter_map(|name| build_role(name, settings))
             .collect();
-        if current.is_none() && profile == &settings.default_profile {
+        if default == Some(id.as_str()) {
             current = Some(id.clone());
         }
         rows.push(ProfileRow {
@@ -408,12 +417,46 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_session_is_resident_unless_archived_and_names_its_profile() {
+        let mut named = row("named", 3000, false);
+        named.body.as_mut().unwrap()["profile"] = json!("coder");
+        let listed: Value = serde_json::from_str(
+            &list(
+                7,
+                vec![row("live", 1000, false), row("archived", 2000, true), named],
+                &DirectoryRead {
+                    runner: None,
+                    workspace: None,
+                    include_archived: true,
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let rows = listed["outcome"]["ok"]["rows"].as_array().unwrap();
+        let facts: Vec<_> = rows
+            .iter()
+            .map(|row| (&row["session"], &row["residency"], row.get("profile")))
+            .collect();
+        // An attach to a listed session wakes nothing, so a client need not
+        // ask before it opens one; an archived session runs nothing.
+        assert_eq!(
+            facts,
+            [
+                (&json!("named"), &json!("resident"), Some(&json!("coder"))),
+                (&json!("archived"), &json!("dormant"), None),
+                (&json!("live"), &json!("resident"), None),
+            ]
+        );
+    }
+
+    #[test]
     fn options_projects_paired_runners_profiles_and_validates_workspaces() {
         let settings: HostedSettings = serde_json::from_value(json!({
             "revision": 1,
             "default_profile": {"root": "coder", "working_set": ["helper"]},
             "profiles": {
-                "coder": {"root": "coder", "working_set": ["helper"]},
+                "coder": {"root": "coder", "working_set": ["helper"], "display_name": "Coder"},
                 "claude": {"root": "claude", "working_set": []}
             },
             "templates": {
@@ -495,6 +538,7 @@ mod tests {
             valid["outcome"]["ok"]["options"]["runners"][0]["recent_workspaces"][0]["path"],
             "/work"
         );
+        // The default is the profile with its binding, whatever it is called.
         assert_eq!(
             valid["outcome"]["ok"]["options"]["profiles"]["current"],
             "coder"

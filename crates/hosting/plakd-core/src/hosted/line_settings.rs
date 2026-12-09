@@ -131,6 +131,23 @@ pub struct ResolvedProfile<'a> {
     pub root_composition: Option<CompositionSelection>,
 }
 
+/// The named profile the default profile is: the first, by name, with the
+/// default's root, working set and root composition. `None` when the default
+/// is no named profile. Presentation fields do not decide it.
+#[must_use]
+pub fn default_profile_name(settings: &HostedSettings) -> Option<&str> {
+    let default = &settings.default_profile;
+    settings
+        .profiles
+        .iter()
+        .find(|(_, profile)| {
+            profile.root == default.root
+                && profile.working_set == default.working_set
+                && profile.root_composition == default.root_composition
+        })
+        .map(|(name, _)| name.as_str())
+}
+
 /// Look up the default profile or one exact named profile. Profile aliases
 /// and filesystem precedence have already been handled by the native export.
 ///

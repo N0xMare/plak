@@ -45,7 +45,9 @@ const template = (description, spawns) => ({
 });
 
 export const SETTINGS = {
-    revision: 1, default_profile: { root: "coder", working_set: ["helper"] }, profiles: {},
+    // The default profile is the named `main`.
+    revision: 1, default_profile: { root: "coder", working_set: ["helper"] },
+    profiles: { main: { root: "coder", working_set: ["helper"], display_name: "Main" } },
     templates: { coder: template("Root coder", ["helper"]), helper: template("Answers one question", []) },
     prompts: { variant: "parity" }, principals: [browser().principal], subagents: true, max_model_rounds: 16,
     compaction_enabled: false,
@@ -756,6 +758,13 @@ export const e2e = {
         again.req(1, { op: "attach", node });
         check((await again.read(frame => frame.id === 1, "reattach")).outcome.ok?.answer === "attached", "reattached");
         await again.read(hasText("echo hello there"), "reconnected transcript");
+        // The session was created with no profile named. Its row names the
+        // default's profile and is resident: a client opens it without a wake.
+        again.req(2, { op: "list_sessions" });
+        const listed = (await again.read(frame => frame.id === 2, "directory")).outcome.ok?.rows
+            ?.find(row => row.session === created.session);
+        check(listed?.profile === "main" && listed.residency === "resident",
+            "a listed session names its profile and is resident", listed);
         again.socket.close(1000);
         console.log("e2e: reconnected");
 
