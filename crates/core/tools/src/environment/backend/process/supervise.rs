@@ -101,6 +101,17 @@ pub(super) fn supervision_sleep(elapsed: Duration, remaining: Duration) -> Durat
     supervision_poll_interval(elapsed).min(remaining)
 }
 
+/// How long a host literal process may run: the environment's execution
+/// limit, cut to what remains of the caller's budget when it set one.
+fn execution_timeout(limit: Duration, budget: Option<plakous_model::Timestamp>) -> Duration {
+    let Some(budget) = budget else {
+        return limit;
+    };
+    let deadline = Duration::new(budget.seconds(), budget.nanoseconds());
+    let now = Duration::from_millis(plakous_model::now_unix_millis());
+    limit.min(deadline.saturating_sub(now))
+}
+
 pub(super) fn sleep_until_next_poll(started: Instant, deadline: Instant) {
     std::thread::sleep(supervision_sleep(
         started.elapsed(),
@@ -237,6 +248,7 @@ pub(super) fn supervise_host_process(
     dropped: &AtomicBool,
 ) -> Result<LiteralProcessResult, ExecutionBackendError> {
     let started = Instant::now();
+    let timeout = execution_timeout(limits.execution_duration(), control.budget());
     let mut command = Command::new(program);
     command.args(request.request.arguments());
     command
@@ -417,7 +429,7 @@ pub(super) fn supervise_host_process(
         if output_io_failed.load(Ordering::Acquire) {
             break HostProcessStop::Io;
         }
-        if started.elapsed() >= limits.execution_duration() {
+        if started.elapsed() >= timeout {
             break HostProcessStop::TimedOut;
         }
         // The leader stays unreaped, pinning the PGID, until cleanup has

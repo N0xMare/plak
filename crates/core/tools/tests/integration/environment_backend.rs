@@ -2608,6 +2608,64 @@ async fn host_cancel_and_future_drop_join_the_owned_process_group() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
+-> Result<(), TestError> {
+    let workspace = tempfile::tempdir()?;
+    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let execution_limit = Duration::from_secs(30);
+    let environment = ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(run_id(29)?),
+        workspace.path(),
+        ".",
+        ExecutionEnvironmentConfig::new(
+            ExecutionEnvironmentLimits::new(
+                128,
+                128,
+                256,
+                128,
+                execution_limit,
+                Duration::from_millis(200),
+            )?,
+            [],
+            [],
+        )?,
+    )?;
+    let budget = plakous_model::now_unix_millis() + 500;
+    let started = Instant::now();
+    let timed_out = environment
+        .execute_literal_process(
+            LiteralProcessRequest::new(
+                shell,
+                [
+                    String::from("-c"),
+                    String::from("sleep 30 & child=$!; printf '%s' \"$child\" > child.pid; wait"),
+                ],
+                ".",
+                [],
+                LiteralProcessIntent::default(),
+            )?,
+            control().with_budget(plakous_model::Timestamp::new(
+                budget / 1000,
+                u32::try_from(budget % 1000)? * 1_000_000,
+            )?),
+        )
+        .await;
+    let elapsed = started.elapsed();
+    assert_eq!(
+        timed_out.err().map(|error| error.kind()),
+        Some(ExecutionBackendErrorKind::TimedOut)
+    );
+    assert!(
+        elapsed < execution_limit / 3,
+        "the budget, not the execution limit, ended the process: {elapsed:?}"
+    );
+    // The group was terminated and joined: the backgrounded child is gone.
+    let child_pid = wait_for_pid_file(&workspace.path().join("child.pid")).await?;
+    assert!(wait_for_process_exit(child_pid).await);
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_future_drop_is_bounded_with_a_detached_continuous_writer() -> Result<(), TestError> {
