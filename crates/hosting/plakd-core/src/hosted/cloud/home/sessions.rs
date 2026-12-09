@@ -1,12 +1,13 @@
 mod profile;
 
-use plakd_wire_types::wire::RunnerLabel;
+use plakd_wire_types::wire::{AccountChoice, CreationModel, RunnerLabel};
 use serde::{Deserialize, Serialize};
 
 use super::super::sql::Bind::{I64, Text, U64};
 use super::super::sql::Sql;
 use super::super::tree::{
-    ControlReply, CreateTree, CreateTreeReceipt, TopologyReply, TreeProfile, TreeRequest,
+    ControlReply, CreateTree, CreateTreeReceipt, ForkSource, HistorySeed, TopologyReply,
+    TreeProfile, TreeRequest,
 };
 use super::super::{Acknowledgement, Error, Expectations, Receipt, Result, Settlement};
 use super::{HomeTransaction, IngressIdentity};
@@ -26,6 +27,16 @@ pub struct NewSession {
     pub workspace: String,
     /// Exact profile name, or the default.
     pub profile: Option<String>,
+    /// Root template in place of the default profile's root; the default
+    /// profile's working set still applies. Not combined with `profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Root-only account and model. Not combined with `profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<CreationModel>,
+    /// One account per provider kind, for every template of that kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountChoice>,
 }
 
 impl NewSession {
@@ -33,6 +44,7 @@ impl NewSession {
     #[must_use]
     pub fn valid(&self) -> bool {
         self.placement().is_some()
+            && (self.profile.is_none() || (self.template.is_none() && self.model.is_none()))
     }
 
     fn placement(&self) -> Option<RunnerDisplay> {
@@ -44,6 +56,39 @@ impl NewSession {
         };
         (request_uuid(&self.request_id) && runner.name != "local" && runner.validate().is_ok())
             .then_some(runner)
+    }
+}
+
+/// A fork of an idle session into a new one. The host reads `source` from
+/// the source Tree and `history_digest` from its root line's export; a
+/// client supplies only the ids and the optional account.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkSession {
+    /// Client UUID for this fork action; it decides the new session.
+    pub request_id: String,
+    /// The source session's tree.
+    pub tree_id: String,
+    /// The account the client expects the fork to keep, if it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The source root's head and frozen binding.
+    pub source: ForkSource,
+    /// The source line's seed commitment for that head.
+    pub history_digest: String,
+}
+
+impl ForkSession {
+    /// Check the identities and the commitment's shape.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        request_uuid(&self.request_id)
+            && request_uuid(&self.tree_id)
+            && self.history_digest.len() == 64
+            && self
+                .history_digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     }
 }
 
@@ -278,7 +323,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         candidate_session_id: &str,
         now: i64,
     ) -> Result<SessionCreation> {
-        let Some(runner) = request.placement() else {
+        let Some(runner) = request.placement().filter(|_| request.valid()) else {
             return Ok(SessionCreation::REFUSED);
         };
         let settings = self.settings()?;
@@ -287,42 +332,9 @@ impl<S: Sql> HomeTransaction<'_, S> {
         }
         let tx = self.object.sql();
         let input = serde_json::to_string(&(&identity.principal, request))?;
-        let recorded = tx.optional(
-            "SELECT request,tree_id,result FROM home_new_session WHERE request_id=?1",
-            &[Text(&request.request_id)],
-            |row| {
-                Ok((
-                    row.text(0)?.to_owned(),
-                    row.text(1)?.to_owned(),
-                    if row.is_null(2)? {
-                        None
-                    } else {
-                        Some(row.text(2)?.to_owned())
-                    },
-                ))
-            },
-        )?;
-        if let Some((previous, tree_id, result)) = recorded {
-            if previous != input {
-                return Ok(SessionCreation::REFUSED);
-            }
-            return if let Some(result) = result {
-                Ok(serde_json::from_str(&result)?)
-            } else {
-                Ok(SessionCreation::Pending { tree_id })
-            };
+        if let Some(recorded) = self.recorded_creation(&request.request_id, &input)? {
+            return Ok(recorded);
         }
-        if tx
-            .optional(
-                "SELECT 1 FROM home_stop_session WHERE request_id=?1",
-                &[Text(&request.request_id)],
-                |_| Ok(()),
-            )?
-            .is_some()
-        {
-            return Ok(SessionCreation::REFUSED);
-        }
-
         if self
             .runner_pin(&runner.name)?
             .is_none_or(|pin| runner.runner_id != pin.machine)
@@ -332,10 +344,14 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let Some(document) = settings.document else {
             return Ok(SessionCreation::REFUSED);
         };
-        let Ok((epoch, composition)) =
-            profile::freeze_profile(&document, request.profile.as_deref(), &runner.name)
-        else {
-            return Ok(SessionCreation::REFUSED);
+        let (epoch, composition) = match profile::freeze_profile(&document, request, &runner.name) {
+            Ok(frozen) => frozen,
+            Err(error) => {
+                return Ok(SessionCreation::Refused {
+                    code: Some(TopologyErrorCode::SchemaMismatch),
+                    message: Some(error.to_string()),
+                });
+            }
         };
         let tree_id = candidate_tree_id.to_owned();
         tx.run(
@@ -366,6 +382,127 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             composition,
                         },
                         seed: None,
+                    },
+                )))?)
+            },
+        )?;
+        Ok(SessionCreation::Pending { tree_id })
+    }
+
+    /// The settled or pending result of an earlier creation under
+    /// `request_id`, a refusal when that id binds other input or a control
+    /// request, or `None` for a fresh id.
+    fn recorded_creation(&self, request_id: &str, input: &str) -> Result<Option<SessionCreation>> {
+        let tx = self.object.sql();
+        let recorded = tx.optional(
+            "SELECT request,tree_id,result FROM home_new_session WHERE request_id=?1",
+            &[Text(request_id)],
+            |row| {
+                Ok((
+                    row.text(0)?.to_owned(),
+                    row.text(1)?.to_owned(),
+                    if row.is_null(2)? {
+                        None
+                    } else {
+                        Some(row.text(2)?.to_owned())
+                    },
+                ))
+            },
+        )?;
+        if let Some((previous, tree_id, result)) = recorded {
+            if previous != input {
+                return Ok(Some(SessionCreation::REFUSED));
+            }
+            return Ok(Some(match result {
+                Some(result) => serde_json::from_str(&result)?,
+                None => SessionCreation::Pending { tree_id },
+            }));
+        }
+        let control = tx.optional(
+            "SELECT 1 FROM home_stop_session WHERE request_id=?1",
+            &[Text(request_id)],
+            |_| Ok(()),
+        )?;
+        Ok(control.map(|()| SessionCreation::REFUSED))
+    }
+
+    /// Fork an idle session: create a new session on the source's runner,
+    /// workspace and frozen binding whose root line starts from the source
+    /// root's history. Replays answer by request id alone, so a retry after
+    /// the source moved on answers the fork it already made.
+    pub fn fork(
+        &self,
+        identity: &IngressIdentity,
+        request: &ForkSession,
+        candidate_tree_id: &str,
+        candidate_session_id: &str,
+        now: i64,
+    ) -> Result<SessionCreation> {
+        if !request.valid() {
+            return Ok(SessionCreation::REFUSED);
+        }
+        let settings = self.settings()?;
+        if !settings.allows(identity, now) {
+            return Ok(SessionCreation::REFUSED);
+        }
+        let input = serde_json::to_string(&(
+            &identity.principal,
+            "fork",
+            &request.request_id,
+            &request.tree_id,
+            &request.account,
+        ))?;
+        if let Some(recorded) = self.recorded_creation(&request.request_id, &input)? {
+            return Ok(recorded);
+        }
+        let source = &request.source;
+        if !self.owns_tree(&request.tree_id)?
+            || self
+                .runner_pin(&source.runner.name)?
+                .is_none_or(|pin| source.runner.runner_id != pin.machine)
+            || self.settings_at(source.settings_revision)?.is_none()
+        {
+            return Ok(SessionCreation::REFUSED);
+        }
+        if request
+            .account
+            .as_deref()
+            .is_some_and(|account| account != source.profile.epoch.root_account)
+        {
+            return Ok(SessionCreation::Refused {
+                code: Some(TopologyErrorCode::SchemaMismatch),
+                message: Some("a fork keeps its source's account".to_owned()),
+            });
+        }
+        let tree_id = candidate_tree_id.to_owned();
+        self.object.sql().run(
+            "INSERT INTO home_new_session(request_id,request,tree_id,settings_revision) VALUES(?1,?2,?3,?4)",
+            &[
+                Text(&request.request_id),
+                Text(&input),
+                Text(&tree_id),
+                U64(source.settings_revision),
+            ],
+        )?;
+        self.object.enqueue(
+            &format!("tree:{tree_id}"),
+            &request.request_id,
+            Expectations::default(),
+            now,
+            |_| {
+                Ok(serde_json::to_value(TreeRequest::CreateTree(Box::new(
+                    CreateTree {
+                        home_id: self.home_id.to_owned(),
+                        tree_id: tree_id.clone(),
+                        session_id: candidate_session_id.to_owned(),
+                        settings_revision: source.settings_revision,
+                        runner: source.runner.clone(),
+                        profile: source.profile.clone(),
+                        seed: Some(HistorySeed {
+                            source_line: source.source_line.clone(),
+                            source_head: source.source_head.clone(),
+                            history_digest: request.history_digest.clone(),
+                        }),
                     },
                 )))?)
             },

@@ -197,6 +197,9 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
         },
         workspace: "/work".into(),
         profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
     };
     let dst = format!("tree:{TREE}");
     let original = operation(&db, &first, |tx| {
@@ -283,6 +286,9 @@ fn a_session_of_the_default_profile_is_listed_under_that_profile() {
         },
         workspace: "/work".into(),
         profile: profile.map(str::to_owned),
+        template: None,
+        model: None,
+        accounts: Vec::new(),
     };
     // The default is the named `main`; `other` binds something else.
     let mut named = settings(&["browser"]);
@@ -402,6 +408,9 @@ fn terminal_creation_refusals_settle_and_replay() {
             },
             workspace: "/work".into(),
             profile: None,
+            template: None,
+            model: None,
+            accounts: Vec::new(),
         };
         let dst = format!("tree:{TREE}");
         operation(&db, &home, |tx| {
@@ -1079,6 +1088,323 @@ fn unpair_waits_for_live_sessions_and_frees_the_name_for_a_new_key() {
             &PairingProof::Bound(rekeyed.clone())
         )?);
         assert_eq!(tx.runner_pin("remote")?, Some(rekeyed));
+        Ok(())
+    });
+}
+
+#[test]
+fn new_session_freezes_inline_account_template_and_model_choices() {
+    use super::super::tree::TreeRequest;
+    use crate::orchestration::protocol::{TemplateName, TopologyErrorCode};
+    use plakd_wire_types::wire::{AccountChoice, CreationModel};
+
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let browser = identity("browser");
+    // `coder` and `reviewer` both bind the claude kind; `helper` binds codex.
+    let mut document = settings(&["browser"]);
+    let coder = document.templates["coder"].clone();
+    let card = |account: &str, model: &str| {
+        let mut card = coder.clone();
+        card.account = account.into();
+        card.model = model.into();
+        card.description = "Card".into();
+        card
+    };
+    document
+        .templates
+        .insert("coder".into(), card("claude", "claude-sonnet-5"));
+    document
+        .templates
+        .insert("reviewer".into(), card("claude", "claude-sonnet-5"));
+    document
+        .templates
+        .insert("helper".into(), card("codex", "gpt-5.6-luna"));
+    document.default_profile.working_set = vec!["reviewer".into(), "helper".into()];
+    let ids = [
+        "00000000-0000-4000-8000-000000000011",
+        "00000000-0000-4000-8000-000000000012",
+        "00000000-0000-4000-8000-000000000013",
+        "00000000-0000-4000-8000-000000000014",
+        "00000000-0000-4000-8000-000000000015",
+    ];
+    let request = |id: &str| NewSession {
+        request_id: id.into(),
+        runner: RunnerLabel {
+            name: "remote".into(),
+            runner_id: pin().machine,
+        },
+        workspace: "/work".into(),
+        profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
+    };
+    let choice = |kind: &str, account: &str| AccountChoice {
+        kind: kind.into(),
+        account: account.into(),
+    };
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &document)?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        let epoch = |request: &NewSession| -> Result<_> {
+            assert!(matches!(
+                tx.new_session(&browser, request, &request.request_id, SESSION, 0)?,
+                SessionCreation::Pending { .. }
+            ));
+            let dst = format!("tree:{}", request.request_id);
+            let envelope = tx.protocol().pending(&dst, 1)?.remove(0);
+            let TreeRequest::CreateTree(create) = serde_json::from_value(envelope.body)? else {
+                panic!("expected a create");
+            };
+            Ok(create.profile.epoch)
+        };
+        let account = |epoch: &crate::orchestration::epoch::OrchestrationSnapshot, name: &str| {
+            epoch
+                .binding(&TemplateName::parse(name).unwrap())
+                .unwrap()
+                .account
+                .clone()
+        };
+        // A placement-only request binds each template's own account.
+        let plain = epoch(&request(ids[0]))?;
+        assert_eq!(
+            (
+                plain.root_account.as_str(),
+                account(&plain, "reviewer"),
+                account(&plain, "helper")
+            ),
+            ("claude", "claude".into(), "codex".into())
+        );
+        // One choice per kind rebinds every template of that kind, only.
+        let mut accounts = request(ids[1]);
+        accounts.accounts = vec![choice("claude", "claude/work")];
+        let chosen = epoch(&accounts)?;
+        assert_eq!(
+            (
+                chosen.root_account.as_str(),
+                account(&chosen, "coder"),
+                account(&chosen, "reviewer"),
+                account(&chosen, "helper")
+            ),
+            (
+                "claude/work",
+                "claude/work".into(),
+                "claude/work".into(),
+                "codex".into()
+            )
+        );
+        assert_ne!(chosen.digest, plain.digest);
+        // An inline root template and root account; the working set stays.
+        let mut inline = request(ids[2]);
+        inline.template = Some("reviewer".into());
+        inline.model = Some(CreationModel {
+            account: "claude/other".into(),
+            model: "claude-sonnet-5".into(),
+        });
+        let inline = epoch(&inline)?;
+        assert_eq!(
+            (
+                inline.root_template.as_deref(),
+                inline.root_account.as_str(),
+                account(&inline, "reviewer"),
+                account(&inline, "helper")
+            ),
+            (
+                Some("reviewer"),
+                "claude/other",
+                "claude".into(),
+                "codex".into()
+            )
+        );
+        // Choices a hosted line cannot bind are refused with a reason.
+        for (id, change) in [
+            (ids[3], (Some(choice("claude", "codex/work")), None)),
+            (
+                ids[4],
+                (
+                    None,
+                    Some(CreationModel {
+                        account: "claude".into(),
+                        model: "another-model".into(),
+                    }),
+                ),
+            ),
+        ] {
+            let mut refused = request(id);
+            refused.accounts.extend(change.0);
+            refused.model = change.1;
+            let outcome = tx.new_session(&browser, &refused, id, SESSION, 0)?;
+            assert!(
+                matches!(
+                    &outcome,
+                    SessionCreation::Refused {
+                        code: Some(TopologyErrorCode::SchemaMismatch),
+                        message: Some(_),
+                    }
+                ),
+                "{outcome:?}"
+            );
+            assert_eq!(
+                tx.protocol().pending(&format!("tree:{id}"), 1)?,
+                Vec::<Envelope>::new()
+            );
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
+    use super::super::tree::{ForkSource, TreeRequest};
+    use crate::orchestration::tree::hosted::line_for_node;
+
+    const FORK: &str = "00000000-0000-4000-8000-000000000021";
+    const FORK_TREE: &str = "00000000-0000-4000-8000-000000000022";
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let browser = identity("browser");
+    let created = NewSession {
+        request_id: REQUEST.into(),
+        runner: RunnerLabel {
+            name: "remote".into(),
+            runner_id: pin().machine,
+        },
+        workspace: "/work".into(),
+        profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
+    };
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        tx.new_session(&browser, &created, TREE, SESSION, 0)?;
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(source_create) = serde_json::from_value(frame.body.clone())?
+        else {
+            panic!("expected a create");
+        };
+        tx.settle_delivery(
+            &Receipt {
+                proto: frame.proto,
+                admitted_revision: 1,
+                stream: frame.stream,
+                seq: frame.seq,
+                msg_id: frame.msg_id,
+                settlement: Settlement::Applied(json!({"kind":"created"})),
+            },
+            1,
+        )?;
+        // A later settings change does not rebind the fork.
+        tx.put_settings(1, &settings(&["browser", "later"]))?;
+        let source = ForkSource {
+            source_line: line_for_node(TREE, TREE).unwrap(),
+            source_head: "fixture-head".into(),
+            settings_revision: source_create.settings_revision,
+            profile: source_create.profile.clone(),
+            runner: source_create.runner.clone(),
+        };
+        let fork = |tree_id: &str, account: Option<&str>, head: &str| ForkSession {
+            request_id: FORK.into(),
+            tree_id: tree_id.into(),
+            account: account.map(str::to_owned),
+            source: ForkSource {
+                source_head: head.into(),
+                ..source.clone()
+            },
+            history_digest: "ab".repeat(32),
+        };
+        // Another tree, or another account, is refused before any write.
+        assert_eq!(
+            tx.fork(
+                &browser,
+                &fork(OTHER_TREE, None, "h"),
+                FORK_TREE,
+                FORK_TREE,
+                2
+            )?,
+            SessionCreation::Refused {
+                code: None,
+                message: None
+            }
+        );
+        assert!(matches!(
+            tx.fork(
+                &browser,
+                &fork(TREE, Some("codex"), "h"),
+                FORK_TREE,
+                FORK_TREE,
+                2
+            )?,
+            SessionCreation::Refused { code: Some(_), .. }
+        ));
+        assert_eq!(
+            tx.protocol().pending(&format!("tree:{FORK_TREE}"), 1)?,
+            Vec::<Envelope>::new()
+        );
+        assert_eq!(
+            tx.fork(
+                &browser,
+                &fork(TREE, Some("openai-api"), "h1"),
+                FORK_TREE,
+                FORK_TREE,
+                2
+            )?,
+            SessionCreation::Pending {
+                tree_id: FORK_TREE.into()
+            }
+        );
+        let frame = tx
+            .protocol()
+            .pending(&format!("tree:{FORK_TREE}"), 1)?
+            .remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body)? else {
+            panic!("expected a create");
+        };
+        assert_eq!(
+            (
+                &create.profile,
+                &create.runner,
+                create.settings_revision,
+                &create.seed
+            ),
+            (
+                &source_create.profile,
+                &source_create.runner,
+                1,
+                &Some(super::super::tree::HistorySeed {
+                    source_line: source.source_line.clone(),
+                    source_head: "h1".into(),
+                    history_digest: "ab".repeat(32),
+                })
+            )
+        );
+        // A retry after the source moved answers the fork already reserved.
+        assert_eq!(
+            tx.fork(
+                &browser,
+                &fork(TREE, Some("openai-api"), "h2"),
+                OTHER_TREE,
+                OTHER_TREE,
+                3
+            )?,
+            SessionCreation::Pending {
+                tree_id: FORK_TREE.into()
+            }
+        );
+        assert_eq!(
+            tx.protocol().pending(&format!("tree:{OTHER_TREE}"), 1)?,
+            Vec::<Envelope>::new()
+        );
         Ok(())
     });
 }

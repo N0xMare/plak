@@ -99,10 +99,17 @@ inferring a lost outcome.
 | `ping` | Answers `pong`. |
 | `list_sessions`, `watch_sessions`, `unwatch_sessions` | The session directory, once or as a stream. |
 | `session_options` | What a new session can use, including each paired runner's presence. |
-| `new_session` | Needs a UUID `request_id`, a `runner` (`{"name", "runner_id"}` of a paired runner), an absolute `workspace` and an optional `profile`. `template`, `model` and `accounts` must be absent. Reuse the same `request_id` if the answer is lost. |
+| `new_session` | Needs a UUID `request_id`, a `runner` (`{"name", "runner_id"}` of a paired runner), an absolute `workspace`, and either an optional `profile` or an inline root `template` with an optional `model` (`{"account", "model"}`, where the model must be the template's). `accounts` takes at most one `{"kind", "account"}` per provider kind and rebinds every template of that kind. Reuse the same `request_id` if the answer is lost. |
 | `rename_session`, `archive_session`, `delete_session`, `stop_session`, `release_session` | Directory changes. Delete refuses a busy session. |
 | `attach`, `detach`, `older_history`, `read_transcript_row`, `attachment_status` | Reading a session. |
-| `intent` | Session intents on an attachment: prompt, follow-up and steer drafts (with uploaded image blobs), interrupt, compact, queue edits, and the topology intents (open the navigator, mail, interrupt or close a node, stop all). |
+| `intent` | Session intents on an attachment: prompt, follow-up and steer drafts (with uploaded image blobs), interrupt, compact, fork, queue edits, and the topology intents (open the navigator, mail, interrupt or close a node, stop all). |
+
+`fork_session` with `compact: false` and a `client_id` copies an idle root's
+history into a new session on the same runner, workspace and frozen profile.
+It answers `moved` with the fork's node and ends the source attachment with
+a `moved` frame naming the fork; a busy session answers `fork waits for an idle session`,
+so retry with the same `client_id`. `compact: true` is unsupported; compact
+the fork after attaching it.
 
 A new session is refused unless the runner is paired under that exact machine
 ID, the profile resolves to a root template, and the principal is allowed.

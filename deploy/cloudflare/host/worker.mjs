@@ -152,6 +152,13 @@ export class Tree extends DurableObject {
         return tree.root_turn() ?? null;
     }
 
+    /** The root's fork source, or null while the session is busy. */
+    async forkSource() {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return JSON.parse(tree.fork_source());
+    }
+
     async closeForDelete() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") throw new Error("Tree not admitted");

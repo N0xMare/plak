@@ -98,6 +98,11 @@ impl TreeBinding {
         Ok(self.current()?.root_turn()?)
     }
 
+    /// The root's fork source as JSON, or `null` while the session is busy.
+    pub fn fork_source(&self) -> Result<String, JsError> {
+        encode(self.current()?.fork_source()?)
+    }
+
     pub fn close_for_delete(&self, now: i64) -> Result<bool, JsError> {
         Ok(self.current()?.close_for_delete(now)?)
     }

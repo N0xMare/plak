@@ -113,6 +113,12 @@ enum Action {
     },
     /// Compact the attached line's head once it is idle.
     Compact { attachment: AttachmentId },
+    /// Fork the attached idle root into a new session.
+    Fork {
+        attachment: AttachmentId,
+        client_id: wire::ClientDraftId,
+        account: Option<String>,
+    },
     /// Change one queued follow-up under its observed revision.
     Queue {
         attachment: AttachmentId,
@@ -303,18 +309,34 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
         Op::WatchSessions { include_archived } => Action::Watch { include_archived },
         Op::UnwatchSessions { attachment } => Action::Unwatch { attachment },
         Op::NewSession {
+            profile: Some(_),
+            template: Some(_),
+            ..
+        }
+        | Op::NewSession {
+            profile: Some(_),
+            model: Some(_),
+            ..
+        } => Action::Reply {
+            text: malformed(id, "profile cannot be combined with template or model")?,
+            discard_blobs: Vec::new(),
+        },
+        Op::NewSession {
             runner,
             workspace,
             profile,
             request_id,
-            template: None,
-            model: None,
+            template,
+            model,
             accounts,
-        } if accounts.is_empty() => Action::Create(NewSession {
+        } => Action::Create(NewSession {
             request_id,
             runner,
             workspace,
             profile,
+            template,
+            model,
+            accounts,
         }),
         Op::SessionOptions { workspace } => Action::Options { workspace },
         Op::RenameSession { session, title } => Action::Rename { session, title },
@@ -367,6 +389,21 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
                 client_id,
             },
             SessionIntent::Compact => Action::Compact { attachment },
+            // The fork's own compaction is a separate request once it attaches.
+            SessionIntent::ForkSession {
+                account,
+                compact: false,
+            } => match client_id {
+                Some(client_id) => Action::Fork {
+                    attachment,
+                    client_id,
+                    account,
+                },
+                None => Action::Reply {
+                    text: malformed(id, "fork requires client_id")?,
+                    discard_blobs: blobs,
+                },
+            },
             SessionIntent::EditQueued { id, revision, text } => Action::Queue {
                 attachment,
                 edit: QueueEdit::Edit { id, revision, text },
@@ -562,6 +599,11 @@ enum Reply {
     },
     CompactBusy,
     NothingToCompact,
+    ForkBusy,
+    /// A created fork; any other result answers as a `creation`.
+    Forked {
+        tree_id: String,
+    },
     UnknownNode,
     UnknownSession,
     Refused,
@@ -632,6 +674,16 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
         Reply::MailRefused { detail } => refused(id, RequestRefusal::MailRefused { detail }),
         Reply::CompactBusy => unavailable(id, "compaction waits for an idle session"),
         Reply::NothingToCompact => unavailable(id, "nothing to compact yet"),
+        Reply::ForkBusy => unavailable(id, "fork waits for an idle session"),
+        Reply::Forked { tree_id } => ok(
+            id,
+            Answer::Moved {
+                node: NodeAddress {
+                    agent_id: tree_id.clone(),
+                    tree_id,
+                },
+            },
+        ),
         Reply::OneInFlight => refused(id, RequestRefusal::OneInFlight),
         Reply::RefusedForRole { row } => refused(id, RequestRefusal::RefusedForRole { row }),
         Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
@@ -731,6 +783,23 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
         } => unavailable(id, "outcome unknown; read state before retrying"),
         Reply::Control { .. } => reply_refused(id),
     }
+}
+
+/// End an attachment whose session a fork replaced; the client attaches the
+/// fork's root `tree_id` next.
+pub fn moved(
+    attachment: AttachmentId,
+    tree_id: String,
+    request_id: Option<String>,
+) -> Result<String, WireError> {
+    text(&Frame::Moved {
+        attachment,
+        node: NodeAddress {
+            agent_id: tree_id.clone(),
+            tree_id,
+        },
+        request_id,
+    })
 }
 
 /// Notify a peer that release ended its attachment.
@@ -913,6 +982,50 @@ mod tests {
             outcome(json!({"kind":"compact_busy"}))["refused"]["refusal"],
             "session_unavailable"
         );
+    }
+
+    #[test]
+    fn new_session_carries_inline_choices_and_keeps_the_placement_only_shape() {
+        let route = |extra: Value| {
+            let mut op = json!({"op":"new_session","request_id":"00000000-0000-4000-8000-000000000009",
+                "runner":{"name":"remote","runner_id":"machine"},"workspace":"/work"});
+            op.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let line = json!({"frame":"request","id":9,"op":op});
+            serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap()
+        };
+        // A placement-only request reaches Home exactly as before.
+        let plain = route(json!({"profile":"main"}));
+        assert_eq!(
+            plain,
+            json!({"id":"9","kind":"create","request_id":"00000000-0000-4000-8000-000000000009",
+                "runner":{"name":"remote","runner_id":"machine"},"workspace":"/work","profile":"main"})
+        );
+        let chosen = route(
+            json!({"accounts":[{"kind":"claude","account":"claude/work"}],
+            "template":"coder","model":{"account":"claude","model":"claude-sonnet-5"}}),
+        );
+        assert_eq!(chosen["kind"], "create");
+        assert_eq!(
+            (&chosen["accounts"], &chosen["template"], &chosen["model"]),
+            (
+                &json!([{"kind":"claude","account":"claude/work"}]),
+                &json!("coder"),
+                &json!({"account":"claude","model":"claude-sonnet-5"})
+            )
+        );
+        for conflict in [
+            json!({"profile":"main","template":"coder"}),
+            json!({"profile":"main","model":{"account":"claude","model":"m"}}),
+        ] {
+            let refused = route(conflict);
+            let text: Value = serde_json::from_str(refused["text"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                text["outcome"]["refused"]["refusal"], "malformed",
+                "{refused}"
+            );
+        }
     }
 
     #[test]

@@ -54,6 +54,10 @@ pub enum TopologySchema {
 
 /// The spawn enum is this node's menu (the working set for the root, its
 /// own card's `spawns` list otherwise), never a fixed set.
+///
+/// A spawn shares the caller's checkout and runner, so the schema offers no
+/// `workspace`, `runner` or candidate `inputs`: without a hosted VCS mint
+/// they could only be refused `mint_unavailable`.
 pub fn topology_tool_schema(kind: TopologySchema, spawnable_templates: &[String]) -> Value {
     match kind {
         TopologySchema::Spawn => object_schema(
@@ -78,19 +82,6 @@ pub fn topology_tool_schema(kind: TopologySchema, spawnable_templates: &[String]
                 "tier": {
                     "type": "string",
                     "enum": ["read_only", "execute", "mutate"]
-                },
-                "workspace": {
-                    "type": "string",
-                    "enum": ["inherit", "fork"]
-                },
-                "runner": {
-                    "type": "string"
-                },
-                "inputs": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "maxItems": 8,
-                    "description": "One candidate id, from a finished child's wait or list row, to start this child's copy from instead of your current state. Requires workspace=fork: inherit has no copy of its own."
                 },
                 "request_key": {
                     "type": "string",
@@ -299,11 +290,7 @@ impl ProductAgentTree {
     ///
     /// # Errors
     /// Refuses an unknown caller or a missing epoch.
-    pub fn line_tool_contracts(
-        &self,
-        caller_id: &str,
-        runners: &str,
-    ) -> Result<Vec<ToolContract>, TopologyError> {
+    pub fn line_tool_contracts(&self, caller_id: &str) -> Result<Vec<ToolContract>, TopologyError> {
         let compiled = self.compiled_tool_names(caller_id)?;
         let epoch = self.caller_epoch(caller_id)?;
         let template = self
@@ -336,7 +323,6 @@ impl ProductAgentTree {
                                 .to_string(),
                         )
                         .replace("{cards}", &epoch.template_cards(template.as_deref()))
-                        .replace("{runners}", runners)
                 }
                 "send_agent_message" => PLAK_TOPOLOGY_SEND_DESCRIPTION.to_owned(),
                 "list_agents" => PLAK_TOPOLOGY_LIST_DESCRIPTION.to_owned(),

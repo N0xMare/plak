@@ -718,6 +718,64 @@ async function midTurnTools(env, client, prompt, node) {
     console.log("e2e: a multi-round tool turn streamed each round before it ended");
 }
 
+// A fork starts from its idle source's history and the two then diverge:
+// each side's later turns never reach the other's model.
+async function forkScenario(home) {
+    // A fresh socket: the main flow's browser identity may have expired.
+    const client = wireClient(await openSocket(home));
+    client.hello();
+    await client.read(frame => frame.frame === "welcome", "fork welcome");
+    let id = 0;
+    client.req(++id, { op: "new_session", request_id: crypto.randomUUID(),
+        runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+    const created = (await client.read(frame => frame.id === id, "fork source created")).outcome.ok;
+    check(created?.answer === "created", "fork source created", created);
+    const attach = async node => {
+        client.req(++id, { op: "attach", node });
+        const attached = (await client.read(frame => frame.id === id, "attach")).outcome.ok;
+        check(attached?.answer === "attached", "attached", attached);
+        return attached.attachment;
+    };
+    const turn = async (attachment, text, answer) => {
+        client.frames.splice(0, client.frames.length);
+        client.req(++id, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind: "prompt", body: { text, images: [] } } });
+        check((await client.read(frame => frame.id === id, text)).outcome.ok?.answer === "accepted", text);
+        const frame = await client.read(hasText(answer), "answer to " + text);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            text + " idle");
+        return frame.items.map(item => item.row?.text ?? "").find(row => row.includes(answer));
+    };
+    let source = await attach(created.node);
+    await turn(source, "before the fork", "echo before the fork");
+
+    // The root's export may trail its terminal; the fork waits for it.
+    const forkId = crypto.randomUUID();
+    let forked;
+    for (const end = Date.now() + 30_000; ; await new Promise(resolve => setTimeout(resolve, 250))) {
+        client.req(++id, { op: "intent", attachment: source, client_id: forkId, blobs: [],
+            intent: { kind: "fork_session", body: { account: null, compact: false } } });
+        forked = (await client.read(frame => frame.id === id, "fork receipt")).outcome;
+        if (forked.ok || forked.refused?.detail !== "fork waits for an idle session" || Date.now() > end) break;
+    }
+    check(forked.ok?.answer === "moved" && forked.ok.node.tree_id !== created.node.tree_id, "forked", forked);
+    const moved = await client.read(frame => frame.frame === "moved", "moved frame");
+    check(moved.attachment === source && moved.request_id === forkId
+        && JSON.stringify(moved.node) === JSON.stringify(forked.ok.node), "the source attachment moved", moved);
+
+    const fork = await attach(forked.ok.node);
+    check((await turn(fork, "history in fork", "history: ")).endsWith("history: before the fork"),
+        "the fork's model reads its source's turns");
+    source = await attach(created.node);
+    const sourceHistory = await turn(source, "history in source", "history: ");
+    check(sourceHistory.endsWith("history: before the fork") && !sourceHistory.includes("in fork"),
+        "the fork's turn never reached its source", sourceHistory);
+    const forkAgain = await turn(await attach(forked.ok.node), "history again", "history: before the fork | history in fork");
+    check(!forkAgain.includes("in source"), "the source's later turn never reached the fork", forkAgain);
+    console.log("e2e: a fork kept its source's history and the two diverged");
+    client.socket.close(1000);
+}
+
 export const e2e = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
@@ -1087,6 +1145,8 @@ export const e2e = {
         check((await home.directory(browser())).rows.every(row => row.body?.session !== created.session),
             "the deleted session left the directory");
         console.log("e2e: a deleted session's Tree and " + lineNames.size + " Lines hold no storage");
+
         client.socket.close(1000);
+        await forkScenario(home);
     },
 };

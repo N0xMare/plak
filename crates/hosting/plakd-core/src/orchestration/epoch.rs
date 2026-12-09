@@ -87,6 +87,18 @@ pub struct RosterBinding {
     /// always had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    /// The template configures a native mint effect a hosted spawn cannot
+    /// run. Inside the snapshot and its digest only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_native_mint: bool,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde requires a borrowed predicate"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl RosterBinding {
@@ -115,6 +127,7 @@ impl RosterBinding {
             env: BTreeMap::new(),
             show_model: false,
             runner: None,
+            requires_native_mint: false,
         }
     }
 

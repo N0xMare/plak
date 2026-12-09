@@ -775,8 +775,8 @@ export class WireSockets {
                 return;
             }
             case "create": {
-                const { request_id, runner, workspace, profile } = op;
-                const result = await this.home.newSession(identity(state), { request_id, runner, workspace, profile });
+                const { id: _id, kind: _kind, ...request } = op;
+                const result = await this.home.newSession(identity(state), request);
                 reply("creation", { result });
                 return;
             }
@@ -863,6 +863,26 @@ export class WireSockets {
                 if (encoder.encode(frame).byteLength <= MAX_OUTPUT / 2 && send(frame)) {
                     attached.seq = seq;
                     attached.topologyRev = tree.revision;
+                }
+                break;
+            }
+            case "fork": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                // The root line exports its committed head; the fork's line
+                // admits only a history matching that export's commitment.
+                const source = await this.#tree(attached.tree_id).forkSource();
+                if (!source) { reply("fork_busy"); break; }
+                const exported = JSON.parse(await objectStub(this.env.LINE, "line:" + source.source_line)
+                    .exportHistory(source.source_head));
+                if (!exported?.export) { reply("fork_busy"); break; }
+                const result = await this.home.forkSession(identity(state), {
+                    request_id: op.client_id, tree_id: attached.tree_id, source,
+                    history_digest: exported.export.history_digest, ...(op.account ? { account: op.account } : {}),
+                });
+                if (result?.kind !== "created") { reply("creation", { result }); break; }
+                if (reply("forked", { tree_id: result.tree_id })) {
+                    send(this.Binding.wire_moved(BigInt(attached.attachment), result.tree_id, op.client_id));
+                    state.node = null;
                 }
                 break;
             }

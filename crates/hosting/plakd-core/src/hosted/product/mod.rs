@@ -62,6 +62,19 @@ pub(crate) fn protocol_error(error: crate::hosted::cloud::Error) -> TreeStoreErr
     }
 }
 
+/// Whether a root command is `submitted` as the operator wrote it, followed
+/// by exactly one child-mail block per message of its batch when it has one.
+pub(crate) fn carries_submission(
+    command: &crate::orchestration::tree::AgentCommand,
+    submitted: &str,
+) -> bool {
+    if command.message_ids.is_empty() {
+        return command.text == submitted;
+    }
+    crate::hosted::projection_text::split_child_mail(&command.text)
+        .is_some_and(|(own, rows)| own == submitted && rows.len() == command.message_ids.len())
+}
+
 fn tree_error(error: sql::Error) -> TreeStoreError {
     match error {
         sql::Error::Shape | sql::Error::NoRows => {
@@ -151,7 +164,7 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                 }
                 let submission = intents::submission(&self.sql, root, id)
                     .map_err(tree_error)?
-                    .filter(|submission| submission.canonical_command == command.text)
+                    .filter(|submission| carries_submission(command, &submission.canonical_command))
                     .ok_or_else(|| {
                         TreeStoreError::corrupt(
                             "root command does not match its product submission",

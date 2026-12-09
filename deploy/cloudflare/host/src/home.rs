@@ -2,9 +2,9 @@ use base64::Engine as _;
 use js_sys::Function;
 use plakd_core::hosted::cloud::home::wire;
 use plakd_core::hosted::cloud::home::{
-    CloseNode, DirectoryProjection, HistoryBatch, HistoryToolCall, Home, HomeTransaction,
-    IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin, SettingsUpdate,
-    StagedImageInput, StopSession, SubmitMode, SubmitSession, UsageEvent,
+    CloseNode, DirectoryProjection, ForkSession, HistoryBatch, HistoryToolCall, Home,
+    HomeTransaction, IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin,
+    SettingsUpdate, StagedImageInput, StopSession, SubmitMode, SubmitSession, UsageEvent,
 };
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
@@ -18,6 +18,7 @@ use crate::database::{DoDatabase, DoTransaction};
 
 enum Request {
     New(NewSession, String, String),
+    Fork(ForkSession, String, String),
     Stop(StopSession),
     Submit(SubmitSession, Vec<StagedImageInput>),
     Close(CloseNode),
@@ -47,6 +48,22 @@ impl HomeTreeRequest {
         Ok(Self {
             identity: serde_json::from_str(identity)?,
             request: Request::New(request, tree, session),
+        })
+    }
+
+    pub fn fork(
+        identity: &str,
+        request: &str,
+        tree: String,
+        session: String,
+    ) -> std::result::Result<Self, JsError> {
+        let request: ForkSession = serde_json::from_str(request)?;
+        if !request.valid() {
+            return Err(JsError::new("invalid fork request"));
+        }
+        Ok(Self {
+            identity: serde_json::from_str(identity)?,
+            request: Request::Fork(request, tree, session),
         })
     }
 
@@ -327,6 +344,14 @@ impl HomeActivation {
         )?)
     }
 
+    pub fn wire_moved(
+        attachment: u64,
+        tree: String,
+        request_id: Option<String>,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::moved(attachment, tree, request_id)?)
+    }
+
     pub fn wire_detached(attachment: u64) -> std::result::Result<String, JsError> {
         Ok(wire::detached(attachment)?)
     }
@@ -501,6 +526,9 @@ impl HomeActivation {
             Request::New(request, tree, session) => encode(
                 &self.run(|home| home.new_session(&input.identity, request, tree, session, now))?,
             ),
+            Request::Fork(request, tree, session) => {
+                encode(&self.run(|home| home.fork(&input.identity, request, tree, session, now))?)
+            }
             Request::Stop(request) => {
                 encode(&self.run(|home| home.stop_session(&input.identity, request, now))?)
             }

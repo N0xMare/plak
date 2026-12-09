@@ -2,6 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::hosted::product::{self, ProductTransaction, line_object};
+use crate::hosted::sessions::projector::SubmissionKind;
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::DoTreeStore;
 use crate::orchestration::tree::{
@@ -25,7 +26,7 @@ mod tests;
 mod topology;
 mod waits;
 
-pub use genesis::DirectoryUpdate;
+pub use genesis::{DirectoryUpdate, ForkSource};
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
@@ -290,13 +291,27 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         {
             return refusal(TopologyErrorCode::SchemaMismatch, "invalid root submission");
         }
+        // A turn start carries the root's unread child mail, as a native root
+        // prompt did; a steer joins a running turn and carries none. The
+        // batch is acknowledged only when the Line accepts the command, and a
+        // withdrawn or rejected command leaves it unread for the next turn.
+        // A command the tree already holds keeps the batch it was bound with.
+        let (text, mail) = match tree.command(&submission.command_id) {
+            Some(stored) if product::carries_submission(stored, &submission.canonical_command) => {
+                (stored.text.clone(), stored.message_ids.clone())
+            }
+            _ if submission.kind == SubmissionKind::SendNowSteer => {
+                (submission.canonical_command.clone(), Vec::new())
+            }
+            _ => topology::framed_mail(tree, &node, &submission.canonical_command),
+        };
         let command = AgentCommand::intent(
             &submission.command_id,
             &node,
             None,
             AgentCommandKind::RootBatch,
-            &submission.canonical_command,
-            Vec::new(),
+            text,
+            mail,
         );
         let known = tree.command(&command.command_id).is_some();
         tree.hosted_prune_commands();

@@ -155,6 +155,10 @@ function script(input) {
         if (round === 1) return { text: "Second look.", call: { name: "sessions_search", args: { query: "hello" } } };
         return { text: "all tools done" };
     }
+    if (prompt.startsWith("history")) {
+        // The user turns this request carries before its own, as received.
+        return { text: "history: " + users.slice(0, -1).join(" | ") };
+    }
     return { text: "echo " + prompt };
 }
 

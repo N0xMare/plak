@@ -718,6 +718,12 @@ export class Home extends DurableObject {
             HomeTreeRequest.create(verified, input, crypto.randomUUID(), crypto.randomUUID()));
     }
 
+    /** The wire supplies the source Tree's fork source and its line's export digest. */
+    forkSession(identity, request) {
+        return this.#sendTreeRequest(identity, request, (verified, input) =>
+            HomeTreeRequest.fork(verified, input, crypto.randomUUID(), crypto.randomUUID()));
+    }
+
     /** W15 supplies the verified identity and the exact turn from the attachment. */
     stopSession(identity, request) {
         return this.#sendTreeRequest(identity, request, (verified, input) => HomeTreeRequest.stop(verified, input));

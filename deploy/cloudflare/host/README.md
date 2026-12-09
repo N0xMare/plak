@@ -216,9 +216,10 @@ The reset controls live only in the harness's `TestLine` subclass;
 `tests/e2e.mjs` runs the real Home, Tree and Line with a scripted OpenAI
 gateway and a v14 wire client: create, a streamed prompt, a stop mid-turn,
 a reconnect, and a root that spawns a child, mails it and waits while the
-child submits its result. It also reads Home's gateway status and checks
-the readiness projection, that no gateway field outside it leaks, and the
-degraded answers.
+child submits its result, then forks an idle session and checks that the
+fork reads its source's turns and that the two then diverge. It also reads
+Home's gateway status and checks the readiness projection, that no gateway
+field outside it leaks, and the degraded answers.
 
 ## Deploying
 

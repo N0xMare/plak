@@ -621,7 +621,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 }
 
-fn framed_mail(tree: &ProductAgentTree, node: &str, prompt: &str) -> (String, Vec<String>) {
+pub(super) fn framed_mail(
+    tree: &ProductAgentTree,
+    node: &str,
+    prompt: &str,
+) -> (String, Vec<String>) {
     let mut text = prompt.to_owned();
     let mut ids = Vec::new();
     for id in tree.hosted_mail_ids(node) {

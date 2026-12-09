@@ -12,11 +12,13 @@ use crate::orchestration::store::conversations::child_id;
 use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 use crate::orchestration::tree::{NodePlacement, NodeWorkspace, OperationRecord};
 
-use super::super::{CreateTree, CreateTreeReceipt, HistorySeed, TreeProjection};
+use super::super::{CreateTree, CreateTreeReceipt, HistorySeed, TreeProfile, TreeProjection};
 use super::{
     Database, Expectations, LineControl, ProductAgentTree, Result, Stream, TopologyErrorCode,
     TreeCoordinator, TreeStoreError, encode, refusal, topology_error,
 };
+use crate::hosted::sessions::RunnerDisplay;
+use crate::orchestration::tree::{AgentCommand, NodeLineId};
 
 const GENESIS: &str = "hosted:genesis";
 
@@ -27,6 +29,24 @@ pub struct DirectoryUpdate {
     pub projection: TreeProjection<Option<Value>>,
     /// Closed Lines that no longer publish live deltas.
     pub closed_lines: Vec<String>,
+}
+
+/// What a fork of this session copies: the root line's committed head and
+/// the exact binding the session was created with, so the fork runs as its
+/// source does even after the settings change.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkSource {
+    /// The root line, which exports the history.
+    pub source_line: NodeLineId,
+    /// Its committed head.
+    pub source_head: String,
+    /// The settings revision the source was created under.
+    pub settings_revision: u64,
+    /// The source's profile name, frozen root epoch and composition.
+    pub profile: TreeProfile,
+    /// The source's runner placement and workspace.
+    pub runner: RunnerDisplay,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +178,51 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         encode(CreateTreeReceipt::Created)
     }
 
+    /// The source of a fork of this session, once no node runs a turn and
+    /// no command is unresolved; `None` while work is outstanding or before
+    /// the root line committed a head. The source line's export decides
+    /// whether the head is exportable.
+    pub fn fork_source(&self) -> Result<Option<ForkSource>> {
+        self.store.coordinate(|tx, tree| {
+            let Some(tree) = tree.as_ref() else {
+                return Ok(None);
+            };
+            if tree.nodes().values().any(|node| node.active_turn)
+                || tree.commands().values().any(AgentCommand::unresolved)
+            {
+                return Ok(None);
+            }
+            let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+            let (Some(source_line), Some(source_head)) =
+                (root.line_id.clone(), root.session_locator.clone())
+            else {
+                return Ok(None);
+            };
+            let context = genesis_context(tree)?;
+            let product = ProductTransaction::new(tx, tree);
+            let session = product
+                .session(&product.root_session_id()?)?
+                .ok_or_else(|| TreeStoreError::corrupt("root product session is missing"))?;
+            let runner = session
+                .runner
+                .ok_or_else(|| TreeStoreError::corrupt("root session has no runner"))?;
+            Ok(Some(ForkSource {
+                source_line,
+                source_head,
+                settings_revision: context.settings_revision,
+                profile: TreeProfile {
+                    name: context.profile_name,
+                    epoch: tree
+                        .caller_epoch(&tree.root_agent_id)
+                        .map_err(topology_error)?
+                        .clone(),
+                    composition: session.composition,
+                },
+                runner,
+            }))
+        })
+    }
+
     pub(super) fn enqueue_create(
         &self,
         tx: &D::Tx<'_>,
@@ -179,9 +244,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .session(&ProductTransaction::new(tx, tree).root_session_id()?)?
             .and_then(|session| session.runner)
             .map(|runner| runner.name);
-        let tools = tree
-            .line_tool_contracts(id, "none")
-            .map_err(topology_error)?;
+        let tools = tree.line_tool_contracts(id).map_err(topology_error)?;
         let line = node
             .line_id
             .as_ref()

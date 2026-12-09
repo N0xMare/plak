@@ -51,12 +51,12 @@ in the same workspace as the root.
 | `execute` | Process tools allowed; Plak file writes refused. |
 | `mutate` | File writes allowed. |
 
-Hosted trees cannot mint isolated workspaces yet. A spawn whose clipped tier
-is `mutate`, that asks for `workspace: "fork"`, that names a `runner`, or whose
-template sets `runner` is refused with `mint_unavailable` (`hosted runner
-workspace effects are unavailable`). Children therefore share the root's
-workspace at `read_only` or `execute`. Tiers are not a sandbox: a shell can
-still do anything the runner's user can.
+Hosted trees cannot mint isolated workspaces yet, so every child shares its
+parent's workspace at its clipped tier, `mutate` included. Hosted
+`spawn_agent` therefore offers no `workspace`, `runner` or `inputs` field, and
+a spawn whose template sets `runner` or `requires_native_mint` is refused with
+`mint_unavailable` (`hosted runner workspace effects are unavailable`). Tiers
+are not a sandbox: a shell can still do anything the runner's user can.
 
 ## The topology tools
 
@@ -87,6 +87,11 @@ Each topology call is keyed by its turn and provider call ID and answered from
 the tree's receipt, so a retried call never spawns twice. A parked
 `wait_agent` keeps its line in memory until the tree answers it.
 
+Mail a child sends its parent reaches the root without a `wait_agent`: the
+root's next turn appends its unread messages to the prompt, up to the prompt
+size limit. A steer carries none. The mail stays unread until the root's line
+accepts that turn, so a withdrawn or refused turn leaves it for the next one.
+
 ## What a child sees
 
 - The prompt and output schema its parent passed.
@@ -106,6 +111,11 @@ A tree can start a line from another line's history. The new line installs
 the source line's exported history only if its seed commitment matches the
 recorded digest; otherwise it settles as `seed_refused` and the tree holds the
 node for recovery.
+
+Forking an idle session starts a new session this way from the root's
+current head, on the same runner, workspace, settings revision and frozen
+profile. The two sessions share nothing afterwards: a turn on either never
+reaches the other's history.
 
 ## Clients and the tree
 

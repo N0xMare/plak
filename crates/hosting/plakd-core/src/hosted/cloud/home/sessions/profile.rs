@@ -4,6 +4,8 @@ use plakd_wire_types::HostedSettings;
 use plakd_wire_types::topology::TemplateName;
 use plakous::model::{ProcessingTierDisposition, ProviderServiceTierId};
 
+use super::NewSession;
+use crate::hosted::account::AccountRef;
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::line_settings::{HostedSettingsError, resolve_profile};
 use crate::orchestration::epoch::{
@@ -12,15 +14,28 @@ use crate::orchestration::epoch::{
 
 /// The native config parser already resolved the template/profile inputs.
 /// Freeze only the root and reachable templates, using the core epoch codec.
+/// The request's inline root template, root account and model, and
+/// per-kind accounts replace the profile's before the epoch is frozen, so
+/// the digest covers exactly what the session binds.
 pub(super) fn freeze_profile(
     settings: &HostedSettings,
-    profile: Option<&str>,
+    request: &NewSession,
     runner: &str,
 ) -> Result<(OrchestrationSnapshot, CompositionSelection), HostedSettingsError> {
-    let resolved = resolve_profile(settings, profile)?;
-    let (name, root) = resolved
-        .root
-        .ok_or_else(|| "hosted profile requires a root template".to_owned())?;
+    let resolved = resolve_profile(settings, request.profile.as_deref())?;
+    let (name, root, profile_composition) = if let Some(name) = request.template.as_deref() {
+        TemplateName::parse(name)?;
+        let root = settings
+            .templates
+            .get(name)
+            .ok_or_else(|| HostedSettingsError::UnknownTemplate(name.to_owned()))?;
+        (name, root, None)
+    } else {
+        let (name, root) = resolved
+            .root
+            .ok_or_else(|| "hosted profile requires a root template".to_owned())?;
+        (name, root, resolved.root_composition)
+    };
     if root
         .runner
         .as_deref()
@@ -30,10 +45,42 @@ pub(super) fn freeze_profile(
             .to_owned()
             .into());
     }
+    let accounts = account_choices(request)?;
+    let choose = |account: &str| {
+        account
+            .parse::<AccountRef>()
+            .ok()
+            .and_then(|parsed| accounts.get(parsed.vertical().as_str()).cloned())
+            .unwrap_or_else(|| account.to_owned())
+    };
+    let root_account = match &request.model {
+        // A hosted line binds its template's model; only the account is free.
+        Some(model) if model.model != root.model => {
+            return Err(HostedSettingsError::Unsupported {
+                feature: format!(
+                    "root model `{}` on template `{name}`, which binds `{}`",
+                    model.model, root.model
+                ),
+            });
+        }
+        // A line binds only an account of its template's kind.
+        Some(model) => {
+            let account = parse(&model.account)?;
+            if account.vertical() != parse(&root.account)?.vertical() {
+                return Err(format!(
+                    "account `{}` is not of template `{name}`'s kind",
+                    model.account
+                )
+                .into());
+            }
+            account.as_str().to_owned()
+        }
+        None => choose(&root.account),
+    };
     let mut input = RosterInput::unpinned(&root.model);
     input.root = RootBind {
         template: Some(name.to_owned()),
-        account: root.account.clone(),
+        account: root_account.clone(),
         tuple_id: root.model.clone(),
         effort: root.effort.clone(),
         delegation: root.delegation,
@@ -65,7 +112,7 @@ pub(super) fn freeze_profile(
             name.clone(),
             RosterBinding {
                 template: name.to_string(),
-                account: template.account.clone(),
+                account: choose(&template.account),
                 tuple_id: template.model.clone(),
                 effort: template.effort.clone(),
                 composition: Some(template.composition),
@@ -86,6 +133,7 @@ pub(super) fn freeze_profile(
                 env: BTreeMap::new(),
                 show_model: template.show_model,
                 runner: template.runner.clone(),
+                requires_native_mint: template.requires_native_mint,
             },
         );
     }
@@ -94,11 +142,39 @@ pub(super) fn freeze_profile(
             .templates
             .values()
             .map(|card| card.account.clone())
+            .chain([root_account])
             .collect(),
         BTreeSet::new(),
     );
-    let composition = resolved
-        .root_composition
-        .unwrap_or_else(|| root.composition.into());
+    let composition = profile_composition.unwrap_or_else(|| root.composition.into());
     Ok((OrchestrationSnapshot::freeze(input), composition))
+}
+
+/// The request's account per provider kind, each a canonical reference of
+/// that kind, at most one per kind.
+fn account_choices(request: &NewSession) -> Result<BTreeMap<String, String>, HostedSettingsError> {
+    let mut chosen = BTreeMap::new();
+    for choice in &request.accounts {
+        let account = parse(&choice.account)?;
+        if account.vertical().as_str() != choice.kind {
+            return Err(format!(
+                "account `{}` is not of kind `{}`",
+                choice.account, choice.kind
+            )
+            .into());
+        }
+        if chosen
+            .insert(choice.kind.clone(), account.as_str().to_owned())
+            .is_some()
+        {
+            return Err(format!("more than one account of kind `{}`", choice.kind).into());
+        }
+    }
+    Ok(chosen)
+}
+
+fn parse(account: &str) -> Result<AccountRef, HostedSettingsError> {
+    account
+        .parse()
+        .map_err(|_| HostedSettingsError::InvalidInput(format!("unknown account `{account}`")))
 }

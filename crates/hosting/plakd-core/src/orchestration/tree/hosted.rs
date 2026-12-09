@@ -14,7 +14,7 @@ use super::{
     MailDisposition, MailDurableState, MailRecord, MessagePriority, MessagePurpose, NodeLineId,
     NodeRecord, NodeStatus, OperationRecord, OrchestrationSnapshot, ProductAgentTree,
     SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget, SubmitResultOutput,
-    Tier, TopologyError, TopologyErrorCode as Code, TopologyGrant, TreeAdmissionState, UsageRow,
+    TopologyError, TopologyErrorCode as Code, TopologyGrant, TreeAdmissionState, UsageRow,
     WorkspaceMode, WorkspaceReceipt, admit_output_schema, validate_output_json,
 };
 
@@ -170,14 +170,20 @@ impl ProductAgentTree {
             ));
         }
         let tier = request.tier.clipped_to(card.max_tier);
-        if tier == Tier::Mutate
-            || !request.workspace.is_inherit()
-            || request.runner.is_some()
+        // Any tier, mutate included, may share the caller's checkout. Only
+        // an isolated copy, another runner or a template's native mint
+        // effect needs a hosted VCS mint.
+        if !request.workspace.is_inherit()
+            || request
+                .runner
+                .as_deref()
+                .is_some_and(|runner| runner != "local")
             || card.runner.is_some()
+            || card.requires_native_mint
         {
             return Err(TopologyError::new(
                 Code::MintUnavailable,
-                "hosted runner workspace effects are unavailable",
+                "hosted spawns share the caller's workspace and runner",
             ));
         }
         let epoch_no = self.caller_epoch_no(caller)?;

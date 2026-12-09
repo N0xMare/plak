@@ -26,7 +26,8 @@ pub use lifecycle::{
     StagedImageInput, StoredImage, UsageEvent, UsageRollups, valid_image_bytes,
 };
 pub use sessions::{
-    CloseNode, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode, SubmitSession,
+    CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,
+    SubmitSession,
 };
 pub use settings::{
     PairingChange, PairingProof, RunnerPin, SettingsSnapshot, SettingsUpdate, SocketRegistry,

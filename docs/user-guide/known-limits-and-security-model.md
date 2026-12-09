@@ -54,10 +54,10 @@ identity.
 
 ## Hosted trees share one workspace
 
-Hosted trees cannot mint isolated copies: a child that would write files, fork
-a workspace or move to another runner is refused, so children work in the
-root's workspace at `read_only` or `execute`. Their shell commands can still
-change that workspace.
+Hosted trees cannot mint isolated copies: a child cannot fork a workspace or
+move to another runner, so every child works in its parent's workspace, at
+`mutate` when its template allows it. Its shell commands can change that
+workspace at any tier.
 
 ## Uncertain outcomes are not repeated
 

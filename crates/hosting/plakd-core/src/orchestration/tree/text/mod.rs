@@ -20,7 +20,7 @@ pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "topology.topology_spawn_description_template",
         PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE,
-        "b3c20b5b9f67f45141d0e55a2e9bcdf213fbfccadb328a68d3d71f2160c3177d",
+        "00c89b552fc3b4550812e13f46d4191cb1df6a831202900b40522a0a4a7ad1f2",
     ),
     PromptPin::new(
         "topology.topology_send_description",
@@ -112,7 +112,7 @@ pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
 /// `spawn_agent` tool description template; `{await}` is the presented await
 /// tool, `{nodes}` and `{children}` are the caller's granted tree and
 /// direct-child bounds, and `{cards}` is the working-set template block.
-pub const PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE: &str = "Spawn a child from a template in the working set. Required fields: template, prompt, output_schema_json, tier. The child starts from prompt, not mail. The receipt names the running attempt; see {await} for output_json. Children share your checkout unless workspace=fork. tier is clipped to the template ceiling: read_only refuses Plak file writes; mutate allows them. output_schema_json is a JSON string for the child's submit_result object, like {\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}. For another paired runner, pass runner and workspace=fork. Omit runner for the card's default, or use local for your own runner. Paired runner names: {runners}. Caps: {nodes} live nodes, depth 4, {children} undelivered or active direct children; messages ≤16384 bytes; output_json ≤262144 bytes.\n\n{cards}";
+pub const PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE: &str = "Spawn a child from a template in the working set. Required fields: template, prompt, output_schema_json, tier. The child starts from prompt, not mail. The receipt names the running attempt; see {await} for output_json. Children share your checkout and runner. tier is clipped to the template ceiling: read_only refuses Plak file writes; mutate allows them. output_schema_json is a JSON string for the child's submit_result object, like {\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}. Caps: {nodes} live nodes, depth 4, {children} undelivered or active direct children; messages ≤16384 bytes; output_json ≤262144 bytes.\n\n{cards}";
 
 /// `send_agent_message` tool description on hub roots with topology granted.
 pub const PLAK_TOPOLOGY_SEND_DESCRIPTION: &str = "Send agent mail (default purpose=coordinate). Set priority=urgent to steer a running child; that is the default from its parent, otherwise deferred. Reply with purpose=reply and in_reply_to from list_agents inbox. purpose=followup starts a new attempt on a finished, unretired child; output_schema_json replaces its result schema if given. A direct parent may pass the current attempt_id as acknowledge_recovery to acknowledge uncertain workspace effects without replay; unresolved ownership or evidence still refuses. A clean live fork merges your current state unless refresh=false; a candidate fork keeps its pinned base.";

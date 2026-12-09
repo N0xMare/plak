@@ -76,6 +76,14 @@ fn send(
 }
 
 fn create(tree: &TreeCoordinator<NativeDatabase>, seed: Option<HistorySeed>) {
+    create_with(tree, seed, RosterInput::test_working_set("fixture-tuple"));
+}
+
+fn create_with(
+    tree: &TreeCoordinator<NativeDatabase>,
+    seed: Option<HistorySeed>,
+    roster: RosterInput,
+) {
     let request = CreateTree {
         home_id: "fixture-home".to_owned(),
         tree_id: ID.to_owned(),
@@ -83,7 +91,7 @@ fn create(tree: &TreeCoordinator<NativeDatabase>, seed: Option<HistorySeed>) {
         settings_revision: 1,
         profile: TreeProfile {
             name: None,
-            epoch: OrchestrationSnapshot::freeze(RosterInput::test_working_set("fixture-tuple")),
+            epoch: OrchestrationSnapshot::freeze(roster),
             composition: crate::hosted::binding::CompositionSelection::default(),
         },
         runner: RunnerDisplay {
@@ -934,13 +942,294 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
     );
 }
 
-fn create_tools(delivery: &TreeDelivery) -> Vec<String> {
+fn create_contracts(
+    delivery: &TreeDelivery,
+) -> Vec<crate::orchestration::tree::tool_surface::ToolContract> {
     let Ok(LineControl::Create { tools, .. }) =
         serde_json::from_value(delivery.envelope.body.clone())
     else {
         panic!("not a create: {}", delivery.envelope.body);
     };
-    tools.into_iter().map(|tool| tool.name).collect()
+    tools
+}
+
+fn create_tools(delivery: &TreeDelivery) -> Vec<String> {
+    create_contracts(delivery)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect()
+}
+
+#[test]
+fn spawn_agent_offers_only_the_fields_a_hosted_spawn_admits() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    create(&tree, None);
+    let root = tree.alarm(10).unwrap().remove(0);
+    let spawn = create_contracts(&root)
+        .into_iter()
+        .find(|tool| tool.name == "spawn_agent")
+        .expect("the root is granted spawn_agent");
+    let fields: Vec<&str> = spawn.schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "description",
+            "output_schema_json",
+            "prompt",
+            "request_key",
+            "template",
+            "tier"
+        ]
+    );
+    assert_eq!(spawn.schema["additionalProperties"], json!(false));
+    assert_eq!(
+        spawn.schema["properties"]["tier"]["enum"],
+        json!(["read_only", "execute", "mutate"])
+    );
+    for refused in ["workspace=fork", "pass runner", "{runners}"] {
+        assert!(
+            !spawn.description.contains(refused),
+            "{refused}: {}",
+            spawn.description
+        );
+    }
+}
+
+#[test]
+fn a_mutate_child_shares_the_callers_workspace_and_only_a_mint_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    let explore = crate::orchestration::protocol::TemplateName::parse("explore").unwrap();
+    roster
+        .templates
+        .get_mut(&explore)
+        .unwrap()
+        .requires_native_mint = true;
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 10);
+    let request = |tier, workspace, runner: Option<&str>| {
+        let mut request = SpawnAgentRequest::test_named("implement", tier, "fix", "fix the bug");
+        request.workspace = workspace;
+        request.runner = runner.map(str::to_owned);
+        TopologyTool::SpawnAgent(request)
+    };
+    let refused = |seq, call, request| {
+        matches!(
+            tool(&tree, seq, call, request),
+            Settlement::Applied(body) if body["code"] == "mint_unavailable"
+        )
+    };
+    assert!(refused(
+        1,
+        "fork",
+        request(Tier::Mutate, SpawnWorkspace::Fork, None)
+    ));
+    assert!(refused(
+        2,
+        "remote",
+        request(Tier::ReadOnly, SpawnWorkspace::Inherit, Some("build-box"))
+    ));
+    let mutate = tool(
+        &tree,
+        3,
+        "mutate",
+        request(Tier::Mutate, SpawnWorkspace::Inherit, None),
+    );
+    assert!(
+        matches!(&mutate, Settlement::Applied(body)
+            if body["result"]["agent_id"] == "c1"
+                && body["result"]["tier"] == "mutate"
+                && body["result"]["workspace"]["mode"] == "inherit"),
+        "{mutate:?}"
+    );
+    // `local` names the caller's own runner.
+    let local = tool(
+        &tree,
+        4,
+        "local",
+        request(Tier::Mutate, SpawnWorkspace::Inherit, Some("local")),
+    );
+    assert!(
+        matches!(&local, Settlement::Applied(body) if body["result"]["agent_id"] == "c2"),
+        "{local:?}"
+    );
+    // A mutate request on a read_only card is clipped, never refused.
+    let mut clipped = SpawnAgentRequest::test_named("review", Tier::Mutate, "read", "read it");
+    clipped.request_key = Some("clipped".to_owned());
+    let clipped = tool(&tree, 5, "clipped", TopologyTool::SpawnAgent(clipped));
+    assert!(
+        matches!(&clipped, Settlement::Applied(body) if body["result"]["tier"] == "read_only"),
+        "{clipped:?}"
+    );
+    // A template whose native mint effect a hosted spawn cannot run.
+    let native = SpawnAgentRequest::test_named("explore", Tier::ReadOnly, "map", "map it");
+    assert!(refused(6, "native", TopologyTool::SpawnAgent(native)));
+}
+
+#[test]
+fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
+    use crate::orchestration::protocol::{AttemptId, MessagePurpose};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    tool(&tree, 1, "spawn", spawn());
+    let child = line_object(&line_for_node(ID, "c1").unwrap());
+    let mailed = send(
+        &tree,
+        &child,
+        1,
+        TreeRequest::Topology(TopologyCall {
+            call: "finding".to_owned(),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::SendAgentMessage(SendAgentMessageRequest {
+                agent_id: ID.to_owned(),
+                message: "the cache <is> stale".to_owned(),
+                purpose: Some(MessagePurpose::Finding),
+                priority: None,
+                in_reply_to: None,
+                output_schema_json: None,
+                refresh: None,
+                acknowledge_recovery: None,
+            }),
+        }),
+        20,
+    );
+    let Settlement::Applied(mailed) = mailed.settlement else {
+        panic!("{mailed:?}");
+    };
+    let message = mailed["result"]["message_id"].as_str().unwrap().to_owned();
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let mut seq = 1;
+    let mut submit = |id: &str, text: &str, kind| {
+        seq += 1;
+        let mut request = root_submission(id, text);
+        if let TreeRequest::Submit { submission } = &mut request {
+            submission.kind = kind;
+            if kind == SubmissionKind::SendNowSteer {
+                submission.target_turn_id = Some("running".to_owned());
+            }
+        }
+        assert_eq!(
+            send(&tree, "home", seq, request, 30).settlement,
+            Settlement::Applied(json!(id))
+        );
+        let command = tree.store.load(ID).unwrap().unwrap();
+        let command = command.rows().command(id).unwrap();
+        (command.text.clone(), command.message_ids.clone())
+    };
+    // A steer joins a running turn; it takes no mail.
+    let steer = submit("steer", "look again", SubmissionKind::SendNowSteer);
+    assert_eq!(steer, ("look again".to_owned(), vec![]));
+    let (first, ids) = submit("first", "continue", SubmissionKind::RootStart);
+    assert_eq!(ids, std::slice::from_ref(&message));
+    assert!(
+        first.starts_with("continue\n\n")
+            && first.contains(&format!(
+                "<child_message message_id=\"{message}\" from=\"c1\" purpose=\"finding\">\nthe cache &lt;is&gt; stale\n</child_message>"
+            )),
+        "{first}"
+    );
+    // The batch is the projector's: the operator's own text and one mail row.
+    let (own, rows) = crate::hosted::projection_text::split_child_mail(&first).unwrap();
+    assert_eq!((own.as_str(), rows.len()), ("continue", 1));
+    // The pending command reserves the mail: a second turn does not repeat it.
+    assert_eq!(
+        submit("second", "and then", SubmissionKind::RootStart),
+        ("and then".to_owned(), vec![])
+    );
+    // A command the Line withdraws leaves its mail unread for the next turn.
+    assert_eq!(
+        send(
+            &tree,
+            &root,
+            2,
+            TreeRequest::QueueWithdrawn {
+                line: line_for_node(ID, ID).unwrap(),
+                command: "first".to_owned(),
+            },
+            40,
+        )
+        .settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    let (third, ids) = submit("third", "retry", SubmissionKind::RootStart);
+    assert_eq!(ids, std::slice::from_ref(&message));
+    // Its effect is the framed text, matched to the operator's submission.
+    let effect = tree
+        .alarm(50)
+        .unwrap()
+        .into_iter()
+        .map(|delivery| decode::<CommandEffect>(&delivery.envelope.body).unwrap())
+        .find(|effect| effect.command.command_id == "steer")
+        .expect("root effects are queued in order");
+    assert_eq!(effect.command.text, "look again");
+    tree.store
+        .coordinate(|tx, rows| {
+            let rows = rows.as_ref().unwrap();
+            let effect = ProductTransaction::new(tx, rows)
+                .command_effect("third", Some(ID))
+                .unwrap();
+            assert_eq!(effect.command.text, third);
+            Ok(())
+        })
+        .unwrap();
+    // The Line accepting the command acknowledges its mail exactly once.
+    let locator = head(&line_create_id(ID, ID));
+    let checkpoint = locator.checkpoint_id();
+    let record = |seq, change, facts| {
+        FeedRecord::from_store(
+            serde_json::from_value::<FeedHeader>(json!({
+                "seq": seq, "session_id": locator.session_id(), "branch_id": locator.branch_id(),
+                "committed_at_ms": 100 + seq, "change": change,
+            }))
+            .unwrap(),
+            facts,
+        )
+    };
+    let line = line_for_node(ID, ID).unwrap();
+    let accepted = TreeRequest::Facts(LineFacts {
+        records: vec![
+            record(
+                1,
+                json!({"created": {"genesis": checkpoint, "revision": 1, "line": line, "generation": 1}}),
+                vec![],
+            ),
+            record(
+                2,
+                json!({"advanced": {"parent": checkpoint, "checkpoint": checkpoint, "revision": 2, "head": "working"}}),
+                vec![FeedFact::CommandAccepted {
+                    command_id: CommandId::new("third").unwrap(),
+                    kind: FeedCommandKind::Root {
+                        origin: TurnOrigin::UserPrompt,
+                    },
+                    turn_id: Some("00000000-0000-4000-8000-000000000147".parse().unwrap()),
+                    sequence: 1,
+                    operation_id: None,
+                }],
+            ),
+        ],
+        reads: vec![],
+    });
+    assert_eq!(
+        send(&tree, &root, 3, accepted, 60).settlement,
+        Settlement::Applied(json!(2))
+    );
+    assert_eq!(
+        submit("fourth", "next", SubmissionKind::RootStart),
+        ("next".to_owned(), vec![])
+    );
+    tree.store.assert_hosted_baseline().unwrap();
 }
 
 #[test]

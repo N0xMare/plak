@@ -866,19 +866,24 @@ attachment loss accounting.
 A template names a provider kind (chapter 03 section 1). In the hosted
 settings document that kind is also the account: each node binds its
 template's kind's default account at the gateway, and a spawn binds its
-child's template the same way. The hosted host offers no account picker. It
-refuses explicit account choices on `new_session` and every
+child's template the same way. `new_session` may carry at most one
+`accounts` choice per kind, which rebinds every frozen template of that kind
+before the epoch digest is taken, and an inline root `template` and `model`
+instead of a `profile`. The inline model must be the template's model and its
+account must be of the template's kind. A session fork binds its source's
+frozen epoch and refuses another account. The hosted host refuses every
 `ChooseAccount` or profile-apply request as `unsupported`, and it never falls
 back to another account or route.
 
 The product session record keeps `account_choices`, the non-root account
 per kind, and a rebind workflow request can carry the choices a profile's
 fill gives its successor; omitted keeps the source's. The hosted creation
-path writes none. The last-root-turn view records the newest root turn on
-the followed lineage, which is what a continue on another account would
-read. The protocol 14 vocabulary for account choice (`AccountChoices`,
-`ChooseAccount`, `AccountChoiceRefused`, `TurnLifecycle.usage_limit`) is
-defined in `crates/hosting/plakd-wire-types/src/accounts.rs` and
+path writes none: its choices live in the frozen epoch. The last-root-turn
+view records the newest root turn on the followed lineage, which is what a
+continue on another account would read. The protocol 14 vocabulary for
+account choice (`AccountChoices`, `ChooseAccount`, `AccountChoiceRefused`,
+`TurnLifecycle.usage_limit`) is defined in
+`crates/hosting/plakd-wire-types/src/accounts.rs` and
 `crates/hosting/plakd-wire-types/src/v14/`.
 
 ### 4.5 Ingress

@@ -123,8 +123,11 @@ consent.
 `new_session` answers a refusal without a reason when the request ID is not a
 UUID, the runner is `local` or not paired under that exact machine ID, the
 workspace is not absolute, the principal is not allowed, the settings are
-missing, the profile is unknown or has no root, the root template names
-another runner, or the request ID was used for a different request.
+missing, or the request ID was used for a different request. It answers
+`malformed` with a message naming the problem when the profile is unknown or
+has no root, the root template names another runner, a `profile` comes with an
+inline `template` or `model`, the inline template is unknown, the `model` is
+not the template's, or an `accounts` entry is of another kind or repeats one.
 
 ## A line refuses to start
 
