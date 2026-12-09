@@ -989,7 +989,6 @@ dependencies = [
  "plakd-accounts",
  "plakd-wire-types",
  "plakous",
- "plakous-host-protocol",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1002,10 +1001,12 @@ dependencies = [
 name = "plakd-wire-types"
 version = "0.0.5"
 dependencies = [
- "plakous-host-protocol",
+ "base64",
  "schemars",
  "serde",
  "serde_json",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1062,22 +1063,10 @@ name = "plakous-authority-negative"
 version = "0.0.0"
 dependencies = [
  "plakd-core",
+ "plakd-wire-types",
  "plakous",
  "plakous-agent",
- "plakous-host-protocol",
  "plakous-tools",
-]
-
-[[package]]
-name = "plakous-host-protocol"
-version = "0.0.5"
-dependencies = [
- "base64",
- "schemars",
- "serde",
- "serde_json",
- "uuid",
- "zeroize",
 ]
 
 [[package]]
