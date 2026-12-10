@@ -22,6 +22,7 @@ use super::line::actor::{HostError, LocalFuture};
 pub mod directories;
 pub mod overlap;
 pub mod workspace;
+pub mod workspace_view;
 
 /// The start intent a binding host writes inside the authenticated channel
 /// before the runner's Hello, as the native edge host does.

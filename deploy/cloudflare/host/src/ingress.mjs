@@ -15,6 +15,11 @@ const gatewayAccountPath = /^\/api\/gateway\/account\/([a-z][a-z0-9-]{0,31}(?:\/
 const settingsPath = "/api/settings";
 const runnersStatusPath = "/api/runners/status";
 const runnerDirectoriesPath = /^\/api\/runners\/([a-z][a-z0-9-]{0,31})\/dirs$/;
+const sessionPrefix = "/api/sessions/";
+// A session id and one of its workspace or process reads.
+const sessionReadPath = /^\/api\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/(files\/list|files\/read|files\/search|changes\/status|changes\/diff|processes)$/;
+// Home's JSON answers to a session read; any other status is a 503.
+const sessionReadStatuses = [200, 400, 404, 409, 422, 501, 502, 503, 504];
 const killSwitch = `self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.registration.unregister()
@@ -242,6 +247,13 @@ async function serveRunnerDirectories(request, env, identity, runner) {
     return jsonReply(reply, false, 200);
 }
 
+// A session's workspace or process read. Home answers JSON: the route's body
+// on 200, or `{error}` on a refusal; the browser never names a runner or path.
+async function serveSessionRead(request, env, identity, session, route) {
+    return jsonReply(await home(env).sessionRead(identity, session, route, request.body), false,
+        ...sessionReadStatuses);
+}
+
 async function serveWire(env, identity) {
     const stub = home(env);
     const reply = await stub.openWire(identity);
@@ -267,19 +279,24 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
         const upgrade = request.headers.get("upgrade");
         const admin = path === "/admin" || path.startsWith("/admin/");
         if (!auth.configured(env, admin)) return refuse("config", 503);
-        // Outside /admin only browser settings (PUT), a gateway refresh (POST)
-        // and a runner directory listing (POST, and nothing else) take a body.
+        // Outside /admin only browser settings (PUT), a gateway refresh (POST),
+        // a runner directory listing and a session read (POST, and nothing
+        // else) take a body.
         const settings = path === settingsPath;
         const gatewayStatus = path === gatewayStatusPath;
         const gatewayAccount = gatewayAccountPath.exec(path)?.[1];
         const runnerDirectories = runnerDirectoriesPath.exec(path)?.[1];
-        if (runnerDirectories && method !== "POST") return status(405, "POST");
-        const write = settings ? "PUT" : gatewayStatus || gatewayAccount || runnerDirectories ? "POST" : null;
+        const sessionPath = path.startsWith(sessionPrefix);
+        const sessionRead = sessionReadPath.exec(path);
+        if ((runnerDirectories || sessionRead) && method !== "POST") return status(405, "POST");
+        const write = settings ? "PUT"
+            : gatewayStatus || gatewayAccount || runnerDirectories || sessionRead ? "POST" : null;
         if (!admin && method !== "GET" && method !== "HEAD" && method !== write) {
             return status(405, write ? "GET, HEAD, " + write : "GET, HEAD");
         }
         const api = settings || gatewayStatus || path === gatewayAccountsPath
-            || path.startsWith(gatewayAccountPrefix) || path === runnersStatusPath || runnerDirectories;
+            || path.startsWith(gatewayAccountPrefix) || path === runnersStatusPath || runnerDirectories
+            || sessionPath;
         const origin = request.headers.get("origin");
         const host = request.headers.get("host");
         if (!auth.transport(url, env) || (host !== null && host.toLowerCase() !== url.host)) return refuse("origin");
@@ -324,6 +341,12 @@ export async function serveIngress(request, env, fetchKeys = fetch, auth = acces
         if (runnerDirectories) {
             category = "home";
             return await serveRunnerDirectories(request, env, identity, runnerDirectories);
+        }
+        if (sessionPath) {
+            // Outside the session grammar there is no such read, and no asset either.
+            if (!sessionRead) return status(404);
+            category = "home";
+            return await serveSessionRead(request, env, identity, sessionRead[1], sessionRead[2]);
         }
         category = "config";
         return await serveAssets(request, env.ASSETS, url);

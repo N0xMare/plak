@@ -16,4 +16,6 @@ mod directories;
 #[cfg(target_arch = "wasm32")]
 mod workspace;
 #[cfg(target_arch = "wasm32")]
+mod workspace_view;
+#[cfg(target_arch = "wasm32")]
 pub use channel::{RelayHost, RunnerConfig, version};

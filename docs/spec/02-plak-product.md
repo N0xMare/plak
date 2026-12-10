@@ -902,8 +902,9 @@ configuration refuses every request with `503`.
 
 - **Browser traffic** requires HTTPS on the exact configured web origin.
   Only `GET` and `HEAD` are served, plus `PUT /api/settings`,
-  `POST /api/gateway/status`, `POST /api/gateway/account/<account>` and
-  `POST /api/runners/<name>/dirs`, which require the app's own `Origin`.
+  `POST /api/gateway/status`, `POST /api/gateway/account/<account>`,
+  `POST /api/runners/<name>/dirs` and the session reads
+  `POST /api/sessions/<session>/<route>`, which require the app's own `Origin`.
   No API route takes a query. The
   `/wire` upgrade requires `GET`, the exact `Origin` and no query. Ingress
   verifies the Cloudflare Access assertion (signature, audience, issuer and
@@ -939,6 +940,58 @@ configuration refuses every request with `503`.
   `400`. A runner that does not list, did not answer or refused the prefix
   still answers `200` with an empty listing that says which, so a client
   falls back to a typed path.
+- **Session reads.** `POST /api/sessions/<session>/<route>` serves the
+  Files, Changes and Processes views of one session, `POST` only. Each body
+  may name `node`, a child agent id; without it the read is of the root.
+  The browser never names a runner or an absolute path: Home takes the
+  runner and the workspace root and working directory from the session's
+  directory row, a child's line from the session's Tree, and pins every
+  request to them. Each read binds the paired runner as an instance of its
+  own, sends one unkeyed `BuildRead` request or one line-table question
+  (chapter 01 section 8.4) and closes the connection, within 2 s for file
+  reads and 5 s for changes and processes; nothing is kept between reads.
+  The routes and their JSON are those of `plakd_wire_types::workspace_view`:
+  - `files/list` `{node?, path}` lists one level below `path` (`.` is the
+    root), at most 1,000 entries, as `{entries: [{path, kind, size?}],
+    summary}`.
+  - `files/read` `{node?, path, expected?, offset, max_bytes}` answers one
+    page of at most 256 KiB, `{revision: {byte_len, digest}, size, offset,
+    bytes_b64, next}`. A first page starts at `0` without `expected`; a later
+    one echoes the first page's `revision` and starts at its `next`, and a
+    file that changed meanwhile is refused `content_changed`. `digest` is
+    opaque to the client.
+  - `files/search` `{node?, path, literal, match_case?}` finds a literal of
+    1 to 1,024 bytes, at most 200 matches, as `{matches: [{path, line,
+    column, bytes_b64, truncated}], summary}`.
+  - `changes/status` `{node?}` answers `{repository, observation, base,
+    git_view, entries, truncated}`, each entry with git's two-byte porcelain
+    `state`. `changes/diff` `{node?, repository, observation, entry}` echoes
+    them unchanged; Home checks the echo, replaces `repository.workspace`
+    with the session's root, and answers `{bytes_b64, binary}` of at most
+    256 KiB, or `conflict` once the repository moved on.
+  - `processes` `{node?}` answers `{processes: [ProcessView]}`: the jobs of
+    the session's own lines, or the node's, from the runner's line table.
+    A process id is `<line>:p<number>`.
+
+  A path is relative, at most 4,096 bytes, with no `..` and no `.git` or
+  `.jj` component. A listing, search or status whose JSON would pass
+  256 KiB is cut and says so. A refusal answers a status other than `200`
+  and `403` with `{error: "<code>"}`: `400` for a body outside its bounds
+  (`invalid_request`, `invalid_path`, `invalid_cursor`), `404` for
+  `unknown_session`, `unknown_node` or `not_found`, `409` for
+  `content_changed` or `conflict`, `422` for what the workspace refuses
+  (such as `protected_path` or `not_a_repository`), `501` for a runner
+  without the verbs, and `502` to `504` for a runner that failed, is
+  unreachable (`runner_unavailable`) or did not answer in time. A path
+  below `/api/sessions/` outside this grammar is a bare `404`.
+- **Process stops.** The wire's `stop_processes {id, interrupt}` for the
+  root and `stop_topology_node_processes {agent_id, id}` for a child, with
+  `id` null for every process of the node, reach Home's `stopProcesses`.
+  Home finds the node's lines through its Tree, every line of the session
+  for the root, and asks each Line, or only the one `id` names, which must
+  be among them, to stop its jobs.
+  The Line owns the stop; until it serves one the intent answers
+  `unsupported` without effect.
 
 **Local mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
 place of Access through its own entry module, `local/worker-local.mjs`. The

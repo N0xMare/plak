@@ -101,6 +101,15 @@ enum Action {
     },
     /// Close every non-root node that has not ended.
     StopAll { attachment: AttachmentId },
+    /// Stop one process, or every one, of the root (`agent` unset) or of a
+    /// child. The binding hands it to `Home.stopProcesses`, which resolves
+    /// the node's line through its Tree; the Line stops its own jobs.
+    StopProcesses {
+        attachment: AttachmentId,
+        agent: Option<String>,
+        process: Option<String>,
+        interrupt: bool,
+    },
     /// Re-send the committed tree even when its revision has not moved.
     Topology { attachment: AttachmentId },
     /// Operator mail to one node, delivered as a root submission.
@@ -388,6 +397,14 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
                 urgent,
                 client_id,
             },
+            SessionIntent::StopProcesses {
+                id: process,
+                interrupt,
+            } => stop_processes(id, attachment, None, process, interrupt)?,
+            SessionIntent::StopTopologyNodeProcesses {
+                agent_id,
+                id: process,
+            } => stop_processes(id, attachment, Some(agent_id), process, false)?,
             SessionIntent::Compact => Action::Compact { attachment },
             // The fork's own compaction is a separate request once it attaches.
             SessionIntent::ForkSession {
@@ -462,6 +479,35 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
             },
         },
         _ => unsupported(id)?,
+    })
+}
+
+/// A process is `<line>:p<number>` and an agent an exact agent id; anything
+/// longer names nothing Home could stop.
+fn stop_processes(
+    id: RequestId,
+    attachment: AttachmentId,
+    agent: Option<String>,
+    process: Option<String>,
+    interrupt: bool,
+) -> Result<Action, WireError> {
+    if agent
+        .as_ref()
+        .is_some_and(|agent| agent.is_empty() || agent.len() > 128)
+        || process
+            .as_ref()
+            .is_some_and(|process| process.is_empty() || process.len() > 128)
+    {
+        return Ok(Action::Reply {
+            text: malformed(id, "invalid process or agent id")?,
+            discard_blobs: Vec::new(),
+        });
+    }
+    Ok(Action::StopProcesses {
+        attachment,
+        agent,
+        process,
+        interrupt,
     })
 }
 
@@ -610,6 +656,9 @@ enum Reply {
     Malformed,
     DuplicatePending,
     Unsupported,
+    /// A request this Home routes but whose object does not serve it yet,
+    /// such as a process stop before the Line stops jobs.
+    NotServed,
     Unknown,
     Creation {
         result: SessionCreation,
@@ -695,6 +744,12 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
             id,
             RequestRefusal::Unsupported {
                 detail: "intent requires a root attachment".into(),
+            },
+        ),
+        Reply::NotServed => refused(
+            id,
+            RequestRefusal::Unsupported {
+                detail: "not supported by the hosted home".into(),
             },
         ),
         Reply::Unknown
@@ -981,6 +1036,51 @@ mod tests {
         assert_eq!(
             outcome(json!({"kind":"compact_busy"}))["refused"]["refusal"],
             "session_unavailable"
+        );
+    }
+
+    #[test]
+    fn process_stops_route_to_the_line_boundary_instead_of_unsupported() {
+        let route = |intent: Value| {
+            let line = json!({"frame":"request","id":7,
+                "op":{"op":"intent","attachment":3,"intent":intent,"blobs":[]}});
+            serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            route(json!({"kind":"stop_processes","body":{"id":null,"interrupt":false}})),
+            json!({"id":"7","kind":"stop_processes","attachment":3,"agent":null,
+                "process":null,"interrupt":false}),
+            "every root process; the request id is not displaced"
+        );
+        let root = route(json!({"kind":"stop_processes","body":{"id":"l:p1","interrupt":true}}));
+        assert_eq!(
+            (
+                &root["id"],
+                &root["process"],
+                &root["agent"],
+                &root["interrupt"]
+            ),
+            (&json!("7"), &json!("l:p1"), &Value::Null, &json!(true))
+        );
+        let child = route(json!({"kind":"stop_topology_node_processes",
+            "body":{"agent_id":"c1","id":null}}));
+        assert_eq!(
+            (&child["kind"], &child["agent"], &child["interrupt"]),
+            (&json!("stop_processes"), &json!("c1"), &json!(false))
+        );
+        let long = route(json!({"kind":"stop_processes",
+            "body":{"id":"x".repeat(129),"interrupt":false}}));
+        assert_eq!(long["kind"], "reply");
+        let outcome = |input: Value| {
+            serde_json::from_str::<Value>(&reply(5, &input.to_string()).unwrap()).unwrap()["outcome"].clone()
+        };
+        assert_eq!(
+            outcome(json!({"kind":"not_served"}))["refused"]["refusal"],
+            "unsupported"
+        );
+        assert_eq!(
+            outcome(json!({"kind":"accepted"}))["ok"]["answer"],
+            "accepted"
         );
     }
 

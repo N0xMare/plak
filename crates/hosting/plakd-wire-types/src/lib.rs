@@ -9,6 +9,8 @@
 //! * framed wire v2 in [`wire`], and the protocol 14 dialect in [`v14`] that
 //!   the hosted Home speaks to its clients. The current
 //!   [`wire::WIRE_VERSION`] must match exactly, without negotiation;
+//! * the hosted Home's session-scoped workspace and process reads in
+//!   [`workspace_view`];
 //! * the [`topology`] request/receipt shapes and the tree, node, attempt and
 //!   workspace row vocabularies serialized into tree snapshots and tool
 //!   receipts. [`topology::TopologyErrorCode`] is the closed refusal
@@ -45,6 +47,8 @@ pub mod topology;
 pub mod views;
 #[deny(missing_docs)]
 pub mod wire;
+#[deny(missing_docs)]
+pub mod workspace_view;
 
 pub use intent::{ApprovalChoice, Draft, DraftImage, Never, SessionIntent, labelled_chip};
 pub use observation::{

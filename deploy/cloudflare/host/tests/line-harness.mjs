@@ -208,6 +208,20 @@ export class TreeDriver extends DurableObject {
     facts() {
         return [...this.ctx.storage.sql.exec("SELECT body FROM facts ORDER BY seq")].map(row => JSON.parse(row.body));
     }
+
+    /** A committed tree for Home's session reads: `{topology, lines: {<agent or root>: line object}}`. */
+    script(view) {
+        this.view = view;
+    }
+
+    topology() {
+        return this.view?.topology ?? null;
+    }
+
+    callTarget(agent) {
+        const line = this.view?.lines?.[agent ?? "root"];
+        return line ? { kind: "line", line, preview: null } : { kind: "unavailable", reason: "no line yet" };
+    }
 }
 
 function check(condition, message, detail) {

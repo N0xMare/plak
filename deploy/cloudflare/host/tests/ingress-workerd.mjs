@@ -65,6 +65,14 @@ export class TestHome extends DurableObject {
             principal: identity.principal, body: await new Response(body).text() });
     }
 
+    async sessionRead(identity, session, route, body) {
+        const text = await new Response(body).text();
+        if (session === "gone") return Response.json({ error: "unknown_session" }, { status: 404 });
+        if (session === "moved") return Response.json({ error: "content_changed" }, { status: 409 });
+        if (session === "leaky") return Response.json({ error: "refused" }, { status: 403 });
+        return Response.json({ session, route, principal: identity.principal, body: text });
+    }
+
     webSocketClose(socket, code, reason) {
         socket.close(code, reason);
     }
@@ -147,6 +155,40 @@ export const ingress = {
         check((await send("/api/runners/mac/dirs", browser, { method: "POST", body: picker }, env)).status === 403,
             "a directory listing needs Origin");
         check((await send("/api/runners/mac/dirs", browser, {}, env)).status === 405, "a directory listing is POST only");
+        // Session reads: POST with Origin, no query, Access; Home answers JSON.
+        const sessionBody = JSON.stringify({ path: ".", node: "c1" });
+        const post = (path, headers = { origin }, token = browser, body = sessionBody) =>
+            send(path, token, { method: "POST", body, headers }, env);
+        const session = "00000000-0000-4000-8000-000000000001";
+        for (const route of ["files/list", "files/read", "files/search", "changes/status", "changes/diff",
+            "processes"]) {
+            const answer = await post("/api/sessions/" + session + "/" + route);
+            const echoed = await answer.json();
+            check(answer.status === 200 && answer.headers.get("content-type") === "application/json"
+                && echoed.session === session && echoed.route === route && echoed.principal === human.email
+                && echoed.body === sessionBody, "session read " + route + " crossed RPC", echoed);
+        }
+        const gone = await post("/api/sessions/gone/files/list");
+        check(gone.status === 404 && (await gone.json()).error === "unknown_session",
+            "an unknown session's refusal body crossed RPC");
+        const moved = await post("/api/sessions/moved/files/read");
+        check(moved.status === 409 && (await moved.json()).error === "content_changed",
+            "a changed file's refusal body crossed RPC");
+        check((await post("/api/sessions/leaky/files/list")).status === 503,
+            "a Home status the route may not answer is a 503, never a sign-in 403");
+        const files = "/api/sessions/" + session + "/files/list";
+        check((await post(files, {})).status === 403, "a session read needs Origin");
+        check((await post(files, { origin: "https://evil.invalid" })).status === 403, "a session read needs its own Origin");
+        check((await post(files + "?path=.git")).status === 403, "a session read takes no query");
+        check((await post(files, { origin }, null)).status === 403, "a session read needs Access");
+        for (const method of ["GET", "PUT", "DELETE"]) {
+            const refused = await send(files, browser, { method, headers: { origin } }, env);
+            check(refused.status === 405 && refused.headers.get("allow") === "POST", "a session read is POST only: " + method);
+        }
+        for (const path of ["/api/sessions/" + session + "/files/write", "/api/sessions/" + session + "/files",
+            "/api/sessions/%2e%2e/files/list", "/api/sessions/" + session + "/files/list/x"]) {
+            check((await send(path, browser, {}, env)).status === 404, "no such session read: " + path);
+        }
         const reply = await send("/admin/settings", admin, { method: "PUT", body: "{}", headers: { "if-match": '"7"' } }, env);
         check(reply.status === 200, "admin stream and response crossed RPC");
         const data = await reply.json();

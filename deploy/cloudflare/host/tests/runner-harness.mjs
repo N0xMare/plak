@@ -32,7 +32,7 @@ function frame(value) {
 export class FakeRunner extends DurableObject {
     #state = { accepted: null, holder: null, leaseUntil: 0, journal: new Map(), executions: [],
         jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0,
-        capabilities: ["workspace-verbs"], listing: null, directories: [] };
+        capabilities: ["workspace-verbs"], listing: null, directories: [], reads: [], lineTable: null };
     #primary;
     #key;
 
@@ -51,6 +51,11 @@ export class FakeRunner extends DurableObject {
     /** The payload that answers `workspace.directories`; `null` refuses the verb. */
     script(listing) {
         this.#state.listing = listing;
+    }
+
+    /** The line table a `lines` question answers in place of the transferred line's. */
+    scriptLines(lines) {
+        this.#state.lineTable = lines;
     }
 
     /** Later channels present the second runner key, as after a key rotation. */
@@ -230,7 +235,8 @@ export class FakeRunner extends DurableObject {
             return;
         }
         case "lines":
-            return this.#send(conn, { kind: "lines", request_id: message.request_id, lines: this.lines() });
+            return this.#send(conn, { kind: "lines", request_id: message.request_id,
+                lines: state.lineTable ?? this.lines() });
         case "ping":
             return this.#send(conn, { kind: "pong", nonce: message.nonce });
         case "request":
@@ -250,6 +256,12 @@ export class FakeRunner extends DurableObject {
             return this.#send(conn, state.listing === null
                 ? { kind: "refused", request_id: id, refusal: { refusal: "unsupported", what: "verb" } }
                 : { kind: "result", request_id: id, payload: state.listing });
+        }
+        // A session read: unkeyed, ownerless, answered from the fixture workspace.
+        if (klass.class === "build_read" && WORKSPACE_VERBS.includes(operation.verb)) {
+            state.reads.push({ instance, owner, replay, age: request.age_ms ?? null,
+                deadline: request.deadline_ms, verb: operation.verb, payload: operation.payload });
+            return this.#send(conn, workspaceAnswer(id, operation));
         }
         if (klass.class !== "effect_call" || !owner) throw new Error("unexpected request class");
         const refused = () => this.#send(conn, { kind: "refused", request_id: id,
@@ -315,11 +327,96 @@ export class FakeRunner extends DurableObject {
 
     report() {
         const state = this.#state;
-        return { executions: state.executions, binds: state.binds, transfers: state.transfers,
+        return { reads: state.reads, executions: state.executions, binds: state.binds, transfers: state.transfers,
             renewals: state.renewals, closed: state.closed, notSeen: state.notSeen, lines: this.lines(),
             directories: state.directories,
             journal: [...state.journal].map(([key, entry]) => ({ key, acked: entry.acked, requests: entry.requests })) };
     }
+}
+
+const canonical = value => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
+
+// The session reads' fixture workspace on the runner, in the runner's own
+// wire schema (crates/core/tools/src/environment/backend/runner/wire.rs).
+const WORK = "/work/plak";
+const WORKSPACE_VERBS = ["workspace.read", "repository.query", "workspace.changes"];
+const workFiles = {
+    "README.md": encoder.encode("# Plak\nfind the needle\n"),
+    "src/lib.rs": encoder.encode("pub fn needle() {}\n"),
+    "big.bin": new Uint8Array(300_000).fill(7),
+};
+const fixtureDigest = bytes => {
+    const out = new Array(32).fill(0);
+    bytes.forEach((byte, at) => { out[at % 32] = (out[at % 32] * 31 + byte + at) & 0xff; });
+    return { algorithm: "Sha256", domain: "Blob", version: 1, bytes: out };
+};
+const content = bytes => ({ byte_len: bytes.length, digest: fixtureDigest(bytes) });
+const REPOSITORY = { workspace: WORK, toplevel: WORK, git_dir: WORK + "/.git", common_dir: WORK + "/.git",
+    identity: "a".repeat(64), git_view: true };
+const OBSERVATION = { head: "b".repeat(40), index: "c".repeat(64) };
+const CHANGES = [
+    { path: "src/lib.rs", state: ".M", head_object: "d".repeat(40), index_object: "d".repeat(40),
+        content: { state: "file", size: 19, digest: "e".repeat(64) } },
+    { path: "notes.txt", state: "??", head_object: null, index_object: null,
+        content: { state: "file", size: 5, digest: "f".repeat(64) } },
+];
+const PATCH = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn one() {}\n+pub fn needle() {}\n";
+
+function workspaceAnswer(id, { verb, payload }) {
+    const result = value => ({ kind: "result", request_id: id, payload: value });
+    const error = kind => ({ kind: "error", request_id: id, error: { proven_no_effect: true,
+        error: { kind, message: kind, proven_no_effect: true, conflict_path: null } } });
+    const { root, cwd, request } = payload;
+    if (root !== WORK || cwd !== WORK) return error("workspace_policy");
+    if (verb === "workspace.read") {
+        const bytes = workFiles[request.path];
+        if (!bytes) return error("not_found");
+        const now = content(bytes);
+        if (request.expected && canonical(request.expected) !== canonical(now)) return error("conflict");
+        const end = Math.min(bytes.length, request.offset + request.max_bytes);
+        return result({ content: now, offset: request.offset, bytes: hex(bytes.subarray(request.offset, end)),
+            next: end < bytes.length ? { path: request.path, content: now, offset: end } : null });
+    }
+    if (verb === "repository.query") {
+        const prefix = request.root ? request.root + "/" : "";
+        const matches = [];
+        const row = (path, extra) => ({ is_directory: false, entry_size: 0, path, line: 0, column: 0, bytes: "",
+            truncated: false, content: content(new Uint8Array()), ...extra });
+        if (request.list_only) {
+            const seen = new Set();
+            for (const [path, bytes] of Object.entries(workFiles)) {
+                if (!path.startsWith(prefix)) continue;
+                const [head, ...rest] = path.slice(prefix.length).split("/");
+                if (seen.has(head)) continue;
+                seen.add(head);
+                matches.push(row(prefix + head, rest.length ? { is_directory: true }
+                    : { entry_size: bytes.length, content: content(bytes) }));
+            }
+        } else {
+            const literal = decoder.decode(Uint8Array.from(request.literal.match(/../g).map(pair => parseInt(pair, 16))));
+            const fold = text => request.match_case === "sensitive" ? text : text.toLowerCase();
+            for (const [path, bytes] of Object.entries(workFiles)) {
+                if (!path.startsWith(prefix) || path === "big.bin") continue;
+                decoder.decode(bytes).split("\n").forEach((line, at) => {
+                    const column = fold(line).indexOf(fold(literal));
+                    if (column >= 0) matches.push(row(path, { line: at + 1, column: column + 1,
+                        bytes: hex(encoder.encode(line)), content: content(bytes) }));
+                });
+            }
+        }
+        return result({ matches, files_considered: 3, files_scanned: 2, bytes_scanned: 40, skipped_binary: 1,
+            skipped_oversize: 0, skipped_changed: 0, entries_skipped: 0, lossy_lines: 0, stop_reason: null });
+    }
+    if (request.query === "status") {
+        return result({ answer: "status", value: { repository: REPOSITORY, observation: OBSERVATION,
+            base_label: "work tree vs HEAD", entries: CHANGES } });
+    }
+    if (canonical(request.repository) !== canonical(REPOSITORY)
+        || canonical(request.observation) !== canonical(OBSERVATION)) {
+        return result({ answer: "refused", value: "conflict" });
+    }
+    return result({ answer: "diff", value: { kind: "patch", text: PATCH } });
 }
 
 function check(condition, message, detail) {
@@ -640,5 +737,150 @@ export const dirs = {
         check(again.status === 200 && (await status())[0].roots === null, "a new pairing has no known roots",
             await status());
         console.log("runner directories passed: " + JSON.stringify(listed.body));
+    },
+};
+
+// The session-scoped workspace and process reads through the real Home and
+// relay: Home resolves the runner and workspace from the session's directory
+// row, pins every request to them, and the browser names only relative paths.
+export const sessions = {
+    async test(_ctrl, env) {
+        const home = env.PAIR_HOME.getByName("home");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const exp = Math.floor(Date.now() / 1000) + 300;
+        const owner = { principal: "pair-owner", exp };
+        const member = { principal: "member@example.invalid", exp };
+        const template = { account: "openai", model: "gpt-5.6-luna", effort: "low", composition: "direct",
+            protocol: "auto", description: "Root coder", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+            delegation: "explicit", requires_native_mint: false, show_model: false };
+        const settings = { revision: 1, default_profile: { root: "coder", working_set: [] }, profiles: {},
+            templates: { coder: template }, prompts: { variant: "parity" }, principals: [member.principal],
+            subagents: true, max_model_rounds: 16, compaction_enabled: false,
+            tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
+                x_search_allowed_handles: [] } };
+        const body = value => new Response(typeof value === "string" ? value : JSON.stringify(value)).body;
+        check((await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body(settings))).status === 204,
+            "settings pushed");
+        await fake.start();
+        check((await home.admin(owner, { kind: "pair", runner: "fake" },
+            body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
+
+        const tree = "00000000-0000-4000-8000-0000000000c1";
+        const session = "00000000-0000-4000-8000-0000000000d1";
+        const rootLine = "00000000-0000-4000-8000-0000000000e1";
+        const childLine = "00000000-0000-4000-8000-0000000000e2";
+        check((await home.projectDirectory({ proto: 1, stream: { src: "tree:" + tree, dst: "home" }, revision: 1,
+            body: { session, busy: false, runner: { name: "fake", runner_id: "fake-runner", workspace_root: WORK,
+                workspace_cwd: WORK } } })).kind === "applied", "the session's directory row");
+        await env.TREE.getByName("tree:" + tree).script({
+            topology: { tree_id: tree, nodes: [{ agent_id: tree, parent_agent_id: null },
+                { agent_id: "c1", parent_agent_id: tree }] },
+            lines: { root: "line:" + rootLine, c1: "line:" + childLine },
+        });
+
+        const read = async (route, request, identity = member, id = session) => {
+            const reply = await home.sessionRead(identity, id, route, body(request));
+            return reply instanceof Response ? { status: reply.status, body: await reply.json() } : reply;
+        };
+        const sent = async () => (await fake.report()).reads;
+        const b64 = text => Uint8Array.from(atob(text), char => char.charCodeAt(0));
+
+        check((await read("files/list", { path: "." }, { principal: "stranger@example.invalid", exp })).kind
+            === "refused", "a session read needs the Home allowlist");
+        const unknown = await read("files/list", { path: "." }, member, "00000000-0000-4000-8000-0000000000ff");
+        check(unknown.status === 404 && unknown.body.error === "unknown_session", "an unknown session", unknown);
+
+        const listed = await read("files/list", { path: "." });
+        check(listed.status === 200 && JSON.stringify(listed.body.entries.map(e => [e.path, e.kind, e.size ?? null]))
+            === JSON.stringify([["README.md", "file", 23], ["src", "directory", null], ["big.bin", "file", 300_000]])
+            && listed.body.summary.skipped_binary === 1,
+        "one level of the session workspace", listed);
+        let last = (await sent()).at(-1);
+        check(last.verb === "repository.query" && last.payload.root === WORK && last.payload.cwd === WORK
+            && last.payload.request.root === "" && last.payload.request.list_depth === 1 && last.owner === null
+            && last.replay === false && last.age === null && last.deadline === 2_000
+            && last.instance.startsWith("home:"), "one unkeyed read pinned to the session root", last);
+
+        // Two pages of one revision; a third against a changed file is refused.
+        const first = await read("files/read", { path: "big.bin", offset: 0, max_bytes: 262_144 });
+        check(first.status === 200 && first.body.size === 300_000 && first.body.revision.byte_len === 300_000
+            && first.body.offset === 0 && first.body.next === 262_144 && b64(first.body.bytes_b64).length === 262_144
+            && first.body.revision.digest.startsWith("sha256:v1:"), "the first page", { ...first.body, bytes_b64: 0 });
+        const second = await read("files/read", { path: "./big.bin", offset: 262_144, max_bytes: 262_144,
+            expected: first.body.revision });
+        check(second.status === 200 && canonical(second.body.revision) === canonical(first.body.revision)
+            && second.body.next === null && b64(second.body.bytes_b64).length === 300_000 - 262_144,
+        "the last page echoes the first page's revision", { ...second.body, bytes_b64: 0 });
+        check(canonical((await sent()).at(-1).payload.request.expected) === canonical(content(workFiles["big.bin"])),
+            "the browser's revision reaches the runner in its own digest form");
+        const stale = await read("files/read", { path: "big.bin", offset: 4, max_bytes: 10,
+            expected: { byte_len: 300_000, digest: "sha256:v1:" + "0".repeat(64) } });
+        check(stale.status === 409 && stale.body.error === "content_changed", "a changed file", stale);
+        const missing = await read("files/read", { path: "gone.txt", offset: 0, max_bytes: 10 });
+        check(missing.status === 404 && missing.body.error === "not_found", "a missing file", missing);
+
+        // Refused here, before anything is sent.
+        const before = (await sent()).length;
+        for (const [route, request, status, error] of [
+            ["files/read", { path: "big.bin", offset: 0, max_bytes: 262_145 }, 400, "invalid_request"],
+            ["files/read", { path: ".git/config", offset: 0, max_bytes: 10 }, 422, "protected_path"],
+            ["files/list", { path: "src/.jj" }, 422, "protected_path"],
+            ["files/list", { path: "../etc" }, 400, "invalid_path"],
+            ["files/list", { path: "/etc" }, 400, "invalid_path"],
+            ["files/list", { path: ".", runner: "fake" }, 400, "invalid_request"],
+            ["files/search", { path: ".", literal: "x".repeat(1025) }, 400, "invalid_request"],
+            ["files/list", { path: ".", node: "c9" }, 404, "unknown_node"],
+        ]) {
+            const refused = await read(route, request);
+            check(refused.status === status && refused.body.error === error, "refused " + JSON.stringify(request), refused);
+        }
+        check((await sent()).length === before, "a refused read sends nothing");
+
+        const found = await read("files/search", { path: ".", literal: "NEEDLE", match_case: false, node: "c1" });
+        check(found.status === 200 && JSON.stringify(found.body.matches.map(hit => [hit.path, hit.line, hit.column,
+            decoder.decode(b64(hit.bytes_b64))])) === JSON.stringify([["README.md", 2, 10, "find the needle"],
+            ["src/lib.rs", 1, 8, "pub fn needle() {}"]]), "a child's search of the session workspace", found);
+        check((await sent()).at(-1).payload.request.match_case === "ascii_insensitive", "case folding asked");
+
+        const status = await read("changes/status", {});
+        check(status.status === 200 && status.body.base === "work tree vs HEAD" && status.body.git_view === true
+            && status.body.truncated === false && canonical(status.body.entries) === canonical(CHANGES)
+            && (await sent()).at(-1).deadline === 5_000, "the changes status", status);
+        const echo = { repository: { ...status.body.repository, workspace: "/etc" },
+            observation: status.body.observation, entry: status.body.entries[0] };
+        const diff = await read("changes/diff", echo);
+        check(diff.status === 200 && diff.body.binary === false && decoder.decode(b64(diff.body.bytes_b64)) === PATCH,
+            "a diff of the echoed entry", diff);
+        check((await sent()).at(-1).payload.request.repository.workspace === WORK,
+            "a diff is pinned to the session root, not the echoed workspace");
+        const moved = await read("changes/diff", { ...echo, observation: { ...OBSERVATION, index: "9".repeat(64) } });
+        check(moved.status === 409 && moved.body.error === "conflict", "a moved repository", moved);
+
+        const job = (number, command) => ({ number, command, started_at: { seconds: 1_700_000_000, nanoseconds: 0 },
+            owner: "driver", elapsed_ms: 10, status: { status: "running" }, output: "out", session_id: "00".repeat(16),
+            owner_generation: 1 });
+        const lineOf = (line, jobs) => ({ host_id: env.HOME_ID, line, owner: null, adopted: true, foreground: false,
+            jobs: { instance: "fake-runner-instance", jobs } });
+        await fake.scriptLines([lineOf(rootLine, [job(1, "npm run dev")]), lineOf(childLine, [job(1, "cargo test")]),
+            lineOf("00000000-0000-4000-8000-0000000000e9", [job(1, "another session")])]);
+        const all = await read("processes", {});
+        check(all.status === 200 && JSON.stringify(all.body.processes.map(p => [p.id, p.owner, p.command, p.status]))
+            === JSON.stringify([[rootLine + ":p1", "root", "npm run dev", "running"],
+                [childLine + ":p1", "c1", "cargo test", "running"]]), "the session's processes only", all);
+        const child = await read("processes", { node: "c1" });
+        check(child.status === 200 && child.body.processes.length === 1 && child.body.processes[0].owner === "c1",
+            "one child's processes", child);
+        check((await read("processes", { node: "c9" })).status === 404, "an unknown child's processes");
+        const report = await fake.report();
+        check(report.transfers.length === 0 && report.journal.length === 0, "reads transfer no owner, journal nothing",
+            report);
+
+        // A stop is routed to the owning Line, which does not stop jobs yet.
+        const stop = await home.stopProcesses(member, { tree_id: tree, agent: "c1", id: childLine + ":p1",
+            interrupt: false });
+        check(stop.kind === "not_served", "a stop reaches the Line's boundary", stop);
+        check((await home.stopProcesses(member, { tree_id: tree, agent: "c1", id: rootLine + ":p1" })).kind
+            === "unknown_node", "a child stops only its own processes");
+        console.log("session reads passed: " + (await sent()).length + " runner reads");
     },
 };

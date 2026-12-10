@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
     HomeActivation, HomeTreeRequest, initSync, list_runner_directories, prove_runner_pairing,
-    validate_runner_workspace,
+    read_session_workspace, validate_runner_workspace,
 } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
@@ -12,6 +12,10 @@ const DECODER = new TextDecoder("utf-8", { fatal: true });
 const SETTINGS_BYTES = 1_000_000;
 const PAIR_BYTES = 4_096;
 const DIRECTORIES_BYTES = 16 * 1024;
+// A diff echo carries a repository, an observation and one entry.
+const SESSION_READ_BYTES = 64 * 1024;
+// Nodes one process read or stop asks the Tree about.
+const SESSION_LINE_LIMIT = 64;
 // Home's own key-value entry per runner: the roots its last listing named.
 const ROOTS_KEY = "plak:runner-roots:";
 const LIVE_BATCH_BYTES = 64 * 1024;
@@ -717,6 +721,135 @@ export class Home extends DurableObject {
         } catch {
             return unchecked;
         }
+    }
+
+    /** The session's tree id and its directory row, or null for a session this home does not hold. */
+    #sessionRow(session) {
+        const tree = typeof session === "string" ? this.#activation.find_session_tree(session) : null;
+        if (!tree) return null;
+        const row = JSON.parse(this.#activation.directory())
+            .find(entry => entry.stream?.src === "tree:" + tree)?.body;
+        return row?.session === session ? { tree, row } : null;
+    }
+
+    /**
+     * The runner line of each node of `tree` that `node` selects, keyed by
+     * line id, with the agent it belongs to: `root` or the child's id. A
+     * node the tree does not hold is `null`.
+     */
+    async #sessionLines(tree, node) {
+        const stub = objectStub(this.env.TREE, "tree:" + tree);
+        const topology = await stub.topology();
+        const nodes = topology?.nodes ?? [];
+        const selected = node === undefined ? nodes : nodes.filter(entry => entry.agent_id === node);
+        if (!selected.length) return null;
+        const lines = {};
+        for (const entry of selected.slice(0, SESSION_LINE_LIMIT)) {
+            const root = entry.agent_id === tree || entry.parent_agent_id === null;
+            const target = await stub.callTarget(root ? null : entry.agent_id, "processes");
+            if (target?.kind === "line" && target.line.startsWith("line:")) {
+                lines[target.line.slice(5)] = root ? "root" : entry.agent_id;
+            }
+        }
+        return lines;
+    }
+
+    /**
+     * A session-scoped workspace or process read for an allowlisted browser
+     * principal: `route` is one of `files/list`, `files/read`,
+     * `files/search`, `changes/status`, `changes/diff` and `processes`,
+     * and `body` the browser's JSON. Home resolves the runner and the
+     * workspace from the session record, and a child `node` through the
+     * session's Tree; the browser never names either. The answer is JSON:
+     * `200` with the route's body, or a refusal status with `{error}`.
+     */
+    async sessionRead(identity, session, route, body) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const request = await readBody(body, SESSION_READ_BYTES);
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const refuse = (error, status) => Response.json({ error }, { status });
+        if (request === null) return refuse("invalid_request", 400);
+        const found = this.#sessionRow(session);
+        if (!found) return refuse("unknown_session", 404);
+        const runner = found.row.runner;
+        if (typeof runner?.name !== "string" || typeof runner.workspace_root !== "string"
+            || typeof runner.workspace_cwd !== "string") return refuse("no_workspace", 422);
+        let node;
+        try {
+            node = JSON.parse(request)?.node;
+        } catch { /* The read itself refuses the body. */ }
+        const placement = { root: runner.workspace_root, cwd: runner.workspace_cwd };
+        if (typeof node === "string" || route === "processes") {
+            let lines;
+            try {
+                lines = await this.#sessionLines(found.tree, typeof node === "string" ? node : undefined);
+            } catch {
+                return refuse("io", 502);
+            }
+            if (lines === null) return refuse("unknown_node", 404);
+            // A child works in its parent's placement, the session's own.
+            if (route === "processes") placement.lines = lines;
+        }
+        const pin = JSON.parse(this.#activation.runner_pin(runner.name));
+        if (pin === null) return refuse("runner_unavailable", 503);
+        let answer;
+        try {
+            answer = JSON.parse(await read_session_workspace(
+                this.#runnerOpener(), this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
+                this.#pairedRoute(runner.name, pin), runner.name, "home:" + crypto.randomUUID(),
+                route, JSON.stringify(placement), request,
+            ));
+        } catch {
+            return refuse("runner_unavailable", 503);
+        }
+        return Response.json(answer.body, { status: answer.status });
+    }
+
+    /**
+     * The wire's `stop_processes` and `stop_topology_node_processes`:
+     * `{tree_id, agent, id, interrupt}` from the attachment, where `agent`
+     * is null for the root and `id` a process `<line>:p<n>`, or null for
+     * every process of the node (of the whole session for the root). Home
+     * finds each line through the Tree and asks that Line's
+     * `stopProcesses({id, interrupt})`, which owns the stop. Answers a wire
+     * reply kind: `accepted`, `unknown_node`, `refused`, `unknown`, or
+     * `not_served` while a Line does not stop processes yet.
+     */
+    async stopProcesses(identity, request) {
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return admission;
+        if (!this.#allows(identity)) return { kind: "refused" };
+        const { tree_id: tree, agent = null, id = null, interrupt = false } = request ?? {};
+        const listed = typeof tree === "string"
+            && JSON.parse(this.#activation.directory()).some(entry => entry.stream?.src === "tree:" + tree);
+        if (!listed) return { kind: "unknown_node" };
+        let lines;
+        try {
+            lines = await this.#sessionLines(tree, agent ?? undefined);
+        } catch {
+            return { kind: "unknown" };
+        }
+        if (lines === null) return { kind: "unknown_node" };
+        let targets = Object.keys(lines);
+        if (id !== null) {
+            const line = typeof id === "string" ? /^(.+):p[1-9][0-9]{0,9}$/.exec(id)?.[1] : undefined;
+            if (!line || !Object.hasOwn(lines, line)) return { kind: "unknown_node" };
+            targets = [line];
+        }
+        let accepted = 0;
+        for (const line of targets) {
+            try {
+                const reply = await objectStub(this.env.LINE, "line:" + line).stopProcesses({ id, interrupt });
+                if (reply?.kind !== "accepted") return { kind: reply?.kind === "refused" ? "refused" : "unknown" };
+                accepted++;
+            } catch (error) {
+                if (/does not implement/i.test(String(error?.message ?? error))) return { kind: "not_served" };
+                return { kind: accepted ? "unknown" : "refused" };
+            }
+        }
+        return { kind: "accepted" };
     }
 
     /** Wire `session_options`: each runner's known presence by name; unknown is left out. */

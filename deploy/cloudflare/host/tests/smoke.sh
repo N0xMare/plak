@@ -74,3 +74,6 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # An allowlisted principal lists a paired runner's directories through the real Home and relay.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:dirs"
+# Session-scoped workspace and process reads of a paired runner through the real Home and relay.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:sessions"
