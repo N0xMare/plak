@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::directories::PATH_BYTES;
-use super::overlap::valid_root;
 use super::{Expected, Link, LinkError, RunnerHost, digest};
 
 /// How long the runner may take to validate a workspace.
@@ -34,6 +33,12 @@ pub enum WorkspaceVerdict {
     /// The runner was not asked or did not answer: it is offline, has no
     /// route in this deployment, or serves no workspace verbs.
     Unchecked,
+}
+
+/// Whether a root is an absolute path without `.` or `..`.
+fn valid_root(path: &str) -> bool {
+    path.strip_prefix('/')
+        .is_some_and(|path| !path.split('/').any(|part| matches!(part, "." | "..")))
 }
 
 /// The verdict in a `workspace.validate` answer for `path`.

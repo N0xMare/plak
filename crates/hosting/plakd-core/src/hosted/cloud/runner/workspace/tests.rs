@@ -65,3 +65,9 @@ fn a_verdict_round_trips_through_home() -> serde_json::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_root_is_absolute_and_never_traverses() {
+    assert!(valid_root("/") && valid_root("/work/sub/"));
+    assert!(!valid_root("/work/./sub") && !valid_root("/work/../etc") && !valid_root("relative"));
+}
