@@ -210,8 +210,11 @@ fn execute_list_directory(
 }
 
 /// `list_dir` through the environment's backend: one level, hidden entries
-/// left out, in the host listing's text and value shapes. The backend's walk
-/// applies the workspace-root ignore rules.
+/// left out, in the host listing's text and value shapes. A regular file is
+/// refused as the host listing refuses it, and a listing the backend cut
+/// short ends with a marker. Unlike the host listing, the backend's walk
+/// applies the workspace-root ignore rules and leaves out symbolic links,
+/// which `RepositoryQuery::list` never reports.
 async fn list_directory_on_backend(
     context: &ToolContext,
     args: &SearchArgs,
@@ -228,13 +231,21 @@ async fn list_directory_on_backend(
         STANDARD_SEARCH_RESULT_BYTES - 1024,
     )
     .map_err(backend_runtime_error)?;
-    let query = RepositoryQuery::list(query_root(context, &args.path)?, None, 1, limits)
-        .map_err(backend_runtime_error)?;
+    let root = query_root(context, &args.path)?;
+    let query =
+        RepositoryQuery::list(root.clone(), None, 1, limits).map_err(backend_runtime_error)?;
     let result = context
         .environment()
         .query_repository(query, operation_context(context))
         .await
         .map_err(backend_runtime_error)?;
+    // The walk lists a regular file target as itself.
+    if let [entry] = result.matches()
+        && !entry.is_directory()
+        && entry.path() == root
+    {
+        return ToolOutcome::failure_text("list_dir target is not a directory");
+    }
     let mut listed = result
         .matches()
         .iter()
@@ -248,8 +259,19 @@ async fn list_directory_on_backend(
         .iter()
         .map(|(name, entry)| format!("{name}{}", if entry.is_directory() { "/" } else { "" }))
         .collect::<Vec<_>>();
+    let mut text = entries.join("\n");
+    if result.incomplete() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let _ = write!(
+            text,
+            "[truncated: the listing stopped after {} entries; list a subdirectory]",
+            entries.len()
+        );
+    }
     let stamp = generation_stamp_prefix(context);
-    let outcome = ToolOutcome::success_text(format!("{stamp}{}", entries.join("\n")))?;
+    let outcome = ToolOutcome::success_text(format!("{stamp}{text}"))?;
     if !want_value {
         return Ok(outcome);
     }

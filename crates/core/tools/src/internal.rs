@@ -128,6 +128,20 @@ pub fn stop_jobs_for_owner(
     sessions.stop_jobs_for_owner(owner, by, grace)
 }
 
+/// [`stop_jobs_for_owner`], awaiting a runner in place: what a host that
+/// cannot block, such as wasm32, stops a session's jobs with.
+///
+/// # Errors
+/// The runner refused the stop or did not answer.
+pub async fn stop_jobs_for_owner_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    owner: &str,
+    by: crate::JobStopReason,
+    grace: std::time::Duration,
+) -> Result<(), crate::ExecutionBackendError> {
+    sessions.stop_jobs_for_owner_async(owner, by, grace).await
+}
+
 /// Terminates unpromoted processes after their instance's authority ended.
 ///
 /// Successful stops remain reportable even when another process fails cleanup.
@@ -175,6 +189,7 @@ pub fn next_job_number(sessions: &crate::JoinedProcessSessions) -> u32 {
 }
 
 /// Original monotonic terminal instants, never the observer's polling time.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn job_terminal_times(
     sessions: &crate::JoinedProcessSessions,
@@ -645,6 +660,14 @@ pub async fn refresh_runner_jobs(
     sessions: &crate::JoinedProcessSessions,
 ) -> Result<(), crate::ExecutionBackendError> {
     sessions.refresh_runner_jobs_async().await
+}
+
+/// Whether a job's end reaches the service's terminal notices without a
+/// read: false for a runner's service whose job events do not stream, as on
+/// a wasm32 host, whose waiters read the jobs with [`refresh_runner_jobs`].
+#[must_use]
+pub fn process_job_events_followed(sessions: &crate::JoinedProcessSessions) -> bool {
+    sessions.follows_job_events()
 }
 
 /// Subscribe before polling to observe output and status without lost wakeups.

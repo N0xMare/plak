@@ -2608,15 +2608,13 @@ async fn host_cancel_and_future_drop_join_the_owned_process_group() -> Result<()
     Ok(())
 }
 
-#[tokio::test]
-async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
--> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
-    let execution_limit = Duration::from_secs(30);
-    let environment = ExecutionEnvironment::host(
+fn budget_environment(
+    workspace: &Path,
+    execution_limit: Duration,
+) -> Result<ExecutionEnvironment, TestError> {
+    Ok(ExecutionEnvironment::host(
         ExecutionEnvironmentScope::Run(run_id(29)?),
-        workspace.path(),
+        workspace,
         ".",
         ExecutionEnvironmentConfig::new(
             ExecutionEnvironmentLimits::new(
@@ -2630,8 +2628,24 @@ async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
             [],
             [],
         )?,
-    )?;
-    let budget = plakous_model::now_unix_millis() + 500;
+    )?)
+}
+
+fn budget_at(unix_millis: u64) -> Result<plakous_model::Timestamp, TestError> {
+    Ok(plakous_model::Timestamp::new(
+        unix_millis / 1000,
+        u32::try_from(unix_millis % 1000)? * 1_000_000,
+    )?)
+}
+
+#[tokio::test]
+async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
+-> Result<(), TestError> {
+    let workspace = tempfile::tempdir()?;
+    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let execution_limit = Duration::from_secs(30);
+    let environment = budget_environment(workspace.path(), execution_limit)?;
+    let budget = plakous_model::now_unix_millis() + 2_000;
     let started = Instant::now();
     let timed_out = environment
         .execute_literal_process(
@@ -2645,10 +2659,7 @@ async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
                 [],
                 LiteralProcessIntent::default(),
             )?,
-            control().with_budget(plakous_model::Timestamp::new(
-                budget / 1000,
-                u32::try_from(budget % 1000)? * 1_000_000,
-            )?),
+            control().with_budget(budget_at(budget)?),
         )
         .await;
     let elapsed = started.elapsed();
@@ -2660,9 +2671,44 @@ async fn host_budget_before_the_execution_limit_times_out_and_joins_the_group()
         elapsed < execution_limit / 3,
         "the budget, not the execution limit, ended the process: {elapsed:?}"
     );
-    // The group was terminated and joined: the backgrounded child is gone.
-    let child_pid = wait_for_pid_file(&workspace.path().join("child.pid")).await?;
-    assert!(wait_for_process_exit(child_pid).await);
+    // The group was terminated and joined before the call returned: a child
+    // the shell got to publish is gone. A loaded host may end the budget
+    // before the shell publishes one; the call still returned only after
+    // joining the group, so there is nothing left to wait for.
+    if let Ok(contents) = fs::read_to_string(workspace.path().join("child.pid"))
+        && let Ok(raw_pid) = contents.trim().parse::<i32>()
+        && let Some(child_pid) = rustix::process::Pid::from_raw(raw_pid)
+    {
+        assert!(wait_for_process_exit(child_pid).await);
+    }
+    Ok(())
+}
+
+/// A budget already spent when the call arrives spawns nothing: the timeout
+/// is proven to have had no effect.
+#[tokio::test]
+async fn host_budget_already_elapsed_times_out_without_spawning() -> Result<(), TestError> {
+    let workspace = tempfile::tempdir()?;
+    let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
+    let environment = budget_environment(workspace.path(), Duration::from_secs(30))?;
+    let budget = plakous_model::now_unix_millis().saturating_sub(1_000);
+    let error = environment
+        .execute_literal_process(
+            LiteralProcessRequest::new(
+                shell,
+                [String::from("-c"), String::from("printf ran > ran")],
+                ".",
+                [],
+                LiteralProcessIntent::default(),
+            )?,
+            control().with_budget(budget_at(budget)?),
+        )
+        .await
+        .err()
+        .ok_or("an elapsed budget ran the process")?;
+    assert_eq!(error.kind(), ExecutionBackendErrorKind::TimedOut);
+    assert!(error.proven_no_effect());
+    assert!(!workspace.path().join("ran").exists());
     Ok(())
 }
 

@@ -766,7 +766,7 @@ impl AgentBuilder {
         let cleanup_timeout = bootstrap.branch.store_timeouts().cleanup;
         let folds_line_terminals = !bootstrap.line_terminals.is_empty();
         match PreparedAgent::new_durable(self, bootstrap) {
-            Ok(mut prepared) => match prepared.publish_recovered_turn().await {
+            Ok(mut prepared) => match prepared.restore_and_publish().await {
                 Ok(()) => {
                     let agent = prepared.spawn();
                     if folds_line_terminals {
@@ -874,7 +874,7 @@ impl PreparedAgent {
             close_event: close_event_id,
         } = construction_identities(&builder, bootstrap.as_ref(), restored_frame.as_ref())?;
         let job_owner = job_owner_for(bootstrap.as_ref(), session_id, branch_id);
-        let (environment, job_sessions) =
+        let (environment, job_sessions, job_restore) =
             attach_job_environment(&builder, bootstrap.as_ref(), agent_id, job_owner, run_id)?;
         let event_limits = subscription_limits(config)?;
         let telemetry_context = TelemetryContext::new(agent_id, session_id, branch_id, run_id);
@@ -950,6 +950,7 @@ impl PreparedAgent {
         let executor = builder.executor()?;
         Ok(Self {
             job_sessions,
+            job_restore,
             daemon_processes: super::daemon_process_transfer(
                 builder.local_daemon.is_some() || builder.retain_jobs_for_test,
                 builder.runner_backend.is_some(),
@@ -999,6 +1000,15 @@ impl PreparedAgent {
                     )
                 }),
         })
+    }
+
+    /// Restores the reopened session's jobs against its runner, then
+    /// publishes its recovered turn.
+    async fn restore_and_publish(&mut self) -> Result<(), AgentError> {
+        if let Some(restore) = self.job_restore.take() {
+            restore.apply().await?;
+        }
+        self.publish_recovered_turn().await
     }
 
     /// Closes the exact durable root before admission, then rehydrates indexes.
@@ -1255,7 +1265,14 @@ fn attach_job_environment(
     agent_id: DriverInstanceId,
     job_owner: plakous_tools::JobOwner,
     run_id: RunId,
-) -> Result<(ExecutionEnvironment, plakous_tools::JoinedProcessSessions), AgentError> {
+) -> Result<
+    (
+        ExecutionEnvironment,
+        plakous_tools::JoinedProcessSessions,
+        Option<JobRestore>,
+    ),
+    AgentError,
+> {
     let environment = run_environment(
         &builder.workspace,
         run_id,
@@ -1318,19 +1335,69 @@ fn attach_job_environment(
         )
     })?;
     plakous_tools::internal::set_job_owner(&job_sessions, agent_id.to_string());
-    // A runner's jobs are read before the restore matches them against the
-    // checkpoint's rows, and report only after it.
-    port.refresh_jobs()
-        .map_err(|error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)))?;
-    if let Some(bootstrap) = bootstrap {
-        port.seed_job_counter(bootstrap.checkpoint.manifest().jobs().next_id());
-        let rows = bootstrap.checkpoint.manifest().jobs().rows();
-        let unmatched = port
+    let restore = if let Some(bootstrap) = bootstrap {
+        // Recorded line terminals answer polls before the first commit
+        // folds them into the ledger.
+        let views = bootstrap
+            .checkpoint
+            .manifest()
+            .jobs()
+            .with_line_terminals(&bootstrap.line_terminals)
+            .map_err(runtime_manifest_error)?
+            .rows()
+            .iter()
+            .map(crate::manifest::JobRow::view)
+            .collect();
+        Some(JobRestore {
+            port: port.clone(),
+            next_id: bootstrap.checkpoint.manifest().jobs().next_id(),
+            rows: bootstrap.checkpoint.manifest().jobs().rows().to_vec(),
+            views,
+        })
+    } else {
+        // A fresh owner has no rows to match: its jobs report at once.
+        port.refresh_jobs()
+            .map_err(|error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)))?;
+        port.settle_jobs();
+        None
+    };
+    port.adopt_into(&environment);
+    Ok((environment, job_sessions, restore))
+}
+
+/// A reopen's durable job rows, matched against the runner's jobs once they
+/// are read. The read is awaited, before the recovered turn publishes, since
+/// a wasm32 host cannot wait for a runner synchronously: restored against an
+/// unread mirror, a job the runner still runs would become a local snapshot
+/// whose polls and stops never reach the runner.
+pub(super) struct JobRestore {
+    port: plakous_tools::JoinedSessionsPort,
+    next_id: u32,
+    rows: Vec<crate::manifest::JobRow>,
+    views: Vec<plakous_tools::JobView>,
+}
+
+impl JobRestore {
+    /// Reads the runner's jobs, then restores the rows against them; only
+    /// then do the line's job events report.
+    ///
+    /// # Errors
+    ///
+    /// The runner did not answer: a restore against what it does not know
+    /// would report its jobs twice or not at all.
+    pub(super) async fn apply(self) -> Result<(), AgentError> {
+        self.port
+            .refresh_jobs_async()
+            .await
+            .map_err(|error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)))?;
+        self.port.seed_job_counter(self.next_id);
+        let unmatched = self
+            .port
             .jobs()
             .iter()
             .filter(|view| {
                 view.status != plakous_tools::JobStatus::Running
-                    && !rows.iter().any(|row| {
+                    && !self.rows.iter().any(|row| {
                         row.number == view.number
                             && row.session_id.as_bytes() == view.session_id
                             && row.owner_generation.get() == view.owner_generation
@@ -1338,26 +1405,11 @@ fn attach_job_environment(
             })
             .map(|view| view.number)
             .collect::<Vec<_>>();
-        port.consume_jobs(&unmatched);
-        // Recorded line terminals answer polls before the first commit
-        // folds them into the ledger.
-        let jobs = bootstrap
-            .checkpoint
-            .manifest()
-            .jobs()
-            .with_line_terminals(&bootstrap.line_terminals)
-            .map_err(runtime_manifest_error)?;
-        port.restore_job_terminals(
-            &jobs
-                .rows()
-                .iter()
-                .map(crate::manifest::JobRow::view)
-                .collect::<Vec<_>>(),
-        );
+        self.port.consume_jobs(&unmatched);
+        self.port.restore_job_terminals(&self.views);
+        self.port.settle_jobs();
+        Ok(())
     }
-    port.settle_jobs();
-    port.adopt_into(&environment);
-    Ok((environment, job_sessions))
 }
 
 fn construction_tool_runtime(

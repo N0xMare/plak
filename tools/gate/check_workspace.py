@@ -192,6 +192,8 @@ PORTABLE_FEATURE_LIBRARIES = (
     ("plakous", "gateway-client,anthropic,openai,openai-compat,openrouter,xai"),
     ("plakous", "external-agents,gateway-client"),
     ("plakous", "mcp"),
+    ("plakous", "coding-tools"),
+    ("plakous", "coding-tools,gateway-client"),
 )
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(

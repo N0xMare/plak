@@ -6,6 +6,55 @@ use futures_util::FutureExt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
+/// Stops `owner`'s jobs as its session exits. Natively a local stop blocks,
+/// so it runs on the blocking pool, where a runner's stop waits for the
+/// runner on a thread of its own; a wasm32 host cannot block, and its only
+/// sessions are a runner's, so the stop is awaited in place.
+///
+/// # Errors
+///
+/// The stop's failure, or `None` when the blocking task did not join.
+pub(super) async fn stop_session_exit_jobs(
+    sessions: plakous_tools::JoinedProcessSessions,
+    owner: String,
+) -> Result<(), Option<plakous_tools::ExecutionBackendError>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::executor::spawn_blocking(move || {
+        plakous_tools::internal::stop_jobs_for_owner(
+            &sessions,
+            &owner,
+            plakous_tools::JobStopReason::SessionExit,
+            SESSION_EXIT_GRACE,
+        )
+    })
+    .await
+    .map_err(|_| None)?
+    .map_err(Some);
+    #[cfg(target_arch = "wasm32")]
+    stop_session_exit_jobs_awaited(&sessions, &owner)
+        .await
+        .map_err(Some)
+}
+
+/// The grace a session exit gives each job's process group.
+const SESSION_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// [`stop_session_exit_jobs`] awaiting a runner in place, as a wasm32 host
+/// does.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) async fn stop_session_exit_jobs_awaited(
+    sessions: &plakous_tools::JoinedProcessSessions,
+    owner: &str,
+) -> Result<(), plakous_tools::ExecutionBackendError> {
+    plakous_tools::internal::stop_jobs_for_owner_awaited(
+        sessions,
+        owner,
+        plakous_tools::JobStopReason::SessionExit,
+        SESSION_EXIT_GRACE,
+    )
+    .await
+}
+
 pub(super) fn error_with_cleanup_disposition(
     primary: AgentError,
     cleanup: &[AgentError],

@@ -185,19 +185,12 @@ impl Driver {
         if let Some(pending) = pending {
             return crate::runtime::terminal::wait_for_completion(pending).await;
         }
-        let sessions = self.job_sessions.clone();
-        let owner = self.agent_id.to_string();
-        crate::executor::spawn_blocking(move || {
-            plakous_tools::internal::stop_jobs_for_owner(
-                &sessions,
-                &owner,
-                plakous_tools::JobStopReason::SessionExit,
-                std::time::Duration::from_millis(200),
-            )
-        })
+        crate::runtime::cleanup::stop_session_exit_jobs(
+            self.job_sessions.clone(),
+            self.agent_id.to_string(),
+        )
         .await
         .map_err(|_| tool_cleanup_error())
-        .and_then(|result| result.map_err(|_| tool_cleanup_error()))
     }
 
     pub(super) async fn apply_process_session_update(
@@ -704,8 +697,15 @@ mod tests {
     /// cleanup awaits each stop in place: on a current-thread runtime every
     /// runner call is sent from the test's own thread, which a blocking wait
     /// would not do, and the job the turn promoted keeps running.
-    #[tokio::test(flavor = "current_thread")]
-    async fn cancelled_turn_cleanup_awaits_the_runner_and_keeps_jobs() -> TestResult {
+    /// A line's sessions on a runner served in process, as a wasm32 host
+    /// holds them, and a model call's context on that line.
+    fn on_loopback() -> TestResult<(
+        tempfile::TempDir,
+        Arc<Loopback>,
+        JoinedProcessSessions,
+        OperationContext,
+        CancellationToken,
+    )> {
         let scope = ExecutionEnvironmentScope::Run(RunId::from_str(
             "00000000-0000-0000-0000-0000000006a1",
         )?);
@@ -747,6 +747,17 @@ mod tests {
                 call_id: CallId::from_str("00000000-0000-0000-0000-0000000006d1")?,
                 attempt_id: AttemptId::from_str("00000000-0000-0000-0000-0000000006e1")?,
             });
+        Ok((root, runner, sessions, control, turn))
+    }
+
+    /// A turn cancelled while its foreground process still runs leaves the
+    /// process to turn-end cleanup. On a runner, as a wasm32 host has, the
+    /// cleanup awaits each stop in place: on a current-thread runtime every
+    /// runner call is sent from the test's own thread, which a blocking wait
+    /// would not do, and the job the turn promoted keeps running.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_turn_cleanup_awaits_the_runner_and_keeps_jobs() -> TestResult {
+        let (_root, runner, sessions, control, turn) = on_loopback()?;
         let foreground = plakous_tools::internal::start_process_awaited(
             &sessions,
             sleeper()?,
@@ -770,6 +781,38 @@ mod tests {
         assert_eq!(sessions.active_session_ids(), vec![job]);
         assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
         plakous_tools::internal::terminate_process_awaited(&sessions, job).await?;
+        Ok(())
+    }
+
+    /// A session exit stops its owner's jobs on the runner by awaiting each
+    /// stop in place, as a wasm32 host's shutdown and terminal cleanup do:
+    /// the synchronous stop there refuses as `Unsupported` and leaves the
+    /// jobs running. Another owner's exit stops nothing.
+    #[tokio::test(flavor = "current_thread")]
+    async fn session_exit_awaits_the_runner_to_stop_the_owners_jobs() -> TestResult {
+        let (_root, runner, sessions, control, _turn) = on_loopback()?;
+        plakous_tools::internal::set_job_owner(&sessions, "owner".to_owned());
+        let job =
+            plakous_tools::internal::start_process_awaited(&sessions, sleeper()?, control, 4096)
+                .await?;
+        plakous_tools::internal::promote_awaited(&sessions, job).await?;
+
+        crate::runtime::cleanup::stop_session_exit_jobs_awaited(&sessions, "another").await?;
+        assert!(runner.sessions.joined_terminal_status(job).is_none());
+
+        crate::runtime::cleanup::stop_session_exit_jobs_awaited(&sessions, "owner").await?;
+        assert_eq!(
+            runner.sessions.joined_terminal_status(job),
+            Some(JoinedProcessStatus::Terminated)
+        );
+        // The stop read the jobs again: the end is the service's at once.
+        assert!(
+            sessions
+                .jobs()
+                .iter()
+                .all(|view| view.status != plakous_tools::JobStatus::Running)
+        );
+        assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
         Ok(())
     }
 

@@ -249,6 +249,14 @@ pub(super) fn supervise_host_process(
 ) -> Result<LiteralProcessResult, ExecutionBackendError> {
     let started = Instant::now();
     let timeout = execution_timeout(limits.execution_duration(), control.budget());
+    // A budget already spent leaves no time to run: nothing is spawned.
+    if control.budget().is_some() && timeout.is_zero() {
+        return Err(backend_error(
+            ExecutionBackendErrorKind::TimedOut,
+            "host process budget elapsed before the process started",
+        )
+        .with_proven_no_effect(true));
+    }
     let mut command = Command::new(program);
     command.args(request.request.arguments());
     command

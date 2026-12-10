@@ -99,6 +99,12 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+// A wasm32 host has no `std` monotonic clock: restoring a session's job
+// snapshots and the stops and joins of its sessions read the agent's scoped
+// runtime's clock instead.
+#[cfg(target_arch = "wasm32")]
+use plakous_model::local_runtime::Instant;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 #[cfg(test)]

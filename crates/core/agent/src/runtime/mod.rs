@@ -231,6 +231,8 @@ struct PreparedToolInvocation {
 struct PreparedAgent {
     daemon_processes: bool,
     job_sessions: plakous_tools::JoinedProcessSessions,
+    /// A reopen's job rows, restored once the runner's jobs are read.
+    job_restore: Option<build::JobRestore>,
     job_host: Option<Arc<dyn plakous_tools::JobHost>>,
     job_owner: plakous_tools::JobOwner,
     model: Arc<dyn LanguageModel>,

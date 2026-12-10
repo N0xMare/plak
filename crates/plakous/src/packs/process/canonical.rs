@@ -400,6 +400,35 @@ pub(crate) async fn await_process_change(
     }
 }
 
+/// The first pause of an await that reads a runner for ends; each later
+/// pause doubles, up to [`RUNNER_READ_LAST`].
+const RUNNER_READ_FIRST: std::time::Duration = std::time::Duration::from_millis(50);
+/// The longest pause between an await's reads of a runner.
+const RUNNER_READ_LAST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Reads which awaited sessions ended from a runner that sends no job
+/// events: the line's jobs, whose ends report to the service as an event's
+/// would, and each foreground session still running. A failed read leaves
+/// the session running for the next one.
+async fn read_runner_ends(
+    service: &JoinedProcessSessions,
+    sessions: &[(u64, Result<BoundProcessSession, ToolRuntimeError>)],
+    control: &OperationContext,
+) {
+    let _ = plakous_tools::internal::refresh_runner_jobs(service).await;
+    for (_, session) in sessions {
+        if let Ok(session) = session
+            && !session.sessions.is_promoted(session.id)
+            && session
+                .sessions
+                .joined_terminal_status(session.id)
+                .is_none()
+        {
+            let _ = super::ops::observe_tail(&session.sessions, session.id, 1, 1, control).await;
+        }
+    }
+}
+
 /// The stop tool's raised result for one canonical terminate result: the
 /// same bytes the projection's process raising writes for a stop.
 pub(crate) fn raised_stop_result(canonical: &str) -> Result<String, ToolRuntimeError> {
@@ -1031,10 +1060,15 @@ impl ProcessSessionTools {
             .filter_map(|(_, session)| session.as_ref().ok())
             .map(|session| super::session::ProcessObservationGuard::enter(session, false))
             .collect::<Vec<_>>();
-        let mut changes = environment
+        let service = environment
             .joined_process_sessions()
-            .map_err(backend_runtime_error)?
-            .job_terminal_changes();
+            .map_err(backend_runtime_error)?;
+        let mut changes = service.job_terminal_changes();
+        // A runner's service whose job events do not stream, as on a wasm32
+        // host, learns of an end only by reading: the await reads the line's
+        // jobs, and each foreground session, at a backed-off interval.
+        let reads_runner = !plakous_tools::internal::process_job_events_followed(&service);
+        let mut read_interval = RUNNER_READ_FIRST;
         let mut preempt = control.preempt().clone();
         let deadline =
             super::ops::Instant::now() + std::time::Duration::from_millis(request.yield_time_ms);
@@ -1048,6 +1082,9 @@ impl ProcessSessionTools {
                 break;
             }
             control.check_cancelled().map_err(backend_runtime_error)?;
+            if reads_runner {
+                read_runner_ends(&service, &sessions, control).await;
+            }
             let terminal =
                 |(_, session): &(u64, Result<BoundProcessSession, ToolRuntimeError>)| match session
                 {
@@ -1085,7 +1122,14 @@ impl ProcessSessionTools {
             {
                 break;
             }
-            await_process_change(&mut changes, &mut preempt, deadline, control).await;
+            let wake = if reads_runner {
+                let wake = (super::ops::Instant::now() + read_interval).min(deadline);
+                read_interval = (read_interval * 2).min(RUNNER_READ_LAST);
+                wake
+            } else {
+                deadline
+            };
+            await_process_change(&mut changes, &mut preempt, wake, control).await;
         }
         let page_budget = (request.max_output_bytes / sessions.len().max(1)).max(1);
         let any_promoted = sessions.iter().any(|(_, session)| {

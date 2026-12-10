@@ -7,6 +7,7 @@ use super::{
 };
 
 impl JoinedProcessSessions {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn job_terminal_times(&self) -> Vec<([u8; 16], Instant)> {
         let state = lock(&self.inner.state);
         state

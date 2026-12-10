@@ -33,6 +33,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 mod sdk_tools;
 
 mod issued_search_bytes;
+#[cfg(unix)]
+mod runner_list_dir;
 mod write_guard;
 
 #[derive(Clone, Copy)]

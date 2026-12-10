@@ -10,6 +10,7 @@
 //! scoped runtime.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -118,6 +119,9 @@ pub(in crate::environment::backend) struct RunnerArm {
     #[cfg(not(target_arch = "wasm32"))]
     runtime: tokio::runtime::Handle,
     state: Mutex<ArmState>,
+    /// The line's job events are streaming, so a job's end reaches the
+    /// terminal notices without a read. Never on a wasm32 host.
+    events: AtomicBool,
 }
 
 impl RunnerArm {
@@ -221,6 +225,7 @@ impl JoinedProcessSessions {
             #[cfg(not(target_arch = "wasm32"))]
             runtime: runtime.clone(),
             state: Mutex::default(),
+            events: AtomicBool::new(false),
         });
         let _ = service.inner.runner.set(Arc::clone(&arm));
         #[cfg(not(target_arch = "wasm32"))]
@@ -233,6 +238,15 @@ impl JoinedProcessSessions {
 
     pub(super) fn runner_arm(&self) -> Option<&Arc<RunnerArm>> {
         self.inner.runner.get()
+    }
+
+    /// Whether a job's end reaches [`Self::job_terminal_changes`] by itself:
+    /// always for a local service, and for a runner's while the line's job
+    /// events stream. A waiter on a service that follows none, as on a
+    /// wasm32 host, reads the jobs with [`Self::refresh_runner_jobs_async`].
+    pub(crate) fn follows_job_events(&self) -> bool {
+        self.runner_arm()
+            .is_none_or(|arm| arm.events.load(Ordering::Acquire))
     }
 
     /// The runner arm a session's operations go to: none for a session this
@@ -252,9 +266,8 @@ impl JoinedProcessSessions {
     /// The runner did not answer: a restore against what it does not know
     /// would report its jobs twice or not at all.
     ///
-    /// A wasm32 host cannot wait here: the restore matches what the mirror
-    /// holds, and the host reads the jobs with
-    /// [`Self::refresh_runner_jobs_async`].
+    /// A wasm32 host cannot wait here and reads nothing: its restore reads
+    /// the jobs with [`Self::refresh_runner_jobs_async`] first.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(clippy::unnecessary_wraps, reason = "only the native read can fail")
@@ -402,6 +415,26 @@ impl JoinedProcessSessions {
         }
     }
 
+    /// [`Self::stop_jobs_for_owner`], awaiting a runner in place: a session
+    /// exit's job stop on a host that cannot wait for the runner. A local
+    /// service stops inline, as the synchronous call does.
+    pub(crate) async fn stop_jobs_for_owner_async(
+        &self,
+        owner: &str,
+        by: JobStopReason,
+        grace: Duration,
+    ) -> Result<(), ExecutionBackendError> {
+        let Some(arm) = self.runner_arm() else {
+            return self.stop_jobs_for_owner(owner, by, grace);
+        };
+        if *lock(&self.inner.agent) != owner {
+            return Ok(());
+        }
+        let stopped = arm.stop_jobs_async(by, grace).await;
+        arm.report_async(self).await;
+        stopped
+    }
+
     /// Lets the line's job events report once the restore is done. Nothing
     /// for a local service.
     pub(crate) fn settle_runner_jobs(&self) {
@@ -424,11 +457,15 @@ async fn watch_jobs(arm: Weak<RunnerArm>, inner: Weak<JoinedProcessServiceInner>
             let inner = inner.clone();
             move |jobs: Vec<JobView>| {
                 if let (Some(arm), Some(inner)) = (arm.upgrade(), inner.upgrade()) {
+                    arm.events.store(true, Ordering::Release);
                     arm.on_jobs(&JoinedProcessSessions { inner }, &jobs);
                 }
             }
         };
         let _ = sessions.watch(events).await;
+        if let Some(arm) = arm.upgrade() {
+            arm.events.store(false, Ordering::Release);
+        }
         if inner.upgrade().is_none() {
             return;
         }
@@ -964,7 +1001,15 @@ impl RunnerArm {
         by: JobStopReason,
         grace: Duration,
     ) -> Result<(), ExecutionBackendError> {
-        self.wait(self.sessions.stop_jobs(by, grace))
+        self.wait(self.stop_jobs_async(by, grace))
+    }
+
+    async fn stop_jobs_async(
+        &self,
+        by: JobStopReason,
+        grace: Duration,
+    ) -> Result<(), ExecutionBackendError> {
+        self.sessions.stop_jobs(by, grace).await
     }
 
     /// Stops the sessions it started that are not jobs: what a local

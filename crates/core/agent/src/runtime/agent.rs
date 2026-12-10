@@ -50,6 +50,7 @@ impl Drop for AgentInner {
             let sessions = self.job_sessions.clone();
             let owner = self.agent_id.to_string();
             // A self-exited driver can no longer perform terminal cleanup.
+            #[cfg(not(target_arch = "wasm32"))]
             let _ = std::thread::Builder::new()
                 .name("job-release".to_owned())
                 .spawn(move || {
@@ -60,6 +61,12 @@ impl Drop for AgentInner {
                         std::time::Duration::from_millis(200),
                     );
                 });
+            // A wasm32 host has no thread to block: the stop awaits the
+            // runner as a task on the agent's runtime.
+            #[cfg(target_arch = "wasm32")]
+            drop(self.executor.spawn(async move {
+                let _ = crate::runtime::cleanup::stop_session_exit_jobs(sessions, owner).await;
+            }));
         }
         self.shutdown.cancel();
     }
@@ -772,23 +779,14 @@ impl Agent {
         *stop = super::JobStopState::Stopping(receiver);
         let sessions = self.inner.job_sessions.clone();
         let owner = self.id().to_string();
-        let executor = self.inner.executor.clone();
         drop(self.inner.executor.spawn(async move {
-            let result = executor
-                .spawn_blocking(move || {
-                    plakous_tools::internal::stop_jobs_for_owner(
-                        &sessions,
-                        &owner,
-                        plakous_tools::JobStopReason::SessionExit,
-                        std::time::Duration::from_millis(200),
-                    )
-                })
+            let result = crate::runtime::cleanup::stop_session_exit_jobs(sessions, owner)
                 .await
-                .map_err(|_| AgentError::new(AgentErrorKind::Tool, "job stop task failed"))
-                .and_then(|result| {
-                    result.map_err(|error| {
-                        AgentError::from_tool(&plakous_tools::backend_runtime_error(error))
-                    })
+                .map_err(|error| {
+                    error.map_or_else(
+                        || AgentError::new(AgentErrorKind::Tool, "job stop task failed"),
+                        |error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)),
+                    )
                 });
             let _ = sender.send(Some(result));
         }));

@@ -424,3 +424,51 @@ async fn a_process_ended_during_a_refused_promotions_hold_reports_its_end() -> T
     assert_eq!(runner.stops.load(Ordering::SeqCst), 0);
     Ok(())
 }
+
+/// A runner that sends no job events, as a wasm32 host's never does: an
+/// await reads the runner's jobs instead, so a job that ends just after the
+/// await starts wakes it long before its ten-second deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_await_without_job_events_wakes_when_a_runner_job_ends() -> TestResult {
+    let placed = placed(false, false)?;
+    let sessions = placed.environment.joined_process_sessions()?;
+    assert!(!plakous_tools::internal::process_job_events_followed(
+        &sessions
+    ));
+    let started = placed
+        .start(
+            "n=0; while test ! -f go; do [ \"$n\" -lt 3000 ] || exit 1; n=$((n + 1)); sleep 0.01; done; printf done",
+            50,
+        )
+        .await?;
+    assert!(!started.joined, "the job ended before the await");
+    let handle = started.projection.session_id.ok_or("job handle")?;
+    let go = placed.root.path().join("go");
+    let ender = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::fs::write(go, b"")
+    });
+    let before = std::time::Instant::now();
+    let outcome = ProcessSessionTools::await_canonical(
+        &placed.environment,
+        &crate::packs::process::canonical::CanonicalProcessAwaitRequest {
+            session_ids: vec![handle],
+            wake: None,
+            yield_time_ms: 10_000,
+            max_output_bytes: 4_096,
+            max_output_records: 256,
+        },
+        &placed.control,
+    )
+    .await?;
+    let waited = before.elapsed();
+    ender.await??;
+    let value: serde_json::Value = serde_json::from_str(&outcome.joined_text())?;
+    assert_eq!(value["tasks"][0]["status"], "exited", "{value}");
+    assert_eq!(value["tasks"][0]["exit_code"], 0);
+    assert!(
+        waited < Duration::from_secs(5),
+        "the await slept toward its deadline: {waited:?}"
+    );
+    Ok(())
+}

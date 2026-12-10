@@ -225,3 +225,106 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
     assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
     Ok(())
 }
+
+/// A reopened owner's durable row of a job its runner still runs stays the
+/// runner's job once the jobs are read first, as a reopen does by awaiting
+/// them: its polls and stop reach the runner. Restored against a mirror
+/// nothing has read, as a wasm32 host's synchronous read leaves it, the row
+/// became a local snapshot that never reached the runner again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_after_an_awaited_job_read_keeps_a_live_job_on_the_runner() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let runner_side = ExecutionEnvironment::host(
+        scope()?,
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?;
+    let runner = Arc::new(Loopback {
+        sessions: line_sessions(&runner_side, &job_capacity(8))?,
+        environment: runner_side.clone(),
+        host: std::thread::current().id(),
+        calls: AtomicUsize::new(0),
+        probes: AtomicUsize::new(0),
+        elsewhere: AtomicUsize::new(0),
+    });
+    let service = || -> TestResult<JoinedProcessSessions> {
+        let link: Arc<dyn RunnerLink> = runner.clone();
+        let environment = runner_environment_validated(
+            scope()?,
+            runner_side.root(),
+            runner_side.cwd(),
+            ExecutionEnvironmentConfig::default(),
+            Arc::new(RunnerBackend::new(
+                runner_descriptor(&runner_side, RunnerId::new("loopback")?)?,
+                link,
+            )?),
+        )?
+        .with_line_owner(owner()?);
+        Ok(adopt_runner_process_sessions(
+            &environment,
+            &tokio::runtime::Handle::current(),
+        )?)
+    };
+    let control = call_control()?;
+
+    // The earlier host process started and promoted the job.
+    let earlier = service()?;
+    let job = earlier
+        .start_with_output_limit_async(
+            shell("printf started; exec sleep 30")?,
+            control.clone(),
+            4096,
+        )
+        .await?;
+    earlier.promote_async(job).await?;
+    let rows = earlier.jobs();
+    assert_eq!(rows.len(), 1);
+    drop(earlier);
+
+    // Restored against an unread mirror, the row is a local snapshot under
+    // the runner's identity: neither its polls nor its stops reach the runner.
+    let unread = service()?;
+    unread.restore_job_terminals(&rows);
+    unread.settle_runner_jobs();
+    assert!(unread.arm_for(job).is_none());
+    assert!(unread.poll_tail_async(job, 64, 8, &control).await.is_err());
+    assert!(
+        unread
+            .stop_with_grace_async(job, crate::JobStopReason::Model, Duration::from_millis(200))
+            .await
+            .is_err()
+    );
+
+    // Read first, the row stays the runner's live job.
+    let reopened = service()?;
+    reopened.refresh_runner_jobs_async().await?;
+    reopened.restore_job_terminals(&rows);
+    reopened.settle_runner_jobs();
+    assert!(reopened.arm_for(job).is_some());
+    let generation = reopened.job_terminal_generation();
+    let polled = reopened.poll_tail_async(job, 64, 8, &control).await?;
+    assert_eq!(polled.status(), JoinedProcessStatus::Running);
+    assert_eq!(
+        polled
+            .records()
+            .first()
+            .map(|record| record.bytes().to_vec()),
+        Some(b"started".to_vec())
+    );
+    let stopped = reopened
+        .stop_with_grace_async(job, crate::JobStopReason::Model, Duration::from_millis(200))
+        .await?;
+    assert_eq!(stopped, JoinedProcessStatus::Terminated);
+    assert_eq!(
+        runner.sessions.joined_terminal_status(job),
+        Some(JoinedProcessStatus::Terminated)
+    );
+    reopened.refresh_runner_jobs_async().await?;
+    assert_eq!(
+        reopened.terminal_jobs_since(generation),
+        vec![format!("p{}", JoinedProcessSessions::job_number(job))]
+    );
+    assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
+    Ok(())
+}

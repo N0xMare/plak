@@ -4447,9 +4447,24 @@ outside the lock and then match. Probe and instruction ports are synchronous,
 bounded batch answers outside every lock and tree writer. Construction calls are
 off-turn; tool and tree calls, including Skill load and copy sizing, run on
 blocking workers, never async workers. A remote implementation uses one request
-per call and waits on a dedicated thread; lost link is Unavailable. These ports
-become async only with async construction, as wasm requires.
-`JoinedSessionsPort` remains synchronous; stops run off async workers.
+per call and waits on a dedicated thread; lost link is Unavailable. A wasm32
+host cannot wait on a thread: it runs instruction and skill discovery, the
+skills listing and `Skill::load` through `discover_through` over an
+`AsyncInstructionSourceReader`, with a synchronous reader's bounds, results
+and `Unavailable` failures. `JoinedSessionsPort` stays synchronous for
+natively blocking callers, whose stops run off async workers. A runner
+service also has awaited entries, and a wasm32 host, whose synchronous runner
+waits refuse as `Unsupported` before sending, uses only those: turn-end
+cleanup, a session exit's job stop (`Agent::shutdown`, terminal driver
+cleanup and a dropped agent's release) and each tool effect await the runner
+in place. On every target a reopen awaits the runner's job read before it
+matches durable job rows, so a job the runner still runs stays the runner's
+job rather than a local snapshot. Where a runner service's job events do not
+stream, as on wasm32, a process await reads the line's jobs and its
+foreground sessions at a backed-off interval bounded by its deadline. Over a
+runner, `list_dir` refuses a regular file and marks a listing the backend cut
+short; unlike the host listing it omits ignored entries and symbolic links,
+which the backend's repository listing never reports.
 
 The async VCS port is awaited outside tree locks and writers (chapter 03
 Section 16). Remote reads are unkeyed. Effects are keyed tree steps recorded

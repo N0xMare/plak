@@ -249,6 +249,18 @@ impl JoinedSessionsPort {
         self.sessions().refresh_runner_jobs()
     }
 
+    /// [`Self::refresh_jobs`], awaiting the runner in place: the read a
+    /// reopen's restore needs on a host that cannot wait for it, such as
+    /// wasm32, where the synchronous read reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// The runner did not answer; the restore must not run without it.
+    #[doc(hidden)]
+    pub async fn refresh_jobs_async(&self) -> Result<(), ExecutionBackendError> {
+        self.sessions().refresh_runner_jobs_async().await
+    }
+
     /// Lets a runner service's job events report once its restore is done;
     /// nothing for a local service.
     #[doc(hidden)]
