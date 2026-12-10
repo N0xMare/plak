@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::Read as _;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt as _;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, feature = "codex", feature = "grok", feature = "claude"))]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -536,7 +536,7 @@ impl SubscriptionState {
 }
 
 impl SubscriptionState {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(feature = "codex", any(test, feature = "test-support")))]
     pub(super) fn clock(&self) -> Arc<dyn plakous_model::Clock> {
         self.clock
             .clone()
@@ -776,9 +776,9 @@ pub(super) fn write_gateway_catalog_snapshot(
     write_private_atomic(path, &bytes)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, feature = "codex", feature = "grok", feature = "claude"))]
 use filesystem::read_private_bounded_with_hook;
-#[cfg(test)]
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 use recovery::{
     clear_login_recovery_with_hook, login_epoch_matches, login_recovery_required,
     repin_cleared_login_recovery_with_hook,

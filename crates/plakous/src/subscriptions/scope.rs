@@ -150,7 +150,7 @@ impl LanguageModel for TurnScopedNativeModel {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 #[allow(
     clippy::expect_used,
     reason = "test gate limits are a fixed nonzero deadline"
@@ -199,5 +199,5 @@ pub(super) fn apply_turn_scoped_provider_gate(
     Ok(resolved)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 use super::{Duration, SubscriptionRequestLimits, SystemSubscriptionGateClock};

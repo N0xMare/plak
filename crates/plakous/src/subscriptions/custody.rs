@@ -401,6 +401,7 @@ mod gateway {
 
         /// `client` taking this facade's route transport: relayed through the
         /// gateway under gateway custody, unchanged otherwise.
+        #[cfg(any(feature = "claude", feature = "grok"))]
         pub(in crate::subscriptions) fn route_client(
             &self,
             client: plakous_providers::transport::Client,

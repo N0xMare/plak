@@ -297,7 +297,7 @@ pub(super) fn read_private_bounded(path: &Path) -> Result<Vec<u8>, NativeSubscri
     read_private_bounded_with_hook_and_limit(path, MAX_RECEIPT_BYTES, || {})
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) fn read_private_bounded_with_hook(
     path: &Path,
     after_read: impl FnOnce(),

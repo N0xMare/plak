@@ -83,6 +83,7 @@ pub const OPENAI_CODEX_RESPONSES_PATH: &str = "/backend-api/codex/responses";
 /// Exact Codex include selector used to retain replayable reasoning material.
 pub const OPENAI_CODEX_ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
 /// The fixed authenticated model-catalog path for the direct Codex route.
+#[cfg(any(not(target_arch = "wasm32"), feature = "openai-native-auth"))]
 pub(in crate::openai) const OPENAI_CODEX_MODELS_PATH: &str = "/backend-api/codex/models";
 /// Exact reference-client release presented to the authenticated catalog.
 ///

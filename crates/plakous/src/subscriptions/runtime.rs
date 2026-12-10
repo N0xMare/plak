@@ -17,19 +17,19 @@ pub struct NativeSubscriptions {
     pub(super) usage_fixture: super::usage::test_usage::Fixture,
     #[cfg(test)]
     pub(super) child_backoff: Option<child::BackoffHook>,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "codex"))]
     pub(super) codex_test_transport: Option<(
         plakous_providers::transport::Client,
         plakous_providers::openai::EndpointOrigin,
     )>,
     /// The client every SuperGrok exchange dials through, in tests.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "grok"))]
     pub(super) xai_test_transport: Option<plakous_providers::transport::Client>,
     /// The client every Claude exchange dials through, in tests.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "claude"))]
     pub(super) claude_test_transport: Option<plakous_providers::transport::Client>,
     /// The session Claude requests name, in tests.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "claude"))]
     pub(super) claude_test_session: Option<plakous_model::SessionId>,
     pub(super) catalog_retries: bool,
     pub(super) state: SubscriptionState,
@@ -178,13 +178,13 @@ impl NativeSubscriptions {
             usage_fixture: super::usage::test_usage::EMPTY,
             #[cfg(test)]
             child_backoff: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "codex"))]
             codex_test_transport: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "grok"))]
             xai_test_transport: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "claude"))]
             claude_test_transport: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "claude"))]
             claude_test_session: None,
             state,
             exchange_observer: None,
@@ -199,13 +199,13 @@ impl NativeSubscriptions {
             usage_fixture: super::usage::test_usage::EMPTY,
             #[cfg(test)]
             child_backoff: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "codex"))]
             codex_test_transport: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "grok"))]
             xai_test_transport: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "claude"))]
             claude_test_transport: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "claude"))]
             claude_test_session: None,
             state: SubscriptionState::new(paths),
             exchange_observer: None,
@@ -304,7 +304,7 @@ pub(super) mod support {
         LanguageModel, ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority,
         SubscriptionUsageCredentialState, SubscriptionUsageUnavailable, Timestamp,
     };
-    #[cfg(test)]
+    #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
     pub(in crate::subscriptions) use plakous_model::{ModelError, ModelPreparationContext};
     pub(in crate::subscriptions) use std::{
         future::Future,

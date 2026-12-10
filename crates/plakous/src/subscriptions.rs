@@ -129,10 +129,10 @@ use runtime::support::{
     apply_turn_scoped_provider_gate, catalog_operation_deadline, credential_refresh_observer,
     detached, run_blocking, timestamp_now, unix_now,
 };
-#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 use runtime::support::{ModelError, ModelPreparationContext};
 
-#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 pub(crate) use scope::wrap_turn_scoped_native_model;
 
 impl NativeSubscriptions {

@@ -13,7 +13,7 @@ use super::{
     run_blocking,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 pub(super) async fn run_classified_model_catalog<F, Fut>(
     provider: NativeProvider,
     status: NativeSubscriptionStatus,

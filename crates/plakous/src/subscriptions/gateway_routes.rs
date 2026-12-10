@@ -15,7 +15,7 @@ use plakous_model::{
     Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, CredentialSelectionId,
     LanguageModel, ModelAdapterProfileId, ModelId, ProtocolId, ProviderAuthorityClassId,
     ProviderProfileRevisionId, ProviderRouteSelection, RouteId, RuntimeModelAuthority,
-    SelectedProviderConfiguration, SessionLineage, Timestamp,
+    SelectedProviderConfiguration, Timestamp,
 };
 use plakous_providers::auth::custody::{Consent, CredentialCustodian, CustodyError, CustodySlot};
 
@@ -179,6 +179,7 @@ async fn accepted(
 }
 
 /// The resolved model's live authority.
+#[cfg(any(feature = "codex", feature = "grok"))]
 async fn authority(
     model: &Arc<dyn LanguageModel>,
     clock: &dyn Clock,
@@ -222,7 +223,7 @@ pub async fn claude_with_gateway(
     account: &str,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
-    lineage: SessionLineage,
+    lineage: plakous_model::SessionLineage,
 ) -> Result<ConfiguredLanguageModel> {
     use plakous_providers::anthropic::{
         ANTHROPIC_API_VERSION, ClaudeCompatibilityAcceptance, ClaudeNativeAuthManager,
