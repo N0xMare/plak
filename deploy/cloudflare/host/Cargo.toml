@@ -45,7 +45,9 @@ plakd-wire-types.workspace = true
 # Each line keeps its sessions in its object's SQLite storage.
 # Code Mode cells run in the object; MCP servers are called over Fetch.
 # `openai-compat` reaches the operator's own Chat server through the gateway.
-plakous = { workspace = true, features = ["anthropic", "claude", "codex", "codemode", "external-agents", "gateway-client", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "sessions-wasm-sql", "wasm-runtime", "xai"] }
+# `coding-tools` runs the files, search, plan and process packs on the
+# line's runner.
+plakous = { workspace = true, features = ["anthropic", "claude", "codex", "codemode", "coding-tools", "external-agents", "gateway-client", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "sessions-wasm-sql", "wasm-runtime", "xai"] }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.129"

@@ -17,7 +17,9 @@ use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
 use plakd_core::hosted::cloud::line::history::{self, HistoryPort, HistoryRequest};
-use plakd_core::hosted::cloud::line::shell::RunnerTools;
+use plakd_core::hosted::cloud::line::jobs::{self, Watched};
+use plakd_core::hosted::cloud::line::link::RunnerTools;
+use plakd_core::hosted::cloud::line::policy::{self, LineProjectionAdmission};
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
     self, ExportReply, LineBinding, LineExport, LineHistory, construct,
@@ -27,6 +29,7 @@ use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError, Sql as _}
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
 use plakd_core::hosted::line_settings::OpenAiCompatRoute;
+use plakd_core::hosted::tool_plan::OptionalTool;
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
@@ -60,7 +63,11 @@ use plakous::subscriptions::{
     GatewaySubscriptionError, NativeProvider, TurnScopedSubscriptionRequestGate,
     gateway_route_selection,
 };
-use plakous::tools::{ToolPack as _, ToolRegistryBuilder, WorkspacePolicy};
+use plakous::tools::web::{RetrievalKind, RetrievalOptions, RetrievalPort, WebTool, WebToolPack};
+use plakous::tools::{
+    CodingPresentation, ExecutionBackendDescriptor, FilesToolPack, JobConfig, LocalJobHost,
+    ProbeError, ToolPack as _, ToolRegistryBuilder, WorkspacePolicy, WorkspaceProbe,
+};
 use plakous::xai::{
     XaiApiModel, XaiApiModelStatus, XaiPlatformApiKeyAuthority, XaiPlatformKeySource,
 };
@@ -211,9 +218,9 @@ impl LineHost for Host {
         Box::pin(async move {
             let settings = self.settings(binding.settings_revision).await?;
             let os = runner
-                .placement
+                .runner
                 .as_ref()
-                .and_then(|placement| self.runners.os(&placement.runner));
+                .and_then(|runner| self.runners.os(&runner.placement.runner));
             configure(
                 &self.gateway_key,
                 self.runtime.clone(),
@@ -602,9 +609,38 @@ async fn configure(
                 .map_err(refused)?;
         }
     }
-    // The runner's tools follow its route, which may be offered later.
-    for registration in runner.registrations {
-        tools.register(registration).map_err(transient)?;
+    // A line on its runner gets the native coding tools, which run there,
+    // in its route's vocabulary.
+    let presentation = runner
+        .runner
+        .as_ref()
+        .map(|_| policy::presentation_for(account.vertical()));
+    if presentation.is_some() {
+        plakous::tools::register_packs(
+            &construct::coding_packs(FilesToolPack::default()).map_err(refused)?,
+            &mut tools,
+        )
+        .map_err(refused)?;
+    }
+    // Web search runs on the route's own retrieval, which exists only once
+    // the route is configured over the frozen registry.
+    let retrieval = Arc::new(DeferredRetrieval::default());
+    if line.optional_tools.contains(&OptionalTool::WebSearch) {
+        let options = RetrievalOptions {
+            web_search_max_uses: settings.tools.web_search_max_uses,
+            blocked_domains: settings.tools.web_search_blocked_domains.clone(),
+            ..RetrievalOptions::default()
+        };
+        let pack = WebToolPack::new(
+            presentation.unwrap_or(CodingPresentation::Pi),
+            [WebTool::WebSearch],
+            retrieval.clone(),
+        )
+        .map_err(refused)?
+        .with_options(options);
+        for registration in pack.registrations().map_err(refused)? {
+            tools.register(registration).map_err(refused)?;
+        }
     }
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
@@ -654,6 +690,7 @@ async fn configure(
         tools: presented,
         subscription_gate,
         full_window: line.full_window,
+        retrieval: line.optional_tools.contains(&OptionalTool::WebSearch),
         lineage: if binding.spawned_child {
             SessionLineage::SpawnedChild
         } else {
@@ -662,27 +699,61 @@ async fn configure(
     };
     // Each route refuses what the settings fix and defers what the gateway,
     // its custody or discovery may recover.
-    let configured = match account.vertical() {
+    let (configured, port) = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
         Vertical::Anthropic => anthropic(route).await,
         Vertical::XaiApi => xai(route).await,
-        Vertical::Claude => claude(route).await,
-        Vertical::Codex => codex(route).await,
-        Vertical::Grok => grok(route).await,
+        Vertical::Claude => claude(route).await.map(|model| (model, None)),
+        Vertical::Codex => codex(route).await.map(|model| (model, None)),
+        Vertical::Grok => grok(route).await.map(|model| (model, None)),
         Vertical::OpenRouter => openrouter(route).await,
-        Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref()).await,
+        Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref())
+            .await
+            .map(|model| (model, None)),
     }?;
-    let workspace = Arc::new(WorkspacePolicy::without_workspace());
-    let plan = construct::harness_plan(
+    if let Some(port) = port {
+        let _ = retrieval.port.set(port);
+    } else if line.optional_tools.contains(&OptionalTool::WebSearch) {
+        return Err(refused("this route has no hosted web search"));
+    }
+    let (workspace, backend) = match &runner.runner {
+        Some(runner) => (
+            Arc::new(
+                WorkspacePolicy::on_runner(
+                    std::path::Path::new(&runner.placement.root),
+                    std::path::Path::new(&runner.placement.cwd),
+                    &RunnerValidated,
+                )
+                .map_err(refused)?,
+            ),
+            serde_json::from_value::<ExecutionBackendDescriptor>(runner.descriptor.clone())
+                .map_err(refused)?,
+        ),
+        None => (
+            Arc::new(WorkspacePolicy::without_workspace()),
+            ExecutionBackendDescriptor::without_tools(),
+        ),
+    };
+    let sources = match &runner.runner {
+        Some(runner) => runner.sources.registered().map_err(refused)?,
+        None => Vec::new(),
+    };
+    let job_config = JobConfig::default();
+    let line_plan = construct::harness_plan(
         &line,
         settings.subagents,
         &configured,
         &registry,
         &workspace,
-        &plakous::tools::ExecutionBackendDescriptor::without_tools(),
-        runner.placement.as_ref(),
+        &backend,
+        runner.runner.as_ref().map(|runner| &runner.placement),
         os.as_deref(),
         !binding.spawned_child,
+        presentation.map(|presentation| construct::Coding {
+            presentation,
+            sources: &sources,
+            job_config,
+        }),
     )
     .map_err(refused)?;
     let effective = configured.configuration().effective();
@@ -710,16 +781,92 @@ async fn configure(
     .with_context_admission_requirement(effective.context_evidence_requirement);
     // The settings revision is pinned, so the trigger is fixed for the line.
     let trigger = line.compaction_trigger_percent;
-    // The tree enforces each topology call's grant; the line adds no policy.
-    Ok(AgentBuilder::new(configured, registry, workspace)
-        .tool_policy(Arc::new(plakous::tools::AlwaysAllowPolicy))
-        .harness_plan(plan)
+    // The tree enforces each topology call's grant; a fenced child's tier
+    // keeps it from writing files.
+    let tool_policy = if binding.spawned_child {
+        policy::tier_policy(binding.tier)
+    } else {
+        Arc::new(plakous::tools::AlwaysAllowPolicy)
+    };
+    let mut builder = AgentBuilder::new(configured, registry, workspace)
+        .tool_policy(tool_policy)
+        .harness_plan(line_plan.plan)
         .config(config)
         .compaction_trigger_percent(Some(Arc::new(move || trigger)))
         .request_policy(policy)
         .runtime(runtime)
-        .clock(utc))
+        .clock(utc)
+        .job_config(job_config);
+    if let Some(projection) = line_plan.projection {
+        builder = builder
+            .projection_admission(Arc::new(LineProjectionAdmission::new(projection.clone())))
+            .tool_projection(projection);
+    }
+    if let Some(runner) = runner.runner {
+        let backend = plakous::tools::runner::RunnerBackend::new(runner.descriptor, runner.link)
+            .map_err(refused)?;
+        // A job host lets a released session hand its promoted jobs to the
+        // runner instead of stopping them.
+        builder = plakous::agent::select_runner_backend(builder, Arc::new(backend))
+            .job_host(Arc::new(LocalJobHost::new()))
+            .post_compaction_note(Arc::new(plakous::tools::plan_restoration_note));
+    }
+    Ok(builder)
 }
+
+/// The runner already validated the line's root and cwd when the line was
+/// placed: each is canonical there, and is taken as is. A runner path is a
+/// Unix path, absolute when rooted; `std` calls no path absolute on wasm32.
+struct RunnerValidated;
+
+impl WorkspaceProbe for RunnerValidated {
+    fn canonicalize(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<Option<std::path::PathBuf>, ProbeError> {
+        Ok(path.has_root().then(|| path.to_path_buf()))
+    }
+
+    fn is_file(&self, _path: &std::path::Path) -> Result<bool, ProbeError> {
+        Err(ProbeError::Unavailable)
+    }
+
+    fn tree_bytes(&self, _path: &std::path::Path) -> Result<Option<u64>, ProbeError> {
+        Err(ProbeError::Unavailable)
+    }
+}
+
+/// The route's retrieval port, set once the route is configured; the web
+/// tools registered before it call through it.
+#[derive(Default)]
+struct DeferredRetrieval {
+    port: std::sync::OnceLock<Arc<dyn RetrievalPort>>,
+}
+
+impl RetrievalPort for DeferredRetrieval {
+    fn kinds(&self) -> &[RetrievalKind] {
+        &[RetrievalKind::WebSearch]
+    }
+
+    fn retrieve(
+        &self,
+        request: plakous::tools::web::RetrievalRequest,
+        control: plakous::tools::OperationContext,
+    ) -> plakous::tools::web::RetrievalFuture {
+        match self.port.get() {
+            Some(port) => port.retrieve(request, control),
+            None => Box::pin(std::future::ready(Err(
+                plakous::tools::web::RetrievalError::new(
+                    plakous::tools::web::RetrievalErrorKind::Unavailable,
+                    "the route's web search is not configured",
+                ),
+            ))),
+        }
+    }
+}
+
+/// A configured route and, when the line uses web search, its retrieval.
+type Configured = (ConfiguredLanguageModel, Option<Arc<dyn RetrievalPort>>);
 
 /// The exact route inputs shared by every hosted provider.
 struct Route<'a> {
@@ -739,6 +886,8 @@ struct Route<'a> {
     /// `[api] full_window`: a direct API route binds its model's full
     /// input window instead of its working window.
     full_window: bool,
+    /// Whether the line uses the route's hosted web search.
+    retrieval: bool,
 }
 
 fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
@@ -751,7 +900,7 @@ fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposi
 /// `OpenAI` Platform Responses for a reviewed model, stateless and without
 /// provider storage, bounded by the model's own output limit and its working
 /// window, or its full input window under `[api] full_window`.
-async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -760,6 +909,7 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFa
         effort,
         tools,
         full_window,
+        retrieval,
         ..
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
@@ -825,9 +975,24 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFa
     let selected = authority
         .selected_configuration(behavior)
         .map_err(refused)?;
-    plakous::openai::configured_with_gateway(gateway, utc, authority, selected)
-        .await
-        .map_err(transient)
+    if !retrieval {
+        return plakous::openai::configured_with_gateway(gateway, utc, authority, selected)
+            .await
+            .map(|model| (model, None))
+            .map_err(transient);
+    }
+    let retrieval_effort =
+        effort.and_then(|effort| plakous::openai::lowest_responses_effort(&[effort]));
+    let (model, port) = plakous::openai::configured_with_gateway_and_retrieval(
+        gateway,
+        utc,
+        authority,
+        selected,
+        retrieval_effort,
+    )
+    .await
+    .map_err(transient)?;
+    Ok((model, Some(Arc::new(port))))
 }
 
 /// The reviewed xAI API model `id`, when it is usable.
@@ -880,7 +1045,7 @@ fn api_key_behavior(
 /// template's effort, bounded by the model's output limit and its input
 /// window below the long-context price threshold, or its full input window
 /// under `[api] full_window`.
-async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -889,6 +1054,7 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, Configur
         effort,
         tools,
         full_window,
+        retrieval,
         ..
     } = route;
     let model = AnthropicApiModel::bundled(model).map_err(refused)?;
@@ -920,25 +1086,30 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, Configur
         ReasoningIncludeDisposition::Omit,
         ProviderStorageDisposition::OmittedRouteContract,
     )?;
-    plakous::anthropic::configured_with_gateway(
-        gateway,
-        utc,
-        source,
-        &account.source_authority("plak/anthropic"),
-        &model,
-        &binding_evidence(&model.facts_digest(), window),
-        behavior,
-        NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?,
+    let authority = account.source_authority("plak/anthropic");
+    let evidence = binding_evidence(&model.facts_digest(), window);
+    let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
+    if !retrieval {
+        return plakous::anthropic::configured_with_gateway(
+            gateway, utc, source, &authority, &model, &evidence, behavior, window,
+        )
+        .await
+        .map(|model| (model, None))
+        .map_err(transient);
+    }
+    let (model, port) = plakous::anthropic::configured_with_gateway_and_retrieval(
+        gateway, utc, source, &authority, &model, &evidence, behavior, window,
     )
     .await
-    .map_err(transient)
+    .map_err(transient)?;
+    Ok((model, Some(Arc::new(port))))
 }
 
 /// xAI Platform Responses for a reviewed model, stateless with encrypted
 /// reasoning replay, bounded by its reserved output and its input window
 /// below the long-context price threshold, or its full input window under
 /// `[api] full_window`.
-async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -947,6 +1118,7 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailu
         effort,
         tools,
         full_window,
+        retrieval,
         ..
     } = route;
     let model = xai_model(model).ok_or_else(|| refused("model is not a reviewed xAI model"))?;
@@ -992,17 +1164,30 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailu
     };
     let selected =
         plakous::xai::xai_platform_selection_for(model.id(), behavior).map_err(refused)?;
-    plakous::xai::configured_with_gateway(
+    let evidence = binding_evidence(&model.facts_digest(), window);
+    let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
+    if !retrieval {
+        return plakous::xai::configured_with_gateway(
+            gateway, utc, authority, source, window, selected, &evidence,
+        )
+        .await
+        .map(|model| (model, None))
+        .map_err(transient);
+    }
+    let retrieval_effort = plakous::xai::lowest_responses_effort(model.efforts());
+    let (configured, port) = plakous::xai::configured_with_gateway_and_retrieval(
         gateway,
         utc,
         authority,
         source,
-        NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?,
+        window,
         selected,
-        &binding_evidence(&model.facts_digest(), window),
+        &evidence,
+        retrieval_effort,
     )
     .await
-    .map_err(transient)
+    .map_err(transient)?;
+    Ok((configured, Some(Arc::new(port))))
 }
 
 /// The credential header names the gateway injects for each subscription
@@ -1251,7 +1436,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFail
 /// `plakd` ran it, for a discovered model one of whose endpoints admits the
 /// complete request and the template's effort, bounded by the route's
 /// reported output and input limits for that wire.
-async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn openrouter(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     use plakous::openrouter::{
         OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
         OPENROUTER_RESPONSES_PROTOCOL_ID,
@@ -1264,6 +1449,7 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, Configu
         effort,
         protocol,
         tools,
+        retrieval,
         ..
     } = route;
     let authority = OpenRouterCredentialBinding::platform(
@@ -1342,7 +1528,14 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, Configu
             },
         )
     };
-    match protocol {
+    let port: Option<Arc<dyn RetrievalPort>> = if retrieval {
+        Some(Arc::new(plakous::openrouter::OpenRouterRetrievalPort::new(
+            router.retrieval(evidence.clone()).map_err(refused)?,
+        )))
+    } else {
+        None
+    };
+    let configured = match protocol {
         ResolvedProtocol::Chat => router
             .configured_gateway_managed_behavior(
                 evidence,
@@ -1370,7 +1563,8 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, Configu
                 behavior,
             )
             .map_err(refused),
-    }
+    }?;
+    Ok((configured, port))
 }
 
 /// Chat Completions on the home's operator-configured compatible server
@@ -1601,12 +1795,42 @@ impl LineObject {
             if work.renew {
                 actor.renew().await;
             }
-            if work.drive {
+            // A job that ended while the line was idle admits its wake turn.
+            let woke = if work.job_watch {
+                match actor.job_watch().await {
+                    Ok(watched) => watched == Watched::Woke,
+                    Err(error) => {
+                        actor.host().report(&format!("line job watch: {error}"));
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            if work.drive || woke {
                 actor.drive().await;
             }
             actor.flush().await;
         });
         Ok(())
+    }
+
+    /// Stops the user's processes on the line's runner: `id` names one
+    /// (`<line>:p<n>`), or null every job of the line; `interrupt` also
+    /// cancels the running turn. Answers `{"kind":"accepted"|"refused"}`.
+    pub async fn stop_processes(
+        &self,
+        id: Option<String>,
+        interrupt: bool,
+    ) -> Result<String, JsError> {
+        let actor = self.actor.clone();
+        let stopped =
+            plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+                actor.stop_processes(id.as_deref(), interrupt).await
+            })
+            .await
+            .map_err(js_error)?;
+        Ok(jobs::stopped_reply(stopped).to_string())
     }
 
     /// The queued follow-ups behind the active turn, as JSON.
@@ -1727,18 +1951,34 @@ impl LineObject {
     /// The runner owner this activation holds and its journaled calls, for
     /// the test driver and diagnostics.
     pub fn runner_state(&self) -> Result<String, JsError> {
-        let calls = self
+        let (calls, host) = self
             .actor
             .host()
             .database()
-            .transaction(|tx| line::runner::calls(&self.actor.object().bind(tx)?))
+            .transaction(|tx| {
+                let protocol = self.actor.object().bind(tx)?;
+                Ok::<_, ObjectError>((
+                    line::runner::calls(&protocol)?,
+                    line::runner::host(&protocol)?,
+                ))
+            })
             .map_err(js_error)?;
+        let sources: Option<serde_json::Value> = host.sources;
         Ok(serde_json::json!({
             "owner": self.actor.runner_owner(),
             "calls": calls.iter().map(|call| serde_json::json!({
-                "call": call.call, "attempt": call.attempt, "runner": call.runner,
+                "call": call.call, "attempt": call.attempt, "verb": call.verb, "runner": call.runner,
                 "answered": call.answer.is_some(), "acked": call.acked, "consumed": call.consumed,
             })).collect::<Vec<_>>(),
+            "descriptor": host.descriptor.is_some(),
+            "sources": sources
+                .as_ref()
+                .and_then(|sources| sources.get("sources"))
+                .and_then(serde_json::Value::as_array)
+                .map(|sources| sources.iter().map(|source| source["id"].clone()).collect::<Vec<_>>()),
+            "watched": host.watched,
+            "woken": host.woken,
+            "watch_ms": host.watch_ms,
         })
         .to_string())
     }

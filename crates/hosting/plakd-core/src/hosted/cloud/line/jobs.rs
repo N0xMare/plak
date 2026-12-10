@@ -1,0 +1,389 @@
+//! The line's promoted jobs while it is idle: the job watch that wakes the
+//! line when one ends, and the user's stop of its processes.
+//!
+//! A promoted job outlives its turn, its owner lease and the line's
+//! activation. When a turn settles with jobs running, the line arms its job
+//! watch. Each alarm asks the runner for the terminals of the owner it last
+//! accepted (`JobTerminals`, a read that consumes nothing). A new terminal
+//! admits one host wake turn; the session reopens for it, so its jobs are
+//! read from the runner, the driver renders their notice into the turn and
+//! acknowledges them (`jobs.ack`) once that commits. No terminal backs the
+//! watch off, from 5 seconds doubling to a minute.
+
+use std::str::FromStr as _;
+
+use plakous::model::{BranchId, LineId};
+use plakous::runner::protocol::{
+    HostFrame, LineOwner, Operation, Request, RequestClass, RunnerFrame,
+};
+use plakous::tools::runner::{RunnerCall, RunnerVerb, decode_jobs_snapshot};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+use super::actor::{LineActor, LineHost};
+use super::runner as journal;
+use super::{Result, admit_host_wake};
+use crate::hosted::cloud::runner::{CONTROL_WINDOW_MS, LinkError, digest, hex};
+
+/// The job watch's first delay.
+pub const WATCH_FIRST_MS: i64 = 5_000;
+/// The job watch's longest delay.
+pub const WATCH_CAP_MS: i64 = 60_000;
+/// How long a user stop lets a process exit before it is killed.
+pub const STOP_GRACE_MS: u64 = 2_000;
+/// The host instruction a job wake turn starts with; the driver adds the
+/// jobs' notice.
+pub const WAKE_PROMPT: &str = "Background processes finished while you were idle; continue the \
+                               current task, or reply briefly if nothing remains.";
+
+/// The delay after `current` found nothing.
+#[must_use]
+pub const fn backoff(current: i64) -> i64 {
+    let next = current.saturating_mul(2);
+    if next < WATCH_FIRST_MS {
+        WATCH_FIRST_MS
+    } else if next > WATCH_CAP_MS {
+        WATCH_CAP_MS
+    } else {
+        next
+    }
+}
+
+/// The command a wake for `numbers` under `owner` is keyed by, so one
+/// terminal wakes the line once.
+#[must_use]
+pub fn wake_command(owner: &LineOwner, numbers: &[u32]) -> String {
+    let mut sorted = numbers.to_vec();
+    sorted.sort_unstable();
+    let text = format!("{}\0{}\0{sorted:?}", owner.line, owner.generation);
+    format!("jobs:{}", hex(&Sha256::digest(text.as_bytes())[..12]))
+}
+
+/// The job number a process id `<line>:p<n>` names on `line`.
+#[must_use]
+pub fn process_number(line: &str, id: &str) -> Option<u32> {
+    let number = id.strip_prefix(line)?.strip_prefix(":p")?;
+    if number.starts_with('0') {
+        return None;
+    }
+    number.parse().ok().filter(|number| *number > 0)
+}
+
+/// What one job watch alarm did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Watched {
+    /// Nothing is watched.
+    Idle,
+    /// No new terminal yet; the watch is armed again.
+    Waiting,
+    /// A terminal admitted a wake turn: drive the line.
+    Woke,
+}
+
+/// What the user's stop did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stopped {
+    /// The runner took the stop.
+    Accepted,
+    /// The line has no such process, no runner, or the runner refused.
+    Refused,
+}
+
+// A function path cannot name the transaction's higher-ranked lifetime.
+#[expect(
+    clippy::redundant_closure,
+    reason = "higher-ranked transaction lifetime"
+)]
+impl<H: LineHost> LineActor<H> {
+    /// After a settled turn: watches the jobs still `running`, or stops
+    /// watching when none runs.
+    pub(in crate::hosted::cloud::line) fn watch_jobs(&self, running: Vec<u32>) -> Result<()> {
+        let at = self.host().now_ms() + WATCH_FIRST_MS;
+        self.transaction(|protocol| {
+            let mut record = journal::host(protocol)?;
+            if running.is_empty() {
+                if record.watched.is_empty() {
+                    return Ok(());
+                }
+                record.watched.clear();
+                record.watch_ms = 0;
+                journal::cancel_job_watch(protocol)?;
+            } else {
+                record.watched = running;
+                record.watch_ms = WATCH_FIRST_MS;
+                journal::arm_job_watch(protocol, at)?;
+            }
+            journal::set_host(protocol, &record)
+        })
+    }
+
+    /// Runs one job watch alarm.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub async fn job_watch(&self) -> Result<Watched> {
+        let record = self.transaction(|protocol| journal::host(protocol))?;
+        if record.watched.is_empty() {
+            return Ok(Watched::Idle);
+        }
+        let Some(owner) = self.accepted_owner() else {
+            self.watch_jobs(Vec::new())?;
+            return Ok(Watched::Idle);
+        };
+        // A running turn's session reports its own jobs.
+        let busy = self.state()?.is_some_and(|state| state.turn.is_some());
+        let terminals = if busy {
+            Ok(Vec::new())
+        } else {
+            self.job_terminals(&owner).await
+        };
+        let now = self.host().now_ms();
+        let fresh = match terminals {
+            Ok(numbers) => numbers
+                .into_iter()
+                .filter(|number| !record.woken.contains(number))
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                self.host().report(&format!("line job watch: {error}"));
+                Vec::new()
+            }
+        };
+        if fresh.is_empty() {
+            let delay = if busy {
+                record.watch_ms.max(WATCH_FIRST_MS)
+            } else {
+                backoff(record.watch_ms)
+            };
+            self.transaction(|protocol| {
+                let mut record = journal::host(protocol)?;
+                record.watch_ms = delay;
+                journal::arm_job_watch(protocol, now + delay)?;
+                journal::set_host(protocol, &record)
+            })?;
+            return Ok(Watched::Waiting);
+        }
+        let command = wake_command(&owner, &fresh);
+        let admitted = self.transaction(|protocol| {
+            let mut record = journal::host(protocol)?;
+            record.woken.extend(&fresh);
+            record.watched.retain(|number| !fresh.contains(number));
+            if record.watched.is_empty() {
+                record.watch_ms = 0;
+                journal::cancel_job_watch(protocol)?;
+            } else {
+                record.watch_ms = WATCH_FIRST_MS;
+                journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
+            }
+            journal::set_host(protocol, &record)?;
+            admit_host_wake(protocol, &command, WAKE_PROMPT, now)
+        })?;
+        // A wasm32 session follows no job events: the wake turn reopens the
+        // session, which reads the line's jobs from the runner first.
+        self.release_session().await;
+        Ok(if admitted {
+            Watched::Woke
+        } else {
+            Watched::Waiting
+        })
+    }
+
+    /// Asks the runner for `owner`'s terminal jobs, over the held channel or
+    /// a one-shot one, which it closes after.
+    async fn job_terminals(&self, owner: &LineOwner) -> std::result::Result<Vec<u32>, LinkError> {
+        let held = self.runner_host().is_some();
+        let link = self.runner_link().await?;
+        let host = self.runner_host().ok_or(LinkError::Closed)?;
+        let mut numbers = Vec::new();
+        let mut after = 0;
+        let answer = loop {
+            let frame = HostFrame::JobTerminals {
+                request_id: link.next_id(),
+                owner: owner.clone(),
+                after,
+            };
+            match link.exchange(host.as_ref(), frame, CONTROL_WINDOW_MS).await {
+                Ok(RunnerFrame::JobTerminals { jobs, next, .. }) => {
+                    numbers.extend(jobs.iter().map(|job| job.number));
+                    match next {
+                        Some(next) if next > after => after = next,
+                        _ => break Ok(numbers),
+                    }
+                }
+                Ok(_) => break Err(LinkError::Refused("the runner refused the terminals read")),
+                Err(error) => break Err(error),
+            }
+        };
+        if !held || answer.is_err() {
+            self.drop_link();
+        }
+        answer
+    }
+
+    /// Stops the user's processes: the one `id` names (`<line>:p<n>`), or
+    /// every job of the line, with the user's reason and a 2-second grace,
+    /// as an owner control. `interrupt` also cancels the running turn.
+    ///
+    /// # Errors
+    /// Returns an error if SQL fails.
+    pub async fn stop_processes(&self, id: Option<&str>, interrupt: bool) -> Result<Stopped> {
+        if interrupt && let Some((_, control)) = self.running.borrow().as_ref() {
+            let control = control.clone();
+            // The turn settles through its own terminal.
+            drop(control.cancel());
+        }
+        let owner = self.session_owner().or_else(|| self.accepted_owner());
+        let Some(owner) = owner else {
+            return Ok(Stopped::Refused);
+        };
+        // The runner names a process by its line, which is the session's.
+        let number = match id {
+            Some(id) => match process_number(&owner.line, id) {
+                Some(number) => Some(number),
+                None => return Ok(Stopped::Refused),
+            },
+            None => None,
+        };
+        match self.stop_on_runner(&owner, number).await {
+            Ok(()) => Ok(Stopped::Accepted),
+            Err(error) => {
+                self.host().report(&format!("line stop processes: {error}"));
+                Ok(Stopped::Refused)
+            }
+        }
+    }
+
+    async fn stop_on_runner(
+        &self,
+        owner: &LineOwner,
+        number: Option<u32>,
+    ) -> std::result::Result<(), String> {
+        let tools_owner = tools_owner(owner).ok_or("the line's owner is malformed")?;
+        let link = self
+            .owned_link(Some(owner))
+            .await
+            .map_err(|failure| format!("{failure:?}"))?;
+        let session = match number {
+            None => None,
+            Some(number) => Some(self.job_session(&link, owner, number).await?),
+        };
+        let verb = if session.is_some() {
+            RunnerVerb::ProcessStop
+        } else {
+            RunnerVerb::JobsStop
+        };
+        // A journaled owner control: claimed, answered and acknowledged as
+        // every keyed call is, under an intent no other stop shares.
+        let stop = RunnerCall::recorded_control(
+            verb,
+            json!({ "session": session, "reason": "user", "grace_ms": STOP_GRACE_MS }),
+            tools_owner,
+            format!("user-stop:{}", link.next_id()),
+        );
+        self.dispatch(&stop)
+            .await
+            .map(drop)
+            .map_err(|failure| format!("the runner did not stop the process: {failure:?}"))
+    }
+
+    /// The runner session of job `number`, from the line's job snapshot.
+    async fn job_session(
+        &self,
+        link: &crate::hosted::cloud::runner::Link,
+        owner: &LineOwner,
+        number: u32,
+    ) -> std::result::Result<String, String> {
+        let placement = self
+            .transaction(|protocol| journal::placement(protocol))
+            .map_err(|error| error.to_string())?
+            .ok_or("the line has no runner placement")?;
+        let operation = Operation {
+            verb: RunnerVerb::JobsSnapshot.as_str().to_owned(),
+            payload: json!({ "root": placement.root, "cwd": placement.cwd, "request": {} }),
+        };
+        let request = Request {
+            request_id: link.next_id(),
+            class: RequestClass::BuildRead,
+            owner: Some(owner.clone()),
+            deadline_ms: Some(CONTROL_WINDOW_MS),
+            digest: digest(&operation).map_err(|error| error.to_string())?,
+            replay: false,
+            age_ms: None,
+            operation,
+        };
+        let host = self.runner_host().ok_or("the runner channel closed")?;
+        let answer = link
+            .exchange(
+                host.as_ref(),
+                HostFrame::Request(request),
+                CONTROL_WINDOW_MS,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let RunnerFrame::Result { payload, .. } = answer else {
+            return Err(format!(
+                "the runner did not list the line's jobs: {answer:?}"
+            ));
+        };
+        let (_, jobs) = decode_jobs_snapshot(payload).map_err(|error| error.to_string())?;
+        jobs.iter()
+            .find(|job| job.number == number)
+            .map(|job| hex(&job.session_id))
+            .ok_or_else(|| format!("the line has no process p{number}"))
+    }
+}
+
+/// The tools-crate owner for a runner-protocol owner.
+fn tools_owner(owner: &LineOwner) -> Option<plakous::tools::LineOwner> {
+    Some(plakous::tools::LineOwner::new(
+        LineId::from_str(&owner.line).ok()?,
+        owner.generation,
+        BranchId::from_str(&owner.branch).ok()?,
+        owner.fence,
+    ))
+}
+
+/// The JSON a process stop answers the platform with.
+#[must_use]
+pub fn stopped_reply(stopped: Stopped) -> Value {
+    json!({ "kind": match stopped {
+        Stopped::Accepted => "accepted",
+        Stopped::Refused => "refused",
+    }})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_watch_backs_off_from_five_seconds_to_a_minute() {
+        let mut delay = 0;
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            delay = backoff(delay);
+            seen.push(delay);
+        }
+        assert_eq!(seen, [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    }
+
+    #[test]
+    fn process_ids_name_one_job_of_their_own_line() {
+        assert_eq!(process_number("abc", "abc:p3"), Some(3));
+        assert_eq!(process_number("abc", "abc:p0"), None);
+        assert_eq!(process_number("abc", "abc:p03"), None);
+        assert_eq!(process_number("abc", "abd:p3"), None);
+        assert_eq!(process_number("ab", "abc:p3"), None);
+    }
+
+    #[test]
+    fn a_wake_is_keyed_by_its_terminals_not_their_order() {
+        let owner = LineOwner {
+            line: "l".into(),
+            generation: 2,
+            branch: "b".into(),
+            fence: 1,
+        };
+        assert_eq!(wake_command(&owner, &[2, 1]), wake_command(&owner, &[1, 2]));
+        assert_ne!(wake_command(&owner, &[1]), wake_command(&owner, &[2]));
+    }
+}

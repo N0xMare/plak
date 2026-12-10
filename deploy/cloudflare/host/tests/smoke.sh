@@ -53,7 +53,7 @@ cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:e2e"
 
-# The Line's shell tool against a fake runner through the real relay object,
+# The Line's coding tools against a fake runner through the real relay object,
 # with connection cuts and object resets. The fixture build adds only the
 # fake runner's carrier end; it generates this run's endpoint keys.
 runner=$(mktemp -d)
@@ -69,6 +69,9 @@ keys=$(workerd test "$runner/keys.capnp" "config:keys:keys" 2>&1 | sed -n 's/^RU
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/runner.capnp" "$keys"
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/vcs.capnp" "$keys"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner"
+# A promoted job across eviction and lease lapse, its alarm wake and the user's stop through Home.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:jobs"
 # The owner pairs, unpairs and re-pairs a rotated runner key through the real Home and relay.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:pairing"

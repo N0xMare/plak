@@ -9,8 +9,11 @@
 pub mod actor;
 pub mod construct;
 pub mod history;
+pub mod jobs;
+pub mod link;
+pub mod policy;
 pub mod runner;
-pub mod shell;
+pub mod sources;
 pub mod topology;
 
 use plakous::sessions::feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome};
@@ -43,6 +46,7 @@ use crate::hosted::sessions::projector::{
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::tree::tool_surface::ToolContract;
 use crate::orchestration::tree::{AgentCommandKind, NodeLineId};
+use plakd_wire_types::topology::Tier;
 use plakous::agent::CommandId;
 use plakous::model::TextBlock;
 
@@ -53,7 +57,7 @@ pub const LINE_REVISION: u32 = 1;
 /// adds queued follow-up revisions and the manual compaction journal;
 /// revision 5 adds the queue drain pause and host-instruction turns. Earlier
 /// stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 5;
+pub const LINE_STORE_REVISION: u64 = 6;
 /// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups),
 /// the native pending-prompt bound.
 const MAX_QUEUED_TURNS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
@@ -103,6 +107,9 @@ pub struct LineBinding {
     pub spawned_child: bool,
     /// Reasoning effort named by the node's binding.
     pub effort: Option<String>,
+    /// The node's occupancy tier: a `read_only` or `execute` node cannot
+    /// write files through the coding tools.
+    pub tier: Tier,
     /// Granted topology tools; the owning tree executes them.
     pub tools: Vec<ToolContract>,
 }
@@ -128,6 +135,7 @@ impl LineBinding {
             runner,
             spawned_child: node.parent_agent_id.is_some(),
             effort: node.effort,
+            tier: node.tier,
             tools,
         })
     }
@@ -347,22 +355,22 @@ const SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
-/// Tables revision 2 adds.
-const RUNNER_SCHEMA: &[(&str, &str)] = &[
-    (
-        "line_runner",
-        "CREATE TABLE line_runner(
+/// The runner placement revision 2 adds.
+const PLACEMENT_SCHEMA: &[(&str, &str)] = &[(
+    "line_runner",
+    "CREATE TABLE line_runner(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), runner TEXT NOT NULL,
         root TEXT NOT NULL, cwd TEXT NOT NULL)",
-    ),
-    (
-        "line_runner_call",
-        "CREATE TABLE line_runner_call(
+)];
+
+/// The one-call effect journal revision 2 adds and revision 6 replaces.
+const CALL_SCHEMA: &[(&str, &str)] = &[(
+    "line_runner_call",
+    "CREATE TABLE line_runner_call(
         call TEXT NOT NULL, attempt TEXT NOT NULL, request TEXT NOT NULL, runner TEXT NOT NULL,
         claimed_at INTEGER NOT NULL, claim TEXT, answer TEXT, acked INTEGER NOT NULL,
         consumed INTEGER NOT NULL, PRIMARY KEY(call,attempt)) WITHOUT ROWID",
-    ),
-];
+)];
 
 /// Tables revision 3 adds.
 const STEER_SCHEMA: &[(&str, &str)] = &[(
@@ -404,13 +412,47 @@ const DRAIN_SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
+/// Tables revision 6 adds: the runner journal keyed by verb as well, since
+/// one coding tool call may run several runner operations, and the facts a
+/// line freezes about its runner (its descriptor and prompt sources) with
+/// what its job watch needs across activations. It replaces
+/// `line_runner_call`, whose rows move over as `process.execute` calls.
+const JOURNAL_SCHEMA: &[(&str, &str)] = &[
+    (
+        "line_runner_effect",
+        "CREATE TABLE line_runner_effect(
+        call TEXT NOT NULL, attempt TEXT NOT NULL, verb TEXT NOT NULL, request TEXT NOT NULL,
+        runner TEXT NOT NULL, claimed_at INTEGER NOT NULL, answer TEXT, acked INTEGER NOT NULL,
+        consumed INTEGER NOT NULL, PRIMARY KEY(call,attempt,verb)) WITHOUT ROWID",
+    ),
+    (
+        "line_runner_host",
+        "CREATE TABLE line_runner_host(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), descriptor TEXT, sources TEXT,
+        accepted TEXT, watched TEXT NOT NULL, woken TEXT NOT NULL, watch_ms INTEGER NOT NULL)",
+    ),
+];
+
 fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
     let added: &[&[(&str, &str)]] = match revision {
         1 => &[],
-        2 => &[RUNNER_SCHEMA],
-        3 => &[RUNNER_SCHEMA, STEER_SCHEMA],
-        4 => &[RUNNER_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA],
-        5 => &[RUNNER_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA, DRAIN_SCHEMA],
+        2 => &[PLACEMENT_SCHEMA, CALL_SCHEMA],
+        3 => &[PLACEMENT_SCHEMA, CALL_SCHEMA, STEER_SCHEMA],
+        4 => &[PLACEMENT_SCHEMA, CALL_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA],
+        5 => &[
+            PLACEMENT_SCHEMA,
+            CALL_SCHEMA,
+            STEER_SCHEMA,
+            QUEUE_SCHEMA,
+            DRAIN_SCHEMA,
+        ],
+        6 => &[
+            PLACEMENT_SCHEMA,
+            STEER_SCHEMA,
+            QUEUE_SCHEMA,
+            DRAIN_SCHEMA,
+            JOURNAL_SCHEMA,
+        ],
         _ => return Err(Error::Protocol("unknown line store revision")),
     };
     Ok(SCHEMA
@@ -427,7 +469,7 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             }
         }
         SchemaStep::MigrateTo(2) => {
-            for (_, ddl) in RUNNER_SCHEMA {
+            for (_, ddl) in PLACEMENT_SCHEMA.iter().chain(CALL_SCHEMA) {
                 tx.run(ddl, &[])?;
             }
         }
@@ -445,6 +487,18 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             for (_, ddl) in DRAIN_SCHEMA {
                 tx.run(ddl, &[])?;
             }
+        }
+        SchemaStep::MigrateTo(6) => {
+            for (_, ddl) in JOURNAL_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+            // The shell tool's calls were each one `process.execute`.
+            tx.run(
+                "INSERT INTO line_runner_effect SELECT call,attempt,'process.execute',request,
+                 runner,claimed_at,answer,acked,consumed FROM line_runner_call",
+                &[],
+            )?;
+            tx.run("DROP TABLE line_runner_call", &[])?;
         }
         SchemaStep::Validate(revision) => {
             for (name, ddl) in tables(revision)? {
@@ -484,6 +538,11 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
     let protocol = object.bind(tx)?;
     if state(&protocol)?.is_some_and(|state| state.unsettled()) {
         protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, now)?;
+    }
+    // Admission drops every local timer; jobs that outlived the last turn
+    // are watched again at once.
+    if !runner::host(&protocol)?.watched.is_empty() {
+        runner::arm_job_watch(&protocol, now)?;
     }
     Ok(object)
 }
@@ -1913,6 +1972,43 @@ pub fn queue_line_steer<S: Sql>(
     arm_drive(protocol, now)
 }
 
+/// Admits the host's own wake turn once: `command` keys it, so a repeated
+/// wake is one turn. It starts as a host instruction, queued behind any
+/// unsettled turn, and the drive timer runs it. Returns whether it was
+/// admitted now.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn admit_host_wake<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    command: &str,
+    text: &str,
+    now: i64,
+) -> Result<bool> {
+    let tx = protocol.sql();
+    let known = tx.optional(
+        "SELECT 1 FROM line_command WHERE command=?1",
+        &[Text(command)],
+        |_| Ok(()),
+    )?;
+    if known.is_some() || state(protocol)?.is_none_or(|state| state.phase != Phase::Open) {
+        return Ok(false);
+    }
+    let text_sha = plakous::model::sha256_hex(&[text.as_bytes()]);
+    tx.run(
+        "INSERT INTO line_turn
+         SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
+        &[Text(command), Text(text)],
+    )?;
+    tx.run("INSERT INTO line_instruction VALUES(?1)", &[Text(command)])?;
+    tx.run(
+        "INSERT INTO line_command VALUES(?1,?2)",
+        &[Text(command), Text(&text_sha)],
+    )?;
+    arm_drive(protocol, now)?;
+    Ok(true)
+}
+
 /// Marks one mid-turn steer as dispatched to the agent runtime.
 pub fn mark_steer_applied<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
@@ -2405,6 +2501,8 @@ pub struct AlarmWork {
     pub drive: bool,
     /// Renew this generation's runner owner lease.
     pub renew: bool,
+    /// Ask the runner whether a promoted job ended.
+    pub job_watch: bool,
     /// Destinations whose outbox should be delivered.
     pub redeliver: Vec<String>,
 }
@@ -2427,6 +2525,10 @@ pub fn take_due<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
                 kind: LocalTimerKind::OwnerRenewal,
                 ..
             } => work.renew |= protocol.take_timer(&timer, now)?,
+            super::DueTimer::Local {
+                kind: LocalTimerKind::JobWatch,
+                ..
+            } => work.job_watch |= protocol.take_timer(&timer, now)?,
             super::DueTimer::Local { .. } => {}
         }
     }

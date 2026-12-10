@@ -34,7 +34,7 @@ use plakous::sessions::{
 };
 use serde_json::json;
 
-use super::shell::{RunnerTools, ToolJob};
+use super::link::{LinkJob, RunnerTools};
 use super::topology::TopologyRequest;
 use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
@@ -242,7 +242,7 @@ pub struct LineActor<H: LineHost> {
     object: Object,
     sessions: RefCell<Rc<AgentSessions>>,
     session: RefCell<Option<OpenedSession>>,
-    running: RefCell<Option<(String, TurnControl)>>,
+    pub(in crate::hosted::cloud::line) running: RefCell<Option<(String, TurnControl)>>,
     driving: Cell<bool>,
     again: Cell<bool>,
     flushing: Cell<bool>,
@@ -256,7 +256,13 @@ pub struct LineActor<H: LineHost> {
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
     requests: RefCell<Option<UnboundedReceiver<TopologyRequest>>>,
-    jobs: RefCell<Option<UnboundedReceiver<ToolJob>>>,
+    jobs: RefCell<Option<UnboundedReceiver<LinkJob>>>,
+    /// A `serve_tools` is running; a nested one leaves the queue to it.
+    serving: Cell<bool>,
+    /// Keyed runner calls run one at a time; reads run beside them.
+    keyed_gate: futures_util::lock::Mutex<()>,
+    /// One caller at a time connects the link and adopts its owner.
+    link_gate: futures_util::lock::Mutex<()>,
     link: RefCell<Option<HeldLink>>,
     owner: RefCell<Option<LineOwner>>,
     accepted: RefCell<Option<LineOwner>>,
@@ -327,6 +333,9 @@ impl<H: LineHost> LineActor<H> {
             topology: RefCell::new(Vec::new()),
             requests: RefCell::new(None),
             jobs: RefCell::new(None),
+            serving: Cell::new(false),
+            keyed_gate: futures_util::lock::Mutex::new(()),
+            link_gate: futures_util::lock::Mutex::new(()),
             link: RefCell::new(None),
             owner: RefCell::new(None),
             accepted: RefCell::new(None),
@@ -351,7 +360,7 @@ impl<H: LineHost> LineActor<H> {
         self.sessions.borrow().clone()
     }
 
-    fn transaction<T>(
+    pub(in crate::hosted::cloud::line) fn transaction<T>(
         &self,
         operation: impl FnOnce(&ObjectTransaction<'_, <H::Database as Database>::Tx<'_>>) -> Result<T>,
     ) -> Result<T> {
@@ -441,7 +450,7 @@ impl<H: LineHost> LineActor<H> {
         self.transaction(|protocol| super::compactions(protocol))
     }
 
-    fn wake_steers(&self) {
+    pub(in crate::hosted::cloud::line) fn wake_steers(&self) {
         self.steer_pending.set(true);
         if let Some(waker) = self.steer_waker.borrow_mut().take() {
             waker.wake();
@@ -556,6 +565,12 @@ impl<H: LineHost> LineActor<H> {
         if !self.reclaimed.replace(true) {
             self.reclaim().await;
         }
+        // Opening, compacting and releasing a session also reach the runner.
+        self.served(Box::pin(self.drive_steps())).await;
+        self.driving.set(false);
+    }
+
+    async fn drive_steps(&self) {
         let mut reopens = 0;
         loop {
             self.again.set(false);
@@ -589,7 +604,23 @@ impl<H: LineHost> LineActor<H> {
                 break;
             }
         }
-        self.driving.set(false);
+    }
+
+    /// The open session's runner owner, in the runner protocol's terms.
+    pub(in crate::hosted::cloud::line) fn session_owner(&self) -> Option<LineOwner> {
+        self.session
+            .borrow()
+            .as_ref()
+            .and_then(OpenedSession::runner_owner)
+            .map(|owner| super::link::wire_owner(&owner))
+    }
+
+    /// Releases an idle session, so the next turn reopens it. A session
+    /// releases its promoted jobs to the runner, which keeps them.
+    pub(in crate::hosted::cloud::line) async fn release_session(&self) {
+        if self.running.borrow().is_none() {
+            self.served(self.drop_session()).await;
+        }
     }
 
     /// Releases and forgets the in-memory session, awaiting the release.
@@ -636,17 +667,7 @@ impl<H: LineHost> LineActor<H> {
                         // A reopened session holds a newer lease: it adopts
                         // the line on the runner and replays the calls a
                         // reset interrupted.
-                        let owner = self
-                            .session
-                            .borrow()
-                            .as_ref()
-                            .and_then(OpenedSession::runner_owner)
-                            .map(|owner| LineOwner {
-                                line: owner.line().to_string(),
-                                generation: owner.generation(),
-                                branch: owner.branch().to_string(),
-                                fence: owner.fence(),
-                            });
+                        let owner = self.session_owner();
                         if reopened && let Some(owner) = owner {
                             self.reconcile_runner(&owner).await;
                         }
@@ -676,7 +697,7 @@ impl<H: LineHost> LineActor<H> {
         {
             return Ok(Ensured::Step(Step::Deferred));
         }
-        let builder = match self.configure(&state.binding).await? {
+        let builder = match self.configure(state).await? {
             Ok(builder) => builder,
             Err(step) => return Ok(Ensured::Step(step)),
         };
@@ -691,7 +712,7 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| super::record_created(protocol))?;
             self.publish_feed().await?;
             let head = self.state()?.map_or(state.head, |state| state.head);
-            match self.open(head, builder, &state.binding).await? {
+            match self.open(head, builder, state).await? {
                 Opened::Session(session) => {
                     self.transaction(|protocol| super::clear_failures(protocol))?;
                     *session
@@ -741,13 +762,13 @@ impl<H: LineHost> LineActor<H> {
         &self,
         mut head: SessionLocator,
         builder: AgentBuilder,
-        binding: &LineBinding,
+        state: &LineState,
     ) -> Result<Opened> {
         let mut builder = Some(builder);
         loop {
             let builder = match builder.take() {
                 Some(builder) => builder,
-                None => match self.configure(binding).await? {
+                None => match self.configure(state).await? {
                     Ok(builder) => builder,
                     Err(step) => return Ok(Opened::Step(step)),
                 },
@@ -1054,6 +1075,16 @@ impl<H: LineHost> LineActor<H> {
             let _ = select(result, serve).await;
         }
         self.running.borrow_mut().take();
+        // Jobs that outlive the turn are watched while the line is idle.
+        let running = agent
+            .jobs()
+            .iter()
+            .filter(|job| job.status == plakous::tools::JobStatus::Running)
+            .map(|job| job.number)
+            .collect();
+        if let Err(error) = self.watch_jobs(running) {
+            self.host.report(&format!("line job watch: {error}"));
+        }
         self.send_live(&state.tree, &turn_text, false);
         self.live_pending.borrow_mut().clear();
         self.publish_feed().await?;
@@ -1086,9 +1117,10 @@ impl<H: LineHost> LineActor<H> {
     /// refusal bound.
     async fn configure(
         &self,
-        binding: &LineBinding,
+        state: &LineState,
     ) -> Result<std::result::Result<AgentBuilder, Step>> {
-        let configured = match self.tools() {
+        let binding = &state.binding;
+        let configured = match Box::pin(self.tools(state)).await {
             Ok(tools) => self.host.configure(binding, tools).await,
             Err(error) => Err(ConfigureFailure::Transient(
                 format!("runner tools: {error}").into(),
@@ -1158,7 +1190,7 @@ impl<H: LineHost> LineActor<H> {
         let Some(head) = self.session.borrow().as_ref().map(OpenedSession::locator) else {
             return Ok(Step::Reopen);
         };
-        let builder = match self.configure(&state.binding).await? {
+        let builder = match self.configure(state).await? {
             Ok(builder) => builder,
             Err(step) => return Ok(step),
         };

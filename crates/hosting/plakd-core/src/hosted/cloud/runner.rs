@@ -404,7 +404,9 @@ impl Link {
             HostFrame::Request(request) => Waiting::Request(request.request_id.clone()),
             HostFrame::TransferOwner(transfer) => Waiting::Control(transfer.control_id.clone()),
             HostFrame::RenewOwnerLease { nonce } => Waiting::Renewal(*nonce),
-            HostFrame::Lines { request_id } => Waiting::Request(request_id.clone()),
+            HostFrame::Lines { request_id } | HostFrame::JobTerminals { request_id, .. } => {
+                Waiting::Request(request_id.clone())
+            }
             _ => return Err(LinkError::Refused("frame has no answer")),
         };
         let (sender, receiver) = oneshot::channel();
@@ -477,6 +479,7 @@ impl Link {
             | RunnerFrame::Spent { request_id }
             | RunnerFrame::Expired { request_id }
             | RunnerFrame::Lines { request_id, .. }
+            | RunnerFrame::JobTerminals { request_id, .. }
             | RunnerFrame::Refused {
                 request_id: Some(request_id),
                 ..

@@ -572,6 +572,18 @@ export class Line extends DurableObject {
             object ? { kind: JSON.parse(object.compact(operation)) } : admission);
     }
 
+    /**
+     * Stops the user's processes on this line's runner: `id` names one
+     * (`<line>:p<n>`), or null every job of the line; `interrupt` also
+     * cancels the running turn. Answers `{kind: "accepted" | "refused"}`.
+     */
+    stopProcesses({ id = null, interrupt = false } = {}) {
+        return this.#call(async ({ object, admission }) => {
+            if (!object) return admission;
+            return JSON.parse(await object.stop_processes(id ?? undefined, interrupt === true));
+        });
+    }
+
     /** Recorded manual compactions and the facade's outcome for each. */
     compactions() {
         return this.#call(({ object, admission }) => object ? JSON.parse(object.compactions()) : admission);

@@ -6,25 +6,27 @@ use std::time::Duration;
 
 use plakd_wire_types::HostedSettings;
 use plakous::agent::{
-    AgentConfig, HarnessProfileSpec, HarnessProfileSpecBuilder, ResolvedHarnessPlan,
-    ToolExposureStrategy,
+    AgentConfig, ContextSourceCatalog, ContextSourceResolver, ContextSourceSelector,
+    HarnessProfileSpec, HarnessProfileSpecBuilder, InstructionCompositionStrategy,
+    RegisteredContextSource, ResolvedContextSourceFact, ResolvedHarnessPlan, ToolExposureStrategy,
 };
 use plakous::model::{ConfiguredLanguageModel, ReasoningEffort, ReplayDisposition};
 use plakous::prompts::identity::{ProductAgreementPack, PromptWorkspace};
 use plakous::subscriptions::SubscriptionRequestLimits;
 use plakous::tools::{
-    CodingPresentation, CompiledSurface, ExecutionBackendDescriptor, FrozenToolRegistry,
+    CodingPresentation, CompiledSurface, ExecutionBackendDescriptor, FrozenToolRegistry, JobConfig,
     PROCESS_TOOL_PROJECTION_REVISION, PassthroughPack, ProviderModelProjectionIdentityV2,
-    ToolOwnerClass, ToolPack, WorkspacePolicy,
+    ToolOwnerClass, ToolPack, ToolProjectionMap, WorkspacePolicy,
 };
 
 use super::LineBinding;
 use super::runner::Placement;
-use crate::hosted::account::AccountRef;
+use crate::hosted::account::{AccountRef, Vertical};
 use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use crate::hosted::line_settings::{
     HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
 };
+use crate::hosted::tool_plan::OptionalTool;
 
 /// A construction failure.
 pub type ConstructError = Box<dyn std::error::Error>;
@@ -211,6 +213,13 @@ pub fn resolve<'a>(
             "the line's model is not its template's".into(),
         ));
     }
+    // The API-key routes carry hosted web search on their own retrieval.
+    let available: &[OptionalTool] = match account.vertical() {
+        Vertical::Anthropic | Vertical::OpenAi | Vertical::XaiApi | Vertical::OpenRouter => {
+            &[OptionalTool::WebSearch]
+        }
+        _ => &[],
+    };
     resolve_line(
         settings,
         template,
@@ -219,21 +228,49 @@ pub fn resolve<'a>(
         None,
         binding.spawned_child,
         CompositionSelection::Direct,
-        &[],
+        available,
     )
 }
 
-/// Compiles the settings prompt against the line's exact tool registry. The
-/// line has no coding packs, so every registered tool is presented under its
-/// canonical name. The prompt names the runner workspace the line's tools
-/// run in, and the runner's OS when the deployment records it; a line
-/// without a runner names none. `host_wakes` is whether the tree host starts
-/// a turn on this line's tracked work: an idle root's child results and
+/// What a line placed on a runner presents beyond its registry: the coding
+/// vocabulary its route wears and the prompt sources frozen with it.
+#[derive(Clone, Copy, Debug)]
+pub struct Coding<'a> {
+    /// The provider-native names the coding tools are shown under.
+    pub presentation: CodingPresentation,
+    /// The workspace's `AGENTS.md` files and skills listing, in order.
+    pub sources: &'a [RegisteredContextSource],
+    /// The process budgets the agent binds.
+    pub job_config: JobConfig,
+}
+
+/// A compiled plan and, for a line with coding tools, the projection that
+/// shows them under the route's names.
+pub struct LinePlan {
+    /// The agent's harness plan.
+    pub plan: ResolvedHarnessPlan,
+    /// The exact V2 projection the agent presents, when the line has coding
+    /// tools; without them every tool is presented under its canonical name.
+    pub projection: Option<ToolProjectionMap>,
+}
+
+/// Compiles the settings prompt against the line's exact tool registry. A
+/// line on a runner presents its coding tools in its route's vocabulary and
+/// every other registered tool under its canonical name; a line without one
+/// presents every tool under its canonical name. The prompt names the
+/// runner workspace the line's tools run in, and the runner's OS when the
+/// deployment records it, and enrolls the workspace's instructions and
+/// skills after the base. `host_wakes` is whether the tree host starts a
+/// turn on this line's tracked work: an idle root's child results and
 /// questions, never a spawned child's.
 ///
 /// # Errors
 /// Refuses a route without an exact model family, or a profile that does
 /// not compile.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each input is one distinct fact of the line's construction"
+)]
 pub fn harness_plan(
     line: &LineSettings<'_>,
     subagents: bool,
@@ -244,7 +281,8 @@ pub fn harness_plan(
     placement: Option<&Placement>,
     os: Option<&str>,
     host_wakes: bool,
-) -> Result<ResolvedHarnessPlan, ConstructError> {
+    coding: Option<Coding<'_>>,
+) -> Result<LinePlan, ConstructError> {
     let configuration = configured.configuration();
     let effective = configuration.effective();
     let descriptor = effective.descriptor();
@@ -262,7 +300,7 @@ pub fn harness_plan(
         configuration.effective_identity(),
         PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let surface = prompt_surface(registry, target, host_wakes)?;
+    let surface = prompt_surface(registry, target, host_wakes, coding)?;
     let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
         (Path::new(&placement.root), Path::new(&placement.cwd))
     });
@@ -272,6 +310,7 @@ pub fn harness_plan(
         PromptWorkspace::new(root, cwd, os.unwrap_or("unknown")),
     )?;
     let profile = with_canonical_exposure(&product)?;
+    let (profile, sources) = enroll_sources(&profile, coding.map_or(&[], |coding| coding.sources))?;
     let plan = plakous::agent::compile_explicit_runtime_profile(
         &profile,
         configured.model().as_ref(),
@@ -279,32 +318,119 @@ pub fn harness_plan(
         registry,
         workspace,
         backend,
-        Vec::new(),
+        sources,
     )?;
-    Ok(plan)
+    Ok(LinePlan {
+        plan,
+        projection: coding.map(|_| surface.into_projection()),
+    })
 }
 
-/// The line's callable surface: every registered tool under its canonical
+/// The plan authority a line's coding tools keep their plan under. A line
+/// is one session, so one fixed authority names its plan in every
+/// activation; it never derives from the process, which a Worker lacks.
+pub const PLAN_STATE: &str = "plak.session.hosted-line";
+
+/// The four standard coding packs a line registers on its runner: the files
+/// pack, search, process sessions over `/bin/sh` and the plan.
+///
+/// # Errors
+/// Refuses only if the fixed shell profile or plan identity cannot be built.
+pub fn coding_packs(
+    files: plakous::tools::FilesToolPack,
+) -> Result<Vec<std::sync::Arc<dyn ToolPack>>, plakous::tools::ToolRuntimeError> {
+    let process = std::sync::Arc::new(plakous::tools::ProcessSessionTools::posix_sh()?);
+    let identity = plakous::tools::PlanStateIdentity::new(PLAN_STATE, 1).map_err(|error| {
+        plakous::tools::ToolRuntimeError::new(
+            plakous::tools::ToolRuntimeErrorKind::InvalidArguments,
+            error.to_string(),
+        )
+    })?;
+    let plan = std::sync::Arc::new(plakous::tools::InMemoryPlanState::with_identity(identity));
+    Ok(plakous::tools::standard_coding_packs_with_files(
+        files, plan, process,
+    ))
+}
+
+/// The registered names the coding packs own.
+fn coding_names() -> Result<Vec<String>, ConstructError> {
+    let mut names = Vec::new();
+    for pack in coding_packs(plakous::tools::FilesToolPack::default())? {
+        for registration in pack.registrations()? {
+            names.push(registration.name().as_str().to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// The line's callable surface: the coding tools in the route's vocabulary
+/// when the line has them, every other registered tool under its canonical
 /// name, and the working agreements those tools earn.
 fn prompt_surface(
     registry: &FrozenToolRegistry,
     target: ProviderModelProjectionIdentityV2,
     host_wakes: bool,
+    coding: Option<Coding<'_>>,
 ) -> Result<CompiledSurface, ConstructError> {
+    let owned = match coding {
+        Some(_) => coding_names()?,
+        None => Vec::new(),
+    };
     let names = registry
         .definitions()
         .iter()
-        .map(|definition| definition.name().clone());
-    let packs: [std::sync::Arc<dyn ToolPack>; 2] = [
-        std::sync::Arc::new(PassthroughPack::new(names)),
-        std::sync::Arc::new(agreements(registry, host_wakes)),
-    ];
+        .map(|definition| definition.name().clone())
+        .filter(|name| !owned.iter().any(|owned| owned == name.as_str()));
+    let mut packs: Vec<std::sync::Arc<dyn ToolPack>> = match coding {
+        Some(coding) => plakous::tools::standard_coding_menus(coding.job_config),
+        None => Vec::new(),
+    };
+    packs.push(std::sync::Arc::new(PassthroughPack::new(names)));
+    packs.push(std::sync::Arc::new(agreements(registry, host_wakes)));
+    let presentation = coding.map_or(CodingPresentation::Pi, |coding| coding.presentation);
     Ok(plakous::tools::compile_over(
         &packs,
-        CodingPresentation::Pi,
+        presentation,
         registry.clone(),
         target,
     )?)
+}
+
+/// Enrolls the discovered `AGENTS.md` files, then the skills listing, as the
+/// profile's instruction sources after its base (spec 02 §6.1).
+fn enroll_sources(
+    profile: &HarnessProfileSpec,
+    sources: &[RegisteredContextSource],
+) -> Result<(HarnessProfileSpec, Vec<ResolvedContextSourceFact>), ConstructError> {
+    if sources.is_empty() {
+        return Ok((profile.clone(), Vec::new()));
+    }
+    let mut catalog = ContextSourceCatalog::new();
+    let mut selectors = Vec::with_capacity(sources.len());
+    for source in sources {
+        selectors.push(ContextSourceSelector::new(source.source_id())?);
+        catalog.insert(source.clone())?;
+    }
+    let resolved = ContextSourceResolver::new(catalog).resolve(&selectors)?;
+    let builder = HarnessProfileSpecBuilder::new()
+        .id(profile.id().clone())
+        .semantic_version(profile.semantic_version())
+        .provenance(profile.provenance())
+        .base_instructions(profile.base_instructions())
+        .instruction_strategy(InstructionCompositionStrategy::BaseThenSources)
+        .instruction_sources(selectors)
+        .tool_exposure_strategy(profile.tool_exposure_strategy())
+        .tool_overrides(profile.tool_overrides().to_vec())
+        .reasoning_strategy(profile.reasoning_strategy())
+        .preferred_reasoning_effort(profile.preferred_reasoning_effort())
+        .continuation_strategy(profile.continuation_strategy())
+        .cache_strategy(profile.cache_strategy());
+    let enrolled = match profile.display_name() {
+        Some(name) => builder.display_name(name),
+        None => builder,
+    }
+    .build()?;
+    Ok((enrolled, resolved))
 }
 
 /// The working-agreement paragraphs the line's tools earn: topology, wait

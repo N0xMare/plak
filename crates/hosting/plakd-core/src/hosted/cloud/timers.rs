@@ -26,6 +26,8 @@ pub enum LocalTimerKind {
     LineDrive,
     /// Send, resend or schedule one tree VCS stage step.
     VcsStep,
+    /// Ask a line's runner whether a promoted job ended while it was idle.
+    JobWatch,
 }
 
 impl LocalTimerKind {
@@ -39,6 +41,7 @@ impl LocalTimerKind {
             Self::SocketExpiry => "socket_expiry",
             Self::LineDrive => "line_drive",
             Self::VcsStep => "vcs_step",
+            Self::JobWatch => "job_watch",
         }
     }
 
@@ -52,6 +55,7 @@ impl LocalTimerKind {
             "socket_expiry" => Ok(Self::SocketExpiry),
             "line_drive" => Ok(Self::LineDrive),
             "vcs_step" => Ok(Self::VcsStep),
+            "job_watch" => Ok(Self::JobWatch),
             _ => Err(sql::Error::Shape),
         }
     }

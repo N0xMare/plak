@@ -2,6 +2,8 @@ import { objectStub } from "../adapters.mjs";
 import { binaryId } from "../binary-id.mjs";
 
 const HELLO_MS = 10_000;
+/** The reply kinds `Home.stopProcesses` answers a process stop with. */
+const STOP_REPLIES = new Set(["accepted", "unknown_node", "refused", "unknown", "not_served"]);
 const MAX_CONNECTIONS = 64;
 const MAX_TICKETS = 64;
 const MAX_QUEUED = 16;
@@ -921,6 +923,17 @@ export class WireSockets {
                 else if (attached.turn === null) reply("accepted");
                 else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
                 break;
+            case "stop_processes": {
+                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
+                // Home resolves each named node's Line through the Tree; the
+                // Line stops its own jobs on its runner.
+                const result = await this.home.stopProcesses(identity(state), {
+                    tree_id: attached.tree_id, agent: op.agent ?? null, id: op.process ?? null,
+                    interrupt: op.interrupt === true,
+                });
+                reply(STOP_REPLIES.has(result?.kind) ? result.kind : "unknown");
+                break;
+            }
             case "close_node": {
                 if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
                 const request_id = await operationId(state.conn, op.id);

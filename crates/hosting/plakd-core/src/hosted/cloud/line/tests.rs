@@ -961,6 +961,28 @@ fn backoff_survives_restarts_and_refuses_at_the_bound() {
     );
 }
 
+/// Admission drops every local timer, so a line whose jobs outlived its last
+/// turn would never be woken by their end unless admission re-arms the watch.
+#[test]
+fn admission_rearms_the_job_watch_only_while_jobs_are_watched() {
+    let mut line = Line::new();
+    line.create();
+    let watch = |line: &Line, watched: Vec<u32>| {
+        line.tx(|p| {
+            let mut record = runner::host(p)?;
+            record.watched = watched.clone();
+            record.watch_ms = 20_000;
+            runner::set_host(p, &record)
+        });
+    };
+    watch(&line, vec![2]);
+    line.restart(100);
+    assert!(line.tx(|p| take_due(p, 100)).job_watch);
+    watch(&line, Vec::new());
+    line.restart(200);
+    assert!(!line.tx(|p| take_due(p, 200)).job_watch);
+}
+
 #[test]
 fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
     use plakous::runner::protocol::{LineOwner, Operation, Request, RequestClass, RunnerFrame};
@@ -997,22 +1019,25 @@ fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
             payload: Value::Null,
         },
     };
-    line.tx(|p| runner::claim(p, "call", "attempt", &request, "runner-1", None, 10));
+    let key = runner::Key {
+        call: "call",
+        attempt: "attempt",
+        verb: "process.execute",
+    };
+    line.tx(|p| runner::claim(p, key, &request, "runner-1", 10));
     // One claim per key: a retried call replays it instead.
     assert!(
         line.db
-            .transaction(|tx| runner::claim(
-                &line.object.bind(tx)?,
-                "call",
-                "attempt",
-                &request,
-                "runner-1",
-                None,
-                11
-            ))
+            .transaction(|tx| runner::claim(&line.object.bind(tx)?, key, &request, "runner-1", 11))
             .is_err()
     );
-    assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 1);
+    // One tool call runs several operations, each under its own verb.
+    let write = runner::Key {
+        verb: "process.write",
+        ..key
+    };
+    line.tx(|p| runner::claim(p, write, &request, "runner-1", 12));
+    assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 2);
     let first = RunnerFrame::Result {
         request_id: "line:x:1.1".into(),
         payload: Value::Bool(true),
@@ -1020,18 +1045,21 @@ fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
     let later = RunnerFrame::NotSeen {
         request_id: "line:x:2.1".into(),
     };
-    line.tx(|p| runner::answer(p, "call", "attempt", &first));
-    line.tx(|p| runner::answer(p, "call", "attempt", &later));
-    let record = line.tx(|p| runner::call(p, "call", "attempt")).unwrap();
+    line.tx(|p| runner::answer(p, key, &first));
+    line.tx(|p| runner::answer(p, key, &later));
+    let record = line.tx(|p| runner::call(p, key)).unwrap();
     assert_eq!(record.answer, Some(first));
     assert_eq!(record.runner, "runner-1");
+    assert_eq!(line.tx(|p| runner::call(p, write)).unwrap().answer, None);
     // Answered but unacknowledged is still runner work.
+    assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 2);
+    line.tx(|p| runner::acked(p, key));
     assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 1);
-    line.tx(|p| runner::acked(p, "call", "attempt"));
-    assert_eq!(line.tx(|p| runner::unsettled(p)), Vec::new());
-    assert_eq!(line.tx(|p| runner::unconsumed(p)).len(), 1);
-    line.tx(|p| runner::consumed(p, "call", "attempt"));
-    assert_eq!(line.tx(|p| runner::unconsumed(p)), Vec::new());
+    line.tx(|p| runner::consumed(p, key));
+    assert!(line.tx(|p| runner::call(p, key)).unwrap().consumed);
+    assert!(!line.tx(|p| runner::call(p, write)).unwrap().consumed);
+    line.tx(|p| runner::consume_all(p));
+    assert!(line.tx(|p| runner::call(p, write)).unwrap().consumed);
 
     // Renewal belongs to the generation that armed it; a successor's
     // admission removes it, so an evicted idle object lets the lease lapse.
@@ -1055,7 +1083,8 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
         p.sql().run("DROP TABLE line_compact", &[])?;
         p.sql().run("DROP TABLE line_queue", &[])?;
         p.sql().run("DROP TABLE line_steer", &[])?;
-        p.sql().run("DROP TABLE line_runner_call", &[])?;
+        p.sql().run("DROP TABLE line_runner_effect", &[])?;
+        p.sql().run("DROP TABLE line_runner_host", &[])?;
         p.sql().run("DROP TABLE line_runner", &[])?;
         p.sql()
             .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
@@ -1074,6 +1103,60 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
         line.tx(|p| state(p)).is_some(),
         "line state survives migration"
     );
+}
+
+#[test]
+fn a_revision_five_store_moves_its_shell_calls_into_the_verb_journal() {
+    use crate::hosted::cloud::sql::Bind::U64;
+    use plakous::runner::protocol::{Operation, Request, RequestClass};
+
+    let mut line = Line::new();
+    line.create();
+    // Model a store written by the revision-5 build, with one shell call.
+    line.tx(|p| {
+        p.sql().run("DROP TABLE line_runner_effect", &[])?;
+        p.sql().run("DROP TABLE line_runner_host", &[])?;
+        p.sql().run(CALL_SCHEMA[0].1, &[])?;
+        p.sql().run(
+            "INSERT INTO line_runner_call VALUES('call','attempt',?1,'runner-1',7,NULL,NULL,0,0)",
+            &[Text(
+                &serde_json::to_string(&Request {
+                    request_id: "line:x:1.1".into(),
+                    class: RequestClass::EffectCall {
+                        call_id: "call".into(),
+                        attempt_id: "attempt".into(),
+                    },
+                    owner: None,
+                    deadline_ms: Some(1),
+                    digest: "d".into(),
+                    replay: false,
+                    age_ms: None,
+                    operation: Operation {
+                        verb: "process.execute".into(),
+                        payload: Value::Null,
+                    },
+                })
+                .unwrap(),
+            )],
+        )?;
+        p.sql()
+            .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(5)])?;
+        Ok(())
+    });
+    line.restart(10);
+    let calls = line.tx(|p| runner::calls(p));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (
+            calls[0].call.as_str(),
+            calls[0].verb.as_str(),
+            calls[0].claimed_at
+        ),
+        ("call", "process.execute", 7)
+    );
+    // Still runner work: unanswered, so it is replayed after the reset.
+    assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 1);
+    assert_eq!(line.tx(|p| runner::host(p)), runner::HostRecord::default());
 }
 
 #[test]

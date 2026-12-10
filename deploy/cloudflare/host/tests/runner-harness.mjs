@@ -1,11 +1,12 @@
 // Offline runner-link tests for the hosted Line under workerd: the Line's
-// shell tool reaches `FakeRunner` through the real runner-link relay object
+// coding tools reach `FakeRunner` through the real runner-link relay object
 // over the pinned edge carrier. The fake runner speaks runner protocol v10
-// from JavaScript with a keyed effect journal, owner leases and promoted
-// jobs; only its carrier end is the Rust fixture. It is never reset, like a
-// runner process across host resets.
+// from JavaScript: a keyed journal of effects and owner controls, owner
+// leases, instruction reads, process sessions with foreground calls and
+// promoted jobs, and their terminals. Only its carrier end is the Rust
+// fixture. It is never reset, like a runner process across host resets.
 import { DurableObject } from "cloudflare:workers";
-import { FixtureCarrier, fixture_version, initSync, line_for_operation } from "./plakd_cloudflare.js";
+import { FixtureCarrier, fixture_content, fixture_version, initSync, line_for_operation } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 
 export { SettingsHome, TestLine, TreeDriver } from "./line-harness.mjs";
@@ -16,6 +17,14 @@ const decoder = new TextDecoder();
 const ATTEMPT = "c1-a1";
 const LEASE_MS = 2_000;
 const MACHINE = "fixture-machine";
+const INSTANCE = "fake-runner-instance";
+// The runner's hello descriptor, as `runner_descriptor` encodes a Linux host's.
+const DESCRIPTOR = { containment: { filesystem: "LinuxDescriptorRelativeNoFollow", network: "InheritsHostAuthority",
+    process: "InheritsHostAuthority" }, kind: "Runner", operating_system: "linux", path_format: "UnixUtf8",
+runner_id: "fake-runner", semantic_revision: 15 };
+// Verbs that read: never journaled, sent again freely.
+const READ_VERBS = ["workspace.read", "repository.query", "process.poll", "jobs.snapshot", "instructions.read",
+    "workspace.directories", "workspace.changes"];
 
 function hex(bytes) {
     return [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -32,9 +41,13 @@ function frame(value) {
 export class FakeRunner extends DurableObject {
     #state = { accepted: null, holder: null, leaseUntil: 0, journal: new Map(), executions: [],
         jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0,
-        capabilities: ["workspace-verbs"], listing: null, directories: [], reads: [], lineTable: null };
+        capabilities: ["workspace-verbs"], listing: null, directories: [], reads: [], lineTable: null,
+        processes: new Map(), nextNumber: 1, sources: [], fenced: [], controls: [], acks: [], terminals: [],
+        files: new Map(Object.entries(LINE_FILES).map(([path, text]) => [path, encoder.encode(text)])) };
     #primary;
     #key;
+    /** Ends each waiting poll early, by request id. */
+    #yields = new Map();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -168,7 +181,7 @@ export class FakeRunner extends DurableObject {
             conn.intent = true;
             rest = rest.subarray(1);
             this.#send(conn, { kind: "hello", version: this.version, binary_id: null, runner_id: "fake-runner",
-                instance: "fake-runner-instance", boot_id: "boot", machine_id: MACHINE, descriptor: {},
+                instance: INSTANCE, boot_id: "boot", machine_id: MACHINE, descriptor: DESCRIPTOR,
                 capabilities: state.capabilities, path: null, home: null, job_bound: 4 });
         }
         while (rest.length >= 4) {
@@ -215,8 +228,11 @@ export class FakeRunner extends DurableObject {
             state.holder = instance;
             state.leaseUntil = Date.now() + LEASE_MS;
             state.transfers.push({ instance, fence: to.fence });
+            const unpromoted = [...state.processes.values()]
+                .filter(process => process.line === to.line && !process.promoted && this.#running(process))
+                .map(({ callKey, pid }) => ({ call_key: callKey, pid }));
             return this.#send(conn, { kind: "transfer_accepted", control_id, owner_lease_ms: LEASE_MS,
-                stopped: [], unpromoted: [] });
+                stopped: [], unpromoted });
         }
         case "renew_owner_lease": {
             const renewed = this.#held(conn);
@@ -235,6 +251,20 @@ export class FakeRunner extends DurableObject {
             }
             return;
         }
+        case "job_terminals": {
+            // A read of the accepted owner's ended jobs; it consumes nothing.
+            const { request_id, owner, after } = message;
+            if (!state.accepted || !same(state.accepted, owner)) {
+                return this.#send(conn, { kind: "stale_owner", request_id, control_id: null,
+                    current: state.accepted ?? owner });
+            }
+            const jobs = [...state.processes.values()]
+                .filter(process => process.line === owner.line && process.promoted && !process.acked
+                    && !this.#running(process) && process.number > after)
+                .map(process => this.#terminal(process));
+            state.terminals.push({ instance: conn.bound?.host_instance, numbers: jobs.map(job => job.number) });
+            return this.#send(conn, { kind: "job_terminals", request_id, owner, jobs, next: null });
+        }
         case "lines":
             return this.#send(conn, { kind: "lines", request_id: message.request_id,
                 lines: state.lineTable ?? this.lines() });
@@ -242,6 +272,11 @@ export class FakeRunner extends DurableObject {
             return this.#send(conn, { kind: "pong", nonce: message.nonce });
         case "request":
             return this.#request(conn, message);
+        case "cancel":
+        case "preempt":
+            // A yield or a cancel ends a waiting poll, as the runner's does.
+            if (message.kind === "cancel" || message.value !== "none") this.#yields.get(message.request_id)?.();
+            return;
         default:
             throw new Error("unexpected host frame " + message.kind);
         }
@@ -268,11 +303,41 @@ export class FakeRunner extends DurableObject {
                 deadline: request.deadline_ms, verb: operation.verb, payload: operation.payload });
             return this.#send(conn, workspaceAnswer(id, operation));
         }
-        if (klass.class !== "effect_call" || !owner) throw new Error("unexpected request class");
+        // The Line's prompt sources: unkeyed, ownerless, never journaled.
+        if (klass.class === "build_read" && operation.verb === "instructions.read") {
+            state.sources.push({ instance, owner, op: operation.payload.op });
+            return this.#send(conn, { kind: "result", request_id: id, payload: instructionAnswer(operation.payload) });
+        }
+        if (!owner) throw new Error("unexpected ownerless request " + operation.verb);
         const refused = () => this.#send(conn, { kind: "refused", request_id: id,
             refusal: { refusal: "owner_not_transferred" } });
-        const key = [owner.line, owner.generation, klass.call_id, klass.attempt_id, operation.verb].join("/");
         const holder = state.accepted?.line === owner.line ? state.holder : null;
+        const fenced = () => {
+            const current = state.accepted;
+            if (current !== null && JSON.stringify(current) !== JSON.stringify(owner)) {
+                const newer = owner.line === current.line && (owner.generation > current.generation
+                    || (owner.generation === current.generation && owner.fence > current.fence));
+                if (!newer) return this.#send(conn, { kind: "stale_owner", request_id: id, control_id: null, current }), false;
+            }
+            if (current === null || JSON.stringify(current) !== JSON.stringify(owner)
+                || !this.#adopted() || holder !== instance) return refused(), false;
+            return true;
+        };
+        // A read under the line's owner: fenced, never journaled.
+        if (READ_VERBS.includes(operation.verb) && klass.class !== "owner_control") {
+            if (!fenced()) return;
+            state.fenced.push({ instance, class: klass.class, verb: operation.verb });
+            return void this.#read(conn, id, owner, operation).catch(error => {
+                console.error("fake runner read", String(error));
+                this.#drop(conn);
+            });
+        }
+        if (klass.class !== "effect_call" && klass.class !== "owner_control") {
+            throw new Error("unexpected request class " + klass.class);
+        }
+        const key = klass.class === "effect_call"
+            ? [owner.line, owner.generation, klass.call_id, klass.attempt_id, operation.verb].join("/")
+            : [owner.line, "control", klass.control_id, operation.verb].join("/");
         const op = state.journal.get(key);
         if (op) {
             if (op.instance !== instance && holder !== instance) return refused();
@@ -297,33 +362,163 @@ export class FakeRunner extends DurableObject {
             state.journal.set(key, { digest, state: "tombstone", instance, requestId: id, requests: 1, acked: true });
             return this.#send(conn, { kind: "not_seen", request_id: id });
         }
-        const current = state.accepted;
-        const same = JSON.stringify(current) === JSON.stringify(owner);
-        if (current === null || !same) {
-            const newer = current !== null && owner.line === current.line && (owner.generation > current.generation
-                || (owner.generation === current.generation && owner.fence > current.fence));
-            if (current !== null && !newer) {
-                return this.#send(conn, { kind: "stale_owner", request_id: id, control_id: null, current });
-            }
-            return refused();
-        }
-        if (!this.#adopted() || holder !== instance) return refused();
+        if (!fenced()) return;
         if (state.mode.delete("drop_before_accept")) return this.#drop(conn);
-        const command = operation.payload.request.arguments[1];
-        state.executions.push(command);
-        if (command === "promote") state.jobs.push({ line: owner.line, job: state.jobs.length + 1, promoted: true });
-        const payload = { exit_code: 0, stdout: hex(encoder.encode("out:" + command)), stderr: "" };
-        state.journal.set(key, { digest, payload, state: "answered", instance, requestId: id, requests: 1, acked: false });
+        const callKey = klass.class === "effect_call" ? klass.call_id + ":" + klass.attempt_id : null;
+        const payload = this.#effect(owner, operation, callKey, klass.control_id ?? null);
+        state.journal.set(key, { digest, payload, state: "answered", instance, requestId: id, requests: 1, acked: false,
+            verb: operation.verb });
         if (state.mode.delete("drop_after_accept")) return this.#drop(conn);
         this.#send(conn, { kind: "result", request_id: id, payload });
+    }
+
+    #running(process) {
+        return process.stopped === null && Date.now() < process.endsAt;
+    }
+
+    #status(process) {
+        if (process.stopped) return { status: "terminated" };
+        return this.#running(process) ? { status: "running" } : { status: "exited", code: 0 };
+    }
+
+    #output(process) {
+        return this.#running(process) ? new Uint8Array() : encoder.encode("out:" + process.command + "\n");
+    }
+
+    #terminal(process) {
+        const output = decoder.decode(this.#output(process));
+        return { session: process.session, number: process.number, command: process.command,
+            started_at_ms: process.startedAt, attribution: "driver",
+            elapsed_ms: Math.max(0, Math.min(Date.now(), process.endsAt) - process.startedAt),
+            status: process.stopped ? { status: "stopped", reason: process.stopped } : { status: "exited", code: 0 },
+            terminal: true, output, owner_generation: process.generation };
+    }
+
+    #snapshot(owner) {
+        const jobs = [...this.#state.processes.values()]
+            .filter(process => process.line === owner.line && process.promoted && !process.acked)
+            .map(process => ({ number: process.number, command: process.command,
+                started_at: { seconds: Math.floor(process.startedAt / 1000), nanoseconds: 0 }, owner: "driver",
+                elapsed_ms: Math.max(0, Math.min(Date.now(), process.endsAt) - process.startedAt),
+                status: process.stopped ? { status: "stopped", reason: process.stopped }
+                    : this.#running(process) ? { status: "running" } : { status: "exited", code: 0 },
+                output: decoder.decode(this.#output(process)), session_id: process.session,
+                owner_generation: process.generation }));
+        return { instance: INSTANCE, jobs };
+    }
+
+    /** Runs one keyed effect or owner control once, and returns its answer. */
+    #effect(owner, { verb, payload }, callKey, controlId) {
+        const state = this.#state;
+        const bySession = session => [...state.processes.values()].find(process => process.session === session);
+        switch (verb) {
+        case "process.execute": {
+            const command = payload.request.arguments[1];
+            state.executions.push(command);
+            if (command === "promote") state.jobs.push({ line: owner.line, job: state.jobs.length + 1, promoted: true });
+            return { exit_code: 0, stdout: hex(encoder.encode("out:" + command)), stderr: "" };
+        }
+        case "process.start": {
+            const { command: wire, next_number } = payload.request;
+            const command = wire.kind === "shell" ? wire.command : [wire.executable, ...wire.arguments].join(" ");
+            const number = Math.max(state.nextNumber, next_number);
+            state.nextNumber = number + 1;
+            state.executions.push(command);
+            // `sleep <s>` runs that long, `serve` until stopped; anything else ends at once.
+            const seconds = /^sleep (\d+(?:\.\d+)?)/u.exec(command)?.[1];
+            const runs = command === "serve" ? 3_600_000 : seconds ? Number(seconds) * 1000 : 0;
+            const session = "a1b2c3d4e5f60718" + number.toString(16).padStart(16, "0");
+            state.processes.set(number, { number, session, command, line: owner.line, generation: owner.generation,
+                callKey, pid: 1000 + number, promoted: false, acked: false, stopped: null, startedAt: Date.now(),
+                endsAt: Date.now() + runs });
+            return { session, instance: INSTANCE };
+        }
+        case "process.write":
+            return {};
+        case "process.promote": {
+            const process = bySession(payload.session);
+            if (process) process.promoted = true;
+            state.controls.push({ verb, control: controlId, session: payload.session });
+            return {};
+        }
+        case "process.stop": {
+            const process = bySession(payload.session);
+            if (process && this.#running(process)) process.stopped = payload.reason;
+            state.controls.push({ verb, control: controlId, session: payload.session, reason: payload.reason,
+                grace: payload.grace_ms });
+            return process ? this.#status(process) : { status: "released" };
+        }
+        case "jobs.stop":
+            for (const process of state.processes.values()) {
+                if (process.line === owner.line && process.promoted && this.#running(process)) {
+                    process.stopped = payload.reason;
+                }
+            }
+            state.controls.push({ verb, control: controlId, reason: payload.reason, grace: payload.grace_ms });
+            return {};
+        case "jobs.ack":
+            for (const number of payload.numbers) {
+                const process = state.processes.get(number);
+                if (process && !this.#running(process)) process.acked = true;
+            }
+            state.acks.push(...payload.numbers);
+            return {};
+        case "process.foreground_stop": {
+            const process = [...state.processes.values()].find(entry => entry.callKey === payload.call_key);
+            if (process && !process.promoted && this.#running(process)) process.stopped = "attempt_ended";
+            state.controls.push({ verb, control: controlId, callKey: payload.call_key });
+            return {};
+        }
+        case "workspace.mutate": {
+            const { root, request } = payload;
+            if (root !== LINE_ROOT) throw new Error("mutation outside the line workspace");
+            const items = request.mutations.map(({ path, replacement }) => {
+                const existed = state.files.has(path);
+                if (replacement.state === "missing") state.files.delete(path);
+                else state.files.set(path, unhexBytes(replacement.bytes));
+                return { path, disposition: replacement.state === "missing" ? "deleted"
+                    : existed ? "updated" : "created" };
+            });
+            return { items };
+        }
+        default:
+            throw new Error("unexpected keyed verb " + verb);
+        }
+    }
+
+    /** One fenced read; a poll waits for output or an exit, as a runner does. */
+    async #read(conn, id, owner, { verb, payload }) {
+        const state = this.#state;
+        if (verb === "jobs.snapshot") return this.#send(conn, { kind: "result", request_id: id, payload: this.#snapshot(owner) });
+        if (verb === "process.poll") {
+            const process = [...state.processes.values()].find(entry => entry.session === payload.session);
+            if (!process) {
+                return this.#send(conn, { kind: "error", request_id: id, error: { proven_no_effect: true,
+                    error: { kind: "not_found", message: "no such session", proven_no_effect: true, conflict_path: null } } });
+            }
+            const until = Math.min(Date.now() + Math.min(payload.wait_ms, 25_000), process.endsAt);
+            let yielded = false;
+            this.#yields.set(id, () => { yielded = true; });
+            while (this.#running(process) && Date.now() < until && !yielded) {
+                await new Promise(resolve => setTimeout(resolve, Math.min(20, until - Date.now())));
+            }
+            this.#yields.delete(id);
+            const output = this.#output(process);
+            const records = payload.cursor < output.length ? [{ sequence: 0, cursor: payload.cursor, stream: "stdout",
+                bytes: hex(output.subarray(payload.cursor)) }] : [];
+            return this.#send(conn, { kind: "result", request_id: id, payload: { records, status: this.#status(process),
+                next_cursor: Math.max(payload.cursor, output.length), more_output: false, skipped_bytes: 0 } });
+        }
+        return this.#send(conn, lineWorkspaceAnswer(id, verb, payload, state.files));
     }
 
     lines() {
         const state = this.#state;
         if (!state.accepted) return [];
-        return [{ host_id: this.env.HOME_ID, line: state.accepted.line, owner: state.accepted,
-            adopted: this.#adopted(),
-            jobs: state.jobs.filter(job => job.line === state.accepted.line), foreground: false }];
+        const owner = state.accepted;
+        return [{ host_id: this.env.HOME_ID, line: owner.line, owner, adopted: this.#adopted(),
+            jobs: this.#snapshot(owner), foreground: [...state.processes.values()]
+                .some(process => process.line === owner.line && !process.promoted && this.#running(process)) }];
     }
 
     arm(mode) {
@@ -334,9 +529,136 @@ export class FakeRunner extends DurableObject {
         const state = this.#state;
         return { reads: state.reads, executions: state.executions, binds: state.binds, transfers: state.transfers,
             renewals: state.renewals, closed: state.closed, notSeen: state.notSeen, lines: this.lines(),
-            directories: state.directories,
+            directories: state.directories, sources: state.sources, fenced: state.fenced, controls: state.controls,
+            acks: state.acks, terminals: state.terminals,
+            files: Object.fromEntries([...state.files].map(([path, bytes]) => [path, decoder.decode(bytes)])),
+            processes: [...state.processes.values()].map(process => ({ number: process.number,
+                command: process.command, promoted: process.promoted, acked: process.acked,
+                stopped: process.stopped, running: this.#running(process), callKey: process.callKey })),
             journal: [...state.journal].map(([key, entry]) => ({ key, acked: entry.acked, requests: entry.requests })) };
     }
+}
+
+// The Line's workspace on the runner, as its node placement names it.
+const LINE_ROOT = "/work";
+const LINE_FILES = {
+    "AGENTS.md": "Fixture rules: answer briefly.\n",
+    ".agents/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Ships the fixture app.\n---\nRun the release.\n",
+    "notes.txt": "alpha\nneedle here\nomega\n",
+};
+
+const unhexBytes = text => Uint8Array.from(text.match(/../g) ?? [], pair => parseInt(pair, 16));
+const hexText = text => hex(encoder.encode(text));
+const textOf = value => decoder.decode(unhexBytes(value));
+
+// The directories the Line's files imply, absolute.
+function lineDirectories() {
+    const directories = new Set([LINE_ROOT]);
+    for (const path of Object.keys(LINE_FILES)) {
+        const parts = path.split("/");
+        for (let at = 1; at < parts.length; at++) directories.add(LINE_ROOT + "/" + parts.slice(0, at).join("/"));
+    }
+    return directories;
+}
+
+/** One instruction-source read, in the runner extension's wire (plakd-runner's runner_reader.rs). */
+function instructionAnswer(question) {
+    const directories = lineDirectories();
+    const files = new Map(Object.entries(LINE_FILES).map(([path, text]) => [LINE_ROOT + "/" + path,
+        encoder.encode(text)]));
+    const path = textOf(question.path);
+    const file = (at, max = Infinity) => {
+        const bytes = files.get(at);
+        if (!bytes) return directories.has(at) ? { answer: "not_regular" } : { answer: "missing" };
+        return bytes.length > max ? { answer: "too_large" } : { answer: "bytes", bytes: hex(bytes) };
+    };
+    switch (question.op) {
+    case "canonicalize":
+        return directories.has(path) || files.has(path) ? { answer: "resolved", path: hexText(path) }
+            : { answer: "not_found" };
+    case "anchored_directory":
+        return { answer: directories.has(path) ? "directory" : "not_directory" };
+    case "read_instruction_chain": {
+        const entries = [];
+        let at = path;
+        const components = question.components.map(textOf);
+        for (let index = 0; index <= components.length; index++) {
+            if (!directories.has(at)) {
+                entries.push({ answer: "unopened", refusal: { answer: "unreadable" } });
+                break;
+            }
+            entries.push({ answer: "file", file: file(at + "/AGENTS.md", question.limit) });
+            if (index < components.length) at += "/" + components[index];
+        }
+        return { entries };
+    }
+    case "is_directory":
+        return { directory: directories.has(path) };
+    case "entry_kind":
+        return { kind: directories.has(path) ? "directory" : files.has(path) ? "other" : null };
+    case "directory_entries": {
+        if (!directories.has(path)) return { entries: null };
+        const names = new Set();
+        for (const entry of [...directories, ...files.keys()]) {
+            if (entry.startsWith(path + "/")) names.add(entry.slice(path.length + 1).split("/")[0]);
+        }
+        return { entries: [...names].map(hexText) };
+    }
+    case "read_file":
+        return file(path, question.max_len);
+    default:
+        throw new Error("unexpected instruction read " + question.op);
+    }
+}
+
+/** A fenced workspace read of the Line's files, in the runner's own wire schema. */
+function lineWorkspaceAnswer(id, verb, payload, files) {
+    const result = value => ({ kind: "result", request_id: id, payload: value });
+    const error = kind => ({ kind: "error", request_id: id, error: { proven_no_effect: true,
+        error: { kind, message: kind, proven_no_effect: true, conflict_path: null } } });
+    const { root, request } = payload;
+    if (root !== LINE_ROOT) return error("workspace_policy");
+    const identity = bytes => JSON.parse(fixture_content(bytes));
+    if (verb === "workspace.read") {
+        const bytes = files.get(request.path);
+        if (!bytes) return error("not_found");
+        const now = identity(bytes);
+        if (request.expected && canonical(request.expected) !== canonical(now)) return error("conflict");
+        const end = Math.min(bytes.length, request.offset + request.max_bytes);
+        return result({ content: now, offset: request.offset, bytes: hex(bytes.subarray(request.offset, end)),
+            next: end < bytes.length ? { path: request.path, content: now, offset: end } : null });
+    }
+    if (verb === "repository.query") {
+        const prefix = request.root ? request.root + "/" : "";
+        const row = (path, bytes, extra) => ({ is_directory: false, entry_size: bytes.length, path, line: 0,
+            column: 0, bytes: "", truncated: false, content: identity(bytes), ...extra });
+        const matches = [];
+        if (request.list_only) {
+            const seen = new Set();
+            for (const [path, bytes] of files) {
+                if (!path.startsWith(prefix)) continue;
+                const [head, ...rest] = path.slice(prefix.length).split("/");
+                if (seen.has(head)) continue;
+                seen.add(head);
+                matches.push(rest.length ? row(prefix + head, new Uint8Array(), { is_directory: true, entry_size: 0 })
+                    : row(prefix + head, bytes));
+            }
+        } else {
+            const literal = textOf(request.literal);
+            for (const [path, bytes] of files) {
+                if (!path.startsWith(prefix)) continue;
+                decoder.decode(bytes).split("\n").forEach((line, at) => {
+                    const column = line.indexOf(literal);
+                    if (column >= 0) matches.push(row(path, bytes, { line: at + 1, column: column + 1,
+                        bytes: hexText(line) }));
+                });
+            }
+        }
+        return result({ matches, files_considered: files.size, files_scanned: files.size, bytes_scanned: 0,
+            skipped_binary: 0, skipped_oversize: 0, skipped_changed: 0, entries_skipped: 0, lossy_lines: 0,
+            stop_reason: null });
+    }
+    return error("unsupported");
 }
 
 const canonical = value => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v)
@@ -468,6 +790,11 @@ function create(line, operation) {
 const applied = reply => reply.delivery?.kind === "receipt" && reply.delivery.body.settlement.kind === "applied"
     ? reply.delivery.body.settlement.body : undefined;
 
+// A prompt the fixture gateway answers with one Pi `bash` call; `timeout: 0`
+// starts the command in the background.
+const bash = (command, background = false) =>
+    "call:bash " + JSON.stringify(background ? { command, timeout: 0 } : { command });
+
 export const runner = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
@@ -512,14 +839,28 @@ export const runner = {
         check(applied(await tree.send(key, "create", {}, create(id, operation)))?.line === id, "create");
         await waitFor("created", async () => (await probe()).state.created);
 
-        // A plain turn has no runner work: the line does not bind.
+        // The first configure binds once, unowned, to freeze the runner's
+        // descriptor and read its AGENTS.md and skills; nothing is journaled.
+        // Opening the session then reads the line's jobs as its owner.
         await turn("hello");
-        check((await fake.report()).binds.length === 0, "no bind without runner work");
-
-        // One shell call: bound as `<key>:<generation>`, transferred, answered and acknowledged.
-        const first = await turn("run: echo one");
-        check(JSON.stringify(first.outcome).includes("complet"), "tool turn", first);
         let report = await fake.report();
+        const configured = await stub().testState();
+        check(configured.runner.descriptor && configured.runner.sources?.length === 2, "runner facts frozen",
+            configured.runner);
+        check(report.binds.length === 1 && report.journal.length === 0
+            && report.sources.length > 0 && report.sources.every(read => read.owner === null),
+        "the sources were read unkeyed and ownerless", report);
+        check(report.fenced.every(read => read.verb === "jobs.snapshot") && report.transfers.length <= 1,
+            "the open read only its jobs", report);
+        check((await counts()).prompts.length > 0, "the turn ran");
+        // A plain turn after it has no runner work: the line does not bind again.
+        await turn("hello again first");
+        check((await fake.report()).binds.length === 1, "no bind without runner work", await fake.report());
+
+        // One bash call: bound as `<key>:<generation>`, transferred, answered and acknowledged.
+        const first = await turn(bash("echo one"));
+        check(JSON.stringify(first.outcome).includes("complet"), "tool turn", first);
+        report = await fake.report();
         const { hostInstance } = await stub().testState();
         check(report.binds.at(-1) === hostInstance && hostInstance.startsWith(key + ":"), "host instance bind", report);
         check(await executions("echo one") === 1, "ran once", report);
@@ -528,25 +869,25 @@ export const runner = {
 
         // Cut before the runner accepts the job: the replay is not seen and nothing runs.
         await fake.arm("drop_before_accept");
-        await turn("run: echo never");
+        await turn(bash("echo never"));
         report = await fake.report();
         check(await executions("echo never") === 0 && report.notSeen >= 1, "no run before accept", report);
 
         // Cut after accept, before the answer: the replay returns the retained result.
         await fake.arm("drop_after_accept");
-        await turn("run: echo kept");
+        await turn(bash("echo kept"));
         check(await executions("echo kept") === 1, "retained after accept", await fake.report());
         check((await counts()).toolResults.at(-1)?.includes("out:echo kept"), "retained outcome returned");
 
         // Reset after the answer is recorded, before it is acknowledged.
-        await turn("run: echo answered", "runner_answered");
+        await turn(bash("echo answered"), "runner_answered");
         check(await executions("echo answered") === 1, "no rerun after the answer", await fake.report());
         await waitFor("successor acknowledged", async () =>
             (await fake.report()).journal.every(entry => entry.acked));
 
         // Reset after the call is sent: no rerun; the successor re-adopts because it has runner work.
         const before = (await fake.report()).binds.length;
-        await turn("run: echo reset", "runner_sent");
+        await turn(bash("echo reset"), "runner_sent");
         report = await fake.report();
         check(await executions("echo reset") === 1, "no rerun on reset", report);
         check(report.binds.length > before, "successor bound for its runner work", report);
@@ -554,22 +895,20 @@ export const runner = {
         check(successor !== hostInstance && report.transfers.some(t => t.instance === successor),
             "successor re-adopted by transfer", report);
 
-        // A reset without runner work does not re-adopt.
-        const quiet = (await fake.report()).binds.length;
+        // A reset without runner work only reads the line's jobs as it
+        // reopens: nothing is journaled or run again.
+        const quiet = await fake.report();
         await turn("hello again", "before_start");
-        check((await fake.report()).binds.length === quiet, "no re-adoption without runner work", await fake.report());
-
-        // Promote a job, then go idle: renewal stops, the lease lapses, the
-        // line is orphaned and the promoted job is kept.
-        await turn("run: promote");
-        await waitFor("lease lapse", async () => (await fake.report()).lines[0]?.adopted === false, 20_000);
         report = await fake.report();
-        check(report.lines[0].jobs.length === 1 && report.lines[0].jobs[0].promoted, "promoted job kept", report);
+        check(report.binds.length <= quiet.binds.length + 1 && report.journal.length === quiet.journal.length
+            && report.executions.length === quiet.executions.length
+            && report.fenced.slice(quiet.fenced.length).every(read => read.verb === "jobs.snapshot"),
+        "no runner work without a tool call", report);
 
         // Tampered runner records close the channel; the call is replayed on a fresh channel.
         const closed = (await fake.report()).closed;
         await fake.arm("tamper");
-        await turn("run: echo tamper");
+        await turn(bash("echo tamper"));
         report = await fake.report();
         check(report.closed > closed, "tamper closed the channel", report);
         check(await executions("echo tamper") <= 1, "tamper never reran", report);
@@ -577,7 +916,7 @@ export const runner = {
         // A runner that ignores the relay window fails its channel cleanly.
         const before2 = (await fake.report()).closed;
         await fake.arm("flood");
-        await turn("run: echo flood");
+        await turn(bash("echo flood"));
         report = await fake.report();
         check(report.closed > before2, "backpressure failed the channel", report);
         check(await executions("echo flood") <= 1, "backpressure never reran", report);
@@ -585,6 +924,187 @@ export const runner = {
         check(state.runner.calls.every(call => call.answered || call.call === undefined), "journal settled", state.runner);
         console.log("runner link passed: " + JSON.stringify({ executions: report.executions.length,
             binds: report.binds.length, transfers: report.transfers.length, closed: report.closed }));
+    },
+};
+
+// A promoted job's whole life on a hosted line: the Pi coding tools read,
+// edit and run in the foreground; a background command is promoted; the line
+// is evicted and its owner lease lapses; the job watch alarm finds the
+// terminal and wakes a turn that acknowledges it; and the user stops a job
+// through Home, which publishes it as a session process.
+export const jobs = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const treeId = "00000000-0000-4000-8000-0000000000f1";
+        const session = "00000000-0000-4000-8000-0000000000f2";
+        const operation = "tree:" + treeId + ":root:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        // The driver sends as `tree:t1`, where the line delivers its facts;
+        // Home reads the session's own tree.
+        const tree = env.TREE.getByName("tree:t1");
+        const scripted = env.TREE.getByName("tree:" + treeId);
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const home = env.PAIR_HOME.getByName("home");
+        const stub = () => env.LINE.getByName(key);
+        const probe = async () => {
+            try { return await stub().testState(); } catch { return { state: {}, runner: { calls: [] } }; }
+        };
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const allTerminals = async () => factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
+        let n = 0;
+        const turn = async text => {
+            const command = "job-cmd-" + (++n);
+            const reply = await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, text));
+            check(applied(reply) === "accepted", "accepted " + command, reply);
+            await waitFor("terminal " + command, async () => {
+                await probe();
+                return terminals(await tree.facts(), command).length > 0;
+            }, 60_000).catch(async error => {
+                throw new Error(error.message + " " + JSON.stringify({ fake: await fake.report(),
+                    line: await probe(), counts: await counts(), facts: factsOf(await tree.facts()).slice(-8) }));
+            });
+            await waitFor("settled " + command, async () => (await probe()).state.turn === null).catch(async error => {
+                throw new Error(error.message + " " + JSON.stringify({ fake: await fake.report(), counts: await counts() }));
+            });
+            return terminals(await tree.facts(), command)[0];
+        };
+        const result = async () => (await counts()).toolResults.at(-1) ?? "";
+        const exp = Math.floor(Date.now() / 1000) + 600;
+        const owner = { principal: "pair-owner", exp };
+        const member = { principal: "member@example.invalid", exp };
+        const body = value => new Response(JSON.stringify(value)).body;
+
+        await fake.start();
+        const template = { account: "openai", model: "gpt-5.6-luna", effort: "low", composition: "direct",
+            protocol: "auto", description: "Root coder", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+            delegation: "explicit", requires_native_mint: false, show_model: false };
+        check((await home.admin(owner, { kind: "putSettings", expectedRevision: "0" }, body({ revision: 1,
+            default_profile: { root: "coder", working_set: [] }, profiles: {}, templates: { coder: template },
+            prompts: { variant: "parity" }, principals: [member.principal], subagents: true, max_model_rounds: 16,
+            compaction_enabled: false, tools: { web_search_max_uses: 1, web_search_allowed_domains: [],
+                web_search_blocked_domains: [], x_search_allowed_handles: [] } }))).status === 204, "home settings");
+        // Home reads the session's processes from the paired runner itself.
+        check((await home.admin(owner, { kind: "pair", runner: "fake" },
+            body({ relay: env.RELAY_URL, runner_key: env.FAKE_RUNNER_PUBLIC }))).status === 200, "paired");
+        check((await home.projectDirectory({ proto: 1, stream: { src: "tree:" + treeId, dst: "home" }, revision: 1,
+            body: { session, busy: false, runner: { name: "fake", runner_id: MACHINE, workspace_root: LINE_ROOT,
+                workspace_cwd: LINE_ROOT } } })).kind === "applied", "the session's directory row");
+        // The fake tree keeps its view in memory only: script it again
+        // before each Home read, since a long idle may recreate it.
+        const script = () => scripted.script({
+            topology: { tree_id: treeId, nodes: [{ agent_id: treeId, parent_agent_id: null }] }, lines: { root: key } });
+        await script();
+        check(applied(await tree.send(key, "create", {}, create(id, operation)))?.line === id, "create");
+        await waitFor("created", async () => (await probe()).state.created).catch(async error => {
+            let line;
+            try { line = await stub().testState(); } catch (cause) { line = String(cause); }
+            throw new Error(error.message + " " + JSON.stringify({ line, fake: await fake.report() }));
+        });
+
+        // `read` and `edit` reach the runner as a fenced read and a keyed mutation.
+        await turn("call:read " + JSON.stringify({ path: "notes.txt" }));
+        check((await result()).includes("needle here"), "read returned the file", await result());
+        await turn("call:edit " + JSON.stringify({ path: "notes.txt",
+            edits: [{ oldText: "needle here", newText: "needle patched" }] }));
+        let report = await fake.report();
+        check(report.files["notes.txt"].includes("needle patched"), "edit patched the file",
+            { files: report.files, result: await result() });
+        check(report.fenced.some(read => read.verb === "workspace.read" && read.class === "effect_call"),
+            "a read under the call's key is owner-fenced", report.fenced);
+        let state = await stub().testState();
+        check(state.runner.calls.some(call => call.verb === "workspace.mutate" && call.acked)
+            && !state.runner.calls.some(call => call.verb === "workspace.read"),
+        "only the mutation is journaled", state.runner.calls);
+
+        // A foreground command runs to its end inside the call; nothing is promoted.
+        await turn(bash("echo fg"));
+        check((await result()).includes("out:echo fg"), "foreground output", await result());
+        check((await fake.report()).processes.every(process => !process.promoted), "nothing promoted");
+
+        // A background start is promoted; the turn settles with it running,
+        // which arms the job watch.
+        const started = await turn(bash("sleep 3", true));
+        report = await fake.report();
+        const job = report.processes.find(process => process.command === "sleep 3");
+        check(job?.promoted && job.running, "promoted job", { processes: report.processes, started,
+            counts: await counts(), controls: report.controls, fenced: report.fenced.slice(-6) });
+        state = await stub().testState();
+        check(state.runner.watched.includes(job.number) && state.runner.watch_ms === 5_000, "job watch armed",
+            state.runner);
+        check((await stub().testAlarm()) !== null, "the watch is a durable alarm");
+
+        // The line is evicted between the promotion and the terminal, and its
+        // owner lease lapses: the runner keeps the job.
+        await stub().testEvict().catch(() => {});
+        await waitFor("lease lapse", async () => (await fake.report()).lines[0]?.adopted === false, 20_000);
+        report = await fake.report();
+        check(report.processes.find(process => process.number === job.number)?.promoted, "job kept", report);
+        // workerd's test abort can drop a pending alarm, which an eviction
+        // keeps; admitting the line again rebuilds it from the durable timer.
+        state = await probe();
+        check(state.runner.watched.includes(job.number), "the watch survived the eviction", state.runner);
+
+        // The alarm reads the terminal and wakes a turn, which carries the
+        // job's notice and acknowledges it once committed.
+        const woken = (await allTerminals()).length;
+        await waitFor("job ack", async () => (await fake.report()).acks.includes(job.number), 60_000).catch(async error => {
+            throw new Error(error.message + " " + JSON.stringify({ fake: await fake.report(), line: await probe(),
+                counts: await counts() }));
+        });
+        report = await fake.report();
+        check(report.terminals.some(read => read.numbers.includes(job.number)), "JobTerminals named the job", report);
+        await waitFor("a wake turn's terminal", async () => {
+            await probe();
+            return (await allTerminals()).length > woken;
+        });
+        const after = await counts();
+        const at = after.prompts.findIndex(text => text?.includes("Background processes finished"));
+        check(at >= 0, "the wake turn's prompt", after.prompts.slice(-3));
+        const notice = after.notices[at];
+        check(notice.includes(`id="p${job.number}"`) && notice.includes("command: sleep 3"),
+            "the wake turn carries the job's notice", notice);
+        console.log("jobs: wake notice " + JSON.stringify(notice).slice(0, 600));
+        await waitFor("wake settled", async () => (await probe()).state.turn === null);
+        state = await stub().testState();
+        check(!state.runner.watched.includes(job.number) && state.runner.woken.includes(job.number),
+            "the watch let go of the woken job", state.runner);
+
+        // The user stops one running job through Home: the Line sends a
+        // journaled `process.stop` with the user's reason and a 2-second grace.
+        await turn(bash("serve", true));
+        report = await fake.report();
+        const served = report.processes.find(process => process.command === "serve" && process.running);
+        check(served?.promoted, "a second promoted job", report.processes);
+        await script();
+        const processes = await (await home.sessionRead(member, session, "processes", body({}))).json();
+        const view = processes.processes?.find(process => process.id === id + ":p" + served.number);
+        check(view?.status === "running" && view.owner === "root", "the job is a session process", processes);
+        const stop = await home.stopProcesses(member, { tree_id: treeId, agent: null, id: id + ":p" + served.number,
+            interrupt: false });
+        check(stop.kind === "accepted", "Home routed the stop to the Line", stop);
+        report = await fake.report();
+        check(report.controls.some(control => control.verb === "process.stop" && control.reason === "user"
+            && control.grace === 2_000 && control.control.startsWith("user-stop:")), "a user stop", report.controls);
+        check(report.processes.find(process => process.number === served.number)?.stopped === "user", "stopped",
+            report.processes);
+        state = await stub().testState();
+        check(state.runner.calls.some(call => call.verb === "process.stop" && call.acked), "journaled", state.runner);
+
+        // Every job at once is one `jobs.stop`; another line's process is refused.
+        await turn(bash("serve", true));
+        await script();
+        check((await home.stopProcesses(member, { tree_id: treeId, agent: null, id: null })).kind === "accepted",
+            "stop every job");
+        report = await fake.report();
+        check(report.controls.some(control => control.verb === "jobs.stop" && control.reason === "user"),
+            "a jobs.stop", report.controls);
+        check(report.processes.every(process => !process.running), "nothing runs", report.processes);
+        check((await home.stopProcesses(member, { tree_id: treeId, agent: null,
+            id: "00000000-0000-4000-8000-0000000000e9:p1" })).kind === "unknown_node", "another line's process");
+        console.log("jobs passed: " + JSON.stringify({ acks: report.acks, controls: report.controls.length,
+            processes: report.processes.length }));
     },
 };
 
@@ -880,10 +1400,11 @@ export const sessions = {
         check(report.transfers.length === 0 && report.journal.length === 0, "reads transfer no owner, journal nothing",
             report);
 
-        // A stop is routed to the owning Line, which does not stop jobs yet.
+        // A stop is routed to the owning Line; an uncreated Line has no
+        // runner owner to stop under, so it refuses.
         const stop = await home.stopProcesses(member, { tree_id: tree, agent: "c1", id: childLine + ":p1",
             interrupt: false });
-        check(stop.kind === "not_served", "a stop reaches the Line's boundary", stop);
+        check(stop.kind === "refused" || stop.kind === "unknown", "a stop reaches the Line", stop);
         check((await home.stopProcesses(member, { tree_id: tree, agent: "c1", id: rootLine + ":p1" })).kind
             === "unknown_node", "a child stops only its own processes");
 

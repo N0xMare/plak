@@ -235,7 +235,7 @@ fn instructions_on(
         CompositionSelection::Direct,
         &[],
     )?;
-    let surface = prompt_surface(registry, target()?, host_wakes)?;
+    let surface = prompt_surface(registry, target()?, host_wakes, None)?;
     let profile = line.prompt_profile(
         true,
         &surface,
@@ -301,5 +301,55 @@ fn only_a_root_line_is_told_the_host_wakes_it() -> TestResult {
     let child = instructions_on("codex/work", &registry, false)?;
     assert!(!child.contains("end your turn while children run"));
     assert!(child.contains(PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS));
+    Ok(())
+}
+
+/// The home's settings with one `lead` template on `account`, enabling
+/// `web_search`.
+fn web_settings(account: &str, model: &str) -> Result<HostedSettings, serde_json::Error> {
+    let mut value = serde_json::to_value(settings(true)?)?;
+    let template = &mut value["templates"]["lead"];
+    template["account"] = json!(account);
+    template["model"] = json!(model);
+    template["effort"] = json!(null);
+    template["tools"] = json!(["web_search"]);
+    serde_json::from_value(value)
+}
+
+#[test]
+fn web_search_resolves_on_the_api_key_routes_only() -> TestResult {
+    for (account, model, carried) in [
+        ("anthropic", "claude-sonnet-4-6", true),
+        ("openai", "gpt-5.4", true),
+        ("xai-api", "grok-4", true),
+        ("openrouter", "openai/gpt-5.4", true),
+        ("codex", "gpt-5.4", false),
+    ] {
+        let settings = web_settings(account, model)?;
+        let binding = LineBinding {
+            account: account.to_owned(),
+            model: model.to_owned(),
+            settings_revision: 1,
+            template: Some("lead".into()),
+            runner: Some("mac".into()),
+            spawned_child: false,
+            effort: None,
+            tier: plakd_wire_types::topology::Tier::Mutate,
+            tools: Vec::new(),
+        };
+        match resolve(&settings, &binding, account.parse()?) {
+            Ok(line) => {
+                assert!(carried, "{account} carried web_search");
+                assert_eq!(line.optional_tools, [OptionalTool::WebSearch], "{account}");
+            }
+            Err(error) => {
+                assert!(!carried, "{account}: {error}");
+                assert!(
+                    error.to_string().contains("web_search"),
+                    "{account}: {error}"
+                );
+            }
+        }
+    }
     Ok(())
 }

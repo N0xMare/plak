@@ -1,15 +1,14 @@
-//! The line's runner placement and its keyed effect-call journal (chapter
-//! 01 §8.4). A call is claimed, with the runner instance it goes to, in a
+//! The line's runner placement, its keyed call journal and its frozen
+//! runner facts (chapter 01 §8.4). A call is claimed, with the runner instance it goes to, in a
 //! committed transaction before it is sent; its answer is recorded before it
 //! is acknowledged to the runner or returned to the tool. A retried call
 //! therefore reads the recorded answer, or replays its key so the runner
 //! returns the retained outcome and never runs it again.
 
-use plakous::model::Digest;
-use plakous::runner::protocol::{Request, RunnerFrame};
+use plakous::runner::protocol::{LineOwner, Request, RunnerFrame};
 
 use super::super::sql::{
-    Bind::{I64, Text},
+    Bind::{I64, Null, Text},
     Sql, sql_i64,
 };
 use super::super::{LocalTimerKind, ObjectTransaction, Result};
@@ -17,6 +16,10 @@ use crate::orchestration::tree::NodeRecord;
 
 /// The renewal timer's key.
 const RENEWAL: &str = "runner";
+/// The job watch timer's key.
+const JOB_WATCH: &str = "jobs";
+/// Woken job numbers kept.
+const WOKEN_KEPT: usize = 256;
 /// Answered, consumed calls kept after their acknowledgement.
 const SETTLED_CALLS_KEPT: i64 = 256;
 
@@ -81,21 +84,38 @@ pub fn placement<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<P
     )?)
 }
 
-/// One journaled effect call.
+/// One journaled call's key: the tool call and its attempt, or `control`
+/// and the control ID for an owner control, and the verb, since one tool
+/// call may run several operations (a start, then writes to what it
+/// started).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Key<'a> {
+    /// The tool call, or [`CONTROL`].
+    pub call: &'a str,
+    /// The call's attempt, or the control ID.
+    pub attempt: &'a str,
+    /// The runner verb.
+    pub verb: &'a str,
+}
+
+/// The `call` of a journaled owner control.
+pub const CONTROL: &str = "control";
+
+/// One journaled keyed call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallRecord {
-    /// The tool call.
+    /// The tool call, or [`CONTROL`].
     pub call: String,
-    /// The call's attempt.
+    /// The call's attempt, or the control ID.
     pub attempt: String,
+    /// The runner verb.
+    pub verb: String,
     /// The request as first sent; a replay resends it under a new request ID.
     pub request: Request,
     /// The runner instance it was dispatched to.
     pub runner: String,
     /// Wall time of the claim, in Unix milliseconds.
     pub claimed_at: i64,
-    /// The session's claim evidence for the effect, which recovery binds to.
-    pub claim: Option<Digest>,
     /// The recorded answer.
     pub answer: Option<RunnerFrame>,
     /// Whether the runner was told it may forget the answer.
@@ -104,10 +124,22 @@ pub struct CallRecord {
     pub consumed: bool,
 }
 
+impl CallRecord {
+    /// The record's key.
+    #[must_use]
+    pub fn key(&self) -> Key<'_> {
+        Key {
+            call: &self.call,
+            attempt: &self.attempt,
+            verb: &self.verb,
+        }
+    }
+}
+
 const COLUMNS: &str = concat!(
-    "call,attempt,request,runner,",
+    "call,attempt,verb,request,runner,",
     sql_i64!("claimed_at"),
-    ",claim,answer,",
+    ",answer,",
     sql_i64!("acked"),
     ",",
     sql_i64!("consumed")
@@ -132,32 +164,33 @@ fn read_rows<S: Sql>(
     let mut rows = Vec::new();
     let mut decoded = Vec::new();
     tx.visit(
-        &format!("SELECT {COLUMNS} FROM line_runner_call {filter}"),
+        &format!("SELECT {COLUMNS} FROM line_runner_effect {filter}"),
         binds,
         |row| {
             rows.push((
-                row.text(0)?.to_owned(),
-                row.text(1)?.to_owned(),
-                row.text(2)?.to_owned(),
-                row.text(3)?.to_owned(),
-                row.i64(4)?,
-                [optional(row, 5)?, optional(row, 6)?],
+                [
+                    row.text(0)?.to_owned(),
+                    row.text(1)?.to_owned(),
+                    row.text(2)?.to_owned(),
+                    row.text(3)?.to_owned(),
+                    row.text(4)?.to_owned(),
+                ],
+                row.i64(5)?,
+                optional(row, 6)?,
                 row.i64(7)? != 0,
                 row.i64(8)? != 0,
             ));
             Ok(())
         },
     )?;
-    for (call, attempt, request, runner, claimed_at, [claim, answer], acked, consumed) in rows {
+    for ([call, attempt, verb, request, runner], claimed_at, answer, acked, consumed) in rows {
         decoded.push(CallRecord {
             call,
             attempt,
+            verb,
             request: serde_json::from_str(&request)?,
             runner,
             claimed_at,
-            claim: claim
-                .map(|claim| serde_json::from_str(&claim))
-                .transpose()?,
             answer: answer
                 .map(|answer| serde_json::from_str(&answer))
                 .transpose()?,
@@ -168,21 +201,21 @@ fn read_rows<S: Sql>(
     Ok(decoded)
 }
 
+const WHERE_KEY: &str = "WHERE call=?1 AND attempt=?2 AND verb=?3";
+
+fn key_binds(key: Key<'_>) -> [super::super::sql::Bind<'_>; 3] {
+    [Text(key.call), Text(key.attempt), Text(key.verb)]
+}
+
 /// The journaled call under this key.
 ///
 /// # Errors
 /// Returns an error if SQL fails or a row does not decode.
 pub fn call<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
-    call: &str,
-    attempt: &str,
+    key: Key<'_>,
 ) -> Result<Option<CallRecord>> {
-    Ok(read_rows(
-        protocol.sql(),
-        "WHERE call=?1 AND attempt=?2",
-        &[Text(call), Text(attempt)],
-    )?
-    .pop())
+    Ok(read_rows(protocol.sql(), WHERE_KEY, &key_binds(key))?.pop())
 }
 
 /// Calls the runner may still hold: unanswered, or answered and not yet
@@ -198,38 +231,26 @@ pub fn unsettled<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<Call
     )
 }
 
-/// The answered call whose answer the turn has not taken, if any: the call
-/// a reset interrupted after its answer was recorded.
-///
-/// # Errors
-/// Returns an error if SQL fails or a row does not decode.
-pub fn unconsumed<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<CallRecord>> {
-    read_rows(protocol.sql(), "WHERE consumed=0 ORDER BY claimed_at", &[])
-}
-
 /// Claims a call before it is sent. A second claim of the key is refused.
 ///
 /// # Errors
 /// Returns an error if SQL fails or the key was claimed.
 pub fn claim<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
-    call: &str,
-    attempt: &str,
+    key: Key<'_>,
     request: &Request,
     runner: &str,
-    claim: Option<&Digest>,
     now: i64,
 ) -> Result<()> {
-    let claim = claim.map(serde_json::to_string).transpose()?;
     protocol.sql().run(
-        "INSERT INTO line_runner_call VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0)",
+        "INSERT INTO line_runner_effect VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0)",
         &[
-            Text(call),
-            Text(attempt),
+            Text(key.call),
+            Text(key.attempt),
+            Text(key.verb),
             Text(&serde_json::to_string(request)?),
             Text(runner),
             I64(now),
-            claim.as_deref().map_or(super::super::sql::Bind::Null, Text),
         ],
     )?;
     Ok(())
@@ -246,8 +267,8 @@ pub fn unlearnable<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &CallRec
     let unknown = RunnerFrame::Expired {
         request_id: record.request.request_id.clone(),
     };
-    answer(protocol, &record.call, &record.attempt, &unknown)?;
-    acked(protocol, &record.call, &record.attempt)
+    answer(protocol, record.key(), &unknown)?;
+    acked(protocol, record.key())
 }
 
 /// Records the call's answer once; a later answer leaves the first.
@@ -256,17 +277,15 @@ pub fn unlearnable<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &CallRec
 /// Returns an error if SQL fails.
 pub fn answer<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
-    call: &str,
-    attempt: &str,
+    key: Key<'_>,
     answer: &RunnerFrame,
 ) -> Result<()> {
+    let answer = serde_json::to_string(answer)?;
+    let [call, attempt, verb] = key_binds(key);
     protocol.sql().run(
-        "UPDATE line_runner_call SET answer=?3 WHERE call=?1 AND attempt=?2 AND answer IS NULL",
-        &[
-            Text(call),
-            Text(attempt),
-            Text(&serde_json::to_string(answer)?),
-        ],
+        "UPDATE line_runner_effect SET answer=?4 WHERE call=?1 AND attempt=?2 AND verb=?3
+         AND answer IS NULL",
+        &[call, attempt, verb, Text(&answer)],
     )?;
     Ok(())
 }
@@ -275,10 +294,11 @@ pub fn answer<S: Sql>(
 ///
 /// # Errors
 /// Returns an error if SQL fails.
-pub fn acked<S: Sql>(protocol: &ObjectTransaction<'_, S>, call: &str, attempt: &str) -> Result<()> {
+pub fn acked<S: Sql>(protocol: &ObjectTransaction<'_, S>, key: Key<'_>) -> Result<()> {
     protocol.sql().run(
-        "UPDATE line_runner_call SET acked=1 WHERE call=?1 AND attempt=?2 AND answer IS NOT NULL",
-        &[Text(call), Text(attempt)],
+        "UPDATE line_runner_effect SET acked=1 WHERE call=?1 AND attempt=?2 AND verb=?3
+         AND answer IS NOT NULL",
+        &key_binds(key),
     )?;
     Ok(())
 }
@@ -288,19 +308,31 @@ pub fn acked<S: Sql>(protocol: &ObjectTransaction<'_, S>, call: &str, attempt: &
 ///
 /// # Errors
 /// Returns an error if SQL fails.
-pub fn consumed<S: Sql>(
-    protocol: &ObjectTransaction<'_, S>,
-    call: &str,
-    attempt: &str,
-) -> Result<()> {
-    let tx = protocol.sql();
-    tx.run(
-        "UPDATE line_runner_call SET consumed=1 WHERE call=?1 AND attempt=?2",
-        &[Text(call), Text(attempt)],
+pub fn consumed<S: Sql>(protocol: &ObjectTransaction<'_, S>, key: Key<'_>) -> Result<()> {
+    protocol.sql().run(
+        "UPDATE line_runner_effect SET consumed=1 WHERE call=?1 AND attempt=?2 AND verb=?3",
+        &key_binds(key),
     )?;
-    tx.run(
-        "DELETE FROM line_runner_call WHERE consumed=1 AND acked=1 AND claimed_at <
-         coalesce((SELECT claimed_at FROM line_runner_call WHERE consumed=1 AND acked=1
+    prune(protocol)
+}
+
+/// Records that recovery finalized every call the turn had not taken: an
+/// answer that arrives later reaches the model as a steer.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn consume_all<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
+    protocol.sql().run(
+        "UPDATE line_runner_effect SET consumed=1 WHERE consumed=0",
+        &[],
+    )?;
+    prune(protocol)
+}
+
+fn prune<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
+    protocol.sql().run(
+        "DELETE FROM line_runner_effect WHERE consumed=1 AND acked=1 AND claimed_at <
+         coalesce((SELECT claimed_at FROM line_runner_effect WHERE consumed=1 AND acked=1
          ORDER BY claimed_at DESC LIMIT 1 OFFSET ?1), -9223372036854775808)",
         &[I64(SETTLED_CALLS_KEPT)],
     )?;
@@ -313,6 +345,117 @@ pub fn consumed<S: Sql>(
 /// Returns an error if SQL fails.
 pub fn arm_renewal<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Result<()> {
     protocol.set_timer(LocalTimerKind::OwnerRenewal, RENEWAL, at)
+}
+
+/// What the line froze about its runner and still needs across activations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostRecord {
+    /// The runner's hello descriptor, frozen at the line's first configure.
+    pub descriptor: Option<serde_json::Value>,
+    /// The prompt sources discovered on the runner, frozen with it.
+    pub sources: Option<serde_json::Value>,
+    /// The owner the runner last accepted for this line.
+    pub accepted: Option<LineOwner>,
+    /// Jobs running when the line last settled a turn, which the job watch
+    /// waits on.
+    pub watched: Vec<u32>,
+    /// Jobs whose terminal already woke the line.
+    pub woken: Vec<u32>,
+    /// The job watch's current delay, in milliseconds; zero when unarmed.
+    pub watch_ms: i64,
+}
+
+/// The line's frozen runner facts.
+///
+/// # Errors
+/// Returns an error if SQL fails or a row does not decode.
+pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
+    let row = protocol.sql().optional(
+        concat!(
+            "SELECT descriptor,sources,accepted,watched,woken,",
+            sql_i64!("watch_ms"),
+            " FROM line_runner_host WHERE singleton=1"
+        ),
+        &[],
+        |row| {
+            Ok((
+                [optional(row, 0)?, optional(row, 1)?, optional(row, 2)?],
+                [row.text(3)?.to_owned(), row.text(4)?.to_owned()],
+                row.i64(5)?,
+            ))
+        },
+    )?;
+    let Some(([descriptor, sources, accepted], [watched, woken], watch_ms)) = row else {
+        return Ok(HostRecord::default());
+    };
+    Ok(HostRecord {
+        descriptor: descriptor
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?,
+        sources: sources
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?,
+        accepted: accepted
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?,
+        watched: serde_json::from_str(&watched)?,
+        woken: serde_json::from_str(&woken)?,
+        watch_ms,
+    })
+}
+
+/// Records the line's frozen runner facts.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn set_host<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &HostRecord) -> Result<()> {
+    let descriptor = record
+        .descriptor
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let sources = record
+        .sources
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let accepted = record
+        .accepted
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    // Bounded: only the newest terminals can still be unacknowledged.
+    let start = record.woken.len().saturating_sub(WOKEN_KEPT);
+    let woken = serde_json::to_string(&record.woken[start..])?;
+    let watched = serde_json::to_string(&record.watched)?;
+    protocol.sql().run(
+        "INSERT OR REPLACE INTO line_runner_host VALUES(1,?1,?2,?3,?4,?5,?6)",
+        &[
+            descriptor.as_deref().map_or(Null, Text),
+            sources.as_deref().map_or(Null, Text),
+            accepted.as_deref().map_or(Null, Text),
+            Text(&watched),
+            Text(&woken),
+            I64(record.watch_ms),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Arms the job watch at `at`.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn arm_job_watch<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Result<()> {
+    protocol.set_timer(LocalTimerKind::JobWatch, JOB_WATCH, at)
+}
+
+/// Disarms the job watch.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn cancel_job_watch<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
+    protocol.cancel_timer(LocalTimerKind::JobWatch, JOB_WATCH)
 }
 
 /// Every journaled call, oldest first, for diagnostics.

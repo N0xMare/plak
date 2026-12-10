@@ -15,7 +15,7 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
-    routes: [], models: [], amp: [], factsFor: [], filtered: [] };
+    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // The `amp` token is unset until a test sets it, as on a fresh gateway.
@@ -160,8 +160,8 @@ function chunks(text, served = model) {
     ];
 }
 
-// A `run:` prompt asks for one shell tool call and a `call:<tool> <json>`
-// prompt for one call of that tool; the tool's result is recorded.
+// A `call:<tool> <json>` prompt asks for one call of that tool; the tool's
+// result is recorded.
 function toolChunks(name, args, served = model) {
     const event = extra => "data: " + JSON.stringify({ id: "chat-tool", object: "chat.completion.chunk",
         created: 1, model: served, ...extra }) + "\n\n";
@@ -447,16 +447,16 @@ export default {
         if (!envelope.headers.some(([name]) => name === "http-referer")) return invalid("openrouter attribution");
         counts.dispatches++;
         counts.prompts.push(text);
+        // Each request's process notices, wherever the history carries them.
+        counts.notices.push(selected.messages.map(message => typeof message.content === "string" ? message.content
+            : message.content?.map(part => part.text ?? "").join("") ?? "")
+            .filter(content => content.includes("<process_notice")).join("\n"));
         const last = selected.messages.at(-1);
         if (last?.role === "tool") {
             counts.toolResults.push(typeof last.content === "string" ? last.content
                 : last.content?.map(part => part.text).join(""));
             reservations.delete(id);
             return response(200, "text/event-stream", chunks("tool done", selected.model), false);
-        }
-        if (text.startsWith("run:")) {
-            reservations.delete(id);
-            return response(200, "text/event-stream", toolChunks("shell", { command: text.slice(4).trim() }), false);
         }
         if (text.startsWith("call:")) {
             const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];

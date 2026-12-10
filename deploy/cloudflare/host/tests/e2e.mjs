@@ -875,6 +875,13 @@ export const e2e = {
         console.log("e2e: prompt answered");
 
         await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false, "first turn idle");
+        // The wire's stop reaches the root's Line through Home; this line has
+        // no reachable runner, so the Line answers rather than Home refusing.
+        intent(33, { kind: "stop_processes", body: { id: null, interrupt: false } });
+        const stopAnswer = await answer(33, "stop processes");
+        check(stopAnswer?.ok?.answer === "accepted" || stopAnswer?.refused?.refusal === "session_unavailable",
+            "the Line answered the wire's stop", stopAnswer);
+        console.log("e2e: stop_processes " + JSON.stringify(stopAnswer));
         // Manual compaction runs once the line is idle; the next turn waits
         // for its single dispatch and then answers from the new head.
         intent(31, { kind: "compact" });

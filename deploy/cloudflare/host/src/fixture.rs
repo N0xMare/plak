@@ -76,3 +76,14 @@ pub fn fixture_public_key(key: &str) -> Result<String, JsError> {
 pub fn fixture_version() -> String {
     serde_json::to_string(&crate::runner::version()).unwrap_or_default()
 }
+
+/// The content identity a runner names `bytes` by on the wire, as JSON
+/// `{byte_len, digest}`, so the fake runner presents real digests.
+#[wasm_bindgen]
+pub fn fixture_content(bytes: &[u8]) -> Result<String, JsError> {
+    let content = plakous::tools::WorkspaceContentIdentity::from_bytes(bytes).map_err(js_error)?;
+    Ok(
+        serde_json::json!({ "byte_len": content.byte_len(), "digest": content.digest() })
+            .to_string(),
+    )
+}
