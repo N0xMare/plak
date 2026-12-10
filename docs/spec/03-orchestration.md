@@ -2129,12 +2129,57 @@ when every create field is equal. A refused seed or a head the source
 cannot export settles the line as `seed_refused`, reported to the tree;
 a transient export failure is retried with backoff.
 
-Workspace effects (mint, seal, adopt, unmint, refresh, pin) are runner
-tree operations keyed by tree and recorded operation id and issued by the
-tree object's host instance (chapter 01 §8.4). Reopen and recovery follow
+Workspace effects (mint, seal, adopt, unmint, pin) are runner tree
+operations keyed by tree and recorded operation id and issued by the tree
+object's host instance (chapter 01 §8.4). Reopen and recovery follow
 sections 14.1 and 14.2 on every object wake, rebuilt from storage; an
 outstanding message, runner operation or line terminal is reconciled by
 its stable identity, never by repeating the effect.
+
+A hosted tree runs its workspace effects on the session's paired runner,
+the one its root runs on. `workspace=fork` mints the child's copy there;
+another `runner`, candidate `inputs` and a template's `requires_native_mint`
+stay refused `mint_unavailable` until copies cross runners. Refresh is not
+offered.
+
+Each effect is one stage: an `agent_operations` row of kind `vcs_stage`,
+named `plak:vcs_stage:<id>`, whose request is the exact `vcs.effect`
+payload, an optional `vcs.read` probe, the current step and, once sent,
+the runner instance and time of its dispatch. The stage, the status
+transition it serves (`sealing`, `adopting`, `discarding`) and a `vcs_step`
+object timer commit in one transaction. The object's alarm then records
+the dispatch, sends the step as `TreeOperation { tree_id,
+operation_id: <id>/<step> }` on a one-shot connection, commits the answer
+together with what it finishes (the child's line create, the candidate,
+the adopt receipt, the `discarded` row) and removes the stage, and only
+then acknowledges the answer. A probe is a `BuildRead` asked once before
+the first send.
+
+The alarm is the recovery path; reopen re-arms every open stage. A
+dispatched step is resent with `replay` and its `age_ms`. A stored answer
+settles it and `InProgress` waits. `NotSeen` from the instance the step was
+dispatched to proves it never ran: it reruns under the next step. Another
+instance's `NotSeen`, `Spent` or `Expired` cannot be learned: mint, seal,
+unmint and unpin rerun under the next step (section 16), and an adopt
+faults, leaving its copy `adopting` and answering the adopter
+`recovery_required`. An unreachable runner backs the stage off, up to five
+minutes apart.
+
+A forked child's line is created once its copy is minted; a failed mint
+fails the attempt `mint_failed` or `mint_unavailable`. A child that ends in
+its copy goes `sealing`, and its result mail, naming the candidate, is sent
+when the seal is recorded; a copy equal to its base records no candidate
+and its pin is dropped. `adopt_candidate` probes that the adopter's
+checkout exists and lands the candidate three-way; a conflict, a moved
+target or a refusal changes neither checkout and restores the copy's
+status. `adopt_candidate` refuses `revert` and `accept_conflicts`
+`adopt_not_applicable`. `discard_workspace` removes the copy, then drops
+the pin of each unadopted candidate and its record. An adopt or discard
+parks its call until the stage settles, and the tree answers it as a
+parked wait's result. A copy idle for the epoch's `workspace_idle_seconds`
+since its last attempt ended or seal was taken is sealed if needed,
+proved covered by `CheckReclaimable` and removed (`clean_removed`); a copy
+whose coverage cannot be proved is retained and never reclaimed again.
 
 ## 15. Operator topology requests
 

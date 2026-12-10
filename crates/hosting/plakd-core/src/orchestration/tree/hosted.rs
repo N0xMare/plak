@@ -15,7 +15,7 @@ use super::{
     NodeRecord, NodeStatus, OperationRecord, OrchestrationSnapshot, ProductAgentTree,
     SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget, SubmitResultOutput,
     TopologyError, TopologyErrorCode as Code, TopologyGrant, TreeAdmissionState, UsageRow,
-    WorkspaceMode, WorkspaceReceipt, admit_output_schema, validate_output_json,
+    WorkspaceMode, WorkspaceReceipt, WorkspaceStatus, admit_output_schema, validate_output_json,
 };
 
 type Result<T> = std::result::Result<T, TopologyError>;
@@ -130,7 +130,11 @@ impl ProductAgentTree {
                 ));
             }
             return Ok((
-                spawn_output(self.node(&prior.agent_id)?, prior.attempt_id.clone()),
+                spawn_output(
+                    self.node(&prior.agent_id)?,
+                    prior.attempt_id.clone(),
+                    request.workspace,
+                ),
                 false,
             ));
         }
@@ -181,20 +185,33 @@ impl ProductAgentTree {
             ));
         }
         let tier = request.tier.clipped_to(card.max_tier);
-        // Any tier, mutate included, may share the caller's checkout. Only
-        // an isolated copy, another runner or a template's native mint
-        // effect needs a hosted VCS mint.
-        if !request.workspace.is_inherit()
-            || request
-                .runner
-                .as_deref()
-                .is_some_and(|runner| runner != "local")
+        // Any tier, mutate included, may share the caller's checkout or fork
+        // its own copy on the caller's runner. Another runner, candidate
+        // inputs or a template's native mint effect would need a copy
+        // carried between runners, which a hosted tree cannot run yet.
+        if request
+            .runner
+            .as_deref()
+            .is_some_and(|runner| runner != "local")
             || card.runner.is_some()
             || card.requires_native_mint
+            || !request.input_ids().is_empty()
         {
             return Err(TopologyError::new(
                 Code::MintUnavailable,
-                "hosted spawns share the caller's workspace and runner",
+                "hosted spawns run on the caller's runner, sharing or forking its workspace",
+            ));
+        }
+        if !request.workspace.is_inherit()
+            && self
+                .nodes
+                .get(caller)
+                .and_then(|node| node.placement.runner_id.as_ref())
+                .is_none()
+        {
+            return Err(TopologyError::new(
+                Code::MintUnavailable,
+                "the caller has no runner to fork a workspace on",
             ));
         }
         let epoch_no = self.caller_epoch_no(caller)?;
@@ -246,7 +263,7 @@ impl ProductAgentTree {
             .is_some()
             && node.depth < grant.max_depth;
         child_grant.may_adopt = card.may_adopt && child_grant.may_spawn;
-        let output = spawn_output(&node, attempt_id.clone());
+        let output = spawn_output(&node, attempt_id.clone(), request.workspace);
         self.attempts.insert(
             attempt_id.clone(),
             AttemptRecord {
@@ -619,6 +636,28 @@ impl ProductAgentTree {
                 Code::SpawnBudget,
                 "followup would exceed the tree's node, child or attempt budget",
             ));
+        }
+        // A forked child runs its next attempt in its own copy, which must
+        // still be there and idle.
+        let copy = Self::copy_workspace_id(&target.agent_id);
+        if target.workspace_id == copy
+            && let Some(row) = self.workspaces.get(&copy)
+        {
+            if !matches!(
+                row.status,
+                WorkspaceStatus::Active | WorkspaceStatus::Adopted
+            ) {
+                return Err(TopologyError::new(
+                    Code::FollowupWorkspaceGone,
+                    "the child's copy was reclaimed or discarded; spawn a new agent",
+                ));
+            }
+            if self.workspace_stage_open(&copy) {
+                return Err(TopologyError::new(
+                    Code::FollowupNotIdle,
+                    "the child's copy has a workspace effect in flight; retry once it settles",
+                ));
+            }
         }
         match request
             .output_schema_json
@@ -999,13 +1038,14 @@ impl ProductAgentTree {
             self.withdraw_command(&id);
         }
         self.bump();
-        if push {
+        // A child that ended in its own copy reports once the copy is sealed.
+        if push && !self.seal_needed(node) {
             self.push_hosted_result(node);
         }
         nudge
     }
 
-    fn push_hosted_result(&mut self, node: &str) {
+    pub(crate) fn push_hosted_result(&mut self, node: &str) {
         let Some(parent) = self
             .nodes
             .get(node)
@@ -1020,10 +1060,17 @@ impl ProductAgentTree {
             .output_json
             .as_ref()
             .and_then(|output| output.lines().find(|line| !line.trim().is_empty()));
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "purpose": "result", "from": node, "attempt_id": attempt.attempt_id, "status": attempt.status,
             "output": output.map(|line| super::bounded_text(line, 256)),
-        }).to_string();
+        });
+        if let Some(candidate) = &attempt.candidate_id {
+            body["candidate"] = serde_json::json!(candidate);
+        }
+        if let Some(failure) = &attempt.failure {
+            body["failure"] = serde_json::json!(failure.kind);
+        }
+        let body = body.to_string();
         if self.check_mailbox_budget(&parent, body.len()).is_ok()
             && let Ok(message_id) = self.hosted_message_id()
         {
@@ -1088,15 +1135,29 @@ pub(crate) const fn starts_attempt_turn(kind: super::AgentCommandKind) -> bool {
     )
 }
 
-fn spawn_output(node: &NodeRecord, attempt_id: AttemptId) -> SpawnAgentOutput {
+/// The spawn receipt. A forked child keeps its parent's workspace until
+/// its own copy is minted; the receipt names the copy it runs in.
+fn spawn_output(
+    node: &NodeRecord,
+    attempt_id: AttemptId,
+    workspace: crate::orchestration::protocol::SpawnWorkspace,
+) -> SpawnAgentOutput {
+    let (id, mode) = if workspace.is_inherit() {
+        (node.workspace_id.clone(), WorkspaceMode::Inherit)
+    } else {
+        (
+            ProductAgentTree::copy_workspace_id(&node.agent_id),
+            WorkspaceMode::Fork,
+        )
+    };
     SpawnAgentOutput {
         agent_id: node.agent_id.clone(),
         attempt_id,
         status: NodeStatus::Pending,
         tier: node.tier,
         workspace: WorkspaceReceipt {
-            id: node.workspace_id.clone(),
-            mode: WorkspaceMode::Inherit,
+            id,
+            mode,
             base: None,
         },
     }

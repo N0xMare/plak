@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::ProductAgentTree;
 use super::text::{
-    PLAK_TOPOLOGY_CLOSE_DESCRIPTION, PLAK_TOPOLOGY_INTERRUPT_DESCRIPTION,
+    PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE, PLAK_TOPOLOGY_CLOSE_DESCRIPTION,
+    PLAK_TOPOLOGY_DISCARD_DESCRIPTION, PLAK_TOPOLOGY_INTERRUPT_DESCRIPTION,
     PLAK_TOPOLOGY_LIST_DESCRIPTION, PLAK_TOPOLOGY_SEND_DESCRIPTION,
     PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE, PLAK_TOPOLOGY_SUBMIT_DESCRIPTION,
     PLAK_TOPOLOGY_WAIT_DESCRIPTION,
@@ -55,9 +56,10 @@ pub enum TopologySchema {
 /// The spawn enum is this node's menu (the working set for the root, its
 /// own card's `spawns` list otherwise), never a fixed set.
 ///
-/// A spawn shares the caller's checkout and runner, so the schema offers no
-/// `workspace`, `runner` or candidate `inputs`: without a hosted VCS mint
-/// they could only be refused `mint_unavailable`.
+/// A spawn runs on the caller's runner, sharing its checkout or forking a
+/// copy of it, so the schema offers `workspace` but no `runner` or candidate
+/// `inputs`: without a copy carried between runners they could only be
+/// refused `mint_unavailable`.
 pub fn topology_tool_schema(kind: TopologySchema, spawnable_templates: &[String]) -> Value {
     match kind {
         TopologySchema::Spawn => object_schema(
@@ -82,6 +84,11 @@ pub fn topology_tool_schema(kind: TopologySchema, spawnable_templates: &[String]
                 "tier": {
                     "type": "string",
                     "enum": ["read_only", "execute", "mutate"]
+                },
+                "workspace": {
+                    "type": "string",
+                    "enum": ["inherit", "fork"],
+                    "description": "inherit (default) shares your checkout; fork gives the child its own copy of it, which you adopt or discard once the child seals it."
                 },
                 "request_key": {
                     "type": "string",
@@ -156,15 +163,10 @@ pub fn topology_tool_schema(kind: TopologySchema, spawnable_templates: &[String]
         ),
         TopologySchema::Adopt => object_schema(
             json!({
-                "revert": { "type": "boolean" },
                 "candidate_id": { "type": "string" },
-                "accept_conflicts": {
-                    "type": "boolean",
-                    "description": "Explicitly accept text conflict markers into your checkout. Required for a conflict candidate or an unresolved resolver."
-                },
                 "expected_target": {
                     "type": "string",
-                    "description": "Snapshot of your copy the adoption must land on."
+                    "description": "Snapshot of your checkout the adoption must land on."
                 },
                 "evidence": {
                     "type": "array",
@@ -245,9 +247,9 @@ pub struct ToolContract {
     pub schema: Value,
 }
 
-/// Topology tools a host without runner workspaces can serve. Workspace
-/// adoption and discard need runner VCS and are not presented.
-pub const LINE_TOPOLOGY_TOOLS: [&str; 7] = [
+/// Topology tools a hosted tree serves. Adoption and discard run on the
+/// tree's runner as VCS stages.
+pub const LINE_TOPOLOGY_TOOLS: [&str; 9] = [
     "spawn_agent",
     "send_agent_message",
     "list_agents",
@@ -255,6 +257,8 @@ pub const LINE_TOPOLOGY_TOOLS: [&str; 7] = [
     "interrupt_agent",
     "close_agent",
     "submit_result",
+    "adopt_candidate",
+    "discard_workspace",
 ];
 
 impl ProductAgentTree {
@@ -329,6 +333,10 @@ impl ProductAgentTree {
                 "wait_agent" => PLAK_TOPOLOGY_WAIT_DESCRIPTION.to_owned(),
                 "interrupt_agent" => PLAK_TOPOLOGY_INTERRUPT_DESCRIPTION.to_owned(),
                 "close_agent" => PLAK_TOPOLOGY_CLOSE_DESCRIPTION.to_owned(),
+                "adopt_candidate" => {
+                    PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE.replace("{await}", "wait_agent")
+                }
+                "discard_workspace" => PLAK_TOPOLOGY_DISCARD_DESCRIPTION.to_owned(),
                 _ => PLAK_TOPOLOGY_SUBMIT_DESCRIPTION.to_owned(),
             };
             let schema = match name {
@@ -338,6 +346,8 @@ impl ProductAgentTree {
                 "list_agents" => object_schema(json!({}), &[]),
                 "wait_agent" => topology_tool_schema(TopologySchema::Wait, &spawnable),
                 "submit_result" => topology_tool_schema(TopologySchema::Submit, &spawnable),
+                "adopt_candidate" => topology_tool_schema(TopologySchema::Adopt, &spawnable),
+                "discard_workspace" => topology_tool_schema(TopologySchema::Discard, &spawnable),
                 _ => topology_tool_schema(TopologySchema::AgentScoped, &spawnable),
             };
             tools.push(ToolContract {

@@ -20,7 +20,7 @@ pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "topology.topology_spawn_description_template",
         PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE,
-        "00c89b552fc3b4550812e13f46d4191cb1df6a831202900b40522a0a4a7ad1f2",
+        "3e3b977ae86b2be8712db7d112371352845961e5ac9110f314b9cba8593ef996",
     ),
     PromptPin::new(
         "topology.topology_send_description",
@@ -75,7 +75,7 @@ pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "topology.topology_adopt_description_template",
         PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE,
-        "7721bcb7c9c92e38ccd495871c9c27c9266b59b7756e9c558dc9398b5e08e199",
+        "316b989fda43f44d68bac09f51ef6b21b9b123553259426ae64f51f6f9764dbc",
     ),
     PromptPin::new(
         "topology.topology_discard_description",
@@ -112,7 +112,7 @@ pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
 /// `spawn_agent` tool description template; `{await}` is the presented await
 /// tool, `{nodes}` and `{children}` are the caller's granted tree and
 /// direct-child bounds, and `{cards}` is the working-set template block.
-pub const PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE: &str = "Spawn a child from a template in the working set. Required fields: template, prompt, output_schema_json, tier. The child starts from prompt, not mail. The receipt names the running attempt; see {await} for output_json. Children share your checkout and runner. tier is clipped to the template ceiling: read_only refuses Plak file writes; mutate allows them. output_schema_json is a JSON string for the child's submit_result object, like {\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}. Caps: {nodes} live nodes, depth 4, {children} undelivered or active direct children; messages ≤16384 bytes; output_json ≤262144 bytes.\n\n{cards}";
+pub const PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE: &str = "Spawn a child from a template in the working set. Required fields: template, prompt, output_schema_json, tier. The child starts from prompt, not mail. The receipt names the running attempt; see {await} for output_json. Children share your checkout and runner; workspace=fork gives one its own copy, sealed into a candidate when it ends. tier is clipped to the template ceiling: read_only refuses Plak file writes; mutate allows them. output_schema_json is a JSON string for the child's submit_result object, like {\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}. Caps: {nodes} live nodes, depth 4, {children} undelivered or active direct children; messages ≤16384 bytes; output_json ≤262144 bytes.\n\n{cards}";
 
 /// `send_agent_message` tool description on hub roots with topology granted.
 pub const PLAK_TOPOLOGY_SEND_DESCRIPTION: &str = "Send agent mail (default purpose=coordinate). Set priority=urgent to steer a running child; that is the default from its parent, otherwise deferred. Reply with purpose=reply and in_reply_to from list_agents inbox. purpose=followup starts a new attempt on a finished, unretired child; output_schema_json replaces its result schema if given. A direct parent may pass the current attempt_id as acknowledge_recovery to acknowledge uncertain workspace effects without replay; unresolved ownership or evidence still refuses. A clean live fork merges your current state unless refresh=false; a candidate fork keeps its pinned base.";
@@ -150,7 +150,7 @@ pub const PLAK_TOPOLOGY_CLOSE_DESCRIPTION: &str = "End the named child and its d
 
 /// `adopt_candidate` tool description on nodes granted `may_adopt`; `{await}`
 /// is the presented await tool.
-pub const PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE: &str = "Integrate a sealed candidate from your subtree into your own workspace by candidate_id, as working-tree changes with no commit. A forked child's edits are not in your checkout until this succeeds. A textual Git merge_conflict pins a conflict candidate without changing your checkout: spawn a resolver with workspace=fork and inputs=[conflict candidate], or explicitly pass accept_conflicts=true to land its markers. Every merge_conflict is a failed result that keeps the child copy; conflict candidates and resolvers belong only to the original adopter, and success accepts the source once. target_changed means your copy moved since expected_target. A {await} or list_agents row names the candidate once the child has sealed. Pass revert=true to undo this adoption's delta while preserving later edits. The receipt lists the changed files.";
+pub const PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE: &str = "Integrate a sealed candidate from a forked child in your subtree into your own checkout by candidate_id, as working-tree changes with no commit. A forked child's edits are not in your checkout until this succeeds. A {await} result or list_agents row names the candidate once the child has sealed. outcome=refused with merge_conflict lists the conflicting paths and changes nothing: your checkout and the child copy stay as they were. target_changed means your checkout moved since expected_target. outcome=recovery_required means the landing's effect on your checkout is unknown; inspect it before adopting from that copy again. The receipt lists the changed files.";
 
 /// `discard_workspace` tool description on spawn-capable owners.
 pub const PLAK_TOPOLOGY_DISCARD_DESCRIPTION: &str = "Drop a child fork by workspace_id, giving up its unadopted candidates and their pins without adopting anything from it.";
@@ -202,6 +202,14 @@ mod tests {
         DEFAULT_WAIT_TIMEOUT_MS, MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES, MAX_TREE_DEPTH,
         MAX_WAIT_TIMEOUT_MS,
     };
+
+    #[test]
+    fn topology_prompt_pins_match_unchanged_text() {
+        assert_eq!(
+            plakous::tools::drifted_pins(TOPOLOGY_PROMPT_PINS),
+            [] as [(&str, String); 0]
+        );
+    }
 
     #[test]
     fn topology_spawn_limits_match_protocol_constants() {

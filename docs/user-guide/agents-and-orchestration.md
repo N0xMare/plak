@@ -51,11 +51,12 @@ in the same workspace as the root.
 | `execute` | Process tools allowed; Plak file writes refused. |
 | `mutate` | File writes allowed. |
 
-Hosted trees cannot mint isolated workspaces yet, so every child shares its
-parent's workspace at its clipped tier, `mutate` included. Hosted
-`spawn_agent` therefore offers no `workspace`, `runner` or `inputs` field, and
+By default a child shares its parent's workspace at its clipped tier, `mutate`
+included. `workspace: "fork"` gives it its own copy of the parent's checkout
+instead, minted on the same runner; the child's edits stay in that copy until
+its parent adopts them. `spawn_agent` offers no `runner` or `inputs` field, and
 a spawn whose template sets `runner` or `requires_native_mint` is refused with
-`mint_unavailable` (`hosted runner workspace effects are unavailable`). Tiers
+`mint_unavailable`, because copies cannot move between runners yet. Tiers
 are not a sandbox: a shell can still do anything the runner's user can.
 
 ## The topology tools
@@ -68,16 +69,14 @@ A line is granted some of these tools:
 | `send_agent_message`, `list_agents` | The caller may spawn or has message peers. |
 | `wait_agent`, `interrupt_agent`, `close_agent` | The caller may spawn and depth remains. |
 | `submit_result` | Every non-root agent. |
+| `adopt_candidate` | The caller's template sets `may_adopt` (always for the root). |
+| `discard_workspace` | The caller may spawn. |
 
 `spawn_agent` requires `template`, `prompt`, `output_schema_json` and `tier`,
-and takes an optional `description` and `request_key`. A repeated
+and takes an optional `description`, `workspace` and `request_key`. A repeated
 `request_key` with the same brief returns the same child instead of a second
 one; the same key on a different brief is refused. `output_schema_json` is the
 JSON schema of the child's `submit_result` object.
-
-`adopt_candidate` and `discard_workspace` exist in the protocol, but hosted
-lines refuse them with `mint_unavailable`, because there are no isolated
-copies to adopt.
 
 A tree is at most 4 levels deep, and one agent has at most 64 live direct
 children. The tree has its own node and attempt budgets; a spawn past them is
@@ -91,6 +90,25 @@ Mail a child sends its parent reaches the root without a `wait_agent`: the
 root's next turn appends its unread messages to the prompt, up to the prompt
 size limit. A steer carries none. The mail stays unread until the root's line
 accepts that turn, so a withdrawn or refused turn leaves it for the next one.
+
+## Forked children
+
+When a forked child's attempt ends, the tree seals its copy into a candidate
+and its result mail names it (`"candidate": "cand-..."`). A child that changed
+nothing seals to no candidate. `adopt_candidate` lands a candidate from the
+caller's subtree on the caller's own checkout as uncommitted changes and lists
+the changed files. If the candidate conflicts with the checkout, the call
+returns `outcome: "refused"` with `merge_conflict` and the conflicting paths,
+and changes nothing: the checkout and the child's copy stay as they were.
+`revert` and `accept_conflicts` are not available on a hosted tree.
+`discard_workspace` removes a child's copy (`ws-<agent>`) and drops its
+unadopted candidates.
+
+Adopt and discard calls wait until the runner answers. If the runner restarts
+while an adopt is in flight and cannot say whether it landed, the call returns
+`outcome: "recovery_required"`: inspect your checkout before adopting from that
+copy again. A copy left idle for the profile's `workspace_idle_seconds` is
+removed once its work is sealed; its candidates stay adoptable.
 
 ## What a child sees
 

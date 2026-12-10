@@ -24,9 +24,11 @@ mod projection;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod topology;
+mod vcs;
 mod waits;
 
 pub use genesis::{DirectoryUpdate, ForkSource};
+pub use vcs::{VcsCut, VcsHost};
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
@@ -54,6 +56,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 tree.reopen_coordinator();
                 coordinator.rebuild_wait_timers(tx, tree)?;
                 coordinator.rebuild_child_start_timers(tx, tree)?;
+                coordinator.rebuild_vcs_timers(tx, tree, now)?;
                 Ok(())
             })?;
         }
@@ -87,7 +90,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let delivery = self.store.coordinate(|tx, tree| {
                 let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
                 let revision = tree.as_ref().map(|tree| tree.revision);
-                protocol
+                let delivery = protocol
                     .receive(
                         envelope,
                         ack,
@@ -98,7 +101,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         },
                         |_, frame, _| self.apply(tx, tree, frame, now).map_err(operation),
                     )
-                    .map_err(product::protocol_error)
+                    .map_err(product::protocol_error)?;
+                // What the frame committed may owe the runner a seal or a
+                // reclamation; it is recorded in the same transaction.
+                if let Some(tree) = tree.as_mut() {
+                    self.settle_vcs(tx, tree, now)?;
+                }
+                Ok(delivery)
             })?;
             let stop = !matches!(delivery, Delivery::Receipt(_));
             replies.push(delivery);
@@ -437,6 +446,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     kind: LocalTimerKind::ChildStart,
                     key,
                 } => pending.extend(self.dispatch_child_start(&timer, key, now)?),
+                // A VCS step runs from `run_vcs`, outside this transaction.
+                DueTimer::Local {
+                    kind: LocalTimerKind::VcsStep,
+                    ..
+                } => {}
                 DueTimer::Local { .. } => {
                     return Err(TreeStoreError::corrupt("unknown tree timer"));
                 }

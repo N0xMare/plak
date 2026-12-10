@@ -5,8 +5,12 @@
 //! per-attempt contract. It does not run a second inference loop.
 
 mod bootstrap;
+mod candidates;
 pub(crate) mod hosted;
+pub mod intents;
 mod records;
+mod stages;
+mod workspaces;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -620,6 +624,9 @@ pub(crate) fn bounded_text(text: &str, limit: usize) -> String {
     }
     text[..end].to_owned()
 }
+
+pub(crate) use stages::{StageOutcome, stage_outcome};
+pub(crate) use workspaces::MintSettled;
 
 pub use records::{
     AbandonedChildTurn, AttemptFailure, AttemptRecord, BlockedReason, CandidateKind,

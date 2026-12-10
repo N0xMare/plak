@@ -55,7 +55,7 @@ export class Tree extends DurableObject {
             const tree = new TreeBinding(sqlHost(ctx.storage), id, BigInt(Date.now()));
             const admission = admissionReply(tree.admission());
             if (admission.kind === "admitted") await this.#schedule(tree);
-            return { tree, admission };
+            return { tree, admission, key: "tree:" + id };
         });
     }
 
@@ -211,11 +211,27 @@ export class Tree extends DurableObject {
                 const failures = await this.#failures.failed(stream.dst);
                 tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + redeliveryDelay(1000, failures)));
             }
+            await this.#runVcs(tree);
         } finally {
             await this.#schedule(tree);
         }
         if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
         this.ctx.waitUntil(this.#projectDirectory(tree));
+    }
+
+    // Runs the tree's due VCS stages on its runner; each stage records its
+    // own retry, so a failure here only waits for the next alarm.
+    async #runVcs(tree) {
+        const { key } = await this.#ready;
+        const env = this.env;
+        const opener = {
+            openRunner: (deployment, machine, route) => openRunnerLeg(env.RUNNER_LINK, deployment, machine, route),
+        };
+        try {
+            await tree.run_vcs(key, opener, env.HOME_ID ?? "", env.RUNNER_EDGE_KEY ?? "", env.RUNNERS ?? "");
+        } catch (error) {
+            console.error("tree vcs stages:", error);
+        }
     }
 
     // Erases the lines, then this object, once no line control is

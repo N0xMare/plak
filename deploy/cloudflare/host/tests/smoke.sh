@@ -6,7 +6,7 @@ root=$(CDPATH="" cd -- "$host/../../.." && pwd)
 cd "$root"
 bash tools/gate/dev-tools.sh check-cloudflare
 worker_version=$(awk '$1 == "workerd" { print $2; exit }' tools/gate/dev-tools.pins)
-for file in "$host/wrangler.template.toml" "$host/tests/smoke.capnp" "$host/tests/ingress.capnp" "$host/tests/line.capnp" "$host/tests/e2e.capnp" "$host/tests/runner.capnp"; do
+for file in "$host/wrangler.template.toml" "$host/tests/smoke.capnp" "$host/tests/ingress.capnp" "$host/tests/line.capnp" "$host/tests/e2e.capnp" "$host/tests/runner.capnp" "$host/tests/vcs.capnp"; do
     if ! grep -Eq "^ *compatibility(_d|D)ate = \"$worker_version\"[,]?$" "$file"; then
         printf '%s: compatibility date must match the workerd pin (%s)\n' "$file" "$worker_version" >&2
         exit 2
@@ -62,11 +62,12 @@ PLAK_CLOUDFLARE_FEATURES=runner-fixture sh "$host/build.sh" "$runner"
 mkdir -p "$runner/durable"
 cp "$host/tests/runner.capnp" "$host/tests/runner-harness.mjs" "$host/tests/line-harness.mjs" \
     "$host/tests/line-gateway.mjs" "$host/tests/keys.capnp" "$host/tests/runner-keys.mjs" \
-    "$host/tests/runner-config.mjs" "$runner/"
+    "$host/tests/runner-config.mjs" "$host/tests/vcs.capnp" "$host/tests/vcs-harness.mjs" "$runner/"
 cp "$root/deploy/cloudflare/runner-link/src/worker.mjs" "$runner/relay-worker.mjs"
 keys=$(workerd test "$runner/keys.capnp" "config:keys:keys" 2>&1 | sed -n 's/^RUNNER-KEYS //p')
 [ -n "$keys" ] || { echo "runner test keys were not generated" >&2; exit 1; }
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/runner.capnp" "$keys"
+"${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/vcs.capnp" "$keys"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner"
 # The owner pairs, unpairs and re-pairs a rotated runner key through the real Home and relay.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
@@ -77,3 +78,7 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # Session-scoped workspace and process reads of a paired runner through the real Home and relay.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:sessions"
+# The Tree's VCS stages: two forked children seal, one lands, the other
+# conflicts and is discarded, across a Tree reset mid-mint.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/vcs.capnp" "config:host:vcs"

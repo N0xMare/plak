@@ -413,8 +413,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let result = match &call.tool {
             TopologyTool::SpawnAgent(request) => match tree.hosted_spawn(caller, request, now.max(0).unsigned_abs()) {
                 Ok((output, fresh)) => {
-                    if fresh {
+                    if fresh && request.workspace.is_inherit() {
                         self.enqueue_create(tx, tree, &output.agent_id, now)?;
+                    } else if fresh {
+                        // A forked child's line is created once its copy is minted.
+                        self.begin_mint(tx, tree, &output.agent_id, now)?;
                     }
                     encode(output).map(Some).map(Ok)?
                 }
@@ -451,9 +454,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(output) => Ok(Some(encode(output)?)),
                 Err(error) => Err(error),
             },
-            TopologyTool::AdoptCandidate(_) | TopologyTool::DiscardWorkspace(_) => Err(TopologyError::new(
-                TopologyErrorCode::MintUnavailable, "hosted runner workspace effects are unavailable",
-            )),
+            TopologyTool::AdoptCandidate(request) => self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
+                tree.hosted_begin_adopt(caller, request, runner).map(|(reply, intent)| (reply, Some(intent)))
+            })?,
+            TopologyTool::DiscardWorkspace(request) => self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
+                let (output, intent) = tree.hosted_begin_discard(caller, request, runner)?;
+                let reply = serde_json::to_value(output).map_err(|_| TopologyError::new(
+                    TopologyErrorCode::OperationRecoveryRequired, "discard receipt is not encodable",
+                ))?;
+                Ok((reply, intent))
+            })?,
         };
         Ok(result)
     }

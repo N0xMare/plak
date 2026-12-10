@@ -28,6 +28,8 @@ use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
 
 use super::*;
 
+mod vcs;
+
 const ID: &str = "00000000-0000-4000-8000-000000000001";
 
 fn sql(path: &Path) -> NativeDatabase {
@@ -1028,7 +1030,8 @@ fn spawn_agent_offers_only_the_fields_a_hosted_spawn_admits() {
             "prompt",
             "request_key",
             "template",
-            "tier"
+            "tier",
+            "workspace"
         ]
     );
     assert_eq!(spawn.schema["additionalProperties"], json!(false));
@@ -1036,7 +1039,12 @@ fn spawn_agent_offers_only_the_fields_a_hosted_spawn_admits() {
         spawn.schema["properties"]["tier"]["enum"],
         json!(["read_only", "execute", "mutate"])
     );
-    for refused in ["workspace=fork", "pass runner", "{runners}"] {
+    assert_eq!(
+        spawn.schema["properties"]["workspace"]["enum"],
+        json!(["inherit", "fork"])
+    );
+    assert!(spawn.description.contains("workspace=fork"));
+    for refused in ["pass runner", "{runners}"] {
         assert!(
             !spawn.description.contains(refused),
             "{refused}: {}",
@@ -1046,7 +1054,7 @@ fn spawn_agent_offers_only_the_fields_a_hosted_spawn_admits() {
 }
 
 #[test]
-fn a_mutate_child_shares_the_callers_workspace_and_only_a_mint_is_refused() {
+fn a_mutate_child_shares_or_forks_the_callers_workspace_and_only_another_runner_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let tree = reopen(dir, 10);
@@ -1071,11 +1079,22 @@ fn a_mutate_child_shares_the_callers_workspace_and_only_a_mint_is_refused() {
             Settlement::Applied(body) if body["code"] == "mint_unavailable"
         )
     };
-    assert!(refused(
+    // A fork runs on the caller's runner in a copy of its own, minted
+    // before its line is created.
+    let fork = tool(
+        &tree,
         1,
         "fork",
-        request(Tier::Mutate, SpawnWorkspace::Fork, None)
-    ));
+        request(Tier::Mutate, SpawnWorkspace::Fork, None),
+    );
+    assert!(
+        matches!(&fork, Settlement::Applied(body)
+            if body["result"]["agent_id"] == "c1"
+                && body["result"]["workspace"]["mode"] == "fork"
+                && body["result"]["workspace"]["id"] == "ws-c1"),
+        "{fork:?}"
+    );
+    assert!(!tree.vcs_due(100).unwrap().is_empty(), "the mint is due");
     assert!(refused(
         2,
         "remote",
@@ -1089,7 +1108,7 @@ fn a_mutate_child_shares_the_callers_workspace_and_only_a_mint_is_refused() {
     );
     assert!(
         matches!(&mutate, Settlement::Applied(body)
-            if body["result"]["agent_id"] == "c1"
+            if body["result"]["agent_id"] == "c2"
                 && body["result"]["tier"] == "mutate"
                 && body["result"]["workspace"]["mode"] == "inherit"),
         "{mutate:?}"
@@ -1102,7 +1121,7 @@ fn a_mutate_child_shares_the_callers_workspace_and_only_a_mint_is_refused() {
         request(Tier::Mutate, SpawnWorkspace::Inherit, Some("local")),
     );
     assert!(
-        matches!(&local, Settlement::Applied(body) if body["result"]["agent_id"] == "c2"),
+        matches!(&local, Settlement::Applied(body) if body["result"]["agent_id"] == "c3"),
         "{local:?}"
     );
     // A mutate request on a read_only card is clipped, never refused.

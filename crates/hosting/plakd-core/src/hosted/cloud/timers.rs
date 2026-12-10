@@ -24,6 +24,8 @@ pub enum LocalTimerKind {
     SocketExpiry,
     /// Resume or keep alive a line's unsettled work.
     LineDrive,
+    /// Send, resend or schedule one tree VCS stage step.
+    VcsStep,
 }
 
 impl LocalTimerKind {
@@ -36,6 +38,7 @@ impl LocalTimerKind {
             Self::Retention => "retention",
             Self::SocketExpiry => "socket_expiry",
             Self::LineDrive => "line_drive",
+            Self::VcsStep => "vcs_step",
         }
     }
 
@@ -48,6 +51,7 @@ impl LocalTimerKind {
             "retention" => Ok(Self::Retention),
             "socket_expiry" => Ok(Self::SocketExpiry),
             "line_drive" => Ok(Self::LineDrive),
+            "vcs_step" => Ok(Self::VcsStep),
             _ => Err(sql::Error::Shape),
         }
     }

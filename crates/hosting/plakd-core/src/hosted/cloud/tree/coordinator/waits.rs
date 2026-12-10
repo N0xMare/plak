@@ -146,6 +146,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tree: &mut ProductAgentTree,
         now: i64,
     ) -> Result<()> {
+        // A child that ended in its own copy goes `sealing` first, so no
+        // wait settles on it before its candidate is recorded.
+        self.settle_vcs(tx, tree, now)?;
         let records: Vec<_> = pending_waits(tree).cloned().collect();
         for record in records {
             self.settle_wait(tx, tree, record, now)?;

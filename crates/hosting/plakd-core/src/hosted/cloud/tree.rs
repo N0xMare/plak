@@ -59,8 +59,11 @@ pub struct WaitRow {
     pub attempt: Option<AttemptRecord>,
 }
 
-/// The exact output committed for one wait.
+/// The exact output committed for one wait, or for another parked
+/// topology call. A parked adoption's output is `output` alone: it encodes
+/// as that value, so the Line hands the call exactly what the Tree wrote.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ParkedOutput", into = "ParkedOutput")]
 pub struct WaitResult {
     /// Watched children in request order.
     pub agents: Vec<WaitRow>,
@@ -74,6 +77,63 @@ pub struct WaitResult {
     /// Number of withheld mail envelopes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_mail: usize,
+    /// The whole output of a parked call that is not a wait.
+    #[serde(skip)]
+    pub output: Option<Value>,
+}
+
+/// The fields of a wait's output.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct WaitFields {
+    agents: Vec<WaitRow>,
+    mail: Vec<MailRecord>,
+    timed_out: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    omitted_outputs: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    omitted_mail: usize,
+}
+
+/// A parked call's encoded output: a wait's fields, or any other value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ParkedOutput {
+    Wait(WaitFields),
+    Other(Value),
+}
+
+impl From<ParkedOutput> for WaitResult {
+    fn from(output: ParkedOutput) -> Self {
+        match output {
+            ParkedOutput::Wait(fields) => Self {
+                agents: fields.agents,
+                mail: fields.mail,
+                timed_out: fields.timed_out,
+                omitted_outputs: fields.omitted_outputs,
+                omitted_mail: fields.omitted_mail,
+                output: None,
+            },
+            ParkedOutput::Other(value) => Self {
+                output: Some(value),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl From<WaitResult> for ParkedOutput {
+    fn from(result: WaitResult) -> Self {
+        match result.output {
+            Some(value) => Self::Other(value),
+            None => Self::Wait(WaitFields {
+                agents: result.agents,
+                mail: result.mail,
+                timed_out: result.timed_out,
+                omitted_outputs: result.omitted_outputs,
+                omitted_mail: result.omitted_mail,
+            }),
+        }
+    }
 }
 
 #[allow(
@@ -365,4 +425,4 @@ pub struct TreeProjection<T> {
 pub type LineDeltas = TreeProjection<Vec<Value>>;
 
 mod coordinator;
-pub use coordinator::{DirectoryUpdate, ForkSource, TreeCoordinator};
+pub use coordinator::{DirectoryUpdate, ForkSource, TreeCoordinator, VcsCut, VcsHost};

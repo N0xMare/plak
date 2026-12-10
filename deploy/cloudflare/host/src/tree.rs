@@ -1,10 +1,16 @@
+use std::sync::Arc;
+
 use js_sys::Function;
-use plakd_core::hosted::cloud::tree::TreeCoordinator;
+use plakd_core::hosted::cloud::runner::RunnerRoute;
+use plakd_core::hosted::cloud::tree::{TreeCoordinator, VcsHost};
 use plakd_core::orchestration::tree::TreeStoreErrorKind;
+use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
 use crate::admission::AdmissionReply;
 use crate::database::DoDatabase;
+use crate::runner::RunnerConfig;
+use crate::runtime::{UtcClock, WorkerRuntime};
 
 #[wasm_bindgen]
 pub struct TreeBinding {
@@ -136,6 +142,59 @@ impl TreeBinding {
 
     pub fn retry_at(&self, dst: &str, seq: i64, deadline: i64) -> Result<bool, JsError> {
         Ok(self.current()?.retry_at(dst, seq, deadline)?)
+    }
+
+    /// Runs the tree's due VCS stages on its paired runner (spec 03
+    /// §14.4), as `key`'s host instance. `opener` opens relay legs
+    /// (`openRunner`); `home`, `edge_key` and `runners` are the deployment's
+    /// runner configuration, as a line takes it.
+    pub async fn run_vcs(
+        &self,
+        key: String,
+        opener: JsValue,
+        home: String,
+        edge_key: String,
+        runners: String,
+    ) -> Result<(), JsError> {
+        let coordinator = self.current()?;
+        let host = RelayVcs {
+            runners: RunnerConfig::parse(&home, &edge_key, &runners),
+            opener,
+            instance: format!("{key}:{}", coordinator.generation()),
+        };
+        plakous::runtime::scope(
+            WorkerRuntime::new(),
+            Arc::new(UtcClock),
+            coordinator.run_vcs(&host),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// The tree's runner routes over the deployment's relay.
+struct RelayVcs {
+    runners: RunnerConfig,
+    opener: JsValue,
+    instance: String,
+}
+
+impl VcsHost for RelayVcs {
+    fn route(&self, name: &str) -> Option<RunnerRoute> {
+        self.runners.route(&self.opener, name)
+    }
+
+    fn instance(&self) -> String {
+        self.instance.clone()
+    }
+
+    fn now_ms(&self) -> i64 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a millisecond timestamp fits i64"
+        )]
+        let now = js_sys::Date::now() as i64;
+        now
     }
 }
 

@@ -225,6 +225,7 @@ export class FakeRunner extends DurableObject {
             return this.#send(conn, { kind: "owner_lease_renewed", nonce: message.nonce, renewed });
         }
         case "ack": {
+            this.vcsAck?.(message.request_id, conn.bound?.host_instance);
             for (const op of state.journal.values()) {
                 if (op.instance === conn.bound?.host_instance && op.requestId === message.request_id
                     && op.state === "answered") {
@@ -250,6 +251,10 @@ export class FakeRunner extends DurableObject {
         const state = this.#state;
         const instance = conn.bound.host_instance;
         const { request_id: id, class: klass, owner, digest, replay, operation } = request;
+        // A tree's VCS calls are answered by a subclass that models them.
+        if (operation.verb === "vcs.read" || operation.verb === "vcs.effect") {
+            return this.vcsRequest(request, instance, frame => this.#send(conn, frame), () => this.#drop(conn));
+        }
         // The picker's read: unkeyed, ownerless, and answered as scripted.
         if (klass.class === "build_read" && operation.verb === "workspace.directories") {
             state.directories.push({ instance, owner, replay, age: request.age_ms ?? null, payload: operation.payload });
