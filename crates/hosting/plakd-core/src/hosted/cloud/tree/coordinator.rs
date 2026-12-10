@@ -302,16 +302,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         {
             return refusal(TopologyErrorCode::SchemaMismatch, "invalid root submission");
         }
-        // A turn start carries the root's unread child mail, as a native root
-        // prompt did; a steer joins a running turn and carries none. The
-        // batch is acknowledged only when the Line accepts the command, and a
-        // withdrawn or rejected command leaves it unread for the next turn.
-        // A command the tree already holds keeps the batch it was bound with.
+        // A start on an idle line carries the root's unread child mail, as a
+        // native root prompt did. A steer joins a running turn, and a
+        // follow-up queued behind one carries none: the running turn's
+        // `wait_agent` still reads that mail, and the idle wake after the
+        // turn delivers what is left. The batch is acknowledged only when
+        // the Line accepts the command, and a withdrawn or rejected command
+        // leaves it unread for the next turn. A command the tree already
+        // holds keeps the batch it was bound with.
         let (text, mail) = match tree.command(&submission.command_id) {
             Some(stored) if product::carries_submission(stored, &submission.canonical_command) => {
                 (stored.text.clone(), stored.message_ids.clone())
             }
-            _ if submission.kind == SubmissionKind::SendNowSteer => {
+            _ if submission.kind == SubmissionKind::SendNowSteer
+                || submission.target_turn_id.is_some() =>
+            {
                 (submission.canonical_command.clone(), Vec::new())
             }
             _ => topology::framed_mail(tree, &node, &submission.canonical_command),
@@ -377,12 +382,25 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if let Some((effect, outcome)) = effect {
                 if outcome != ControlReply::Accepted {
                     tree.withdraw_command(&effect.command.command_id);
-                    if outcome == ControlReply::OutcomeUnknown
-                        || (effect.command.kind == AgentCommandKind::Start
-                            && tree.node(&effect.command.recipient).is_ok_and(|node| {
-                                node.status == crate::orchestration::protocol::NodeStatus::Pending
-                            }))
-                    {
+                    // A child's Start, corrective round or follow-up is the
+                    // only command that runs its attempt; once refused,
+                    // nothing else would, so the attempt settles instead of
+                    // waiting forever.
+                    let command = &effect.command;
+                    let stranded =
+                        tree.node(&command.recipient)
+                            .is_ok_and(|node| match command.kind {
+                                AgentCommandKind::Start => {
+                                    node.status
+                                        == crate::orchestration::protocol::NodeStatus::Pending
+                                }
+                                AgentCommandKind::Corrective | AgentCommandKind::Followup => {
+                                    node.attempt_id == command.attempt_id
+                                        && !node.status.settles_a_wait()
+                                }
+                                _ => false,
+                            });
+                    if outcome == ControlReply::OutcomeUnknown || stranded {
                         tree.hosted_line_refused(&effect.command.recipient);
                         self.settle_waits(tx, tree, now)?;
                     }

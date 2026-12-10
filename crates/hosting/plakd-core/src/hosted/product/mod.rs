@@ -170,13 +170,16 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                             "root command does not match its product submission",
                         )
                     })?;
-                let head = if submission.kind
-                    == crate::hosted::sessions::projector::SubmissionKind::SendNowSteer
-                    || submission.target_turn_id.is_some()
+                let head = if matches!(
+                    submission.kind,
+                    crate::hosted::sessions::projector::SubmissionKind::SendNowSteer
+                        | crate::hosted::sessions::projector::SubmissionKind::HostWake
+                ) || submission.target_turn_id.is_some()
                 {
-                    // Mid-turn steers and queued follow-ups are fenced by turn/queue
-                    // admission in Line, not by a stale checkpoint locator that moves
-                    // while the active turn streams.
+                    // Mid-turn steers, queued follow-ups and host wakes are
+                    // fenced by turn/queue admission in Line, not by a stale
+                    // checkpoint locator that moves while a turn streams or
+                    // settles.
                     None
                 } else {
                     views::view_cursor_and_state(&self.sql, root)
@@ -208,10 +211,22 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
                 ));
             }
         };
+        // A follow-up opens the child's next attempt, which its line adopts
+        // only on accepting it: the line still serves the attempt before.
+        let expected_attempt = match command.kind {
+            AgentCommandKind::Followup => command
+                .attempt_id
+                .as_ref()
+                .and_then(|attempt| self.tree.attempts().get(attempt))
+                .and_then(|attempt| attempt.retry_of.clone())
+                .map(Some)
+                .ok_or_else(|| TreeStoreError::corrupt("followup names no previous attempt"))?,
+            _ => command.attempt_id.clone(),
+        };
         Ok(CommandEffect {
             line_id: line.clone(),
             expected_locator,
-            expected_attempt: command.attempt_id.clone(),
+            expected_attempt,
             command: command.clone(),
             root,
         })

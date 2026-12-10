@@ -804,10 +804,19 @@ fn apply<S: Sql>(
         arm_drive(protocol, now)?;
         return reply(EffectOutcome::Accepted);
     }
+    let pause = drain_pause(tx)?;
     // Root follow-ups and a child's corrective or follow-up round queue
-    // behind the turn still settling; any other start needs an idle line.
+    // behind the turn still settling, as does a host wake the tree staged
+    // once the root went idle, unless the operator paused the drain; any
+    // other start needs an idle line.
     let queued_behind = match &effect.root {
-        Some(root) => root.kind == SubmissionKind::RootStart && root.target_turn_id.is_some(),
+        Some(root) => match root.kind {
+            SubmissionKind::RootStart => root.target_turn_id.is_some(),
+            SubmissionKind::HostWake => {
+                pause.is_none() && state.turn.as_ref().is_some_and(|turn| !turn.held)
+            }
+            SubmissionKind::SendNowSteer => false,
+        },
         None => matches!(
             command.kind,
             AgentCommandKind::Corrective | AgentCommandKind::Followup
@@ -834,7 +843,6 @@ fn apply<S: Sql>(
     {
         return rejected();
     }
-    let pause = drain_pause(tx)?;
     let mut ahead_of_held = false;
     if queued_behind {
         // A follow-up behind an empty queue starts a live batch, as a

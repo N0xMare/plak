@@ -14,8 +14,9 @@ const PAIR_BYTES = 4_096;
 const DIRECTORIES_BYTES = 16 * 1024;
 // A diff echo carries a repository, an observation and one entry.
 const SESSION_READ_BYTES = 64 * 1024;
-// Nodes one process read or stop asks the Tree about.
-const SESSION_LINE_LIMIT = 64;
+// Nodes one process read or stop asks the Tree about: every node a tree can
+// hold, since each child takes one of its 256 attempts, and the root.
+const SESSION_LINE_LIMIT = 257;
 // Home's own key-value entry per runner: the roots its last listing named.
 const ROOTS_KEY = "plak:runner-roots:";
 const LIVE_BATCH_BYTES = 64 * 1024;
@@ -227,7 +228,7 @@ export class Home extends DurableObject {
                 const document = await readBody(body, SETTINGS_BYTES);
                 if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
                 if (document === null) return response(400);
-                const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document));
+                const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document, true));
                 if (result.kind === "stale") return response(412);
                 if (result.kind === "invalid") return response(400);
                 this.#wire?.settingsChanged();
@@ -571,9 +572,10 @@ export class Home extends DurableObject {
     }
 
     /**
-     * A browser settings push. It may change everything but `principals`:
-     * the allowlist changes only through the owner's `PUT /admin/settings`,
-     * so a browser session can neither lock itself out nor widen access.
+     * A browser settings push. It may change everything but `principals` and
+     * `line_tools`: both change only through the owner's `PUT /admin/settings`,
+     * so a browser session can neither lock itself out, widen access, nor
+     * point an MCP server's bearer secret or binding at a server of its own.
      */
     async putBrowserSettings(identity, expectedRevision, body) {
         const admission = await this.#ready;
@@ -596,9 +598,9 @@ export class Home extends DurableObject {
         if (current.document === null || !Array.isArray(principals)
             || !principals.every(principal => typeof principal === "string")
             || principalSet(principals) !== principalSet(current.document.principals)) return response(400);
-        const result = JSON.parse(this.#activation.put_settings(expectedRevision, text));
+        const result = JSON.parse(this.#activation.put_settings(expectedRevision, text, false));
         if (result.kind === "stale") return response(412);
-        if (result.kind === "invalid") return response(400);
+        if (result.kind === "invalid" || result.kind === "refused") return response(400);
         this.#wire?.settingsChanged();
         return settingsReply(JSON.parse(this.#activation.settings()));
     }
@@ -743,13 +745,16 @@ export class Home extends DurableObject {
         const nodes = topology?.nodes ?? [];
         const selected = node === undefined ? nodes : nodes.filter(entry => entry.agent_id === node);
         if (!selected.length) return null;
+        // Never a silent subset: a read or stop names every line or fails.
+        if (selected.length > SESSION_LINE_LIMIT) throw new Error("tree exceeds its node bound");
         const lines = {};
-        for (const entry of selected.slice(0, SESSION_LINE_LIMIT)) {
+        const targets = await Promise.all(selected.map(async entry => {
             const root = entry.agent_id === tree || entry.parent_agent_id === null;
-            const target = await stub.callTarget(root ? null : entry.agent_id, "processes");
-            if (target?.kind === "line" && target.line.startsWith("line:")) {
-                lines[target.line.slice(5)] = root ? "root" : entry.agent_id;
-            }
+            return [root ? "root" : entry.agent_id,
+                await stub.callTarget(root ? null : entry.agent_id, "processes")];
+        }));
+        for (const [agent, target] of targets) {
+            if (target?.kind === "line" && target.line.startsWith("line:")) lines[target.line.slice(5)] = agent;
         }
         return lines;
     }
@@ -792,8 +797,10 @@ export class Home extends DurableObject {
             // A child works in its parent's placement, the session's own.
             if (route === "processes") placement.lines = lines;
         }
+        // The name is an alias the owner may re-pair to another machine; a
+        // session reads only the machine it was created on.
         const pin = JSON.parse(this.#activation.runner_pin(runner.name));
-        if (pin === null) return refuse("runner_unavailable", 503);
+        if (pin === null || pin.machine !== runner.runner_id) return refuse("runner_unavailable", 503);
         let answer;
         try {
             answer = JSON.parse(await read_session_workspace(

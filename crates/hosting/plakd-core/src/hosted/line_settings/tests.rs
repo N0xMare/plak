@@ -161,6 +161,76 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
         };
         assert!(message.contains(needle), "{message}");
     }
+
+    // A browser that could store any of these would send a deployment
+    // secret to its own server or reach a platform binding.
+    let server = |edit: &dyn Fn(&mut HostedMcpServer)| {
+        let mut tools = tools("lead", "docs", "X-Workspace", None);
+        edit(tools.mcp.get_mut("docs").expect("docs"));
+        tools
+    };
+    for url in [
+        "https://docs.example:8443/mcp",
+        "https://[2001:db8::1]/mcp?x=1",
+    ] {
+        settings.line_tools = Some(server(&|server| server.url = url.into()));
+        assert_eq!(admit_hosted_settings(&settings), Ok(()), "{url}");
+    }
+    for (url, needle) in [
+        ("http://docs.example/mcp", "must be https://"),
+        ("http://127.0.0.1/mcp", "must be https://"),
+        ("docs.example/mcp", "must be https://"),
+        (
+            "https://user:pw@docs.example/mcp",
+            "cannot carry credentials",
+        ),
+        ("https://docs.example/mcp#x", "cannot carry a fragment"),
+        ("https:///mcp", "is not a valid URL"),
+        ("https://docs.example:/mcp", "is not a valid URL"),
+        ("https://docs.example:99999/mcp", "is not a valid URL"),
+        ("https://docs example/mcp", "is not a valid URL"),
+    ] {
+        settings.line_tools = Some(server(&|server| server.url = url.into()));
+        let Err(HostedSettingsError::InvalidInput(message)) = admit_hosted_settings(&settings)
+        else {
+            panic!("admitted url {url}");
+        };
+        assert!(message.contains(needle), "{url}: {message}");
+    }
+    for header in ["Host", "proxy-authorization", "Mcp-Session-Id"] {
+        settings.line_tools = Some(tools("lead", "docs", header, None));
+        assert!(
+            matches!(
+                admit_hosted_settings(&settings),
+                Err(HostedSettingsError::InvalidInput(message)) if message.contains(header)
+            ),
+            "admitted header {header}"
+        );
+    }
+    for name in [
+        "RUNNER_EDGE_KEY",
+        "GATEWAY_KEY",
+        "HOME_ID",
+        "RUNNERS",
+        "LOCAL_ADMIN_TOKEN",
+    ] {
+        settings.line_tools = Some(tools("lead", "docs", "X-Workspace", Some(name)));
+        assert!(
+            matches!(
+                admit_hosted_settings(&settings),
+                Err(HostedSettingsError::InvalidInput(message))
+                    if message.contains(&format!("deployment's own `{name}`"))
+            ),
+            "admitted bearer_secret {name}"
+        );
+    }
+    for binding in ["GATEWAY", "RUNNER_LINK", "HOME"] {
+        settings.line_tools = Some(server(&|server| server.binding = binding.into()));
+        assert!(
+            admit_hosted_settings(&settings).is_err(),
+            "admitted binding {binding}"
+        );
+    }
 }
 
 #[test]

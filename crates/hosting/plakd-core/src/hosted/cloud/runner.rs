@@ -286,16 +286,29 @@ pub struct Link {
     hello: Hello,
 }
 
+/// A channel `Link::connect` opened and has not bound, closed when dropped.
+struct Unbound(Option<Rc<dyn RunnerChannel>>);
+
+impl Drop for Unbound {
+    fn drop(&mut self) {
+        if let Some(channel) = self.0.take() {
+            channel.close();
+        }
+    }
+}
+
 impl Link {
     /// Opens a channel, checks the runner's Hello and binds.
     ///
     /// # Errors
-    /// Returns the failed step; the channel is closed.
+    /// Returns the failed step; the channel is closed. A caller that drops
+    /// this future before it binds closes the channel too.
     pub async fn connect(host: &dyn RunnerHost, expected: Expected) -> Result<Rc<Self>, LinkError> {
         let channel = host
             .open()
             .await
             .map_err(|error| LinkError::Unavailable(error.to_string()))?;
+        let mut unbound = Unbound(Some(Rc::clone(&channel)));
         let prefix = format!("{}.{}", expected.instance, host.nonce());
         let mut session = HostSession::new(expected);
         let handshake = async {
@@ -324,7 +337,6 @@ impl Link {
         let early = match early {
             Ok(early) => early,
             Err(error) => {
-                channel.close();
                 return Err(match error {
                     LinkError::Refused(_) => error,
                     _ => LinkError::Unavailable(error.to_string()),
@@ -332,6 +344,7 @@ impl Link {
             }
         };
         let hello = session.hello().cloned().ok_or(LinkError::Closed)?;
+        unbound.0 = None;
         let link = Rc::new(Self {
             session: RefCell::new(session),
             channel,

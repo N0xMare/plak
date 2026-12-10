@@ -196,8 +196,85 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
 /// is named by `bearer_secret` and stays in the deployment.
 const CREDENTIAL_HEADERS: [&str; 2] = ["authorization", "proxy-authorization"];
 
+/// Header names the MCP transport owns, which a `line_tools` server may not
+/// set either.
+const TRANSPORT_HEADERS: [&str; 6] = [
+    "accept",
+    "content-length",
+    "content-type",
+    "host",
+    "mcp-session-id",
+    "mcp-protocol-version",
+];
+
+/// The hosted deployment's own bindings, secrets and variables. A
+/// `line_tools` server's `binding` or `bearer_secret` may not name one: a
+/// bearer secret is sent to the server, and a binding is called with the
+/// server's requests.
+pub const DEPLOYMENT_NAMES: [&str; 23] = [
+    "ACCESS_ADMIN_AUD",
+    "ACCESS_ADMIN_CLIENT_ID",
+    "ACCESS_BROWSER_AUD",
+    "ACCESS_BROWSER_SERVICE_CLIENT_ID",
+    "ACCESS_ISSUER",
+    "ASSETS",
+    "GATEWAY",
+    "GATEWAY_KEY",
+    "HOME",
+    "HOME_ID",
+    "HOME_TEST_HOOKS",
+    "LINE",
+    "LINE_TEST_HOOKS",
+    "LINE_TOOLS",
+    "LOCAL_ADMIN_TOKEN",
+    "LOCAL_BROWSER_TOKEN",
+    "LOCAL_PRINCIPAL",
+    "PLAK_LOCAL_MODE",
+    "RUNNERS",
+    "RUNNER_EDGE_KEY",
+    "RUNNER_LINK",
+    "TREE",
+    "WEB_ORIGIN",
+];
+
+/// Refuses an MCP server URL other than an absolute `https://` URL with a
+/// host and no credentials, fragment, whitespace or control characters.
+fn admit_mcp_url(id: &str, url: &str) -> Result<(), HostedSettingsError> {
+    let invalid = |reason: &str| {
+        HostedSettingsError::InvalidInput(format!("line_tools mcp server `{id}` url {reason}"))
+    };
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| invalid("must be https://"))?;
+    if url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(invalid("is not a valid URL"));
+    }
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(invalid("cannot carry credentials"));
+    }
+    if url.contains('#') {
+        return Err(invalid("cannot carry a fragment"));
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => match bracketed.split_once(']') {
+            Some((host, "")) => (host, None),
+            Some((host, tail)) => (host, Some(tail.strip_prefix(':').unwrap_or(""))),
+            None => ("", None),
+        },
+        None => authority
+            .split_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port))),
+    };
+    if host.is_empty() || port.is_some_and(|port| port.parse::<u16>().is_err()) {
+        return Err(invalid("is not a valid URL"));
+    }
+    Ok(())
+}
+
 /// The settings' line tools name only settings templates and configured
-/// servers, and carry no credential value.
+/// servers, reach each server over HTTPS, and carry no credential value or
+/// deployment name.
 fn admit_line_tools(
     settings: &HostedSettings,
     tools: &HostedLineTools,
@@ -231,19 +308,44 @@ fn admit_line_tools(
     for (id, server) in &tools.mcp {
         plakous::tools::McpServerName::new(id)
             .map_err(|_| InvalidInput(format!("line_tools mcp server id `{id}` is invalid")))?;
+        admit_mcp_url(id, &server.url)?;
         if server.bearer_secret.as_deref().is_some_and(str::is_empty) {
             return Err(InvalidInput(format!(
                 "line_tools mcp server `{id}` bearer_secret must name a secret"
             )));
         }
-        if let Some(header) = server.headers.keys().find(|header| {
-            CREDENTIAL_HEADERS
-                .iter()
-                .any(|credential| header.eq_ignore_ascii_case(credential))
-        }) {
+        if let Some(reserved) = [
+            Some(server.binding.as_str()),
+            server.bearer_secret.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|named| DEPLOYMENT_NAMES.contains(named))
+        {
+            return Err(InvalidInput(format!(
+                "line_tools mcp server `{id}` names the deployment's own `{reserved}`"
+            )));
+        }
+        let named = |header: &String, names: &[&str]| {
+            names.iter().any(|name| header.eq_ignore_ascii_case(name))
+        };
+        if let Some(header) = server
+            .headers
+            .keys()
+            .find(|header| named(header, &CREDENTIAL_HEADERS))
+        {
             return Err(InvalidInput(format!(
                 "line_tools mcp server `{id}` header `{header}` carries a credential; \
                  name its secret with bearer_secret"
+            )));
+        }
+        if let Some(header) = server
+            .headers
+            .keys()
+            .find(|header| named(header, &TRANSPORT_HEADERS))
+        {
+            return Err(InvalidInput(format!(
+                "line_tools mcp server `{id}` header `{header}` is set by the transport"
             )));
         }
     }

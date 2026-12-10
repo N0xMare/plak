@@ -155,8 +155,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }) {
             return Ok(());
         }
+        // A wake names its mail. One whose predecessor for the same mail was
+        // fenced or rejected takes the next free name: an accepted wake
+        // acknowledges its mail, so a repeat of the same mail never
+        // duplicates one that ran.
         let parts: Vec<&str> = wake.iter().map(String::as_str).collect();
-        let command_id = format!("host-wake:{}", digest_parts(&parts));
+        let base = format!("host-wake:{}", digest_parts(&parts));
+        let mut command_id = base.clone();
+        let mut retry = 0_u32;
+        while product.submission(&id, &command_id)?.is_some() {
+            retry = retry.saturating_add(1);
+            command_id = format!("{base}:{retry}");
+        }
         let submission = Submission {
             command_id: command_id.clone(),
             kind: SubmissionKind::HostWake,

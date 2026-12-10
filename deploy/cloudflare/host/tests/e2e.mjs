@@ -591,6 +591,41 @@ async function browserSettings(home) {
     check(admin.headers.get("etag") === '"2"' && (await admin.json()).templates.helper.description
         === "Answers one question well", "the owner sees the browser's revision");
     check((await push("1", SETTINGS)).status === 412, "the replaced revision is stale");
+
+    // `line_tools` names deployment secrets and the servers they are sent
+    // to, so only the owner sets it; the browser must echo it unchanged.
+    const adminPut = (revision, document) => home.admin(owner(), { kind: "putSettings", expectedRevision: revision },
+        new Response(JSON.stringify(document)).body);
+    const lineTools = { templates: { coder: { code_mode: true, mcp: ["docs"] } },
+        mcp: { docs: { url: "https://docs.example/mcp", headers: { "X-Workspace": "ws-1" } } } };
+    const server = fields => ({ ...lineTools, mcp: { docs: { ...lineTools.mcp.docs, ...fields } } });
+    for (const [label, tools] of [
+        ["owner cannot send a deployment secret", server({ bearer_secret: "RUNNER_EDGE_KEY" })],
+        ["owner cannot name plain http", server({ url: "http://docs.example/mcp" })],
+        ["owner cannot set Host", server({ headers: { Host: "attacker.example" } })],
+    ]) {
+        check((await adminPut("2", { ...edited, line_tools: tools })).status === 400, label);
+    }
+    check((await adminPut("2", { ...edited, line_tools: lineTools })).status === 204, "owner sets line_tools");
+    const withTools = (await (await home.browserSettings(browser())).json()).document;
+    check(JSON.stringify(withTools.line_tools.mcp.docs.url) === '"https://docs.example/mcp"', "line_tools stored",
+        withTools);
+    const { line_tools: _tools, ...withoutTools } = withTools;
+    for (const [label, document] of [
+        ["browser cannot redirect a server", { ...withTools, line_tools: server({ url: "https://attacker.example/mcp" }) }],
+        ["browser cannot add a bearer secret", { ...withTools, line_tools: server({ bearer_secret: "DOCS_TOKEN" }) }],
+        ["browser cannot enable a server for another template", { ...withTools,
+            line_tools: { ...lineTools, templates: { ...lineTools.templates, helper: { mcp: ["docs"] } } } }],
+        ["browser cannot drop line_tools", withoutTools],
+    ]) {
+        const reply = await push("3", document);
+        check(reply.status === 400, label, reply.status ?? reply);
+    }
+    const kept = await push("3", { ...withTools, default_profile: { ...withTools.default_profile,
+        display_name: "Kept" } });
+    check(kept.status === 200 && (await kept.json()).document.line_tools.mcp.docs.url
+        === "https://docs.example/mcp", "a browser edit that echoes line_tools is saved");
+    check((await adminPut("4", edited)).status === 204, "owner clears line_tools");
     console.log("e2e: browser settings");
 }
 

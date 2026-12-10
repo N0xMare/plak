@@ -82,6 +82,8 @@ const SETTINGS = {
     revision: 1, default_profile: { root: "root", working_set: [] }, profiles: {},
     templates: {
         root: template("openrouter", "vendor/model-v1"),
+        // An effort the fixture model does not publish: no retry can fix it.
+        badeffort: template("openrouter", "vendor/model-v1", "high"),
         anthropic: template("anthropic", "claude-sonnet-5", "low"),
         xai: template("xai-api", "grok-4.6", "low"),
         claude: template("claude", "claude-sonnet-5", "low"),
@@ -482,6 +484,43 @@ export const providers = {
         check(JSON.stringify(final.filtered) === "[false,true]", "codex retry carried the catalog guidance", final);
         check(final.dispatches === routes.length + 2 && final.invalid === 0, "one dispatch per provider turn", final);
         console.log("provider lines passed: " + JSON.stringify(final.routes));
+
+        // A route the settings cannot serve refuses its line at once with
+        // the reason, rather than deferring configure forever.
+        const badOperation = "tree:t1:badeffort:create";
+        const badId = line_for_operation(badOperation);
+        const badKey = "line:" + badId;
+        const bad = () => env.LINE.getByName(badKey);
+        check(applied(await tree.send(badKey, "create", {}, create(badId, badOperation, null, "badeffort")))?.line
+            === badId, "badeffort create");
+        check(applied(await tree.send(badKey, "s", { attempt: ATTEMPT }, submit(badId, "cmd-badeffort", "never")))
+            === "accepted", "badeffort submit");
+        const refusal = await waitFor("badeffort refused", async () => (await tree.facts())
+            .find(body => body.kind === "line_refused" && body.line === badId), 15_000);
+        check(refusal.reason.includes("reasoning effort"), "the refusal names the effort", refusal);
+        check((await bad().testState()).state.phase === "Refused", "badeffort line refused");
+        check((await counts()).dispatches === final.dispatches, "a refused line dispatches nothing");
+
+        // A discovery outage at the gateway defers configure; the turn runs
+        // once discovery answers again.
+        const outageOperation = "tree:t1:outage:create";
+        const outageId = line_for_operation(outageOperation);
+        const outageKey = "line:" + outageId;
+        await env.GATEWAY.fetch("http://gateway.invalid/fixture-catalog-outage?count=2", { method: "POST",
+            headers: { "plak-gateway-key": "offline-line-gateway" } });
+        check(applied(await tree.send(outageKey, "create", {}, create(outageId, outageOperation)))?.line
+            === outageId, "outage create");
+        check(applied(await tree.send(outageKey, "s", { attempt: ATTEMPT },
+            submit(outageId, "cmd-outage", "after the outage"))) === "accepted", "outage submit");
+        const [recovered] = await waitFor("outage terminal", async () => {
+            const found = terminals(await tree.facts(), "cmd-outage");
+            return found.length > 0 && found;
+        }, 30_000);
+        check(JSON.stringify(recovered.outcome).includes("completed"), "the deferred turn completed", recovered);
+        const after = await counts();
+        check(after.outages === 2 && after.prompts.at(-1) === "after the outage", "configure retried the outage", after);
+        check(!(await tree.facts()).some(body => body.kind === "line_refused" && body.line === outageId),
+            "an outage never refuses the line");
     },
 };
 

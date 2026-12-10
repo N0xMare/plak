@@ -6,8 +6,10 @@
 //! relative to it, and nothing is kept between reads.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use base64::Engine as _;
+use futures_util::future::{Either, select};
 use plakd_wire_types::views::{ProcessStatus, ProcessView};
 use plakd_wire_types::workspace_view::{
     CHANGES_WINDOW_MS, ChangesContent, ChangesDiffRequest, ChangesDiffResponse, ChangesEntry,
@@ -238,16 +240,6 @@ fn object(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Whether `path` is `base` or below it, by whole components.
-fn within(path: &str, base: &str) -> bool {
-    let base = base.trim_end_matches('/');
-    path == base
-        || path
-            .strip_prefix(base)
-            .is_some_and(|rest| rest.starts_with('/'))
-        || base.is_empty()
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 enum Algorithm {
     Sha256,
@@ -406,7 +398,8 @@ enum ChangesWire {
 }
 
 /// Answers one session read from the runner `expected` names, pinned to
-/// `placement`, as the JSON body of a `200`.
+/// `placement`, as the JSON body of a `200`. The read's window bounds
+/// connecting and answering together.
 ///
 /// # Errors
 /// Returns the refusal the read answers instead: the runner's own, a runner
@@ -418,9 +411,27 @@ pub async fn read(
     placement: &Placement,
     read: &SessionRead,
 ) -> Result<Value, Failure> {
-    let link = Link::connect(host, expected).await.map_err(unreachable)?;
-    let answer = answer(host, &link, placement, read).await;
-    link.close();
+    let window = match read {
+        SessionRead::FilesList(_) | SessionRead::FilesRead(_) | SessionRead::FilesSearch(_) => {
+            FILE_WINDOW_MS
+        }
+        SessionRead::ChangesStatus(_) | SessionRead::ChangesDiff(_) | SessionRead::Processes(_) => {
+            CHANGES_WINDOW_MS
+        }
+    };
+    let opened = std::cell::RefCell::new(None);
+    let work = async {
+        let link = Link::connect(host, expected).await.map_err(unreachable)?;
+        opened.replace(Some(Rc::clone(&link)));
+        answer(host, &link, placement, read).await
+    };
+    let answer = match select(Box::pin(work), host.sleep(window)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(((), _)) => Err(Failure::Deadline),
+    };
+    if let Some(link) = opened.take() {
+        link.close();
+    }
     answer
 }
 
@@ -468,7 +479,14 @@ async fn answer(
                 "offset": request.offset,
                 "max_bytes": request.max_bytes,
             });
-            let answer = call(verbs::READ_WORKSPACE, wire, FILE_WINDOW_MS).await?;
+            // The path was normalized here, so a later page the runner
+            // finds invalid names a bad cursor.
+            let answer = call(verbs::READ_WORKSPACE, wire, FILE_WINDOW_MS)
+                .await
+                .map_err(|failure| match failure {
+                    Failure::InvalidPath if request.expected.is_some() => Failure::InvalidCursor,
+                    failure => failure,
+                })?;
             slice(request, from_runner(answer)?)
         }
         SessionRead::FilesSearch(request) => {
@@ -510,9 +528,10 @@ async fn answer(
 }
 
 /// The diff's repository with its workspace replaced by the session's root,
-/// which must lie inside the echoed top level.
+/// which must be the echoed top level itself: an ancestor would let a
+/// browser probe for repositories above the session's workspace.
 fn pinned(repository: &ChangesRepository, root: &str) -> Result<ChangesRepository, Failure> {
-    if !within(root, &repository.toplevel) {
+    if repository.toplevel.trim_end_matches('/') != root.trim_end_matches('/') {
         return Err(Failure::Conflict);
     }
     Ok(ChangesRepository {
@@ -788,8 +807,9 @@ fn diff(wire: DiffWire) -> Result<Value, Failure> {
     })
 }
 
+// The process wires ignore fields a newer runner adds, so a job snapshot
+// still lists its jobs.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct StartedWire {
     seconds: u64,
     #[allow(dead_code, reason = "a process view counts whole seconds")]
@@ -797,7 +817,6 @@ struct StartedWire {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 #[allow(dead_code, reason = "process identity is the line and job number")]
 struct JobWire {
     number: u32,
@@ -812,7 +831,6 @@ struct JobWire {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 #[allow(dead_code, reason = "the runner instance is not shown")]
 struct SnapshotWire {
     instance: String,

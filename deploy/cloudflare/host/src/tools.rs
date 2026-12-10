@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use plakd_core::hosted::line_settings::DEPLOYMENT_NAMES;
 use plakd_wire_types::hosted_settings::{HostedLineTools, HostedTemplateTools};
 use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
 use plakous::model::Clock;
@@ -33,27 +34,23 @@ use crate::gateway::McpFetchTransport;
 const STARTUP: Duration = Duration::from_secs(15);
 /// Bound on each later request, a listing or a tool call.
 const CALL: Duration = Duration::from_secs(30);
-/// The Worker's own bindings, secrets and variables, which a server's
-/// `binding` or `bearer_secret` may not name: a bearer secret is sent to
-/// the server, and a binding is called with the server's requests.
-const RESERVED: [&str; 16] = [
-    "GATEWAY",
-    "GATEWAY_KEY",
-    "HOME",
-    "TREE",
-    "LINE",
-    "RUNNER_LINK",
-    "ASSETS",
-    "ACCESS_ADMIN_CLIENT_ID",
-    "ACCESS_ISSUER",
-    "ACCESS_BROWSER_AUD",
-    "ACCESS_ADMIN_AUD",
-    "WEB_ORIGIN",
-    "HOME_TEST_HOOKS",
-    "LINE_TEST_HOOKS",
-    "LINE_TOOLS",
-    "ACCESS_BROWSER_SERVICE_CLIENT_ID",
-];
+
+/// Why a line tools document did not resolve.
+#[derive(Debug)]
+pub(crate) enum Unresolved {
+    /// A definition no retry can change.
+    Invalid(String),
+    /// A deployment secret not configured yet, which the operator may set.
+    MissingSecret(String),
+}
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(reason) | Self::MissingSecret(reason) => f.write_str(reason),
+        }
+    }
+}
 
 struct Server {
     name: McpServerName,
@@ -87,7 +84,7 @@ impl LineTools {
         } else {
             serde_json::from_str(document).map_err(|error| invalid(error.to_string()))?
         };
-        Self::resolve(document, env.clone()).map_err(invalid)
+        Self::resolve(document, env.clone()).map_err(|reason| invalid(reason.to_string()))
     }
 }
 
@@ -101,25 +98,33 @@ impl LineTools {
     pub(crate) fn for_settings(
         &self,
         settings_tools: Option<&HostedLineTools>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, Unresolved> {
         settings_tools
             .map(|document| {
-                Self::resolve(document.clone(), self.env.clone())
-                    .map_err(|reason| format!("settings line_tools: {reason}"))
+                Self::resolve(document.clone(), self.env.clone()).map_err(|reason| match reason {
+                    Unresolved::Invalid(reason) => {
+                        Unresolved::Invalid(format!("settings line_tools: {reason}"))
+                    }
+                    Unresolved::MissingSecret(reason) => {
+                        Unresolved::MissingSecret(format!("settings line_tools: {reason}"))
+                    }
+                })
             })
             .transpose()
     }
 
-    fn resolve(document: HostedLineTools, env: JsValue) -> Result<Self, String> {
-        let invalid = |reason: &dyn std::fmt::Display| reason.to_string();
+    fn resolve(document: HostedLineTools, env: JsValue) -> Result<Self, Unresolved> {
+        let invalid = |reason: &dyn std::fmt::Display| Unresolved::Invalid(reason.to_string());
         let mut servers = BTreeMap::new();
         for (name, server) in document.mcp {
             if let Some(reserved) = [Some(&server.binding), server.bearer_secret.as_ref()]
                 .into_iter()
                 .flatten()
-                .find(|named| RESERVED.contains(&named.as_str()))
+                .find(|named| DEPLOYMENT_NAMES.contains(&named.as_str()))
             {
-                return Err(format!("mcp server {name} names the platform's {reserved}"));
+                return Err(Unresolved::Invalid(format!(
+                    "mcp server {name} names the platform's {reserved}"
+                )));
             }
             let mut endpoint = McpHttpEndpoint::new(&server.url).map_err(|e| invalid(&e))?;
             for (header, value) in &server.headers {
@@ -132,7 +137,9 @@ impl LineTools {
                     .ok()
                     .and_then(|value| value.as_string())
                     .filter(|token| !token.is_empty())
-                    .ok_or_else(|| format!("secret {secret} is not configured"))?;
+                    .ok_or_else(|| {
+                        Unresolved::MissingSecret(format!("secret {secret} is not configured"))
+                    })?;
                 endpoint = endpoint.with_bearer(&token).map_err(|e| invalid(&e))?;
             }
             let server = Server {
@@ -149,7 +156,9 @@ impl LineTools {
             .flat_map(|tools| &tools.mcp)
             .find(|server| !servers.contains_key(*server))
         {
-            return Err(format!("mcp server {missing} is not configured"));
+            return Err(Unresolved::Invalid(format!(
+                "mcp server {missing} is not configured"
+            )));
         }
         let external_agent_default_mode = document
             .external_agent_default_mode

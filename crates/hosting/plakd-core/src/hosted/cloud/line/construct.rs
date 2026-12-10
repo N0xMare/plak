@@ -227,7 +227,9 @@ pub fn resolve<'a>(
 /// line has no coding packs, so every registered tool is presented under its
 /// canonical name. The prompt names the runner workspace the line's tools
 /// run in, and the runner's OS when the deployment records it; a line
-/// without a runner names none.
+/// without a runner names none. `host_wakes` is whether the tree host starts
+/// a turn on this line's tracked work: an idle root's child results and
+/// questions, never a spawned child's.
 ///
 /// # Errors
 /// Refuses a route without an exact model family, or a profile that does
@@ -241,6 +243,7 @@ pub fn harness_plan(
     backend: &ExecutionBackendDescriptor,
     placement: Option<&Placement>,
     os: Option<&str>,
+    host_wakes: bool,
 ) -> Result<ResolvedHarnessPlan, ConstructError> {
     let configuration = configured.configuration();
     let effective = configuration.effective();
@@ -259,7 +262,7 @@ pub fn harness_plan(
         configuration.effective_identity(),
         PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let surface = prompt_surface(registry, target)?;
+    let surface = prompt_surface(registry, target, host_wakes)?;
     let (root, cwd) = placement.map_or((Path::new("/"), Path::new("/")), |placement| {
         (Path::new(&placement.root), Path::new(&placement.cwd))
     });
@@ -286,6 +289,7 @@ pub fn harness_plan(
 fn prompt_surface(
     registry: &FrozenToolRegistry,
     target: ProviderModelProjectionIdentityV2,
+    host_wakes: bool,
 ) -> Result<CompiledSurface, ConstructError> {
     let names = registry
         .definitions()
@@ -293,7 +297,7 @@ fn prompt_surface(
         .map(|definition| definition.name().clone());
     let packs: [std::sync::Arc<dyn ToolPack>; 2] = [
         std::sync::Arc::new(PassthroughPack::new(names)),
-        std::sync::Arc::new(agreements(registry)),
+        std::sync::Arc::new(agreements(registry, host_wakes)),
     ];
     Ok(plakous::tools::compile_over(
         &packs,
@@ -306,16 +310,17 @@ fn prompt_surface(
 /// The working-agreement paragraphs the line's tools earn: topology, wait
 /// and assignment for the granted tree tools, and the untrusted-data
 /// paragraph when an MCP server executes one of its tools. The tree host
-/// starts no turn on a child's result, so every line gets the wording for a
-/// host that does not wake it.
-fn agreements(registry: &FrozenToolRegistry) -> ProductAgreementPack {
+/// wakes an idle root on a child's result or question, so a root gets the
+/// wording for a host that wakes it; a child gets the wording for one that
+/// does not.
+fn agreements(registry: &FrozenToolRegistry, host_wakes: bool) -> ProductAgreementPack {
     let mcp = registry.definitions().iter().find_map(|definition| {
         registry
             .identity(definition.name())
             .filter(|identity| matches!(identity.owner(), ToolOwnerClass::Mcp(_)))
             .map(|_| definition.name().clone())
     });
-    let pack = ProductAgreementPack::new();
+    let pack = ProductAgreementPack::with_host_wake(host_wakes);
     match mcp {
         Some(name) => pack.with_untrusted_tool_data(name),
         None => pack,

@@ -16,6 +16,8 @@ const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
     routes: [], models: [], amp: [], factsFor: [], filtered: [] };
+// OpenRouter catalog reads still to fail with 503, as a discovery outage.
+let catalogOutages = 0;
 // The `amp` token is unset until a test sets it, as on a fresh gateway.
 let ampReady = false;
 const ampThreads = new Map();
@@ -318,6 +320,10 @@ export default {
         if (request.method === "GET" && url.pathname === "/fixture-counts") {
             return Response.json({ ...counts, open: streams.size });
         }
+        if (request.method === "POST" && url.pathname === "/fixture-catalog-outage") {
+            catalogOutages = Number(url.searchParams.get("count"));
+            return Response.json({ outages: catalogOutages });
+        }
         if (request.method === "POST" && url.pathname === "/fixture-amp") {
             ampReady = true;
             return Response.json({ ready: ampReady });
@@ -371,6 +377,11 @@ export default {
             const catalog = envelope.url.startsWith("https://chatgpt.com/backend-api/codex/models?")
                 ? codexCatalog : catalogs.get(envelope.url);
             if (!catalog) return invalid("catalog " + envelope.url);
+            if (envelope.account === "openrouter" && catalogOutages > 0) {
+                catalogOutages--;
+                counts.outages = (counts.outages ?? 0) + 1;
+                return response(503, "application/json", ['{"error":"fixture outage"}'], false);
+            }
             return response(200, "application/json", [JSON.stringify(catalog)], false);
         }
         const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");

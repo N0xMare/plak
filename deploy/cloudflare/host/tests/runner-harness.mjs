@@ -770,7 +770,7 @@ export const sessions = {
         const rootLine = "00000000-0000-4000-8000-0000000000e1";
         const childLine = "00000000-0000-4000-8000-0000000000e2";
         check((await home.projectDirectory({ proto: 1, stream: { src: "tree:" + tree, dst: "home" }, revision: 1,
-            body: { session, busy: false, runner: { name: "fake", runner_id: "fake-runner", workspace_root: WORK,
+            body: { session, busy: false, runner: { name: "fake", runner_id: MACHINE, workspace_root: WORK,
                 workspace_cwd: WORK } } })).kind === "applied", "the session's directory row");
         await env.TREE.getByName("tree:" + tree).script({
             topology: { tree_id: tree, nodes: [{ agent_id: tree, parent_agent_id: null },
@@ -881,6 +881,19 @@ export const sessions = {
         check(stop.kind === "not_served", "a stop reaches the Line's boundary", stop);
         check((await home.stopProcesses(member, { tree_id: tree, agent: "c1", id: rootLine + ":p1" })).kind
             === "unknown_node", "a child stops only its own processes");
+
+        // A session created on another machine than the one its runner name
+        // is now paired to reads nothing from the new machine.
+        const earlier = "00000000-0000-4000-8000-0000000000d2";
+        check((await home.projectDirectory({ proto: 1, stream: { src: "tree:00000000-0000-4000-8000-0000000000c2",
+            dst: "home" }, revision: 1, body: { session: earlier, busy: false, runner: { name: "fake",
+                runner_id: "an-earlier-machine", workspace_root: WORK, workspace_cwd: WORK } } })).kind
+            === "applied", "a session on the alias's earlier machine");
+        const asked = (await sent()).length;
+        const refusedRead = await read("files/read", { path: "README.md" }, member, earlier);
+        check(refusedRead.status === 503 && refusedRead.body.error === "runner_unavailable",
+            "a re-paired alias does not serve an older session", refusedRead);
+        check((await sent()).length === asked, "the new machine was never asked");
         console.log("session reads passed: " + (await sent()).length + " runner reads");
     },
 };

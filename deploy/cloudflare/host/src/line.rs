@@ -33,6 +33,7 @@ use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, Anthropic
 use plakous::api_key::CredentialProviderTag;
 use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
+use plakous::mcp::{McpError, McpErrorKind};
 use plakous::model::LineId;
 use plakous::model::{
     CachePolicy, CapabilityRequirement, Clock, ConfiguredLanguageModel, ConfiguredTool,
@@ -71,7 +72,7 @@ use crate::database::DoDatabase;
 use crate::gateway::GatewayBindingTransport;
 use crate::runner::RunnerConfig;
 use crate::runtime::{UtcClock, WorkerRuntime};
-use crate::tools::LineTools;
+use crate::tools::{LineTools, Unresolved};
 
 #[wasm_bindgen]
 extern "C" {
@@ -554,11 +555,15 @@ async fn configure(
         credential_headers,
     )
     .map_err(transient)?;
-    // The settings' tools replace the deployment's `LINE_TOOLS`; a secret
-    // the deployment has yet to configure may appear later.
+    // The settings' tools replace the deployment's `LINE_TOOLS`. A definition
+    // no retry can fix refuses the line; a secret the deployment has yet to
+    // configure may appear later.
     let settings_tools = line_tools
         .for_settings(settings.line_tools.as_ref())
-        .map_err(transient)?;
+        .map_err(|reason| match reason {
+            Unresolved::Invalid(reason) => refused(reason),
+            Unresolved::MissingSecret(reason) => transient(reason),
+        })?;
     let line_tools = settings_tools.as_ref().unwrap_or(line_tools);
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
     let mut tools = ToolRegistryBuilder::default();
@@ -601,7 +606,8 @@ async fn configure(
     for registration in runner.registrations {
         tools.register(registration).map_err(transient)?;
     }
-    // MCP servers answer over the network, so their listing may recover.
+    // MCP servers answer over the network, so their listing may recover; a
+    // server definition no request can fix refuses the line.
     line_tools
         .register(
             binding.template.as_deref(),
@@ -611,7 +617,10 @@ async fn configure(
             &mut tools,
         )
         .await
-        .map_err(transient)?;
+        .map_err(|error| match error.downcast_ref::<McpError>() {
+            Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
+            _ => transient(&error),
+        })?;
     let registry = tools.freeze();
     // Every registered tool is presented directly and executed locally, in
     // the canonical-name order of the agent's exposure map.
@@ -651,7 +660,8 @@ async fn configure(
             SessionLineage::Root
         },
     };
-    // Gateway custody, credential facts and discovery may recover.
+    // Each route refuses what the settings fix and defers what the gateway,
+    // its custody or discovery may recover.
     let configured = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
         Vertical::Anthropic => anthropic(route).await,
@@ -661,8 +671,7 @@ async fn configure(
         Vertical::Grok => grok(route).await,
         Vertical::OpenRouter => openrouter(route).await,
         Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref()).await,
-    }
-    .map_err(|error| transient(&error))?;
+    }?;
     let workspace = Arc::new(WorkspacePolicy::without_workspace());
     let plan = construct::harness_plan(
         &line,
@@ -673,6 +682,7 @@ async fn configure(
         &plakous::tools::ExecutionBackendDescriptor::without_tools(),
         runner.placement.as_ref(),
         os.as_deref(),
+        !binding.spawned_child,
     )
     .map_err(refused)?;
     let effective = configured.configuration().effective();
@@ -741,7 +751,7 @@ fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposi
 /// `OpenAI` Platform Responses for a reviewed model, stateless and without
 /// provider storage, bounded by the model's own output limit and its working
 /// window, or its full input window under `[api] full_window`.
-async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -753,26 +763,34 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         ..
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
-        .ok_or_else(|| host_error("model is not a reviewed OpenAI Platform model"))?;
+        .ok_or_else(|| refused("model is not a reviewed OpenAI Platform model"))?;
     let window = if full_window {
-        plakous::openai::openai_api_models(&plakous::openai::openai_api_bundled_listing()?)?
+        let listing = plakous::openai::openai_api_bundled_listing().map_err(refused)?;
+        plakous::openai::openai_api_models(&listing)
+            .map_err(refused)?
             .into_iter()
             .find(|listed| listed.id() == model)
             .map(|listed| listed.max_input_tokens())
-            .ok_or_else(|| host_error("model has no reviewed full input window"))?
+            .ok_or_else(|| refused("model has no reviewed full input window"))?
     } else {
         facts.context_window()
     };
-    let reference = CredentialReference::application(account.credential_reference())?;
+    let reference =
+        CredentialReference::application(account.credential_reference()).map_err(refused)?;
     let authority =
-        CredentialAuthorityId::new(account.source_authority("plak/openai/environment-or-file"))?;
-    let source = Arc::new(gateway.key_source(
-        account.as_str(),
-        CredentialProviderTag::OpenAiPlatform,
-        OPENAI_PLATFORM_ORIGIN,
-        Some(reference.as_str().to_owned()),
-        authority,
-    )?);
+        CredentialAuthorityId::new(account.source_authority("plak/openai/environment-or-file"))
+            .map_err(refused)?;
+    let source = Arc::new(
+        gateway
+            .key_source(
+                account.as_str(),
+                CredentialProviderTag::OpenAiPlatform,
+                OPENAI_PLATFORM_ORIGIN,
+                Some(reference.as_str().to_owned()),
+                authority,
+            )
+            .map_err(refused)?,
+    );
     let authority = OpenAiPlatformModelBuilder::new(
         reference,
         source,
@@ -781,10 +799,11 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         PlatformProjectPolicy::DefaultProject,
     )
     .clock(utc.clone())
-    .context_envelope(NonZeroU64::new(window).ok_or_else(|| host_error("zero context"))?)
-    .seal()?;
+    .context_envelope(NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?)
+    .seal()
+    .map_err(refused)?;
     let output = NonZeroU32::new(facts.max_output_tokens())
-        .ok_or_else(|| host_error("model has no output limit"))?;
+        .ok_or_else(|| refused("model has no output limit"))?;
     let behavior = ProviderBehaviorConfiguration {
         reasoning_effort: effort_disposition(effort),
         reasoning_summary: if effort.is_some() {
@@ -798,12 +817,17 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
             OutputBoundDisposition::Enforced(output),
             RetentionDisposition::RouteContract {
                 profile: authority.descriptor().profile().clone(),
-                revision: ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)?,
+                revision: ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)
+                    .map_err(refused)?,
             },
         )
     };
-    let selected = authority.selected_configuration(behavior)?;
-    Ok(plakous::openai::configured_with_gateway(gateway, utc, authority, selected).await?)
+    let selected = authority
+        .selected_configuration(behavior)
+        .map_err(refused)?;
+    plakous::openai::configured_with_gateway(gateway, utc, authority, selected)
+        .await
+        .map_err(transient)
 }
 
 /// The reviewed xAI API model `id`, when it is usable.
@@ -831,8 +855,8 @@ fn api_key_behavior(
     tools: Vec<ConfiguredTool>,
     reasoning_include: ReasoningIncludeDisposition,
     storage: ProviderStorageDisposition,
-) -> Result<ProviderBehaviorConfiguration, HostError> {
-    let effort = effort.ok_or_else(|| host_error("this route requires a reasoning effort"))?;
+) -> Result<ProviderBehaviorConfiguration, ConfigureFailure> {
+    let effort = effort.ok_or_else(|| refused("this route requires a reasoning effort"))?;
     Ok(ProviderBehaviorConfiguration {
         reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
         reasoning_include,
@@ -840,11 +864,13 @@ fn api_key_behavior(
         ..ProviderBehaviorConfiguration::stateless_local_tools(
             tools,
             OutputBoundDisposition::Enforced(
-                NonZeroU32::new(output).ok_or_else(|| host_error("model has no output limit"))?,
+                NonZeroU32::new(output).ok_or_else(|| refused("model has no output limit"))?,
             ),
             RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(format!("{kind}.platform.api-key"))?,
-                revision: ProviderProfileRevisionId::new("platform-api-key-retention-v1")?,
+                profile: ModelAdapterProfileId::new(format!("{kind}.platform.api-key"))
+                    .map_err(refused)?,
+                revision: ProviderProfileRevisionId::new("platform-api-key-retention-v1")
+                    .map_err(refused)?,
             },
         )
     })
@@ -854,7 +880,7 @@ fn api_key_behavior(
 /// template's effort, bounded by the model's output limit and its input
 /// window below the long-context price threshold, or its full input window
 /// under `[api] full_window`.
-async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -865,7 +891,7 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
         full_window,
         ..
     } = route;
-    let model = AnthropicApiModel::bundled(model)?;
+    let model = AnthropicApiModel::bundled(model).map_err(refused)?;
     let window = if full_window {
         model.max_input_tokens()
     } else {
@@ -875,13 +901,17 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
                 threshold.min(model.max_input_tokens())
             })
     };
-    let source: Arc<AnthropicKeySource> = Arc::new(gateway.key_source(
-        account.as_str(),
-        CredentialProviderTag::AnthropicPlatform,
-        ANTHROPIC_PLATFORM_ORIGIN,
-        None,
-        (),
-    )?);
+    let source: Arc<AnthropicKeySource> = Arc::new(
+        gateway
+            .key_source(
+                account.as_str(),
+                CredentialProviderTag::AnthropicPlatform,
+                ANTHROPIC_PLATFORM_ORIGIN,
+                None,
+                (),
+            )
+            .map_err(refused)?,
+    );
     let behavior = api_key_behavior(
         "anthropic",
         effort,
@@ -890,7 +920,7 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
         ReasoningIncludeDisposition::Omit,
         ProviderStorageDisposition::OmittedRouteContract,
     )?;
-    Ok(plakous::anthropic::configured_with_gateway(
+    plakous::anthropic::configured_with_gateway(
         gateway,
         utc,
         source,
@@ -898,16 +928,17 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
         &model,
         &binding_evidence(&model.facts_digest(), window),
         behavior,
-        NonZeroU64::new(window).ok_or_else(|| host_error("zero context"))?,
+        NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?,
     )
-    .await?)
+    .await
+    .map_err(transient)
 }
 
 /// xAI Platform Responses for a reviewed model, stateless with encrypted
 /// reasoning replay, bounded by its reserved output and its input window
 /// below the long-context price threshold, or its full input window under
 /// `[api] full_window`.
-async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -918,7 +949,7 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         full_window,
         ..
     } = route;
-    let model = xai_model(model).ok_or_else(|| host_error("model is not a reviewed xAI model"))?;
+    let model = xai_model(model).ok_or_else(|| refused("model is not a reviewed xAI model"))?;
     let window = if full_window {
         model.max_input_tokens()
     } else {
@@ -928,14 +959,19 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         "plak/xai-api",
         &account.source_authority("plak/xai/environment-or-file"),
         1,
-    )?;
-    let source: Arc<XaiPlatformKeySource> = Arc::new(gateway.key_source(
-        account.as_str(),
-        CredentialProviderTag::XaiPlatform,
-        "https://api.x.ai",
-        None,
-        authority.clone(),
-    )?);
+    )
+    .map_err(refused)?;
+    let source: Arc<XaiPlatformKeySource> = Arc::new(
+        gateway
+            .key_source(
+                account.as_str(),
+                CredentialProviderTag::XaiPlatform,
+                "https://api.x.ai",
+                None,
+                authority.clone(),
+            )
+            .map_err(refused)?,
+    );
     // The exact route's own integration contract is its retention.
     let provisional = plakous::xai::xai_platform_selection_for(
         model.id(),
@@ -947,23 +983,26 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
             ReasoningIncludeDisposition::EncryptedContent,
             ProviderStorageDisposition::DisabledOnWire,
         )?,
-    )?;
+    )
+    .map_err(refused)?;
     let mut behavior = provisional.behavior().clone();
     behavior.retention = RetentionDisposition::RouteContract {
         profile: provisional.route().integration_profile().clone(),
         revision: provisional.route().integration_revision().clone(),
     };
-    let selected = plakous::xai::xai_platform_selection_for(model.id(), behavior)?;
-    Ok(plakous::xai::configured_with_gateway(
+    let selected =
+        plakous::xai::xai_platform_selection_for(model.id(), behavior).map_err(refused)?;
+    plakous::xai::configured_with_gateway(
         gateway,
         utc,
         authority,
         source,
-        NonZeroU64::new(window).ok_or_else(|| host_error("zero context"))?,
+        NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?,
         selected,
         &binding_evidence(&model.facts_digest(), window),
     )
-    .await?)
+    .await
+    .map_err(transient)
 }
 
 /// The credential header names the gateway injects for each subscription
@@ -995,19 +1034,19 @@ fn subscription_selection(
         storage,
         parallel,
     }: SubscriptionShape,
-) -> Result<SelectedProviderConfiguration, HostError> {
+) -> Result<SelectedProviderConfiguration, ConfigureFailure> {
     // A request without tools has no parallel calls to allow.
     let parallel_tools = if parallel && !tools.is_empty() {
         ParallelToolDisposition::Enabled
     } else {
         ParallelToolDisposition::Disabled
     };
-    let route = gateway_route_selection(provider, model)?;
+    let route = gateway_route_selection(provider, model).map_err(refused)?;
     let retention = RetentionDisposition::RouteContract {
         profile: route.integration_profile().clone(),
         revision: route.integration_revision().clone(),
     };
-    Ok(SelectedProviderConfiguration::new(
+    SelectedProviderConfiguration::new(
         route,
         ProviderBehaviorConfiguration {
             processing_tier,
@@ -1019,7 +1058,21 @@ fn subscription_selection(
             storage,
             ..ProviderBehaviorConfiguration::stateless_local_tools(tools, output_bound, retention)
         },
-    )?)
+    )
+    .map_err(refused)
+}
+
+/// A subscription route's configure failure: a selection the resolved model
+/// or this build cannot compile is refused; the gateway's custody, the
+/// login, its compatibility acceptance and the live catalog may recover.
+fn subscription_failure(error: GatewaySubscriptionError) -> ConfigureFailure {
+    match error {
+        GatewaySubscriptionError::Account
+        | GatewaySubscriptionError::Unavailable
+        | GatewaySubscriptionError::ParallelTools { .. }
+        | GatewaySubscriptionError::Configuration(_) => refused(error),
+        _ => transient(error),
+    }
 }
 
 /// The dialect choices that differ between subscription routes.
@@ -1037,7 +1090,7 @@ struct SubscriptionShape {
 /// Claude subscription Messages for an enrolled model, with required prompt
 /// caching and parallel tool calls, bounded by the model's enrolled output
 /// limit.
-async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -1051,7 +1104,7 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         ..
     } = route;
     let output = NonZeroU32::new(plakous::anthropic::claude_max_output_tokens(model))
-        .ok_or_else(|| host_error("model has no output limit"))?;
+        .ok_or_else(|| refused("model has no output limit"))?;
     let selected = subscription_selection(
         NativeProvider::Claude,
         model,
@@ -1069,7 +1122,7 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
             parallel: true,
         },
     )?;
-    Ok(plakous::subscriptions::claude_with_gateway(
+    plakous::subscriptions::claude_with_gateway(
         gateway,
         utc,
         account.as_str(),
@@ -1077,12 +1130,13 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         &selected,
         lineage,
     )
-    .await?)
+    .await
+    .map_err(subscription_failure)
 }
 
 /// Codex subscription Responses for a catalog-admitted model, stateless with
 /// encrypted reasoning replay; the route carries no output bound.
-async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -1132,22 +1186,23 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         Ok(configured) => Ok(configured),
         Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
             let selected = build(true, tools)?;
-            Ok(plakous::subscriptions::codex_with_gateway(
+            plakous::subscriptions::codex_with_gateway(
                 gateway,
                 utc,
                 account.as_str(),
                 subscription_gate,
                 &selected,
             )
-            .await?)
+            .await
+            .map_err(subscription_failure)
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(subscription_failure(error)),
     }
 }
 
 /// `SuperGrok` subscription Responses for a catalog-admitted model, stateless
 /// with encrypted reasoning replay, bounded by its enrolled output limit.
-async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     /// The product's Responses output ceiling for subscription routes.
     const RESPONSE_OUTPUT_CEILING: u32 = 32_768;
     let Route {
@@ -1164,7 +1219,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let output = plakous::xai::grok_max_output_tokens(model)
         .map(|ceiling| ceiling.min(RESPONSE_OUTPUT_CEILING))
         .and_then(NonZeroU32::new)
-        .ok_or_else(|| host_error("model has no enrolled output limit"))?;
+        .ok_or_else(|| refused("model has no enrolled output limit"))?;
     let selected = subscription_selection(
         NativeProvider::Xai,
         model,
@@ -1180,14 +1235,15 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
             parallel: false,
         },
     )?;
-    Ok(plakous::subscriptions::grok_with_gateway(
+    plakous::subscriptions::grok_with_gateway(
         gateway,
         utc,
         account.as_str(),
         subscription_gate,
         &selected,
     )
-    .await?)
+    .await
+    .map_err(subscription_failure)
 }
 
 /// `OpenRouter` on the template's wire (Chat, Responses or Messages) under
@@ -1195,7 +1251,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
 /// `plakd` ran it, for a discovered model one of whose endpoints admits the
 /// complete request and the template's effort, bounded by the route's
 /// reported output and input limits for that wire.
-async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
+async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     use plakous::openrouter::{
         OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
         OPENROUTER_RESPONSES_PROTOCOL_ID,
@@ -1213,28 +1269,37 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
     let authority = OpenRouterCredentialBinding::platform(
         "plak.openrouter",
         account.source_authority("plak.product-secrets.openrouter.v1"),
-    )?;
+    )
+    .map_err(refused)?;
     let router = OpenRouterChatClient::connect_gateway(
         gateway,
         utc,
-        Arc::new(gateway.key_source(
-            account.as_str(),
-            CredentialProviderTag::OpenRouterPlatform,
-            "https://openrouter.ai",
-            None,
-            authority,
-        )?),
+        Arc::new(
+            gateway
+                .key_source(
+                    account.as_str(),
+                    CredentialProviderTag::OpenRouterPlatform,
+                    "https://openrouter.ai",
+                    None,
+                    authority,
+                )
+                .map_err(refused)?,
+        ),
         OpenRouterRetentionPolicy::gateway_default(),
-    )?
-    .with_plak_attribution()?;
-    let evidence = router.discover_exact(model).await?;
+    )
+    .map_err(refused)?
+    .with_plak_attribution()
+    .map_err(refused)?;
+    // Discovery reads OpenRouter through the gateway, which may recover;
+    // what the discovered model admits is the settings' to change.
+    let evidence = router.discover_exact(model).await.map_err(transient)?;
     let enumerated = evidence
         .reasoning()
         .and_then(|reasoning| reasoning.supported_efforts());
     let budget = evidence
         .reasoning()
         .is_some_and(plakous::openrouter::OpenRouterReasoningFacts::supports_max_tokens);
-    construct::openrouter_effort(effort, enumerated, budget).map_err(host_error)?;
+    construct::openrouter_effort(effort, enumerated, budget).map_err(refused)?;
     let context = evidence.context_length();
     // Chat sends an explicit reasoning disable to a model that reasons by
     // default, so its bounds are read with reasoning on the wire.
@@ -1249,14 +1314,21 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
         ResolvedProtocol::Responses => OPENROUTER_RESPONSES_PROTOCOL_ID,
         ResolvedProtocol::Messages => OPENROUTER_MESSAGES_PROTOCOL_ID,
     };
-    if !evidence.gateway_admits(protocol_id, reasoning)? {
-        return Err(host_error(format!(
+    if !evidence
+        .gateway_admits(protocol_id, reasoning)
+        .map_err(refused)?
+    {
+        return Err(refused(format!(
             "no OpenRouter endpoint of `{model}` admits the complete {protocol_id} request \
              the Plak agent sends"
         )));
     }
-    let output = evidence.gateway_output_bound(protocol_id, reasoning)?;
-    let input = evidence.gateway_maximum_projected_input(protocol_id, reasoning, output)?;
+    let output = evidence
+        .gateway_output_bound(protocol_id, reasoning)
+        .map_err(refused)?;
+    let input = evidence
+        .gateway_maximum_projected_input(protocol_id, reasoning, output)
+        .map_err(refused)?;
     let wire = construct::openrouter_wire(protocol, effort.is_some());
     let behavior = ProviderBehaviorConfiguration {
         reasoning_effort: effort_disposition(effort),
@@ -1265,28 +1337,40 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
             tools,
             OutputBoundDisposition::DerivedFromRoute(output),
             RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(wire.profile)?,
-                revision: ProviderProfileRevisionId::new(wire.revision)?,
+                profile: ModelAdapterProfileId::new(wire.profile).map_err(refused)?,
+                revision: ProviderProfileRevisionId::new(wire.revision).map_err(refused)?,
             },
         )
     };
-    Ok(match protocol {
-        ResolvedProtocol::Chat => router.configured_gateway_managed_behavior(
-            evidence,
-            router.custom_context_contract(context, input)?,
-            behavior,
-        )?,
-        ResolvedProtocol::Responses => router.configured_responses_gateway_managed_behavior(
-            evidence,
-            router.custom_responses_context_contract(context, input)?,
-            behavior,
-        )?,
-        ResolvedProtocol::Messages => router.configured_messages_gateway_managed_behavior(
-            evidence,
-            router.custom_messages_context_contract(context, input)?,
-            behavior,
-        )?,
-    })
+    match protocol {
+        ResolvedProtocol::Chat => router
+            .configured_gateway_managed_behavior(
+                evidence,
+                router
+                    .custom_context_contract(context, input)
+                    .map_err(refused)?,
+                behavior,
+            )
+            .map_err(refused),
+        ResolvedProtocol::Responses => router
+            .configured_responses_gateway_managed_behavior(
+                evidence,
+                router
+                    .custom_responses_context_contract(context, input)
+                    .map_err(refused)?,
+                behavior,
+            )
+            .map_err(refused),
+        ResolvedProtocol::Messages => router
+            .configured_messages_gateway_managed_behavior(
+                evidence,
+                router
+                    .custom_messages_context_contract(context, input)
+                    .map_err(refused)?,
+                behavior,
+            )
+            .map_err(refused),
+    }
 }
 
 /// Chat Completions on the home's operator-configured compatible server
@@ -1297,7 +1381,7 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
 async fn openai_compat(
     route: Route<'_>,
     compat: Option<&OpenAiCompatRoute>,
-) -> Result<ConfiguredLanguageModel, HostError> {
+) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -1306,7 +1390,7 @@ async fn openai_compat(
         tools,
         ..
     } = route;
-    let compat = compat.ok_or_else(|| host_error("the line has no openai_compat endpoint"))?;
+    let compat = compat.ok_or_else(|| refused("the line has no openai_compat endpoint"))?;
     let client = plakous::openai_compat::connect_gateway(
         gateway,
         utc,
@@ -1315,19 +1399,21 @@ async fn openai_compat(
     )
     .await
     .map_err(|_| {
-        host_error(
+        transient(
             "the gateway does not hold this home's openai_compat endpoint; set the same \
              base_url under [openai_compat] in gateway.toml and restart the gateway",
         )
     })?;
-    Ok(client.configure(
-        model,
-        compat.context_window,
-        compat.max_output_tokens,
-        compat.profile,
-        tools,
-        LocalDurabilityDisposition::DurableRequired,
-    )?)
+    client
+        .configure(
+            model,
+            compat.context_window,
+            compat.max_output_tokens,
+            compat.profile,
+            tools,
+            LocalDurabilityDisposition::DurableRequired,
+        )
+        .map_err(refused)
 }
 
 /// One admitted Line object activation.

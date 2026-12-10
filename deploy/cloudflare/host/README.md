@@ -417,8 +417,13 @@ account's credits, so a template opts in explicitly.
 
 A server's `binding` and `bearer_secret` may not name the Worker's own
 bindings, secrets or variables (`GATEWAY`, `GATEWAY_KEY`, `HOME`, `TREE`,
-`LINE`, `RUNNER_LINK`, `ASSETS`, the Access settings, `WEB_ORIGIN`,
-`LINE_TOOLS` and the test hooks). Each MCP request after `initialize` is
+`LINE`, `RUNNER_LINK`, `RUNNER_EDGE_KEY`, `HOME_ID`, `RUNNERS`, `ASSETS`,
+the Access settings, `LINE_TOOLS`, the local-mode tokens and the test
+hooks). A settings document's `line_tools` is refused when it does: when a
+server URL is not `https://`, carries credentials or is malformed, or when a
+header is a credential or a transport header such as `Host`. Only the
+owner's `PUT /admin/settings` may change `line_tools`; a browser settings
+push must carry the stored table unchanged. Each MCP request after `initialize` is
 bounded to 30 s, and an event-stream reply is read only until its response
 arrives.
 

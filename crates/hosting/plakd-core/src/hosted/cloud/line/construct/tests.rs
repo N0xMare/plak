@@ -6,7 +6,8 @@ use plakous::model::{
 };
 use plakous::prompts::identity::{
     PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS, PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS,
-    PLAK_PRODUCT_TOPOLOGY_AGREEMENTS, UNTRUSTED_TOOL_DATA_AGREEMENTS,
+    PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS, PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
+    UNTRUSTED_TOOL_DATA_AGREEMENTS,
 };
 use plakous::subscriptions::{
     SubscriptionInferenceScope, SubscriptionRequestGate as _, SystemSubscriptionGateClock,
@@ -221,6 +222,7 @@ fn registry(tools: &[&str], mcp: bool) -> Result<FrozenToolRegistry, Box<dyn std
 fn instructions_on(
     account: &str,
     registry: &FrozenToolRegistry,
+    host_wakes: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let settings = settings(true)?;
     let line = resolve_line(
@@ -233,7 +235,7 @@ fn instructions_on(
         CompositionSelection::Direct,
         &[],
     )?;
-    let surface = prompt_surface(registry, target()?)?;
+    let surface = prompt_surface(registry, target()?, host_wakes)?;
     let profile = line.prompt_profile(
         true,
         &surface,
@@ -242,8 +244,9 @@ fn instructions_on(
     Ok(profile.base_instructions().to_owned())
 }
 
+/// A spawned child's instructions: the tree host does not wake it.
 fn instructions(registry: &FrozenToolRegistry) -> Result<String, Box<dyn std::error::Error>> {
-    instructions_on("codex/work", registry)
+    instructions_on("codex/work", registry, false)
 }
 
 /// A named account runs its kind's prompt byte for byte.
@@ -251,8 +254,8 @@ fn instructions(registry: &FrozenToolRegistry) -> Result<String, Box<dyn std::er
 fn a_named_account_renders_its_kinds_prompt() -> TestResult {
     let registry = registry(&["spawn_agent", "wait_agent"], false)?;
     assert_eq!(
-        instructions_on("codex", &registry)?,
-        instructions_on("codex/work", &registry)?
+        instructions_on("codex", &registry, true)?,
+        instructions_on("codex/work", &registry, true)?
     );
     Ok(())
 }
@@ -271,8 +274,8 @@ fn the_line_prompt_carries_the_agreements_its_tools_earn() -> TestResult {
     ] {
         assert_eq!(hub.matches(paragraph).count(), 1, "{paragraph}");
     }
-    // No tree host wakes a line, so no wake wording; no process tool is
-    // presented, so no process paragraph.
+    // The tree host does not wake a child, so no wake wording; no process
+    // tool is presented, so no process paragraph.
     assert!(!hub.contains("end your turn while children run"));
     assert!(!hub.contains("sleep-poll"));
 
@@ -285,5 +288,18 @@ fn the_line_prompt_carries_the_agreements_its_tools_earn() -> TestResult {
     ] {
         assert!(!leaf.contains(paragraph), "{paragraph}");
     }
+    Ok(())
+}
+
+/// The tree host wakes an idle root on its children's results and
+/// questions, so a root that spawns is told it may end its turn.
+#[test]
+fn only_a_root_line_is_told_the_host_wakes_it() -> TestResult {
+    let registry = registry(&["spawn_agent", "wait_agent", "list_agents"], false)?;
+    let root = instructions_on("codex/work", &registry, true)?;
+    assert_eq!(root.matches(PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS).count(), 1);
+    let child = instructions_on("codex/work", &registry, false)?;
+    assert!(!child.contains("end your turn while children run"));
+    assert!(child.contains(PLAK_PRODUCT_CHILD_WAIT_AGREEMENTS));
     Ok(())
 }

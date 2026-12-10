@@ -1882,6 +1882,355 @@ fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
         "{}",
         effect.command.text
     );
+    // The child's line still serves the first attempt until it accepts the
+    // follow-up, so that is what the effect expects.
+    let delivery = tree
+        .alarm(150)
+        .unwrap()
+        .into_iter()
+        .find(|delivery| {
+            decode::<CommandEffect>(&delivery.envelope.body)
+                .is_ok_and(|effect| effect.command.kind == AgentCommandKind::Followup)
+        })
+        .unwrap();
+    assert_eq!(
+        delivery
+            .envelope
+            .expect
+            .attempt
+            .as_ref()
+            .map(ToString::to_string),
+        Some(first)
+    );
+    // A follow-up its line fences is the only command that would run the
+    // new attempt, so the child settles rather than staying pending.
+    tree.acknowledge(&fake_line(dir, &delivery, false, false), 150)
+        .unwrap();
+    assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
+}
+
+/// Delivers a tree effect to its real Line object, stored beside the tree.
+fn real_line(dir: &Path, delivery: &TreeDelivery, now: i64) -> Receipt {
+    let frame = &delivery.envelope;
+    let db = sql(&dir.join(format!("real-{}.sqlite", frame.stream.dst)));
+    db.transaction(|tx| {
+        let object = crate::hosted::cloud::line::admit(tx, frame.stream.dst.clone(), now)?;
+        match crate::hosted::cloud::line::receive(&object.bind(tx)?, frame, delivery.ack, now)? {
+            Delivery::Receipt(receipt) => Ok::<_, Error>(receipt),
+            reply => panic!("unexpected line reply {reply:?}"),
+        }
+    })
+    .unwrap()
+}
+
+/// The attempt a real Line object serves.
+fn real_line_attempt(dir: &Path, line: &str) -> Option<String> {
+    let db = sql(&dir.join(format!("real-{line}.sqlite")));
+    db.transaction(|tx| {
+        let object = crate::hosted::cloud::line::admit(tx, line.to_owned(), 0)?;
+        Ok::<_, Error>(
+            crate::hosted::cloud::line::state(&object.bind(tx)?)?
+                .and_then(|state| state.attempt)
+                .map(|attempt| attempt.to_string()),
+        )
+    })
+    .unwrap()
+}
+
+/// Delivers every due effect to real Line objects until none is due, and
+/// returns each delivered effect's settlement.
+fn real_drain(
+    tree: &TreeCoordinator<NativeDatabase>,
+    dir: &Path,
+    now: i64,
+) -> Vec<(Value, Settlement)> {
+    let mut settled = Vec::new();
+    for _ in 0..8 {
+        let due = tree.alarm(now).unwrap();
+        if due.is_empty() {
+            return settled;
+        }
+        for delivery in due {
+            let receipt = real_line(dir, &delivery, now);
+            settled.push((delivery.envelope.body.clone(), receipt.settlement.clone()));
+            tree.acknowledge(&receipt, now).unwrap();
+        }
+    }
+    panic!("effects kept coming due");
+}
+
+#[test]
+fn a_fenced_root_wake_restages_under_a_fresh_id() {
+    use crate::orchestration::protocol::MessagePurpose;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    // The child asks the idle root a question, m1, which wakes it.
+    let mut question = mail_to(ID, "which fixture?");
+    question.purpose = Some(MessagePurpose::Question);
+    send(
+        &tree,
+        &child,
+        2,
+        TreeRequest::Topology(TopologyCall {
+            call: "ask".into(),
+            attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
+            tool: TopologyTool::SendAgentMessage(question),
+        }),
+        120,
+    );
+    let wake = |tree: &TreeCoordinator<NativeDatabase>, now| {
+        tree.alarm(now).unwrap().into_iter().find(|delivery| {
+            decode::<CommandEffect>(&delivery.envelope.body)
+                .is_ok_and(|effect| effect.command.command_id.starts_with("host-wake:"))
+        })
+    };
+    let first = wake(&tree, 120).expect("the idle root is woken");
+    let first_id = decode::<CommandEffect>(&first.envelope.body)
+        .unwrap()
+        .command
+        .command_id;
+    // The root's line fences it, as while its last turn still settled.
+    tree.acknowledge(&fake_line(dir, &first, false, false), 120)
+        .unwrap();
+    assert!(wake(&tree, 121).is_none());
+    // The root's next facts restage the wake for the same unread mail.
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(&tree, &root, 2, facts(ID, 1, vec![]), 122);
+    let second = wake(&tree, 122).expect("the fenced wake is restaged");
+    let effect: CommandEffect = decode(&second.envelope.body).unwrap();
+    assert_eq!(effect.command.command_id, format!("{first_id}:1"));
+    assert_eq!(effect.command.message_ids, ["m1"]);
+    assert!(
+        effect.command.text.contains("which fixture?"),
+        "{}",
+        effect.command.text
+    );
+    assert!(second.envelope.expect.line_head.is_none());
+    // Once it runs, m1 is read and no further wake follows.
+    drain(&tree, dir, 122);
+    send(
+        &tree,
+        &root,
+        3,
+        facts(ID, 2, vec![accepted(&effect.command.command_id, turn(60))]),
+        123,
+    );
+    tree.store
+        .update_with(|_, rows| {
+            assert_eq!(rows.hosted_mail_ids(ID), [] as [String; 0]);
+            Ok(())
+        })
+        .unwrap();
+    assert!(wake(&tree, 124).is_none());
+}
+
+#[test]
+fn a_queued_root_followup_leaves_child_mail_for_the_running_turn() {
+    use crate::orchestration::protocol::MessagePurpose;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    // The root runs its own turn.
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        131,
+    );
+    // The child asks the running root a question, m1.
+    let mut question = mail_to(ID, "which fixture?");
+    question.purpose = Some(MessagePurpose::Question);
+    send(
+        &tree,
+        &child,
+        2,
+        TreeRequest::Topology(TopologyCall {
+            call: "ask".into(),
+            attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
+            tool: TopologyTool::SendAgentMessage(question),
+        }),
+        132,
+    );
+    // The operator queues a follow-up behind the running turn.
+    let queued = TreeRequest::Submit {
+        submission: Submission {
+            command_id: "queued".to_owned(),
+            kind: SubmissionKind::RootStart,
+            queue_item_id: "queued".to_owned(),
+            queue_item_revision: 1,
+            target_turn_id: Some(turn(50).to_string()),
+            canonical_command: "then tidy up".to_owned(),
+            submitted_at_ms: 12,
+        },
+    };
+    assert_eq!(
+        send(&tree, "home", 3, queued, 133).settlement,
+        Settlement::Applied(json!("queued"))
+    );
+    let effect = effects(&tree, 133)
+        .into_iter()
+        .find(|effect| effect.command.command_id == "queued")
+        .expect("the follow-up is staged");
+    assert_eq!(effect.command.text, "then tidy up");
+    assert_eq!(effect.command.message_ids, [] as [String; 0]);
+    drain(&tree, dir, 133);
+    // The running root still reads m1 through wait_agent.
+    let waited = tool(
+        &tree,
+        3,
+        "wait",
+        TopologyTool::WaitAgent(WaitAgentRequest {
+            agent_ids: Some(vec!["c1".to_owned()]),
+            timeout_ms: Some(1_000),
+        }),
+    );
+    let Settlement::Applied(body) = &waited else {
+        panic!("{waited:?}");
+    };
+    let read: Vec<_> = body["result"]["mail"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{body}"))
+        .iter()
+        .map(|mail| mail["message_id"].clone())
+        .collect();
+    assert_eq!(read, [json!("m1")], "{body}");
+}
+
+#[test]
+fn a_followup_to_a_finished_child_runs_on_its_real_line() {
+    use crate::orchestration::protocol::{AttemptId, MessagePurpose, NodeStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    real_drain(&tree, dir, 110);
+    tool(&tree, 1, "spawn", spawn());
+    real_drain(&tree, dir, 110);
+    let child = line_object(&line_for_node(ID, "c1").unwrap());
+    assert_eq!(real_line_attempt(dir, &child).as_deref(), Some("c1-a1"));
+    let start = tree
+        .store
+        .update_with(|_, rows| {
+            Ok(rows
+                .commands()
+                .values()
+                .find(|command| command.kind == AgentCommandKind::Start)
+                .unwrap()
+                .command_id
+                .clone())
+        })
+        .unwrap();
+    // The first attempt runs and fails, so the child is finished.
+    send(
+        &tree,
+        &child,
+        1,
+        facts("c1", 1, vec![accepted(&start, turn(1))]),
+        120,
+    );
+    send(
+        &tree,
+        &child,
+        2,
+        facts(
+            "c1",
+            2,
+            vec![ended(&start, turn(1), FeedTurnOutcome::Refused)],
+        ),
+        121,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
+
+    let mut followup = mail_to("c1", "now check the docs");
+    followup.purpose = Some(MessagePurpose::Followup);
+    let started = tool(
+        &tree,
+        2,
+        "followup",
+        TopologyTool::SendAgentMessage(followup),
+    );
+    assert!(
+        matches!(&started, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
+        "{started:?}"
+    );
+    // The child's own line accepts the follow-up and serves attempt 2.
+    let delivered = real_drain(&tree, dir, 130);
+    let (_, settlement) = delivered
+        .iter()
+        .find(|(body, _)| {
+            decode::<CommandEffect>(body)
+                .is_ok_and(|effect| effect.command.kind == AgentCommandKind::Followup)
+        })
+        .expect("the follow-up is delivered");
+    assert_eq!(
+        *settlement,
+        Settlement::Applied(serde_json::to_value(ControlReply::Accepted).unwrap())
+    );
+    assert_eq!(real_line_attempt(dir, &child).as_deref(), Some("c1-a2"));
+    assert_eq!(status(&tree, "c1"), NodeStatus::Pending);
+
+    // Attempt 2 runs, submits under its turn token, and settles.
+    let command = "followup:c1-a2";
+    send(
+        &tree,
+        &child,
+        3,
+        facts("c1", 3, vec![accepted(command, turn(2))]),
+        140,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Running);
+    let submitted = send(
+        &tree,
+        &child,
+        4,
+        TreeRequest::Topology(TopologyCall {
+            call: "submit".into(),
+            attempt: Some(AttemptId::new("c1", 2)),
+            tool: TopologyTool::SubmitResult(crate::orchestration::protocol::SubmitResultRequest {
+                turn_token: 2,
+                output_json: "{}".into(),
+            }),
+        }),
+        141,
+    )
+    .settlement;
+    assert!(
+        matches!(&submitted, Settlement::Applied(body) if body["result"]["attempt"] == "submitted"),
+        "{submitted:?}"
+    );
+    send(
+        &tree,
+        &child,
+        5,
+        facts("c1", 4, vec![ended(command, turn(2), completed())]),
+        142,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Completed);
+    let attempt = tree
+        .store
+        .update_with(|_, rows| Ok(rows.attempt("c1").unwrap().clone()))
+        .unwrap();
+    assert_eq!(
+        (
+            attempt.attempt_id.to_string(),
+            attempt.output_json.as_deref()
+        ),
+        ("c1-a2".to_owned(), Some("{}"))
+    );
 }
 
 #[test]

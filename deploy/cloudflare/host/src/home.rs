@@ -201,17 +201,37 @@ impl HomeActivation {
         encode(&self.run(|home| home.settings_at(revision))?)
     }
 
-    pub fn put_settings(&self, expected: &str, body: &str) -> std::result::Result<String, JsError> {
+    /// Writes `body` under CAS. Only the owner may change `line_tools`,
+    /// which names deployment secrets and the servers they are sent to; any
+    /// other writer that changes them is `refused`.
+    pub fn put_settings(
+        &self,
+        expected: &str,
+        body: &str,
+        owner: bool,
+    ) -> std::result::Result<String, JsError> {
         let (Ok(expected), Ok(document)): (_, std::result::Result<HostedSettings, _>) =
             (expected.parse::<u64>(), serde_json::from_str(body))
         else {
             return encode(&json!({"kind":"invalid"}));
         };
-        match self.run(|home| home.put_settings(expected, &document)) {
-            Ok(SettingsUpdate::Updated { revision, removed }) => {
+        match self.run(|home| {
+            if !owner
+                && home
+                    .settings()?
+                    .document
+                    .and_then(|stored| stored.line_tools)
+                    != document.line_tools
+            {
+                return Ok(None);
+            }
+            home.put_settings(expected, &document).map(Some)
+        }) {
+            Ok(None) => encode(&json!({"kind":"refused"})),
+            Ok(Some(SettingsUpdate::Updated { revision, removed })) => {
                 encode(&json!({"kind":"updated","revision":revision.to_string(),"removed":removed}))
             }
-            Ok(SettingsUpdate::Stale) => encode(&json!({"kind":"stale"})),
+            Ok(Some(SettingsUpdate::Stale)) => encode(&json!({"kind":"stale"})),
             Err(Error::Operation(_)) => encode(&json!({"kind":"invalid"})),
             Err(error) => Err(error.into()),
         }

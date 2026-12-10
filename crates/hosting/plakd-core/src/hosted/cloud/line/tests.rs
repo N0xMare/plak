@@ -1077,6 +1077,66 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
 }
 
 #[test]
+fn a_host_wake_queues_behind_a_settling_turn_unless_the_drain_is_paused() {
+    use crate::hosted::product::RootCommandSubmission;
+
+    let mut line = Line::new();
+    line.create();
+    let effect = |id: &str, kind: SubmissionKind| {
+        serde_json::to_value(CommandEffect {
+            line_id: line_id(),
+            expected_locator: None,
+            expected_attempt: None,
+            command: AgentCommand::intent(
+                id,
+                "root",
+                None,
+                AgentCommandKind::RootBatch,
+                id,
+                vec![],
+            ),
+            root: Some(RootCommandSubmission {
+                session_id: "sess".into(),
+                kind,
+                target_turn_id: None,
+            }),
+        })
+        .unwrap()
+    };
+    let outcome = |outcome| Settlement::Applied(serde_json::to_value(outcome).unwrap());
+    assert_eq!(
+        line.send(
+            "m1",
+            Expectations::default(),
+            effect("cmd-1", SubmissionKind::RootStart)
+        ),
+        outcome(EffectOutcome::Accepted)
+    );
+    line.tx(|p| record_turn(p, "cmd-1", "turn-1"));
+    // The tree saw the root idle while its line still settles the turn.
+    assert_eq!(
+        line.send(
+            "m2",
+            Expectations::default(),
+            effect("host-wake:a", SubmissionKind::HostWake)
+        ),
+        outcome(EffectOutcome::Accepted)
+    );
+    assert_eq!(line.state().turn.unwrap().command, "cmd-1");
+    // After an operator interrupt pauses the drain, a wake is refused.
+    let interrupted = line.send("m3", Expectations::default(), interrupt("turn-1"));
+    assert_eq!(interrupted, outcome(EffectOutcome::Accepted));
+    assert_eq!(
+        line.send(
+            "m4",
+            Expectations::default(),
+            effect("host-wake:b", SubmissionKind::HostWake)
+        ),
+        outcome(EffectOutcome::Rejected)
+    );
+}
+
+#[test]
 fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     use crate::hosted::product::RootCommandSubmission;
 

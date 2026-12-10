@@ -572,6 +572,23 @@ async fn a_diff_echo_is_validated_and_pinned_to_the_session_root() {
         run(&silent(), &elsewhere, &read).await,
         Err(Failure::Conflict)
     );
+    // An echo naming an ancestor of the session root as its top level would
+    // probe the ancestor's `.git`; it is a conflict and nothing is sent.
+    let parent = Path::new(&placement.root)
+        .parent()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    for toplevel in [parent, "/"] {
+        let mut ancestor = echo.clone();
+        ancestor["repository"]["toplevel"] = json!(toplevel);
+        let read = parse("changes/diff", ancestor).unwrap();
+        assert_eq!(
+            run(&silent(), &placement, &read).await,
+            Err(Failure::Conflict),
+            "{toplevel}"
+        );
+    }
 
     // An echo the runner's status could not have answered is refused here.
     for (field, value) in [
@@ -701,6 +718,128 @@ async fn an_answer_over_its_bounds_is_cut_or_refused() {
     );
 }
 
+#[tokio::test]
+async fn a_later_page_the_runner_finds_invalid_is_a_bad_cursor() {
+    let placement = Placement {
+        root: "/w".into(),
+        cwd: "/w".into(),
+        lines: BTreeMap::new(),
+    };
+    let invalid = || {
+        FakeRunner::new(&[VERBS], Vec::new(), |request| {
+            Some(RunnerFrame::Error {
+                request_id: request.request_id.clone(),
+                error: WireError {
+                    error: json!({"kind": "invalid_request"}),
+                    proven_no_effect: true,
+                },
+            })
+        })
+    };
+    let first = parse(
+        "files/read",
+        json!({"path": "a", "offset": 0, "max_bytes": 2}),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&invalid(), &placement, &first).await,
+        Err(Failure::InvalidPath)
+    );
+    let later = parse(
+        "files/read",
+        json!({"path": "a", "offset": 1, "max_bytes": 2,
+            "expected": {"byte_len": 3, "digest": format!("sha256:v1:{}", "11".repeat(32))}}),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&invalid(), &placement, &later).await,
+        Err(Failure::InvalidCursor)
+    );
+}
+
+/// A channel whose runner never sends its Hello.
+#[derive(Default)]
+struct Mute {
+    closed: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+impl RunnerChannel for Mute {
+    fn send(&self, _bytes: Vec<u8>) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    fn recv(&self) -> LocalFuture<'_, Option<Vec<u8>>> {
+        Box::pin(std::future::poll_fn(move |context| {
+            if self.closed.get() {
+                return Poll::Ready(None);
+            }
+            *self.waker.borrow_mut() = Some(context.waker().clone());
+            Poll::Pending
+        }))
+    }
+
+    fn close(&self) {
+        self.closed.set(true);
+        if let Some(waker) = self.waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+}
+
+struct MuteHost(Rc<Mute>);
+
+impl RunnerHost for MuteHost {
+    fn open(&self) -> LocalFuture<'_, Result<Rc<dyn RunnerChannel>, HostError>> {
+        let channel = Rc::clone(&self.0);
+        Box::pin(async move { Ok(channel as Rc<dyn RunnerChannel>) })
+    }
+
+    fn spawn(&self, task: LocalFuture<'static, ()>) {
+        tokio::task::spawn_local(task);
+    }
+
+    fn sleep(&self, ms: u64) -> LocalFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(std::time::Duration::from_millis(ms)))
+    }
+
+    fn nonce(&self) -> String {
+        "nonce".into()
+    }
+}
+
+/// A runner stalled before its Hello is a deadline at the read's own
+/// window, not the 16 s handshake window, and its channel is closed.
+#[tokio::test(start_paused = true)]
+async fn a_read_stalled_while_connecting_ends_at_its_window() {
+    let placement = Placement {
+        root: "/w".into(),
+        cwd: "/w".into(),
+        lines: BTreeMap::new(),
+    };
+    for (read, window) in [
+        (
+            parse("files/list", json!({"path": "."})).unwrap(),
+            FILE_WINDOW_MS,
+        ),
+        (
+            parse("changes/status", json!({})).unwrap(),
+            CHANGES_WINDOW_MS,
+        ),
+    ] {
+        let channel = Rc::new(Mute::default());
+        let host = MuteHost(Rc::clone(&channel));
+        let started = tokio::time::Instant::now();
+        let answer = tokio::task::LocalSet::new()
+            .run_until(super::read(&host, expected(), &placement, &read))
+            .await;
+        assert_eq!(answer, Err(Failure::Deadline));
+        assert_eq!(answer.unwrap_err().status(), 504);
+        assert_eq!(started.elapsed(), std::time::Duration::from_millis(window));
+        assert!(channel.closed.get(), "the unbound channel is closed");
+    }
+}
+
 fn line(id: &str, jobs: Value) -> LineStatus {
     LineStatus {
         host_id: "home-1".into(),
@@ -737,6 +876,15 @@ async fn processes_are_the_jobs_of_the_session_lines_only() {
             "child-line",
             json!({"instance": "i", "jobs": [job(1, "cargo test", json!({"status": "stopped", "reason": "user"}))]}),
         ),
+        // A newer runner's additive fields still list the job.
+        line(
+            "newer-line",
+            json!({"instance": "i", "generation": 3, "jobs": [{
+                "number": 4, "command": "serve", "pid": 77, "cwd": "/w",
+                "started_at": {"seconds": 1_700_000_000, "nanoseconds": 5, "zone": "utc"},
+                "owner": "driver", "elapsed_ms": 1500, "status": {"status": "running"},
+                "output": "tail\n", "session_id": "00".repeat(16), "owner_generation": 1}]}),
+        ),
         line(
             "other-session",
             json!({"instance": "i", "jobs": [job(9, "secret", json!({"status": "running"}))]}),
@@ -751,6 +899,7 @@ async fn processes_are_the_jobs_of_the_session_lines_only() {
             ("root-line".into(), "root".into()),
             ("child-line".into(), "c1".into()),
             ("unreadable".into(), "c2".into()),
+            ("newer-line".into(), "c3".into()),
         ]),
     };
     let read = parse("processes", json!({})).unwrap();
@@ -764,6 +913,8 @@ async fn processes_are_the_jobs_of_the_session_lines_only() {
                 "elapsed_ms": 1500, "status": {"exited": 2}, "output": "tail\n"},
             {"id": "child-line:p1", "command": "cargo test", "owner": "c1", "started_at": 1_700_000_000_u64,
                 "elapsed_ms": 1500, "status": "stopped", "output": "tail\n"},
+            {"id": "newer-line:p4", "command": "serve", "owner": "c3", "started_at": 1_700_000_000_u64,
+                "elapsed_ms": 1500, "status": "running", "output": "tail\n"},
         ]}),
         "another session's line and an unreadable snapshot are left out"
     );
