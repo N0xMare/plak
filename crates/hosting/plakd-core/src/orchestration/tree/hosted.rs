@@ -10,7 +10,7 @@ use crate::orchestration::protocol::{
 };
 
 use super::{
-    AttemptId, AttemptRecord, AttemptStatus, BTreeSet, CellAgentBudget, CommandFact,
+    AttemptId, AttemptRecord, AttemptStatus, BTreeSet, BlockedReason, CellAgentBudget, CommandFact,
     MailDisposition, MailDurableState, MailRecord, MessagePriority, MessagePurpose, NodeLineId,
     NodeRecord, NodeStatus, OperationRecord, OrchestrationSnapshot, ProductAgentTree,
     SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget, SubmitResultOutput,
@@ -873,7 +873,8 @@ impl ProductAgentTree {
 
     /// Settles one turn's terminal. Returns true when a running child
     /// ended without `submit_result` and has a corrective round left of its
-    /// native 1+1 submit-harness budget: the coordinator then stages it.
+    /// native 1+1 submit-harness budget, within its template's `max_turns`:
+    /// the coordinator then stages it.
     pub(crate) fn hosted_terminal(
         &mut self,
         node: &str,
@@ -893,6 +894,7 @@ impl ProductAgentTree {
         else {
             return false;
         };
+        let ceiling = self.attempt_turn_ceiling(node);
         let Some(row) = self
             .nodes
             .get_mut(node)
@@ -927,12 +929,15 @@ impl ProductAgentTree {
                 .elapsed_ms
                 .max(now.saturating_sub(attempt.started_at));
             let next_nudge = attempt.submit_harness_nudge.next();
+            // The turn just ended counted when its command was accepted.
+            let turns_spent = ceiling.is_some_and(|ceiling| attempt.usage.turns >= ceiling);
             if row.status == NodeStatus::RecoveryRequired {
                 attempt.status = AttemptStatus::RecoveryRequired;
             } else if let Some(next) = next_nudge.filter(|_| {
                 matches!(outcome, FeedTurnOutcome::Completed { .. })
                     && row.status == NodeStatus::Running
                     && attempt.status == AttemptStatus::Running
+                    && !turns_spent
             }) {
                 // The child ended its turn without `submit_result`: it is
                 // asked again, and once more, before it settles as
@@ -954,6 +959,17 @@ impl ProductAgentTree {
                         if attempt.status == AttemptStatus::Submitted =>
                     {
                         (NodeStatus::Completed, AttemptStatus::Completed)
+                    }
+                    // The template's `max_turns` is spent on this attempt:
+                    // it ends blocked with whatever partial output it has
+                    // rather than being handed another round.
+                    FeedTurnOutcome::Completed { .. } if turns_spent => {
+                        attempt.blocked = Some(BlockedReason {
+                            quota: "max_turns".to_owned(),
+                            account: row.account.clone(),
+                            resets_at: None,
+                        });
+                        (NodeStatus::Failed, AttemptStatus::Blocked)
                     }
                     FeedTurnOutcome::Completed { .. } => (
                         NodeStatus::Failed,

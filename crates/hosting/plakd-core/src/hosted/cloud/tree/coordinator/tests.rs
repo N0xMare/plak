@@ -2405,3 +2405,96 @@ fn a_recovered_root_line_takes_submissions_again() {
         Settlement::Applied(json!("second"))
     );
 }
+
+#[test]
+fn a_child_at_its_max_turns_ends_blocked_and_takes_no_further_turn() {
+    use crate::orchestration::protocol::{
+        AttemptStatus, MessagePriority, NodeStatus, TemplateName,
+    };
+
+    for ceiling in 1..=2_u8 {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let tree = reopen(dir, 10);
+        let mut roster = RosterInput::test_working_set("fixture-tuple");
+        let review = TemplateName::parse("review").unwrap();
+        roster.templates.get_mut(&review).unwrap().max_turns = Some(u32::from(ceiling));
+        create_with(&tree, None, roster);
+        drain(&tree, dir, 10);
+        let child = running_child(&tree, dir, 110);
+        let attempt = || {
+            tree.store
+                .update_with(|_, rows| Ok(rows.attempt("c1").unwrap().clone()))
+                .unwrap()
+        };
+        let correctives = || {
+            effects(&tree, 130)
+                .into_iter()
+                .filter(|effect| effect.command.kind == AgentCommandKind::Corrective)
+                .count()
+        };
+        let mut command = tree
+            .store
+            .update_with(|_, rows| {
+                Ok(rows
+                    .commands()
+                    .values()
+                    .find(|command| command.kind == AgentCommandKind::Start)
+                    .unwrap()
+                    .command_id
+                    .clone())
+            })
+            .unwrap();
+        // Each turn below the ceiling that ends without submit_result still
+        // earns its corrective round, which spends a turn of its own.
+        let mut seq = 1;
+        for round in 1..ceiling {
+            seq += 1;
+            let batch = facts("c1", seq, vec![ended(&command, turn(round), completed())]);
+            send(&tree, &child, i64::try_from(seq).unwrap(), batch, 130);
+            assert_eq!(correctives(), 1, "ceiling {ceiling}, turn {round}");
+            command = format!("corrective:c1-a1:{round}");
+            drain(&tree, dir, 130);
+            seq += 1;
+            let batch = facts("c1", seq, vec![accepted(&command, turn(round + 1))]);
+            send(&tree, &child, i64::try_from(seq).unwrap(), batch, 131);
+        }
+        assert_eq!(attempt().usage.turns, u32::from(ceiling));
+        // The turn that reaches the ceiling ends the attempt blocked on
+        // `max_turns`, with no corrective round although the submit
+        // harness has one left.
+        seq += 1;
+        let last = facts("c1", seq, vec![ended(&command, turn(ceiling), completed())]);
+        send(
+            &tree,
+            &child,
+            i64::try_from(seq).unwrap(),
+            last.clone(),
+            140,
+        );
+        assert_eq!(status(&tree, "c1"), NodeStatus::Failed, "ceiling {ceiling}");
+        let ended_attempt = attempt();
+        assert_eq!(ended_attempt.status, AttemptStatus::Blocked);
+        assert_eq!(
+            ended_attempt
+                .blocked
+                .as_ref()
+                .map(|blocked| blocked.quota.as_str()),
+            Some("max_turns")
+        );
+        assert!(ended_attempt.submit_harness_nudge.next().is_some());
+        assert_eq!(correctives(), 0, "ceiling {ceiling}");
+        // A replayed terminal stages nothing either.
+        send(&tree, &child, i64::try_from(seq).unwrap(), last, 141);
+        assert_eq!(correctives(), 0);
+        // The parent cannot steer the spent attempt into another turn.
+        let mut steer = mail_to("c1", "keep going");
+        steer.priority = Some(MessagePriority::Urgent);
+        let refused = tool(&tree, 2, "steer", TopologyTool::SendAgentMessage(steer));
+        assert!(
+            matches!(&refused, Settlement::Applied(body) if body["code"] == "recipient_attempt_terminal"),
+            "{refused:?}"
+        );
+        assert_eq!(attempt().usage.turns, u32::from(ceiling));
+    }
+}

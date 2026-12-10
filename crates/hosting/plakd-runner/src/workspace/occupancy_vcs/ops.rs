@@ -2,14 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 
 use super::{
-    AdoptFailure, AdoptLanding, BTreeMap, ConflictPin, MintedCopy, Path, ResolvedSource,
-    SessionVcs, VcsError, VcsErrorKind, VcsSnapshot, WorkspaceMode, adopt_candidate, ahead_behind,
-    copy_is_dirty, detect_vcs, jj_copy_is_over_candidate, jj_diverged_from_base, maintenance,
-    mint_worktree_from, run_mint_hook, seal_candidate, unmint_copy, unpin_candidate,
+    AdoptFailure, AdoptLanding, AdoptRequest, BTreeMap, MintRequest, MintedCopy, OwnedAdopt,
+    OwnedMint, Path, SessionVcs, VcsError, VcsErrorKind, VcsSnapshot, adopt_candidate,
+    ahead_behind, copy_is_dirty, detect_vcs, jj_copy_is_over_candidate, jj_diverged_from_base,
+    maintenance, mint_worktree_from, run_mint_hook, seal_candidate, unmint_copy, unpin_candidate,
     workspace_label,
 };
 
@@ -18,68 +17,6 @@ pub type VcsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 fn ready<'a, T: Send + 'a>(value: T) -> VcsFuture<'a, T> {
     Box::pin(std::future::ready(value))
-}
-
-/// Identity and immutable inputs for one copy mint.
-pub struct MintRequest<'a> {
-    /// Checkout owning all copies.
-    pub launch: &'a Path,
-    /// Logical owner of the new copy.
-    pub agent_id: &'a str,
-    /// Full tree digest owning its pins.
-    pub namespace: &'a str,
-    /// Caller state to copy when no candidate is supplied.
-    pub parent_cwd: &'a Path,
-    /// Fork or detached snapshot.
-    pub mode: WorkspaceMode,
-    /// An explicit candidate input, otherwise the caller's live state.
-    pub base: Option<&'a VcsSnapshot>,
-}
-
-/// One three-way landing and the identity of its retained provenance.
-#[derive(Clone, Copy)]
-pub struct AdoptRequest<'a> {
-    /// A spent resolution may be inspected for markers, but must never apply.
-    pub resolution_refusal: Option<&'a str>,
-    /// Reverse the pinned adoption rather than landing the candidate.
-    pub revert: Option<&'a RevertRange>,
-    /// Explicit permission to land marker-bearing work.
-    pub accept_conflicts: bool,
-    /// Reserved id for a new textual conflict, absent on resolution retries.
-    pub conflict_pin: Option<&'a ConflictPin>,
-    /// Paths whose markers a resolver must remove unless explicitly accepted.
-    pub resolver_paths: &'a [String],
-    /// Original candidate accepted by a conflict resolution.
-    pub resolved_source: Option<ResolvedSource<'a>>,
-    /// Checkout receiving the patch.
-    pub target_path: &'a Path,
-    /// Copy that produced the candidate.
-    pub child_path: &'a Path,
-    /// Immutable merge base.
-    pub base_commit: &'a str,
-    /// JJ lineage at that base.
-    pub base_change_id: Option<&'a str>,
-    /// Immutable candidate snapshot.
-    pub candidate: &'a VcsSnapshot,
-    /// Optional target concurrency fence.
-    pub expected_target: Option<&'a str>,
-    /// Full tree digest owning the provenance refs.
-    pub namespace: &'a str,
-    /// Candidate whose landing is recorded.
-    pub candidate_id: &'a str,
-    /// Base pin to advance for a retained producing copy; absent after reclamation.
-    pub source_agent_id: Option<&'a str>,
-}
-
-/// Immutable adoption provenance and conditional copy-base restorations.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct RevertRange {
-    /// Pinned target snapshot before adoption.
-    pub before: String,
-    /// Pinned exact result of adoption, used as the reverse merge base.
-    pub after: String,
-    /// Producing agent and original base, only for copies still at the adopted base.
-    pub restore_bases: Vec<(String, String)>,
 }
 
 /// The VCS port the tree drives. Every method is a repository operation or
@@ -370,125 +307,6 @@ fn presence_unknown(path: &Path, error: &std::io::Error) -> VcsError {
 
 fn lost_worker() -> VcsError {
     VcsError::mint_unavailable("the VCS worker was cancelled with its runtime")
-}
-
-/// [`MintRequest`] owned, so its work can move to a blocking worker or
-/// across a runner link.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct OwnedMint {
-    launch: PathBuf,
-    agent_id: String,
-    namespace: String,
-    parent_cwd: PathBuf,
-    mode: WorkspaceMode,
-    base: Option<VcsSnapshot>,
-}
-
-impl OwnedMint {
-    /// `request`, owned.
-    #[must_use]
-    pub fn of(request: &MintRequest<'_>) -> Self {
-        Self {
-            launch: request.launch.to_owned(),
-            agent_id: request.agent_id.to_owned(),
-            namespace: request.namespace.to_owned(),
-            parent_cwd: request.parent_cwd.to_owned(),
-            mode: request.mode,
-            base: request.base.cloned(),
-        }
-    }
-
-    /// The request again, borrowed.
-    #[must_use]
-    pub fn request(&self) -> MintRequest<'_> {
-        MintRequest {
-            launch: &self.launch,
-            agent_id: &self.agent_id,
-            namespace: &self.namespace,
-            parent_cwd: &self.parent_cwd,
-            mode: self.mode,
-            base: self.base.as_ref(),
-        }
-    }
-}
-
-/// [`AdoptRequest`] owned, so its work can move to a blocking worker or
-/// across a runner link.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct OwnedAdopt {
-    resolution_refusal: Option<String>,
-    revert: Option<RevertRange>,
-    accept_conflicts: bool,
-    conflict_pin: Option<ConflictPin>,
-    resolver_paths: Vec<String>,
-    resolved_source: Option<(String, Option<String>, String)>,
-    target_path: PathBuf,
-    child_path: PathBuf,
-    base_commit: String,
-    base_change_id: Option<String>,
-    candidate: VcsSnapshot,
-    expected_target: Option<String>,
-    namespace: String,
-    candidate_id: String,
-    source_agent_id: Option<String>,
-}
-
-impl OwnedAdopt {
-    /// `request`, owned.
-    #[must_use]
-    pub fn of(request: &AdoptRequest<'_>) -> Self {
-        Self {
-            resolution_refusal: request.resolution_refusal.map(str::to_owned),
-            revert: request.revert.cloned(),
-            accept_conflicts: request.accept_conflicts,
-            conflict_pin: request.conflict_pin.cloned(),
-            resolver_paths: request.resolver_paths.to_vec(),
-            resolved_source: request.resolved_source.as_ref().map(|source| {
-                (
-                    source.candidate_id.to_owned(),
-                    source.agent_id.map(str::to_owned),
-                    source.commit.to_owned(),
-                )
-            }),
-            target_path: request.target_path.to_owned(),
-            child_path: request.child_path.to_owned(),
-            base_commit: request.base_commit.to_owned(),
-            base_change_id: request.base_change_id.map(str::to_owned),
-            candidate: request.candidate.clone(),
-            expected_target: request.expected_target.map(str::to_owned),
-            namespace: request.namespace.to_owned(),
-            candidate_id: request.candidate_id.to_owned(),
-            source_agent_id: request.source_agent_id.map(str::to_owned),
-        }
-    }
-
-    /// The request again, borrowed.
-    #[must_use]
-    pub fn request(&self) -> AdoptRequest<'_> {
-        AdoptRequest {
-            resolution_refusal: self.resolution_refusal.as_deref(),
-            revert: self.revert.as_ref(),
-            accept_conflicts: self.accept_conflicts,
-            conflict_pin: self.conflict_pin.as_ref(),
-            resolver_paths: &self.resolver_paths,
-            resolved_source: self.resolved_source.as_ref().map(
-                |(candidate_id, agent_id, commit)| ResolvedSource {
-                    candidate_id,
-                    agent_id: agent_id.as_deref(),
-                    commit,
-                },
-            ),
-            target_path: &self.target_path,
-            child_path: &self.child_path,
-            base_commit: &self.base_commit,
-            base_change_id: self.base_change_id.as_deref(),
-            candidate: &self.candidate,
-            expected_target: self.expected_target.as_deref(),
-            namespace: &self.namespace,
-            candidate_id: &self.candidate_id,
-            source_agent_id: self.source_agent_id.as_deref(),
-        }
-    }
 }
 
 /// The blocking implementations [`VcsOps`] runs on a blocking worker, one

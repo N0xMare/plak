@@ -15,19 +15,9 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    SessionVcs, VcsError, VcsSnapshot, detect_vcs, git_query, git_run, git_snapshot, pins,
+    BundleFacts, SessionVcs, VcsError, VcsSnapshot, detect_vcs, git_query, git_run, git_snapshot,
+    pins,
 };
-
-/// A bundle a source runner created, by the id it reads it under.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct BundleFacts {
-    /// The bundle's id within its repository's bundle directory.
-    pub id: String,
-    /// The SHA-256 of its bytes, lowercase hex.
-    pub digest: String,
-    /// How many bytes it holds.
-    pub len: u64,
-}
 
 /// The most bytes one relay chunk carries.
 pub const BUNDLE_CHUNK_BYTES: u64 = 1 << 20;

@@ -15,6 +15,8 @@
 //!   workspace row vocabularies serialized into tree snapshots and tool
 //!   receipts. [`topology::TopologyErrorCode`] is the closed refusal
 //!   vocabulary; its wire spelling is `snake_case`;
+//! * the runner [`vcs`] protocol: the version-control calls a tree sends a
+//!   runner and the DTOs they carry and answer with;
 //! * Plak's own surface traffic, [`SurfaceIntent`] and
 //!   [`SurfaceObservation`], carried in the `extension` slot of an intent or
 //!   observation.
@@ -43,6 +45,7 @@ pub mod selection;
 pub mod status;
 #[deny(missing_docs)]
 pub mod topology;
+pub mod vcs;
 #[deny(missing_docs)]
 pub mod views;
 #[deny(missing_docs)]

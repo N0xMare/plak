@@ -1,68 +1,9 @@
 //! Clean-merge live-fork catch-up, with exact-state recovery after publication.
 
-use std::path::PathBuf;
-
-use super::{ConflictPath, SessionVcs, VcsError, VcsErrorKind, git, namespace, pins};
-
-/// One idle live fork and its immutable current base.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RefreshRequest {
-    /// Actual parent's live checkout.
-    pub parent: PathBuf,
-    /// Child checkout receiving the catch-up.
-    pub child: PathBuf,
-    /// Recorded child merge base.
-    pub base: String,
-    /// Tree-owned attached branch, without `refs/heads/`.
-    pub branch: String,
-    /// Full tree digest owning the base pin.
-    pub namespace: String,
-    /// Producer whose base pin is advanced.
-    pub agent: String,
-}
-
-/// Object-only preparation; only `Ready` requires a durable apply intent.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub enum RefreshPreparation {
-    /// Parent has no new tree content at this base.
-    Unchanged,
-    /// The copy is temporarily ineligible or its backend lacks refresh.
-    Skipped(String),
-    /// The whole-worktree merge conflicts; nothing changed.
-    Conflict(Vec<ConflictPath>),
-    /// Exact inputs and results which must be published before application.
-    Ready(Box<RefreshPlan>),
-}
-
-/// Exact content and branch identities across the refresh's apply boundary.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RefreshPlan {
-    /// Paths, ownership and original base.
-    pub request: RefreshRequest,
-    /// Parent snapshot to become the new base.
-    pub parent: String,
-    /// Parent tree identity for the workspace row.
-    pub parent_content: String,
-    /// Exact child snapshot before application.
-    pub child: String,
-    /// Exact child snapshot before application.
-    pub child_content: String,
-    /// Exact whole-worktree result.
-    pub merged_content: String,
-    /// Attached branch's old commit.
-    pub head_old: String,
-    /// Parent-tree checkpoint, parented by old HEAD and the parent snapshot.
-    pub merge_commit: String,
-}
-
-/// Settled application, including a proven no-write abandonment.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub enum RefreshApplied {
-    /// Branch, index and base pin now agree with the plan.
-    Refreshed,
-    /// The original child content survived; the old base remains authoritative.
-    Abandoned(String),
-}
+use super::{
+    ConflictPath, RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, SessionVcs,
+    VcsError, VcsErrorKind, git, namespace, pins,
+};
 
 fn query(path: &std::path::Path, args: &[&str]) -> Result<String, VcsError> {
     Ok(String::from_utf8_lossy(&query_bytes(path, args)?)
