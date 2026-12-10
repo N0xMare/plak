@@ -382,6 +382,9 @@ pub struct CreateTree {
     /// Exact source history, absent for an empty new session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<HistorySeed>,
+    /// Bounded projected root transcript rows carried into a forked session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_rows: Vec<crate::hosted::sessions::TranscriptRow>,
 }
 
 /// Frozen profile passed in Home's create intent.

@@ -402,6 +402,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             composition,
                         },
                         seed: None,
+                        imported_rows: Vec::new(),
                     },
                 )))?)
             },
@@ -523,6 +524,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                             source_head: source.source_head.clone(),
                             history_digest: request.history_digest.clone(),
                         }),
+                        imported_rows: source.imported_rows.clone(),
                     },
                 )))?)
             },

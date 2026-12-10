@@ -103,6 +103,7 @@ fn create_with(
             workspace_cwd: "/checkout".into(),
         },
         seed,
+        imported_rows: Vec::new(),
     };
     assert_eq!(
         send(
@@ -2516,4 +2517,80 @@ fn a_child_at_its_max_turns_ends_blocked_and_takes_no_further_turn() {
         );
         assert_eq!(attempt().usage.turns, u32::from(ceiling));
     }
+}
+
+#[test]
+fn fork_carries_projected_transcript_into_wire_attach() {
+    use crate::hosted::cloud::home::wire::AttachmentRead;
+    use crate::hosted::sessions::TranscriptRow;
+    use crate::hosted::sessions::projector::OperatorNotice;
+
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = reopen(src_dir.path(), 10);
+    create(&src, None);
+    drain(&src, src_dir.path(), 10);
+    // Write projected user/assistant rows into the source root session.
+    src.store
+        .coordinate(|tx, tree| {
+            let tree = tree.as_ref().unwrap();
+            let product = ProductTransaction::new(tx, tree);
+            product.notice(
+                ID,
+                &OperatorNotice::imported(0, TranscriptRow::user("hello fork")),
+            )?;
+            product.notice(
+                ID,
+                &OperatorNotice::imported(
+                    1,
+                    TranscriptRow::Assistant {
+                        text: "DIAG_FORK_OK".to_owned(),
+                    },
+                ),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let source = src.fork_source().unwrap().expect("idle root is forkable");
+    assert_eq!(source.imported_rows.len(), 2);
+
+    let fork_dir = tempfile::tempdir().unwrap();
+    let fork = reopen(fork_dir.path(), 2);
+    let fork_request = CreateTree {
+        home_id: "fixture-home".to_owned(),
+        tree_id: ID.to_owned(),
+        session_id: ID.to_owned(),
+        settings_revision: source.settings_revision,
+        profile: source.profile.clone(),
+        runner: source.runner.clone(),
+        seed: Some(HistorySeed {
+            source_line: line_for_node("other-tree", "other-tree").unwrap(),
+            source_head: source.source_head.clone(),
+            history_digest: "ab".repeat(32),
+        }),
+        imported_rows: source.imported_rows.clone(),
+    };
+    send(
+        &fork,
+        "home",
+        1,
+        TreeRequest::CreateTree(Box::new(fork_request)),
+        3,
+    );
+
+    // Immediately on attach (even before the forked Line finishes seeding),
+    // wire_attach renders the carried transcript rows in order.
+    let read: AttachmentRead = serde_json::from_value(json!({
+        "attachment": 1,
+        "generation": "2",
+        "seq": 1,
+        "from_start": true,
+    }))
+    .unwrap();
+    let view = serde_json::to_value(fork.wire_attach(ID, &read).unwrap().unwrap()).unwrap();
+    let snapshot: Value = serde_json::from_str(view["frames"][0].as_str().unwrap()).unwrap();
+    let items = snapshot["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["row"]["text"], "hello fork");
+    assert_eq!(items[1]["row"]["text"], "DIAG_FORK_OK");
 }

@@ -1423,6 +1423,7 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
             settings_revision: source_create.settings_revision,
             profile: source_create.profile.clone(),
             runner: source_create.runner.clone(),
+            imported_rows: Vec::new(),
         };
         let fork = |tree_id: &str, account: Option<&str>, head: &str| ForkSession {
             request_id: FORK.into(),

@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use crate::hosted::binding::TargetSelection;
 use crate::hosted::product::{ProductTransaction, SessionRow, line_object};
-use crate::hosted::sessions::{SessionNode, digest_parts};
+use crate::hosted::sessions::projector::{OperatorNotice, RowKey, SessionViews};
+use crate::hosted::sessions::{SessionNode, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::store::conversations::child_id;
 use crate::orchestration::tree::hosted::{line_create_id, line_for_node};
@@ -21,6 +22,11 @@ use crate::hosted::sessions::RunnerDisplay;
 use crate::orchestration::tree::{AgentCommand, NodeLineId};
 
 const GENESIS: &str = "hosted:genesis";
+/// Aggregate JSON byte ceiling for projected rows carried into a forked Tree
+/// (well under Cloudflare DO SQLite's 2 MiB single-row outbox limit).
+const FORK_IMPORT_BYTES: usize = 1024 * 1024;
+/// Maximum projected transcript rows carried into a forked Tree.
+const FORK_IMPORT_ROWS: usize = 2_000;
 
 /// Directory projection and terminal Line streams from the same Tree revision.
 #[derive(Serialize)]
@@ -47,6 +53,9 @@ pub struct ForkSource {
     pub profile: TreeProfile,
     /// The source's runner placement and workspace.
     pub runner: RunnerDisplay,
+    /// Bounded projected root transcript rows carried into the fork.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_rows: Vec<TranscriptRow>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,7 +153,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             fold: None,
         });
         let now_u64 = now.max(0).unsigned_abs();
-        ProductTransaction::new(tx, &tree).save_session(&SessionRow {
+        let product = ProductTransaction::new(tx, &tree);
+        product.save_session(&SessionRow {
             id: request.session_id.clone(),
             revision: 0,
             create_operation_id: operation_id.to_owned(),
@@ -173,6 +183,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             archived: false,
             account_choices: BTreeMap::new(),
         })?;
+        if request.seed.is_some() {
+            for (index, row) in request
+                .imported_rows
+                .iter()
+                .take(FORK_IMPORT_ROWS)
+                .enumerate()
+            {
+                if let Ok(ordinal) = u32::try_from(index) {
+                    product.notice(
+                        &request.session_id,
+                        &OperatorNotice::imported(ordinal, row.clone()),
+                    )?;
+                }
+            }
+        }
         self.enqueue_create(tx, &tree, id, now)?;
         *slot = Some(tree);
         encode(CreateTreeReceipt::Created)
@@ -206,6 +231,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             let runner = session
                 .runner
                 .ok_or_else(|| TreeStoreError::corrupt("root session has no runner"))?;
+            let views = product
+                .views(&session.id)?
+                .unwrap_or_else(SessionViews::empty);
+            let intents = product.intents(&session.id)?;
+            let imported_rows = fork_import_rows(&views.transcript(&intents));
             Ok(Some(ForkSource {
                 source_line,
                 source_head,
@@ -219,6 +249,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     composition: session.composition,
                 },
                 runner,
+                imported_rows,
             }))
         })
     }
@@ -359,4 +390,32 @@ fn genesis_context(tree: &ProductAgentTree) -> Result<GenesisContext> {
         .ok_or_else(|| TreeStoreError::corrupt("missing hosted genesis"))?;
     serde_json::from_str(&genesis.canonical_request)
         .map_err(|error| TreeStoreError::corrupt(error.to_string()))
+}
+
+/// Newest suffix of `transcript` that fits inside the fork-carry byte and row
+/// bounds, prefixed with a single `Truncated` marker when older rows were
+/// omitted so the forked session keeps its recent transcript intact without
+/// risking DO SQLite outbox row limits.
+fn fork_import_rows(transcript: &[(RowKey, TranscriptRow)]) -> Vec<TranscriptRow> {
+    let mut kept = Vec::new();
+    let mut bytes = 0usize;
+    let mut omitted = false;
+    for (_, row) in transcript.iter().rev() {
+        if kept.len() >= FORK_IMPORT_ROWS.saturating_sub(1) {
+            omitted = true;
+            break;
+        }
+        let size = serde_json::to_vec(row).map_or(0, |encoded| encoded.len() + 1);
+        if bytes.saturating_add(size) > FORK_IMPORT_BYTES {
+            omitted = true;
+            break;
+        }
+        bytes += size;
+        kept.push(row.clone());
+    }
+    kept.reverse();
+    if omitted && !matches!(kept.first(), Some(TranscriptRow::Truncated)) {
+        kept.insert(0, TranscriptRow::Truncated);
+    }
+    kept
 }

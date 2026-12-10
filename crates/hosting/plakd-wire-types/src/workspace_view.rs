@@ -24,10 +24,10 @@ pub const LIST_ENTRIES: usize = 1_000;
 pub const SEARCH_MATCHES: usize = 200;
 /// Most bytes one listing, search, status or diff answer carries.
 pub const RESULT_BYTES: usize = 256 * 1024;
-/// How long the runner may take to answer a file read.
-pub const FILE_WINDOW_MS: u64 = 2_000;
+/// How long the runner may take to answer a file read (connect + exchange).
+pub const FILE_WINDOW_MS: u64 = 10_000;
 /// How long the runner may take to answer a changes read or the line table.
-pub const CHANGES_WINDOW_MS: u64 = 5_000;
+pub const CHANGES_WINDOW_MS: u64 = 15_000;
 
 /// One session route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

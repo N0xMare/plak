@@ -492,16 +492,31 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// Latest committed attachment baseline. An exact cursor needs no frame.
     pub fn attach(&self, node: &str, cursor: Option<u64>) -> Result<Option<TreeFrame>> {
+        use crate::hosted::sessions::projector::SessionViews;
         self.store.update_with(|tx, tree| {
             let _ = tree.node(node).map_err(topology_error)?;
             if cursor == Some(tree.revision) {
                 return Ok(None);
             }
             let conversation = Self::conversation(tx, tree, node)?;
+            let product = ProductTransaction::new(tx, tree);
             let views = conversation
-                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+                .as_deref()
+                .map(|id| product.views(id))
                 .transpose()?
                 .flatten();
+            let intents = conversation
+                .as_deref()
+                .filter(|_| node == tree.root_agent_id)
+                .map(|id| product.intents(id))
+                .transpose()?
+                .unwrap_or_default();
+            let transcript = views
+                .unwrap_or_else(SessionViews::empty)
+                .transcript(&intents)
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect();
             let roster = tree
                 .preorder_ids()
                 .into_iter()
@@ -511,10 +526,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 sequence: tree.revision,
                 node: node.to_owned(),
                 roster,
-                transcript: views
-                    .into_iter()
-                    .flat_map(|view| view.rows.into_values())
-                    .collect(),
+                transcript,
                 state: tree.state,
             }))
         })
@@ -526,7 +538,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         node: &str,
         read: &crate::hosted::cloud::home::wire::AttachmentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
+        use std::collections::BTreeMap;
+
         use crate::hosted::cloud::home::wire::Viewport;
+        use crate::hosted::sessions::projector::SessionViews;
         use plakd_wire_types::views::transcript::TranscriptScope;
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
@@ -536,14 +551,26 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let id = Self::conversation(tx, tree, node)?;
-            let mut views = id
-                .map(|id| ProductTransaction::new(tx, tree).views(&id))
+            let product = ProductTransaction::new(tx, tree);
+            let views = id
+                .as_deref()
+                .map(|id| product.views(id))
                 .transpose()?
                 .flatten();
-            let rows = views
-                .as_mut()
-                .map(|view| std::mem::take(&mut view.rows))
+            let intents = id
+                .as_deref()
+                .filter(|_| node == tree.root_agent_id)
+                .map(|id| product.intents(id))
+                .transpose()?
                 .unwrap_or_default();
+            let rows: BTreeMap<_, _> = views
+                .as_ref()
+                .map_or_else(
+                    || SessionViews::empty().transcript(&intents),
+                    |view| view.transcript(&intents),
+                )
+                .into_iter()
+                .collect();
             Viewport {
                 scope: if node == tree.root_agent_id {
                     TranscriptScope::Root
@@ -575,6 +602,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         call_id: &str,
     ) -> Result<Option<crate::hosted::cloud::call_detail::CallTarget>> {
         use crate::hosted::cloud::call_detail::CallTarget;
+        use crate::hosted::sessions::projector::SessionViews;
         use plakd_wire_types::views::transcript::TranscriptRow;
         self.store.coordinate(|tx, tree| {
             let Some(tree) = tree.as_ref() else {
@@ -590,17 +618,22 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             };
             let preview = if agent.is_none() {
                 let id = Self::conversation(tx, tree, node)?;
-                id.map(|id| ProductTransaction::new(tx, tree).views(&id))
-                    .transpose()?
-                    .flatten()
-                    .and_then(|view| {
-                        view.rows.into_values().find_map(|row| match row {
+                if let Some(id) = id.as_deref() {
+                    let product = ProductTransaction::new(tx, tree);
+                    let views = product.views(id)?.unwrap_or_else(SessionViews::empty);
+                    let intents = product.intents(id)?;
+                    views
+                        .transcript(&intents)
+                        .into_iter()
+                        .find_map(|(_, row)| match row {
                             TranscriptRow::Tool(tool) if tool.call_id == call_id => {
                                 Some(Box::new(tool))
                             }
                             _ => None,
                         })
-                    })
+                } else {
+                    None
+                }
             } else {
                 None
             };

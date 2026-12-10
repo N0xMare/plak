@@ -327,6 +327,7 @@ impl Fixture {
                 workspace_cwd: fixture.repo.clone(),
             },
             seed: None,
+            imported_rows: Vec::new(),
         };
         send(
             &tree,
