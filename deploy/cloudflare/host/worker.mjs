@@ -19,6 +19,9 @@ export { Home } from "./src/home.mjs";
 const FORGET = "plak:forget";
 const FORGET_RETRY_MS = 2_000;
 const FORGOTTEN = Object.freeze({ kind: "forgotten" });
+// While a VCS run is in flight, a step it has not yet re-armed stays due;
+// the alarm waits this long instead of firing at once to find it running.
+const VCS_BUSY_MS = 1_000;
 
 function admissionReply(result) {
     try {
@@ -35,6 +38,10 @@ export class Tree extends DurableObject {
     #ready;
     #alarm;
     #failures;
+    // The tree's one VCS run in flight, or null.
+    #vcs = null;
+    // The last alarm write; writes run one at a time.
+    #scheduled = Promise.resolve();
 
     constructor(ctx, env) {
         super(ctx, env);
@@ -211,7 +218,13 @@ export class Tree extends DurableObject {
                 const failures = await this.#failures.failed(stream.dst);
                 tree.retry_at(stream.dst, BigInt(seq), BigInt(Date.now() + redeliveryDelay(1000, failures)));
             }
-            await this.#runVcs(tree);
+            // A runner step may take minutes; deliveries do not wait on it.
+            // Each step re-arms its own timer before it is sent, so a run
+            // this object drops is recovered by replay.
+            if (this.#vcs === null) {
+                this.#vcs = this.#runVcs(tree).finally(() => { this.#vcs = null; });
+                this.ctx.waitUntil(this.#vcs);
+            }
         } finally {
             await this.#schedule(tree);
         }
@@ -232,14 +245,29 @@ export class Tree extends DurableObject {
         } catch (error) {
             console.error("tree vcs stages:", error);
         }
+        // What the run settled may owe deliveries now.
+        try {
+            await this.#schedule(tree, false);
+        } catch (error) {
+            console.error("tree vcs schedule:", error);
+        }
+        this.ctx.waitUntil(this.#projectDirectory(tree));
     }
 
-    // Erases the lines, then this object, once no line control is
-    // outstanding; a line still releasing its session retries later.
+    // Erases the lines, then this object, once the runner no longer holds
+    // the tree's copies and pins and no line control is outstanding; a
+    // line still releasing its session retries later.
     async #erase(tree) {
-        const lines = JSON.parse(tree.lines_after_close());
-        // An undelivered close keeps its own redelivery alarm.
-        if (lines === null) return false;
+        // A deleted session has no turn left to hold up, so its erase
+        // waits for the run in flight, which may still settle a stage.
+        await this.#vcs;
+        const lines = JSON.parse(tree.lines_after_close(BigInt(Date.now())));
+        // An undelivered close keeps its own redelivery alarm, and each
+        // removal stage its own step timer.
+        if (lines === null) {
+            await this.#schedule(tree);
+            return false;
+        }
         for (const line of lines) {
             let reply;
             try {
@@ -280,10 +308,22 @@ export class Tree extends DurableObject {
         }
     }
 
+    // Alarm writes run one at a time and each reads the tree's next
+    // deadline when it runs, so a background VCS run and the alarm handler
+    // never leave a stale alarm behind.
+    #schedule(tree, busy) {
+        const write = this.#scheduled.then(() => this.#writeAlarm(tree, busy ?? this.#vcs !== null));
+        this.#scheduled = write.catch(() => {});
+        return write;
+    }
+
     // The alarm read is cached by the object; only a changed alarm is written.
-    async #schedule(tree) {
+    async #writeAlarm(tree, busy) {
         const deadline = tree.next_alarm();
-        const at = deadline === undefined ? null : Math.max(Date.now(), Number(deadline));
+        const earliest = Date.now() + (busy ? VCS_BUSY_MS : 0);
+        let at = deadline === undefined ? null : Math.max(earliest, Number(deadline));
+        // A deleted tree keeps an alarm until it has erased itself.
+        if (at === null && await this.ctx.storage.get(FORGET)) at = Date.now() + FORGET_RETRY_MS;
         if (await this.#alarm.get() === at) return;
         if (at === null) await this.#alarm.clear();
         else await this.#alarm.set(at);

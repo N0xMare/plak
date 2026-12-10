@@ -36,6 +36,14 @@ fn sealed_id(attempt_id: &AttemptId) -> String {
     format!("plak:vcs_sealed:{attempt_id}")
 }
 
+/// The operation kind that keeps a faulted adopt's copy status for its
+/// adopter's retry.
+const VCS_ADOPT_FAULT: &str = "vcs_adopt_fault";
+
+fn adopt_fault_id(workspace_id: &str) -> String {
+    format!("plak:vcs_adopt_fault:{workspace_id}")
+}
+
 fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
     serde_json::to_value(call).map_err(|_| {
         TopologyError::new(Code::OperationRecoveryRequired, "vcs call is not encodable")
@@ -45,19 +53,22 @@ fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
 impl ProductAgentTree {
     /// Whether `agent_id`'s attempt just ended in its own copy and has not
     /// been sealed: the seal holds the node `sealing` and its result mail.
+    /// A node already `sealing` with no seal open waits on an adopt landing
+    /// in its copy.
     #[must_use]
     pub fn seal_needed(&self, agent_id: &str) -> bool {
         let Some(node) = self.nodes.get(agent_id) else {
             return false;
         };
-        matches!(node.status, NodeStatus::Completed | NodeStatus::Failed)
-            && self.own_copy(agent_id).is_some_and(|row| {
-                matches!(
-                    row.status,
-                    WorkspaceStatus::Active | WorkspaceStatus::Adopted
-                ) && row.base_commit.is_some()
-            })
-            && !self.attempt_sealed(agent_id)
+        matches!(
+            node.status,
+            NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Sealing
+        ) && self.own_copy(agent_id).is_some_and(|row| {
+            matches!(
+                row.status,
+                WorkspaceStatus::Active | WorkspaceStatus::Adopted
+            ) && row.base_commit.is_some()
+        }) && !self.attempt_sealed(agent_id)
             && !self.vcs_stage_open(|intent| {
                 intent.agent_id == agent_id
                     && matches!(intent.stage, VcsStageKind::Seal | VcsStageKind::Reclaim)
@@ -114,6 +125,15 @@ impl ProductAgentTree {
             .get(&candidate_id)
             .is_some_and(|candidate| candidate.adopted_by.is_some())
         {
+            return Ok(None);
+        }
+        // An adopt still landing in the copy is not sealed half-applied: the
+        // node holds `sealing` and seals once the adopt settles.
+        if self.workspace_stage_open(&row.workspace_id) {
+            if !reclaim && let Some(node) = self.nodes.get_mut(agent_id) {
+                node.status = NodeStatus::Sealing;
+                self.bump();
+            }
             return Ok(None);
         }
         let mut intent = VcsStageIntent::new(
@@ -292,8 +312,19 @@ impl ProductAgentTree {
             .get(&candidate.workspace_id)
             .ok_or_else(|| TopologyError::new(Code::CandidateUnknown, "candidate copy is unknown"))?
             .clone();
-        match row.status {
-            WorkspaceStatus::Active | WorkspaceStatus::Adopted | WorkspaceStatus::CleanRemoved => {}
+        // The status the copy returns to once this adopt settles.
+        let resume = match row.status {
+            WorkspaceStatus::Active | WorkspaceStatus::Adopted | WorkspaceStatus::CleanRemoved => {
+                row.status
+            }
+            // A faulted adopt left the copy `adopting` with nothing in
+            // flight; its adopter, having inspected its checkout, retries.
+            WorkspaceStatus::Adopting
+                if row.adopter_agent_id.as_deref() == Some(caller)
+                    && !self.workspace_stage_open(&row.workspace_id) =>
+            {
+                self.adopt_fault_resume(&row.workspace_id)
+            }
             WorkspaceStatus::Adopting => {
                 return Err(TopologyError::new(
                     Code::LiveWork,
@@ -306,7 +337,7 @@ impl ProductAgentTree {
                     "the candidate's copy was discarded",
                 ));
             }
-        }
+        };
         if self.vcs_stage_open(|intent| {
             intent.stage == VcsStageKind::Adopt && intent.agent_id == caller
         }) || self.workspace_stage_open(&row.workspace_id)
@@ -317,7 +348,7 @@ impl ProductAgentTree {
             ));
         }
         let (target_path, _) = self.node_dirs(caller)?;
-        let retained = row.status != WorkspaceStatus::CleanRemoved;
+        let retained = resume != WorkspaceStatus::CleanRemoved;
         let child_path = if retained {
             row.path.clone()
         } else {
@@ -357,13 +388,14 @@ impl ProductAgentTree {
         );
         intent.candidate_id = Some(candidate.candidate_id.clone());
         intent.workspace_id = Some(row.workspace_id.clone());
-        intent.resume = Some(row.status);
+        intent.resume = Some(resume);
         intent.evidence = evidence;
         intent.probe = Some(encode_call(&VcsCall::PathExists { path: target_path })?);
         if let Some(row) = self.workspaces.get_mut(&row.workspace_id) {
             row.status = WorkspaceStatus::Adopting;
             row.adopter_agent_id = Some(caller.to_owned());
         }
+        self.operations.remove(&adopt_fault_id(&row.workspace_id));
         self.bump();
         let reply = json!({
             "candidate_id": candidate.candidate_id,
@@ -491,8 +523,27 @@ impl ProductAgentTree {
     }
 
     /// An adopt whose outcome cannot be learned: its copy stays `adopting`
-    /// with its adopter named, as `recovery_required`, and the adopter is told.
+    /// with its adopter named, as `recovery_required`, and the adopter is
+    /// told. The status the copy had before is kept for the adopter's retry.
     pub(crate) fn adopt_fault(&mut self, intent: &VcsStageIntent, reason: &str) -> Value {
+        if let Some(workspace_id) = &intent.workspace_id {
+            let id = adopt_fault_id(workspace_id);
+            let canonical =
+                json!({ "workspace_id": workspace_id, "resume": intent.resume }).to_string();
+            self.operations.insert(
+                id.clone(),
+                OperationRecord {
+                    operation_id: id,
+                    caller_agent_id: intent.agent_id.clone(),
+                    tool_name: VCS_ADOPT_FAULT.to_owned(),
+                    request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
+                    canonical_request: canonical,
+                    fold: None,
+                    terminal_code: None,
+                    terminal_response: None,
+                },
+            );
+        }
         self.bump();
         json!({
             "purpose": "adopt", "candidate_id": intent.candidate_id, "outcome": "recovery_required",
@@ -500,6 +551,25 @@ impl ProductAgentTree {
                 "the adoption's effect on your checkout is unknown; inspect it before adopting again: {reason}"
             ) },
         })
+    }
+
+    /// The status a faulted adopt's copy had before it: as recorded at the
+    /// fault, else `adopted` when one of its candidates landed, else
+    /// `active`.
+    fn adopt_fault_resume(&self, workspace_id: &str) -> WorkspaceStatus {
+        self.operations
+            .get(&adopt_fault_id(workspace_id))
+            .and_then(|row| serde_json::from_str::<Value>(&row.canonical_request).ok())
+            .and_then(|request| serde_json::from_value(request["resume"].clone()).ok())
+            .unwrap_or_else(|| {
+                if self.candidates.values().any(|candidate| {
+                    candidate.workspace_id == workspace_id && candidate.adopted_by.is_some()
+                }) {
+                    WorkspaceStatus::Adopted
+                } else {
+                    WorkspaceStatus::Active
+                }
+            })
     }
 
     fn is_strict_ancestor(&self, ancestor: &str, agent: &str) -> bool {

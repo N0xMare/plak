@@ -801,7 +801,11 @@ impl ProductAgentTree {
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
-        if node.status == NodeStatus::Closed || (!close && node.status.settles_a_wait()) {
+        // A `sealing` node's turn already ended: an interrupt leaves its seal
+        // to record the result and tell its parent.
+        if node.status == NodeStatus::Closed
+            || (!close && (node.status.settles_a_wait() || node.status == NodeStatus::Sealing))
+        {
             return;
         }
         node.status = if close && !node.active_turn {

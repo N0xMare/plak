@@ -1,8 +1,10 @@
 //! The tree's VCS stages against the real runner service on a real git
-//! repository: every crash point around a step, a restarted runner, idle
-//! reclamation, and two forked children landing on one checkout.
+//! repository: every crash point around a step, a restarted runner, a
+//! refused or failed step, idle reclamation, two forked children landing
+//! on one checkout, and a deleted session's teardown.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,7 +17,7 @@ use plakd_runner::remote_vcs::vcs_runner_extension;
 use plakd_runner::workspace::vcs_fixtures::git_repo;
 use plakous::runner::protocol::VersionTriple;
 use plakous::runner::{RunnerIdentity, RunnerOptions, RunnerService};
-use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFuture};
+use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
@@ -29,6 +31,7 @@ use crate::hosted::cloud::tree::{VcsCut, VcsHost};
 use crate::orchestration::protocol::{
     AdoptCandidateRequest, CandidateId, NodeStatus, WorkspaceIdRequest, WorkspaceStatus,
 };
+use crate::orchestration::tree::intents::{VcsStageIntent, VcsStageKind};
 
 const RUNNER: &str = "fixture";
 const MACHINE: &str = "fixture-machine";
@@ -37,10 +40,24 @@ fn version() -> VersionTriple {
     VersionTriple::current("vcs-test", "debug")
 }
 
+/// How the runner answers the next effect of one op instead of running it.
+#[derive(Clone, Copy, Debug)]
+enum Scripted {
+    /// Refused without running anything.
+    Refuse,
+    /// A backend error that does not prove the effect had none.
+    Fail,
+    /// An answer in no schema the tree reads.
+    Garbage,
+}
+
+type Script = Arc<Mutex<HashMap<String, Scripted>>>;
+
 /// The runner's VCS extension, recording each effect that actually runs.
 struct Counted {
     inner: Arc<dyn RunnerExtension>,
     effects: Arc<Mutex<Vec<String>>>,
+    script: Script,
 }
 
 impl RunnerExtension for Counted {
@@ -50,10 +67,20 @@ impl RunnerExtension for Counted {
 
     fn serve(&self, verb: RunnerVerb, payload: Value) -> ServeFuture {
         if matches!(verb, RunnerVerb::VcsEffect) {
-            self.effects
-                .lock()
-                .unwrap()
-                .push(payload["op"].as_str().unwrap_or_default().to_owned());
+            let op = payload["op"].as_str().unwrap_or_default().to_owned();
+            let answer = match self.script.lock().unwrap().remove(&op) {
+                Some(Scripted::Refuse) => Err(ServeFailure::Unsupported),
+                Some(Scripted::Fail) => Err(ServeFailure::Backend {
+                    error: json!("the disk filled mid-landing"),
+                    proven_no_effect: false,
+                }),
+                Some(Scripted::Garbage) => Ok(json!({"unexpected": true})),
+                None => {
+                    self.effects.lock().unwrap().push(op);
+                    return self.inner.serve(verb, payload);
+                }
+            };
+            return Box::pin(std::future::ready(answer));
         }
         self.inner.serve(verb, payload)
     }
@@ -65,11 +92,12 @@ struct Runner {
     service: RefCell<RunnerService>,
     repo: PathBuf,
     effects: Arc<Mutex<Vec<String>>>,
+    script: Script,
     nonce: Cell<u64>,
 }
 
 impl Runner {
-    fn service(repo: &Path, effects: &Arc<Mutex<Vec<String>>>) -> RunnerService {
+    fn service(repo: &Path, effects: &Arc<Mutex<Vec<String>>>, script: &Script) -> RunnerService {
         let scope =
             ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000d1a".parse().unwrap());
         RunnerService::with_options(
@@ -86,6 +114,7 @@ impl Runner {
                 extension: Some(Arc::new(Counted {
                     inner: vcs_runner_extension(Arc::new(|_| true), None),
                     effects: Arc::clone(effects),
+                    script: Arc::clone(script),
                 })),
                 ..RunnerOptions::default()
             },
@@ -94,11 +123,16 @@ impl Runner {
     }
 
     fn restart(&self) {
-        *self.service.borrow_mut() = Self::service(&self.repo, &self.effects);
+        *self.service.borrow_mut() = Self::service(&self.repo, &self.effects, &self.script);
     }
 
     fn effects(&self) -> Vec<String> {
         self.effects.lock().unwrap().clone()
+    }
+
+    /// The next `op` effect is answered as `scripted`, and does not run.
+    fn script(&self, op: &str, scripted: Scripted) {
+        self.script.lock().unwrap().insert(op.to_owned(), scripted);
     }
 }
 
@@ -202,17 +236,18 @@ impl RunnerHost for Opener {
 }
 
 /// One tree activation's runner host. An armed cut stops the run there,
-/// as a tree reset would.
+/// as a tree reset would; an offline host reaches no runner.
 struct Host {
     runner: Rc<Runner>,
     instance: String,
     now: Cell<i64>,
     cut: Cell<Option<VcsCut>>,
+    offline: Cell<bool>,
 }
 
 impl VcsHost for Host {
     fn route(&self, name: &str) -> Option<RunnerRoute> {
-        (name == RUNNER).then(|| RunnerRoute {
+        (name == RUNNER && !self.offline.get()).then(|| RunnerRoute {
             host: Rc::new(Opener(Rc::clone(&self.runner))),
             home: "fixture-home".into(),
             version: version(),
@@ -257,13 +292,15 @@ impl Fixture {
         let repo = git_repo();
         let path = repo.path().canonicalize().unwrap();
         let effects = Arc::new(Mutex::new(Vec::new()));
+        let script = Script::default();
         let fixture = Self {
             dir: dir.path().to_owned(),
             _dir: dir,
             runner: Rc::new(Runner {
-                service: RefCell::new(Runner::service(&path, &effects)),
+                service: RefCell::new(Runner::service(&path, &effects, &script)),
                 repo: path.clone(),
                 effects,
+                script,
                 nonce: Cell::new(0),
             }),
             repo: path,
@@ -316,6 +353,7 @@ impl Fixture {
             instance: format!("tree:{ID}:{}", tree.generation()),
             now: Cell::new(now),
             cut: Cell::new(None),
+            offline: Cell::new(false),
         }
     }
 
@@ -387,7 +425,7 @@ fn copy(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> (PathBuf, Worksp
 }
 
 /// Creates `agent`'s line, runs its first turn, which `edit` does in its
-/// copy, and ends it.
+/// copy, and ends it. Returns the node's status once its turn ended.
 fn run_child(
     fixture: &Fixture,
     tree: &TreeCoordinator<NativeDatabase>,
@@ -395,7 +433,7 @@ fn run_child(
     n: u8,
     edit: &str,
     now: i64,
-) {
+) -> NodeStatus {
     drain(tree, &fixture.dir, now);
     drain(tree, &fixture.dir, now);
     let command = rows(tree, |rows| {
@@ -434,7 +472,46 @@ fn run_child(
         ),
         now,
     );
-    assert_eq!(status(tree, agent), NodeStatus::Sealing);
+    status(tree, agent)
+}
+
+/// The bodies of the root's result mail, unread or riding a root wake.
+fn parent_mail(tree: &TreeCoordinator<NativeDatabase>) -> Vec<String> {
+    rows(tree, |rows| {
+        rows.hosted_mail_ids(ID)
+            .into_iter()
+            .chain(
+                rows.commands()
+                    .values()
+                    .flat_map(|command| command.message_ids.clone()),
+            )
+            .filter_map(|id| rows.mail(&id).map(|mail| mail.body.clone()))
+            .collect()
+    })
+}
+
+fn failure(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> Option<String> {
+    rows(tree, |rows| {
+        rows.attempt(agent)
+            .unwrap()
+            .failure
+            .as_ref()
+            .map(|failure| failure.kind.clone())
+    })
+}
+
+/// The candidate pins the launch checkout holds.
+fn pins(fixture: &Fixture) -> Vec<String> {
+    let listed = std::process::Command::new("git")
+        .args(["for-each-ref", "--format=%(refname)", "refs/plak/"])
+        .current_dir(&fixture.repo)
+        .output()
+        .unwrap();
+    String::from_utf8(listed.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn candidate(tree: &TreeCoordinator<NativeDatabase>, agent: &str) -> CandidateId {
@@ -479,24 +556,17 @@ fn two_forked_children_seal_and_only_one_lands() {
         let (one_path, state) = copy(&tree, &one);
         assert_eq!(state, WorkspaceStatus::Active);
         assert!(one_path.starts_with(&fixture.repo) && one_path.is_dir());
-        run_child(&fixture, &tree, &one, 1, "one\n", 100);
-        run_child(&fixture, &tree, &two, 2, "two\n", 100);
+        for (n, agent) in [(1, &one), (2, &two)] {
+            let edit = format!("{}\n", ["one", "two"][usize::from(n) - 1]);
+            let ended = run_child(&fixture, &tree, agent, n, &edit, 100);
+            assert_eq!(ended, NodeStatus::Sealing);
+        }
         settle_stages(&tree, &host).await;
         assert_eq!(status(&tree, &one), NodeStatus::Failed);
         let (first, second) = (candidate(&tree, &one), candidate(&tree, &two));
         // The parent's result mail names each candidate, whether it is
         // still unread or already rides a root wake.
-        let bodies = rows(&tree, |rows| {
-            rows.hosted_mail_ids(ID)
-                .into_iter()
-                .chain(
-                    rows.commands()
-                        .values()
-                        .flat_map(|command| command.message_ids.clone()),
-                )
-                .filter_map(|id| rows.mail(&id).map(|mail| mail.body.clone()))
-                .collect::<Vec<_>>()
-        });
+        let bodies = parent_mail(&tree);
         for sealed in [&first, &second] {
             assert!(
                 bodies.iter().any(|body| body.contains(sealed.as_str())),
@@ -624,9 +694,14 @@ fn a_restarted_runner_reruns_a_seal_and_faults_an_adopt() {
         assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopting);
         assert_eq!(fixture.runner.effects(), ["mint", "seal"], "no adopt ran");
         assert_eq!(seed(&fixture), "seed\n");
-        // Another adopt from the copy waits for the operator.
-        let again = fixture.call(&tree, "adopt-again", adopt(&sealed));
-        assert_eq!(again["code"], "live_work", "{again}");
+        // The adopter, having inspected its checkout, adopts again.
+        fixture.call(&tree, "adopt-again", adopt(&sealed));
+        settle_stages(&tree, &host).await;
+        let landed = fixture.call(&tree, "adopt-again", adopt(&sealed));
+        assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
+        assert_eq!(seed(&fixture), "one\n");
+        assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopted);
+        assert_eq!(fixture.runner.effects(), ["mint", "seal", "adopt"]);
     });
 }
 
@@ -775,4 +850,283 @@ fn a_parked_reply_travels_as_its_value_and_a_wait_as_a_wait() {
         serde_json::from_value::<LineControl>(encoded).unwrap(),
         wait
     );
+}
+
+/// A runner that refuses a step will refuse it again: the stage settles in
+/// the run that sent it. A refused seal reports its child with
+/// `seal_failed`; a refused adopt leaves the copy as it was.
+#[test]
+fn a_refused_step_settles_in_the_run_that_sent_it() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let one = fixture.fork(&tree, "one");
+        let two = fixture.fork(&tree, "two");
+        settle_stages(&tree, &host).await;
+
+        fixture.runner.script("seal", Scripted::Refuse);
+        run_child(&fixture, &tree, &one, 1, "one\n", 100);
+        tree.run_vcs(&host).await.unwrap();
+        assert_eq!(open_stages(&tree), [] as [String; 0]);
+        assert_eq!(status(&tree, &one), NodeStatus::Failed);
+        assert_eq!(failure(&tree, &one).as_deref(), Some("seal_failed"));
+        assert!(
+            parent_mail(&tree)
+                .iter()
+                .any(|body| body.contains(&one) && body.contains("seal_failed")),
+            "the child reports"
+        );
+
+        run_child(&fixture, &tree, &two, 2, "two\n", 100);
+        settle_stages(&tree, &host).await;
+        let sealed = candidate(&tree, &two);
+        fixture.runner.script("adopt", Scripted::Refuse);
+        fixture.call(&tree, "adopt", adopt(&sealed));
+        tree.run_vcs(&host).await.unwrap();
+        assert_eq!(open_stages(&tree), [] as [String; 0]);
+        let refused = fixture.call(&tree, "adopt", adopt(&sealed));
+        assert_eq!(refused["result"]["outcome"], "refused", "{refused}");
+        assert_eq!(copy(&tree, &two).1, WorkspaceStatus::Active);
+        assert_eq!(seed(&fixture), "seed\n");
+        assert_eq!(fixture.runner.effects(), ["mint", "mint", "seal"]);
+    });
+}
+
+/// An adopt the runner failed without proving it inert, or answered in no
+/// schema, may have landed in part: it faults, and its adopter's retry
+/// lands it once.
+#[test]
+fn an_unproven_adopt_failure_faults_and_its_adopter_retries() {
+    for scripted in [Scripted::Fail, Scripted::Garbage] {
+        local(async move {
+            let (fixture, tree) = Fixture::new();
+            let host = fixture.host(&tree, 100);
+            let child = fixture.fork(&tree, "one");
+            settle_stages(&tree, &host).await;
+            run_child(&fixture, &tree, &child, 1, "one\n", 100);
+            settle_stages(&tree, &host).await;
+            let sealed = candidate(&tree, &child);
+            fixture.runner.script("adopt", scripted);
+            fixture.call(&tree, "adopt", adopt(&sealed));
+            settle_stages(&tree, &host).await;
+            let faulted = fixture.call(&tree, "adopt", adopt(&sealed));
+            assert_eq!(
+                faulted["result"]["outcome"], "recovery_required",
+                "{scripted:?}: {faulted}"
+            );
+            assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopting);
+
+            fixture.call(&tree, "retry", adopt(&sealed));
+            settle_stages(&tree, &host).await;
+            let landed = fixture.call(&tree, "retry", adopt(&sealed));
+            assert_eq!(
+                landed["result"]["outcome"], "adopted",
+                "{scripted:?}: {landed}"
+            );
+            assert_eq!(seed(&fixture), "one\n");
+            assert_eq!(copy(&tree, &child).1, WorkspaceStatus::Adopted);
+            assert_eq!(fixture.runner.effects(), ["mint", "seal", "adopt"]);
+        });
+    }
+}
+
+/// Interrupting a child whose turn already ended leaves its seal to record
+/// the candidate and report it.
+#[test]
+fn interrupting_a_sealing_child_keeps_its_result() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let child = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        assert_eq!(
+            run_child(&fixture, &tree, &child, 1, "one\n", 100),
+            NodeStatus::Sealing
+        );
+        fixture.call(
+            &tree,
+            "interrupt",
+            TopologyTool::InterruptAgent(AttemptScopedRequest {
+                agent_id: child.clone(),
+                expected_attempt_id: None,
+            }),
+        );
+        assert_eq!(status(&tree, &child), NodeStatus::Sealing);
+        settle_stages(&tree, &host).await;
+        assert_eq!(status(&tree, &child), NodeStatus::Failed);
+        let sealed = candidate(&tree, &child);
+        assert!(
+            parent_mail(&tree)
+                .iter()
+                .any(|body| body.contains(sealed.as_str())),
+            "the result names its candidate"
+        );
+    });
+}
+
+/// An adopt landing on the checkout of an adopter that works in its own
+/// copy holds that copy: it is neither sealed, discarded nor reclaimed
+/// until the adopt settles.
+#[test]
+fn an_adopt_landing_in_its_adopters_copy_holds_that_copy() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let child = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        let workspace = format!("ws-{child}");
+        let landing = |tree: &TreeCoordinator<NativeDatabase>| {
+            tree.store
+                .update_with(|_, rows| {
+                    let intent =
+                        VcsStageIntent::new(VcsStageKind::Adopt, &child, RUNNER, json!({}));
+                    Ok(rows.record_vcs_stage(&intent).unwrap())
+                })
+                .unwrap()
+        };
+        let open = landing(&tree);
+        assert_eq!(
+            run_child(&fixture, &tree, &child, 1, "one\n", 100),
+            NodeStatus::Sealing
+        );
+        assert_eq!(open_stages(&tree).len(), 1, "no seal opens mid-landing");
+        tree.store
+            .update_with(|_, rows| {
+                rows.remove_vcs_stage(&open);
+                Ok(())
+            })
+            .unwrap();
+        drop(tree);
+        let (tree, host) = fixture.reopen(host.now.get());
+        settle_stages(&tree, &host).await;
+        assert_eq!(status(&tree, &child), NodeStatus::Failed);
+        candidate(&tree, &child);
+
+        landing(&tree);
+        let discard = fixture.call(&tree, "discard", discard(&workspace));
+        assert_eq!(discard["code"], "live_work", "{discard}");
+        assert_eq!(rows(&tree, |rows| rows.reclaim_due(&workspace)), None);
+    });
+}
+
+/// A child that ends in its own copy on a tree with no runner reports at
+/// once, its work left in the copy.
+#[test]
+fn a_seal_with_no_runner_reports_the_child() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let child = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        tree.store
+            .update_with(|tx, _| {
+                // A session's runner never changes, so the row is edited.
+                tx.run("UPDATE sessions SET runner_display=NULL", &[])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            run_child(&fixture, &tree, &child, 1, "one\n", 100),
+            NodeStatus::Failed
+        );
+        assert_eq!(failure(&tree, &child).as_deref(), Some("seal_failed"));
+        assert!(parent_mail(&tree).iter().any(|body| body.contains(&child)));
+        assert_eq!(open_stages(&tree), [] as [String; 0]);
+    });
+}
+
+/// Deleting a session removes every copy and candidate pin its tree holds
+/// on the runner, adopted or not, before the tree lets its lines go.
+#[test]
+fn deleting_a_session_removes_its_copies_and_pins() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let one = fixture.fork(&tree, "one");
+        let two = fixture.fork(&tree, "two");
+        settle_stages(&tree, &host).await;
+        run_child(&fixture, &tree, &one, 1, "one\n", 100);
+        run_child(&fixture, &tree, &two, 2, "two\n", 100);
+        settle_stages(&tree, &host).await;
+        let first = candidate(&tree, &one);
+        fixture.call(&tree, "adopt", adopt(&first));
+        settle_stages(&tree, &host).await;
+        let paths = [copy(&tree, &one).0, copy(&tree, &two).0];
+        assert!(paths.iter().all(|path| path.is_dir()));
+        let pinned = pins(&fixture);
+        for sealed in [&first, &candidate(&tree, &two)] {
+            assert!(
+                pinned
+                    .iter()
+                    .any(|name| name.ends_with(&format!("/candidates/{sealed}"))),
+                "{pinned:?}"
+            );
+        }
+
+        // Home committed the deletion: the first ask opens the teardown.
+        host.now.set(300);
+        drain(&tree, &fixture.dir, 300);
+        assert_eq!(tree.lines_after_close(300).unwrap(), None);
+        let mut lines = None;
+        for _ in 0..4 {
+            settle_stages(&tree, &host).await;
+            drain(&tree, &fixture.dir, host.now.get());
+            lines = tree.lines_after_close(host.now.get()).unwrap();
+            if lines.is_some() {
+                break;
+            }
+        }
+        assert!(
+            lines.is_some_and(|lines| !lines.is_empty()),
+            "{:?}",
+            open_stages(&tree)
+        );
+        assert!(paths.iter().all(|path| !path.exists()), "{paths:?}");
+        assert_eq!(pins(&fixture), [] as [String; 0]);
+        let effects = fixture.runner.effects();
+        for (op, count) in [("unmint", 2), ("unpin", 2)] {
+            assert_eq!(
+                effects.iter().filter(|effect| *effect == op).count(),
+                count,
+                "{op}: {effects:?}"
+            );
+        }
+    });
+}
+
+/// A deleted session whose runner never answers again still lets its
+/// tree go, after a bounded wait well inside the teardown window.
+#[test]
+fn deleting_a_session_whose_runner_is_gone_still_finishes() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let child = fixture.fork(&tree, "one");
+        settle_stages(&tree, &host).await;
+        run_child(&fixture, &tree, &child, 1, "one\n", 100);
+        settle_stages(&tree, &host).await;
+        host.now.set(300);
+        // The root's wake on its child's result is still queued; the
+        // deletion is committed, so the tree's teardown runs regardless.
+        drain(&tree, &fixture.dir, 300);
+        host.offline.set(true);
+        let mut freed = None;
+        for _ in 0..10 {
+            freed = tree.lines_after_close(host.now.get()).unwrap();
+            if freed.is_some() {
+                break;
+            }
+            tree.run_vcs(&host).await.unwrap();
+            host.now.set(host.now.get() + 60_000);
+        }
+        assert!(freed.is_some(), "stages: {:?}", open_stages(&tree));
+        assert!(host.now.get() < 300 + 600_000, "bounded by retries");
+        assert_eq!(open_stages(&tree), [] as [String; 0]);
+        assert!(
+            copy(&tree, &child).0.is_dir(),
+            "the runner was never reached"
+        );
+        assert_eq!(fixture.runner.effects(), ["mint", "seal"]);
+    });
 }

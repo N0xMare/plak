@@ -28,7 +28,7 @@ function contentOf(files) {
 /** The fake runner, also answering a tree's `vcs.read` and `vcs.effect`. */
 export class FakeVcsRunner extends FakeRunner {
     #vcs = { fs: new Map([[WORK, { "SEED.txt": "seed\n" }]]), commits: new Map(), journal: new Map(),
-        effects: [], reads: [], drop: null };
+        effects: [], reads: [], drop: null, hold: null, held: null };
 
     #snapshot(files) {
         const content = contentOf(files);
@@ -130,7 +130,24 @@ export class FakeVcsRunner extends FakeRunner {
             vcs.drop = null;
             return drop();
         }
+        // Ran, and the answer waits for `release`, as a long landing does.
+        if (vcs.hold === call.op) {
+            vcs.hold = null;
+            vcs.held = () => send({ kind: "result", request_id: id, payload });
+            return;
+        }
         send({ kind: "result", request_id: id, payload });
+    }
+
+    /** The next `op` step runs and its answer is held until `release`. */
+    holdNext(op) {
+        this.#vcs.hold = op;
+    }
+
+    release() {
+        const held = this.#vcs.held;
+        this.#vcs.held = null;
+        held?.();
     }
 
     vcsAck(requestId, instance) {
@@ -186,6 +203,10 @@ export class VcsLine extends DurableObject {
                 return result;
             });
         });
+    }
+
+    forget() {
+        return { kind: "forgotten" };
     }
 
     commands() {
@@ -332,7 +353,18 @@ export const vcs = {
         check(report.work["SEED.txt"] === "seed\n", "nothing lands before an adopt", report);
 
         // The parent lands c1's candidate; c2's then conflicts cleanly.
+        // The runner sits on c1's landing, and the Tree's alarm does not
+        // wait on it: its deliveries keep flowing meanwhile.
         const candidate = async id => "cand-" + (await node(id)).attempt_id;
+        await fake.holdNext("adopt");
+        const parked = await rootCall("adopt-c1", "adopt_candidate", { candidate_id: await candidate("c1") });
+        check(parked.kind === "pending", "the adopt parks", parked);
+        await until("c1's landing sent", async () =>
+            (await fake.vcsReport()).effects.some(effect => effect.op === "adopt"));
+        const stalled = await Promise.race([
+            tree().tick().then(() => false), scheduler.wait(5_000).then(() => true)]);
+        check(!stalled, "the alarm returns while a runner step is outstanding");
+        await fake.release();
         const first = await settled("adopt-c1", "adopt_candidate", { candidate_id: await candidate("c1") });
         check(first.result?.outcome === "adopted" && first.result.files[0] === "M SEED.txt", "c1 adopted", first);
         check((await fake.vcsReport()).work["SEED.txt"] === "one\n", "the adopt landed c1's edit");
@@ -355,5 +387,16 @@ export const vcs = {
         check(JSON.stringify(counts) === JSON.stringify({ mint: 2, seal: 2, adopt: 2, unmint: 1, unpin: 1 }),
             "one effect per stage", report);
         check(report.reads.filter(read => read === "path_exists").length === 2, "each adopt probes its target", report);
+
+        // Deleting the session takes c1's copy and its candidate's pin off
+        // the runner before the Tree erases itself.
+        const c1Path = (await node("c1")).path;
+        check((await tree().forget()).kind === "forgetting", "the tree forgets");
+        await until("the tree erased", async () => (await tree().admission()).kind === "forgotten");
+        report = await fake.vcsReport();
+        check(!report.paths.includes(c1Path) && report.work["SEED.txt"] === "one\n",
+            "only the copy is removed", report);
+        const removals = report.effects.filter(effect => effect.op === "unmint" || effect.op === "unpin");
+        check(removals.length === 4, "the copy and pin left are removed once", report);
     },
 };

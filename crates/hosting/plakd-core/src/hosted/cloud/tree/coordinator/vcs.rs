@@ -54,6 +54,12 @@ const MAX_BACKOFF_MS: i64 = 300_000;
 const STEPS_PER_WAKE: usize = 4;
 /// Timer key prefix of a copy's idle reclamation check.
 const RECLAIM: &str = "reclaim:";
+/// Consecutive unreachable attempts after which a deleted session's tree
+/// stops waiting on its runner, about a minute of backoff.
+const TEARDOWN_RETRIES: u32 = 5;
+/// How long after its session is deleted a tree waits on its runner at
+/// most, for a runner that is reachable but never finishes.
+const TEARDOWN_WINDOW_MS: i64 = 600_000;
 
 /// Where a run stops early, for tests that crash the tree at each point.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,30 +161,56 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// Opens what the committed tree now owes its runner: the seal of each
     /// child whose attempt just ended in its own copy, and the reclamation
-    /// check of each idle copy, at its due time.
+    /// check of each idle copy, at its due time. A deleted session's tree
+    /// owes only the removal of its copies and pins.
     pub(super) fn settle_vcs(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         now: i64,
     ) -> Result<()> {
+        let teardown = tree.teardown_since().is_some();
         let sealing: Vec<String> = tree
             .nodes()
             .keys()
-            .filter(|id| tree.seal_needed(id))
+            .filter(|id| !teardown && tree.seal_needed(id))
             .cloned()
             .collect();
-        if !sealing.is_empty() || !tree.reclaimable().is_empty() {
-            let Some(runner) = Self::runner_name(tx, tree)? else {
-                return Ok(());
+        if sealing.is_empty() && !teardown && tree.reclaimable().is_empty() {
+            return Ok(());
+        }
+        let runner = Self::runner_name(tx, tree)?;
+        let mut unsealed = false;
+        for agent in sealing {
+            let Some(intent) = tree
+                .hosted_begin_seal(&agent, runner.as_deref().unwrap_or_default(), false)
+                .map_err(topology_error)?
+            else {
+                continue;
             };
-            for agent in sealing {
-                if let Some(intent) = tree
-                    .hosted_begin_seal(&agent, &runner, false)
-                    .map_err(topology_error)?
-                {
-                    self.begin_stage(tx, tree, &intent, now)?;
-                }
+            if runner.is_some() {
+                self.begin_stage(tx, tree, &intent, now)?;
+            } else {
+                // Nothing can seal the copy: the child reports now, its
+                // work left in the copy.
+                let error = VcsError::mint_unavailable("this tree has no runner to seal on");
+                tree.hosted_finish_seal(&intent, Err(error), now.max(0).unsigned_abs());
+                unsealed = true;
+            }
+        }
+        if unsealed {
+            self.settle_waits(tx, tree, now)?;
+            self.wake_root(tx, tree, now)?;
+        }
+        let Some(runner) = runner else {
+            return Ok(());
+        };
+        if teardown {
+            for intent in tree
+                .hosted_teardown_stages(&runner)
+                .map_err(topology_error)?
+            {
+                self.begin_stage(tx, tree, &intent, now)?;
             }
         }
         for (workspace, due) in tree.reclaimable() {
@@ -332,12 +364,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         // A probe is asked once, before the stage's first send: its answer
         // may settle the stage with nothing sent.
         if let (Some(probe), None, 0) = (&intent.probe, &intent.dispatched, intent.step) {
-            let Ok(RunnerFrame::Result { payload, .. }) = self.read(link, runner, probe).await
-            else {
-                self.unreachable(id, host)?;
-                return Ok(false);
+            let refusal = match self.read(link, runner, probe).await {
+                Ok(RunnerFrame::Result { payload, .. }) => probe_refusal(intent.stage, payload),
+                // Nothing ran, and asking again is refused again.
+                Ok(RunnerFrame::Refused { refusal, .. }) => Some(Ran::Refused(format!(
+                    "the runner refused the probe: {refusal:?}"
+                ))),
+                _ => {
+                    self.unreachable(id, host)?;
+                    return Ok(false);
+                }
             };
-            if let Some(refusal) = probe_refusal(intent.stage, payload) {
+            if let Some(refusal) = refusal {
                 self.settle(id, intent, refusal, host)?;
                 return Ok(false);
             }
@@ -427,9 +465,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let _ = link.send(&HostFrame::Ack { request_id });
                 Ok(false)
             }
+            // An adopt the runner did not prove inert may have landed in
+            // part.
+            RunnerFrame::Error { error, .. }
+                if intent.stage == VcsStageKind::Adopt && !error.proven_no_effect =>
+            {
+                let reason = format!("the landing failed: {}", error.error);
+                self.fault(id, &intent, &reason, host)?;
+                let _ = link.send(&HostFrame::Ack { request_id });
+                Ok(false)
+            }
             RunnerFrame::Error { error, .. } => {
                 self.settle(id, &intent, Ran::Refused(error.error.to_string()), host)?;
                 let _ = link.send(&HostFrame::Ack { request_id });
+                Ok(false)
+            }
+            // Asking again is refused again. A refused replay says nothing
+            // about the adopt's earlier send.
+            RunnerFrame::Refused { refusal, .. } => {
+                let reason = format!("the runner refused the step: {refusal:?}");
+                if intent.stage == VcsStageKind::Adopt && replay.is_some() {
+                    self.fault(id, &intent, &reason, host)?;
+                } else {
+                    self.settle(id, &intent, Ran::Refused(reason), host)?;
+                }
                 Ok(false)
             }
             RunnerFrame::InProgress { .. } => {
@@ -446,7 +505,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             | RunnerFrame::Expired { .. } => match stage_outcome(&intent) {
                 StageOutcome::Rerun => self.next_step(id, host),
                 StageOutcome::Fault => {
-                    self.fault(id, &intent, host)?;
+                    let reason = "the runner can no longer tell whether it ran";
+                    self.fault(id, &intent, reason, host)?;
                     Ok(false)
                 }
             },
@@ -497,8 +557,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     }
 
     /// Settles an adopt whose outcome cannot be learned: its copy stays
-    /// `adopting` for the operator, and the adopter is told.
-    fn fault(&self, id: &str, intent: &VcsStageIntent, host: &dyn VcsHost) -> Result<()> {
+    /// `adopting` until its adopter, having inspected its checkout,
+    /// adopts again, and the adopter is told.
+    fn fault(
+        &self,
+        id: &str,
+        intent: &VcsStageIntent,
+        reason: &str,
+        host: &dyn VcsHost,
+    ) -> Result<()> {
         let now = host.now_ms();
         self.store.update_with(|tx, tree| {
             if tree.vcs_stage(id).is_none() {
@@ -506,8 +573,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             tree.remove_vcs_stage(id);
             self.disarm(tx, id)?;
-            let reply = tree.adopt_fault(intent, "the runner can no longer tell whether it ran");
-            self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)
+            let reply = tree.adopt_fault(intent, reason);
+            self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
+            self.settle_vcs(tx, tree, now)
         })
     }
 
@@ -520,104 +588,156 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         host: &dyn VcsHost,
     ) -> Result<()> {
         let now = host.now_ms();
+        self.store
+            .update_with(|tx, tree| self.record(tx, tree, id, intent, ran, now))
+    }
+
+    /// Removes what a deleted session's tree holds on its runner: opens
+    /// its teardown stages, which `run_vcs` runs, and answers whether none
+    /// is left. Once the runner was unreachable `TEARDOWN_RETRIES` times in
+    /// a row, or `TEARDOWN_WINDOW_MS` after the deletion, every open stage
+    /// is settled refused, so a runner gone for good never holds the tree.
+    pub(super) fn teardown(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        now: i64,
+    ) -> Result<bool> {
+        let since = tree.begin_teardown(now);
+        self.settle_vcs(tx, tree, now)?;
+        let mut abandon = now >= since.saturating_add(TEARDOWN_WINDOW_MS);
+        // Each copy and pin is tried once, so abandoning the stages that
+        // open others (a removed copy's pins) ends.
+        loop {
+            let stages = tree.vcs_stages();
+            if stages.is_empty() {
+                return Ok(true);
+            }
+            abandon |= stages
+                .iter()
+                .any(|(_, intent)| intent.retries >= TEARDOWN_RETRIES);
+            if !abandon {
+                return Ok(false);
+            }
+            for (id, intent) in stages {
+                let ran = Ran::Refused("the session was deleted before its runner answered".into());
+                self.record(tx, tree, &id, &intent, ran, now)?;
+            }
+        }
+    }
+
+    /// Records stage `id`'s answer and what it finishes.
+    fn record(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        id: &str,
+        intent: &VcsStageIntent,
+        ran: Ran,
+        now: i64,
+    ) -> Result<()> {
         let clock = now.max(0).unsigned_abs();
-        self.store.update_with(|tx, tree| {
-            if tree.vcs_stage(id).is_none() {
-                return Ok(());
+        if tree.vcs_stage(id).is_none() {
+            return Ok(());
+        }
+        tree.remove_vcs_stage(id);
+        self.disarm(tx, id)?;
+        let runner = intent.runner.as_str();
+        let agent = intent.agent_id.as_str();
+        let workspace = intent.workspace_id.clone().unwrap_or_default();
+        match intent.stage {
+            VcsStageKind::Mint => {
+                match tree.hosted_finish_mint(agent, decode::<MintedCopy>(ran), clock) {
+                    // A deleted session's tree creates no line; its
+                    // teardown removes the copy.
+                    MintSettled::Created if tree.teardown_since().is_some() => {}
+                    MintSettled::Created => self.enqueue_create(tx, tree, agent, now)?,
+                    MintSettled::Failed => {
+                        self.settle_waits(tx, tree, now)?;
+                        self.wake_root(tx, tree, now)?;
+                    }
+                    MintSettled::Orphaned => {
+                        let unmint = tree
+                            .unmint_stage(&workspace, runner)
+                            .map_err(topology_error)?;
+                        self.begin_stage(tx, tree, &unmint, now)?;
+                    }
+                    MintSettled::Ignored => {}
+                }
             }
-            tree.remove_vcs_stage(id);
-            self.disarm(tx, id)?;
-            let runner = intent.runner.as_str();
-            let agent = intent.agent_id.as_str();
-            let workspace = intent.workspace_id.clone().unwrap_or_default();
-            match intent.stage {
-                VcsStageKind::Mint => {
-                    match tree.hosted_finish_mint(agent, decode::<MintedCopy>(ran), clock) {
-                        MintSettled::Created => self.enqueue_create(tx, tree, agent, now)?,
-                        MintSettled::Failed => {
-                            self.settle_waits(tx, tree, now)?;
-                            self.wake_root(tx, tree, now)?;
-                        }
-                        MintSettled::Orphaned => {
-                            let unmint = tree
-                                .unmint_stage(&workspace, runner)
-                                .map_err(topology_error)?;
-                            self.begin_stage(tx, tree, &unmint, now)?;
-                        }
-                        MintSettled::Ignored => {}
-                    }
-                }
-                VcsStageKind::Seal => {
-                    let settled =
-                        tree.hosted_finish_seal(intent, decode::<VcsSnapshot>(ran), clock);
-                    if let Some(candidate) = &settled.unpin {
-                        let unpin = tree
-                            .unpin_stage(candidate, &workspace, agent, runner)
-                            .map_err(topology_error)?;
-                        self.begin_stage(tx, tree, &unpin, now)?;
-                    }
-                    if settled.reclaim {
-                        let reclaim = tree
-                            .hosted_reclaim_stage(&workspace, runner)
-                            .map_err(topology_error)?;
-                        self.begin_stage(tx, tree, &reclaim, now)?;
-                    }
-                    self.settle_waits(tx, tree, now)?;
-                    self.wake_root(tx, tree, now)?;
-                }
-                VcsStageKind::Adopt => {
-                    let landed = match ran {
-                        Ran::Payload(payload) => serde_json::from_value::<
-                            std::result::Result<
-                                std::result::Result<AdoptLanding, AdoptFailure>,
-                                VcsError,
-                            >,
-                        >(payload)
-                        .unwrap_or_else(|_| {
-                            Err(VcsError::mint_unavailable("the runner's answer is malformed"))
-                        })
-                        .unwrap_or_else(|error| Err(AdoptFailure::Unavailable(error.detail))),
-                        Ran::Refused(reason) => Err(AdoptFailure::Unavailable(reason)),
-                    };
-                    let reply = tree.hosted_finish_adopt(intent, landed);
-                    self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
-                }
-                VcsStageKind::Unmint => {
-                    let removed = decode::<()>(ran);
-                    let refused = removed.as_ref().err().map(ToString::to_string);
-                    let unpins = tree
-                        .hosted_finish_unmint(&workspace, removed, runner)
+            VcsStageKind::Seal => {
+                let settled = tree.hosted_finish_seal(intent, decode::<VcsSnapshot>(ran), clock);
+                if let Some(candidate) = &settled.unpin {
+                    let unpin = tree
+                        .unpin_stage(candidate, &workspace, agent, runner)
                         .map_err(topology_error)?;
-                    for unpin in &unpins {
-                        self.begin_stage(tx, tree, unpin, now)?;
-                    }
-                    let reply = match refused {
-                        None => json!({
-                            "workspace_id": workspace,
-                            "status": "discarded",
-                            "discarded_candidates": unpins
-                                .iter()
-                                .filter_map(|unpin| unpin.candidate_id.clone())
-                                .collect::<Vec<_>>(),
-                        }),
-                        Some(reason) => json!({
-                            "workspace_id": workspace,
-                            "status": "discarding",
-                            "error": {
-                                "code": TopologyErrorCode::WorkspaceRecoveryRequired,
-                                "message": format!("the copy could not be removed; discard it again to retry: {reason}"),
-                            },
-                        }),
-                    };
-                    self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
+                    self.begin_stage(tx, tree, &unpin, now)?;
                 }
-                VcsStageKind::Unpin => tree.hosted_finish_unpin(intent),
-                VcsStageKind::Reclaim => {
-                    tree.hosted_finish_reclaim(&workspace, decode::<()>(ran));
+                if settled.reclaim {
+                    let reclaim = tree
+                        .hosted_reclaim_stage(&workspace, runner)
+                        .map_err(topology_error)?;
+                    self.begin_stage(tx, tree, &reclaim, now)?;
                 }
+                self.settle_waits(tx, tree, now)?;
+                self.wake_root(tx, tree, now)?;
             }
-            self.settle_vcs(tx, tree, now)
-        })
+            VcsStageKind::Adopt => {
+                let landed = match ran {
+                    Ran::Payload(payload) => serde_json::from_value::<
+                        std::result::Result<
+                            std::result::Result<AdoptLanding, AdoptFailure>,
+                            VcsError,
+                        >,
+                    >(payload)
+                    .map(|landed| {
+                        landed.unwrap_or_else(|error| Err(AdoptFailure::Unavailable(error.detail)))
+                    }),
+                    Ran::Refused(reason) => Ok(Err(AdoptFailure::Unavailable(reason))),
+                };
+                let reply = match landed {
+                    Ok(landed) => tree.hosted_finish_adopt(intent, landed),
+                    // An answer that cannot be read proves nothing about
+                    // the adopter's checkout.
+                    Err(_) => tree.adopt_fault(intent, "the runner's answer is malformed"),
+                };
+                self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
+            }
+            VcsStageKind::Unmint => {
+                let removed = decode::<()>(ran);
+                let refused = removed.as_ref().err().map(ToString::to_string);
+                let unpins = tree
+                    .hosted_finish_unmint(&workspace, removed, runner)
+                    .map_err(topology_error)?;
+                for unpin in &unpins {
+                    self.begin_stage(tx, tree, unpin, now)?;
+                }
+                let reply = match refused {
+                    None => json!({
+                        "workspace_id": workspace,
+                        "status": "discarded",
+                        "discarded_candidates": unpins
+                            .iter()
+                            .filter_map(|unpin| unpin.candidate_id.clone())
+                            .collect::<Vec<_>>(),
+                    }),
+                    Some(reason) => json!({
+                        "workspace_id": workspace,
+                        "status": "discarding",
+                        "error": {
+                            "code": TopologyErrorCode::WorkspaceRecoveryRequired,
+                            "message": format!("the copy could not be removed; discard it again to retry: {reason}"),
+                        },
+                    }),
+                };
+                self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
+            }
+            VcsStageKind::Unpin => tree.hosted_finish_unpin(intent),
+            VcsStageKind::Reclaim => {
+                tree.hosted_finish_reclaim(&workspace, decode::<()>(ran));
+            }
+        }
+        self.settle_vcs(tx, tree, now)
     }
 
     /// Completes a parked topology call with `reply`: its receipt records

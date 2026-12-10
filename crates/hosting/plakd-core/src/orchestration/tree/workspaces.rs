@@ -19,6 +19,11 @@ use crate::orchestration::protocol::WorkspaceIdRequest;
 /// The operation kind that marks a copy retained against reclamation.
 pub(crate) const VCS_RETAINED: &str = "vcs_retained";
 
+/// The operation kind, and its one row, that marks a deleted session's
+/// tree as removing what it holds on its runner.
+const VCS_TEARDOWN: &str = "vcs_teardown";
+const TEARDOWN_ID: &str = "plak:vcs_teardown";
+
 /// What a recorded mint answer did to its node.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum MintSettled {
@@ -363,13 +368,14 @@ impl ProductAgentTree {
     /// Records a discard's unmint answer. A removed copy is `discarded`,
     /// and the unpin stages of its relinquished candidates are returned. A
     /// failed removal leaves the row `discarding`; a later discard retries.
+    /// A deleted session's tree tries each copy once.
     pub(crate) fn hosted_finish_unmint(
         &mut self,
         workspace_id: &str,
         removed: Result<(), VcsError>,
         runner: &str,
     ) -> Result<Vec<VcsStageIntent>, TopologyError> {
-        if removed.is_err() {
+        if removed.is_err() && self.teardown_since().is_none() {
             return Ok(Vec::new());
         }
         if let Some(row) = self.workspaces.get_mut(workspace_id) {
@@ -389,17 +395,18 @@ impl ProductAgentTree {
             .collect()
     }
 
-    /// Records a relinquished candidate's unpin: its record goes too.
+    /// Records a relinquished candidate's unpin: its record goes too. A
+    /// deleted session's tree drops every candidate it unpinned.
     pub(crate) fn hosted_finish_unpin(&mut self, intent: &VcsStageIntent) {
         if let Some(candidate) = &intent.candidate_id
-            && self
-                .candidates
-                .get(candidate)
-                .is_some_and(|row| row.adopted_by.is_none())
-            && self
-                .workspaces
-                .get(&self.candidates[candidate].workspace_id)
-                .is_some_and(|row| row.status == WorkspaceStatus::Discarded)
+            && self.candidates.get(candidate).is_some_and(|row| {
+                self.teardown_since().is_some()
+                    || (row.adopted_by.is_none()
+                        && self
+                            .workspaces
+                            .get(&row.workspace_id)
+                            .is_some_and(|row| row.status == WorkspaceStatus::Discarded))
+            })
         {
             self.candidates.remove(candidate);
             self.bump();
@@ -524,6 +531,104 @@ impl ProductAgentTree {
             }
             Err(error) => self.retain_copy(workspace_id, &error.detail),
         }
+    }
+
+    /// When this tree's deleted session began removing its runner copies
+    /// and pins, if it did.
+    #[must_use]
+    pub fn teardown_since(&self) -> Option<i64> {
+        let row = self.operations.get(TEARDOWN_ID)?;
+        serde_json::from_str::<serde_json::Value>(&row.canonical_request).ok()?["since"].as_i64()
+    }
+
+    /// Marks this tree's session deleted at `now`, once, and returns when
+    /// it was.
+    pub(crate) fn begin_teardown(&mut self, now: i64) -> i64 {
+        if let Some(since) = self.teardown_since() {
+            return since;
+        }
+        let canonical = serde_json::json!({ "since": now }).to_string();
+        self.operations.insert(
+            TEARDOWN_ID.to_owned(),
+            super::OperationRecord {
+                operation_id: TEARDOWN_ID.to_owned(),
+                caller_agent_id: self.root_agent_id.clone(),
+                tool_name: VCS_TEARDOWN.to_owned(),
+                request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
+                canonical_request: canonical,
+                fold: None,
+                terminal_code: None,
+                terminal_response: None,
+            },
+        );
+        self.bump();
+        now
+    }
+
+    /// The stages that remove what a deleted session's tree still holds on
+    /// its runner: each copy not yet removed with nothing in flight on it,
+    /// and the pin of each candidate whose copy is gone. Each copy and pin
+    /// is tried once, so a runner that refuses them still lets the tree go.
+    pub(crate) fn hosted_teardown_stages(
+        &mut self,
+        runner: &str,
+    ) -> Result<Vec<VcsStageIntent>, TopologyError> {
+        let copies: Vec<String> = self
+            .workspaces
+            .values()
+            .filter(|row| {
+                row.mode == WorkspaceMode::Fork
+                    && matches!(
+                        row.status,
+                        WorkspaceStatus::Active
+                            | WorkspaceStatus::Adopted
+                            | WorkspaceStatus::Adopting
+                            | WorkspaceStatus::Discarding
+                    )
+                    && !self.workspace_stage_open(&row.workspace_id)
+            })
+            .map(|row| row.workspace_id.clone())
+            .collect();
+        let mut stages = Vec::new();
+        for id in copies {
+            stages.push(self.unmint_stage(&id, runner)?);
+            if let Some(row) = self.workspaces.get_mut(&id) {
+                row.status = WorkspaceStatus::Discarding;
+                row.adopter_agent_id = None;
+            }
+        }
+        let pins: Vec<_> = self
+            .candidates
+            .values()
+            .filter(|candidate| {
+                self.workspaces
+                    .get(&candidate.workspace_id)
+                    .is_none_or(|row| {
+                        matches!(
+                            row.status,
+                            WorkspaceStatus::Discarded | WorkspaceStatus::CleanRemoved
+                        )
+                    })
+                    && !self.vcs_stage_open(|intent| {
+                        intent.stage == VcsStageKind::Unpin
+                            && intent.candidate_id.as_ref() == Some(&candidate.candidate_id)
+                    })
+            })
+            .map(|candidate| {
+                (
+                    candidate.candidate_id.clone(),
+                    candidate.workspace_id.clone(),
+                    candidate.producing_agent_id.clone(),
+                )
+            })
+            .collect();
+        for (candidate, workspace, producer) in pins {
+            stages.push(self.unpin_stage(&candidate, &workspace, &producer, runner)?);
+        }
+        if !stages.is_empty() {
+            self.bump();
+        }
+        Ok(stages)
     }
 
     /// Keeps a copy whose coverage could not be proved; it is not

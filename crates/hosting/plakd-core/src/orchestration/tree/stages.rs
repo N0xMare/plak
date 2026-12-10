@@ -115,9 +115,17 @@ impl ProductAgentTree {
         }
     }
 
-    /// Whether an open stage of `kind` touches `workspace_id`.
+    /// Whether an open stage touches `workspace_id`, including an adopt
+    /// landing on the checkout of an adopter that works in it.
     pub(crate) fn workspace_stage_open(&self, workspace_id: &str) -> bool {
-        self.vcs_stage_open(|intent| intent.workspace_id.as_deref() == Some(workspace_id))
+        self.vcs_stage_open(|intent| {
+            intent.workspace_id.as_deref() == Some(workspace_id)
+                || (intent.stage == VcsStageKind::Adopt
+                    && self
+                        .nodes
+                        .get(&intent.agent_id)
+                        .is_some_and(|node| node.workspace_id == workspace_id))
+        })
     }
 
     /// Whether `agent_id` waits on its mint.

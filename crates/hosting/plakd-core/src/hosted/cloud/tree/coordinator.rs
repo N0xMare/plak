@@ -728,11 +728,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         })
     }
 
-    /// The line objects of a deleted tree, once every control it sent them,
+    /// The line objects of a deleted tree, once its copies and candidate
+    /// pins are off its runner and every control it sent its lines,
     /// including each `LineControl::Close` from [`Self::close_for_delete`],
-    /// has its receipt; `None` while a delivery is outstanding.
-    pub fn lines_after_close(&self) -> Result<Option<Vec<String>>> {
+    /// has its receipt; `None` while either is outstanding. Called only
+    /// once the deletion is committed: the first call opens the removal
+    /// of what the tree holds on its runner, which `run_vcs` runs, and a
+    /// runner gone for good is given up on after a bounded wait.
+    pub fn lines_after_close(&self, now: i64) -> Result<Option<Vec<String>>> {
         self.store.coordinate(|tx, tree| {
+            if let Some(tree) = tree.as_mut()
+                && !self.teardown(tx, tree, now)?
+            {
+                return Ok(None);
+            }
             let outstanding = tx
                 .optional(
                     "SELECT dst FROM object_protocol_outbox LIMIT 1",
