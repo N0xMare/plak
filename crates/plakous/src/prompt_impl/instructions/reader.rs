@@ -5,19 +5,23 @@
 //! checks each answer against the request it made, so a reader that answers
 //! outside its contract is refused rather than trusted.
 //!
-//! The port is synchronous in this step. It becomes async in a later step,
-//! together with the version-control port, once session construction is
-//! async; until then a caller must not hold a lock across a call.
+//! The port is synchronous; a caller must not hold a lock across a call.
+//! Where only an asynchronous link reaches the files, [`discover_through`]
+//! answers it from an [`AsyncInstructionSourceReader`], one question at a
+//! time.
 
-use std::ffi::{OsStr, OsString};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read as _};
-use std::path::{Component, Path, PathBuf};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
 
-use rustix::fs::{Mode, OFlags};
-
-use super::INSTRUCTION_FILE_NAME;
+#[cfg(not(target_arch = "wasm32"))]
+mod local;
+#[cfg(not(target_arch = "wasm32"))]
+pub use local::LocalInstructionSourceReader;
 
 /// Why a reader produced no answer at all.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -139,7 +143,8 @@ pub enum InstructionChainEntry {
 /// the Agent Skills discovery and load in [`crate::prompt_impl::skills`] reach files only
 /// through this port. Every answer is fallible with
 /// [`SourceReadError::Unavailable`], which is never an "absent" answer.
-/// [`LocalInstructionSourceReader`] reads this process's filesystem.
+/// On native targets `LocalInstructionSourceReader` reads this process's
+/// filesystem.
 pub trait InstructionSourceReader: Send + Sync {
     /// How `path` resolves, as [`std::fs::canonicalize`] would.
     ///
@@ -155,7 +160,8 @@ pub trait InstructionSourceReader: Send + Sync {
     fn anchored_directory(&self, directory: &Path) -> Result<DirectoryAnswer, SourceReadError>;
 
     /// One entry per directory, starting at `directory` and descending along
-    /// `components`: the answer for [`INSTRUCTION_FILE_NAME`] in each, read
+    /// `components`: the answer for
+    /// [`INSTRUCTION_FILE_NAME`](super::INSTRUCTION_FILE_NAME) in each, read
     /// without following a link or blocking, at most `limit + 1` bytes each.
     /// Every directory is opened from `/` without following a link; a
     /// directory that cannot be opened ends the chain with
@@ -206,28 +212,170 @@ pub trait InstructionSourceReader: Send + Sync {
     ) -> Result<SourceFile, SourceReadError>;
 }
 
-/// The reader of this process's own filesystem.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct LocalInstructionSourceReader;
+/// One question an [`InstructionSourceReader`] answers: the arguments of
+/// one of its methods.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum SourceQuestion {
+    /// [`InstructionSourceReader::canonicalize`].
+    Canonicalize {
+        /// The path to resolve.
+        path: PathBuf,
+    },
+    /// [`InstructionSourceReader::anchored_directory`].
+    AnchoredDirectory {
+        /// The physical absolute directory.
+        directory: PathBuf,
+    },
+    /// [`InstructionSourceReader::read_instruction_chain`].
+    InstructionChain {
+        /// The physical absolute directory the chain starts at.
+        directory: PathBuf,
+        /// The components the chain descends along.
+        components: Vec<OsString>,
+        /// Bytes each read admits.
+        limit: usize,
+    },
+    /// [`InstructionSourceReader::is_directory`].
+    IsDirectory {
+        /// The path to inspect.
+        path: PathBuf,
+    },
+    /// [`InstructionSourceReader::entry_kind`].
+    EntryKind {
+        /// The path to inspect.
+        path: PathBuf,
+    },
+    /// [`InstructionSourceReader::directory_entries`].
+    DirectoryEntries {
+        /// The directory to list.
+        directory: PathBuf,
+    },
+    /// [`InstructionSourceReader::read_file`].
+    ReadFile {
+        /// The file to read.
+        path: PathBuf,
+        /// The longest file the read admits.
+        max_len: u64,
+        /// Bytes the read returns, plus one.
+        limit: usize,
+    },
+}
 
-impl InstructionSourceReader for LocalInstructionSourceReader {
+/// The answer to one [`SourceQuestion`], of the question's own kind; an
+/// answer of another kind is refused as [`SourceReadError::InvalidAnswer`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceAnswer {
+    /// Answers [`SourceQuestion::Canonicalize`].
+    Resolution(SourceResolution),
+    /// Answers [`SourceQuestion::AnchoredDirectory`].
+    Directory(DirectoryAnswer),
+    /// Answers [`SourceQuestion::InstructionChain`].
+    InstructionChain(Vec<InstructionChainEntry>),
+    /// Answers [`SourceQuestion::IsDirectory`].
+    IsDirectory(bool),
+    /// Answers [`SourceQuestion::EntryKind`].
+    EntryKind(Option<SourceEntryKind>),
+    /// Answers [`SourceQuestion::DirectoryEntries`].
+    DirectoryEntries(Option<Vec<OsString>>),
+    /// Answers [`SourceQuestion::ReadFile`].
+    File(SourceFile),
+}
+
+/// One pending [`AsyncInstructionSourceReader`] answer.
+pub type SourceAnswerFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<SourceAnswer, SourceReadError>> + Send + 'a>>;
+
+/// Answers instruction and skill reads where only an asynchronous link
+/// reaches the files, such as a runner link from a `wasm32` host.
+pub trait AsyncInstructionSourceReader: Send + Sync {
+    /// The answer to `question`, with the same contract as the matching
+    /// [`InstructionSourceReader`] method.
+    fn answer(&self, question: SourceQuestion) -> SourceAnswerFuture<'_>;
+}
+
+/// Runs the synchronous `discover` with every read answered by `reader`.
+///
+/// `discover` runs against the answers fetched so far; the first question
+/// without one reads as [`SourceReadError::Unavailable`], is fetched from
+/// `reader` and `discover` runs again, until a run asks nothing new. A run
+/// that finishes having asked nothing new saw the same answers a synchronous
+/// reader would have given, so the result, bounds and failures are those of
+/// [`discover_instruction_sources`](super::discover_instruction_sources),
+/// [`discover_skills`](crate::prompt_impl::skills::discover_skills) or
+/// [`Skill::load`](crate::prompt_impl::skills::Skill::load) over a
+/// synchronous reader. `discover` must read deterministically from its
+/// answers; each run after the first fetches one more answer.
+pub async fn discover_through<T>(
+    reader: &dyn AsyncInstructionSourceReader,
+    mut discover: impl FnMut(&dyn InstructionSourceReader) -> T,
+) -> T {
+    let replay = Replay::default();
+    loop {
+        let found = discover(&replay);
+        let Some(question) = replay.unanswered() else {
+            return found;
+        };
+        let answer = reader.answer(question.clone()).await;
+        replay.record(question, answer);
+    }
+}
+
+type Answers = HashMap<SourceQuestion, Result<SourceAnswer, SourceReadError>>;
+
+/// The answers fetched so far, and the first question one run lacked.
+#[derive(Default)]
+struct Replay {
+    answers: Mutex<Answers>,
+    unanswered: Mutex<Option<SourceQuestion>>,
+}
+
+impl Replay {
+    fn unanswered(&self) -> Option<SourceQuestion> {
+        self.unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn record(&self, question: SourceQuestion, answer: Result<SourceAnswer, SourceReadError>) {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(question, answer);
+    }
+
+    fn ask(&self, question: SourceQuestion) -> Result<SourceAnswer, SourceReadError> {
+        if let Some(answer) = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&question)
+        {
+            return answer.clone();
+        }
+        self.unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(question);
+        Err(SourceReadError::Unavailable)
+    }
+}
+
+impl InstructionSourceReader for Replay {
     fn canonicalize(&self, path: &Path) -> Result<SourceResolution, SourceReadError> {
-        Ok(match std::fs::canonicalize(path) {
-            Ok(path) => SourceResolution::Resolved(path),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => SourceResolution::NotFound,
-            Err(_) => SourceResolution::Unresolvable,
-        })
+        match self.ask(SourceQuestion::Canonicalize { path: path.into() })? {
+            SourceAnswer::Resolution(resolution) => Ok(resolution),
+            _ => Err(SourceReadError::InvalidAnswer),
+        }
     }
 
     fn anchored_directory(&self, directory: &Path) -> Result<DirectoryAnswer, SourceReadError> {
-        Ok(match open_absolute_directory(directory) {
-            Err(refusal) => DirectoryAnswer::Refused(refusal),
-            Ok(opened) => match opened.metadata() {
-                Err(_) => DirectoryAnswer::Refused(DirectoryRefusal::Unreadable),
-                Ok(metadata) if metadata.is_dir() => DirectoryAnswer::Directory,
-                Ok(_) => DirectoryAnswer::NotDirectory,
-            },
-        })
+        match self.ask(SourceQuestion::AnchoredDirectory {
+            directory: directory.into(),
+        })? {
+            SourceAnswer::Directory(answer) => Ok(answer),
+            _ => Err(SourceReadError::InvalidAnswer),
+        }
     }
 
     fn read_instruction_chain(
@@ -236,61 +384,40 @@ impl InstructionSourceReader for LocalInstructionSourceReader {
         components: &[OsString],
         limit: usize,
     ) -> Result<Vec<InstructionChainEntry>, SourceReadError> {
-        let mut entries = Vec::with_capacity(components.len() + 1);
-        let mut opened = match open_absolute_directory(directory) {
-            Ok(opened) => opened,
-            Err(refusal) => {
-                entries.push(InstructionChainEntry::Unopened(refusal));
-                return Ok(entries);
-            }
-        };
-        let mut physical_directory = directory.to_path_buf();
-        for index in 0..=components.len() {
-            entries.push(InstructionChainEntry::File(read_instruction_file(
-                &opened, limit,
-            )));
-            if let Some(component) = components.get(index) {
-                match open_child_directory(&opened, component, &physical_directory) {
-                    Ok(child) => opened = child,
-                    Err(refusal) => {
-                        entries.push(InstructionChainEntry::Unopened(refusal));
-                        return Ok(entries);
-                    }
-                }
-                physical_directory.push(component);
-            }
+        match self.ask(SourceQuestion::InstructionChain {
+            directory: directory.into(),
+            components: components.to_vec(),
+            limit,
+        })? {
+            SourceAnswer::InstructionChain(entries) => Ok(entries),
+            _ => Err(SourceReadError::InvalidAnswer),
         }
-        Ok(entries)
     }
 
     fn is_directory(&self, path: &Path) -> Result<bool, SourceReadError> {
-        Ok(path.is_dir())
+        match self.ask(SourceQuestion::IsDirectory { path: path.into() })? {
+            SourceAnswer::IsDirectory(directory) => Ok(directory),
+            _ => Err(SourceReadError::InvalidAnswer),
+        }
     }
 
     fn entry_kind(&self, path: &Path) -> Result<Option<SourceEntryKind>, SourceReadError> {
-        let Ok(metadata) = path.symlink_metadata() else {
-            return Ok(None);
-        };
-        Ok(Some(if metadata.is_symlink() {
-            SourceEntryKind::Link
-        } else if metadata.is_dir() {
-            SourceEntryKind::Directory
-        } else {
-            SourceEntryKind::Other
-        }))
+        match self.ask(SourceQuestion::EntryKind { path: path.into() })? {
+            SourceAnswer::EntryKind(kind) => Ok(kind),
+            _ => Err(SourceReadError::InvalidAnswer),
+        }
     }
 
     fn directory_entries(
         &self,
         directory: &Path,
     ) -> Result<Option<Vec<OsString>>, SourceReadError> {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return Ok(None);
-        };
-        Ok(entries
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<io::Result<Vec<_>>>()
-            .ok())
+        match self.ask(SourceQuestion::DirectoryEntries {
+            directory: directory.into(),
+        })? {
+            SourceAnswer::DirectoryEntries(entries) => Ok(entries),
+            _ => Err(SourceReadError::InvalidAnswer),
+        }
     }
 
     fn read_file(
@@ -299,96 +426,13 @@ impl InstructionSourceReader for LocalInstructionSourceReader {
         max_len: u64,
         limit: usize,
     ) -> Result<SourceFile, SourceReadError> {
-        match std::fs::symlink_metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(SourceFile::Missing);
-            }
-            Err(_) => return Ok(SourceFile::Unreadable),
-            Ok(metadata) if metadata.is_symlink() => return Ok(SourceFile::Unsafe),
-            Ok(metadata) if !metadata.is_file() => return Ok(SourceFile::NotRegular),
-            Ok(_) => {}
-        }
-        let Ok(descriptor) = rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) else {
-            return Ok(SourceFile::Unsafe);
-        };
-        Ok(read_opened_file(
-            File::from(descriptor),
-            Some(max_len),
+        match self.ask(SourceQuestion::ReadFile {
+            path: path.into(),
+            max_len,
             limit,
-        ))
-    }
-}
-
-/// Reads the instruction file of an opened directory: no link, no blocking
-/// open, at most `limit + 1` bytes.
-fn read_instruction_file(directory: &File, limit: usize) -> SourceFile {
-    let descriptor = match rustix::fs::openat(
-        directory,
-        INSTRUCTION_FILE_NAME,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(descriptor) => descriptor,
-        Err(error) if error == rustix::io::Errno::NOENT => return SourceFile::Missing,
-        Err(_) => return SourceFile::Unsafe,
-    };
-    read_opened_file(File::from(descriptor), None, limit)
-}
-
-fn read_opened_file(file: File, max_len: Option<u64>, limit: usize) -> SourceFile {
-    let Ok(metadata) = file.metadata() else {
-        return SourceFile::Unreadable;
-    };
-    if !metadata.is_file() {
-        return SourceFile::NotRegular;
-    }
-    if max_len.is_some_and(|max_len| metadata.len() > max_len) {
-        return SourceFile::TooLarge;
-    }
-    let mut bytes = Vec::new();
-    let take = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    if file.take(take).read_to_end(&mut bytes).is_err() {
-        return SourceFile::Unreadable;
-    }
-    SourceFile::Bytes(bytes)
-}
-
-fn open_absolute_directory(path: &Path) -> Result<File, DirectoryRefusal> {
-    if !path.is_absolute() {
-        return Err(DirectoryRefusal::Unsafe { path: path.into() });
-    }
-    let mut directory = File::open("/").map_err(|_| DirectoryRefusal::Unreadable)?;
-    let mut traversed = PathBuf::from("/");
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(value) => {
-                directory = open_child_directory(&directory, value, &traversed)?;
-                traversed.push(value);
-            }
-            _ => return Err(DirectoryRefusal::Unsafe { path: path.into() }),
+        })? {
+            SourceAnswer::File(file) => Ok(file),
+            _ => Err(SourceReadError::InvalidAnswer),
         }
     }
-    Ok(directory)
-}
-
-fn open_child_directory(
-    parent: &File,
-    name: &OsStr,
-    parent_path: &Path,
-) -> Result<File, DirectoryRefusal> {
-    rustix::fs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|_| DirectoryRefusal::Unsafe {
-        path: parent_path.join(name),
-    })
 }

@@ -930,3 +930,36 @@ fn a_misbehaving_reader_fails_skills_closed() {
         &SkillProblem::Reader(SourceReadError::Unavailable)
     );
 }
+
+/// Over an async link, listing and loading find exactly what a synchronous
+/// reader finds.
+#[test]
+fn an_async_link_lists_and_loads_exactly_what_a_synchronous_reader_does() {
+    use crate::prompt_impl::instructions::discover_through;
+    use crate::prompt_impl::test_readers::LinkedReader;
+    use futures::executor::block_on;
+
+    let fixture = Fixture::new();
+    write_skill(
+        &fixture.project(),
+        "review",
+        &skill_file("review", "Reviews."),
+    );
+    write_skill(&fixture.user(), "deploy", &skill_file("deploy", "Deploys."));
+    let linked = LinkedReader::new(LocalInstructionSourceReader);
+    let roots = fixture.roots();
+
+    let found = block_on(discover_through(&linked, |reader| {
+        discover_skills(reader, &fixture.workspace, &roots)
+    }))
+    .unwrap();
+    assert_eq!(found, fixture.discover());
+    assert_eq!(
+        found.skills().iter().map(Skill::name).collect::<Vec<_>>(),
+        ["review", "deploy"]
+    );
+    let skill = &found.skills()[1];
+    let loaded = block_on(discover_through(&linked, |reader| skill.load(reader))).unwrap();
+    assert_eq!(loaded, skill.load(&LocalInstructionSourceReader).unwrap());
+    assert!(loaded.body().contains("# deploy"));
+}

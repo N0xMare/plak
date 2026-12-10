@@ -4,14 +4,96 @@
 //! under `/runner` is answered from a local directory, and no other path
 //! resolves. [`ScriptedReader`] wraps the local reader and breaks one part of
 //! the contract, so discovery's own validation is what the tests observe.
+//! [`LinkedReader`] answers a synchronous reader's questions asynchronously,
+//! as a runner link does.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::prompt_impl::instructions::{
-    DirectoryAnswer, DirectoryRefusal, InstructionChainEntry, InstructionSourceReader,
-    LocalInstructionSourceReader, SourceEntryKind, SourceFile, SourceReadError, SourceResolution,
+    AsyncInstructionSourceReader, DirectoryAnswer, DirectoryRefusal, InstructionChainEntry,
+    InstructionSourceReader, LocalInstructionSourceReader, SourceAnswer, SourceAnswerFuture,
+    SourceEntryKind, SourceFile, SourceQuestion, SourceReadError, SourceResolution,
 };
+
+/// Answers `inner`'s questions asynchronously and records each one asked.
+/// With `lose_files`, every file read fails as a lost link.
+pub(crate) struct LinkedReader<R> {
+    inner: R,
+    lose_files: bool,
+    asked: Mutex<Vec<SourceQuestion>>,
+}
+
+impl<R: InstructionSourceReader> LinkedReader<R> {
+    pub(crate) const fn new(inner: R) -> Self {
+        Self {
+            inner,
+            lose_files: false,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) const fn losing_files(inner: R) -> Self {
+        Self {
+            inner,
+            lose_files: true,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn asked(&self) -> Vec<SourceQuestion> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn answer_now(&self, question: SourceQuestion) -> Result<SourceAnswer, SourceReadError> {
+        let lost = || Err(SourceReadError::UnavailableBecause("link lost".to_owned()));
+        let reader = &self.inner;
+        Ok(match question {
+            SourceQuestion::Canonicalize { path } => {
+                SourceAnswer::Resolution(reader.canonicalize(&path)?)
+            }
+            SourceQuestion::AnchoredDirectory { directory } => {
+                SourceAnswer::Directory(reader.anchored_directory(&directory)?)
+            }
+            SourceQuestion::InstructionChain { .. } | SourceQuestion::ReadFile { .. }
+                if self.lose_files =>
+            {
+                return lost();
+            }
+            SourceQuestion::InstructionChain {
+                directory,
+                components,
+                limit,
+            } => SourceAnswer::InstructionChain(reader.read_instruction_chain(
+                &directory,
+                &components,
+                limit,
+            )?),
+            SourceQuestion::IsDirectory { path } => {
+                SourceAnswer::IsDirectory(reader.is_directory(&path)?)
+            }
+            SourceQuestion::EntryKind { path } => {
+                SourceAnswer::EntryKind(reader.entry_kind(&path)?)
+            }
+            SourceQuestion::DirectoryEntries { directory } => {
+                SourceAnswer::DirectoryEntries(reader.directory_entries(&directory)?)
+            }
+            SourceQuestion::ReadFile {
+                path,
+                max_len,
+                limit,
+            } => SourceAnswer::File(reader.read_file(&path, max_len, limit)?),
+        })
+    }
+}
+
+impl<R: InstructionSourceReader> AsyncInstructionSourceReader for LinkedReader<R> {
+    fn answer(&self, question: SourceQuestion) -> SourceAnswerFuture<'_> {
+        self.asked.lock().unwrap().push(question.clone());
+        Box::pin(std::future::ready(self.answer_now(question)))
+    }
+}
 
 pub(crate) const RUNNER_ROOT: &str = "/runner";
 

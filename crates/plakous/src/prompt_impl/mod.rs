@@ -28,14 +28,12 @@
 pub mod bases;
 pub mod content_filter;
 pub mod identity;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod instructions;
 #[cfg(test)]
 mod pins;
 pub mod plan;
 pub mod profiles;
 pub mod ptc;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod skills;
 pub mod vocabulary;
 

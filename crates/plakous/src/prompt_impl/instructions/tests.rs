@@ -435,3 +435,56 @@ fn a_fifo_instruction_file_is_refused_without_blocking() {
         Err(InstructionDiscoveryError::NotRegularFile { .. })
     ));
 }
+
+/// Over an async link, as a wasm32 host reads a runner's workspace, discovery
+/// finds exactly what a synchronous reader finds, fetching each answer once,
+/// and a link lost mid-walk fails it as the link's failure, never as an
+/// absent file.
+#[test]
+fn an_async_link_discovers_exactly_what_a_synchronous_reader_does() {
+    use crate::prompt_impl::test_readers::{LinkedReader, RUNNER_ROOT, RemappedReader};
+    use futures::executor::block_on;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let nested = temporary.path().join("repo/a/b");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        temporary.path().join("repo").join(INSTRUCTION_FILE_NAME),
+        "root",
+    )
+    .unwrap();
+    fs::write(nested.join(INSTRUCTION_FILE_NAME), "b").unwrap();
+    let root = Path::new(RUNNER_ROOT).join("repo");
+    let cwd = root.join("a/b");
+    let discover = |reader: &dyn InstructionSourceReader| {
+        discover_instruction_sources(reader, None, &root, &cwd)
+    };
+
+    let expected = discover(&RemappedReader::new(temporary.path())).unwrap();
+    let linked = LinkedReader::new(RemappedReader::new(temporary.path()));
+    let found = block_on(discover_through(&linked, discover)).unwrap();
+    assert_eq!(found, expected);
+    assert_eq!(
+        found
+            .sources()
+            .iter()
+            .map(DiscoveredInstructionSource::content)
+            .collect::<Vec<_>>(),
+        ["root", "b"]
+    );
+    let asked = linked.asked();
+    for (index, question) in asked.iter().enumerate() {
+        assert!(
+            !asked[..index].contains(question),
+            "{question:?} was asked twice"
+        );
+    }
+
+    let lost = LinkedReader::losing_files(RemappedReader::new(temporary.path()));
+    assert_eq!(
+        block_on(discover_through(&lost, discover)),
+        Err(InstructionDiscoveryError::Reader(
+            SourceReadError::UnavailableBecause("link lost".to_owned())
+        ))
+    );
+}

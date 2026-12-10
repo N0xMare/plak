@@ -13,9 +13,12 @@ use plakous_agent::{ProfileError, RegisteredContextSource};
 use plakous_model::{hex_lower, sha256_bytes};
 
 mod reader;
+#[cfg(not(target_arch = "wasm32"))]
+pub use reader::LocalInstructionSourceReader;
 pub use reader::{
-    DirectoryAnswer, DirectoryRefusal, InstructionChainEntry, InstructionSourceReader,
-    LocalInstructionSourceReader, SourceEntryKind, SourceFile, SourceReadError, SourceResolution,
+    AsyncInstructionSourceReader, DirectoryAnswer, DirectoryRefusal, InstructionChainEntry,
+    InstructionSourceReader, SourceAnswer, SourceAnswerFuture, SourceEntryKind, SourceFile,
+    SourceQuestion, SourceReadError, SourceResolution, discover_through,
 };
 
 /// The one instruction file name discovery looks for.
