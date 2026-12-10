@@ -185,6 +185,46 @@ fn pin_changes_require_proof_outside_settings() {
     });
 }
 
+/// One machine holds at most one runner alias, so no two aliases on a
+/// machine can ever consent to nested or equal roots. The same roots on
+/// another machine are another runner's and pair cleanly.
+#[test]
+fn a_second_alias_on_a_paired_machine_is_refused_and_another_machine_pairs() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let pair = |tx: &HomeTransaction<'_, NativeTransaction<'_>>, name, pin: &RunnerPin| {
+        tx.apply_pairing_proof(
+            PairingChange::Pair(name),
+            None,
+            &PairingProof::Bound(pin.clone()),
+        )
+    };
+    let same_machine = RunnerPin {
+        runner_key: "nested-public".into(),
+        ..pin()
+    };
+    let other_machine = RunnerPin {
+        machine: "other-machine".into(),
+        ..pin()
+    };
+    operation(&db, &home, |tx| {
+        assert!(pair(&tx, "remote", &pin())?);
+        // Its own key and alias, on the machine `remote` already holds.
+        assert!(!pair(&tx, "nested", &same_machine)?);
+        assert_eq!(tx.runner_pin("nested")?, None);
+        // The same daemon, workspace roots and keys on another machine.
+        assert!(pair(&tx, "twin", &other_machine)?);
+        assert_eq!(
+            tx.runner_pins()?,
+            vec![
+                ("remote".to_owned(), pin()),
+                ("twin".to_owned(), other_machine)
+            ]
+        );
+        Ok(())
+    });
+}
+
 #[test]
 fn new_session_retains_both_pending_and_created_identity_over_resets() {
     let db = database();
