@@ -125,20 +125,29 @@ impl JoinedProcessShellProfile {
     ) -> Result<Self, ExecutionBackendError> {
         let executable = executable.into();
         validate_absolute_program(&executable, "joined process shell must be absolute")?;
-        let canonical_executable = fs::canonicalize(&executable)
-            .map_err(|_| invalid_request("joined process shell could not be resolved"))?;
-        let metadata = fs::metadata(&canonical_executable)
-            .map_err(|_| invalid_request("joined process shell metadata is unavailable"))?;
-        if !metadata.is_file() {
-            return Err(invalid_request(
-                "joined process shell must resolve to a regular file",
-            ));
-        }
-        if metadata.mode() & 0o111 == 0 {
-            return Err(invalid_request(
-                "joined process shell is not marked executable",
-            ));
-        }
+        // A wasm32 host has no filesystem of its own: its shell runs on a
+        // runner, which enrolls the profile against its own filesystem.
+        #[cfg(target_arch = "wasm32")]
+        let (canonical_executable, executable_device, executable_inode) =
+            (executable.clone(), 0, 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (canonical_executable, executable_device, executable_inode) = {
+            let canonical_executable = fs::canonicalize(&executable)
+                .map_err(|_| invalid_request("joined process shell could not be resolved"))?;
+            let metadata = fs::metadata(&canonical_executable)
+                .map_err(|_| invalid_request("joined process shell metadata is unavailable"))?;
+            if !metadata.is_file() {
+                return Err(invalid_request(
+                    "joined process shell must resolve to a regular file",
+                ));
+            }
+            if metadata.mode() & 0o111 == 0 {
+                return Err(invalid_request(
+                    "joined process shell is not marked executable",
+                ));
+            }
+            (canonical_executable, metadata.dev(), metadata.ino())
+        };
         let arguments = arguments.into_iter().collect::<Vec<_>>();
         validate_process_values(&arguments)?;
         let enrolled_text = executable
@@ -175,8 +184,8 @@ impl JoinedProcessShellProfile {
             semantic_revision: JOINED_PROCESS_SHELL_PROFILE_SEMANTIC_REVISION,
             enrolled_executable: Arc::clone(&enrolled_executable),
             canonical_executable: Arc::clone(&canonical_executable),
-            executable_device: metadata.dev(),
-            executable_inode: metadata.ino(),
+            executable_device,
+            executable_inode,
             executable_mode_mask: 0o111,
             arguments: Arc::clone(&arguments),
             binding_identity,
@@ -282,7 +291,7 @@ impl JoinedProcessCommand {
         arguments: impl IntoIterator<Item = String>,
     ) -> Result<Self, ExecutionBackendError> {
         if program.is_empty()
-            || (!Path::new(&program).is_absolute()
+            || (!crate::environment::is_absolute(Path::new(&program))
                 && (program.contains('/') || program.contains('\\')))
         {
             return Err(invalid_request(

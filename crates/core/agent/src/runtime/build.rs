@@ -645,9 +645,10 @@ impl AgentBuilder {
     /// The executor this builder's agent runs on.
     pub(crate) fn executor(&self) -> Result<crate::executor::Executor, AgentError> {
         // Wasm hosts run host-executed local tools, and workspace tools on
-        // a selected runner; job hosts, daemons and hosted tools stay native.
+        // a selected runner, whose job host only routes the runner's jobs;
+        // daemons and hosted tools stay native.
         #[cfg(target_arch = "wasm32")]
-        if self.job_host.is_some()
+        if (self.job_host.is_some() && self.runner_backend.is_none())
             || self.local_daemon.is_some()
             || !self
                 .provider_configuration

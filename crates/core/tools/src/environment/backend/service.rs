@@ -112,7 +112,7 @@ impl ServiceProcessRequest {
         if program.is_empty()
             || program.len() > MAX_EXECUTION_VALUE_BYTES
             || program.contains('\0')
-            || (!Path::new(&*program).is_absolute() && program.contains('/'))
+            || (!crate::environment::is_absolute(Path::new(&*program)) && program.contains('/'))
         {
             return Err(invalid_request(
                 "service process program must be absolute or a PATH basename",

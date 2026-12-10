@@ -179,8 +179,9 @@ and UTC clock without native Tokio. Clock injection changes only wall time
 unless identity sources are explicitly replaced together. Hosted task sets
 use `Runtime::spawn`; tools separately own injectable timer and task ports.
 On wasm the default tool task owner and timer run on the scoped runtime;
-registered tools are admitted, but job hosts, runner backends and local
-daemons are refused at build.
+registered tools and a runner backend, with a job host that routes its jobs,
+are admitted, but a job host without a runner backend, local daemons and
+hosted tools are refused at build.
 
 ## 3. The agent loop and turn lifecycle
 

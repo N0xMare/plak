@@ -189,6 +189,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// use plakous::agent::facade_support;
 /// ```
 pub mod agent {
+    /// Unsupported runner selection for a wasm32 host (spec 01 §8.5).
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub use plakous_agent::internal::select_runner_backend;
     /// Unsupported runner selection for official hosting (spec 01 §8.5).
     #[doc(hidden)]
     pub use plakous_agent::internal::select_runner_services;

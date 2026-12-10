@@ -130,6 +130,21 @@ impl fmt::Display for ExecutionEnvironmentError {
 
 impl std::error::Error for ExecutionEnvironmentError {}
 
+/// Whether `path` is absolute in the Unix path format every runner path
+/// uses. On `wasm32-unknown-unknown`, `std` treats no path as absolute (it
+/// requires a prefix there), yet a wasm32 host names only its runner's
+/// paths: there a path is absolute when it starts at the root.
+pub(crate) fn is_absolute(path: &std::path::Path) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        path.has_root()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        path.is_absolute()
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::expect_used,

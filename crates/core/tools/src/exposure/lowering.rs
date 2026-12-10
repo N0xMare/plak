@@ -802,7 +802,7 @@ pub(super) fn canonical_process_workdir(
     environment: &ExecutionEnvironment,
     workdir: &Path,
 ) -> Result<PathBuf, ToolRuntimeError> {
-    let relative = if workdir.is_absolute() {
+    let relative = if crate::environment::is_absolute(workdir) {
         workdir
             .strip_prefix(environment.cwd())
             .map_err(|_| projection_workdir_error())?

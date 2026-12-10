@@ -9,7 +9,7 @@ pub(in crate::environment::backend) fn validate_absolute_program(
     executable: &Path,
     message: &'static str,
 ) -> Result<(), ExecutionBackendError> {
-    if !executable.is_absolute() {
+    if !crate::environment::is_absolute(executable) {
         return Err(invalid_request(message));
     }
     let value = executable

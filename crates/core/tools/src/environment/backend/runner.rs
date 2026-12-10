@@ -990,7 +990,7 @@ pub fn runner_environment_validated(
             &self,
             path: &Path,
         ) -> Result<Option<std::path::PathBuf>, crate::ProbeError> {
-            Ok(path.is_absolute().then(|| path.to_path_buf()))
+            Ok(crate::environment::is_absolute(path).then(|| path.to_path_buf()))
         }
         fn is_file(&self, _path: &Path) -> Result<bool, crate::ProbeError> {
             Err(crate::ProbeError::Unavailable)

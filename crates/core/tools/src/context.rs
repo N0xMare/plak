@@ -96,8 +96,7 @@ impl WorkspacePolicy {
                 "workspace current directory contains parent traversal",
             ));
         }
-        let absolute_cwd = cwd
-            .is_absolute()
+        let absolute_cwd = crate::environment::is_absolute(cwd)
             .then(|| canonicalize_safe(cwd, "workspace current directory could not be resolved"))
             .transpose()?;
         let relative_cwd =
@@ -677,7 +676,9 @@ fn validate_relative(path: &Path) -> Result<&Path, ToolRuntimeError> {
     if path.as_os_str().is_empty() {
         return Ok(Path::new("."));
     }
-    if path.is_absolute() || matches!(path.components().next(), Some(Component::Prefix(_))) {
+    if crate::environment::is_absolute(path)
+        || matches!(path.components().next(), Some(Component::Prefix(_)))
+    {
         return Err(workspace_error(format!(
             "path is outside the workspace root; {PATH_RULE}. {SHELL_DIFFERS}"
         )));
@@ -703,7 +704,7 @@ pub(crate) fn workspace_relative_suffix(
     root: &Path,
     path: &Path,
 ) -> Result<PathBuf, ToolRuntimeError> {
-    let lowered = if path.is_absolute() {
+    let lowered = if crate::environment::is_absolute(path) {
         match path.strip_prefix(root) {
             Ok(suffix) if suffix.as_os_str().is_empty() => PathBuf::from("."),
             Ok(suffix) => suffix.to_path_buf(),

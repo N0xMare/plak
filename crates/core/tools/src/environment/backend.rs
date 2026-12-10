@@ -826,7 +826,7 @@ fn validate_relative_path(path: &Path, allow_empty: bool) -> Result<(), Executio
         }
         return Err(invalid_request("execution path cannot be empty"));
     }
-    if path.is_absolute()
+    if crate::environment::is_absolute(path)
         || path.components().any(|component| {
             matches!(
                 component,
