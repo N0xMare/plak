@@ -6,6 +6,7 @@ use plakd_core::hosted::cloud::home::{
     HomeTransaction, IngressIdentity, NewSession, PairingChange, PairingProof, RunnerPin,
     SettingsUpdate, StagedImageInput, StopSession, SubmitMode, SubmitSession, UsageEvent,
 };
+use plakd_core::hosted::cloud::runner::workspace::WorkspaceVerdict;
 use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
 use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
 use plakd_core::hosted::sessions::digest_parts;
@@ -17,7 +18,7 @@ use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 use crate::database::{DoDatabase, DoTransaction};
 
 enum Request {
-    New(NewSession, String, String),
+    New(NewSession, WorkspaceVerdict, String, String),
     Fork(ForkSession, String, String),
     Stop(StopSession),
     Submit(SubmitSession, Vec<StagedImageInput>),
@@ -35,11 +36,14 @@ pub struct HomeTreeRequest {
 
 #[wasm_bindgen]
 impl HomeTreeRequest {
+    /// `workspace` is the runner's verdict on the request's workspace,
+    /// read before the reservation.
     pub fn create(
         identity: &str,
         request: &str,
         tree: String,
         session: String,
+        workspace: &str,
     ) -> std::result::Result<Self, JsError> {
         let request: NewSession = serde_json::from_str(request)?;
         if !request.valid() {
@@ -47,7 +51,7 @@ impl HomeTreeRequest {
         }
         Ok(Self {
             identity: serde_json::from_str(identity)?,
-            request: Request::New(request, tree, session),
+            request: Request::New(request, serde_json::from_str(workspace)?, tree, session),
         })
     }
 
@@ -523,9 +527,9 @@ impl HomeActivation {
         now: i64,
     ) -> std::result::Result<String, JsError> {
         match &input.request {
-            Request::New(request, tree, session) => encode(
-                &self.run(|home| home.new_session(&input.identity, request, tree, session, now))?,
-            ),
+            Request::New(request, workspace, tree, session) => encode(&self.run(|home| {
+                home.new_session(&input.identity, request, workspace, tree, session, now)
+            })?),
             Request::Fork(request, tree, session) => {
                 encode(&self.run(|home| home.fork(&input.identity, request, tree, session, now))?)
             }

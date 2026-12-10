@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
     HomeActivation, HomeTreeRequest, initSync, list_runner_directories, prove_runner_pairing,
+    validate_runner_workspace,
 } from "../plakd_cloudflare.js";
 import wasm from "../plakd_cloudflare_bg.wasm";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
@@ -642,25 +643,12 @@ export class Home extends DurableObject {
         if (request === null) return response(400);
         const pin = typeof name === "string" ? JSON.parse(this.#activation.runner_pin(name)) : null;
         if (pin === null) return response(404);
-        // The deployment's route must still name the machine this home pinned.
-        let paired = null;
-        try {
-            const configured = JSON.parse(this.env.RUNNERS ?? "{}");
-            if (Object.hasOwn(configured ?? {}, name) && configured[name]?.machine_id === pin.machine) {
-                paired = configured[name];
-            }
-        } catch { /* No usable route: the runner is unavailable. */ }
-        const opener = {
-            openRunner: (deployment, machine, route) =>
-                openRunnerLeg(this.env.RUNNER_LINK, deployment, machine, route),
-        };
         let listed;
         try {
             // A bound connection of its own: concurrent reads never displace each other.
             listed = JSON.parse(await list_runner_directories(
-                opener, this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
-                paired === null ? "" : JSON.stringify({ [name]: paired }), name,
-                "home:" + crypto.randomUUID(), request,
+                this.#runnerOpener(), this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
+                this.#pairedRoute(name, pin), name, "home:" + crypto.randomUUID(), request,
             ));
         } catch {
             listed = { kind: "unavailable" };
@@ -683,6 +671,51 @@ export class Home extends DurableObject {
                 return reply({ unsupported: true });
             default:
                 return reply({ unavailable: true });
+        }
+    }
+
+    #runnerOpener() {
+        return {
+            openRunner: (deployment, machine, route) =>
+                openRunnerLeg(this.env.RUNNER_LINK, deployment, machine, route),
+        };
+    }
+
+    /**
+     * The deployment's `RUNNERS` route for `name` as a one-runner document,
+     * or "" when it no longer names the machine this home pinned.
+     */
+    #pairedRoute(name, pin) {
+        try {
+            const configured = JSON.parse(this.env.RUNNERS ?? "{}");
+            if (Object.hasOwn(configured ?? {}, name) && configured[name]?.machine_id === pin.machine) {
+                return JSON.stringify({ [name]: configured[name] });
+            }
+        } catch { /* No usable route: the runner is unavailable. */ }
+        return "";
+    }
+
+    /**
+     * The paired runner's `workspace.validate` verdict on a creation
+     * request's workspace, read before the reservation; `unchecked` for a
+     * caller Home would refuse, an unpaired runner or no answer.
+     */
+    async #workspaceVerdict(identity, request) {
+        const unchecked = JSON.stringify({ kind: "unchecked" });
+        const admission = await this.#ready;
+        if (admission.kind !== "admitted") return unchecked;
+        try {
+            if (!this.#allows(identity)) return unchecked;
+            const name = request?.runner?.name;
+            const pin = typeof name === "string" ? JSON.parse(this.#activation.runner_pin(name)) : null;
+            if (pin === null || pin.machine !== request.runner.runner_id
+                || typeof request.workspace !== "string") return unchecked;
+            return await validate_runner_workspace(
+                this.#runnerOpener(), this.env.HOME_ID ?? "", this.env.RUNNER_EDGE_KEY ?? "",
+                this.#pairedRoute(name, pin), name, "home:" + crypto.randomUUID(), request.workspace,
+            );
+        } catch {
+            return unchecked;
         }
     }
 
@@ -713,9 +746,10 @@ export class Home extends DurableObject {
         return { kind: "directory", rows };
     }
 
-    newSession(identity, request) {
+    async newSession(identity, request) {
+        const workspace = await this.#workspaceVerdict(identity, request);
         return this.#sendTreeRequest(identity, request, (verified, input) =>
-            HomeTreeRequest.create(verified, input, crypto.randomUUID(), crypto.randomUUID()));
+            HomeTreeRequest.create(verified, input, crypto.randomUUID(), crypto.randomUUID(), workspace));
     }
 
     /** The wire supplies the source Tree's fork source and its line's export digest. */

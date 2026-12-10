@@ -554,6 +554,12 @@ async fn configure(
         credential_headers,
     )
     .map_err(transient)?;
+    // The settings' tools replace the deployment's `LINE_TOOLS`; a secret
+    // the deployment has yet to configure may appear later.
+    let settings_tools = line_tools
+        .for_settings(settings.line_tools.as_ref())
+        .map_err(transient)?;
+    let line_tools = settings_tools.as_ref().unwrap_or(line_tools);
     let utc: Arc<dyn Clock> = Arc::new(UtcClock);
     let mut tools = ToolRegistryBuilder::default();
     let mut nested = Vec::new();
@@ -638,6 +644,7 @@ async fn configure(
         protocol: line.protocol,
         tools: presented,
         subscription_gate,
+        full_window: line.full_window,
         lineage: if binding.spawned_child {
             SessionLineage::SpawnedChild
         } else {
@@ -719,6 +726,9 @@ struct Route<'a> {
     tools: Vec<ConfiguredTool>,
     subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
     lineage: SessionLineage,
+    /// `[api] full_window`: a direct API route binds its model's full
+    /// input window instead of its working window.
+    full_window: bool,
 }
 
 fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
@@ -729,7 +739,8 @@ fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposi
 }
 
 /// `OpenAI` Platform Responses for a reviewed model, stateless and without
-/// provider storage, bounded by the model's own output limit.
+/// provider storage, bounded by the model's own output limit and its working
+/// window, or its full input window under `[api] full_window`.
 async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let Route {
         gateway,
@@ -738,10 +749,20 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         model,
         effort,
         tools,
+        full_window,
         ..
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
         .ok_or_else(|| host_error("model is not a reviewed OpenAI Platform model"))?;
+    let window = if full_window {
+        plakous::openai::openai_api_models(&plakous::openai::openai_api_bundled_listing()?)?
+            .into_iter()
+            .find(|listed| listed.id() == model)
+            .map(|listed| listed.max_input_tokens())
+            .ok_or_else(|| host_error("model has no reviewed full input window"))?
+    } else {
+        facts.context_window()
+    };
     let reference = CredentialReference::application(account.credential_reference())?;
     let authority =
         CredentialAuthorityId::new(account.source_authority("plak/openai/environment-or-file"))?;
@@ -760,9 +781,7 @@ async fn openai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
         PlatformProjectPolicy::DefaultProject,
     )
     .clock(utc.clone())
-    .context_envelope(
-        NonZeroU64::new(facts.context_window()).ok_or_else(|| host_error("zero context"))?,
-    )
+    .context_envelope(NonZeroU64::new(window).ok_or_else(|| host_error("zero context"))?)
     .seal()?;
     let output = NonZeroU32::new(facts.max_output_tokens())
         .ok_or_else(|| host_error("model has no output limit"))?;
@@ -833,7 +852,8 @@ fn api_key_behavior(
 
 /// Anthropic Messages for a reviewed model with adaptive thinking at the
 /// template's effort, bounded by the model's output limit and its input
-/// window below the long-context price threshold.
+/// window below the long-context price threshold, or its full input window
+/// under `[api] full_window`.
 async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let Route {
         gateway,
@@ -842,14 +862,19 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
         model,
         effort,
         tools,
+        full_window,
         ..
     } = route;
     let model = AnthropicApiModel::bundled(model)?;
-    let window = model
-        .price_threshold_input_tokens()
-        .map_or(model.max_input_tokens(), |threshold| {
-            threshold.min(model.max_input_tokens())
-        });
+    let window = if full_window {
+        model.max_input_tokens()
+    } else {
+        model
+            .price_threshold_input_tokens()
+            .map_or(model.max_input_tokens(), |threshold| {
+                threshold.min(model.max_input_tokens())
+            })
+    };
     let source: Arc<AnthropicKeySource> = Arc::new(gateway.key_source(
         account.as_str(),
         CredentialProviderTag::AnthropicPlatform,
@@ -880,7 +905,8 @@ async fn anthropic(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErro
 
 /// xAI Platform Responses for a reviewed model, stateless with encrypted
 /// reasoning replay, bounded by its reserved output and its input window
-/// below the long-context price threshold.
+/// below the long-context price threshold, or its full input window under
+/// `[api] full_window`.
 async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let Route {
         gateway,
@@ -889,10 +915,15 @@ async fn xai(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
         model,
         effort,
         tools,
+        full_window,
         ..
     } = route;
     let model = xai_model(model).ok_or_else(|| host_error("model is not a reviewed xAI model"))?;
-    let window = model.working_window();
+    let window = if full_window {
+        model.max_input_tokens()
+    } else {
+        model.working_window()
+    };
     let authority = XaiPlatformApiKeyAuthority::new(
         "plak/xai-api",
         &account.source_authority("plak/xai/environment-or-file"),
@@ -998,13 +1029,14 @@ struct SubscriptionShape {
     cache: CachePolicy,
     output_bound: OutputBoundDisposition,
     storage: ProviderStorageDisposition,
-    /// The route allows parallel tool calls, as the Codex catalog's
-    /// standard (not Responses Lite) rows do and its policy then requires.
+    /// The route allows parallel tool calls: Claude always, and Codex where
+    /// its catalog's standard (not Responses Lite) rows require it.
     parallel: bool,
 }
 
 /// Claude subscription Messages for an enrolled model, with required prompt
-/// caching, bounded by the model's enrolled output limit.
+/// caching and parallel tool calls, bounded by the model's enrolled output
+/// limit.
 async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     let Route {
         gateway,
@@ -1034,7 +1066,7 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> 
             },
             output_bound: OutputBoundDisposition::Enforced(output),
             storage: ProviderStorageDisposition::OmittedRouteContract,
-            parallel: false,
+            parallel: true,
         },
     )?;
     Ok(plakous::subscriptions::claude_with_gateway(
@@ -1158,9 +1190,11 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     .await?)
 }
 
-/// `OpenRouter` on the template's wire (Chat, Responses or Messages) with
-/// strict retention for a discovered model, bounded by the route's reported
-/// output and input limits for that wire.
+/// `OpenRouter` on the template's wire (Chat, Responses or Messages) under
+/// `OpenRouter`'s gateway-default retention with Plak's attribution, as native
+/// `plakd` ran it, for a discovered model one of whose endpoints admits the
+/// complete request and the template's effort, bounded by the route's
+/// reported output and input limits for that wire.
 async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostError> {
     use plakous::openrouter::{
         OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
@@ -1190,9 +1224,17 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
             None,
             authority,
         )?),
-        OpenRouterRetentionPolicy::strict(),
-    )?;
+        OpenRouterRetentionPolicy::gateway_default(),
+    )?
+    .with_plak_attribution()?;
     let evidence = router.discover_exact(model).await?;
+    let enumerated = evidence
+        .reasoning()
+        .and_then(|reasoning| reasoning.supported_efforts());
+    let budget = evidence
+        .reasoning()
+        .is_some_and(plakous::openrouter::OpenRouterReasoningFacts::supports_max_tokens);
+    construct::openrouter_effort(effort, enumerated, budget).map_err(host_error)?;
     let context = evidence.context_length();
     // Chat sends an explicit reasoning disable to a model that reasons by
     // default, so its bounds are read with reasoning on the wire.
@@ -1207,6 +1249,12 @@ async fn openrouter(route: Route<'_>) -> Result<ConfiguredLanguageModel, HostErr
         ResolvedProtocol::Responses => OPENROUTER_RESPONSES_PROTOCOL_ID,
         ResolvedProtocol::Messages => OPENROUTER_MESSAGES_PROTOCOL_ID,
     };
+    if !evidence.gateway_admits(protocol_id, reasoning)? {
+        return Err(host_error(format!(
+            "no OpenRouter endpoint of `{model}` admits the complete {protocol_id} request \
+             the Plak agent sends"
+        )));
+    }
     let output = evidence.gateway_output_bound(protocol_id, reasoning)?;
     let input = evidence.gateway_maximum_projected_input(protocol_id, reasoning, output)?;
     let wire = construct::openrouter_wire(protocol, effort.is_some());

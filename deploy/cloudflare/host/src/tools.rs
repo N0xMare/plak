@@ -1,6 +1,8 @@
-//! Deployment-configured line tools: Streamable HTTP MCP servers called over
-//! Fetch, in-process Code Mode cells over them, and the external agent tools,
-//! each enabled per settings template by the `LINE_TOOLS` document.
+//! Line tools: Streamable HTTP MCP servers called over Fetch, in-process
+//! Code Mode cells over them, and the external agent tools, each enabled per
+//! settings template. The settings document's `line_tools` table configures
+//! them; a home whose settings have none falls back to the deployment's
+//! `LINE_TOOLS` document of the same shape:
 //!
 //! ```json
 //! { "templates": { "root": { "code_mode": true, "external_agents": true, "mcp": ["lebop"] } },
@@ -12,15 +14,16 @@
 //! `binding` names a service binding; without one the object fetches the URL.
 //! `bearer_secret` names a deployment secret; `tools` is an allowlist.
 //! Neither may name one of the platform's own bindings, secrets or variables.
+//! Secret values stay in the deployment, never in settings.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use plakd_wire_types::hosted_settings::{HostedLineTools, HostedTemplateTools};
 use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
 use plakous::model::Clock;
 use plakous::tools::{McpServerName, ToolPack as _, ToolRegistryBuilder};
-use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
 use crate::codemode::{self, CellJournal, NestedTool};
@@ -52,48 +55,6 @@ const RESERVED: [&str; 16] = [
     "ACCESS_BROWSER_SERVICE_CLIENT_ID",
 ];
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Document {
-    /// Enable external cloud agents (Amp) on every root line unless its
-    /// template explicitly sets `"external_agents": false`. Default false.
-    #[serde(default)]
-    root_external_agents: bool,
-    /// Optional default `agent_mode` for `external_agent_spawn` when omitted
-    /// by the model (for example `anthropic/claude-opus-5-5`).
-    #[serde(default)]
-    external_agent_default_mode: Option<String>,
-    #[serde(default)]
-    templates: BTreeMap<String, TemplateTools>,
-    #[serde(default)]
-    mcp: BTreeMap<String, ServerDocument>,
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateTools {
-    #[serde(default)]
-    code_mode: bool,
-    #[serde(default)]
-    external_agents: Option<bool>,
-    #[serde(default)]
-    mcp: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServerDocument {
-    url: String,
-    #[serde(default)]
-    binding: String,
-    #[serde(default)]
-    bearer_secret: Option<String>,
-    #[serde(default)]
-    headers: BTreeMap<String, String>,
-    #[serde(default)]
-    tools: Option<Vec<String>>,
-}
-
 struct Server {
     name: McpServerName,
     endpoint: McpHttpEndpoint,
@@ -101,18 +62,17 @@ struct Server {
     allowlist: Option<Vec<String>>,
 }
 
-/// The deployment's line tools, read once per activation. A document that
-/// names a missing server or secret refuses the activation.
+/// One activation's line tools: the deployment's `LINE_TOOLS`, read once,
+/// and the deployment environment a settings document's secrets resolve
+/// from. A `LINE_TOOLS` document that names a missing server or secret
+/// refuses the activation.
 #[wasm_bindgen]
 pub struct LineTools {
+    env: JsValue,
     root_external_agents: bool,
     external_agent_default_mode: Option<String>,
-    templates: BTreeMap<String, TemplateTools>,
+    templates: BTreeMap<String, HostedTemplateTools>,
     servers: BTreeMap<String, Arc<Server>>,
-}
-
-fn invalid(reason: impl std::fmt::Display) -> JsError {
-    JsError::new(&format!("LINE_TOOLS: {reason}"))
 }
 
 #[wasm_bindgen]
@@ -121,11 +81,37 @@ impl LineTools {
     /// An empty document enables nothing.
     #[wasm_bindgen(constructor)]
     pub fn new(document: &str, env: &JsValue) -> Result<LineTools, JsError> {
-        let document: Document = if document.trim().is_empty() {
-            Document::default()
+        let invalid = |reason: String| JsError::new(&format!("LINE_TOOLS: {reason}"));
+        let document = if document.trim().is_empty() {
+            HostedLineTools::default()
         } else {
-            serde_json::from_str(document).map_err(invalid)?
+            serde_json::from_str(document).map_err(|error| invalid(error.to_string()))?
         };
+        Self::resolve(document, env.clone()).map_err(invalid)
+    }
+}
+
+impl LineTools {
+    /// The tools a line configured under `settings_tools` runs with: those,
+    /// resolved against this activation's environment, or this activation's
+    /// `LINE_TOOLS` when the settings carry none.
+    ///
+    /// # Errors
+    /// Names a server or secret the settings tools cannot resolve.
+    pub(crate) fn for_settings(
+        &self,
+        settings_tools: Option<&HostedLineTools>,
+    ) -> Result<Option<Self>, String> {
+        settings_tools
+            .map(|document| {
+                Self::resolve(document.clone(), self.env.clone())
+                    .map_err(|reason| format!("settings line_tools: {reason}"))
+            })
+            .transpose()
+    }
+
+    fn resolve(document: HostedLineTools, env: JsValue) -> Result<Self, String> {
+        let invalid = |reason: &dyn std::fmt::Display| reason.to_string();
         let mut servers = BTreeMap::new();
         for (name, server) in document.mcp {
             if let Some(reserved) = [Some(&server.binding), server.bearer_secret.as_ref()]
@@ -133,24 +119,24 @@ impl LineTools {
                 .flatten()
                 .find(|named| RESERVED.contains(&named.as_str()))
             {
-                return Err(invalid(format!(
-                    "mcp server {name} names the platform's {reserved}"
-                )));
+                return Err(format!("mcp server {name} names the platform's {reserved}"));
             }
-            let mut endpoint = McpHttpEndpoint::new(&server.url).map_err(invalid)?;
+            let mut endpoint = McpHttpEndpoint::new(&server.url).map_err(|e| invalid(&e))?;
             for (header, value) in &server.headers {
-                endpoint = endpoint.with_header(header, value).map_err(invalid)?;
+                endpoint = endpoint
+                    .with_header(header, value)
+                    .map_err(|e| invalid(&e))?;
             }
             if let Some(secret) = &server.bearer_secret {
-                let token = js_sys::Reflect::get(env, &JsValue::from_str(secret))
+                let token = js_sys::Reflect::get(&env, &JsValue::from_str(secret))
                     .ok()
                     .and_then(|value| value.as_string())
                     .filter(|token| !token.is_empty())
-                    .ok_or_else(|| invalid(format!("secret {secret} is not configured")))?;
-                endpoint = endpoint.with_bearer(&token).map_err(invalid)?;
+                    .ok_or_else(|| format!("secret {secret} is not configured"))?;
+                endpoint = endpoint.with_bearer(&token).map_err(|e| invalid(&e))?;
             }
             let server = Server {
-                name: McpServerName::new(&name).map_err(invalid)?,
+                name: McpServerName::new(&name).map_err(|e| invalid(&e))?,
                 endpoint,
                 binding: server.binding,
                 allowlist: server.tools,
@@ -163,22 +149,21 @@ impl LineTools {
             .flat_map(|tools| &tools.mcp)
             .find(|server| !servers.contains_key(*server))
         {
-            return Err(invalid(format!("mcp server {missing} is not configured")));
+            return Err(format!("mcp server {missing} is not configured"));
         }
         let external_agent_default_mode = document
             .external_agent_default_mode
             .map(|mode| mode.trim().to_owned())
             .filter(|mode| !mode.is_empty());
         Ok(Self {
+            env,
             root_external_agents: document.root_external_agents,
             external_agent_default_mode,
             templates: document.templates,
             servers,
         })
     }
-}
 
-impl LineTools {
     /// Whether `template` offers the external agent tools, which spend the
     /// gateway's Amp account; off unless `root_external_agents` or the
     /// template opts in.

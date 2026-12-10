@@ -248,3 +248,94 @@ fn openai_compat_is_optional_and_absent_documents_encode_unchanged() -> serde_js
     }
     Ok(())
 }
+
+/// `api`, `orchestration` and `line_tools` are omitted at their defaults,
+/// so every stored document encodes exactly as before they existed.
+#[test]
+fn new_sections_default_when_absent_and_round_trip_when_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let plain: HostedSettings = serde_json::from_value(document())?;
+    assert_eq!(plain.api, HostedApiSettings { full_window: false });
+    assert_eq!(
+        plain.orchestration,
+        HostedOrchestrationSettings {
+            max_depth: 1,
+            max_children: 8,
+            max_nodes: 32,
+            workspace_idle_seconds: 600,
+            workspace_budget_mib: 4096,
+        }
+    );
+    assert_eq!(plain.line_tools, None);
+    let encoded = serde_json::to_value(&plain)?;
+    for key in ["api", "orchestration", "line_tools"] {
+        assert!(encoded.get(key).is_none(), "{key} is encoded");
+    }
+
+    let mut configured = document();
+    configured["api"] = serde_json::json!({"full_window": true});
+    // A partial table keeps the other defaults.
+    configured["orchestration"] = serde_json::json!({"max_depth": 3, "workspace_budget_mib": 512});
+    // The deployment's `LINE_TOOLS` document, verbatim.
+    configured["line_tools"] = serde_json::json!({
+        "templates": {"lead": {"code_mode": true, "external_agents": true, "mcp": ["lebop"]}},
+        "mcp": {"lebop": {"url": "https://lebop.example/mcp", "binding": "LEBOP",
+            "bearer_secret": "LEBOP_TOKEN", "headers": {"X-Lebop-Workspace": "ws-1"},
+            "tools": ["search"]}}
+    });
+    let settings: HostedSettings = serde_json::from_value(configured.clone())?;
+    assert!(settings.api.full_window);
+    assert_eq!(
+        (
+            settings.orchestration.max_depth,
+            settings.orchestration.max_children
+        ),
+        (3, 8)
+    );
+    let tools = settings.line_tools.as_ref().ok_or("line tools")?;
+    assert_eq!(
+        tools.mcp["lebop"].bearer_secret.as_deref(),
+        Some("LEBOP_TOKEN")
+    );
+    assert_eq!(tools.templates["lead"].external_agents, Some(true));
+    let encoded = serde_json::to_value(&settings)?;
+    assert_eq!(encoded["api"], configured["api"]);
+    assert_eq!(encoded["line_tools"], configured["line_tools"]);
+    assert_eq!(encoded["orchestration"]["max_children"], 8);
+    assert_eq!(serde_json::from_value::<HostedSettings>(encoded)?, settings);
+
+    for (path, wrong) in [
+        ("api", serde_json::json!({"full_window": true, "other": 1})),
+        ("orchestration", serde_json::json!({"max_turns": 1})),
+        (
+            "line_tools",
+            serde_json::json!({"mcp": {"x": {"url": "https://x", "token": "t"}}}),
+        ),
+        (
+            "line_tools",
+            serde_json::json!({"mcp": {"x": {"binding": "X"}}}),
+        ),
+    ] {
+        let mut document = document();
+        document[path] = wrong.clone();
+        assert!(
+            serde_json::from_value::<HostedSettings>(document).is_err(),
+            "accepted {path} = {wrong}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn orchestration_validation_names_the_first_key_out_of_range() {
+    assert_eq!(HostedOrchestrationSettings::default().validate(), Ok(()));
+    let wrong = HostedOrchestrationSettings {
+        max_children: 65,
+        workspace_idle_seconds: 0,
+        ..HostedOrchestrationSettings::default()
+    };
+    assert_eq!(
+        wrong.validate(),
+        Err("orchestration.max_children must be in 1..=64".to_owned())
+    );
+}

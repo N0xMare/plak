@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use plakd_wire_types::hosted_settings::{HostedProfile, HostedPrompts, HostedSettingsRevision};
+use plakd_wire_types::hosted_settings::{
+    HostedApiSettings, HostedOrchestrationSettings, HostedProfile, HostedPrompts,
+    HostedSettingsRevision,
+};
 use plakd_wire_types::topology::{Delegation, Tier};
 
 fn settings() -> HostedSettings {
@@ -58,7 +61,129 @@ fn settings() -> HostedSettings {
         compaction_enabled: false,
         compaction_trigger_percent: None,
         openai_compat: None,
+        api: HostedApiSettings::default(),
+        orchestration: HostedOrchestrationSettings::default(),
+        line_tools: None,
     }
+}
+
+#[test]
+fn admission_refuses_out_of_range_orchestration_naming_the_key() {
+    // Each bound at its edges: the range ends admit, one past refuses.
+    type Set = fn(&mut HostedOrchestrationSettings, u32);
+    let cases: [(&str, Set, u32); 5] = [
+        ("max_depth", |o, v| o.max_depth = v, 4),
+        ("max_children", |o, v| o.max_children = v, 64),
+        ("max_nodes", |o, v| o.max_nodes = v, 65),
+        (
+            "workspace_idle_seconds",
+            |o, v| o.workspace_idle_seconds = v,
+            65_535,
+        ),
+        (
+            "workspace_budget_mib",
+            |o, v| o.workspace_budget_mib = v,
+            65_535,
+        ),
+    ];
+    for (key, set, ceiling) in cases {
+        for (value, admitted) in [(0, false), (1, true), (ceiling, true), (ceiling + 1, false)] {
+            let mut settings = settings();
+            set(&mut settings.orchestration, value);
+            match admit_hosted_settings(&settings) {
+                Ok(()) => assert!(admitted, "{key} = {value} admitted"),
+                Err(HostedSettingsError::InvalidInput(message)) => {
+                    assert!(!admitted, "{key} = {value} refused: {message}");
+                    assert_eq!(
+                        message,
+                        format!("orchestration.{key} must be in 1..={ceiling}")
+                    );
+                }
+                Err(other) => panic!("{key} = {value}: {other}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() {
+    use plakd_wire_types::hosted_settings::{
+        HostedLineTools, HostedMcpServer, HostedTemplateTools,
+    };
+    let tools =
+        |template: &str, server: &str, header: &str, secret: Option<&str>| HostedLineTools {
+            templates: [(
+                template.to_owned(),
+                HostedTemplateTools {
+                    code_mode: true,
+                    external_agents: None,
+                    mcp: vec![server.to_owned()],
+                },
+            )]
+            .into(),
+            mcp: [(
+                "docs".to_owned(),
+                HostedMcpServer {
+                    url: "https://docs.example/mcp".into(),
+                    bearer_secret: secret.map(str::to_owned),
+                    headers: [(header.to_owned(), "ws-1".to_owned())].into(),
+                    ..HostedMcpServer::default()
+                },
+            )]
+            .into(),
+            ..HostedLineTools::default()
+        };
+    let mut settings = settings();
+    settings.line_tools = Some(tools("lead", "docs", "X-Workspace", Some("DOCS_TOKEN")));
+    assert_eq!(admit_hosted_settings(&settings), Ok(()));
+    for (wrong, needle) in [
+        (
+            tools("ghost", "docs", "X-Workspace", None),
+            "`ghost` is not a settings template",
+        ),
+        (
+            tools("lead", "wiki", "X-Workspace", None),
+            "unconfigured mcp server `wiki`",
+        ),
+        (
+            tools("lead", "docs", "Authorization", None),
+            "carries a credential",
+        ),
+        (
+            tools("lead", "docs", "X-Workspace", Some("")),
+            "must name a secret",
+        ),
+    ] {
+        settings.line_tools = Some(wrong);
+        let Err(HostedSettingsError::InvalidInput(message)) = admit_hosted_settings(&settings)
+        else {
+            panic!("admitted settings that should refuse with {needle}");
+        };
+        assert!(message.contains(needle), "{message}");
+    }
+}
+
+#[test]
+fn full_window_reaches_the_line_from_the_api_settings() {
+    let mut settings = settings();
+    let template = settings.templates["lead"].clone();
+    let available = [OptionalTool::ImageGen, OptionalTool::WebSearch];
+    let bind = |settings: &HostedSettings| {
+        resolve_line(
+            settings,
+            &template,
+            "openai".parse().expect("account"),
+            "build",
+            None,
+            false,
+            CompositionSelection::Direct,
+            &available,
+        )
+        .map(|line| line.full_window)
+    };
+    assert_eq!(bind(&settings), Ok(false));
+    settings.api.full_window = true;
+    assert_eq!(bind(&settings), Ok(true));
 }
 
 #[test]

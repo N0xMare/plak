@@ -4,7 +4,7 @@
 use crate::hosted::account::VerticalRoute as _;
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{
-    HostedOpenAiCompat, HostedPromptVariant, HostedTemplate, HostedToolPolicy,
+    HostedLineTools, HostedOpenAiCompat, HostedPromptVariant, HostedTemplate, HostedToolPolicy,
 };
 use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
@@ -146,6 +146,10 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
     if let Some(compat) = &settings.openai_compat {
         openai_compat_route(compat)?;
     }
+    settings.orchestration.validate().map_err(InvalidInput)?;
+    if let Some(tools) = &settings.line_tools {
+        admit_line_tools(settings, tools)?;
+    }
     for (name, template) in &settings.templates {
         if let Err(error) = TemplateName::parse(name) {
             return Err(InvalidInput(format!("template `{name}`: {error}")));
@@ -182,6 +186,64 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
         {
             return Err(InvalidInput(format!(
                 "invalid or duplicate principal at index {index}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Header names a `line_tools` server may not set literally: a credential
+/// is named by `bearer_secret` and stays in the deployment.
+const CREDENTIAL_HEADERS: [&str; 2] = ["authorization", "proxy-authorization"];
+
+/// The settings' line tools name only settings templates and configured
+/// servers, and carry no credential value.
+fn admit_line_tools(
+    settings: &HostedSettings,
+    tools: &HostedLineTools,
+) -> Result<(), HostedSettingsError> {
+    use HostedSettingsError::InvalidInput;
+    if tools
+        .external_agent_default_mode
+        .as_deref()
+        .is_some_and(|mode| mode.trim().is_empty())
+    {
+        return Err(InvalidInput(
+            "line_tools external_agent_default_mode must not be empty".into(),
+        ));
+    }
+    for (name, enabled) in &tools.templates {
+        if !settings.templates.contains_key(name) {
+            return Err(InvalidInput(format!(
+                "line_tools template `{name}` is not a settings template"
+            )));
+        }
+        if let Some(server) = enabled
+            .mcp
+            .iter()
+            .find(|server| !tools.mcp.contains_key(*server))
+        {
+            return Err(InvalidInput(format!(
+                "line_tools template `{name}` names unconfigured mcp server `{server}`"
+            )));
+        }
+    }
+    for (id, server) in &tools.mcp {
+        plakous::tools::McpServerName::new(id)
+            .map_err(|_| InvalidInput(format!("line_tools mcp server id `{id}` is invalid")))?;
+        if server.bearer_secret.as_deref().is_some_and(str::is_empty) {
+            return Err(InvalidInput(format!(
+                "line_tools mcp server `{id}` bearer_secret must name a secret"
+            )));
+        }
+        if let Some(header) = server.headers.keys().find(|header| {
+            CREDENTIAL_HEADERS
+                .iter()
+                .any(|credential| header.eq_ignore_ascii_case(credential))
+        }) {
+            return Err(InvalidInput(format!(
+                "line_tools mcp server `{id}` header `{header}` carries a credential; \
+                 name its secret with bearer_secret"
             )));
         }
     }
@@ -286,6 +348,9 @@ pub struct LineSettings<'a> {
     /// Scheduled compaction trigger, as a percent of the context window: the
     /// template's override, else the home's. `None` keeps the route default.
     pub compaction_trigger_percent: Option<u8>,
+    /// `[api] full_window`: a direct API line binds its model's full input
+    /// window rather than its working window.
+    pub full_window: bool,
 }
 
 impl LineSettings<'_> {
@@ -475,6 +540,7 @@ pub fn resolve_line<'a>(
         compaction_trigger_percent: template
             .compaction_trigger_percent
             .or(settings.compaction_trigger_percent),
+        full_window: settings.api.full_window,
     })
 }
 

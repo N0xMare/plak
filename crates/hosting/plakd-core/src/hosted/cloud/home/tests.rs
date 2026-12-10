@@ -7,6 +7,7 @@ use plakd_wire_types::wire::RunnerLabel;
 use rusqlite::Connection;
 use serde_json::json;
 
+use super::super::runner::workspace::WorkspaceVerdict;
 use super::super::sql::{Database, NativeDatabase, NativeTransaction};
 use super::super::{Acknowledgement, Envelope, Receipt, Settlement};
 use super::*;
@@ -210,7 +211,14 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
             &PairingProof::Bound(pin()),
         )?;
         assert_eq!(
-            tx.new_session(&identity, &request, TREE, SESSION, 0)?,
+            tx.new_session(
+                &identity,
+                &request,
+                &WorkspaceVerdict::Unchecked,
+                TREE,
+                SESSION,
+                0
+            )?,
             SessionCreation::Pending {
                 tree_id: TREE.into()
             }
@@ -226,7 +234,14 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
     ));
     operation(&db, &second, |tx| {
         assert_eq!(
-            tx.new_session(&identity, &request, OTHER_TREE, OTHER_TREE, 10)?,
+            tx.new_session(
+                &identity,
+                &request,
+                &WorkspaceVerdict::Unchecked,
+                OTHER_TREE,
+                OTHER_TREE,
+                10
+            )?,
             SessionCreation::Pending {
                 tree_id: TREE.into()
             }
@@ -253,7 +268,14 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
     let third = Home::open(&db, "still-discarded", 20).unwrap();
     operation(&db, &third, |tx| {
         assert_eq!(
-            tx.new_session(&identity, &request, OTHER_TREE, OTHER_TREE, 20)?,
+            tx.new_session(
+                &identity,
+                &request,
+                &WorkspaceVerdict::Unchecked,
+                OTHER_TREE,
+                OTHER_TREE,
+                20
+            )?,
             SessionCreation::Created {
                 tree_id: TREE.into(),
                 session_id: SESSION.into()
@@ -261,7 +283,14 @@ fn new_session_retains_both_pending_and_created_identity_over_resets() {
         );
         request.workspace = "/different".into();
         assert_eq!(
-            tx.new_session(&identity, &request, OTHER_TREE, OTHER_TREE, 20)?,
+            tx.new_session(
+                &identity,
+                &request,
+                &WorkspaceVerdict::Unchecked,
+                OTHER_TREE,
+                OTHER_TREE,
+                20
+            )?,
             SessionCreation::Refused {
                 code: None,
                 message: None
@@ -329,7 +358,14 @@ fn a_session_of_the_default_profile_is_listed_under_that_profile() {
             (REQUEST, TREE, None, "main"),
             (STOP, OTHER_TREE, Some("other"), "other"),
         ] {
-            tx.new_session(&identity, &request(id, profile), tree, tree, 0)?;
+            tx.new_session(
+                &identity,
+                &request(id, profile),
+                &WorkspaceVerdict::Unchecked,
+                tree,
+                tree,
+                0,
+            )?;
             let envelope = tx.protocol().pending(&format!("tree:{tree}"), 1)?.remove(0);
             let TreeRequest::CreateTree(create) = serde_json::from_value(envelope.body)? else {
                 panic!("expected a create");
@@ -421,7 +457,14 @@ fn terminal_creation_refusals_settle_and_replay() {
                 &PairingProof::Bound(pin()),
             )?;
             assert_eq!(
-                tx.new_session(&browser, &request, TREE, SESSION, 0)?,
+                tx.new_session(
+                    &browser,
+                    &request,
+                    &WorkspaceVerdict::Unchecked,
+                    TREE,
+                    SESSION,
+                    0
+                )?,
                 SessionCreation::Pending {
                     tree_id: TREE.into()
                 },
@@ -448,7 +491,14 @@ fn terminal_creation_refusals_settle_and_replay() {
         let reopened = Home::open(&db, "discarded-id", 2).unwrap();
         operation(&db, &reopened, |tx| {
             assert_eq!(
-                tx.new_session(&browser, &request, OTHER_TREE, OTHER_TREE, 2)?,
+                tx.new_session(
+                    &browser,
+                    &request,
+                    &WorkspaceVerdict::Unchecked,
+                    OTHER_TREE,
+                    OTHER_TREE,
+                    2
+                )?,
                 expected
             );
             Ok(())
@@ -1153,7 +1203,14 @@ fn new_session_freezes_inline_account_template_and_model_choices() {
         )?;
         let epoch = |request: &NewSession| -> Result<_> {
             assert!(matches!(
-                tx.new_session(&browser, request, &request.request_id, SESSION, 0)?,
+                tx.new_session(
+                    &browser,
+                    request,
+                    &WorkspaceVerdict::Unchecked,
+                    &request.request_id,
+                    SESSION,
+                    0
+                )?,
                 SessionCreation::Pending { .. }
             ));
             let dst = format!("tree:{}", request.request_id);
@@ -1238,7 +1295,14 @@ fn new_session_freezes_inline_account_template_and_model_choices() {
             let mut refused = request(id);
             refused.accounts.extend(change.0);
             refused.model = change.1;
-            let outcome = tx.new_session(&browser, &refused, id, SESSION, 0)?;
+            let outcome = tx.new_session(
+                &browser,
+                &refused,
+                &WorkspaceVerdict::Unchecked,
+                id,
+                SESSION,
+                0,
+            )?;
             assert!(
                 matches!(
                     &outcome,
@@ -1287,7 +1351,14 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
             None,
             &PairingProof::Bound(pin()),
         )?;
-        tx.new_session(&browser, &created, TREE, SESSION, 0)?;
+        tx.new_session(
+            &browser,
+            &created,
+            &WorkspaceVerdict::Unchecked,
+            TREE,
+            SESSION,
+            0,
+        )?;
         let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
         let TreeRequest::CreateTree(source_create) = serde_json::from_value(frame.body.clone())?
         else {
@@ -1404,6 +1475,164 @@ fn a_fork_copies_its_sources_binding_and_seed_and_replays_by_request_id() {
         assert_eq!(
             tx.protocol().pending(&format!("tree:{OTHER_TREE}"), 1)?,
             Vec::<Envelope>::new()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn new_session_freezes_settings_bounds_and_refuses_a_workspace_its_runner_refused() {
+    use super::super::tree::TreeRequest;
+    use plakd_wire_types::wire::WorkspaceRefusalKind;
+
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let browser = identity("browser");
+    let mut document = settings(&["browser"]);
+    document.orchestration.max_depth = 3;
+    document.orchestration.max_children = 16;
+    document.orchestration.max_nodes = 40;
+    document.orchestration.workspace_idle_seconds = 120;
+    document.orchestration.workspace_budget_mib = 512;
+    let request = |id: &str| NewSession {
+        request_id: id.into(),
+        runner: RunnerLabel {
+            name: "remote".into(),
+            runner_id: pin().machine,
+        },
+        workspace: "/work".into(),
+        profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
+    };
+    let refused = WorkspaceVerdict::Refused {
+        refusal: WorkspaceRefusalKind::NotCanonical,
+        canonical: Some("/real/work".into()),
+    };
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &document)?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        // The runner's refusal reaches the client and reserves nothing.
+        let outcome = tx.new_session(&browser, &request(STOP), &refused, TREE, SESSION, 0)?;
+        assert!(
+            matches!(
+                &outcome,
+                SessionCreation::Refused { code: None, message: Some(message) }
+                    if message.contains("not_canonical") && message.contains("`/real/work`")
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            tx.protocol().pending(&format!("tree:{TREE}"), 1)?,
+            Vec::<Envelope>::new()
+        );
+        // A valid workspace freezes the settings' bounds into the epoch.
+        assert!(matches!(
+            tx.new_session(
+                &browser,
+                &request(REQUEST),
+                &WorkspaceVerdict::Valid,
+                TREE,
+                SESSION,
+                0
+            )?,
+            SessionCreation::Pending { .. }
+        ));
+        let envelope = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(envelope.body)? else {
+            panic!("expected a create");
+        };
+        let epoch = create.profile.epoch;
+        assert_eq!(
+            (
+                epoch.max_depth,
+                epoch.max_children,
+                epoch.max_nodes,
+                epoch.workspace_idle_seconds,
+                epoch.workspace_budget_mib
+            ),
+            (3, 16, 40, 120, 512)
+        );
+        assert!(epoch.digest_matches());
+        // A replay answers the reservation it made, whatever the runner says now.
+        assert_eq!(
+            tx.new_session(
+                &browser,
+                &request(REQUEST),
+                &refused,
+                OTHER_TREE,
+                OTHER_TREE,
+                1
+            )?,
+            SessionCreation::Pending {
+                tree_id: TREE.into()
+            }
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn default_settings_freeze_the_same_epoch_as_before_the_orchestration_table() {
+    use super::super::tree::TreeRequest;
+    use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
+
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let browser = identity("browser");
+    let request = NewSession {
+        request_id: REQUEST.into(),
+        runner: RunnerLabel {
+            name: "remote".into(),
+            runner_id: pin().machine,
+        },
+        workspace: "/work".into(),
+        profile: None,
+        template: None,
+        model: None,
+        accounts: Vec::new(),
+    };
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        tx.new_session(
+            &browser,
+            &request,
+            &WorkspaceVerdict::Unchecked,
+            TREE,
+            SESSION,
+            0,
+        )?;
+        let envelope = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(envelope.body)? else {
+            panic!("expected a create");
+        };
+        let unpinned = OrchestrationSnapshot::freeze(RosterInput::unpinned("example-model"));
+        let epoch = create.profile.epoch;
+        assert_eq!(
+            (
+                epoch.max_depth,
+                epoch.max_children,
+                epoch.max_nodes,
+                epoch.workspace_idle_seconds,
+                epoch.workspace_budget_mib
+            ),
+            (
+                unpinned.max_depth,
+                unpinned.max_children,
+                unpinned.max_nodes,
+                unpinned.workspace_idle_seconds,
+                unpinned.workspace_budget_mib
+            )
         );
         Ok(())
     });

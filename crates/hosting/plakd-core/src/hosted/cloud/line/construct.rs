@@ -9,7 +9,7 @@ use plakous::agent::{
     AgentConfig, HarnessProfileSpec, HarnessProfileSpecBuilder, ResolvedHarnessPlan,
     ToolExposureStrategy,
 };
-use plakous::model::{ConfiguredLanguageModel, ReplayDisposition};
+use plakous::model::{ConfiguredLanguageModel, ReasoningEffort, ReplayDisposition};
 use plakous::prompts::identity::{ProductAgreementPack, PromptWorkspace};
 use plakous::subscriptions::SubscriptionRequestLimits;
 use plakous::tools::{
@@ -114,11 +114,15 @@ pub struct OpenRouterWire {
 }
 
 /// The `OpenRouter` wire facts for `protocol`, as native `plakd` configured
-/// them: Messages replays no reasoning, Chat replays it only with an effort.
+/// them under OpenRouter's gateway-default retention: Messages replays no
+/// reasoning, Chat replays it only with an effort.
 #[must_use]
 pub fn openrouter_wire(protocol: ResolvedProtocol, reasoning: bool) -> OpenRouterWire {
     let (profile, revision) = match protocol {
-        ResolvedProtocol::Chat => ("openrouter.chat.dynamic-v1", "openrouter-chat-retention-v1"),
+        ResolvedProtocol::Chat => (
+            "openrouter.chat.dynamic-v1",
+            "openrouter-chat-gateway-retention-v1",
+        ),
         ResolvedProtocol::Responses => (
             "openrouter.responses.dynamic-custom-v1",
             "openrouter-responses-integration-v1",
@@ -140,6 +144,48 @@ pub fn openrouter_wire(protocol: ResolvedProtocol, reasoning: bool) -> OpenRoute
         revision,
         replay,
     }
+}
+
+/// Admits a template effort on an `OpenRouter` model as native `plakd` did:
+/// one of the efforts the model's discovery enumerates, or `low`, `medium`
+/// or `high` on a model that takes only a reasoning token budget, which the
+/// gateway maps onto that budget. No effort is always admitted.
+///
+/// # Errors
+/// Names the effort and what the model attests.
+pub fn openrouter_effort(
+    effort: Option<ReasoningEffort>,
+    enumerated: Option<&[String]>,
+    budget: bool,
+) -> Result<(), String> {
+    let Some(effort) = effort else {
+        return Ok(());
+    };
+    let spelling = match effort {
+        ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+        ReasoningEffort::XHigh => "xhigh",
+        ReasoningEffort::Max => "max",
+        ReasoningEffort::Ultra => "ultra",
+        _ => {
+            return Err(
+                "OpenRouter reasoning effort is outside the admitted selector set".to_owned(),
+            );
+        }
+    };
+    let budget_mapped = ["low", "medium", "high"].map(str::to_owned);
+    let Some(enumerated) = enumerated.or_else(|| budget.then_some(&budget_mapped[..])) else {
+        return Err("the OpenRouter model attests no reasoning effort enumeration".to_owned());
+    };
+    if enumerated.iter().any(|attested| attested == spelling) {
+        return Ok(());
+    }
+    Err(format!(
+        "the OpenRouter model does not enumerate reasoning effort \"{spelling}\" \
+         (attested: [{}])",
+        enumerated.join(", ")
+    ))
 }
 
 /// Resolves the line's template from the exact settings revision its tree

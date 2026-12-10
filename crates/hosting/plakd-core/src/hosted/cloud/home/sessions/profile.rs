@@ -78,6 +78,15 @@ pub(super) fn freeze_profile(
         None => choose(&root.account),
     };
     let mut input = RosterInput::unpinned(&root.model);
+    // Admitted settings hold every bound in range; freeze clamps the tree
+    // bounds to their ceilings again.
+    let orchestration = &settings.orchestration;
+    let bound = |value: u32| u16::try_from(value).unwrap_or(u16::MAX);
+    input.bounds.max_depth = bound(orchestration.max_depth);
+    input.bounds.max_children = bound(orchestration.max_children);
+    input.bounds.max_nodes = bound(orchestration.max_nodes);
+    input.workspace_idle_seconds = bound(orchestration.workspace_idle_seconds);
+    input.workspace_budget_mib = bound(orchestration.workspace_budget_mib);
     input.root = RootBind {
         template: Some(name.to_owned()),
         account: root_account.clone(),

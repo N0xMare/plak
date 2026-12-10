@@ -427,9 +427,13 @@ export default {
         const users = selected.messages.filter(message => message.role === "user");
         const prompt = users.at(-1)?.content;
         const text = typeof prompt === "string" ? prompt : prompt?.map(part => part.text).join("");
-        if (![model, wide].includes(selected.model) || selected.stream !== true || selected.provider?.zdr !== true) {
+        // Gateway-default retention: no ZDR or data-collection restriction,
+        // with Plak's attribution as the native route sent it.
+        if (![model, wide].includes(selected.model) || selected.stream !== true
+            || selected.provider?.zdr !== undefined || selected.provider?.data_collection !== undefined) {
             return invalid("chat lowering");
         }
+        if (!envelope.headers.some(([name]) => name === "http-referer")) return invalid("openrouter attribution");
         counts.dispatches++;
         counts.prompts.push(text);
         const last = selected.messages.at(-1);

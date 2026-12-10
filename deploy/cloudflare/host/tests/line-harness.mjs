@@ -102,6 +102,10 @@ const SETTINGS = {
         x_search_allowed_handles: [] },
 };
 
+// Revision 2 carries its own `line_tools`, which replace `LINE_TOOLS`: the
+// root template gets the external agent tools `LINE_TOOLS` leaves it without.
+const SETTINGS_TOOLS = { ...SETTINGS, line_tools: { templates: { root: { external_agents: true } } } };
+
 export class SettingsHome extends DurableObject {
     #deltas = [];
     #failures = 0;
@@ -111,7 +115,7 @@ export class SettingsHome extends DurableObject {
             this.#failures--;
             throw new Error("settings fixture outage");
         }
-        return revision === 1 ? SETTINGS : null;
+        return revision === 1 ? SETTINGS : revision === 2 ? SETTINGS_TOOLS : null;
     }
 
     failSettings(count) {
@@ -747,11 +751,11 @@ export const external_agents = {
         // A spawned child, and a root line whose template does not opt in,
         // have no Amp tools: the model's call names a tool the line never
         // offered, so no tool runs and nothing reaches Amp.
-        const without = async (label, template, child) => {
+        const listing = async (label, template, child, revision, offered) => {
             const operation = `tree:t1:${label}:create`;
             const lineId = line_for_operation(operation);
             const lineKey = "line:" + lineId;
-            const created = create(lineId, operation, null, template);
+            const created = { ...create(lineId, operation, null, template), settings_revision: revision };
             if (child) {
                 created.node.agent_id = "child";
                 created.node.parent_agent_id = "root";
@@ -768,10 +772,11 @@ export const external_agents = {
                 const found = terminals(await tree.facts(), command);
                 return found.length > 0 && found;
             }, 30_000);
-            check(terminal.usage.local_tool_attempts === 0, label + " has no amp tools", terminal);
+            check((terminal.usage.local_tool_attempts > 0) === offered,
+                label + (offered ? " has" : " has no") + " amp tools", terminal);
         };
-        await without("amp-child", "amp", true);
-        await without("amp-off", "root", false);
+        await listing("amp-child", "amp", true, 1, false);
+        await listing("amp-off", "root", false, 1, false);
 
         const final = await counts();
         const relayed = final.amp.map(entry => entry.method + " " + entry.url);
@@ -790,6 +795,7 @@ export const external_agents = {
         check(final.invalid === 0 && final.amp.length === root.amp.length, "lines without amp tools relayed nothing",
             final);
         check(root.dispatches === 2 * turns, "two model rounds per root turn", root);
+        await listing("amp-settings", "root", false, 2, true);
         console.log("line external agents passed: " + JSON.stringify({ turns, relayed }));
     },
 };

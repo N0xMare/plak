@@ -685,9 +685,9 @@ selections the route or deployment does not support, a template without a
 paired runner, an `openai-compat` template in a home whose settings name no
 endpoint, and native mint configuration on a spawned
 child all refuse line settings rather than being skipped
-(`crates/hosting/plakd-core/src/hosted/line_settings.rs`). The deployment's
-`LINE_TOOLS` document adds MCP servers, Code Mode and external agent tools
-per template (section 4.8).
+(`crates/hosting/plakd-core/src/hosted/line_settings.rs`). The settings
+document's `line_tools`, else the deployment's `LINE_TOOLS` document, adds
+MCP servers, Code Mode and external agent tools per template (section 4.8).
 
 A turn settles only on a published feed fact naming its command: its
 `CommandRejected` or its single `TurnTerminal`. A start the runtime refused
@@ -831,8 +831,14 @@ attachment loss accounting.
   a replay returns the same result, and differing input cannot reuse the id.
   Template or model overrides and explicit account choices are refused
   `unsupported`. Every hosted session names a paired runner; there is no
-  `local` placement. `session_options` reads the paired runners with their
-  known presence, the profiles and an optional workspace probe.
+  `local` placement. Before reserving, Home asks the paired runner to
+  `workspace.validate` the workspace as spelled and refuses the creation with
+  the runner's verdict, naming the canonical spelling when it has one; a
+  runner that is offline, unrouted or without the workspace verbs leaves the
+  check to the runner when the session opens the workspace. A replayed
+  `request_id` returns its recorded result whatever the verdict.
+  `session_options` reads the paired runners with their known presence, the
+  profiles and an optional workspace probe.
 - **Attach.** An attach names a node of a tree this Home owns; any other is
   `unknown_node`. The owning tree renders the bounded committed viewport and
   Home relays it. An exact retained committed revision can be reused; an
@@ -1198,9 +1204,13 @@ actors and is not a second runtime.
   protocol and bind admission all check out (section 3.1). The runner
   operator grants consent first with `plak-runner allow <home id>
   --edge-key <host public key>`.
-- **Line tools.** The deployment's `LINE_TOOLS` document gives settings
+- **Line tools.** The settings document's `line_tools` table gives settings
   templates Streamable HTTP MCP servers, in-process Code Mode and external
-  agent tools; a template it does not name gets none of them. A server is
+  agent tools; a home whose settings carry none uses the deployment's
+  `LINE_TOOLS` document of the same shape. A template neither names gets none
+  of them. The document names bearer secrets, never their values, which stay
+  in the deployment; Home refuses a table that names an unknown template or
+  server or carries a literal `Authorization` header. A server is
   reached over its named service binding, else over Fetch to its `https://`
   URL, with an optional named bearer secret and tool allowlist; its tools
   register as `mcp__<server>__<tool>`. A server that does not answer defers

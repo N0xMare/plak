@@ -270,6 +270,7 @@ pub use retirement_rows::{ChildArchiveReceipt, RetiredChild};
 pub mod text;
 pub mod tool_surface;
 mod tree_store;
+mod turns;
 
 #[cfg(test)]
 pub use commands::MAX_TREE_COMMANDS;

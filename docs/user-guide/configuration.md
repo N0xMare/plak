@@ -53,6 +53,9 @@ refused at every level.
 | `compaction_enabled` | bool | Validated and stored. Hosted lines do not compact automatically; a client compacts with the wire `compact` intent. |
 | `compaction_trigger_percent` | 1 to 100 or `null` | Validated and stored. |
 | `openai_compat` | endpoint, optional | The home's OpenAI-compatible Chat endpoint; see [`openai_compat`](#openai_compat). Leave the key out when the home has none. |
+| `api` | `{"full_window": bool}`, optional | `full_window: true` binds `openai`, `anthropic` and `xai-api` templates to the model's full input window instead of its long-context price threshold. `false` when left out. |
+| `orchestration` | object, optional | Tree bounds a new session freezes: `max_depth` 1 to 4 (default 1), `max_children` 1 to 64 (8), `max_nodes` 1 to 65 (32), `workspace_idle_seconds` 1 to 65535 (600) and `workspace_budget_mib` 1 to 65535 (4096). The budget is stored but not yet enforced. |
+| `line_tools` | object, optional | MCP servers, Code Mode and external agents per template, in the shape of [`LINE_TOOLS`](#line_tools), which it replaces for this home. |
 
 ### Profiles
 
@@ -79,7 +82,7 @@ range, and refuse the rest when the line is built.
 | `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `execute`, `mutate` | The template's capability ceiling. |
-| `tools` | array | Must be empty: hosted lines offer no optional tools from settings. MCP servers and Code Mode come from `LINE_TOOLS` instead. |
+| `tools` | array | Must be empty: hosted lines offer no optional tools from settings. MCP servers and Code Mode come from [`line_tools`](#top-level-keys) or `LINE_TOOLS` instead. |
 | `spawns` | array of template names | What this template may spawn when it runs as a child. |
 | `runner` | runner name or `null` | For the root, it must match the session's runner if set. A child template must leave it `null`. |
 | `may_adopt` | bool | Recorded; hosted lines cannot adopt candidates. |
@@ -166,7 +169,12 @@ instead; see [Getting started](getting-started.md#run-the-local-host).
 ### `LINE_TOOLS`
 
 `LINE_TOOLS` gives named settings templates Streamable HTTP MCP servers and
-in-process Code Mode. A template it does not name gets neither.
+in-process Code Mode. A template it does not name gets neither. A settings
+document with a `line_tools` key of the same shape replaces it for that home,
+so you can edit the tools with the settings; the secrets it names still come
+from the Worker. Home refuses a `line_tools` table that names a template or
+server the document lacks, or that sets an `Authorization` header instead of
+`bearer_secret`.
 
 ```json
 { "templates": { "root": { "code_mode": true, "mcp": ["lebop"], "external_agents": true } },

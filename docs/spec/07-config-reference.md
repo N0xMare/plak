@@ -80,6 +80,16 @@ its `openai-compat` API key. The bearer is gateway-held on the exact POST
 pin; changing the URL requires a gateway restart and never retargets saved
 sessions.
 
+A hosted settings document carries `api.full_window` and the
+`orchestration` keys `max_depth`, `max_children`, `max_nodes`,
+`workspace_idle_seconds` and `workspace_budget_mib` with the bounds and
+defaults below; Home refuses a value outside its range naming the key, and a
+new hosted session freezes them into its epoch. Each is optional, and a
+document at its defaults reads back without it. A hosted session freezes
+`workspace_budget_mib` but nothing enforces it until the runner reports
+checkout sizes. The document's optional `line_tools` table replaces the
+deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
+
 | key | type | default | constraint | meaning |
 | --- | --- | --- | --- | --- |
 | `openai_compat.base_url` | string | `(unset)` | HTTPS, or HTTP to a loopback or private address literal; home-scoped | Base URL; the route appends /chat/completions. |

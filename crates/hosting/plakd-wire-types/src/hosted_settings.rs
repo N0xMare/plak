@@ -63,6 +63,193 @@ pub struct HostedSettings {
     /// without it encodes exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_compat: Option<HostedOpenAiCompat>,
+    /// Direct API route options. Omitted at their defaults.
+    #[serde(default, skip_serializing_if = "HostedApiSettings::is_default")]
+    pub api: HostedApiSettings,
+    /// Tree bounds and workspace policy a new session freezes into its
+    /// epoch. Omitted at their defaults.
+    #[serde(
+        default,
+        skip_serializing_if = "HostedOrchestrationSettings::is_default"
+    )]
+    pub orchestration: HostedOrchestrationSettings,
+    /// MCP servers, Code Mode and external agents per template. When
+    /// omitted, lines read the deployment's `LINE_TOOLS` document instead.
+    /// It names secrets; their values stay in the deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_tools: Option<HostedLineTools>,
+}
+
+/// `[api]`: direct API-key route options.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedApiSettings {
+    /// Bind the `openai`, `anthropic` and `xai-api` routes to the model's
+    /// full input window instead of its long-context price threshold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_window: bool,
+}
+
+impl HostedApiSettings {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `[orchestration]`: the bounds and workspace policy a session freezes at
+/// creation. Values are as written; [`Self::validate`] refuses any outside
+/// its range, naming the key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedOrchestrationSettings {
+    /// Deepest node the tree admits, the root at depth 0: 1..=4.
+    #[serde(default = "default_max_depth")]
+    pub max_depth: u32,
+    /// Direct children one node may hold: 1..=64.
+    #[serde(default = "default_max_children")]
+    pub max_children: u32,
+    /// Nodes the whole tree may hold, root included: 1..=65.
+    #[serde(default = "default_max_nodes")]
+    pub max_nodes: u32,
+    /// Idle seconds before a dormant checkout is reclaimed: 1..=65535.
+    #[serde(default = "default_workspace_idle_seconds")]
+    pub workspace_idle_seconds: u32,
+    /// Soft fork-checkout disk budget, in MiB: 1..=65535. Frozen into the
+    /// epoch, but inert until the runner reports checkout sizes.
+    #[serde(default = "default_workspace_budget_mib")]
+    pub workspace_budget_mib: u32,
+}
+
+const fn default_max_depth() -> u32 {
+    crate::topology::DEFAULT_GRANT_DEPTH as u32
+}
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the default is 8, far below u32::MAX"
+)]
+const fn default_max_children() -> u32 {
+    crate::topology::DEFAULT_DIRECT_CHILDREN as u32
+}
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the default is 32, far below u32::MAX"
+)]
+const fn default_max_nodes() -> u32 {
+    crate::topology::DEFAULT_TREE_NODES as u32
+}
+const fn default_workspace_idle_seconds() -> u32 {
+    600
+}
+const fn default_workspace_budget_mib() -> u32 {
+    4096
+}
+
+impl Default for HostedOrchestrationSettings {
+    fn default() -> Self {
+        Self {
+            max_depth: default_max_depth(),
+            max_children: default_max_children(),
+            max_nodes: default_max_nodes(),
+            workspace_idle_seconds: default_workspace_idle_seconds(),
+            workspace_budget_mib: default_workspace_budget_mib(),
+        }
+    }
+}
+
+impl HostedOrchestrationSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Checks every bound against its range.
+    ///
+    /// # Errors
+    /// Names the first key outside its range.
+    pub fn validate(&self) -> Result<(), String> {
+        use crate::topology::{MAX_DIRECT_CHILDREN, MAX_TREE_DEPTH, MAX_TREE_NODES};
+        let max = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        for (key, value, ceiling) in [
+            ("max_depth", self.max_depth, u32::from(MAX_TREE_DEPTH)),
+            ("max_children", self.max_children, max(MAX_DIRECT_CHILDREN)),
+            ("max_nodes", self.max_nodes, max(MAX_TREE_NODES)),
+            (
+                "workspace_idle_seconds",
+                self.workspace_idle_seconds,
+                u32::from(u16::MAX),
+            ),
+            (
+                "workspace_budget_mib",
+                self.workspace_budget_mib,
+                u32::from(u16::MAX),
+            ),
+        ] {
+            if !(1..=ceiling).contains(&value) {
+                return Err(format!("orchestration.{key} must be in 1..={ceiling}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The line tools a home's templates run with: the shape of the
+/// deployment's `LINE_TOOLS` document. Every credential is a deployment
+/// secret named by `bearer_secret`, never a value.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedLineTools {
+    /// Offer the external agent tools on every root line unless its
+    /// template sets `external_agents: false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root_external_agents: bool,
+    /// Default `agent_mode` for `external_agent_spawn` when the model
+    /// omits one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_default_mode: Option<String>,
+    /// Tools per settings template name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub templates: BTreeMap<String, HostedTemplateTools>,
+    /// Streamable HTTP MCP servers by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp: BTreeMap<String, HostedMcpServer>,
+}
+
+/// The line tools one template enables.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedTemplateTools {
+    /// Code Mode cells over the template's other tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code_mode: bool,
+    /// Overrides `root_external_agents` for this template's root lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agents: Option<bool>,
+    /// MCP server ids, each one configured under `mcp`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<String>,
+}
+
+/// One Streamable HTTP MCP server.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedMcpServer {
+    /// Endpoint URL.
+    pub url: String,
+    /// Service binding the requests go through; empty fetches the URL.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binding: String,
+    /// Deployment secret holding the bearer token, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_secret: Option<String>,
+    /// Non-secret headers sent on every request.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Allowlist of the server's tool names; every tool when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
 }
 
 /// One OpenAI-compatible Chat Completions server (`llama.cpp`, vLLM,

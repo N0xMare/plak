@@ -3,6 +3,7 @@ mod profile;
 use plakd_wire_types::wire::{AccountChoice, CreationModel, RunnerLabel};
 use serde::{Deserialize, Serialize};
 
+use super::super::runner::workspace::WorkspaceVerdict;
 use super::super::sql::Bind::{I64, Text, U64};
 use super::super::sql::Sql;
 use super::super::tree::{
@@ -315,10 +316,13 @@ fn request_uuid(request_id: &str) -> bool {
 impl<S: Sql> HomeTransaction<'_, S> {
     /// Reserve IDs and enqueue Tree creation atomically. Replays return the
     /// same pending or settled result; differing inputs cannot reuse an ID.
+    /// A fresh request is refused when the runner refused its workspace:
+    /// `workspace` is its verdict, read before this transaction.
     pub fn new_session(
         &self,
         identity: &IngressIdentity,
         request: &NewSession,
+        workspace: &WorkspaceVerdict,
         candidate_tree_id: &str,
         candidate_session_id: &str,
         now: i64,
@@ -340,6 +344,22 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .is_none_or(|pin| runner.runner_id != pin.machine)
         {
             return Ok(SessionCreation::REFUSED);
+        }
+        if let WorkspaceVerdict::Refused { refusal, canonical } = workspace {
+            let kind = serde_json::to_value(refusal)?;
+            let resubmit = canonical
+                .as_deref()
+                .map(|canonical| format!("; resubmit it as `{canonical}`"))
+                .unwrap_or_default();
+            return Ok(SessionCreation::Refused {
+                code: None,
+                message: Some(format!(
+                    "runner `{}` refused workspace `{}`: {}{resubmit}",
+                    runner.name,
+                    request.workspace,
+                    kind.as_str().unwrap_or("refused")
+                )),
+            });
         }
         let Some(document) = settings.document else {
             return Ok(SessionCreation::REFUSED);

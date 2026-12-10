@@ -102,7 +102,7 @@ through gateway protocol v3.
 | `openai` | OpenAI Platform Responses | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra` | Optional |
 | `anthropic` | Anthropic Messages | The usable rows of the reviewed bundled Anthropic table | Required, one the model publishes |
 | `xai-api` | xAI Platform Responses | The usable rows of the reviewed bundled xAI table | Required, one the model publishes |
-| `openrouter` | OpenRouter Chat | Models OpenRouter lists, with strict retention | Optional |
+| `openrouter` | OpenRouter Chat | Models OpenRouter lists, under OpenRouter's default retention, so routing does not require zero-data-retention endpoints | Optional |
 | `openai-compat` | Chat Completions on the configured server | Any non-empty model literal; nothing is discovered or checked | Must be left out |
 | `claude` | Claude subscription Messages | `claude-sonnet-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5-1`, `claude-fable-5-2`, `claude-opus-5`, `claude-opus-5-5` | Admitted by the enrollment |
 | `codex` | Codex subscription Responses | Models the Codex catalog, read through the gateway, admits | Admitted by the catalog |

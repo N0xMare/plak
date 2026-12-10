@@ -112,7 +112,7 @@ fn each_openrouter_wire_keeps_its_retention_contract_and_replay() {
         (chat.profile, chat.revision, chat.replay),
         (
             "openrouter.chat.dynamic-v1",
-            "openrouter-chat-retention-v1",
+            "openrouter-chat-gateway-retention-v1",
             ReplayDisposition::Disabled
         )
     );
@@ -138,6 +138,30 @@ fn each_openrouter_wire_keeps_its_retention_contract_and_replay() {
             ReplayDisposition::DropUnreplayableReasoning
         )
     );
+}
+
+#[test]
+fn an_openrouter_effort_must_be_one_the_model_attests() {
+    use plakous::model::ReasoningEffort::{High, Low, None as NoReasoning, TokenBudget, XHigh};
+    let enumerated = ["low".to_owned(), "xhigh".to_owned()];
+    // No effort needs no attestation.
+    assert_eq!(openrouter_effort(None, None, false), Ok(()));
+    assert_eq!(
+        openrouter_effort(Some(XHigh), Some(&enumerated), false),
+        Ok(())
+    );
+    assert!(
+        openrouter_effort(Some(High), Some(&enumerated), true)
+            .is_err_and(|error| error.contains("\"high\"") && error.contains("low, xhigh")),
+        "an enumeration wins over the budget mapping"
+    );
+    // A budget-only model takes the three mapped efforts and nothing else.
+    assert_eq!(openrouter_effort(Some(High), None, true), Ok(()));
+    assert!(openrouter_effort(Some(XHigh), None, true).is_err());
+    assert!(openrouter_effort(Some(Low), None, false).is_err());
+    for effort in [NoReasoning, TokenBudget(std::num::NonZeroU32::MIN)] {
+        assert!(openrouter_effort(Some(effort), Some(&enumerated), true).is_err());
+    }
 }
 
 fn target() -> Result<ProviderModelProjectionIdentityV2, Box<dyn std::error::Error>> {
