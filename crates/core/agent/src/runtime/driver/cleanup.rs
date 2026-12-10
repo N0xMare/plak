@@ -46,6 +46,62 @@ fn process_session_correlation_is_lost(
     !durable.is_subset(live) || (!drained && live.is_empty())
 }
 
+/// Terminates every session the turn leaves running that is not a job; jobs
+/// outlive the turn. Returns why a stop failed, after attempting them all.
+///
+/// Each `terminate` enforces the backend cleanup deadline itself. Do not wrap
+/// this owner in an async timeout: dropping a timed-out `JoinHandle` detaches
+/// the cleanup, allowing it to retire children after this driver has stopped
+/// correlating their durable lifetimes. Natively a local `terminate` blocks,
+/// so the stops run on the blocking pool.
+#[cfg(not(target_arch = "wasm32"))]
+async fn terminate_unpromoted(sessions: &plakous_tools::JoinedProcessSessions) -> Option<String> {
+    let sessions = sessions.clone();
+    let stopped = crate::executor::spawn_blocking(move || {
+        let mut failure = None;
+        for id in unpromoted(&sessions) {
+            if let Err(error) = sessions.terminate(id) {
+                failure.get_or_insert(error);
+            }
+        }
+        failure
+    })
+    .await;
+    match stopped {
+        Ok(failure) => failure.as_ref().map(stop_failure),
+        Err(_) => Some("cleanup task did not join".to_owned()),
+    }
+}
+
+/// [`terminate_unpromoted`] where nothing may block: a wasm32 host's only
+/// sessions are a runner's, so each stop is awaited in place.
+#[cfg(any(test, target_arch = "wasm32"))]
+async fn terminate_unpromoted_awaited(
+    sessions: &plakous_tools::JoinedProcessSessions,
+) -> Option<String> {
+    let mut failure = None;
+    for id in unpromoted(sessions) {
+        if let Err(error) = plakous_tools::internal::terminate_process_awaited(sessions, id).await {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.as_ref().map(stop_failure)
+}
+
+fn unpromoted(
+    sessions: &plakous_tools::JoinedProcessSessions,
+) -> Vec<plakous_tools::JoinedProcessSessionId> {
+    sessions
+        .active_session_ids()
+        .into_iter()
+        .filter(|id| !sessions.is_promoted(*id))
+        .collect()
+}
+
+fn stop_failure(error: &plakous_tools::ExecutionBackendError) -> String {
+    format!("process.stop: {:?}: {}", error.kind(), error.message())
+}
+
 impl Driver {
     pub(super) async fn cleanup_session(&mut self) -> Result<(), AgentError> {
         let telemetry = DurabilityCommitTelemetry {
@@ -494,26 +550,10 @@ impl Driver {
         if identity_mismatch {
             self.process_session_cleanup_uncertainty = Some(turn_id);
         }
-        let cleanup_sessions = sessions.clone();
-        let cleanup_ids = cleanup_sessions
-            .active_session_ids()
-            .into_iter()
-            .filter(|id| !cleanup_sessions.is_promoted(*id))
-            .collect::<Vec<_>>();
-        // Each `terminate` enforces the backend cleanup deadline itself. Do not
-        // wrap this owner in an async timeout: dropping a timed-out `JoinHandle`
-        // detaches the cleanup, allowing it to retire children after this driver
-        // has stopped correlating their durable lifetimes.
-        let cleanup = crate::executor::spawn_blocking(move || {
-            let mut failure = None;
-            for id in cleanup_ids {
-                if let Err(error) = cleanup_sessions.terminate(id) {
-                    failure.get_or_insert(error);
-                }
-            }
-            failure.map_or(Ok(()), Err)
-        })
-        .await;
+        #[cfg(not(target_arch = "wasm32"))]
+        let failure = terminate_unpromoted(&sessions).await;
+        #[cfg(target_arch = "wasm32")]
+        let failure = terminate_unpromoted_awaited(&sessions).await;
         let live_after = plakous_tools::internal::active_process_session_identities(&sessions)
             .into_iter()
             .map(|(session_id, generation)| (session_id, generation.get()))
@@ -548,15 +588,6 @@ impl Driver {
                 update_error.get_or_insert(error);
             }
         }
-        let failure = match cleanup {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(format!(
-                "process.stop: {:?}: {}",
-                error.kind(),
-                error.message()
-            )),
-            Err(_) => Some("cleanup task did not join".to_owned()),
-        };
         if let Some(failure) = failure {
             self.process_session_cleanup_uncertainty = Some(turn_id);
             return Err(AgentError::new(
@@ -592,8 +623,155 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use super::process_session_correlation_is_lost;
+    use super::{process_session_correlation_is_lost, terminate_unpromoted_awaited};
     use std::collections::BTreeSet;
+    use std::str::FromStr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
+    use plakous_tools::internal::runner::{
+        RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerVerbFamily,
+        ServeFailure, adopt_runner_process_sessions, job_capacity, line_sessions,
+        runner_descriptor, runner_environment_validated, serve, serve_sessions,
+    };
+    use plakous_tools::{
+        ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
+        JoinedProcessCommand, JoinedProcessSessions, JoinedProcessStartRequest,
+        JoinedProcessStatus, JoinedProcessTerminalMode, LineOwner, OperationClass,
+        OperationContext, RunnerId,
+    };
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// The runner side in process. A call sent from any thread but `host`
+    /// was sent by a blocking wait on a thread of its own.
+    struct Loopback {
+        environment: ExecutionEnvironment,
+        sessions: JoinedProcessSessions,
+        host: std::thread::ThreadId,
+        elsewhere: AtomicUsize,
+    }
+
+    impl RunnerLink for Loopback {
+        fn call(&self, call: RunnerCall) -> RunnerCallFuture {
+            if std::thread::current().id() != self.host {
+                self.elsewhere.fetch_add(1, Ordering::SeqCst);
+            }
+            let control = OperationContext::new(call.cancellation().clone());
+            let served = match call.verb().family() {
+                RunnerVerbFamily::Environment => serve(
+                    &self.environment,
+                    call.verb().as_str(),
+                    call.payload().clone(),
+                    control,
+                ),
+                RunnerVerbFamily::Sessions => serve_sessions(
+                    &self.environment,
+                    &self.sessions,
+                    "instance",
+                    call.verb().as_str(),
+                    call.payload().clone(),
+                    control,
+                    false,
+                ),
+                _ => return Box::pin(std::future::ready(Err(RunnerFailure::Unsupported))),
+            };
+            Box::pin(async move {
+                served.await.map_err(|failure| match failure {
+                    ServeFailure::Backend { error, .. } => RunnerFailure::Backend(error),
+                    ServeFailure::Unsupported => RunnerFailure::Unsupported,
+                })
+            })
+        }
+    }
+
+    fn sleeper() -> TestResult<JoinedProcessStartRequest> {
+        Ok(JoinedProcessStartRequest::new(
+            JoinedProcessCommand::literal(
+                "/bin/sh",
+                ["-c".to_owned(), "exec sleep 30".to_owned()],
+            )?,
+            ".",
+            Vec::new(),
+            false,
+            JoinedProcessTerminalMode::Pipes,
+        )?)
+    }
+
+    /// A turn cancelled while its foreground process still runs leaves the
+    /// process to turn-end cleanup. On a runner, as a wasm32 host has, the
+    /// cleanup awaits each stop in place: on a current-thread runtime every
+    /// runner call is sent from the test's own thread, which a blocking wait
+    /// would not do, and the job the turn promoted keeps running.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_turn_cleanup_awaits_the_runner_and_keeps_jobs() -> TestResult {
+        let scope = ExecutionEnvironmentScope::Run(RunId::from_str(
+            "00000000-0000-0000-0000-0000000006a1",
+        )?);
+        let owner = LineOwner::new(
+            LineId::from_str("00000000-0000-0000-0000-0000000006b1")?,
+            1,
+            BranchId::from_str("00000000-0000-0000-0000-0000000006c1")?,
+            1,
+        );
+        let root = tempfile::tempdir()?;
+        let runner_side = ExecutionEnvironment::host(
+            scope,
+            root.path(),
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )?;
+        let runner = Arc::new(Loopback {
+            sessions: line_sessions(&runner_side, &job_capacity(8))?,
+            environment: runner_side.clone(),
+            host: std::thread::current().id(),
+            elsewhere: AtomicUsize::new(0),
+        });
+        let descriptor = runner_descriptor(&runner_side, RunnerId::new("loopback")?)?;
+        let link: Arc<dyn RunnerLink> = runner.clone();
+        let environment = runner_environment_validated(
+            scope,
+            runner_side.root(),
+            runner_side.cwd(),
+            ExecutionEnvironmentConfig::default(),
+            Arc::new(RunnerBackend::new(descriptor, link)?),
+        )?
+        .with_line_owner(owner);
+        let sessions =
+            adopt_runner_process_sessions(&environment, &tokio::runtime::Handle::current())?;
+        let turn = CancellationToken::new();
+        let control = OperationContext::new(turn.clone())
+            .with_owner(owner)
+            .with_class(OperationClass::EffectCall {
+                call_id: CallId::from_str("00000000-0000-0000-0000-0000000006d1")?,
+                attempt_id: AttemptId::from_str("00000000-0000-0000-0000-0000000006e1")?,
+            });
+        let foreground = plakous_tools::internal::start_process_awaited(
+            &sessions,
+            sleeper()?,
+            control.clone(),
+            4096,
+        )
+        .await?;
+        let job =
+            plakous_tools::internal::start_process_awaited(&sessions, sleeper()?, control, 4096)
+                .await?;
+        plakous_tools::internal::promote_awaited(&sessions, job).await?;
+        turn.cancel();
+        assert!(sessions.joined_terminal_status(foreground).is_none());
+
+        assert_eq!(terminate_unpromoted_awaited(&sessions).await, None);
+
+        assert_eq!(
+            sessions.joined_terminal_status(foreground),
+            Some(JoinedProcessStatus::Terminated)
+        );
+        assert_eq!(sessions.active_session_ids(), vec![job]);
+        assert_eq!(runner.elsewhere.load(Ordering::SeqCst), 0);
+        plakous_tools::internal::terminate_process_awaited(&sessions, job).await?;
+        Ok(())
+    }
 
     fn identities(ids: &[u8]) -> BTreeSet<([u8; 16], u64)> {
         ids.iter()
