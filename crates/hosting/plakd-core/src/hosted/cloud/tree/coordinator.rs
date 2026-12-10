@@ -135,23 +135,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return match request {
                 TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
                 TreeRequest::InterruptRoot { turn } => {
-                    let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
-                    if tree.hosted_active_turn(&root.agent_id) != Some(turn.as_str()) {
-                        return refusal(TopologyErrorCode::AttemptMismatch, "root turn changed");
-                    }
-                    let line = root
-                        .line_id
-                        .as_ref()
-                        .ok_or_else(|| TreeStoreError::corrupt("root line missing"))?;
-                    self.enqueue_control(
-                        tx,
-                        line,
-                        &format!("root-interrupt:{}", frame.msg_id),
-                        Expectations::default(),
-                        &LineControl::Interrupt { turn },
-                        now,
-                    )?;
-                    encode(ControlReply::Accepted)
+                    self.interrupt_root(tx, tree, turn, &frame.msg_id, now)
                 }
                 TreeRequest::CloseNode { caller, target } => {
                     let request = crate::orchestration::protocol::AttemptScopedRequest {
@@ -208,8 +192,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return refusal(TopologyErrorCode::GrantDenied, "unknown tree stream source");
         };
         match request {
-            TreeRequest::Topology(call) => self.topology(tx, tree, &line, &call, now),
-            TreeRequest::Facts(facts) => self.project(tx, tree, &line, &facts, now),
+            // A child's result or question, or the root going idle with
+            // either unread, wakes the root.
+            TreeRequest::Topology(call) => {
+                let reply = self.topology(tx, tree, &line, &call, now)?;
+                self.wake_root(tx, tree, now)?;
+                Ok(reply)
+            }
+            TreeRequest::Facts(facts) => {
+                let reply = self.project(tx, tree, &line, &facts, now)?;
+                self.wake_root(tx, tree, now)?;
+                Ok(reply)
+            }
             TreeRequest::SeedRefused {
                 line: refusing_line,
                 ..
@@ -233,6 +227,23 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     );
                 }
                 self.refuse_line(tx, tree, &line, &frame.msg_id, now)
+            }
+            TreeRequest::LineRecovered {
+                line: recovered_line,
+            } => {
+                if line != recovered_line {
+                    return refusal(
+                        TopologyErrorCode::GrantDenied,
+                        "line recovery names another line",
+                    );
+                }
+                let node = tree
+                    .hosted_line_node(&line)
+                    .map(|node| node.agent_id.clone());
+                if node.is_some_and(|node| tree.hosted_line_recovered(&node)) {
+                    self.settle_waits(tx, tree, now)?;
+                }
+                encode(ControlReply::Accepted)
             }
             TreeRequest::QueueWithdrawn {
                 line: withdrawing,

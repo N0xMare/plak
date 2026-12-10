@@ -198,6 +198,10 @@ enum QueueEdit {
         revision: u64,
         new_index: usize,
     },
+    /// Let a drain paused by an interrupt, failure or recovery run again.
+    Resume,
+    /// Reopen a refused or backing-off line in place.
+    Recover,
 }
 
 /// Preserve the full u64 request identity across the JS boundary.
@@ -444,6 +448,14 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
                     revision,
                     new_index,
                 },
+            },
+            SessionIntent::ResumeQueueDrain => Action::Queue {
+                attachment,
+                edit: QueueEdit::Resume,
+            },
+            SessionIntent::Recover => Action::Queue {
+                attachment,
+                edit: QueueEdit::Recover,
             },
             SessionIntent::Quit => Action::Quit { attachment },
             SessionIntent::ResyncTranscript { scope } => Action::Resync {
@@ -1026,6 +1038,14 @@ mod tests {
             edit["edit"],
             json!({"op":"edit","id":"q","revision":2,"text":"t"})
         );
+        assert_eq!(
+            route(json!({"kind":"resume_queue_drain"}))["edit"],
+            json!({"op":"resume"})
+        );
+        assert_eq!(
+            route(json!({"kind":"recover"}))["edit"],
+            json!({"op":"recover"})
+        );
         let outcome = |input: Value| {
             serde_json::from_str::<Value>(&reply(5, &input.to_string()).unwrap()).unwrap()["outcome"].clone()
         };
@@ -1174,7 +1194,12 @@ mod tests {
     #[test]
     fn queue_frames_carry_stable_ids_and_revisions() {
         let frame: Value = serde_json::from_str(
-            &queue_snapshot(4, 7, r#"[{"id":"q","revision":2,"text":"later"}]"#).unwrap(),
+            &queue_snapshot(
+                4,
+                7,
+                r#"{"items":[{"id":"q","revision":2,"text":"later"}],"paused":false}"#,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(frame["seq"], 7);
@@ -1184,6 +1209,17 @@ mod tests {
             json!({"items":[{"rejected":false,"id":"q","revision":2,"text":"later","images":[]}],
                 "drain":"live_auto_drain"})
         );
+        // A drain held after an interrupt shows paused until Resume.
+        let paused: Value = serde_json::from_str(
+            &queue_snapshot(
+                4,
+                8,
+                r#"{"items":[{"id":"q","revision":2,"text":"later"}],"paused":true}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(paused["observation"]["body"]["drain"], "restored_paused");
         let refused: Value =
             serde_json::from_str(&queue_edit(4, 8, "q".into(), false).unwrap()).unwrap();
         assert_eq!(

@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::hosted::cloud::{LocalTimerKind, Timer};
 use crate::hosted::sessions::digest_parts;
-use crate::orchestration::protocol::{AttemptStatus, MessagePurpose, NodeStatus, WaitAgentRequest};
+use crate::orchestration::protocol::{
+    AttemptStatus, MessagePriority, MessagePurpose, NodeStatus, WaitAgentRequest,
+};
 use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
 
 use super::super::{TopologyCall, TopologyReply, WAIT_OUTPUT_BYTES, WaitResult, WaitRow};
@@ -362,6 +364,16 @@ fn wait_result(
         })
         .collect();
     let mail_ids = tree.hosted_mail_ids(caller);
+    // As native `poll_wait`: only a question, a reply or urgent mail wakes
+    // a wait early; deferred chatter rides along with whatever does.
+    let mail_wakes = mail_ids.iter().any(|id| {
+        tree.mail(id).is_some_and(|mail| {
+            matches!(
+                mail.purpose,
+                MessagePurpose::Question | MessagePurpose::Reply
+            ) || mail.priority == MessagePriority::Urgent
+        })
+    });
     if named
         && !ids.is_empty()
         && mail_ids.is_empty()
@@ -455,7 +467,7 @@ fn wait_result(
             .cmp(&b.message_id.len())
             .then_with(|| a.message_id.cmp(&b.message_id))
     });
-    if !timed_out && delivered.is_empty() && result.mail.is_empty() {
+    if !timed_out && delivered.is_empty() && !mail_wakes {
         return Ok(None);
     }
     let mut consumed = Consumption::default();

@@ -20,6 +20,17 @@ use super::{
 
 type Result<T> = std::result::Result<T, TopologyError>;
 
+/// What an admitted hosted send asks its coordinator to stage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HostedDelivery {
+    /// The mail waits for the recipient's next command or wait.
+    Inbox,
+    /// Urgent mail steers the recipient child's running turn.
+    Steer,
+    /// A followup opened the child's next attempt; its Start carries the mail.
+    Followup,
+}
+
 impl ProductAgentTree {
     pub(crate) fn reopen_coordinator(&mut self) {
         if matches!(
@@ -277,6 +288,51 @@ impl ProductAgentTree {
         }
     }
 
+    /// A refused root line the operator reopened can take commands again.
+    /// Returns whether the root was held for recovery.
+    pub(crate) fn hosted_line_recovered(&mut self, node: &str) -> bool {
+        if node != self.root_agent_id {
+            return false;
+        }
+        let Some(row) = self
+            .nodes
+            .get_mut(node)
+            .filter(|row| row.status == NodeStatus::RecoveryRequired)
+        else {
+            return false;
+        };
+        row.status = if row.session_locator.is_some() {
+            NodeStatus::Running
+        } else {
+            NodeStatus::Pending
+        };
+        if let Some(attempt) = row
+            .attempt_id
+            .as_ref()
+            .and_then(|id| self.attempts.get_mut(id))
+            .filter(|attempt| attempt.status == AttemptStatus::RecoveryRequired)
+        {
+            attempt.status = AttemptStatus::Running;
+        }
+        self.bump();
+        true
+    }
+
+    /// The children a root interrupt cascades to: every running descendant,
+    /// as native `interrupt_running_descendants` chose them.
+    pub(crate) fn hosted_running_children(&self) -> Vec<String> {
+        self.preorder_ids()
+            .into_iter()
+            .filter(|id| {
+                *id != self.root_agent_id
+                    && self
+                        .nodes
+                        .get(id)
+                        .is_some_and(|node| node.status == NodeStatus::Running)
+            })
+            .collect()
+    }
+
     pub(crate) fn hosted_line_refused(&mut self, node: &str) {
         if let Some(row) = self.nodes.get_mut(node)
             && !matches!(
@@ -296,13 +352,15 @@ impl ProductAgentTree {
         }
     }
 
+    /// Withdraws a node's commands that would start a turn of its attempt:
+    /// its Start, a corrective round or a followup's Start.
     pub(crate) fn hosted_withdraw_starts(&mut self, node: &str) {
         let ids: Vec<_> = self
             .commands
             .values()
             .filter(|command| {
                 command.recipient == node
-                    && command.kind == super::AgentCommandKind::Start
+                    && starts_attempt_turn(command.kind)
                     && command.unresolved()
             })
             .map(|command| command.command_id.clone())
@@ -381,11 +439,15 @@ impl ProductAgentTree {
         self.bump();
     }
 
+    /// Admits one message. A parent's urgent mail steers its running child;
+    /// `followup` re-tasks an idle finished child on a new attempt; anything
+    /// else waits in the recipient's inbox for its next command or wait.
     pub(crate) fn hosted_send(
         &mut self,
         caller: &str,
         request: &SendAgentMessageRequest,
-    ) -> Result<MailRecord> {
+        now: u64,
+    ) -> Result<(MailRecord, HostedDelivery)> {
         self.require_live()?;
         request
             .validate(caller)
@@ -400,41 +462,36 @@ impl ProductAgentTree {
                 "recipient is not a message peer",
             ));
         }
-        let target = self.node(&request.agent_id)?;
+        let target = self.node(&request.agent_id)?.clone();
         let purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
-        if purpose == MessagePurpose::Followup {
-            return Err(TopologyError::new(
-                Code::OperationRecoveryRequired,
-                "hosted followup is unavailable",
-            ));
-        }
-        if target.status == NodeStatus::Closed {
-            return Err(TopologyError::new(
-                Code::RecipientClosed,
-                "recipient cannot receive mail",
-            ));
-        }
-        if target.status == NodeStatus::RecoveryRequired {
-            return Err(TopologyError::new(
-                Code::RecipientRecoveryRequired,
-                "recipient needs recovery",
-            ));
-        }
-        if self
-            .attempt(&request.agent_id)
-            .is_some_and(|attempt| attempt.status.is_stopped())
-        {
-            return Err(TopologyError::new(
-                Code::RecipientAttemptTerminal,
-                "recipient attempt settled",
-            ));
-        }
-        if target.agent_id != self.root_agent_id {
-            return Err(TopologyError::new(
-                Code::GrantDenied,
-                "this host cannot deliver mail to a child",
-            ));
-        }
+        let active = target.agent_id != self.root_agent_id
+            && self.hosted_active_turn(&target.agent_id).is_some();
+        let followup = if purpose == MessagePurpose::Followup {
+            Some(self.admit_hosted_followup(caller, &target, active, request)?)
+        } else {
+            if target.status == NodeStatus::Closed {
+                return Err(TopologyError::new(
+                    Code::RecipientClosed,
+                    "recipient cannot receive mail",
+                ));
+            }
+            if target.status == NodeStatus::RecoveryRequired {
+                return Err(TopologyError::new(
+                    Code::RecipientRecoveryRequired,
+                    "recipient needs recovery",
+                ));
+            }
+            if self
+                .attempt(&request.agent_id)
+                .is_some_and(|attempt| attempt.status.is_stopped())
+            {
+                return Err(TopologyError::new(
+                    Code::RecipientAttemptTerminal,
+                    "recipient attempt settled",
+                ));
+            }
+            None
+        };
         if let Some(id) = &request.in_reply_to
             && !self
                 .messages
@@ -447,8 +504,28 @@ impl ProductAgentTree {
             ));
         }
         self.check_mailbox_budget(&request.agent_id, request.message.len())?;
-        let priority = request.priority.unwrap_or(MessagePriority::Deferred);
+        // Urgent by default only from a parent to its running child.
+        let priority = request.priority.unwrap_or(
+            if active
+                && target.status == NodeStatus::Running
+                && target.parent_agent_id.as_deref() == Some(caller)
+            {
+                MessagePriority::Urgent
+            } else {
+                MessagePriority::Deferred
+            },
+        );
+        let delivery = if followup.is_some() {
+            HostedDelivery::Followup
+        } else if active && priority == MessagePriority::Urgent {
+            HostedDelivery::Steer
+        } else {
+            HostedDelivery::Inbox
+        };
         let message_id = self.hosted_message_id()?;
+        if let Some((schema, digest)) = followup {
+            self.open_hosted_followup(&target.agent_id, schema, digest, now);
+        }
         let mail = MailRecord {
             message_id,
             from: caller.to_owned(),
@@ -457,11 +534,156 @@ impl ProductAgentTree {
             purpose,
             priority,
             in_reply_to: request.in_reply_to.clone(),
-            disposition: MailDisposition::Queued,
+            disposition: match delivery {
+                HostedDelivery::Inbox => MailDisposition::Queued,
+                HostedDelivery::Steer => MailDisposition::Steered,
+                HostedDelivery::Followup => MailDisposition::Started,
+            },
             durable: MailDurableState::Accepted,
         };
         self.insert_hosted_mail(mail.clone());
-        Ok(mail)
+        Ok((mail, delivery))
+    }
+
+    /// Native `admit_followup` for a hosted child, which shares its parent's
+    /// workspace: only the parent re-tasks an idle finished child, within
+    /// the tree's node, child and attempt budgets. Returns the next
+    /// attempt's schema and digest.
+    fn admit_hosted_followup(
+        &self,
+        caller: &str,
+        target: &NodeRecord,
+        active: bool,
+        request: &SendAgentMessageRequest,
+    ) -> Result<(String, String)> {
+        if target.parent_agent_id.as_deref() != Some(caller) {
+            return Err(TopologyError::new(
+                Code::GrantDenied,
+                "only the recipient's parent may follow up",
+            ));
+        }
+        let unstarted = self
+            .commands
+            .values()
+            .any(|command| command.recipient == target.agent_id && command.unresolved());
+        match target.status {
+            NodeStatus::Closed => {
+                return Err(TopologyError::new(
+                    Code::FollowupClosed,
+                    "recipient is closed and cannot accept another attempt",
+                ));
+            }
+            NodeStatus::RecoveryRequired => {
+                return Err(TopologyError::new(
+                    Code::FollowupRecoveryRequired,
+                    "recipient requires recovery before another attempt can be admitted",
+                ));
+            }
+            NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Interrupted
+                if !active && target.session_locator.is_none() =>
+            {
+                return Err(TopologyError::new(
+                    Code::FollowupClosed,
+                    "this agent never produced a session and cannot be re-tasked; spawn a new \
+                     agent",
+                ));
+            }
+            NodeStatus::Completed | NodeStatus::Failed if !active && !unstarted => {}
+            NodeStatus::Interrupted
+                if !active
+                    && !unstarted
+                    && self
+                        .attempt(&target.agent_id)
+                        .is_none_or(|attempt| attempt.turn_id.is_none()) => {}
+            _ => {
+                return Err(TopologyError::new(
+                    Code::FollowupNotIdle,
+                    "recipient is not an idle finished child; steer a running child with \
+                     priority=urgent instead",
+                ));
+            }
+        }
+        let grant = self.grant(caller)?;
+        let holds_slot = |node: &&NodeRecord| !node.status.settles_a_wait();
+        if self.nodes.values().filter(holds_slot).count() >= usize::from(grant.max_nodes)
+            || self
+                .nodes
+                .values()
+                .filter(holds_slot)
+                .filter(|node| node.parent_agent_id.as_deref() == Some(caller))
+                .count()
+                >= usize::from(grant.max_children)
+            || self.attempts.len() >= usize::from(self.current_epoch().max_attempts)
+        {
+            return Err(TopologyError::new(
+                Code::SpawnBudget,
+                "followup would exceed the tree's node, child or attempt budget",
+            ));
+        }
+        match request
+            .output_schema_json
+            .as_deref()
+            .filter(|raw| !raw.is_empty())
+        {
+            Some(raw) => {
+                self.bound_text(raw)?;
+                admit_output_schema(raw)
+            }
+            None => Ok((
+                target.output_schema_json.clone(),
+                target.schema_digest.clone(),
+            )),
+        }
+    }
+
+    /// Opens the next attempt on an idle finished child. The previous
+    /// attempt keeps its output and usage; the turn token advances so a late
+    /// submission against the old attempt stays stale.
+    fn open_hosted_followup(&mut self, id: &str, schema: String, digest: String, now: u64) {
+        let seq = self
+            .attempts
+            .values()
+            .filter(|attempt| attempt.agent_id == id)
+            .count()
+            .saturating_add(1);
+        let attempt_id = AttemptId::new(id, u32::try_from(seq).unwrap_or(u32::MAX));
+        let previous = self.nodes.get(id).and_then(|node| node.attempt_id.clone());
+        let turn_token = previous
+            .as_ref()
+            .and_then(|previous| self.attempts.get(previous))
+            .map_or(1, |attempt| attempt.turn_token.saturating_add(1));
+        self.attempts.insert(
+            attempt_id.clone(),
+            AttemptRecord {
+                attempt_id: attempt_id.clone(),
+                agent_id: id.to_owned(),
+                retry_of: previous,
+                request_key: None,
+                spawn_identity: None,
+                started_at: now,
+                ended_at: None,
+                output_schema_json: schema.clone(),
+                schema_digest: digest.clone(),
+                blocked: None,
+                failure: None,
+                usage: UsageRow::default(),
+                status: AttemptStatus::Running,
+                turn_token,
+                turn_id: None,
+                applied_terminal_read_seqs: BTreeSet::new(),
+                output_json: None,
+                submit_harness_nudge: SubmitNudgeBudget::NONE,
+                candidate_id: None,
+            },
+        );
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.attempt_id = Some(attempt_id);
+            node.status = NodeStatus::Pending;
+            node.active_turn = false;
+            node.output_schema_json = schema;
+            node.schema_digest = digest;
+        }
+        self.bump();
     }
 
     fn hosted_message_id(&mut self) -> Result<String> {
@@ -649,6 +871,9 @@ impl ProductAgentTree {
         self.bump();
     }
 
+    /// Settles one turn's terminal. Returns true when a running child
+    /// ended without `submit_result` and has a corrective round left of its
+    /// native 1+1 submit-harness budget: the coordinator then stages it.
     pub(crate) fn hosted_terminal(
         &mut self,
         node: &str,
@@ -657,31 +882,32 @@ impl ProductAgentTree {
         outcome: FeedTurnOutcome,
         usage: plakous::agent::TurnUsage,
         now: u64,
-    ) {
+    ) -> bool {
         if self.hosted_active_turn(node) != Some(turn) {
-            return;
+            return false;
         }
         let Some(command) = self
             .commands
             .get(id)
             .filter(|c| c.recipient == node && c.turn_id.as_deref() == Some(turn))
         else {
-            return;
+            return false;
         };
         let Some(row) = self
             .nodes
             .get_mut(node)
             .filter(|row| row.attempt_id == command.attempt_id && row.active_turn)
         else {
-            return;
+            return false;
         };
+        let mut nudge = false;
         if let Some(attempt) = row
             .attempt_id
             .as_ref()
             .and_then(|id| self.attempts.get_mut(id))
         {
             if attempt.turn_id.as_deref() != Some(turn) {
-                return;
+                return false;
             }
             attempt.turn_id = None;
             attempt.usage.tool_calls = attempt
@@ -700,8 +926,19 @@ impl ProductAgentTree {
                 .usage
                 .elapsed_ms
                 .max(now.saturating_sub(attempt.started_at));
+            let next_nudge = attempt.submit_harness_nudge.next();
             if row.status == NodeStatus::RecoveryRequired {
                 attempt.status = AttemptStatus::RecoveryRequired;
+            } else if let Some(next) = next_nudge.filter(|_| {
+                matches!(outcome, FeedTurnOutcome::Completed { .. })
+                    && row.status == NodeStatus::Running
+                    && attempt.status == AttemptStatus::Running
+            }) {
+                // The child ended its turn without `submit_result`: it is
+                // asked again, and once more, before it settles as
+                // `completed_without_submission`.
+                attempt.submit_harness_nudge = next;
+                nudge = true;
             } else if attempt.status == AttemptStatus::Closed {
                 row.status = NodeStatus::Closed;
             } else {
@@ -725,14 +962,31 @@ impl ProductAgentTree {
                     _ => (NodeStatus::Failed, AttemptStatus::Failed),
                 };
             }
-            attempt.ended_at.get_or_insert(now);
+            if !nudge {
+                attempt.ended_at.get_or_insert(now);
+            }
         }
         row.active_turn = false;
         let push = matches!(row.status, NodeStatus::Completed | NodeStatus::Failed);
+        // Urgent mail its turn never took goes back to the child's inbox.
+        let steers: Vec<_> = self
+            .commands
+            .values()
+            .filter(|command| {
+                command.recipient == node
+                    && command.kind == super::AgentCommandKind::Wake
+                    && command.unresolved()
+            })
+            .map(|command| command.command_id.clone())
+            .collect();
+        for id in steers {
+            self.withdraw_command(&id);
+        }
         self.bump();
         if push {
             self.push_hosted_result(node);
         }
+        nudge
     }
 
     fn push_hosted_result(&mut self, node: &str) {
@@ -806,6 +1060,16 @@ pub(crate) fn line_for_node(tree: &str, node: &str) -> Result<NodeLineId> {
         .map_err(|error| TopologyError::new(Code::OperationRecoveryRequired, error.to_string()))?;
     NodeLineId::parse(&locator.branch_id().to_string())
         .map_err(|error| TopologyError::new(Code::OperationRecoveryRequired, error))
+}
+
+/// Whether a command starts a turn of its recipient's current attempt.
+pub(crate) const fn starts_attempt_turn(kind: super::AgentCommandKind) -> bool {
+    matches!(
+        kind,
+        super::AgentCommandKind::Start
+            | super::AgentCommandKind::Corrective
+            | super::AgentCommandKind::Followup
+    )
 }
 
 fn spawn_output(node: &NodeRecord, attempt_id: AttemptId) -> SpawnAgentOutput {

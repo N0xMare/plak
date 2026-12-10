@@ -717,6 +717,14 @@ struct QueuedTurn {
     text: String,
 }
 
+/// The Line's queue view: its follow-ups and whether their drain waits
+/// for the operator.
+#[derive(Deserialize)]
+struct QueueView {
+    items: Vec<QueuedTurn>,
+    paused: bool,
+}
+
 const MAX_QUEUE_ITEM_PREVIEW_BYTES: usize = 32_768;
 
 fn truncate_queue_text(text: String) -> String {
@@ -731,13 +739,10 @@ fn truncate_queue_text(text: String) -> String {
 }
 
 /// Replace the attachment's queue view with the Line's queued follow-ups.
-/// A hosted queue drains on its own, so it is always live.
-pub fn queue_snapshot(
-    attachment: AttachmentId,
-    seq: u64,
-    items: &str,
-) -> Result<String, WireError> {
-    let items: Vec<QueuedTurn> = serde_json::from_str(items).map_err(|_| invalid())?;
+/// A drain held after an interrupt, failure or recovery shows as paused
+/// until the operator resumes it.
+pub fn queue_snapshot(attachment: AttachmentId, seq: u64, view: &str) -> Result<String, WireError> {
+    let QueueView { items, paused } = serde_json::from_str(view).map_err(|_| invalid())?;
     event(
         attachment,
         seq,
@@ -752,7 +757,11 @@ pub fn queue_snapshot(
                     images: Vec::new(),
                 })
                 .collect(),
-            drain: QueueDrainState::LiveAutoDrain,
+            drain: if paused {
+                QueueDrainState::RestoredPaused
+            } else {
+                QueueDrainState::LiveAutoDrain
+            },
         },
     )
 }

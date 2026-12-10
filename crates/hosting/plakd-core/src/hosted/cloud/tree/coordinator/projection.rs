@@ -102,6 +102,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if records.is_empty() {
             return encode(cursor);
         }
+        let mut nudges = Vec::new();
         let mut reads = ReadCache::default();
         for (request, answer) in &facts.reads {
             reads.insert(*request, answer.clone());
@@ -179,14 +180,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                                 recovering: matches!(outcome, FeedTurnOutcome::RecoveryRequired),
                             },
                         )?;
-                        tree.hosted_terminal(
+                        if tree.hosted_terminal(
                             &node,
                             command_id.as_str(),
                             &turn_id.to_string(),
                             *outcome,
                             *usage,
                             header.committed_at_ms,
-                        );
+                        ) {
+                            nudges.push(node.clone());
+                        }
                     }
                     _ => {}
                 }
@@ -211,6 +214,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             )?;
         }
         tree.seed_feed_cursor(&head.session_id().to_string(), cursor.get());
+        // Staged once the batch moved the node's head, which the corrective
+        // round's effect expects.
+        for node in nudges {
+            self.stage_corrective(tx, tree, &node, now)?;
+        }
         ProductTransaction::new(tx, tree).save_line_views(
             &id,
             &node,

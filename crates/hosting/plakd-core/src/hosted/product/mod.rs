@@ -14,7 +14,7 @@ use crate::hosted::cloud::{
 };
 use crate::orchestration::store::{
     DoTreeStore,
-    sql::{self, HostedRows, Result, Sql as _},
+    sql::{self, HostedRows, Result, Sql as _, integer_projection, projection},
 };
 use crate::orchestration::tree::{AgentCommandKind, CustodyClaim, ProductAgentTree, Revision};
 
@@ -409,6 +409,40 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         notice: &OperatorNotice,
     ) -> std::result::Result<(), TreeStoreError> {
         intents::insert_notice(&self.sql, id, notice).map_err(tree_error)
+    }
+
+    /// Posts a host-authored transcript row after everything the session's
+    /// projection has applied, behind any notice already at that cursor.
+    pub fn post_notice(
+        &self,
+        id: &str,
+        row: crate::hosted::sessions::TranscriptRow,
+    ) -> std::result::Result<(), TreeStoreError> {
+        let (anchor, last) = self
+            .sql
+            .one(
+                projection!(
+                    "SELECT ", ("COALESCE(p.applied_seq,0)"), ",",
+                    ("(SELECT MAX(ordinal) FROM operator_notices WHERE session_id=s.id AND anchor=COALESCE(p.applied_seq,0))"),
+                    " FROM sessions s LEFT JOIN projector_cursors p ON p.session_id=s.id WHERE s.id=?1"
+                ),
+                sql::params![id],
+                |row| Ok((row.get::<i64>(0)?, row.get::<Option<u32>>(1)?)),
+            )
+            .map_err(tree_error)?;
+        let anchor = u64::try_from(anchor).map_err(|_| tree_error(sql::Error::Shape))?;
+        let ordinal = last
+            .map_or(Some(0), |last| last.checked_add(1))
+            .ok_or_else(|| tree_error(sql::Error::Shape))?;
+        self.notice(
+            id,
+            &OperatorNotice {
+                notice_id: format!("plak:host-notice:{anchor}:{ordinal}"),
+                anchor,
+                ordinal,
+                row,
+            },
+        )
     }
 
     /// Appends host controls only at the observed projection cursor.

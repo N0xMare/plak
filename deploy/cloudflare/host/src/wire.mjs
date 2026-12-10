@@ -22,6 +22,8 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const revoked = socket => socket.close(1008, "access revoked");
 const identity = ({ principal, exp }) => ({ principal, exp });
 const encode = JSON.stringify;
+// The Line's queue view when nothing is queued.
+const EMPTY_QUEUE = encode({ items: [], paused: false });
 
 // How long an upload chunk or upgrade ticket outlives its last write.
 const UPLOAD_TTL_MS = 10 * 60 * 1000;
@@ -493,12 +495,12 @@ export class WireSockets {
         if (attached.tree_id !== attached.agent_id || !attached.line) return;
         // Follow-ups queue only behind a turn; an idle root whose queue was
         // last seen empty has nothing to read, so its Line is not woken.
-        if (!force && attached.turn === null && attached.queue === "[]") return;
-        let items;
-        try { items = await objectStub(this.env.LINE, attached.line).queue(); }
+        if (!force && attached.turn === null && attached.queue === EMPTY_QUEUE) return;
+        let view;
+        try { view = await objectStub(this.env.LINE, attached.line).queue(); }
         catch { return; }
-        if (!Array.isArray(items)) return;
-        const key = encode(items);
+        if (!Array.isArray(view?.items)) return;
+        const key = encode({ items: view.items, paused: Boolean(view.paused) });
         if (!force && attached.queue === key) return;
         const seq = attached.seq + 1;
         const frame = this.Binding.wire_queue(BigInt(attached.attachment), BigInt(seq), key);
@@ -905,6 +907,8 @@ export class WireSockets {
                 if (!reply("accepted")) break;
                 // The new revisions land before the verdict that names them.
                 await this.#publishQueue(socket, state, attached, true);
+                // Resume and recover name no item, so no item verdict follows.
+                if (op.edit.id === undefined) break;
                 const seq = attached.seq + 1;
                 if (send(this.Binding.wire_queue_edit(BigInt(attached.attachment), BigInt(seq),
                     op.edit.id, Boolean(result.applied)))) {

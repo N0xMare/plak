@@ -244,9 +244,13 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         refresh: None,
         acknowledge_recovery: None,
     });
-    assert!(
-        matches!(tool(&tree, 3, "send", mail.clone()), Settlement::Applied(body) if body["kind"] == "refused")
-    );
+    // A parent's mail reaches a child that has not started; it waits in
+    // the child's inbox, deferred, rather than steering a turn.
+    assert!(matches!(
+        tool(&tree, 3, "send", mail.clone()),
+        Settlement::Applied(body) if body["result"]["disposition"] == "queued"
+            && body["result"]["message_id"] == "m1"
+    ));
     let tree = reopen(dir, 110);
     let wait = TopologyTool::WaitAgent(WaitAgentRequest {
         agent_ids: Some(vec!["c1".to_owned()]),
@@ -255,7 +259,8 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     drain(&tree, dir, 110);
     let start = tree.alarm(110).unwrap().remove(0);
     let command: CommandEffect = decode(&start.envelope.body).unwrap();
-    assert_eq!(command.command.message_ids, [] as [String; 0]);
+    // The parent's mail sent before the start rides on the first turn.
+    assert_eq!(command.command.message_ids, ["m1"]);
     // The child's first Start is its assignment, with the token submit_result echoes.
     assert!(
         command.command.text.contains("Prompt: review this")
@@ -311,19 +316,56 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         unreachable!()
     };
     mail.agent_id = ID.to_owned();
+    let to_root = |tree: &TreeCoordinator<NativeDatabase>, seq, call: &str, mail| {
+        send(
+            tree,
+            &line_object(&line),
+            seq,
+            TreeRequest::Topology(TopologyCall {
+                call: call.into(),
+                attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
+                tool: TopologyTool::SendAgentMessage(mail),
+            }),
+            140,
+        )
+        .settlement
+    };
     assert!(matches!(
-        send(&tree, &line_object(&line), 2, TreeRequest::Topology(TopologyCall {
-            call: "send-root".into(),
-            attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
-            tool: TopologyTool::SendAgentMessage(mail),
-        }), 140).settlement,
-        Settlement::Applied(body) if body["result"]["message_id"] == "m1"
+        to_root(&tree, 2, "send-root", mail.clone()),
+        Settlement::Applied(body) if body["result"]["message_id"] == "m2"
     ));
+    // Deferred chatter does not end a wait, as native `poll_wait`.
     let tree = reopen(dir, 141);
-    assert!(matches!(
+    assert_eq!(
         tool(&tree, 4, "wait-mail", wait.clone()),
-        Settlement::Applied(body) if body["result"]["mail"][0]["message_id"] == "m1"
+        Settlement::Applied(json!({"kind":"pending"}))
+    );
+    // A question does, and the chatter rides along with it.
+    let mut question = mail.clone();
+    question.purpose = Some(crate::orchestration::protocol::MessagePurpose::Question);
+    assert!(matches!(
+        to_root(&tree, 3, "ask-root", question),
+        Settlement::Applied(body) if body["result"]["message_id"] == "m3"
     ));
+    let woke = tree
+        .alarm(141)
+        .unwrap()
+        .into_iter()
+        .find_map(
+            |delivery| match decode::<LineControl>(&delivery.envelope.body) {
+                Ok(LineControl::WaitResult { result, .. }) => Some(result),
+                _ => None,
+            },
+        )
+        .expect("the question settles the parked wait");
+    assert_eq!(
+        woke.mail
+            .iter()
+            .map(|mail| mail.message_id.as_str())
+            .collect::<Vec<_>>(),
+        ["m2", "m3"]
+    );
+    drain(&tree, dir, 141);
     let tree = reopen(dir, 142);
     assert_eq!(
         tool(&tree, 5, "wait", wait.clone()),
@@ -333,10 +375,12 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     tree.store
         .update_with(|_, tree| {
             assert_eq!(tree.hosted_mail_ids(ID), [] as [String; 0]);
-            assert_eq!(
-                tree.mail("m1").unwrap().durable,
-                crate::orchestration::tree::MailDurableState::Acknowledged
-            );
+            for id in ["m2", "m3"] {
+                assert_eq!(
+                    tree.mail(id).unwrap().durable,
+                    crate::orchestration::tree::MailDurableState::Acknowledged
+                );
+            }
             Ok(())
         })
         .unwrap();
@@ -375,11 +419,11 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         )],
     });
     let tree = reopen(dir, 150);
-    send(&tree, &line_object(&line), 3, terminal.clone(), 150);
+    send(&tree, &line_object(&line), 4, terminal.clone(), 150);
     let tree = reopen(dir, 160);
     assert_eq!(busy(&tree), json!(false));
     let before = tree.attach("c1", None).unwrap().unwrap();
-    send(&tree, &line_object(&line), 4, terminal, 160);
+    send(&tree, &line_object(&line), 5, terminal, 160);
     assert!(tree.attach("c1", Some(before.sequence)).unwrap().is_none());
     assert!(
         matches!(tool(&tree, 7, "wait-terminal", wait.clone()), Settlement::Applied(body) if body["result"]["agents"][0]["agent_id"] == "c1")
@@ -1502,5 +1546,513 @@ fn call_detail_targets_and_agent_views_stay_inside_the_tree() {
     assert_eq!(
         (&again["seq"], &again["mark"], &again["frames"]),
         (&json!(4), &view["mark"], &json!([]))
+    );
+}
+
+/// One feed record of the line created for `node`.
+fn feed(node: &str, seq: u64, facts: Vec<FeedFact>) -> FeedRecord {
+    let locator = head(&line_create_id(ID, node));
+    let checkpoint = locator.checkpoint_id();
+    let change = if seq == 1 && node == ID {
+        json!({"created": {"genesis": checkpoint, "revision": 1,
+            "line": line_for_node(ID, node).unwrap(), "generation": 1}})
+    } else {
+        json!({"advanced": {"parent": checkpoint, "checkpoint": checkpoint,
+            "revision": seq, "head": "working"}})
+    };
+    FeedRecord::from_store(
+        serde_json::from_value::<FeedHeader>(json!({
+            "seq": seq, "session_id": locator.session_id(), "branch_id": locator.branch_id(),
+            "committed_at_ms": 100 + seq, "change": change,
+        }))
+        .unwrap(),
+        facts,
+    )
+}
+
+fn accepted(command: &str, turn: TurnId) -> FeedFact {
+    FeedFact::CommandAccepted {
+        command_id: CommandId::new(command).unwrap(),
+        kind: FeedCommandKind::Root {
+            origin: TurnOrigin::UserPrompt,
+        },
+        turn_id: Some(turn),
+        sequence: 1,
+        operation_id: None,
+    }
+}
+
+/// A line's facts for `node`; a terminal carries its terminal read.
+fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
+    let locator = head(&line_create_id(ID, node));
+    let reads = facts
+        .iter()
+        .filter_map(|fact| match fact {
+            FeedFact::TurnTerminal { turn_id, .. } => Some((
+                ReadRequest::Terminal {
+                    branch: locator.branch_id(),
+                    checkpoint: locator.checkpoint_id(),
+                    turn_id: *turn_id,
+                },
+                ReadValue::Terminal(TerminalRead::Other),
+            )),
+            _ => None,
+        })
+        .collect();
+    TreeRequest::Facts(LineFacts {
+        records: vec![feed(node, seq, facts)],
+        reads,
+    })
+}
+
+fn ended(command: &str, turn: TurnId, outcome: FeedTurnOutcome) -> FeedFact {
+    FeedFact::TurnTerminal {
+        turn_id: turn,
+        command_id: CommandId::new(command).unwrap(),
+        outcome,
+        closed_exchange: true,
+        steering_settled_unapplied: false,
+        usage: TurnUsage::default(),
+    }
+}
+
+fn completed() -> FeedTurnOutcome {
+    FeedTurnOutcome::Completed {
+        finish: FinishReason::Stop,
+    }
+}
+
+fn turn(n: u8) -> TurnId {
+    format!("00000000-0000-4000-8000-0000000002{n:02}")
+        .parse()
+        .unwrap()
+}
+
+/// Every command effect due now, without settling any.
+fn effects(tree: &TreeCoordinator<NativeDatabase>, now: i64) -> Vec<CommandEffect> {
+    tree.alarm(now)
+        .unwrap()
+        .into_iter()
+        .filter_map(|delivery| decode::<CommandEffect>(&delivery.envelope.body).ok())
+        .collect()
+}
+
+/// Spawns c1 from the root (root line sequence 1) and admits its first
+/// turn, `turn(1)`, on c1's line (sequence 1). Returns c1's line.
+fn running_child(tree: &TreeCoordinator<NativeDatabase>, dir: &Path, now: i64) -> String {
+    tool(tree, 1, "spawn", spawn());
+    drain(tree, dir, now);
+    let start = tree.alarm(now).unwrap().remove(0);
+    let effect: CommandEffect = decode(&start.envelope.body).unwrap();
+    assert_eq!(effect.command.kind, AgentCommandKind::Start);
+    tree.acknowledge(&fake_line(dir, &start, true, false), now)
+        .unwrap();
+    let line = line_object(&effect.line_id);
+    send(
+        tree,
+        &line,
+        1,
+        facts("c1", 1, vec![accepted(&effect.command.command_id, turn(1))]),
+        now,
+    );
+    line
+}
+
+fn status(
+    tree: &TreeCoordinator<NativeDatabase>,
+    id: &str,
+) -> crate::orchestration::protocol::NodeStatus {
+    tree.attach(id, None)
+        .unwrap()
+        .unwrap()
+        .roster
+        .into_iter()
+        .find(|node| node.agent_id == id)
+        .unwrap()
+        .status
+}
+
+fn root_intents(
+    tree: &TreeCoordinator<NativeDatabase>,
+) -> crate::hosted::sessions::projector::ProductIntents {
+    tree.store
+        .coordinate(|tx, rows| ProductTransaction::new(tx, rows.as_ref().unwrap()).intents(ID))
+        .unwrap()
+}
+
+fn mail_to(agent: &str, message: &str) -> SendAgentMessageRequest {
+    SendAgentMessageRequest {
+        agent_id: agent.to_owned(),
+        message: message.to_owned(),
+        purpose: None,
+        priority: None,
+        in_reply_to: None,
+        output_schema_json: None,
+        refresh: None,
+        acknowledge_recovery: None,
+    }
+}
+
+#[test]
+fn a_root_interrupt_cascades_to_every_running_child() {
+    use crate::hosted::sessions::TranscriptRow;
+    use crate::hosted::sessions::projector::RootInterruptCause;
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    running_child(&tree, dir, 110);
+    // The root runs its own turn.
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        131,
+    );
+    assert_eq!(
+        send(
+            &tree,
+            "home",
+            3,
+            TreeRequest::InterruptRoot {
+                turn: turn(50).to_string()
+            },
+            140
+        )
+        .settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    // The root's turn and the child's turn are both interrupted.
+    let mut interrupts: Vec<_> = tree
+        .alarm(140)
+        .unwrap()
+        .into_iter()
+        .filter_map(
+            |delivery| match decode::<LineControl>(&delivery.envelope.body).ok()? {
+                LineControl::Interrupt { turn } => Some((delivery.envelope.stream.dst, turn)),
+                _ => None,
+            },
+        )
+        .collect();
+    interrupts.sort();
+    let mut expected = vec![
+        (root.clone(), turn(50).to_string()),
+        (
+            line_object(&line_for_node(ID, "c1").unwrap()),
+            turn(1).to_string(),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(interrupts, expected);
+    drain(&tree, dir, 140);
+    // Interrupted, not closed: later mail resumes it.
+    assert_eq!(status(&tree, "c1"), NodeStatus::Interrupted);
+    let intents = root_intents(&tree);
+    assert_eq!(
+        intents
+            .root_interrupts
+            .iter()
+            .map(|intent| intent.value.cause)
+            .collect::<Vec<_>>(),
+        [RootInterruptCause::Operator]
+    );
+    let notices: Vec<_> = intents
+        .notices
+        .iter()
+        .filter_map(|notice| match &notice.row {
+            TranscriptRow::Notice(notice) => Some(notice.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        ["interrupting 1 running child agent; mail resumes it after release"]
+    );
+}
+
+#[test]
+fn parent_mail_steers_a_running_child_and_a_followup_retasks_a_finished_one() {
+    use crate::orchestration::protocol::{MessagePurpose, NodeStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    // Mail from the parent to its running child defaults to urgent and
+    // steers the child's turn.
+    let steered = tool(
+        &tree,
+        2,
+        "steer",
+        TopologyTool::SendAgentMessage(mail_to("c1", "use the fixture")),
+    );
+    assert!(
+        matches!(&steered, Settlement::Applied(body) if body["result"]["disposition"] == "steered"),
+        "{steered:?}"
+    );
+    let steer = effects(&tree, 130)
+        .into_iter()
+        .find(|effect| effect.command.kind == AgentCommandKind::Wake)
+        .expect("the urgent mail is staged as a steer");
+    assert!(
+        steer.command.text.contains("use the fixture"),
+        "{}",
+        steer.command.text
+    );
+    drain(&tree, dir, 130);
+    // A running child is not idle, so a followup is refused.
+    let mut followup = mail_to("c1", "now check the docs");
+    followup.purpose = Some(MessagePurpose::Followup);
+    let busy = tool(
+        &tree,
+        3,
+        "busy",
+        TopologyTool::SendAgentMessage(followup.clone()),
+    );
+    assert!(
+        matches!(&busy, Settlement::Applied(body) if body["code"] == "followup_not_idle"),
+        "{busy:?}"
+    );
+    // The child's turn fails, so it is finished.
+    let attempt = |tree: &TreeCoordinator<NativeDatabase>| {
+        tree.store
+            .update_with(|_, rows| Ok(rows.attempt("c1").unwrap().attempt_id.to_string()))
+            .unwrap()
+    };
+    let first = attempt(&tree);
+    let command = tree
+        .store
+        .update_with(|_, rows| {
+            Ok(rows
+                .commands()
+                .values()
+                .find(|command| command.kind == AgentCommandKind::Start)
+                .unwrap()
+                .command_id
+                .clone())
+        })
+        .unwrap();
+    send(
+        &tree,
+        &child,
+        2,
+        facts(
+            "c1",
+            2,
+            vec![ended(&command, turn(1), FeedTurnOutcome::Refused)],
+        ),
+        140,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
+    // A followup to the finished child opens its next attempt and starts it
+    // with the new assignment.
+    let started = tool(
+        &tree,
+        4,
+        "followup",
+        TopologyTool::SendAgentMessage(followup),
+    );
+    assert!(
+        matches!(&started, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
+        "{started:?}"
+    );
+    let second = attempt(&tree);
+    assert_ne!(first, second);
+    assert_eq!(status(&tree, "c1"), NodeStatus::Pending);
+    let effect = effects(&tree, 150)
+        .into_iter()
+        .find(|effect| effect.command.kind == AgentCommandKind::Followup)
+        .expect("the followup starts a turn");
+    assert_eq!(
+        effect.command.attempt_id.as_ref().map(ToString::to_string),
+        Some(second)
+    );
+    assert!(
+        effect.command.text.contains("now check the docs")
+            && effect.command.text.contains("Turn token: 2"),
+        "{}",
+        effect.command.text
+    );
+}
+
+#[test]
+fn a_child_without_submit_gets_two_corrective_rounds_then_wakes_the_idle_root() {
+    use crate::orchestration::protocol::{AttemptStatus, MessagePurpose, NodeStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let child = running_child(&tree, dir, 110);
+    let mut seq = 1;
+    let mut child_send = |request: TreeRequest, now| {
+        seq += 1;
+        send(&tree, &child, seq, request, now).settlement
+    };
+    // Deferred chatter to the idle root does not wake it.
+    let mut finding = mail_to(ID, "halfway there");
+    finding.purpose = Some(MessagePurpose::Finding);
+    child_send(
+        TreeRequest::Topology(TopologyCall {
+            call: "finding".into(),
+            attempt: Some(crate::orchestration::protocol::AttemptId::new("c1", 1)),
+            tool: TopologyTool::SendAgentMessage(finding),
+        }),
+        125,
+    );
+    let wakes = |tree: &TreeCoordinator<NativeDatabase>| {
+        tree.store
+            .update_with(|_, rows| {
+                Ok(rows
+                    .commands()
+                    .values()
+                    .filter(|command| command.command_id.starts_with("host-wake:"))
+                    .count())
+            })
+            .unwrap()
+    };
+    assert_eq!(wakes(&tree), 0);
+    let mut command = tree
+        .store
+        .update_with(|_, rows| {
+            Ok(rows
+                .commands()
+                .values()
+                .find(|command| command.kind == AgentCommandKind::Start)
+                .unwrap()
+                .command_id
+                .clone())
+        })
+        .unwrap();
+    // Two completions without submit_result each earn a corrective turn.
+    for round in 1..=2_u8 {
+        child_send(
+            facts(
+                "c1",
+                u64::from(round) * 2,
+                vec![ended(&command, turn(round), completed())],
+            ),
+            130,
+        );
+        assert_eq!(status(&tree, "c1"), NodeStatus::Running);
+        let corrective = effects(&tree, 130)
+            .into_iter()
+            .find(|effect| {
+                effect.command.kind == AgentCommandKind::Corrective
+                    && effect.command.command_id != command
+            })
+            .expect("a corrective round is staged");
+        assert!(
+            corrective
+                .command
+                .command_id
+                .ends_with(&format!(":{round}"))
+                && corrective.command.text.contains("submit_result"),
+            "{corrective:?}"
+        );
+        drain(&tree, dir, 130);
+        command = corrective.command.command_id;
+        child_send(
+            facts(
+                "c1",
+                u64::from(round) * 2 + 1,
+                vec![accepted(&command, turn(round + 1))],
+            ),
+            131,
+        );
+    }
+    assert_eq!(wakes(&tree), 0);
+    // The third completion fails the attempt, and its result wakes the
+    // idle root once, carrying every unread message.
+    child_send(
+        facts("c1", 6, vec![ended(&command, turn(3), completed())]),
+        140,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
+    let attempt = tree
+        .store
+        .update_with(|_, rows| Ok(rows.attempt("c1").unwrap().status))
+        .unwrap();
+    assert_eq!(attempt, AttemptStatus::CompletedWithoutSubmission);
+    let wake = effects(&tree, 140)
+        .into_iter()
+        .find(|effect| effect.command.command_id.starts_with("host-wake:"))
+        .expect("the idle root is woken");
+    assert_eq!(
+        wake.root.as_ref().map(|root| root.kind),
+        Some(SubmissionKind::HostWake)
+    );
+    assert!(
+        wake.command.text.starts_with(topology::WAKE_PROMPT)
+            && wake.command.text.contains("halfway there")
+            && wake.command.text.contains("purpose=\"result\""),
+        "{}",
+        wake.command.text
+    );
+    assert_eq!(wake.command.message_ids.len(), 2);
+    // A replayed batch stages no second wake while the first is unresolved.
+    child_send(
+        facts("c1", 6, vec![ended(&command, turn(3), completed())]),
+        141,
+    );
+    assert_eq!(wakes(&tree), 1);
+}
+
+#[test]
+fn a_recovered_root_line_takes_submissions_again() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = line_for_node(ID, ID).unwrap();
+    let root = line_object(&line);
+    send(
+        &tree,
+        &root,
+        1,
+        TreeRequest::LineRefused {
+            line: line.clone(),
+            reason: "configure refused".to_owned(),
+        },
+        20,
+    );
+    assert_eq!(status(&tree, ID), NodeStatus::RecoveryRequired);
+    let refused = send(&tree, "home", 2, root_submission("first", "go"), 21).settlement;
+    assert!(
+        matches!(&refused, Settlement::Applied(body) if body["code"] == "recipient_recovery_required"),
+        "{refused:?}"
+    );
+    // Another line cannot recover this one.
+    let other = line_for_node(ID, "c9").unwrap();
+    let denied = send(
+        &tree,
+        &root,
+        2,
+        TreeRequest::LineRecovered { line: other },
+        22,
+    )
+    .settlement;
+    assert!(
+        matches!(&denied, Settlement::Applied(body) if body["code"] == "grant_denied"),
+        "{denied:?}"
+    );
+    send(&tree, &root, 3, TreeRequest::LineRecovered { line }, 23);
+    assert_eq!(status(&tree, ID), NodeStatus::Running);
+    assert_eq!(
+        send(&tree, "home", 3, root_submission("second", "go"), 24).settlement,
+        Settlement::Applied(json!("second"))
     );
 }

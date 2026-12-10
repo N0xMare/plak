@@ -3,11 +3,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::hosted::cloud::{LocalTimerKind, Timer};
-use crate::hosted::sessions::digest_parts;
-use crate::orchestration::protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
-use crate::orchestration::tree::{OperationRecord, TopologyError};
+use crate::hosted::sessions::projector::SubmissionKind;
+use crate::hosted::sessions::projector::{
+    RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
+};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow, digest_parts};
+use crate::orchestration::protocol::{
+    AttemptScopedRequest, AttemptStatus, MessagePurpose, NodeStatus,
+};
+use crate::orchestration::tree::hosted::{HostedDelivery, starts_attempt_turn};
+use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
 
-use super::super::{ControlReply, CreatedLine, TopologyCall, TopologyReply, TopologyTool};
+use super::super::{
+    ControlReply, CreatedLine, Submission, TopologyCall, TopologyReply, TopologyTool,
+};
 use super::genesis::seeded_root;
 use super::waits::{ReceiptScope, TOPOLOGY, WAIT, prune_closed_receipts};
 use super::{
@@ -18,7 +27,149 @@ use super::{
 
 pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
 
+/// The host's instruction when child results arrive at an idle root.
+pub(super) const WAKE_PROMPT: &str = "Background processes finished or sub-agent results arrived while you were idle; continue the current task, or reply briefly if nothing remains.";
+
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
+    /// Root Ctrl-C: cancels the root turn and interrupts every running
+    /// descendant without closing any, as native `interrupt_root` did. The
+    /// operator cause and the cascade notice land at the root's cursor.
+    pub(super) fn interrupt_root(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        turn: String,
+        operation: &str,
+        now: i64,
+    ) -> Result<Value> {
+        let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
+        if tree.hosted_active_turn(&root.agent_id) != Some(turn.as_str()) {
+            return refusal(TopologyErrorCode::AttemptMismatch, "root turn changed");
+        }
+        let line = root
+            .line_id
+            .clone()
+            .ok_or_else(|| TreeStoreError::corrupt("root line missing"))?;
+        self.enqueue_control(
+            tx,
+            &line,
+            &format!("root-interrupt:{operation}"),
+            Expectations::default(),
+            &LineControl::Interrupt { turn: turn.clone() },
+            now,
+        )?;
+        let children = tree.hosted_running_children();
+        self.apply_control_ids(
+            tx,
+            tree,
+            &children,
+            &format!("root-interrupt:{operation}"),
+            false,
+            now,
+        )?;
+        let product = ProductTransaction::new(tx, tree);
+        let id = product.root_session_id()?;
+        let anchor = RootStopAnchor::Turn { turn_id: turn };
+        if !product
+            .intents(&id)?
+            .root_interrupts
+            .iter()
+            .any(|intent| intent.value.anchor == anchor)
+        {
+            let cursor = product.view_cursor(&id)?.unwrap_or(0);
+            product.root_loss(
+                &id,
+                cursor,
+                &RootLossIntent::Interrupt(RootInterrupt {
+                    anchor,
+                    cause: RootInterruptCause::Operator,
+                }),
+            )?;
+        }
+        if !children.is_empty() {
+            let count = children.len();
+            let (plural, them) = if count == 1 {
+                ("", "it")
+            } else {
+                ("s", "them")
+            };
+            product.post_notice(
+                &id,
+                TranscriptRow::info(
+                    NoticeScope::Tree,
+                    format!(
+                        "interrupting {count} running child agent{plural}; mail resumes {them} after release"
+                    ),
+                ),
+            )?;
+        }
+        encode(ControlReply::Accepted)
+    }
+
+    /// Wakes an idle root for a child result or question, as native
+    /// `wake_ids` chose them. One wake carries every unread message, and
+    /// none is staged while any root command is unresolved, so a burst
+    /// coalesces into the wake already on its way. A suppressed or paused
+    /// root, or one that is not open, is left for the operator.
+    pub(super) fn wake_root(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        now: i64,
+    ) -> Result<()> {
+        let root = tree.root_agent_id.clone();
+        let node = tree.node(&root).map_err(topology_error)?;
+        if node.session_locator.is_none()
+            || matches!(
+                node.status,
+                NodeStatus::Closed | NodeStatus::RecoveryRequired
+            )
+            || tree.hosted_active_turn(&root).is_some()
+            || tree
+                .commands()
+                .values()
+                .any(|command| command.recipient == root && command.unresolved())
+        {
+            return Ok(());
+        }
+        let wake: Vec<String> = tree
+            .hosted_mail_ids(&root)
+            .into_iter()
+            .filter(|id| {
+                tree.mail(id).is_some_and(|mail| {
+                    matches!(
+                        mail.purpose,
+                        MessagePurpose::Result | MessagePurpose::Question
+                    )
+                })
+            })
+            .collect();
+        if wake.is_empty() {
+            return Ok(());
+        }
+        let product = ProductTransaction::new(tx, tree);
+        let id = product.root_session_id()?;
+        let intents = product.intents(&id)?;
+        if product.views(&id)?.is_some_and(|views| {
+            views.wake_suppressed(&intents) || views.pause_cause(&intents).is_some()
+        }) {
+            return Ok(());
+        }
+        let parts: Vec<&str> = wake.iter().map(String::as_str).collect();
+        let command_id = format!("host-wake:{}", digest_parts(&parts));
+        let submission = Submission {
+            command_id: command_id.clone(),
+            kind: SubmissionKind::HostWake,
+            queue_item_id: command_id,
+            queue_item_revision: 1,
+            target_turn_id: None,
+            canonical_command: WAKE_PROMPT.to_owned(),
+            submitted_at_ms: now.max(0).unsigned_abs(),
+        };
+        self.submit(tx, tree, &submission, now)?;
+        Ok(())
+    }
+
     pub(super) fn control_nodes(
         &self,
         tx: &D::Tx<'_>,
@@ -37,7 +188,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(Ok(ids))
     }
 
-    fn apply_control_ids(
+    pub(super) fn apply_control_ids(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
@@ -259,9 +410,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 Err(error) => Err(error),
             },
-            TopologyTool::SendAgentMessage(request) => tree.hosted_send(caller, request).map(|mail|
-                Some(json!({"message_id": mail.message_id, "disposition": mail.disposition}))
-            ),
+            TopologyTool::SendAgentMessage(request) => {
+                // A delivery that stages a command needs room for it.
+                tree.hosted_prune_commands();
+                if tree.hosted_command_capacity() {
+                    return Ok(Err(TopologyError::new(TopologyErrorCode::Capacity, "tree command capacity reached")));
+                }
+                match tree.hosted_send(caller, request, now.max(0).unsigned_abs()) {
+                    Ok((mail, delivery)) => {
+                        self.deliver_mail(tx, tree, &mail, delivery, now)?;
+                        Ok(Some(json!({"message_id": mail.message_id, "disposition": mail.disposition})))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             TopologyTool::ListAgents => tree.grant(caller).map(|grant| {
                 Some(json!({"agents": tree.preorder_ids().into_iter()
                     .filter(|id| grant.visible_ids.contains(id))
@@ -286,25 +448,96 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         Ok(result)
     }
 
+    /// Stages what a child's delivery needs: a steer of its running turn,
+    /// or its followup attempt's first Start, which carries the message.
+    fn deliver_mail(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        mail: &MailRecord,
+        delivery: HostedDelivery,
+        now: i64,
+    ) -> Result<()> {
+        let (command, kind, text) = match delivery {
+            HostedDelivery::Inbox => return Ok(()),
+            HostedDelivery::Steer => (
+                format!("mail:{}", mail.message_id),
+                AgentCommandKind::Wake,
+                crate::hosted::projection_text::child_message_block(mail, true),
+            ),
+            HostedDelivery::Followup => {
+                let node = tree.node(&mail.to).map_err(topology_error)?;
+                let attempt = tree
+                    .attempt(&mail.to)
+                    .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
+                let text = assignment(node, attempt, &node.prompt, Some(&mail.body));
+                (
+                    format!("followup:{}", attempt.attempt_id),
+                    AgentCommandKind::Followup,
+                    text,
+                )
+            }
+        };
+        self.stage_child(
+            tx,
+            tree,
+            &mail.to,
+            &command,
+            kind,
+            &text,
+            vec![mail.message_id.clone()],
+            now,
+        )
+    }
+
+    /// Stages a running child's corrective round after a turn that ended
+    /// without `submit_result`: the native reminder, then the forcing nudge.
+    /// The child's unread mail rides along.
+    pub(super) fn stage_corrective(
+        &self,
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        id: &str,
+        now: i64,
+    ) -> Result<()> {
+        let Some(attempt) = tree.attempt(id) else {
+            return Ok(());
+        };
+        let round = attempt.submit_harness_nudge.rounds();
+        let nudge = crate::hosted::child_prompts::SubmitNudge::after(round)
+            .render(attempt.turn_token, &attempt.output_schema_json);
+        let command = format!("corrective:{}:{round}", attempt.attempt_id);
+        let (text, mail) = framed_mail(tree, id, &nudge);
+        tree.hosted_prune_commands();
+        if tree.hosted_command_capacity() {
+            tree.hosted_line_refused(id);
+            return Ok(());
+        }
+        self.stage_child(
+            tx,
+            tree,
+            id,
+            &command,
+            AgentCommandKind::Corrective,
+            &text,
+            mail,
+            now,
+        )
+    }
+
     fn stage_child(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         id: &str,
         command: &str,
+        kind: AgentCommandKind,
         text: &str,
         mail: Vec<String>,
         now: i64,
     ) -> Result<()> {
         let node = tree.node(id).map_err(topology_error)?;
-        let command = AgentCommand::intent(
-            command,
-            id,
-            node.attempt_id.clone(),
-            AgentCommandKind::Start,
-            text,
-            mail,
-        );
+        let command = AgentCommand::intent(command, id, node.attempt_id.clone(), kind, text, mail);
         if tree.command(&command.command_id).is_none() {
             let id = command.command_id.clone();
             tree.record_command(command).map_err(topology_error)?;
@@ -512,7 +745,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if node.status == NodeStatus::Interrupted
             && tree
                 .command(command_id)
-                .is_some_and(|command| command.withdrawn && command.kind == AgentCommandKind::Start)
+                .is_some_and(|command| command.withdrawn && starts_attempt_turn(command.kind))
         {
             let line = node
                 .line_id
@@ -561,18 +794,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             // The child's first Start is its assignment: template, tier,
             // brief, output schema and the token submit_result echoes.
             let prompt = match tree.attempt(id) {
-                Some(attempt) => crate::hosted::child_prompts::ChildAssignmentStart {
-                    kind: crate::hosted::child_prompts::ChildAssignmentStartKind::Direct,
-                    template: node.template.as_ref().map_or("", |name| name.as_str()),
-                    tier: crate::hosted::prompt_inputs::prompt_agent_tier(node.tier),
-                    description: &node.description,
-                    prompt: &prompt,
-                    schema: &attempt.output_schema_json,
-                    turn_token: attempt.turn_token,
-                    workspace_path: None,
-                    message: None,
-                }
-                .render(),
+                Some(attempt) => assignment(node, attempt, &prompt, None),
                 None => prompt,
             };
             tree.hosted_prune_commands();
@@ -582,7 +804,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             }
             let command = format!("start:{line}");
-            self.stage_child(tx, tree, id, &command, &prompt, mail, now)?;
+            self.stage_child(
+                tx,
+                tree,
+                id,
+                &command,
+                AgentCommandKind::Start,
+                &prompt,
+                mail,
+                now,
+            )?;
             // Hand the Start to the very alarm that stages it. An earlier
             // interrupt cancels the timer; a later one may race the Line.
             let dst = product::line_object(&line);
@@ -619,6 +850,28 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         }
         Ok(())
     }
+}
+
+/// A child's assignment Start: template, tier, brief, output schema and
+/// the token `submit_result` echoes, plus a followup's message.
+fn assignment(
+    node: &crate::orchestration::tree::NodeRecord,
+    attempt: &crate::orchestration::tree::AttemptRecord,
+    prompt: &str,
+    message: Option<&str>,
+) -> String {
+    crate::hosted::child_prompts::ChildAssignmentStart {
+        kind: crate::hosted::child_prompts::ChildAssignmentStartKind::Direct,
+        template: node.template.as_ref().map_or("", |name| name.as_str()),
+        tier: crate::hosted::prompt_inputs::prompt_agent_tier(node.tier),
+        description: &node.description,
+        prompt,
+        schema: &attempt.output_schema_json,
+        turn_token: attempt.turn_token,
+        workspace_path: None,
+        message,
+    }
+    .render()
 }
 
 pub(super) fn framed_mail(

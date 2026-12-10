@@ -234,6 +234,11 @@ pub enum TreeRequest {
         /// Redacted reason.
         reason: String,
     },
+    /// The operator reopened a refused line in place.
+    LineRecovered {
+        /// The recovered line.
+        line: NodeLineId,
+    },
     /// Append an explicit profile epoch from Home.
     Epoch {
         /// Frozen profile and roster.

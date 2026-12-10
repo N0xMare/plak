@@ -41,8 +41,8 @@ use crate::hosted::sessions::projector::{
     ProjectorReads as _, ReadCache, ReadRequest, SubmissionKind, plan_reads, record_checkpoint,
 };
 use crate::orchestration::protocol::TopologyErrorCode;
-use crate::orchestration::tree::NodeLineId;
 use crate::orchestration::tree::tool_surface::ToolContract;
+use crate::orchestration::tree::{AgentCommandKind, NodeLineId};
 use plakous::agent::CommandId;
 use plakous::model::TextBlock;
 
@@ -50,13 +50,17 @@ use plakous::model::TextBlock;
 pub const LINE_REVISION: u32 = 1;
 /// Revision of the line's storage. Revision 2 adds the runner placement and
 /// effect-call journal; revision 3 adds the mid-turn steer table; revision 4
-/// adds queued follow-up revisions and the manual compaction journal. Earlier
+/// adds queued follow-up revisions and the manual compaction journal;
+/// revision 5 adds the queue drain pause and host-instruction turns. Earlier
 /// stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 4;
-/// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups).
-const MAX_QUEUED_TURNS: i64 = 16;
+pub const LINE_STORE_REVISION: u64 = 5;
+/// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups),
+/// the native pending-prompt bound.
+const MAX_QUEUED_TURNS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
 /// Maximum unapplied steers queued in `line_steer`.
-const MAX_QUEUED_STEERS: i64 = 16;
+const MAX_QUEUED_STEERS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
+/// Total text bytes of unsettled queued turns, the native queue bound.
+const MAX_QUEUED_BYTES: usize = crate::hosted::sessions::MAX_PENDING_QUEUE_BYTES;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -68,7 +72,7 @@ const SETTLED_TURNS_KEPT: i64 = 64;
 /// Settled manual compactions kept to answer a resent request.
 const SETTLED_COMPACTIONS_KEPT: i64 = 8;
 /// Largest queued follow-up text an edit may store, as for a submission.
-const MAX_QUEUED_TEXT_BYTES: usize = 256 * 1024;
+const MAX_QUEUED_TEXT_BYTES: usize = crate::hosted::sessions::MAX_PROMPT_BYTES;
 /// Feed records per facts message: the tree's per-message record limit.
 pub const FACTS_RECORDS: usize = MAX_LINE_FACT_RECORDS;
 /// Serialized bytes per facts message, below the SQL row budget. A batch
@@ -215,6 +219,12 @@ pub struct ActiveTurn {
     pub interrupt: bool,
     /// The published feed fact that names this command, if any.
     pub fact: Option<TurnFact>,
+    /// A host-authored instruction (a root wake or a child's corrective
+    /// round), started as an instruction rather than operator input.
+    pub instruction: bool,
+    /// A queued follow-up the paused drain holds until the operator resumes
+    /// it: not started and not admitted while the pause stood.
+    pub held: bool,
 }
 
 /// A published feed fact naming the active command. A turn settles only on
@@ -273,6 +283,8 @@ pub struct LineState {
     pub turn: Option<ActiveTurn>,
     /// The operation of a requested manual compaction that has no outcome.
     pub compaction: Option<String>,
+    /// Whether queued follow-ups wait for the operator's resume.
+    pub paused: bool,
 }
 
 impl LineState {
@@ -280,7 +292,11 @@ impl LineState {
     #[must_use]
     pub fn unsettled(&self) -> bool {
         match self.phase {
-            Phase::Open => !self.created || self.turn.is_some() || self.compaction.is_some(),
+            Phase::Open => {
+                !self.created
+                    || self.turn.as_ref().is_some_and(|turn| !turn.held)
+                    || self.compaction.is_some()
+            }
             Phase::Closing => true,
             Phase::Closed | Phase::SeedRefused | Phase::Refused => false,
         }
@@ -373,12 +389,28 @@ const QUEUE_SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
+/// Tables revision 5 adds: the queue drain pause (a row means queued
+/// follow-ups wait for the operator; `admit` names a fresh prompt admitted
+/// ahead of them) and the turns that start as host instructions.
+const DRAIN_SCHEMA: &[(&str, &str)] = &[
+    (
+        "line_drain",
+        "CREATE TABLE line_drain(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), admit TEXT)",
+    ),
+    (
+        "line_instruction",
+        "CREATE TABLE line_instruction(command TEXT PRIMARY KEY) WITHOUT ROWID",
+    ),
+];
+
 fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
     let added: &[&[(&str, &str)]] = match revision {
         1 => &[],
         2 => &[RUNNER_SCHEMA],
         3 => &[RUNNER_SCHEMA, STEER_SCHEMA],
         4 => &[RUNNER_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA],
+        5 => &[RUNNER_SCHEMA, STEER_SCHEMA, QUEUE_SCHEMA, DRAIN_SCHEMA],
         _ => return Err(Error::Protocol("unknown line store revision")),
     };
     Ok(SCHEMA
@@ -406,6 +438,11 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
         }
         SchemaStep::MigrateTo(4) => {
             for (_, ddl) in QUEUE_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+        }
+        SchemaStep::MigrateTo(5) => {
+            for (_, ddl) in DRAIN_SCHEMA {
                 tx.run(ddl, &[])?;
             }
         }
@@ -544,15 +581,43 @@ pub fn state<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Option<LineS
             &[],
             |row| Ok(row.text(0)?.to_owned()),
         )?,
+        paused: drain_pause(tx)?.is_some(),
     }))
 }
 
+/// A paused drain, holding queued follow-ups for the operator.
+struct DrainPause {
+    /// The fresh prompt admitted ahead of the held queue, if any.
+    admit: Option<String>,
+}
+
+fn drain_pause<S: Sql>(tx: &S) -> Result<Option<DrainPause>> {
+    Ok(tx.optional("SELECT admit FROM line_drain", &[], |row| {
+        Ok(DrainPause {
+            admit: if row.is_null(0)? {
+                None
+            } else {
+                Some(row.text(0)?.to_owned())
+            },
+        })
+    })?)
+}
+
+/// Whether the drain pause holds this unsettled turn: it neither started
+/// nor was admitted while the pause stood.
+fn held(pause: Option<&DrainPause>, command: &str, started: bool) -> bool {
+    pause.is_some_and(|pause| !started && pause.admit.as_deref() != Some(command))
+}
+
 fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
+    let pause = drain_pause(tx)?;
     tx.optional(
         concat!(
-            "SELECT command,text,turn,",
-            sql_i64!("interrupt"),
-            ",fact FROM line_turn WHERE settled=0 ORDER BY ord ASC LIMIT 1"
+            "SELECT t.command,t.text,t.turn,",
+            sql_i64!("t.interrupt"),
+            ",t.fact,",
+            sql_i64!("(SELECT count(*) FROM line_instruction i WHERE i.command=t.command)"),
+            " FROM line_turn t WHERE t.settled=0 ORDER BY t.ord ASC LIMIT 1"
         ),
         &[],
         |row| {
@@ -570,16 +635,20 @@ fn active_turn<S: Sql>(tx: &S) -> Result<Option<ActiveTurn>> {
                 } else {
                     Some(row.text(4)?.to_owned())
                 },
+                instruction: row.i64(5)? != 0,
             })
         },
     )?
     .map(|turn| -> Result<ActiveTurn> {
+        let started = turn.turn.is_some() || turn.fact.is_some();
         Ok(ActiveTurn {
+            held: held(pause.as_ref(), &turn.command, started),
             command: turn.command,
             text: turn.text,
             turn: turn.turn,
             interrupt: turn.interrupt,
             fact: turn.fact.as_deref().map(TurnFact::parse).transpose()?,
+            instruction: turn.instruction,
         })
     })
     .transpose()
@@ -591,6 +660,7 @@ struct StoredTurn {
     turn: Option<String>,
     interrupt: bool,
     fact: Option<String>,
+    instruction: bool,
 }
 
 /// Applies one tree command exactly once and stores its receipt. A failed
@@ -681,23 +751,27 @@ fn apply<S: Sql>(
     if state.phase != Phase::Open {
         return rejected();
     }
-    if let Some(root) = effect.root.as_ref()
-        && root.kind == SubmissionKind::SendNowSteer
-    {
+    // A root send-now steers its exact turn. Urgent child mail (a child
+    // wake) steers whichever turn the child is running and is refused when
+    // it runs none, so the mail stays unread in the tree.
+    let steers = effect
+        .root
+        .as_ref()
+        .map_or(command.kind == AgentCommandKind::Wake, |root| {
+            root.kind == SubmissionKind::SendNowSteer
+        });
+    if steers {
+        let target = match &effect.root {
+            Some(root) => root.target_turn_id.clone().filter(|turn| !turn.is_empty()),
+            None => state.turn.as_ref().and_then(|turn| turn.turn.clone()),
+        };
+        let Some(target) = target else {
+            return rejected();
+        };
         let Some(active) = state.turn.as_ref() else {
             return rejected();
         };
-        if active.fact.is_some() {
-            return rejected();
-        }
-        let Some(target) = root
-            .target_turn_id
-            .as_deref()
-            .filter(|turn| !turn.is_empty())
-        else {
-            return rejected();
-        };
-        if active.turn.as_deref() != Some(target) {
+        if active.fact.is_some() || active.turn.as_deref() != Some(target.as_str()) {
             return rejected();
         }
         let queued = tx
@@ -711,13 +785,17 @@ fn apply<S: Sql>(
                 |row| row.i64(0),
             )?
             .unwrap_or(0);
-        if queued >= MAX_QUEUED_STEERS {
+        if usize::try_from(queued).unwrap_or(usize::MAX) >= MAX_QUEUED_STEERS {
             return rejected();
         }
         tx.run(
             "INSERT INTO line_steer
              SELECT ?1,coalesce(max(ord),0)+1,?2,?3,0 FROM line_steer",
-            &[Text(&command.command_id), Text(target), Text(&command.text)],
+            &[
+                Text(&command.command_id),
+                Text(&target),
+                Text(&command.text),
+            ],
         )?;
         tx.run(
             "INSERT INTO line_command VALUES(?1,?2)",
@@ -726,38 +804,138 @@ fn apply<S: Sql>(
         arm_drive(protocol, now)?;
         return reply(EffectOutcome::Accepted);
     }
-    let is_followup = effect.root.as_ref().is_some_and(|root| {
-        root.kind == SubmissionKind::RootStart && root.target_turn_id.is_some()
-    });
-    if is_followup {
-        let queued = tx
-            .optional(
-                concat!(
-                    "SELECT ",
-                    sql_i64!("count(*)"),
-                    " FROM line_turn WHERE settled=0"
-                ),
-                &[],
-                |row| row.i64(0),
-            )?
-            .unwrap_or(0);
-        if queued >= MAX_QUEUED_TURNS {
-            return rejected();
-        }
-    } else if state.turn.is_some() {
+    // Root follow-ups and a child's corrective or follow-up round queue
+    // behind the turn still settling; any other start needs an idle line.
+    let queued_behind = match &effect.root {
+        Some(root) => root.kind == SubmissionKind::RootStart && root.target_turn_id.is_some(),
+        None => matches!(
+            command.kind,
+            AgentCommandKind::Corrective | AgentCommandKind::Followup
+        ),
+    };
+    let (count, bytes) = tx
+        .optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("count(*)"),
+                ",",
+                sql_i64!("coalesce(sum(length(CAST(text AS BLOB))),0)"),
+                " FROM line_turn WHERE settled=0"
+            ),
+            &[],
+            |row| Ok((row.i64(0)?, row.i64(1)?)),
+        )?
+        .unwrap_or((0, 0));
+    if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_QUEUED_TURNS
+        || usize::try_from(bytes)
+            .unwrap_or(usize::MAX)
+            .saturating_add(command.text.len())
+            > MAX_QUEUED_BYTES
+    {
         return rejected();
+    }
+    let pause = drain_pause(tx)?;
+    let mut ahead_of_held = false;
+    if queued_behind {
+        // A follow-up behind an empty queue starts a live batch, as a
+        // native prompt queued after the paused items drained.
+        if let Some(pause) = &pause
+            && unstarted(tx, pause.admit.as_deref())? == 0
+        {
+            tx.run("DELETE FROM line_drain", &[])?;
+        }
+    } else if state.turn.as_ref().is_some_and(|turn| !turn.held) {
+        return rejected();
+    } else if pause.is_some() {
+        // An idle line whose drain is paused runs a fresh prompt ahead of
+        // the held follow-ups, which stay paused behind it.
+        if state.turn.is_some() {
+            tx.run(
+                "UPDATE line_drain SET admit=?1",
+                &[Text(&command.command_id)],
+            )?;
+            ahead_of_held = true;
+        } else {
+            tx.run("DELETE FROM line_drain", &[])?;
+        }
     }
     tx.run(
         "INSERT INTO line_turn
          SELECT ?1,coalesce(max(ord),0)+1,?2,NULL,0,NULL,0 FROM line_turn",
         &[Text(&command.command_id), Text(&command.text)],
     )?;
+    if ahead_of_held {
+        let mut held = Vec::new();
+        tx.visit(
+            "SELECT command FROM line_turn WHERE settled=0 AND command<>?1 ORDER BY ord ASC",
+            &[Text(&command.command_id)],
+            |row| {
+                held.push(row.text(0)?.to_owned());
+                Ok(())
+            },
+        )?;
+        for id in held {
+            tx.run(
+                "UPDATE line_turn SET ord=(SELECT max(ord) FROM line_turn)+1 WHERE command=?1",
+                &[Text(&id)],
+            )?;
+        }
+    }
+    let instruction = match &effect.root {
+        Some(root) => root.kind == SubmissionKind::HostWake,
+        None => command.kind == AgentCommandKind::Corrective,
+    };
+    if instruction {
+        tx.run(
+            "INSERT INTO line_instruction VALUES(?1)",
+            &[Text(&command.command_id)],
+        )?;
+    }
+    // A follow-up re-tasks the child on its next attempt: the line serves
+    // that attempt from here on, so its topology calls name it.
+    if effect.root.is_none()
+        && command.kind == AgentCommandKind::Followup
+        && let Some(attempt) = &command.attempt_id
+    {
+        tx.run(
+            "UPDATE line_state SET attempt=?1 WHERE singleton=1",
+            &[Text(attempt.as_str())],
+        )?;
+    }
     tx.run(
         "INSERT INTO line_command VALUES(?1,?2)",
         &[Text(&command.command_id), Text(&text_sha)],
     )?;
     arm_drive(protocol, now)?;
     reply(EffectOutcome::Accepted)
+}
+
+/// Unsettled turns that neither started nor were admitted ahead of a pause.
+fn unstarted<S: Sql>(tx: &S, admit: Option<&str>) -> Result<i64> {
+    Ok(tx
+        .optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("count(*)"),
+                " FROM line_turn WHERE settled=0 AND turn IS NULL AND fact IS NULL
+                 AND command<>coalesce(?1,'')"
+            ),
+            &[admit.map_or(Null, Text)],
+            |row| row.i64(0),
+        )?
+        .unwrap_or(0))
+}
+
+/// Holds queued follow-ups for the operator after a root interrupt,
+/// failure, incomplete terminal or recovery. Child lines never pause: the
+/// tree drives their turns.
+fn pause_drain<S: Sql>(protocol: &ObjectTransaction<'_, S>, state: &LineState) -> Result<()> {
+    if !state.binding.spawned_child {
+        protocol
+            .sql()
+            .run("INSERT OR IGNORE INTO line_drain VALUES(1,NULL)", &[])?;
+    }
+    Ok(())
 }
 
 fn control_line<S: Sql>(
@@ -848,6 +1026,7 @@ fn control_line<S: Sql>(
                     "UPDATE line_turn SET interrupt=1 WHERE settled=0 AND turn=?1",
                     &[Text(&turn)],
                 )?;
+                pause_drain(protocol, &state)?;
                 return reply(EffectOutcome::Accepted);
             }
             let settled = tx.optional(
@@ -1375,9 +1554,10 @@ pub fn refuse_line<S: Sql>(
     }
     set_phase(protocol, Phase::Refused)?;
     protocol.cancel_timer(LocalTimerKind::LineDrive, DRIVE)?;
+    // A recovered line may refuse again, under a new message identity.
     protocol.enqueue(
         &state.tree,
-        "line-refused",
+        &format!("line-refused:{now}"),
         Expectations::default(),
         now + FIRST_RETRY_MS,
         |_| {
@@ -1447,6 +1627,7 @@ pub fn publish_feed<S: Sql>(
     let genesis = state.genesis;
     let active = state.turn.as_ref().map(|turn| turn.command.as_str());
     let mut fact = None;
+    let mut incomplete = false;
     let mut head = state.head;
     let mut seq = state.feed_seq;
     let mut batch = LineFacts {
@@ -1477,11 +1658,15 @@ pub fn publish_feed<S: Sql>(
                     if Some(command_id.as_str()) == active =>
                 {
                     fact = Some(TurnFact::Rejected);
+                    incomplete = true;
                 }
-                FeedFact::TurnTerminal { command_id, .. }
-                    if Some(command_id.as_str()) == active =>
-                {
+                FeedFact::TurnTerminal {
+                    command_id,
+                    outcome,
+                    ..
+                } if Some(command_id.as_str()) == active => {
                     fact = Some(TurnFact::Terminal);
+                    incomplete = !matches!(outcome, FeedTurnOutcome::Completed { .. });
                 }
                 _ => {}
             }
@@ -1528,6 +1713,9 @@ pub fn publish_feed<S: Sql>(
             "UPDATE line_turn SET fact=?2 WHERE command=?1 AND settled=0",
             &[Text(command), Text(fact.name())],
         )?;
+    }
+    if incomplete {
+        pause_drain(protocol, &state)?;
     }
     if queued > 0 {
         protocol.sql().run(
@@ -1619,7 +1807,11 @@ pub fn settle_turn<S: Sql>(
          (SELECT max(ord) FROM line_turn) - ?1",
         &[I64(SETTLED_TURNS_KEPT)],
     )?;
-    if let Some(turn_id) = turn {
+    // A child's undispatched mail steer is not promoted: the tree withdraws
+    // it at the turn's terminal and the mail stays unread for the child's
+    // next command or wait.
+    let promote = state(protocol)?.is_some_and(|state| !state.binding.spawned_child);
+    if let Some(turn_id) = turn.filter(|_| promote) {
         // Any steer admitted for this turn that was not dispatched before the turn ended
         // is promoted into a queued follow-up turn so the user's message is never dropped.
         // A recovered runner answer was never admitted by the tree, so it never starts a
@@ -1643,6 +1835,8 @@ pub fn settle_turn<S: Sql>(
                 &[Text(&steer_cmd), Text(&steer_text)],
             )?;
         }
+    }
+    if turn.is_some() {
         tx.run(
             "UPDATE line_steer SET applied=1
              WHERE applied=0 AND command NOT LIKE 'recovered:%'",
@@ -1734,17 +1928,30 @@ pub struct QueuedTurn {
     pub text: String,
 }
 
+/// The queued follow-ups and whether their drain waits for the operator.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct QueueView {
+    /// Queued follow-ups in delivery order.
+    pub items: Vec<QueuedTurn>,
+    /// Whether the queue is paused until the operator resumes it.
+    pub paused: bool,
+}
+
 /// Queued follow-ups in delivery order. The first unsettled turn is the
-/// active one and is never listed.
+/// active one and is never listed, unless the paused drain holds it.
 ///
 /// # Errors
 /// Returns an error if SQL fails.
 pub fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<QueuedTurn>> {
+    let tx = protocol.sql();
+    let pause = drain_pause(tx)?;
     let mut rows = Vec::new();
-    protocol.sql().visit(
+    tx.visit(
         concat!(
             "SELECT t.command,t.text,",
             sql_i64!("coalesce(q.revision,1)"),
+            ",",
+            sql_i64!("t.turn IS NOT NULL OR t.fact IS NOT NULL"),
             " FROM line_turn t LEFT JOIN line_queue q ON q.command=t.command
              WHERE t.settled=0 ORDER BY t.ord ASC"
         ),
@@ -1754,13 +1961,17 @@ pub fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<QueuedTu
                 row.text(0)?.to_owned(),
                 row.text(1)?.to_owned(),
                 row.i64(2)?,
+                row.i64(3)? != 0,
             ));
             Ok(())
         },
     )?;
+    let active = rows
+        .first()
+        .is_some_and(|(id, _, _, started)| !held(pause.as_ref(), id, *started));
     rows.into_iter()
-        .skip(1)
-        .map(|(id, text, revision)| {
+        .skip(usize::from(active))
+        .map(|(id, text, revision, _)| {
             Ok(QueuedTurn {
                 id,
                 text,
@@ -1808,10 +2019,15 @@ pub enum QueueEdit {
         /// Requested position, clamped to the queue.
         new_index: usize,
     },
+    /// The operator's `ResumeQueueDrain`: queued follow-ups drain again.
+    Resume,
+    /// The operator's `Recover`: reopen a refused line in place, or retry a
+    /// line backing off a failed start or reopen now.
+    Recover,
 }
 
 impl QueueEdit {
-    /// The queue item the change names.
+    /// The queue item the change names; empty for a whole-line control.
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
@@ -1819,6 +2035,7 @@ impl QueueEdit {
             | Self::Delete { id, .. }
             | Self::SendNow { id, .. }
             | Self::Move { id, .. } => id,
+            Self::Resume | Self::Recover => "",
         }
     }
 
@@ -1828,8 +2045,69 @@ impl QueueEdit {
             | Self::Delete { revision, .. }
             | Self::SendNow { revision, .. }
             | Self::Move { revision, .. } => *revision,
+            Self::Resume | Self::Recover => 0,
         }
     }
+}
+
+/// Resumes a paused drain. Returns false unless the line is open.
+fn resume_drain<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
+    if state(protocol)?.is_none_or(|state| state.phase != Phase::Open) {
+        return Ok(false);
+    }
+    protocol.sql().run("DELETE FROM line_drain", &[])?;
+    arm_drive(protocol, now)?;
+    Ok(true)
+}
+
+/// Reopens a refused line in place, as the native `Recover`: the failure
+/// count and configure backoff reset, the drive runs now, the follow-ups
+/// the tree already rejected are dropped, the queue pauses, and the tree
+/// learns the node can run again. An open line backing off retries now.
+/// Returns false when there is nothing to recover.
+fn recover_line<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
+    let Some(state) = state(protocol)? else {
+        return Ok(false);
+    };
+    let tx = protocol.sql();
+    let backing_off = tx
+        .optional(
+            "SELECT 1 FROM line_failure UNION ALL SELECT 1 FROM line_configure_retry",
+            &[],
+            |_| Ok(()),
+        )?
+        .is_some();
+    match state.phase {
+        Phase::Open if backing_off => {}
+        Phase::Refused => {
+            set_phase(protocol, Phase::Open)?;
+            // The tree rejected every command the line had not started when
+            // it refused; only a started turn still runs to its terminal.
+            tx.run(
+                "UPDATE line_turn SET settled=1
+                 WHERE settled=0 AND turn IS NULL AND fact IS NULL",
+                &[],
+            )?;
+            tx.run("UPDATE line_steer SET applied=1 WHERE applied=0", &[])?;
+            pause_drain(protocol, &state)?;
+            protocol.enqueue(
+                &state.tree,
+                &format!("line-recovered:{now}"),
+                Expectations::default(),
+                now,
+                |_| {
+                    Ok(serde_json::to_value(TreeRequest::LineRecovered {
+                        line: state.line.clone(),
+                    })?)
+                },
+            )?;
+        }
+        _ => return Ok(false),
+    }
+    tx.run("DELETE FROM line_failure", &[])?;
+    tx.run("DELETE FROM line_configure_retry", &[])?;
+    arm_drive(protocol, now)?;
+    Ok(true)
 }
 
 /// Applies one queue change only when the item is still queued at the
@@ -1843,6 +2121,11 @@ pub fn edit_queue<S: Sql>(
     edit: &QueueEdit,
     now: i64,
 ) -> Result<bool> {
+    match edit {
+        QueueEdit::Resume => return resume_drain(protocol, now),
+        QueueEdit::Recover => return recover_line(protocol, now),
+        _ => {}
+    }
     let Some(state) = state(protocol)? else {
         return Ok(false);
     };
@@ -1890,6 +2173,7 @@ pub fn edit_queue<S: Sql>(
         }
         QueueEdit::SendNow { .. } => Some(0),
         QueueEdit::Move { new_index, .. } => Some((*new_index).min(queued.len() - 1)),
+        QueueEdit::Resume | QueueEdit::Recover => return Ok(false),
     };
     if let Some(position) = order {
         let item = queued.remove(index);
@@ -1956,7 +2240,7 @@ pub fn request_compaction<S: Sql>(
     if state.compaction.is_some() {
         return Ok(CompactAdmission::InFlight);
     }
-    if state.turn.is_some() {
+    if state.turn.as_ref().is_some_and(|turn| !turn.held) {
         return Ok(CompactAdmission::Busy);
     }
     if SessionOperationId::new(operation).is_err() || operation.ends_with(":placeholders") {

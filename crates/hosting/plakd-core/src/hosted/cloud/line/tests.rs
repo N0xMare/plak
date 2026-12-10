@@ -924,7 +924,7 @@ fn refusing_a_line_is_idempotent_and_reports_once() {
     let refusals = line
         .tx(|p| p.pending(TREE, 32))
         .into_iter()
-        .filter(|frame| frame.msg_id == "line-refused")
+        .filter(|frame| frame.msg_id.starts_with("line-refused"))
         .count();
     assert_eq!(refusals, 1);
 }
@@ -1050,6 +1050,8 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
     line.create();
     // Model a store written by the revision-1 build.
     line.tx(|p| {
+        p.sql().run("DROP TABLE line_drain", &[])?;
+        p.sql().run("DROP TABLE line_instruction", &[])?;
         p.sql().run("DROP TABLE line_compact", &[])?;
         p.sql().run("DROP TABLE line_queue", &[])?;
         p.sql().run("DROP TABLE line_steer", &[])?;
@@ -1219,11 +1221,13 @@ fn followup_queues_in_fifo_order_and_steer_admits_only_while_active() {
     );
     assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
 
-    // Next FIFO head is cmd-2, un-interrupted and with turn == None.
+    // Next FIFO head is cmd-2, un-interrupted and with turn == None. The
+    // interrupt paused the drain, so the head waits for the operator.
     let next = line.tx(|p| state(p)).unwrap().turn.unwrap();
     assert_eq!(next.command, "cmd-2");
     assert!(!next.interrupt);
     assert!(next.turn.is_none());
+    assert!(next.held && line.state().paused);
 
     // A stale steer targeting finished turn-1 while cmd-2 has turn == None is rejected.
     let stale_steer = line.send(
@@ -1369,14 +1373,22 @@ fn queued_followups_change_only_at_the_revision_the_operator_saw() {
         applied(EffectOutcome::Accepted)
     );
     assert_eq!(queued(&line).len(), 2);
-    // Settling the active turn drains the new head, with its edited text.
+    // A failed turn pauses the drain: the new head is held and still
+    // listed, so the operator sees what waits, until they resume it.
     assert_eq!(line.state().turn.unwrap().command, "cmd-1");
     publish(&line, 2, terminal_fact("cmd-1"));
     assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
     let head = line.state().turn.unwrap();
+    assert!(head.held && line.state().paused);
     assert_eq!(
-        (head.command.as_str(), head.text.as_str()),
-        ("cmd-4", "four")
+        queued(&line),
+        [item("cmd-4", 2, "four"), item("cmd-2", 3, "TWO")]
+    );
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Resume, 10)));
+    let head = line.state().turn.unwrap();
+    assert_eq!(
+        (head.command.as_str(), head.text.as_str(), head.held),
+        ("cmd-4", "four", false)
     );
     assert_eq!(queued(&line), [item("cmd-2", 3, "TWO")]);
     // Revisions survive a restart.
@@ -1449,4 +1461,92 @@ fn a_manual_compaction_is_recorded_once_and_holds_turns_until_it_settles() {
         line.tx(|p| request_compaction(p, "compact:c", 30)),
         CompactAdmission::Busy
     );
+}
+
+#[test]
+fn recover_reopens_a_refused_line_in_place() {
+    let mut line = Line::new();
+    line.create();
+    // A healthy open line has nothing to recover.
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 10)));
+    assert!(line.tx(|p| refuse_line(p, "configure refused", 10)));
+    assert_eq!(
+        line.send(
+            "refused",
+            Expectations::default(),
+            root_effect("cmd-1", "one", None)
+        ),
+        applied(EffectOutcome::Rejected)
+    );
+    assert!(line.tx(|p| edit_queue(p, &QueueEdit::Recover, 20)));
+    assert_eq!(line.state().phase, Phase::Open);
+    // The tree learns the line can run again, once.
+    let recovered = line
+        .tx(|p| p.pending(TREE, 32))
+        .into_iter()
+        .filter(|frame| frame.body["kind"] == "line_recovered")
+        .count();
+    assert_eq!(recovered, 1);
+    assert!(!line.tx(|p| edit_queue(p, &QueueEdit::Recover, 21)));
+    // It takes commands again, and may refuse again under a new identity.
+    assert_eq!(
+        line.send(
+            "again",
+            Expectations::default(),
+            root_effect("cmd-2", "two", None)
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    assert!(line.tx(|p| refuse_line(p, "configure refused", 30)));
+    let refusals = line
+        .tx(|p| p.pending(TREE, 32))
+        .into_iter()
+        .filter(|frame| frame.body["kind"] == "line_refused")
+        .count();
+    assert_eq!(refusals, 2);
+}
+
+#[test]
+fn followups_queue_to_the_native_pending_prompt_bound() {
+    let mut line = Line::new();
+    line.create();
+    assert_eq!(
+        line.send(
+            "m0",
+            Expectations::default(),
+            root_effect("cmd-0", "zero", None)
+        ),
+        applied(EffectOutcome::Accepted)
+    );
+    line.tx(|p| record_turn(p, "cmd-0", "turn-1"));
+    let bound = crate::hosted::sessions::MAX_PENDING_PROMPTS;
+    for n in 1..bound {
+        assert_eq!(
+            line.send(
+                &format!("m{n}"),
+                Expectations::default(),
+                root_effect(&format!("cmd-{n}"), "next", Some("turn-1"))
+            ),
+            applied(EffectOutcome::Accepted),
+            "follow-up {n}"
+        );
+    }
+    assert_eq!(
+        line.send(
+            "over",
+            Expectations::default(),
+            root_effect("cmd-over", "next", Some("turn-1"))
+        ),
+        applied(EffectOutcome::Rejected)
+    );
+    assert_eq!(queued(&line).len(), bound - 1);
+    // An edit may store a prompt up to the native prompt size, not past it.
+    let edit = |text: String| QueueEdit::Edit {
+        id: "cmd-1".into(),
+        revision: 1,
+        text,
+    };
+    let largest = crate::hosted::sessions::MAX_PROMPT_BYTES;
+    assert!(!line.tx(|p| edit_queue(p, &edit("x".repeat(largest + 1)), 10)));
+    assert!(line.tx(|p| edit_queue(p, &edit("x".repeat(largest)), 10)));
 }

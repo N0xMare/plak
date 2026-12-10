@@ -387,12 +387,17 @@ impl<H: LineHost> LineActor<H> {
         Ok(delivery)
     }
 
-    /// The queued follow-ups behind the active turn.
+    /// The queued follow-ups behind the active turn, and whether their
+    /// drain is paused. An empty queue is never reported paused.
     ///
     /// # Errors
     /// Returns an error if SQL fails.
-    pub fn queue(&self) -> Result<Vec<super::QueuedTurn>> {
-        self.transaction(|protocol| super::queue(protocol))
+    pub fn queue(&self) -> Result<super::QueueView> {
+        self.transaction(|protocol| {
+            let items = super::queue(protocol)?;
+            let paused = !items.is_empty() && super::state(protocol)?.is_some_and(|s| s.paused);
+            Ok(super::QueueView { items, paused })
+        })
     }
 
     /// Applies one operator queue change under its revision check and
@@ -406,6 +411,14 @@ impl<H: LineHost> LineActor<H> {
         let applied = self.transaction(|protocol| super::edit_queue(protocol, edit, now))?;
         if applied && matches!(edit, super::QueueEdit::Delete { .. }) {
             self.host.delete_command_images(edit.id());
+        }
+        // A withdrawal or a recovery reaches the tree in the background.
+        if applied
+            && matches!(
+                edit,
+                super::QueueEdit::Delete { .. } | super::QueueEdit::Recover
+            )
+        {
             self.host.wake_flush();
         }
         Ok(applied)
@@ -614,7 +627,8 @@ impl<H: LineHost> LineActor<H> {
             Phase::Open if state.created && state.compaction.is_some() => {
                 self.compact(&state).await
             }
-            _ if !state.created || state.turn.is_some() => {
+            // A follow-up the paused drain holds waits for the operator.
+            _ if !state.created || state.turn.as_ref().is_some_and(|turn| !turn.held) => {
                 let reopened = self.session.borrow().is_none();
                 match self.ensure_session(&state).await? {
                     Ensured::Step(step) => Ok(step),
@@ -637,8 +651,8 @@ impl<H: LineHost> LineActor<H> {
                             self.reconcile_runner(&owner).await;
                         }
                         match self.state()?.and_then(|state| state.turn) {
-                            Some(turn) => self.run_turn(&state, &agent, turn).await,
-                            None => Ok(Step::Progress),
+                            Some(turn) if !turn.held => self.run_turn(&state, &agent, turn).await,
+                            _ => Ok(Step::Progress),
                         }
                     }
                 }
@@ -948,11 +962,20 @@ impl<H: LineHost> LineActor<H> {
         }
         self.host.cut(LineCut::BeforeStart).await;
         let command_id = CommandId::new(turn.command.as_str()).map_err(failure)?;
-        let input = match self.build_user_input(&turn.command, &turn.text).await {
-            Ok(input) => input,
-            Err(error) => {
-                self.host.report(&format!("line command images: {error}"));
-                return Err(failure(error));
+        // A host wake or corrective round is the host's instruction, so the
+        // runtime records it with a host-wake origin rather than as input.
+        let start = if turn.instruction {
+            TurnCommand::StartInstruction {
+                command_id,
+                text: turn.text.clone(),
+            }
+        } else {
+            match self.build_user_input(&turn.command, &turn.text).await {
+                Ok(input) => TurnCommand::Start { command_id, input },
+                Err(error) => {
+                    self.host.report(&format!("line command images: {error}"));
+                    return Err(failure(error));
+                }
             }
         };
         // Subscribed before the start, so no commit of the turn falls between
@@ -969,10 +992,7 @@ impl<H: LineHost> LineActor<H> {
                 None
             }
         };
-        let submission = match agent
-            .command(TurnCommand::Start { command_id, input })
-            .await
-        {
+        let submission = match agent.command(start).await {
             Ok(submission) => submission,
             Err(error) => return self.refused(&turn.command, Some(error.kind())).await,
         };

@@ -886,8 +886,8 @@ export const e2e = {
         console.log("e2e: reconnected");
 
         // Follow-ups queue behind a running turn with stable ids and
-        // revisions; edits are compare-and-set, and the queue drains in its
-        // edited order once the turn ends.
+        // revisions; edits are compare-and-set. An interrupt pauses the
+        // drain, and the queue drains in its edited order once resumed.
         client.frames.splice(0, client.frames.length);
         prompt(40, "stall for the queue");
         await client.read(frame => frame.id === 40, "queue stall receipt");
@@ -928,6 +928,11 @@ export const e2e = {
         check(await verdict(first.id, "delete verdict") === "queue_edit_applied", "delete applied");
         intent(48, { kind: "interrupt" });
         check((await answer(48, "queue stop"))?.ok?.answer === "accepted", "queue stall stopped");
+        const paused = (await client.read(frame => frame.observation?.kind === "queue_snapshot"
+            && frame.observation.body.drain === "restored_paused", "interrupt pauses the drain")).observation.body;
+        check(texts(paused.items) === "second edited", "the paused queue keeps its item", paused);
+        intent(90, { kind: "resume_queue_drain" });
+        check((await answer(90, "resume"))?.ok?.answer === "accepted", "resume accepted");
         await client.read(hasText("echo second edited"), "edited follow-up drained", 60_000);
         await queueOf("drained queue", items => items.length === 0);
         await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
