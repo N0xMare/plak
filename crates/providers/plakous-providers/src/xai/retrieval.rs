@@ -9,7 +9,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-#[cfg(feature = "xai-native-auth")]
+use crate::exchange::family::Client;
+#[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
 use crate::families::responses::ResponsesRetrievalDispatch;
 use crate::families::responses::{
     ResponsesRetrievalAuthorization, ResponsesRetrievalError, ResponsesRetrievalErrorKind,
@@ -17,10 +18,9 @@ use crate::families::responses::{
     ResponsesRetrievalQuery, ResponsesRetrievalRequest, ResponsesRetrievalTransport,
     run_responses_retrieval,
 };
-use crate::transport::Client;
 use plakous_model::CancellationToken;
 
-#[cfg(feature = "xai-native-auth")]
+#[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
 use crate::xai::XaiLanguageModel;
 use crate::xai::XaiPlatformModel;
 
@@ -34,7 +34,7 @@ pub(in crate::xai) fn no_contract_refusal(_: u16, _: &[u8]) -> Option<String> {
 
 enum Executor {
     Api(Arc<XaiPlatformModel>),
-    #[cfg(feature = "xai-native-auth")]
+    #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
     SuperGrok(Arc<XaiLanguageModel>),
 }
 
@@ -56,7 +56,7 @@ impl XaiRetrieval {
         }
     }
 
-    #[cfg(feature = "xai-native-auth")]
+    #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
     pub(in crate::xai) fn supergrok(
         model: Arc<XaiLanguageModel>,
         effort: Option<&'static str>,
@@ -72,7 +72,7 @@ impl XaiRetrieval {
     fn client(&self) -> &Client {
         match &self.executor {
             Executor::Api(model) => model.client(),
-            #[cfg(feature = "xai-native-auth")]
+            #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
             Executor::SuperGrok(model) => model.client(),
         }
     }
@@ -89,7 +89,7 @@ impl XaiRetrieval {
     pub fn request(&self, query: ResponsesRetrievalQuery) -> ResponsesRetrievalRequest {
         let model = match &self.executor {
             Executor::Api(model) => model.requested_model(),
-            #[cfg(feature = "xai-native-auth")]
+            #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
             Executor::SuperGrok(model) => model.descriptor().requested_model().as_str(),
         };
         ResponsesRetrievalRequest::new(model, ResponsesRetrievalFlavor::Xai, query)
@@ -116,7 +116,7 @@ impl ResponsesRetrievalTransport for XaiRetrieval {
         Box::pin(async move {
             let dispatch = match &self.executor {
                 Executor::Api(model) => model.side_request(body).await.map(Into::into),
-                #[cfg(feature = "xai-native-auth")]
+                #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
                 Executor::SuperGrok(model) => {
                     model.side_request(body).await.map(|(request, guard)| {
                         ResponsesRetrievalDispatch::new(request).with_guard(guard)
@@ -135,7 +135,7 @@ impl ResponsesRetrievalTransport for XaiRetrieval {
     fn credential_rejected(&self) -> crate::families::responses::ResponsesCredentialRefresh<'_> {
         match &self.executor {
             Executor::Api(_) => Box::pin(std::future::ready(false)),
-            #[cfg(feature = "xai-native-auth")]
+            #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
             Executor::SuperGrok(model) => Box::pin(model.side_request_rejected()),
         }
     }
@@ -153,7 +153,7 @@ impl fmt::Debug for XaiRetrieval {
                 "route",
                 &match self.executor {
                     Executor::Api(_) => "xai-api",
-                    #[cfg(feature = "xai-native-auth")]
+                    #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
                     Executor::SuperGrok(_) => "grok",
                 },
             )

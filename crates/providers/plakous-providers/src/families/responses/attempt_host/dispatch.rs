@@ -35,7 +35,6 @@ use super::{
     physical_request_digest, project_terminal_response_with_model_binding, provider_error_object,
     request_body_digest, retry_after_seconds,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use super::{ResponsesProviderErrorPolicy, ResponsesResponseLimits};
 
 pub(super) fn admit_attempt(attempt: &ResponsesAttempt) -> Result<(), FamilyCoreError> {
@@ -1191,7 +1190,6 @@ fn wraps_upstream_overload(error: &ResponsesProviderError) -> bool {
 /// copy. Parsing uses the OpenAI-compatible policy: a body that does not
 /// parse, or any other 401, is not this overload.
 #[must_use]
-#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::families::responses) fn body_wraps_upstream_overload(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return false;

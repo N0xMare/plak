@@ -48,7 +48,6 @@ mod native_auth;
 #[cfg(feature = "openai-native-auth")]
 mod oauth_pins;
 mod platform_local;
-#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod subscription_usage;
 mod upstream_pins;
@@ -58,7 +57,6 @@ pub use crate::families::responses::ResponsesProviderConfigurationError;
 pub use crate::families::responses::{
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::responses::{
     ResponsesRetrievalError, ResponsesRetrievalErrorKind, ResponsesRetrievalLimits,
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
@@ -124,7 +122,6 @@ pub use native_auth::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use platform_local::OpenAiPlatformLocalModel;
 pub use platform_local::{OpenAiPlatformBuildError, OpenAiPlatformModel};
-#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::OpenAiRetrieval;
 pub use subscription_usage::decode_codex_subscription_usage;
 pub use upstream_pins::{CODEX_CREDENTIAL_HEADERS, OPENAI_API_CREDENTIAL_HEADERS};

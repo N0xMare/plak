@@ -15,7 +15,6 @@ mod attempt;
 mod configuration;
 mod http;
 mod request;
-#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod stream;
 mod stream_support;
@@ -46,7 +45,6 @@ pub use request::{
     OPENROUTER_DISABLE_CONTEXT_COMPRESSION_PLUGINS, REDACTED_REPLAY_KIND, SIGNATURE_REPLAY_KIND,
     ToolOwnership, bind_replay_payload, lower_request, lower_request_with_active_artifact,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::{
     MAX_MESSAGES_RETRIEVAL_CONTINUATIONS, MESSAGES_RETRIEVAL_MAX_TOKENS,
     MESSAGES_WEB_FETCH_MAX_CONTENT_TOKENS, MESSAGES_WEB_FETCH_TOOL_TYPE,

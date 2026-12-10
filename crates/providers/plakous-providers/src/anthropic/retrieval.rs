@@ -9,16 +9,17 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::exchange::family::Client;
 use crate::families::messages::{
     MessagesRetrievalAuthorization, MessagesRetrievalError, MessagesRetrievalErrorKind,
     MessagesRetrievalLimits, MessagesRetrievalOutcome, MessagesRetrievalQuery,
     MessagesRetrievalRequest, MessagesRetrievalTransport, run_messages_retrieval,
 };
-use crate::transport::{Client, Origin};
+use crate::transport::Origin;
 use plakous_model::{CancellationToken, ReasoningEffort};
 
 use crate::anthropic::model::AnthropicLanguageModel;
-#[cfg(feature = "anthropic-native-auth")]
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
 use crate::anthropic::oauth_model::ClaudeOAuthLanguageModel;
 use crate::anthropic::{AnthropicError, ThinkingSupport};
 
@@ -41,7 +42,7 @@ type ContractRefusal = Box<dyn Fn(u16, &[u8]) -> Option<String> + Send + Sync>;
 
 enum Executor {
     Api(Arc<AnthropicLanguageModel>),
-    #[cfg(feature = "anthropic-native-auth")]
+    #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
     ClaudeOAuth {
         model: Arc<ClaudeOAuthLanguageModel>,
         session_id: plakous_model::SessionId,
@@ -73,7 +74,7 @@ impl AnthropicRetrieval {
         })
     }
 
-    #[cfg(feature = "anthropic-native-auth")]
+    #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
     pub(in crate::anthropic) fn claude_oauth(
         model: Arc<ClaudeOAuthLanguageModel>,
         session_id: plakous_model::SessionId,
@@ -122,7 +123,7 @@ impl AnthropicRetrieval {
     pub fn request(&self, query: MessagesRetrievalQuery) -> MessagesRetrievalRequest {
         let model = match &self.executor {
             Executor::Api(model) => model.resolved().model().remote_id().as_str().to_owned(),
-            #[cfg(feature = "anthropic-native-auth")]
+            #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
             Executor::ClaudeOAuth { model, .. } => {
                 model.resolved().model().remote_id().as_str().to_owned()
             }
@@ -134,7 +135,7 @@ impl AnthropicRetrieval {
         };
         match &self.executor {
             Executor::Api(_) => request,
-            #[cfg(feature = "anthropic-native-auth")]
+            #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
             Executor::ClaudeOAuth { model, .. } => {
                 let prompt = request.query().prompt();
                 request.with_system(vec![
@@ -159,11 +160,11 @@ impl AnthropicRetrieval {
         cancellation: &CancellationToken,
     ) -> Result<MessagesRetrievalOutcome, MessagesRetrievalError> {
         #[cfg_attr(
-            not(feature = "anthropic-native-auth"),
+            not(all(feature = "anthropic-native-auth", not(target_arch = "wasm32"))),
             allow(unused_mut, reason = "only the Claude OAuth executor adds metadata")
         )]
         let mut request = self.request(query);
-        #[cfg(feature = "anthropic-native-auth")]
+        #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
         if let Executor::ClaudeOAuth { model, session_id } = &self.executor {
             let identity = model.identity();
             request = request.with_metadata(serde_json::json!({
@@ -217,7 +218,7 @@ impl MessagesRetrievalTransport for AnthropicRetrieval {
                     .map_err(|error| unauthorized(&error))
                     .map(Into::into)
                 }
-                #[cfg(feature = "anthropic-native-auth")]
+                #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
                 Executor::ClaudeOAuth { model, session_id } => {
                     let input_bound = u64::try_from(body.len()).unwrap_or(u64::MAX).max(1);
                     let (access, _) = model
@@ -278,7 +279,7 @@ impl MessagesRetrievalTransport for AnthropicRetrieval {
 }
 
 /// A fresh per-request id for the `x-client-request-id` header.
-#[cfg(feature = "anthropic-native-auth")]
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
 fn request_id() -> Result<String, MessagesRetrievalError> {
     use plakous_model::{Clock as _, IdGenerator as _};
     plakous_model::SystemIdGenerator
@@ -300,7 +301,7 @@ impl fmt::Debug for AnthropicRetrieval {
                 "route",
                 &match self.executor {
                     Executor::Api(_) => "anthropic",
-                    #[cfg(feature = "anthropic-native-auth")]
+                    #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
                     Executor::ClaudeOAuth { .. } => "claude",
                 },
             )

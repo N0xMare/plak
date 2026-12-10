@@ -12,7 +12,8 @@
 use std::collections::BTreeSet;
 
 use crate::exchange::attempt::ReplaySafety;
-use crate::transport::{Client, Failure as HttpFailure, SseDecoder, SseLimits};
+use crate::exchange::family::Client;
+use crate::transport::{Failure as HttpFailure, SseDecoder, SseLimits};
 use plakous_model::CancellationToken;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -312,7 +313,7 @@ enum ChatBody {
 }
 impl ResponseReader for ChatReader {
     type Collector = ChatBody;
-    fn start(&self, response: &crate::transport::Response) -> ChatBody {
+    fn start(&self, response: &crate::exchange::family::Response) -> ChatBody {
         let streamed = response
             .headers()
             .get(&crate::transport::HeaderName::from_static("content-type"))

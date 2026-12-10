@@ -68,13 +68,49 @@ impl AnthropicLanguageModel {
         transport: &crate::transport::RouteTransport,
         clock: Arc<dyn Clock>,
     ) -> Result<ConfiguredLanguageModel, AnthropicError> {
+        Self::configured_with_gateway_retrieval(
+            source,
+            account,
+            model,
+            admitted_facts,
+            behavior,
+            maximum_projected_input,
+            transport,
+            clock,
+        )
+        .await
+        .map(|(configured, _)| configured)
+    }
+
+    /// [`Self::configured_with_gateway`] with its hosted-retrieval
+    /// side-request executor on the same route, key, model and gateway client.
+    /// # Errors
+    /// Returns a safe error if custody, the model facts, or behavior cannot be bound.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    pub async fn configured_with_gateway_retrieval(
+        source: Arc<AnthropicKeySource>,
+        account: &str,
+        model: &crate::anthropic::AnthropicApiModel,
+        admitted_facts: &[u8],
+        behavior: ProviderBehaviorConfiguration,
+        maximum_projected_input: NonZeroU64,
+        transport: &crate::transport::RouteTransport,
+        clock: Arc<dyn Clock>,
+    ) -> Result<
+        (
+            ConfiguredLanguageModel,
+            crate::anthropic::AnthropicRetrieval,
+        ),
+        AnthropicError,
+    > {
         let client = Client::relayed_route(transport, Limits::for_streaming_inference())
             .ok_or_else(|| configuration_error("Anthropic Platform requires gateway custody"))?;
         source
             .prepare()
             .await
             .map_err(crate::anthropic::route::api_key_error)?;
-        Self::build(
+        let (configured, executor) = Self::build(
             source,
             account,
             model,
@@ -84,8 +120,12 @@ impl AnthropicLanguageModel {
             client,
             None,
             clock,
-        )
-        .map(|(configured, _)| configured)
+        )?;
+        let effort = crate::anthropic::retrieval::lowest_effort(model.efforts());
+        Ok((
+            configured,
+            crate::anthropic::AnthropicRetrieval::api(executor, effort)?,
+        ))
     }
 
     /// Builds a stable API-key binding with no OAuth or origin fallback.
@@ -415,7 +455,6 @@ impl AnthropicLanguageModel {
 impl AnthropicLanguageModel {
     /// Revalidates admission exactly as before a model round, then returns
     /// the current key as its request header.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) async fn side_request_credential(
         self: &Arc<Self>,
     ) -> Result<crate::transport::HeaderValue, AnthropicError> {
@@ -423,8 +462,12 @@ impl AnthropicLanguageModel {
             .prepare()
             .await
             .map_err(crate::anthropic::route::api_key_error)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let now = SystemClock.now();
+        #[cfg(target_arch = "wasm32")]
+        let now = self.resolved.clock().now();
         Arc::clone(self)
-            .revalidate_runtime_authority(SystemClock.now())
+            .revalidate_runtime_authority(now)
             .await
             .map_err(|_| configuration_error("Anthropic API admission is no longer current"))?;
         self.resolved
@@ -433,12 +476,10 @@ impl AnthropicLanguageModel {
             .and_then(crate::anthropic::http::anthropic_api_key_header)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) const fn client(&self) -> &Client {
         &self.client
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::anthropic) fn dial_origin(&self) -> Result<Origin, AnthropicError> {
         match &self.dial_origin {
             Some(origin) => Ok(origin.clone()),

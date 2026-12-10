@@ -24,9 +24,9 @@ mod openai;
 #[cfg(feature = "openai")]
 pub use openai::OpenAiRetrievalPort;
 
-#[cfg(feature = "codex")]
+#[cfg(all(feature = "codex", not(target_arch = "wasm32")))]
 mod codex;
-#[cfg(feature = "codex")]
+#[cfg(all(feature = "codex", not(target_arch = "wasm32")))]
 pub use codex::CodexRetrievalPort;
 
 #[cfg(any(feature = "xai", feature = "grok"))]

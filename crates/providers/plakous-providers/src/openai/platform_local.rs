@@ -21,7 +21,6 @@ use crate::families::responses::{
     ResponsesResponseLimits, ResponsesRevalidationRequest, ResponsesStreamCapabilities,
     ResponsesStreamDialectData, ResponsesUsagePolicy, canonical_local_tools,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::{HeaderMap, HeaderValue, Method, Request, SensitiveBytes};
 use crate::transport::{HeaderName, Origin, sensitive_header_value};
 use plakous_model::{
@@ -44,11 +43,8 @@ const PREFLIGHT_REVISION: u32 = 1;
 const FINAL_AUTHORIZATION_REVISION: u32 = 1;
 const PLATFORM_PROJECTION_REVISION: &str = "responses-canonical-openai-platform-v1";
 const PLATFORM_ACCOUNTING_REVISION: &str = "responses-wire-bytes-openai-platform-v1";
-#[cfg(not(target_arch = "wasm32"))]
 const HEADER_ACCEPT: HeaderName = HeaderName::from_static("accept");
-#[cfg(not(target_arch = "wasm32"))]
 const HEADER_CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
-#[cfg(not(target_arch = "wasm32"))]
 const HEADER_AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
 const HEADER_PROJECT: HeaderName = HeaderName::from_static("openai-project");
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -76,9 +72,7 @@ pub struct OpenAiPlatformModel {
     configuration: CompiledProviderConfiguration,
     generation: OpenAiKeyGeneration,
     clock: Arc<dyn Clock>,
-    #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
     client: Client,
-    #[cfg(not(target_arch = "wasm32"))]
     dial_origin: Origin,
 }
 
@@ -370,9 +364,7 @@ impl OpenAiPlatformModel {
             execution.dial_origin.clone(),
             descriptor.route().clone(),
         );
-        #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
         let model_client = client.clone();
-        #[cfg(not(target_arch = "wasm32"))]
         let side_origin = execution.dial_origin.clone();
         let service = Arc::new(
             ResponsesAttemptService::new(client, execution, attempt_data.clone(), authorization)
@@ -394,9 +386,7 @@ impl OpenAiPlatformModel {
             configuration,
             generation,
             clock,
-            #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
             client: model_client,
-            #[cfg(not(target_arch = "wasm32"))]
             dial_origin: side_origin,
         })
     }
@@ -405,7 +395,6 @@ impl OpenAiPlatformModel {
     /// route, key generation, model and client, at `effort` (pass the lowest
     /// effort the model's ladder admits).
     #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn retrieval(
         self: &Arc<Self>,
         effort: Option<&'static str>,
@@ -421,19 +410,16 @@ impl OpenAiPlatformModel {
         crate::openai::OpenAiImages::new(Arc::clone(self))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openai) const fn client(&self) -> &Client {
         &self.client
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openai) fn requested_model(&self) -> &str {
         self.descriptor.requested_model().as_str()
     }
 
     /// Revalidates admission exactly as before a model round, then builds
     /// the authorized Platform request carrying `body`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openai) async fn side_request(
         self: &Arc<Self>,
         body: &[u8],
@@ -443,7 +429,6 @@ impl OpenAiPlatformModel {
     }
 
     /// [`Self::side_request`] to another `path` of the same origin.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openai) async fn side_request_to(
         self: &Arc<Self>,
         path: &'static str,

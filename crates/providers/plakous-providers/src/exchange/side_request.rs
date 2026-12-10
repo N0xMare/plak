@@ -9,12 +9,13 @@ use crate::exchange::attempt::{
     FailurePoint, Jitter, ObservationSnapshot, ProviderAcceptance, ReplaySafety, RetryPolicy,
     TerminalFacts,
 };
+use crate::exchange::family::{Client, Response, ResponseBody};
+use crate::exchange::time::{FamilyInstant, sleep, to_model};
 use crate::transport::{
-    CancellationToken as HttpCancellationToken, Client, ExchangeControl, Failure, Phase, Request,
-    Response, TransmissionFact,
+    CancellationToken as HttpCancellationToken, ExchangeControl, Failure, Phase, Request,
+    TransmissionFact,
 };
 use plakous_model::CancellationToken;
-use tokio::time::Instant;
 
 use crate::exchange::{cancellable, read_bounded_body};
 
@@ -376,7 +377,7 @@ pub async fn exchange_with_retry<R: ResponseReader>(
         };
         waited = waited.saturating_add(delay);
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = sleep(delay) => {}
             () = cancellation.clone().cancelled() => return Err(cancelled()),
         }
     }
@@ -392,15 +393,15 @@ async fn exchange_once<R: ResponseReader>(
 ) -> Result<Attempted<<R::Collector as BodyCollector>::Output>, RetrievalError> {
     let RetrievalDispatch { request, mut guard } = transport.authorize(body).await?;
     let http_cancellation = HttpCancellationToken::new();
-    let started = Instant::now();
+    let started = FamilyInstant::now();
     let deadline = started
         .checked_add(limits.exchange_timeout)
         .unwrap_or(started);
     let exchanged = cancellable(
         client.execute(
             request,
-            ExchangeControl::streaming(deadline.into_std(), http_cancellation.clone())
-                .with_body_deadline(Some(deadline.into_std())),
+            ExchangeControl::streaming(to_model(deadline), http_cancellation.clone())
+                .with_body_deadline(Some(to_model(deadline))),
         ),
         cancellation,
         &http_cancellation,
@@ -505,7 +506,7 @@ fn claimed_contract_refusal(
 }
 
 async fn read_stream<C: BodyCollector>(
-    mut body: crate::transport::ResponseBody,
+    mut body: ResponseBody,
     mut collector: C,
     policy: SideRequestPolicy,
     cancellation: &CancellationToken,

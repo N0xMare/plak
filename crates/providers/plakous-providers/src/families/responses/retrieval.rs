@@ -11,7 +11,8 @@
 use std::collections::BTreeSet;
 
 use crate::exchange::attempt::ReplaySafety;
-use crate::transport::{Client, SseDecoder, SseLimits};
+use crate::exchange::family::Client;
+use crate::transport::{SseDecoder, SseLimits};
 use plakous_model::{CancellationToken, ReasoningEffort};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -518,7 +519,7 @@ enum ResponsesBody {
 }
 impl ResponseReader for ResponsesReader {
     type Collector = ResponsesBody;
-    fn start(&self, _: &crate::transport::Response) -> ResponsesBody {
+    fn start(&self, _: &crate::exchange::family::Response) -> ResponsesBody {
         match self.reply {
             Reply::Sse => ResponsesBody::Stream(Box::default()),
             Reply::Json => ResponsesBody::Document(Document::new(

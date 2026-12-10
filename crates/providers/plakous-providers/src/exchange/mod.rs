@@ -22,7 +22,6 @@ pub mod catalog;
 pub mod family;
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod lookup;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod side_request;
 #[doc(hidden)]
 pub mod time;

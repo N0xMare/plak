@@ -408,7 +408,6 @@ enum OpenRouterCredentialProof<'a> {
     Chat,
     Messages(&'a MessagesPhysicalRequestBinding),
     Catalog(&'a Digest),
-    #[cfg(not(target_arch = "wasm32"))]
     Retrieval(&'a Digest),
 }
 
@@ -440,7 +439,6 @@ impl<'a> OpenRouterCredentialRequest<'a> {
     fn catalog(operation: &'a Digest) -> Self {
         Self::new(OpenRouterCredentialProof::Catalog(operation))
     }
-    #[cfg(not(target_arch = "wasm32"))]
     fn retrieval(operation: &'a Digest) -> Self {
         Self::new(OpenRouterCredentialProof::Retrieval(operation))
     }
@@ -453,7 +451,6 @@ impl<'a> OpenRouterCredentialRequest<'a> {
             OpenRouterCredentialProof::Chat => OpenRouterCredentialPurpose::Chat,
             OpenRouterCredentialProof::Messages(_) => OpenRouterCredentialPurpose::Messages,
             OpenRouterCredentialProof::Catalog(_) => OpenRouterCredentialPurpose::Catalog,
-            #[cfg(not(target_arch = "wasm32"))]
             OpenRouterCredentialProof::Retrieval(_) => OpenRouterCredentialPurpose::Retrieval,
         }
     }
@@ -470,7 +467,6 @@ impl<'a> OpenRouterCredentialRequest<'a> {
     pub const fn operation(&self) -> Option<Digest> {
         match self.proof {
             OpenRouterCredentialProof::Catalog(operation) => Some(*operation),
-            #[cfg(not(target_arch = "wasm32"))]
             OpenRouterCredentialProof::Retrieval(operation) => Some(*operation),
             _ => None,
         }
@@ -800,7 +796,6 @@ impl OpenRouterChatRoute {
         resolve_credential(self.key_source.as_ref(), &request, expected)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openrouter) fn retrieval_credential(
         &self,
         operation: &Digest,

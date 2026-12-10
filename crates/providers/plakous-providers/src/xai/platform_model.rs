@@ -20,10 +20,8 @@ use crate::families::responses::{
     ResponsesRevalidationRequest, ResponsesStreamCapabilities, ResponsesStreamDialectData,
     ResponsesUsagePolicy, canonical_local_tools, compile_provider_configuration,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::HeaderName;
 use crate::transport::Origin;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::{HeaderMap, HeaderValue, Method, Request, SensitiveBytes};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::xai::xai_platform_selection;
@@ -48,11 +46,8 @@ use plakous_model::{
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 const REPLAY_KIND: &str = "xai.platform.output_item";
-#[cfg(not(target_arch = "wasm32"))]
 const ACCEPT: HeaderName = HeaderName::from_static("accept");
-#[cfg(not(target_arch = "wasm32"))]
 const CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
-#[cfg(not(target_arch = "wasm32"))]
 const AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -366,7 +361,6 @@ impl XaiPlatformModel {
     /// exact route, key grant, model and client, at `effort` (pass the
     /// lowest effort the model's ladder admits).
     #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn retrieval(self: &Arc<Self>, effort: Option<&'static str>) -> crate::xai::XaiRetrieval {
         crate::xai::XaiRetrieval::new(Arc::clone(self), effort)
     }
@@ -378,17 +372,14 @@ impl XaiPlatformModel {
         crate::xai::XaiImages::new(Arc::clone(self))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) fn client(&self) -> &Client {
         &self.execution.client
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) fn requested_model(&self) -> &str {
         &self.execution.model
     }
     /// Revalidates admission exactly as before a model round, then builds
     /// the authorized request carrying `body` with the grant's current key.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) async fn side_request(
         self: &Arc<Self>,
         body: &[u8],
@@ -398,7 +389,6 @@ impl XaiPlatformModel {
     }
 
     /// [`Self::side_request`] to another `path` of the same origin.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::xai) async fn side_request_to(
         self: &Arc<Self>,
         path: &'static str,

@@ -12,7 +12,8 @@
 use std::collections::BTreeSet;
 
 use crate::exchange::attempt::ReplaySafety;
-use crate::transport::{Client, SseDecoder, SseLimits};
+use crate::exchange::family::Client;
+use crate::transport::{SseDecoder, SseLimits};
 use plakous_model::CancellationToken;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -409,7 +410,7 @@ struct MessagesReader {
 }
 impl ResponseReader for MessagesReader {
     type Collector = Collector;
-    fn start(&self, _: &crate::transport::Response) -> Collector {
+    fn start(&self, _: &crate::exchange::family::Response) -> Collector {
         Collector::new(self.thinking)
     }
     fn status_error(&self, status: u16, body: &[u8]) -> MessagesRetrievalError {

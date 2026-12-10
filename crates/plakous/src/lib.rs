@@ -443,11 +443,13 @@ mod test_session_lease {
     }
 }
 
-#[cfg(any(feature = "anthropic", feature = "claude"))]
-#[cfg(not(target_arch = "wasm32"))]
+// On wasm32 only the API-key routes build a retrieval port.
+#[cfg(any(
+    feature = "anthropic",
+    all(feature = "claude", not(target_arch = "wasm32"))
+))]
 mod anthropic_retrieval;
 #[cfg(feature = "openrouter")]
-#[cfg(not(target_arch = "wasm32"))]
 mod openrouter_retrieval;
 #[cfg(any(
     feature = "openai",
@@ -460,21 +462,19 @@ mod responses_images;
 #[cfg(any(
     feature = "openai",
     feature = "xai",
-    feature = "codex",
-    feature = "grok"
+    all(any(feature = "codex", feature = "grok"), not(target_arch = "wasm32"))
 ))]
-#[cfg(not(target_arch = "wasm32"))]
 mod responses_retrieval;
 #[cfg(any(
     feature = "anthropic",
-    feature = "claude",
-    feature = "codex",
-    feature = "grok",
     feature = "openai",
     feature = "openrouter",
-    feature = "xai"
+    feature = "xai",
+    all(
+        any(feature = "claude", feature = "codex", feature = "grok"),
+        not(target_arch = "wasm32")
+    )
 ))]
-#[cfg(not(target_arch = "wasm32"))]
 mod retrieval_outcome;
 #[cfg(test)]
 mod test_model;
@@ -531,10 +531,8 @@ pub mod subscriptions {
 #[cfg(feature = "anthropic")]
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod anthropic {
-    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::anthropic_retrieval::AnthropicRetrievalPort;
     pub use plakous_providers::anthropic::ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS;
-    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::anthropic::AnthropicRetrieval;
     pub use plakous_providers::anthropic::{
         ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL,
@@ -578,6 +576,42 @@ pub mod anthropic {
             clock,
         )
         .await
+    }
+
+    /// [`configured_with_gateway`] with the route's hosted web search and
+    /// page fetch port on the same route, key, model and gateway client.
+    ///
+    /// # Errors
+    /// Returns an error if the route facts, credential binding, or behavior are not admitted.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn configured_with_gateway_and_retrieval(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        source: std::sync::Arc<AnthropicKeySource>,
+        account: &str,
+        model: &AnthropicApiModel,
+        admitted_facts: &[u8],
+        behavior: plakous_model::ProviderBehaviorConfiguration,
+        maximum_projected_input: std::num::NonZeroU64,
+    ) -> Result<
+        (
+            plakous_model::ConfiguredLanguageModel,
+            AnthropicRetrievalPort,
+        ),
+        AnthropicError,
+    > {
+        AnthropicLanguageModel::configured_with_gateway_retrieval(
+            source,
+            account,
+            model,
+            admitted_facts,
+            behavior,
+            maximum_projected_input,
+            &gateway.transport(),
+            clock,
+        )
+        .await
+        .map(|(configured, retrieval)| (configured, AnthropicRetrievalPort::new(retrieval)))
     }
 }
 /// Provider-neutral auth foundations (secrets, private store, OAuth helpers).
@@ -845,7 +879,6 @@ pub mod openai {
     pub use crate::responses_images::OpenAiImagePort;
     #[cfg(all(feature = "codex", not(target_arch = "wasm32")))]
     pub use crate::responses_retrieval::CodexRetrievalPort;
-    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::OpenAiRetrievalPort;
     pub use plakous_providers::families::responses::{
         ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
@@ -876,7 +909,6 @@ pub mod openai {
         CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL,
         OPENAI_IMAGE_MODEL, OpenAiImages,
     };
-    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::openai::{
         OpenAiPlatformResolveError, OpenAiRetrieval, lowest_responses_effort,
     };
@@ -904,6 +936,36 @@ pub mod openai {
             .configured()
             .await
             .map_err(|_| OpenAiPlatformBuildError::Configuration)
+    }
+
+    /// [`configured_with_gateway`] with the route's hosted web search port on
+    /// the same route, key generation, model and gateway client, at
+    /// `retrieval_effort` (pass [`lowest_responses_effort`] of the model's
+    /// ladder).
+    ///
+    /// # Errors
+    /// Returns an error if the route authority, credential binding, or behavior are not admitted.
+    #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn configured_with_gateway_and_retrieval(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        authority: OpenAiPlatformConfigurationAuthority,
+        selected: plakous_model::SelectedProviderConfiguration,
+        retrieval_effort: Option<&'static str>,
+    ) -> Result<
+        (plakous_model::ConfiguredLanguageModel, OpenAiRetrievalPort),
+        OpenAiPlatformBuildError,
+    > {
+        let model = std::sync::Arc::new(
+            OpenAiPlatformModel::with_gateway(authority, selected, &gateway.transport(), clock)
+                .await?,
+        );
+        let retrieval = OpenAiRetrievalPort::new(model.retrieval(retrieval_effort));
+        let configured = model
+            .configured()
+            .await
+            .map_err(|_| OpenAiPlatformBuildError::Configuration)?;
+        Ok((configured, retrieval))
     }
 }
 /// Direct Chat Completions for an operator-configured endpoint.
@@ -1011,10 +1073,8 @@ pub mod openrouter {
     #[cfg(not(target_arch = "wasm32"))]
     use plakous_providers::transport::Limits;
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::openrouter_retrieval::OpenRouterRetrievalPort;
     pub use plakous_providers::openrouter::OPENROUTER_HOSTED_RETRIEVAL;
-    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::openrouter::OpenRouterRetrieval;
     pub use plakous_providers::openrouter::{
         ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
@@ -1452,7 +1512,6 @@ pub mod openrouter {
         ///
         /// Returns a build error when the evidence is stale or foreign to this
         /// route, or the credential has no current generation.
-        #[cfg(not(target_arch = "wasm32"))]
         pub fn retrieval(
             &self,
             evidence: OpenRouterChatModelEvidence,
@@ -1591,10 +1650,10 @@ pub mod tools {
 
     /// Hosted retrieval: the neutral port a route implements and the local
     /// wrapper tools that call it, one isolated side request per call.
-    #[cfg(not(target_arch = "wasm32"))]
     pub mod web {
         /// The Plak-run `fetch_url` tool, selected independently of providers.
-        #[cfg(feature = "web-fetch")]
+        /// Native only: Plak itself fetches the page.
+        #[cfg(all(feature = "web-fetch", not(target_arch = "wasm32")))]
         pub use crate::packs::web::FetchUrlPack;
         /// The `image_gen` execution pack, selected by provider routes, not MCP
         /// or the independent local page fetcher.
@@ -1702,7 +1761,6 @@ pub mod tools {
 pub mod xai {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_images::XaiImagePort;
-    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::XaiRetrievalPort;
     pub use plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS;
     pub use plakous_providers::xai::{
@@ -1720,7 +1778,6 @@ pub mod xai {
     pub use plakous_providers::xai::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
     #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::xai::{XAI_IMAGE_MODEL, XaiImages};
-    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::xai::{XaiRetrieval, lowest_responses_effort};
 
     #[cfg(feature = "grok")]
@@ -1754,5 +1811,40 @@ pub mod xai {
         )
         .await?;
         std::sync::Arc::new(model).configured().await
+    }
+
+    /// [`configured_with_gateway`] with the route's hosted web and X search
+    /// port on the same route, key grant, model and gateway client, at
+    /// `retrieval_effort` (pass [`lowest_responses_effort`] of the model's
+    /// ladder).
+    ///
+    /// # Errors
+    /// Returns an error if the route authority, credential binding, or behavior are not admitted.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn configured_with_gateway_and_retrieval(
+        gateway: &crate::gateway::GatewayCustody,
+        clock: std::sync::Arc<dyn plakous_model::Clock>,
+        authority: XaiPlatformApiKeyAuthority,
+        source: std::sync::Arc<XaiPlatformKeySource>,
+        maximum_input: std::num::NonZeroU64,
+        selected: plakous_model::SelectedProviderConfiguration,
+        admitted_facts: &[u8],
+        retrieval_effort: Option<&'static str>,
+    ) -> Result<(plakous_model::ConfiguredLanguageModel, XaiRetrievalPort), XaiPlatformBuildError>
+    {
+        let model = std::sync::Arc::new(
+            XaiPlatformModel::with_gateway(
+                authority,
+                source,
+                maximum_input,
+                selected,
+                clock,
+                &gateway.transport(),
+                admitted_facts,
+            )
+            .await?,
+        );
+        let retrieval = XaiRetrievalPort::new(model.retrieval(retrieval_effort));
+        Ok((model.configured().await?, retrieval))
     }
 }

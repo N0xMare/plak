@@ -36,7 +36,6 @@ mod platform;
 mod platform_binding;
 mod platform_model;
 mod responses_dialect;
-#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod route;
 mod subscription_usage;
@@ -46,7 +45,6 @@ mod upstream_pins;
 pub use crate::families::responses::{
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::responses::{
     ResponsesRetrievalError, ResponsesRetrievalErrorKind, ResponsesRetrievalLimits,
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
@@ -113,7 +111,6 @@ pub use responses_dialect::{
     SuperGrokEventDelta, SuperGrokResponsesDialect, XAI_RESPONSES_ADAPTER_REVISION,
     supergrok_tool_image_adapter_revision,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::XaiRetrieval;
 pub use route::{
     XaiAuthError, XaiCredentialBinding, XaiGrokSubscriptionRoute, XaiOrigin, XaiRouteError,

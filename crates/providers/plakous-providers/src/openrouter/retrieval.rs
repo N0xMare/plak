@@ -10,13 +10,14 @@
 use std::fmt;
 use std::sync::Arc;
 
+use crate::exchange::family::Client;
 use crate::families::chat_completions::{
     ChatRetrievalAuthorization, ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalLimits,
     ChatRetrievalOutcome, ChatRetrievalReasoning, ChatRetrievalRequest, ChatRetrievalRouting,
     ChatRetrievalTransport, run_chat_retrieval,
 };
 use crate::transport::{
-    Client, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
+    HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
     sensitive_header_value,
 };
 use plakous_model::{CancellationToken, Clock, Digest, DigestDomain};

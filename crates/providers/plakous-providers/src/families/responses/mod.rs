@@ -84,7 +84,6 @@ pub(crate) use model_host::journal::recover_responses_round;
 mod project_host;
 mod request_host;
 mod response_host;
-#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod stream_host;
 mod wire_accounting;
@@ -162,7 +161,6 @@ pub use response_host::{
 pub(in crate::families::responses) use response_host::{
     output_item_status, parse_unique_json_value,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::{
     RESPONSES_RETRIEVAL_MAX_OUTPUT_TOKENS, ResponsesCredentialRefresh,
     ResponsesRetrievalAuthorization, ResponsesRetrievalDispatch, ResponsesRetrievalError,
