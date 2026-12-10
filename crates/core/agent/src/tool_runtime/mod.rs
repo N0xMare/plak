@@ -1166,6 +1166,9 @@ impl ToolRuntime {
             }
         }
         drop(dispatch_permit);
+        let claim_evidence = effect_authority
+            .as_ref()
+            .map(|authority| authority.claim_evidence_digest);
         if let Some(authority) = effect_authority {
             invocation = plakous_tools::internal::bind_effect_dispatch(
                 invocation,
@@ -1187,6 +1190,10 @@ impl ToolRuntime {
                 progress.clone(),
             )
             .with_preempt(control.preempt().clone());
+            let context = match claim_evidence {
+                Some(claim) => plakous_tools::internal::bind_claim_evidence(context, claim),
+                None => context,
+            };
             let caller_cancellation = control.cancellation().clone();
             let execution =
                 catch_unwind(AssertUnwindSafe(|| executor.execute(invocation, context)))

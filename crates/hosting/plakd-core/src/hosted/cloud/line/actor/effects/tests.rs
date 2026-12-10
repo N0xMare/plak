@@ -297,7 +297,14 @@ struct Host {
     armed: RefCell<HashSet<&'static str>>,
     hit: RefCell<Option<oneshot::Sender<()>>>,
     reports: RefCell<Vec<String>>,
+    now: Cell<i64>,
+    /// Builds the line's agent from its runner tools; without one there is
+    /// no model.
+    build: Option<Build>,
 }
+
+/// Builds a line's agent from the runner tools its actor offers.
+type Build = Box<dyn Fn(RunnerTools) -> Result<AgentBuilder, ConfigureFailure>>;
 
 fn cut_name(cut: LineCut) -> &'static str {
     match cut {
@@ -317,15 +324,19 @@ impl LineHost for Host {
     }
 
     fn now_ms(&self) -> i64 {
-        1_000
+        self.now.get()
     }
 
     fn configure<'a>(
         &'a self,
         _: &'a LineBinding,
-        _: RunnerTools,
+        tools: RunnerTools,
     ) -> LocalFuture<'a, Result<AgentBuilder, ConfigureFailure>> {
-        Box::pin(async { Err(ConfigureFailure::Refused("no model in runner tests".into())) })
+        let built = match &self.build {
+            Some(build) => build(tools),
+            None => Err(ConfigureFailure::Refused("no model in runner tests".into())),
+        };
+        Box::pin(async { built })
     }
 
     fn runner(&self, runner: &str) -> Option<RunnerRoute> {
@@ -393,6 +404,8 @@ struct Fixture {
     root: PathBuf,
     database: Rc<NativeDatabase>,
     runner: Rc<Runner>,
+    /// The line object's ID.
+    id: String,
 }
 
 /// A link that keeps each call the backend makes and never answers it: the
@@ -410,23 +423,21 @@ impl RunnerLink for Capture {
 
 impl Fixture {
     fn new() -> Self {
+        let fixture = Self::unplaced("line:test");
+        fixture.place();
+        fixture
+    }
+
+    /// A line object `id` whose node named no runner yet.
+    fn unplaced(id: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let database = Rc::new(NativeDatabase::new(Connection::open_in_memory().unwrap()));
         database
-            .transaction(|tx| {
-                let object = line::admit(tx, "line:test".into(), 0)?;
-                let protocol = object.bind(tx)?;
-                protocol.sql().run(
-                    "INSERT INTO line_runner VALUES(1,'fake',?1,?1)",
-                    &[crate::hosted::cloud::sql::Bind::Text(
-                        path.to_str().unwrap(),
-                    )],
-                )?;
-                Ok::<_, crate::hosted::cloud::Error>(())
-            })
+            .transaction(|tx| line::admit(tx, id.to_owned(), 0).map(drop))
             .unwrap();
         Self {
+            id: id.to_owned(),
             runner: Rc::new(Runner {
                 service: RefCell::new(service(&path)),
                 blackhole: Cell::new(false),
@@ -440,11 +451,35 @@ impl Fixture {
         }
     }
 
+    /// Places the line on the fixture's runner, at its workspace.
+    fn place(&self) {
+        let root = self.root.to_str().unwrap();
+        self.database
+            .transaction(|tx| {
+                tx.run(
+                    "INSERT INTO line_runner VALUES(1,'fake',?1,?1)",
+                    &[crate::hosted::cloud::sql::Bind::Text(root)],
+                )?;
+                Ok::<_, crate::hosted::cloud::Error>(())
+            })
+            .unwrap();
+    }
+
     /// A fresh activation: a new generation, so a new host instance.
     fn activate(&self) -> (LineActor<Host>, oneshot::Receiver<()>) {
+        let sessions = AgentSessions::new(SessionBackend::memory().unwrap()).unwrap();
+        self.activate_with(sessions, None)
+    }
+
+    /// A fresh activation over `sessions`, whose agent `build` builds.
+    fn activate_with(
+        &self,
+        sessions: AgentSessions,
+        build: Option<Build>,
+    ) -> (LineActor<Host>, oneshot::Receiver<()>) {
         let object = self
             .database
-            .transaction(|tx| line::admit(tx, "line:test".into(), 0))
+            .transaction(|tx| line::admit(tx, self.id.clone(), 0))
             .unwrap();
         let (hit, signal) = oneshot::channel();
         let host = Host {
@@ -453,8 +488,9 @@ impl Fixture {
             armed: RefCell::new(HashSet::new()),
             hit: RefCell::new(Some(hit)),
             reports: RefCell::new(Vec::new()),
+            now: Cell::new(1_000),
+            build,
         };
-        let sessions = AgentSessions::new(SessionBackend::memory().unwrap()).unwrap();
         (LineActor::new(host, object, sessions), signal)
     }
 
@@ -627,9 +663,7 @@ async fn served<T>(actor: &LineActor<Host>, work: impl Future<Output = T>) -> T 
 
 /// The actor's runner link, served by the actor's queue.
 fn link(actor: &LineActor<Host>) -> Arc<LineRunnerLink> {
-    let (sender, receiver) = mpsc::unbounded();
-    *actor.jobs.borrow_mut() = Some(receiver);
-    Arc::new(LineRunnerLink::new(sender))
+    actor.line_link()
 }
 
 fn local<F: Future<Output = ()>>(test: F) {
@@ -952,7 +986,8 @@ fn connections_never_reuse_request_ids() {
         let fixture = Fixture::new();
         let (actor, _) = fixture.activate();
         actor.dispatch(&fixture.call(1, "call-1")).await.unwrap();
-        actor.drop_link();
+        let held = Rc::clone(&actor.link.borrow().as_ref().unwrap().0);
+        actor.drop_link(&held);
         actor.dispatch(&fixture.call(1, "call-2")).await.unwrap();
         let ids: Vec<_> = journal_calls(&actor)
             .into_iter()
@@ -1045,10 +1080,15 @@ fn a_reset_mid_call_delivers_the_retained_answer_to_the_model() {
 }
 
 #[test]
-fn recovery_offers_every_coding_executor() {
-    let executors = super::coding_executors().unwrap();
+fn recovery_offers_every_runner_executor() {
+    let executors = super::runner_executors().unwrap();
     let names: Vec<&str> = executors.iter().map(ToolExecutorId::as_str).collect();
     assert!(names.len() > 1, "{names:?}");
+    // A pre-C2 line's shell calls are finalized under its own executor.
+    assert!(
+        names.contains(&"plak.hosted.shell.executor.v1"),
+        "{names:?}"
+    );
     let unique: HashSet<&str> = names.iter().copied().collect();
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
@@ -1210,3 +1250,189 @@ fn a_poll_waits_as_long_as_it_asks_the_runner_to() {
     );
     assert_eq!(super::read_window(&read), window);
 }
+
+#[test]
+fn a_waiting_server_takes_the_queue_over_when_the_first_stops() {
+    local(async {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.root.join("notes.txt"), "hello").unwrap();
+        let (actor, _) = fixture.activate();
+        let line_link = actor.line_link();
+        let read = fixture.capture(|environment| async move {
+            environment
+                .read_workspace(
+                    plakous::tools::WorkspaceReadSliceRequest::start("notes.txt", 64).unwrap(),
+                    context(1, &call_id("call-1")),
+                )
+                .await
+        });
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (go, going) = oneshot::channel::<()>();
+        // One task serves until its work ends; another waits to serve.
+        let first = actor.served(async {
+            let _ = stopped.await;
+        });
+        let second = actor.served(async {
+            let _ = going.await;
+            line_link.call(read).await
+        });
+        let steer = async {
+            tokio::task::yield_now().await;
+            let _ = stop.send(());
+            tokio::task::yield_now().await;
+            let _ = go.send(());
+        };
+        let ((), answer, ()) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            futures_util::future::join3(first, second, steer),
+        )
+        .await
+        .expect("the waiting task serves the call the first left behind");
+        assert!(answer.is_ok(), "{}", text(&answer));
+    });
+}
+
+#[test]
+fn a_failed_link_is_dropped_only_while_it_is_still_held() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        let failed = actor.runner_link().await.unwrap();
+        actor.drop_link(&failed);
+        assert!(failed.is_closed());
+        let current = actor.runner_link().await.unwrap();
+        // Another task's late failure on the replaced link leaves this one.
+        actor.drop_link(&failed);
+        assert!(!current.is_closed());
+        let held = Rc::clone(&actor.link.borrow().as_ref().unwrap().0);
+        assert!(Rc::ptr_eq(&held, &current));
+    });
+}
+
+/// Watches job 1 of `owner(1)`, which the runner accepted.
+fn watch_one(actor: &LineActor<Host>) {
+    actor
+        .transaction(|protocol| {
+            let mut record = journal::host(protocol)?;
+            record.accepted = Some(owner(1));
+            journal::set_host(protocol, &record)
+        })
+        .unwrap();
+    actor.watch_jobs(vec![1]).unwrap();
+}
+
+fn watched(actor: &LineActor<Host>) -> Vec<u32> {
+    actor
+        .transaction(|protocol| journal::host(protocol))
+        .unwrap()
+        .watched
+}
+
+#[test]
+fn the_job_watch_stops_after_a_run_of_failed_runner_reads() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        // The runner accepts the owner the watch reads for.
+        actor.dispatch(&fixture.call(1, "call-1")).await.unwrap();
+        watch_one(&actor);
+        fixture.runner.sever.set(true);
+        for _ in 1..line::jobs::WATCH_MAX_FAILURES {
+            assert_eq!(
+                actor.job_watch().await.unwrap(),
+                line::jobs::Watched::Waiting
+            );
+        }
+        assert_eq!(watched(&actor), [1]);
+        assert_eq!(actor.job_watch().await.unwrap(), line::jobs::Watched::Idle);
+        assert_eq!(watched(&actor), Vec::<u32>::new());
+
+        // A read that succeeds resets the run.
+        watch_one(&actor);
+        for _ in 1..line::jobs::WATCH_MAX_FAILURES {
+            actor.job_watch().await.unwrap();
+        }
+        fixture.runner.sever.set(false);
+        assert_eq!(
+            actor.job_watch().await.unwrap(),
+            line::jobs::Watched::Waiting
+        );
+        fixture.runner.sever.set(true);
+        assert_eq!(
+            actor.job_watch().await.unwrap(),
+            line::jobs::Watched::Waiting
+        );
+        assert_eq!(watched(&actor), [1]);
+    });
+}
+
+#[test]
+fn the_job_watch_stops_once_its_jobs_outlive_their_runtime_cap() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        watch_one(&actor);
+        let since = actor.host().now.get();
+        actor.host().now.set(since + line::jobs::WATCH_MAX_AGE_MS);
+        assert_eq!(
+            actor.job_watch().await.unwrap(),
+            line::jobs::Watched::Waiting
+        );
+        actor
+            .host()
+            .now
+            .set(since + line::jobs::WATCH_MAX_AGE_MS + 1);
+        assert_eq!(actor.job_watch().await.unwrap(), line::jobs::Watched::Idle);
+        assert_eq!(watched(&actor), Vec::<u32>::new());
+    });
+}
+
+#[test]
+fn a_control_answered_after_a_reopen_steers_nothing() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, signal) = fixture.activate();
+        let stop = RunnerCall::recorded_control(
+            RunnerVerb::JobsStop,
+            serde_json::json!({ "reason": "user", "grace_ms": 2000 }),
+            tools_owner(1),
+            "user-stop:late".to_owned(),
+        );
+        // A reopen takes every untaken call while the stop is in flight.
+        run_until_cut(&actor, "runner_sent", signal, &stop).await;
+        drop(actor);
+        let (successor, _) = fixture.activate();
+        successor
+            .transaction(|protocol| journal::consume_all(protocol))
+            .unwrap();
+        successor.reconcile_runner(&owner(2)).await;
+        let calls = journal_calls(&successor);
+        assert!(calls[0].answer.is_some() && calls[0].acked, "{calls:?}");
+        let steers = successor
+            .transaction(|protocol| line::pending_steers(protocol, "turn"))
+            .unwrap();
+        assert_eq!(steers, Vec::new());
+    });
+}
+
+#[test]
+fn a_job_number_running_again_can_wake_the_line_again() {
+    let fixture = Fixture::new();
+    let (actor, _) = fixture.activate();
+    actor
+        .transaction(|protocol| {
+            let mut record = journal::host(protocol)?;
+            record.woken = vec![3, 4];
+            journal::set_host(protocol, &record)
+        })
+        .unwrap();
+    // A restarted runner numbers a new job 3.
+    actor.watch_jobs(vec![3]).unwrap();
+    let record = actor
+        .transaction(|protocol| journal::host(protocol))
+        .unwrap();
+    assert_eq!(record.woken, [4]);
+    assert_eq!(record.watched, [3]);
+}
+
+mod sessions;

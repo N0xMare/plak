@@ -790,6 +790,12 @@ pub fn bind_effect_dispatch(
     invocation.with_effect_dispatch(intent_digest, claim_evidence_digest)
 }
 
+/// Hands an executor's context the claim evidence its invocation dispatches
+/// under, so operations it sends carry it.
+pub fn bind_claim_evidence(context: ToolContext, claim_evidence_digest: Digest) -> ToolContext {
+    context.with_claim_evidence(claim_evidence_digest)
+}
+
 pub use crate::visual_read::VisualReadSession;
 
 /// Marks images decoded by the installed host normalizer in this live outcome.

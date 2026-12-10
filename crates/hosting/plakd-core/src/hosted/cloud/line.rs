@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod link;
 pub mod policy;
 pub mod runner;
+pub mod shell;
 pub mod sources;
 pub mod topology;
 
@@ -55,9 +56,11 @@ pub const LINE_REVISION: u32 = 1;
 /// Revision of the line's storage. Revision 2 adds the runner placement and
 /// effect-call journal; revision 3 adds the mid-turn steer table; revision 4
 /// adds queued follow-up revisions and the manual compaction journal;
-/// revision 5 adds the queue drain pause and host-instruction turns. Earlier
-/// stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 6;
+/// revision 5 adds the queue drain pause and host-instruction turns;
+/// revision 6 keys the runner journal by verb and freezes the line's runner
+/// facts; revision 7 journals each call's claim evidence and bounds the job
+/// watch. Earlier stores migrate in place at admission.
+pub const LINE_STORE_REVISION: u64 = 7;
 /// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups),
 /// the native pending-prompt bound.
 const MAX_QUEUED_TURNS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
@@ -433,6 +436,26 @@ const JOURNAL_SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
+/// Tables revision 7 rebuilds: each journaled call keeps the session's claim
+/// evidence for its tool call's effect, which recovery offers back, and the
+/// job watch keeps when it started and its consecutive runner failures.
+const CLAIM_SCHEMA: &[(&str, &str)] = &[
+    (
+        "line_runner_effect",
+        "CREATE TABLE line_runner_effect(
+        call TEXT NOT NULL, attempt TEXT NOT NULL, verb TEXT NOT NULL, request TEXT NOT NULL,
+        runner TEXT NOT NULL, claimed_at INTEGER NOT NULL, answer TEXT, acked INTEGER NOT NULL,
+        consumed INTEGER NOT NULL, claim TEXT, PRIMARY KEY(call,attempt,verb)) WITHOUT ROWID",
+    ),
+    (
+        "line_runner_host",
+        "CREATE TABLE line_runner_host(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), descriptor TEXT, sources TEXT,
+        accepted TEXT, watched TEXT NOT NULL, woken TEXT NOT NULL, watch_ms INTEGER NOT NULL,
+        watch_since INTEGER NOT NULL, watch_failures INTEGER NOT NULL)",
+    ),
+];
+
 fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
     let added: &[&[(&str, &str)]] = match revision {
         1 => &[],
@@ -452,6 +475,13 @@ fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
             QUEUE_SCHEMA,
             DRAIN_SCHEMA,
             JOURNAL_SCHEMA,
+        ],
+        7 => &[
+            PLACEMENT_SCHEMA,
+            STEER_SCHEMA,
+            QUEUE_SCHEMA,
+            DRAIN_SCHEMA,
+            CLAIM_SCHEMA,
         ],
         _ => return Err(Error::Protocol("unknown line store revision")),
     };
@@ -492,13 +522,51 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             for (_, ddl) in JOURNAL_SCHEMA {
                 tx.run(ddl, &[])?;
             }
-            // The shell tool's calls were each one `process.execute`.
+            // The shell tool's calls were each one `process.execute`. Their
+            // claims move over at revision 7, which drops the old journal.
             tx.run(
                 "INSERT INTO line_runner_effect SELECT call,attempt,'process.execute',request,
                  runner,claimed_at,answer,acked,consumed FROM line_runner_call",
                 &[],
             )?;
-            tx.run("DROP TABLE line_runner_call", &[])?;
+        }
+        SchemaStep::MigrateTo(7) => {
+            for (name, _) in CLAIM_SCHEMA {
+                tx.run(&format!("ALTER TABLE {name} RENAME TO {name}_v6"), &[])?;
+            }
+            for (_, ddl) in CLAIM_SCHEMA {
+                tx.run(ddl, &[])?;
+            }
+            tx.run(
+                "INSERT INTO line_runner_effect SELECT call,attempt,verb,request,runner,
+                 claimed_at,answer,acked,consumed,NULL FROM line_runner_effect_v6",
+                &[],
+            )?;
+            // A store that came up from revision 5 still holds the shell
+            // tool's journal, whose claims recovery needs for its calls.
+            let shell = tx.optional(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='line_runner_call'",
+                &[],
+                |_| Ok(()),
+            )?;
+            if shell.is_some() {
+                tx.run(
+                    "UPDATE line_runner_effect SET claim=(SELECT old.claim FROM line_runner_call
+                     old WHERE old.call=line_runner_effect.call
+                     AND old.attempt=line_runner_effect.attempt)
+                     WHERE verb='process.execute'",
+                    &[],
+                )?;
+                tx.run("DROP TABLE line_runner_call", &[])?;
+            }
+            tx.run(
+                "INSERT INTO line_runner_host SELECT singleton,descriptor,sources,accepted,
+                 watched,woken,watch_ms,0,0 FROM line_runner_host_v6",
+                &[],
+            )?;
+            for (name, _) in CLAIM_SCHEMA {
+                tx.run(&format!("DROP TABLE {name}_v6"), &[])?;
+            }
         }
         SchemaStep::Validate(revision) => {
             for (name, ddl) in tables(revision)? {

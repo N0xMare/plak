@@ -1044,6 +1044,27 @@ pub fn scripted_agent_builder(
     script: Arc<ScriptPlan>,
     cursor: Arc<AtomicU64>,
 ) -> HarnessResult<AgentBuilder> {
+    scripted_agent_builder_with_extensions(workspace, controller, script, cursor, Vec::new())
+}
+
+/// [`scripted_agent_builder`] whose registry also holds a host's bound
+/// tool `extensions`, each offered Direct.
+///
+/// # Errors
+///
+/// As [`scripted_agent_builder`], or when an extension collides with a
+/// scripted tool.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the caller hands the script's ownership to the builder it builds"
+)]
+pub fn scripted_agent_builder_with_extensions(
+    workspace: &Path,
+    controller: BoundaryController,
+    script: Arc<ScriptPlan>,
+    cursor: Arc<AtomicU64>,
+    extensions: Vec<ToolRegistration>,
+) -> HarnessResult<AgentBuilder> {
     if script.process_tools {
         return Err("the scripted agent builder takes no process tools".into());
     }
@@ -1060,7 +1081,7 @@ pub fn scripted_agent_builder(
         controller,
         &script,
         (model, &descriptor, account),
-        Vec::new(),
+        extensions,
     )
 }
 

@@ -5,7 +5,7 @@
 //! The owner and class key are carried, not yet enforced: they are the fence
 //! and idempotency key a runner checks once execution can leave the process.
 
-use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
+use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, Digest, LineId, Timestamp};
 
 use super::{ExecutionBackendError, ExecutionBackendErrorKind, backend_error};
 use crate::JobOwner;
@@ -97,6 +97,7 @@ pub struct OperationContext {
     budget: Option<Timestamp>,
     cancellation: CancellationToken,
     preempt: tokio::sync::watch::Receiver<crate::ToolPreempt>,
+    claim_evidence: Option<Digest>,
 }
 
 impl OperationContext {
@@ -110,6 +111,7 @@ impl OperationContext {
             budget: None,
             cancellation,
             preempt: tokio::sync::watch::channel(crate::ToolPreempt::None).1,
+            claim_evidence: None,
         }
     }
 
@@ -142,6 +144,21 @@ impl OperationContext {
     ) -> Self {
         self.preempt = preempt;
         self
+    }
+
+    /// Carries the session's claim evidence for the effect this operation
+    /// runs under.
+    #[must_use]
+    pub(crate) const fn with_claim_evidence(mut self, claim: Option<Digest>) -> Self {
+        self.claim_evidence = claim;
+        self
+    }
+
+    /// The session's persisted claim evidence for the tool call's effect,
+    /// when the call was durably claimed.
+    #[must_use]
+    pub const fn claim_evidence(&self) -> Option<Digest> {
+        self.claim_evidence
     }
 
     /// The line head this operation runs for, when one started it.

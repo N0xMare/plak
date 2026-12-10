@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 
-use futures_channel::mpsc::UnboundedReceiver;
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use plakous::agent::{
@@ -256,11 +256,21 @@ pub struct LineActor<H: LineHost> {
     reclaimed: Cell<bool>,
     topology: RefCell<Vec<TopologyRequest>>,
     requests: RefCell<Option<UnboundedReceiver<TopologyRequest>>>,
-    jobs: RefCell<Option<UnboundedReceiver<LinkJob>>>,
-    /// A `serve_tools` is running; a nested one leaves the queue to it.
-    serving: Cell<bool>,
-    /// Keyed runner calls run one at a time; reads run beside them.
+    /// The runner queue every link of this actor sends to: one channel for
+    /// the actor's life, so a call in flight is never stranded.
+    jobs: RefCell<UnboundedReceiver<LinkJob>>,
+    jobs_sender: UnboundedSender<LinkJob>,
+    /// One task at a time serves the runner queue; a task waiting here
+    /// takes over when the one serving stops.
+    serve_gate: futures_util::lock::Mutex<()>,
+    /// A tool call's keyed runner calls run one at a time; reads run beside
+    /// them.
     keyed_gate: futures_util::lock::Mutex<()>,
+    /// Owner controls run one at a time, never behind a tool call.
+    control_gate: futures_util::lock::Mutex<()>,
+    /// A job ended while the line was idle: the drive releases the session
+    /// and reopens it before its next step, so it reads the line's jobs.
+    reopen: Cell<bool>,
     /// One caller at a time connects the link and adopts its owner.
     link_gate: futures_util::lock::Mutex<()>,
     link: RefCell<Option<HeldLink>>,
@@ -314,6 +324,7 @@ impl<H: LineHost> LineActor<H> {
     /// Composes the actor over an admitted object and its session store.
     #[must_use]
     pub fn new(host: H, object: Object, sessions: AgentSessions) -> Self {
+        let (jobs_sender, jobs) = futures_channel::mpsc::unbounded();
         Self {
             host,
             object,
@@ -332,9 +343,12 @@ impl<H: LineHost> LineActor<H> {
             reclaimed: Cell::new(false),
             topology: RefCell::new(Vec::new()),
             requests: RefCell::new(None),
-            jobs: RefCell::new(None),
-            serving: Cell::new(false),
+            jobs: RefCell::new(jobs),
+            jobs_sender,
+            serve_gate: futures_util::lock::Mutex::new(()),
             keyed_gate: futures_util::lock::Mutex::new(()),
+            control_gate: futures_util::lock::Mutex::new(()),
+            reopen: Cell::new(false),
             link_gate: futures_util::lock::Mutex::new(()),
             link: RefCell::new(None),
             owner: RefCell::new(None),
@@ -615,12 +629,11 @@ impl<H: LineHost> LineActor<H> {
             .map(|owner| super::link::wire_owner(&owner))
     }
 
-    /// Releases an idle session, so the next turn reopens it. A session
-    /// releases its promoted jobs to the runner, which keeps them.
-    pub(in crate::hosted::cloud::line) async fn release_session(&self) {
-        if self.running.borrow().is_none() {
-            self.served(self.drop_session()).await;
-        }
+    /// Has the drive release the session before its next step, so the
+    /// next turn reopens it. Only the drive touches the session: a released
+    /// session hands its promoted jobs to the runner, which keeps them.
+    pub(in crate::hosted::cloud::line) fn reopen_before_next_turn(&self) {
+        self.reopen.set(true);
     }
 
     /// Releases and forgets the in-memory session, awaiting the release.
@@ -647,6 +660,10 @@ impl<H: LineHost> LineActor<H> {
         let Some(state) = self.state()? else {
             return Ok(Step::Idle);
         };
+        // Between steps nothing runs on the session.
+        if self.reopen.replace(false) {
+            self.drop_session().await;
+        }
         match state.phase {
             Phase::Closed | Phase::SeedRefused | Phase::Refused => {
                 // A create that raced a close leaves nothing held.
@@ -791,8 +808,16 @@ impl<H: LineHost> LineActor<H> {
                 .await
                 .map_err(failure)?;
             match outcome {
-                OpenSessionOutcome::Opened { session, .. }
-                | OpenSessionOutcome::RestoredWorking { session, .. } => {
+                // A quiescent session ran its last turn to the end, so no
+                // tool can still take a journaled call: a call the reset or
+                // an unknown outcome left untaken is consumed, and an answer
+                // the reconciliation replay brings reaches the model as a
+                // steer.
+                OpenSessionOutcome::Opened { session, .. } => {
+                    self.transaction(|protocol| super::runner::consume_all(protocol))?;
+                    return Ok(Opened::Session(Box::new(session)));
+                }
+                OpenSessionOutcome::RestoredWorking { session, .. } => {
                     return Ok(Opened::Session(Box::new(session)));
                 }
                 OpenSessionOutcome::RecoveryRequired {

@@ -1024,11 +1024,24 @@ fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
         attempt: "attempt",
         verb: "process.execute",
     };
-    line.tx(|p| runner::claim(p, key, &request, "runner-1", 10));
+    let claim = plakous::model::Digest::sha256(
+        plakous::model::DigestDomain::ToolDefinition,
+        1,
+        &[b"claim"],
+    )
+    .unwrap();
+    line.tx(|p| runner::claim(p, key, &request, "runner-1", 10, Some(claim)));
+    // The session's claim evidence is kept for recovery.
+    assert_eq!(
+        line.tx(|p| runner::call(p, key)).unwrap().claim,
+        Some(claim)
+    );
     // One claim per key: a retried call replays it instead.
     assert!(
         line.db
-            .transaction(|tx| runner::claim(&line.object.bind(tx)?, key, &request, "runner-1", 11))
+            .transaction(|tx| {
+                runner::claim(&line.object.bind(tx)?, key, &request, "runner-1", 11, None)
+            })
             .is_err()
     );
     // One tool call runs several operations, each under its own verb.
@@ -1036,7 +1049,8 @@ fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
         verb: "process.write",
         ..key
     };
-    line.tx(|p| runner::claim(p, write, &request, "runner-1", 12));
+    line.tx(|p| runner::claim(p, write, &request, "runner-1", 12, None));
+    assert_eq!(line.tx(|p| runner::call(p, write)).unwrap().claim, None);
     assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 2);
     let first = RunnerFrame::Result {
         request_id: "line:x:1.1".into(),
@@ -1112,32 +1126,43 @@ fn a_revision_five_store_moves_its_shell_calls_into_the_verb_journal() {
 
     let mut line = Line::new();
     line.create();
-    // Model a store written by the revision-5 build, with one shell call.
+    // Model a store written by the revision-5 build, with one claimed shell
+    // call.
+    let claim = plakous::model::Digest::sha256(
+        plakous::model::DigestDomain::ToolDefinition,
+        1,
+        &[b"claim"],
+    )
+    .unwrap();
+    let claim_text = serde_json::to_string(&claim).unwrap();
     line.tx(|p| {
         p.sql().run("DROP TABLE line_runner_effect", &[])?;
         p.sql().run("DROP TABLE line_runner_host", &[])?;
         p.sql().run(CALL_SCHEMA[0].1, &[])?;
         p.sql().run(
-            "INSERT INTO line_runner_call VALUES('call','attempt',?1,'runner-1',7,NULL,NULL,0,0)",
-            &[Text(
-                &serde_json::to_string(&Request {
-                    request_id: "line:x:1.1".into(),
-                    class: RequestClass::EffectCall {
-                        call_id: "call".into(),
-                        attempt_id: "attempt".into(),
-                    },
-                    owner: None,
-                    deadline_ms: Some(1),
-                    digest: "d".into(),
-                    replay: false,
-                    age_ms: None,
-                    operation: Operation {
-                        verb: "process.execute".into(),
-                        payload: Value::Null,
-                    },
-                })
-                .unwrap(),
-            )],
+            "INSERT INTO line_runner_call VALUES('call','attempt',?1,'runner-1',7,?2,NULL,0,0)",
+            &[
+                Text(
+                    &serde_json::to_string(&Request {
+                        request_id: "line:x:1.1".into(),
+                        class: RequestClass::EffectCall {
+                            call_id: "call".into(),
+                            attempt_id: "attempt".into(),
+                        },
+                        owner: None,
+                        deadline_ms: Some(1),
+                        digest: "d".into(),
+                        replay: false,
+                        age_ms: None,
+                        operation: Operation {
+                            verb: "process.execute".into(),
+                            payload: Value::Null,
+                        },
+                    })
+                    .unwrap(),
+                ),
+                Text(&claim_text),
+            ],
         )?;
         p.sql()
             .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(5)])?;
@@ -1154,6 +1179,8 @@ fn a_revision_five_store_moves_its_shell_calls_into_the_verb_journal() {
         ),
         ("call", "process.execute", 7)
     );
+    // Its claim survives, so recovery can still prove the call.
+    assert_eq!(calls[0].claim, Some(claim));
     // Still runner work: unanswered, so it is replayed after the reset.
     assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 1);
     assert_eq!(line.tx(|p| runner::host(p)), runner::HostRecord::default());

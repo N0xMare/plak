@@ -1551,10 +1551,13 @@ The facade's coding packs (`crates/plakous/src/packs/`) present each
 family's vocabulary and lower it per name to canonical tools. Exact schemas
 and lowering live in `crates/core/tools/src/coding_presentation.rs` and the
 packs. API routes use the native vocabulary without subscription costume;
-OpenRouter and Compatible Chat use pi. A hosted line registers no coding
-packs: it presents its registered tools (the runner `shell`, topology, MCP,
-Code Mode and history tools) under their canonical names with the pi
-presentation (`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`).
+OpenRouter and Compatible Chat use pi. A hosted line on a runner registers
+the coding packs in its route's vocabulary and presents its other tools
+(topology, MCP, Code Mode, history and web search) under their canonical
+names (`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`). A
+line created before its runner facts were frozen keeps the one-command
+`shell` its session froze, under its exact executor binding, and no coding
+packs (`crates/hosting/plakd-core/src/hosted/cloud/line/shell.rs`).
 
 **File mutation.** Every vocabulary returns a typed FileChanges result
 listing every changed relative path in lexical order as A, M or D plus a

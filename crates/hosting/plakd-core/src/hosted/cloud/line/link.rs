@@ -89,9 +89,24 @@ impl RunnerLink for LineRunnerLink {
 /// The runner tools a line offers its agent, and where they run. A line
 /// whose session names no runner, or whose runner this deployment cannot
 /// reach, has none.
+#[derive(Default)]
 pub struct RunnerTools {
     /// The runner workspace and the backend the agent's environment runs on.
     pub runner: Option<LineRunner>,
+    /// The shell tool a line created before its runner facts were frozen
+    /// keeps, in place of the coding tools.
+    pub legacy: Option<super::shell::LegacyShell>,
+}
+
+impl RunnerTools {
+    /// The runner workspace the line's tools run in, if it has any.
+    #[must_use]
+    pub fn placement(&self) -> Option<&Placement> {
+        self.runner
+            .as_ref()
+            .map(|runner| &runner.placement)
+            .or_else(|| self.legacy.as_ref().map(|shell| &shell.placement))
+    }
 }
 
 /// A line placed on a reachable runner.

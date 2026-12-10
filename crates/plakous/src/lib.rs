@@ -1752,7 +1752,7 @@ pub mod tools {
         WorkspaceMutationDisposition, WorkspaceMutationResultItem, WorkspaceMutationTransaction,
         WorkspaceMutationTransactionResult, WorkspacePolicy, WorkspaceProbe, WorkspaceReadCursor,
         WorkspaceReadSlice, WorkspaceReadSliceRequest, WorkspaceReplacement, compile, compile_over,
-        drifted_pins, menu_names, register_packs,
+        drifted_pins, menu_names, operation_context, register_packs,
     };
     pub use plakous_tools::{
         ImageHeader, ImageNormalizationError, ImageNormalizer, ImageSniffError, PreparedImage,

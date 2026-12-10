@@ -1,0 +1,461 @@
+//! A line with a live session on the real runner: a line the revision-5
+//! build created reopens with its one-command shell and runs a follow-up
+//! turn, and the job watch leaves that session to the drive.
+
+use std::sync::atomic::AtomicU64;
+
+use plakous::model::{
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+};
+use plakous::tools::{
+    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolFuture,
+    ToolInvocation, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+};
+use plakous_offline_crash_harness::gate::GateHandle;
+use plakous_offline_crash_harness::protocol::CrashBoundary;
+use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
+use plakous_offline_crash_harness::{BoundaryController, scripted_agent_builder_with_extensions};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::hosted::cloud::line::jobs::Watched;
+use crate::hosted::cloud::line::tests::{OPERATION, TREE, create, expect, line_id, submit};
+use crate::hosted::cloud::{Expectations, Stream};
+use crate::hosted::product::line_object;
+
+/// The scripted model every activation of one line runs, so its rounds
+/// continue across activations.
+struct Script {
+    workspace: tempfile::TempDir,
+    controller: BoundaryController,
+    plan: Arc<ScriptPlan>,
+    cursor: Arc<AtomicU64>,
+}
+
+impl Script {
+    fn new(steps: Value) -> Rc<Self> {
+        let workspace = tempfile::tempdir().unwrap();
+        let controller = BoundaryController::quiet_from_evidence_path(
+            CrashBoundary::None,
+            workspace.path().join("evidence.jsonl"),
+        )
+        .unwrap();
+        let plan =
+            serde_json::from_value(json!({ "version": SCRIPT_VERSION, "steps": steps })).unwrap();
+        Rc::new(Self {
+            workspace,
+            controller,
+            plan: Arc::new(plan),
+            cursor: Arc::new(AtomicU64::new(1)),
+        })
+    }
+
+    fn builder(&self, extensions: Vec<ToolRegistration>) -> AgentBuilder {
+        scripted_agent_builder_with_extensions(
+            self.workspace.path(),
+            self.controller.clone(),
+            Arc::clone(&self.plan),
+            Arc::clone(&self.cursor),
+            extensions,
+        )
+        .unwrap()
+    }
+}
+
+/// An executor the revision-5 build's first turn never calls.
+struct Unused;
+
+impl ToolExecutor for Unused {
+    fn execute(self: Arc<Self>, _: ToolInvocation, _: ToolContext) -> ToolFuture {
+        Box::pin(std::future::ready(Err(ToolRuntimeError::new(
+            ToolRuntimeErrorKind::Execution,
+            "not under test",
+        ))))
+    }
+}
+
+/// The shell registration the revision-5 build froze into its sessions,
+/// copied from its `line/shell.rs` (`df6887ea8^`) as it stood.
+fn revision_five_shell(root: &str) -> ToolRegistration {
+    let definition = ToolDefinition::new(
+        ToolName::new("shell").unwrap(),
+        "plak.hosted.shell.v1",
+        "Run one command with /bin/sh in the session's workspace on its runner and return \
+         its exit code, stdout and stderr. Commands run once; a retried call returns the \
+         first outcome.",
+        ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"command": {"type": "string", "minLength": 1}},
+            "required": ["command"],
+            "additionalProperties": false
+        }))
+        .unwrap(),
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::Mutating,
+    )
+    .unwrap();
+    ToolRegistration::new(
+        RegisteredToolId::new("plak.hosted.shell.v1").unwrap(),
+        ToolExecutorId::new("plak.hosted.shell.executor.v1").unwrap(),
+        ToolExecutorBindingIdentity::new(1, &[root.as_bytes(), root.as_bytes()]).unwrap(),
+        definition,
+        Arc::new(Unused),
+    )
+    .nested_eligible()
+}
+
+/// One line object whose session store outlives its activations.
+struct SessionLine {
+    fixture: Fixture,
+    store: tempfile::TempDir,
+    script: Rc<Script>,
+    seq: Cell<i64>,
+}
+
+impl SessionLine {
+    fn new(steps: Value) -> Self {
+        Self {
+            fixture: Fixture::unplaced(&line_object(&line_id())),
+            store: tempfile::tempdir().unwrap(),
+            script: Script::new(steps),
+            seq: Cell::new(0),
+        }
+    }
+
+    fn activate(&self, build: Build) -> LineActor<Host> {
+        let sessions = SessionBackend::sqlite(self.store.path().join("runtime.sqlite"))
+            .and_then(AgentSessions::new)
+            .unwrap();
+        self.fixture.activate_with(sessions, Some(build)).0
+    }
+
+    /// The current build: the tools the actor offers, and nothing else.
+    fn current(&self) -> Build {
+        let script = Rc::clone(&self.script);
+        Box::new(move |tools: RunnerTools| {
+            let Some(shell) = tools.legacy else {
+                return Err(ConfigureFailure::Refused(
+                    "expected the legacy shell".into(),
+                ));
+            };
+            Ok(script.builder(vec![shell.registration]))
+        })
+    }
+
+    fn send(&self, actor: &LineActor<Host>, msg_id: &str, expect: Expectations, body: Value) {
+        self.seq.set(self.seq.get() + 1);
+        let envelope = Envelope {
+            proto: line::LINE_REVISION,
+            stream: Stream {
+                src: TREE.to_owned(),
+                dst: line_object(&line_id()),
+            },
+            seq: self.seq.get(),
+            msg_id: msg_id.to_owned(),
+            expect,
+            body,
+        };
+        actor.receive(&envelope, 0).unwrap();
+    }
+
+    fn submit(&self, actor: &LineActor<Host>, command: &str, text: &str) {
+        self.send(actor, command, expect("c1-a1", None), submit(command, text));
+    }
+}
+
+/// A line the revision-5 build created and ran one turn on, its store
+/// written as that build left it: the shell tool frozen in its session,
+/// the single-call journal, and a runner placement with no frozen facts.
+async fn revision_five_line(steps: Value) -> SessionLine {
+    let line = SessionLine::new(steps);
+    let root = line.fixture.root.to_str().unwrap().to_owned();
+    let script = Rc::clone(&line.script);
+    let pre_c2: Build = Box::new(move |_| Ok(script.builder(vec![revision_five_shell(&root)])));
+    let actor = line.activate(pre_c2);
+    let body = serde_json::to_value(create(OPERATION)).unwrap();
+    line.send(&actor, "create", Expectations::default(), body);
+    line.submit(&actor, "cmd-1", "hello");
+    actor.drive().await;
+    let state = actor.state().unwrap().unwrap();
+    assert!(state.created && state.turn.is_none(), "{state:?}");
+    actor.drop_session().await;
+    drop(actor);
+    line.fixture
+        .database
+        .transaction(|tx| {
+            tx.run("DROP TABLE line_runner_effect", &[])?;
+            tx.run("DROP TABLE line_runner_host", &[])?;
+            tx.run(line::CALL_SCHEMA[0].1, &[])?;
+            tx.run(
+                "UPDATE cloud_admission SET schema_revision=?1",
+                &[crate::hosted::cloud::sql::Bind::U64(5)],
+            )?;
+            Ok::<_, crate::hosted::cloud::Error>(())
+        })
+        .unwrap();
+    line.fixture.place();
+    line
+}
+
+const SHELL_STEPS: &str = r#"[
+    {"output": {"text": "hello"}},
+    {"output": {"tool": {"name": "shell",
+        "arguments": {"command": "echo ran >> count; wc -l < count"}}},
+     "finish": "tool_calls"},
+    {"output": {"text": "done"}}
+]"#;
+
+fn steps(extra: &[Value]) -> Value {
+    let mut steps: Vec<Value> = serde_json::from_str(SHELL_STEPS).unwrap();
+    steps.extend_from_slice(extra);
+    Value::Array(steps)
+}
+
+/// The line store's admitted revision.
+fn schema_revision(actor: &LineActor<Host>) -> Option<u64> {
+    actor
+        .transaction(|protocol| {
+            Ok(protocol.sql().optional(
+                "SELECT schema_revision FROM cloud_admission",
+                &[],
+                |row| row.u64(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_revision_five_line_reopens_with_its_shell_and_runs_a_follow_up_turn() {
+    local(async {
+        let line = revision_five_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        assert_eq!(schema_revision(&actor), Some(line::LINE_STORE_REVISION));
+        line.submit(&actor, "cmd-2", "count once");
+        tokio::time::timeout(std::time::Duration::from_secs(30), actor.drive())
+            .await
+            .expect("the follow-up turn settles");
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        assert_eq!(line.fixture.runs(), 1, "{:?}", actor.host().reports);
+        // The shell's one runner operation, journaled with the session's
+        // claim evidence, answered, acknowledged and taken by the turn.
+        let calls = journal_calls(&actor);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].verb, "process.execute");
+        assert!(calls[0].claim.is_some(), "{calls:?}");
+        assert!(calls[0].answer.is_some() && calls[0].acked && calls[0].consumed);
+        // The line never froze runner facts it did not have at create.
+        let record = actor
+            .transaction(|protocol| journal::host(protocol))
+            .unwrap();
+        assert_eq!(record.descriptor, None);
+    });
+}
+
+#[test]
+fn a_reopen_consumes_the_calls_a_settled_turn_left_untaken() {
+    local(async {
+        let line = revision_five_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        // A call the revision-5 build claimed and a reset left untaken,
+        // sent to a runner instance that is gone.
+        let request = fixture_request();
+        let key = journal::Key {
+            call: "lost",
+            attempt: "attempt",
+            verb: "process.execute",
+        };
+        actor
+            .transaction(|protocol| journal::claim(protocol, key, &request, "gone", 5, None))
+            .unwrap();
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        let lost = actor
+            .transaction(|protocol| journal::call(protocol, key))
+            .unwrap()
+            .unwrap();
+        // Taken by the reopen, and settled by the replay: prunable.
+        assert!(
+            lost.consumed && lost.acked && lost.answer.is_some(),
+            "{lost:?}"
+        );
+    });
+}
+
+fn fixture_request() -> plakous::runner::protocol::Request {
+    use plakous::runner::protocol::{Operation, Request, RequestClass};
+    Request {
+        request_id: "line:x:1.1".into(),
+        class: RequestClass::EffectCall {
+            call_id: "lost".into(),
+            attempt_id: "attempt".into(),
+        },
+        owner: None,
+        deadline_ms: Some(1),
+        digest: "d".into(),
+        replay: false,
+        age_ms: None,
+        operation: Operation {
+            verb: "process.execute".into(),
+            payload: Value::Null,
+        },
+    }
+}
+
+/// A model tool call's operation context under `owner`.
+fn owned_context(owner: plakous::tools::LineOwner, call: &str) -> OperationContext {
+    OperationContext::new(CancellationToken::new())
+        .with_owner(owner)
+        .with_class(OperationClass::EffectCall {
+            call_id: CallId::from_str(&call_id(call)).unwrap(),
+            attempt_id: AttemptId::from_str(ATTEMPT).unwrap(),
+        })
+}
+
+#[test]
+fn a_job_watch_beside_the_drive_leaves_the_live_session_to_it() {
+    local(async {
+        let line = revision_five_line(steps(&[json!({"output": {"text": "noted"}})])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        let owner = actor
+            .session
+            .borrow()
+            .as_ref()
+            .and_then(OpenedSession::runner_owner)
+            .expect("a live session");
+        // Two promoted jobs of the session's owner: one ends at once.
+        let line_link = actor.line_link();
+        let environment = line
+            .fixture
+            .environment(Arc::clone(&line_link) as Arc<dyn RunnerLink>);
+        let sessions =
+            RunnerSessions::from_link(line_link as Arc<dyn RunnerLink>, &environment, owner);
+        let mut numbers = Vec::new();
+        for (call, command) in [("call-20", "sleep 0.2"), ("call-21", "sleep 30")] {
+            let request = JoinedProcessStartRequest::new(
+                JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), command.to_owned()])
+                    .unwrap(),
+                ".",
+                Vec::new(),
+                false,
+                JoinedProcessTerminalMode::Pipes,
+            )
+            .unwrap();
+            let id = served(&actor, async {
+                let id = sessions
+                    .start(request, owned_context(owner, call))
+                    .await
+                    .unwrap();
+                sessions.promote(id).await.unwrap();
+                id
+            })
+            .await;
+            numbers.push(plakous::tools::JoinedProcessSessions::job_number(id));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        actor.watch_jobs(numbers.clone()).unwrap();
+
+        // The alarm wakes the line but never touches its session.
+        assert_eq!(actor.job_watch().await.unwrap(), Watched::Woke);
+        assert!(
+            actor.session.borrow().is_some(),
+            "the drive owns the session"
+        );
+        let record = actor
+            .transaction(|protocol| journal::host(protocol))
+            .unwrap();
+        assert_eq!(record.watched, numbers[1..]);
+        // The drive reopens it before the wake turn while another alarm
+        // reads the runner beside it.
+        let ((), watched) = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::future::join(actor.drive(), actor.job_watch()),
+        )
+        .await
+        .expect("the drive and the alarm both finish");
+        assert_eq!(watched.unwrap(), Watched::Waiting);
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        let reopened = actor.session_owner().expect("a reopened session");
+        assert!(reopened.is_newer_than(&wire_owner(&owner)), "{reopened:?}");
+        assert_eq!(
+            actor.stop_processes(None, false).await.unwrap(),
+            line::jobs::Stopped::Accepted
+        );
+    });
+}
+
+#[test]
+fn a_stop_does_not_wait_behind_a_running_tool_call() {
+    local(async {
+        let line = revision_five_line(steps(&[])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        // A tool call holds the keyed calls' turn for as long as it runs.
+        let _tool_call = actor.keyed_gate.lock().await;
+        let stopped = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            actor.stop_processes(None, false),
+        )
+        .await
+        .expect("the user's stop is not queued behind the tool call");
+        assert_eq!(stopped.unwrap(), line::jobs::Stopped::Accepted);
+    });
+}
+
+#[test]
+fn an_interrupting_stop_cancels_the_running_turn() {
+    local(async {
+        let gate = GateHandle::new();
+        let held = json!({"gate": gate.script(), "output": {"text": "never"}});
+        let line = revision_five_line(steps(&[held])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        line.submit(&actor, "cmd-3", "wait");
+        let interrupt = async {
+            tokio::time::timeout(std::time::Duration::from_secs(20), gate.entered())
+                .await
+                .expect("the turn reached its model call");
+            // The drive records the turn's control once it published the
+            // turn's acceptance.
+            let mut control = None;
+            for _ in 0..500 {
+                control = actor
+                    .running
+                    .borrow()
+                    .as_ref()
+                    .map(|(_, control)| control.clone());
+                if control.is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let control = control.expect("a running turn");
+            let stopped = actor.stop_processes(None, true).await.unwrap();
+            assert_eq!(stopped, line::jobs::Stopped::Accepted);
+            assert!(control.is_cancelled(), "the stop cancelled the turn");
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::future::join(actor.drive(), interrupt),
+        )
+        .await
+        .expect("the cancelled turn settles");
+        let state = actor.state().unwrap().unwrap();
+        assert!(state.turn.is_none(), "{state:?}");
+    });
+}

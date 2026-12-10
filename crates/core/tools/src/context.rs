@@ -5,7 +5,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use plakous_model::{AttemptId, CallId, CancellationToken, Clock, RunId, Timestamp, TurnId};
+use plakous_model::{
+    AttemptId, CallId, CancellationToken, Clock, Digest, RunId, Timestamp, TurnId,
+};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::{
@@ -503,6 +505,7 @@ pub struct ToolContext {
     environment: Arc<ExecutionEnvironment>,
     authorization_grant: EffectAuthorizationGrant,
     progress: ProgressSink,
+    claim_evidence: Option<Digest>,
 }
 
 impl fmt::Debug for ToolContext {
@@ -548,7 +551,23 @@ impl ToolContext {
             environment,
             authorization_grant,
             progress,
+            claim_evidence: None,
         }
+    }
+
+    /// Binds the session's persisted claim evidence for this invocation's
+    /// effect, which a runner link journals so recovery can prove it.
+    #[must_use]
+    pub(crate) const fn with_claim_evidence(mut self, claim: Digest) -> Self {
+        self.claim_evidence = Some(claim);
+        self
+    }
+
+    /// The session's persisted claim evidence for a durably claimed effect;
+    /// `None` for a read or an unclaimed call.
+    #[must_use]
+    pub const fn claim_evidence(&self) -> Option<Digest> {
+        self.claim_evidence
     }
 
     /// Returns the run identity.

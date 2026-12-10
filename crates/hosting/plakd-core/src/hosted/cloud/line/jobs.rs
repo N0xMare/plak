@@ -8,7 +8,9 @@
 //! admits one host wake turn; the session reopens for it, so its jobs are
 //! read from the runner, the driver renders their notice into the turn and
 //! acknowledges them (`jobs.ack`) once that commits. No terminal backs the
-//! watch off, from 5 seconds doubling to a minute.
+//! watch off, from 5 seconds doubling to a minute. A watch whose runner
+//! cannot be read for 20 alarms in a row, or that outlives the longest a
+//! job may run, stops.
 
 use std::str::FromStr as _;
 
@@ -29,6 +31,11 @@ use crate::hosted::cloud::runner::{CONTROL_WINDOW_MS, LinkError, digest, hex};
 pub const WATCH_FIRST_MS: i64 = 5_000;
 /// The job watch's longest delay.
 pub const WATCH_CAP_MS: i64 = 60_000;
+/// Consecutive failed runner reads after which the watch stops.
+pub const WATCH_MAX_FAILURES: i64 = 20;
+/// How long the watch runs after the line last armed it: a job's 10-hour
+/// runtime cap and half an hour more.
+pub const WATCH_MAX_AGE_MS: i64 = 37_800_000;
 /// How long a user stop lets a process exit before it is killed.
 pub const STOP_GRACE_MS: u64 = 2_000;
 /// The host instruction a job wake turn starts with; the driver adds the
@@ -96,22 +103,28 @@ pub enum Stopped {
 )]
 impl<H: LineHost> LineActor<H> {
     /// After a settled turn: watches the jobs still `running`, or stops
-    /// watching when none runs.
+    /// watching when none runs. A running job's number is no longer woken:
+    /// a runner that restarted numbers its jobs again.
     pub(in crate::hosted::cloud::line) fn watch_jobs(&self, running: Vec<u32>) -> Result<()> {
-        let at = self.host().now_ms() + WATCH_FIRST_MS;
+        let now = self.host().now_ms();
         self.transaction(|protocol| {
             let mut record = journal::host(protocol)?;
+            record.woken.retain(|number| !running.contains(number));
             if running.is_empty() {
                 if record.watched.is_empty() {
                     return Ok(());
                 }
                 record.watched.clear();
                 record.watch_ms = 0;
+                record.watch_since = 0;
+                record.watch_failures = 0;
                 journal::cancel_job_watch(protocol)?;
             } else {
                 record.watched = running;
                 record.watch_ms = WATCH_FIRST_MS;
-                journal::arm_job_watch(protocol, at)?;
+                record.watch_since = now;
+                record.watch_failures = 0;
+                journal::arm_job_watch(protocol, now + WATCH_FIRST_MS)?;
             }
             journal::set_host(protocol, &record)
         })
@@ -130,6 +143,13 @@ impl<H: LineHost> LineActor<H> {
             self.watch_jobs(Vec::new())?;
             return Ok(Watched::Idle);
         };
+        let now = self.host().now_ms();
+        if record.watch_since > 0 && now - record.watch_since > WATCH_MAX_AGE_MS {
+            self.host()
+                .report("line job watch: the watched jobs outlived their runtime cap");
+            self.watch_jobs(Vec::new())?;
+            return Ok(Watched::Idle);
+        }
         // A running turn's session reports its own jobs.
         let busy = self.state()?.is_some_and(|state| state.turn.is_some());
         let terminals = if busy {
@@ -137,17 +157,24 @@ impl<H: LineHost> LineActor<H> {
         } else {
             self.job_terminals(&owner).await
         };
-        let now = self.host().now_ms();
-        let fresh = match terminals {
-            Ok(numbers) => numbers
-                .into_iter()
-                .filter(|number| !record.woken.contains(number))
-                .collect::<Vec<_>>(),
+        let failures = match &terminals {
+            Ok(_) => 0,
             Err(error) => {
                 self.host().report(&format!("line job watch: {error}"));
-                Vec::new()
+                record.watch_failures.saturating_add(1)
             }
         };
+        if failures >= WATCH_MAX_FAILURES {
+            self.host()
+                .report("line job watch: the runner stayed unreachable; the watch stops");
+            self.watch_jobs(Vec::new())?;
+            return Ok(Watched::Idle);
+        }
+        let fresh = terminals
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|number| !record.woken.contains(number))
+            .collect::<Vec<_>>();
         if fresh.is_empty() {
             let delay = if busy {
                 record.watch_ms.max(WATCH_FIRST_MS)
@@ -157,6 +184,7 @@ impl<H: LineHost> LineActor<H> {
             self.transaction(|protocol| {
                 let mut record = journal::host(protocol)?;
                 record.watch_ms = delay;
+                record.watch_failures = failures;
                 journal::arm_job_watch(protocol, now + delay)?;
                 journal::set_host(protocol, &record)
             })?;
@@ -165,6 +193,7 @@ impl<H: LineHost> LineActor<H> {
         let command = wake_command(&owner, &fresh);
         let admitted = self.transaction(|protocol| {
             let mut record = journal::host(protocol)?;
+            record.watch_failures = 0;
             record.woken.extend(&fresh);
             record.watched.retain(|number| !fresh.contains(number));
             if record.watched.is_empty() {
@@ -178,8 +207,9 @@ impl<H: LineHost> LineActor<H> {
             admit_host_wake(protocol, &command, WAKE_PROMPT, now)
         })?;
         // A wasm32 session follows no job events: the wake turn reopens the
-        // session, which reads the line's jobs from the runner first.
-        self.release_session().await;
+        // session, which reads the line's jobs from the runner first. Only
+        // the drive releases it, between its steps.
+        self.reopen_before_next_turn();
         Ok(if admitted {
             Watched::Woke
         } else {
@@ -190,8 +220,7 @@ impl<H: LineHost> LineActor<H> {
     /// Asks the runner for `owner`'s terminal jobs, over the held channel or
     /// a one-shot one, which it closes after.
     async fn job_terminals(&self, owner: &LineOwner) -> std::result::Result<Vec<u32>, LinkError> {
-        let held = self.runner_host().is_some();
-        let link = self.runner_link().await?;
+        let (held, link) = self.gated_link().await?;
         let host = self.runner_host().ok_or(LinkError::Closed)?;
         let mut numbers = Vec::new();
         let mut after = 0;
@@ -213,8 +242,10 @@ impl<H: LineHost> LineActor<H> {
                 Err(error) => break Err(error),
             }
         };
-        if !held || answer.is_err() {
-            self.drop_link();
+        // A one-shot channel closes, unless a caller adopted an owner on it
+        // meanwhile.
+        if answer.is_err() || (!held && self.runner_owner().is_none()) {
+            self.drop_link(&link);
         }
         answer
     }
@@ -226,10 +257,21 @@ impl<H: LineHost> LineActor<H> {
     /// # Errors
     /// Returns an error if SQL fails.
     pub async fn stop_processes(&self, id: Option<&str>, interrupt: bool) -> Result<Stopped> {
-        if interrupt && let Some((_, control)) = self.running.borrow().as_ref() {
-            let control = control.clone();
-            // The turn settles through its own terminal.
-            drop(control.cancel());
+        let control = interrupt
+            .then(|| {
+                self.running
+                    .borrow()
+                    .as_ref()
+                    .map(|(_, control)| control.clone())
+            })
+            .flatten();
+        // The turn settles through its own terminal; the request returns
+        // once the turn's cancellation is recorded.
+        if let Some(control) = control
+            && let Err(error) = control.request_cancel().await
+        {
+            self.host()
+                .report(&format!("line stop processes: interrupt: {error}"));
         }
         let owner = self.session_owner().or_else(|| self.accepted_owner());
         let Some(owner) = owner else {

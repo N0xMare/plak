@@ -39,7 +39,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::link::{LineRunner, LineRunnerLink, LinkJob, RunnerTools};
 use super::super::runner::{self as journal, CONTROL, CallRecord, Key};
-use super::super::{LineState, sources};
+use super::super::{LineState, shell, sources};
 use super::{Error, LineActor, LineCut, LineHost, Result, failure};
 use crate::hosted::cloud::runner::{
     CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, RunnerHost, digest, hex,
@@ -105,8 +105,12 @@ fn answer_value(answer: &RunnerFrame) -> std::result::Result<Value, RunnerFailur
 }
 
 /// What tells the model the late answer of a call that recovery already
-/// finalized as unknown: a steer, keyed by the call, with its outcome.
+/// finalized as unknown: a steer, keyed by the call, with its outcome. An
+/// owner control is no tool call's result, so the model is told nothing.
 fn late_answer(record: &CallRecord, answer: &RunnerFrame) -> Option<(String, String)> {
+    if record.call == CONTROL {
+        return None;
+    }
     let outcome = match answer {
         RunnerFrame::Result { payload, .. } => payload.to_string(),
         RunnerFrame::Error { error, .. } => format!("the runner failed it: {}", error.error),
@@ -176,31 +180,33 @@ impl<H: LineHost> LineActor<H> {
     /// The line's runner tools: its runner workspace, the runner's frozen
     /// descriptor and prompt sources, and the link the agent's backend sends
     /// through, which queues to this actor. A line created before its runner
-    /// facts were frozen keeps the tool surface its session holds and gets
-    /// none; so does a line whose runner this deployment cannot reach.
+    /// facts were frozen keeps the one-command shell tool its session froze,
+    /// over the same link. A line whose runner this deployment cannot reach
+    /// gets none.
     pub(super) async fn tools(&self, state: &LineState) -> Result<RunnerTools> {
-        let none = || {
-            self.jobs.borrow_mut().take();
-            Ok(RunnerTools { runner: None })
-        };
         let placement = self
             .transaction(|protocol| journal::placement(protocol))?
             .filter(|placement| self.host.runner(&placement.runner).is_some());
         let Some(placement) = placement else {
-            return none();
+            return Ok(RunnerTools::default());
         };
         let mut record = self.transaction(|protocol| journal::host(protocol))?;
+        let link = self.line_link();
         if record.descriptor.is_none() && state.created {
-            return none();
+            let registration = shell::registration(&placement, link).map_err(failure)?;
+            return Ok(RunnerTools {
+                runner: None,
+                legacy: Some(shell::LegacyShell {
+                    placement,
+                    registration,
+                }),
+            });
         }
-        let (sender, receiver) = futures_channel::mpsc::unbounded();
-        *self.jobs.borrow_mut() = Some(receiver);
-        let link = Arc::new(LineRunnerLink::new(sender));
         if record.descriptor.is_none() {
             let runner = self
-                .runner_link()
+                .owned_link(None)
                 .await
-                .map_err(|error| failure(format!("the line's runner: {error}")))?;
+                .map_err(|error| failure(format!("the line's runner: {error:?}")))?;
             record.descriptor = Some(runner.hello().descriptor.clone());
         }
         let sources = if let Some(frozen) = &record.sources {
@@ -230,7 +236,7 @@ impl<H: LineHost> LineActor<H> {
         };
         self.transaction(|protocol| journal::set_host(protocol, &record))?;
         let Some(descriptor) = record.descriptor else {
-            return none();
+            return Ok(RunnerTools::default());
         };
         Ok(RunnerTools {
             runner: Some(LineRunner {
@@ -239,7 +245,13 @@ impl<H: LineHost> LineActor<H> {
                 link,
                 sources,
             }),
+            legacy: None,
         })
+    }
+
+    /// A link that queues to this actor's runner queue.
+    pub(in crate::hosted::cloud::line) fn line_link(&self) -> Arc<LineRunnerLink> {
+        Arc::new(LineRunnerLink::new(self.jobs_sender.clone()))
     }
 
     /// Runs `work` while serving the runner calls it queues.
@@ -250,19 +262,11 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Serves queued runner calls one at a time; never returns. A nested
-    /// call waits: the outer one runs in the same task and serves the queue.
+    /// Serves queued runner calls; never returns. One task serves at a
+    /// time: another waits, and serves once the first stops. A nested call
+    /// in the serving task waits while the outer one serves the queue.
     pub(super) async fn serve_tools(&self) {
-        struct Serving<'a>(&'a std::cell::Cell<bool>);
-        impl Drop for Serving<'_> {
-            fn drop(&mut self) {
-                self.0.set(false);
-            }
-        }
-        if self.serving.replace(true) {
-            return std::future::pending().await;
-        }
-        let _serving = Serving(&self.serving);
+        let _serving = self.serve_gate.lock().await;
         // Calls run side by side, as the native link multiplexes them: a
         // process's background output wait must not hold up its own tool
         // call. `dispatch` keeps keyed calls in order.
@@ -272,22 +276,17 @@ impl<H: LineHost> LineActor<H> {
                 if let Poll::Ready(Some(())) = running.poll_next_unpin(context) {
                     return Poll::Ready(None);
                 }
-                match self.jobs.borrow_mut().as_mut() {
-                    Some(jobs) => jobs.poll_next_unpin(context).map(Some),
-                    None => Poll::Pending,
-                }
+                // The actor holds a sender, so the queue never ends.
+                self.jobs.borrow_mut().poll_next_unpin(context)
             })
             .await;
             match next {
                 None => {}
-                Some(None) => {
-                    self.jobs.borrow_mut().take();
-                }
-                Some(Some(LinkJob::Call(job))) => running.push(Box::pin(async move {
+                Some(LinkJob::Call(job)) => running.push(Box::pin(async move {
                     let answer = self.dispatch(&job.call).await;
                     let _ = job.reply.send(answer);
                 })),
-                Some(Some(LinkJob::Settled { owner, call_key })) => {
+                Some(LinkJob::Settled { owner, call_key }) => {
                     running.push(Box::pin(async move {
                         if let Err(error) = self.foreground_cleanup(owner, &call_key).await {
                             self.host
@@ -303,14 +302,40 @@ impl<H: LineHost> LineActor<H> {
         self.link.borrow().as_ref().map(|(_, host)| Rc::clone(host))
     }
 
-    pub(in crate::hosted::cloud::line) fn drop_link(&self) {
+    /// Closes `failed`, and forgets it and its owner only while it is still
+    /// the held link: a link another task already replaced stays.
+    pub(in crate::hosted::cloud::line) fn drop_link(&self, failed: &Rc<Link>) {
+        let current = self
+            .link
+            .borrow()
+            .as_ref()
+            .is_some_and(|(link, _)| Rc::ptr_eq(link, failed));
+        if current {
+            self.clear_link();
+        } else {
+            failed.close();
+        }
+    }
+
+    /// Closes and forgets the held link and its owner.
+    fn clear_link(&self) {
         if let Some((link, _)) = self.link.borrow_mut().take() {
             link.close();
         }
         self.owner.borrow_mut().take();
     }
 
+    /// The held link and whether one was held, or a freshly bound one,
+    /// connected under `link_gate`.
+    pub(in crate::hosted::cloud::line) async fn gated_link(
+        &self,
+    ) -> std::result::Result<(bool, Rc<Link>), LinkError> {
+        let _gate = self.link_gate.lock().await;
+        Ok((self.runner_host().is_some(), self.runner_link().await?))
+    }
+
     /// The live link, or a freshly bound one. A new link holds no owner.
+    /// Callers hold `link_gate`, so one caller at a time connects.
     pub(in crate::hosted::cloud::line) async fn runner_link(
         &self,
     ) -> std::result::Result<Rc<Link>, LinkError> {
@@ -319,7 +344,7 @@ impl<H: LineHost> LineActor<H> {
         {
             return Ok(Rc::clone(link));
         }
-        self.drop_link();
+        self.clear_link();
         let placement = self
             .transaction(|protocol| journal::placement(protocol))
             .map_err(|error| LinkError::Unavailable(error.to_string()))?
@@ -332,7 +357,15 @@ impl<H: LineHost> LineActor<H> {
             ))?;
         let instance = super::super::host_instance(&self.object);
         let link = Link::connect(route.host.as_ref(), route.expected(instance)).await?;
-        *self.link.borrow_mut() = Some((Rc::clone(&link), route.host));
+        // A link another caller bound meanwhile is closed, with its owner.
+        let replaced = self
+            .link
+            .borrow_mut()
+            .replace((Rc::clone(&link), route.host));
+        if let Some((replaced, _)) = replaced {
+            replaced.close();
+            self.owner.borrow_mut().take();
+        }
         Ok(link)
     }
 
@@ -452,7 +485,7 @@ impl<H: LineHost> LineActor<H> {
         if let Some(owner) = owner
             && let Err(error) = self.adopt(&link, owner).await
         {
-            self.drop_link();
+            self.drop_link(&link);
             return Err(match error {
                 LinkError::Refused(_) => RunnerFailure::StaleOwner,
                 other => unsent(other.to_string()),
@@ -496,7 +529,12 @@ impl<H: LineHost> LineActor<H> {
                 "a keyed runner call names its owner".into(),
             ));
         };
-        let _gate = self.keyed_gate.lock().await;
+        // A user's stop must not wait behind a long tool call.
+        let _gate = if call_id == CONTROL {
+            self.control_gate.lock().await
+        } else {
+            self.keyed_gate.lock().await
+        };
         self.keyed(call, &owner, operation, &call_id, attempt).await
     }
 
@@ -526,7 +564,7 @@ impl<H: LineHost> LineActor<H> {
         match self.exchange(&link, request, Some(call), window).await {
             Ok(answer) => answer_value(&answer),
             Err(error) => {
-                self.drop_link();
+                self.drop_link(&link);
                 Err(RunnerFailure::ReadInterrupted(error.to_string()))
             }
         }
@@ -672,25 +710,26 @@ impl<H: LineHost> LineActor<H> {
             };
             let now = self.host.now_ms();
             let runner = link.hello().instance.clone();
-            self.transaction(|protocol| journal::claim(protocol, key, &request, &runner, now))
-                .map_err(|error| {
-                    RunnerFailure::Unavailable(format!(
-                        "the line could not claim the call: {error}"
-                    ))
-                })?;
+            let evidence = call.claim_evidence();
+            self.transaction(|protocol| {
+                journal::claim(protocol, key, &request, &runner, now, evidence)
+            })
+            .map_err(|error| {
+                RunnerFailure::Unavailable(format!("the line could not claim the call: {error}"))
+            })?;
             match self
                 .send_recorded(&link, request, key, Some(call), true)
                 .await
             {
                 Sent::Answer(answer) => return answer_value(&answer),
                 Sent::Failed(error) => return Err(error),
-                Sent::Lost => self.drop_link(),
+                Sent::Lost => self.drop_link(&link),
             }
         }
         for _ in 0..SEND_ATTEMPTS {
             match self.replay_claimed(key, owner).await {
                 Ok(Some(answer)) => return answer_value(&answer),
-                Ok(None) => self.drop_link(),
+                Ok(None) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -699,7 +738,8 @@ impl<H: LineHost> LineActor<H> {
         ))
     }
 
-    /// Replays a claimed call as `owner`'s holder. `None` is a lost channel.
+    /// Replays a claimed call as `owner`'s holder. `None` is a lost channel,
+    /// already dropped.
     async fn replay_claimed(
         &self,
         key: Key<'_>,
@@ -714,13 +754,11 @@ impl<H: LineHost> LineActor<H> {
         if let Some(answer) = record.answer {
             return Ok(Some(answer));
         }
-        let Ok(link) = self.runner_link().await else {
-            return Ok(None);
+        let link = match self.owned_link(Some(owner)).await {
+            Ok(link) => link,
+            Err(RunnerFailure::StaleOwner) => return Err(self.settle_if_superseded(&record, owner)),
+            Err(_) => return Ok(None),
         };
-        if self.adopt(&link, owner).await.is_err() {
-            self.drop_link();
-            return Err(self.settle_if_superseded(&record, owner));
-        }
         let Some(request) = self.replay(&link, &record)? else {
             return Err(unknown(
                 "the runner restarted after this call was sent; its outcome is unknown",
@@ -728,7 +766,10 @@ impl<H: LineHost> LineActor<H> {
         };
         match self.send_recorded(&link, request, key, None, false).await {
             Sent::Answer(answer) => Ok(Some(*answer)),
-            Sent::Lost => Ok(None),
+            Sent::Lost => {
+                self.drop_link(&link);
+                Ok(None)
+            }
             Sent::Failed(error) => Err(error),
         }
     }
@@ -874,7 +915,7 @@ impl<H: LineHost> LineActor<H> {
             // A newer owner holds the line: its own cleanup covers the call.
             Err(LinkError::Refused(_)) => return Ok(()),
             Err(error) => {
-                self.drop_link();
+                self.drop_link(&link);
                 return Err(unsent(error.to_string()));
             }
         };
@@ -908,14 +949,13 @@ impl<H: LineHost> LineActor<H> {
         };
         for record in pending {
             let attempt = async {
-                let link = self
-                    .runner_link()
-                    .await
-                    .map_err(|error| unknown(error.to_string()))?;
-                if self.adopt(&link, owner).await.is_err() {
-                    self.drop_link();
-                    return Err(self.settle_if_superseded(&record, owner));
-                }
+                let link = match self.owned_link(Some(owner)).await {
+                    Ok(link) => link,
+                    Err(RunnerFailure::StaleOwner) => {
+                        return Err(self.settle_if_superseded(&record, owner));
+                    }
+                    Err(error) => return Err(error),
+                };
                 let Some(request) = self.replay(&link, &record)? else {
                     return Ok(());
                 };
@@ -925,7 +965,7 @@ impl<H: LineHost> LineActor<H> {
                 {
                     Sent::Answer(_) => Ok(()),
                     Sent::Lost => {
-                        self.drop_link();
+                        self.drop_link(&link);
                         Err(unknown("runner channel lost"))
                     }
                     Sent::Failed(error) => Err(error),
@@ -938,15 +978,16 @@ impl<H: LineHost> LineActor<H> {
         }
     }
 
-    /// Finalizes the reset-interrupted tool call. The runner link never sees
-    /// the session's claim evidence, so the call is offered as dispatched
-    /// without a claim (a read tool's dispatch), then as never sent (an
-    /// effect the reset caught before its claim), under each coding tool
-    /// executor; the session's ledger accepts only the one that matches.
-    /// Every journaled call the turn had not taken finalizes as unknown and
-    /// is replayed once the session reopens under a newer owner, which the
-    /// runner requires: the answer that replay records reaches the model as
-    /// a steer. Returns the head to reopen.
+    /// Finalizes the reset-interrupted tool call. Each call the turn had
+    /// not taken is offered, newest first, as dispatched under the claim
+    /// evidence its journal kept (a mutating call's), then the call is
+    /// offered as dispatched without a claim (a read's) and as never sent
+    /// (an effect the reset caught before its claim), under each runner
+    /// tool executor; the session's ledger accepts only the one that
+    /// matches. Every journaled call the turn had not taken finalizes as
+    /// unknown: an answer already recorded reaches the model as a steer now,
+    /// and one the reopened session's replay records later does too.
+    /// Returns the head to reopen.
     pub(in crate::hosted::cloud::line) async fn recover_effect(
         &self,
         recovery: &RecoveryRequiredReport,
@@ -958,32 +999,79 @@ impl<H: LineHost> LineActor<H> {
             .find(|obligation| obligation.action() == SessionRecoveryAction::EffectEvidenceRequired)
             .ok_or(Error::Protocol("line session requires operator recovery"))?;
         let operation_id = obligation.operation_id();
-        let offers = [
-            (
-                "dispatched",
-                SessionEffectEvidence::dispatched(None),
-                "the line restarted while the runner ran this call; its outcome is unknown",
-            ),
-            (
-                "unsent",
-                SessionEffectEvidence::prepared(),
-                "the line restarted before this call was sent",
-            ),
-        ];
-        for executor in coding_executors()? {
-            for (label, evidence, text) in offers {
+        let untaken = self.transaction(|protocol| journal::calls(protocol))?;
+        let mut claims: Vec<_> = untaken
+            .iter()
+            .filter(|record| !record.consumed)
+            .filter_map(|record| record.claim)
+            .collect();
+        claims.reverse();
+        claims.dedup();
+        let dispatched =
+            "the line restarted while the runner ran this call; its outcome is unknown";
+        let mut offers: Vec<(String, SessionEffectEvidence, &str)> = claims
+            .into_iter()
+            .map(|claim| {
+                (
+                    format!("claimed:{}", hex(claim.bytes())),
+                    SessionEffectEvidence::dispatched(Some(claim)),
+                    dispatched,
+                )
+            })
+            .collect();
+        offers.push((
+            "dispatched".to_owned(),
+            SessionEffectEvidence::dispatched(None),
+            dispatched,
+        ));
+        offers.push((
+            "unsent".to_owned(),
+            SessionEffectEvidence::prepared(),
+            "the line restarted before this call was sent",
+        ));
+        let executors = runner_executors()?;
+        for (label, evidence, text) in offers {
+            for executor in &executors {
                 let outcome = ToolOutcome::failure_text(text).map_err(failure)?;
                 let key = format!("{label}:{operation_id}:{}", executor.as_str());
                 if let Some(target) = self
-                    .finalize_effect(recovery, operation_id, key, evidence, &executor, outcome)
+                    .finalize_effect(recovery, operation_id, key, evidence, executor, outcome)
                     .await
                 {
-                    self.transaction(|protocol| journal::consume_all(protocol))?;
+                    self.finalize_untaken()?;
                     return Ok(target);
                 }
             }
         }
         Err(Error::Protocol("the runner effect remains recovery-only"))
+    }
+
+    /// Consumes every call the finalized turn had not taken, steering the
+    /// model with each answer already recorded for one.
+    fn finalize_untaken(&self) -> Result<()> {
+        let now = self.host.now_ms();
+        let steered = self.transaction(|protocol| {
+            let mut steered = false;
+            for record in journal::calls(protocol)? {
+                if record.consumed {
+                    continue;
+                }
+                if let Some((command, text)) = record
+                    .answer
+                    .as_ref()
+                    .and_then(|answer| late_answer(&record, answer))
+                {
+                    super::super::queue_line_steer(protocol, &command, &text, now)?;
+                    steered = true;
+                }
+            }
+            journal::consume_all(protocol)?;
+            Ok(steered)
+        })?;
+        if steered {
+            self.wake_steers();
+        }
+        Ok(())
     }
 
     /// One evidence offer; `None` when the session refuses it.
@@ -1033,7 +1121,7 @@ impl<H: LineHost> LineActor<H> {
                 .transaction(|protocol| journal::unsettled(protocol))
                 .is_ok_and(|pending| !pending.is_empty());
         if link.is_closed() || self.owner.borrow().is_none() || !busy {
-            self.drop_link();
+            self.clear_link();
             return;
         }
         let nonce = link.next_nonce();
@@ -1057,7 +1145,7 @@ impl<H: LineHost> LineActor<H> {
             }
         }
         // A refused or lost renewal ends this holder; new work adopts again.
-        self.drop_link();
+        self.clear_link();
     }
 
     /// Whether this generation holds a runner owner now, for diagnostics.
@@ -1066,9 +1154,10 @@ impl<H: LineHost> LineActor<H> {
     }
 }
 
-/// The executor identities of the coding tools, which a runner call
-/// recovery may finalize.
-fn coding_executors() -> Result<Vec<ToolExecutorId>> {
+/// The executor identities of the tools whose calls reach the runner, which
+/// a runner call recovery may finalize: the coding tools, then a pre-C2
+/// line's shell.
+fn runner_executors() -> Result<Vec<ToolExecutorId>> {
     let packs = super::super::construct::coding_packs(plakous::tools::FilesToolPack::default())
         .map_err(failure)?;
     let mut builder = plakous::tools::ToolRegistryBuilder::default();
@@ -1082,6 +1171,7 @@ fn coding_executors() -> Result<Vec<ToolExecutorId>> {
             executors.push(identity.executor_id().clone());
         }
     }
+    executors.push(ToolExecutorId::new(shell::SHELL_EXECUTOR).map_err(failure)?);
     Ok(executors)
 }
 

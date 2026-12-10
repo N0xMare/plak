@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 pub(in crate::environment) use local::LocalDaemon;
 pub use local::{LocalDaemonBackend, local_daemon_environment};
-use plakous_model::{AttemptId, CallId, CancellationToken, Timestamp};
+use plakous_model::{AttemptId, CallId, CancellationToken, Digest, Timestamp};
 pub use probe::{RunnerWorkspaceProbe, serve_probe};
 use serde_json::Value;
 pub(super) use service::RunnerServiceOwner;
@@ -341,6 +341,7 @@ pub struct RunnerCall {
     budget: Option<Timestamp>,
     cancellation: CancellationToken,
     preempt: tokio::sync::watch::Receiver<ToolPreempt>,
+    claim_evidence: Option<Digest>,
 }
 
 impl RunnerCall {
@@ -357,7 +358,10 @@ impl RunnerCall {
         call.class = RunnerClass::RecordedControl(intent);
         call
     }
-    fn new(verb: RunnerVerb, payload: Value, control: &OperationContext) -> Self {
+    /// One operation under `control`'s owner, request class, budget, claim
+    /// evidence, cancellation and preempt controls.
+    #[must_use]
+    pub fn new(verb: RunnerVerb, payload: Value, control: &OperationContext) -> Self {
         Self {
             verb,
             payload,
@@ -367,6 +371,7 @@ impl RunnerCall {
             budget: control.budget(),
             cancellation: control.cancellation().clone(),
             preempt: control.preempt().clone(),
+            claim_evidence: control.claim_evidence(),
         }
     }
 
@@ -437,6 +442,13 @@ impl RunnerCall {
         self.budget
     }
 
+    /// The session's claim evidence for the tool call's effect, when it was
+    /// durably claimed; a host journals it so recovery can prove the call.
+    #[must_use]
+    pub const fn claim_evidence(&self) -> Option<Digest> {
+        self.claim_evidence
+    }
+
     /// The caller's cancellation: the link asks the runner to cancel once it
     /// fires.
     #[must_use]
@@ -491,6 +503,7 @@ impl RunnerCall {
             budget: self.budget.map(|budget| extend_budget(budget, held)),
             cancellation: self.cancellation.clone(),
             preempt: self.preempt.clone(),
+            claim_evidence: self.claim_evidence,
         }
     }
 }

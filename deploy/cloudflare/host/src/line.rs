@@ -218,9 +218,8 @@ impl LineHost for Host {
         Box::pin(async move {
             let settings = self.settings(binding.settings_revision).await?;
             let os = runner
-                .runner
-                .as_ref()
-                .and_then(|runner| self.runners.os(&runner.placement.runner));
+                .placement()
+                .and_then(|placement| self.runners.os(&placement.runner));
             configure(
                 &self.gateway_key,
                 self.runtime.clone(),
@@ -609,6 +608,16 @@ async fn configure(
                 .map_err(refused)?;
         }
     }
+    // A line created before its runner facts were frozen keeps the shell
+    // tool its session froze, where that build registered it, and nothing
+    // that build did not offer.
+    let legacy = runner.legacy.is_some();
+    if let Some(shell) = runner.legacy.as_ref() {
+        tools
+            .register(shell.registration.clone())
+            .map_err(transient)?;
+    }
+    let web_search = !legacy && line.optional_tools.contains(&OptionalTool::WebSearch);
     // A line on its runner gets the native coding tools, which run there,
     // in its route's vocabulary.
     let presentation = runner
@@ -625,7 +634,7 @@ async fn configure(
     // Web search runs on the route's own retrieval, which exists only once
     // the route is configured over the frozen registry.
     let retrieval = Arc::new(DeferredRetrieval::default());
-    if line.optional_tools.contains(&OptionalTool::WebSearch) {
+    if web_search {
         let options = RetrievalOptions {
             web_search_max_uses: settings.tools.web_search_max_uses,
             blocked_domains: settings.tools.web_search_blocked_domains.clone(),
@@ -690,7 +699,7 @@ async fn configure(
         tools: presented,
         subscription_gate,
         full_window: line.full_window,
-        retrieval: line.optional_tools.contains(&OptionalTool::WebSearch),
+        retrieval: web_search,
         lineage: if binding.spawned_child {
             SessionLineage::SpawnedChild
         } else {
@@ -713,7 +722,7 @@ async fn configure(
     }?;
     if let Some(port) = port {
         let _ = retrieval.port.set(port);
-    } else if line.optional_tools.contains(&OptionalTool::WebSearch) {
+    } else if web_search {
         return Err(refused("this route has no hosted web search"));
     }
     let (workspace, backend) = match &runner.runner {
@@ -746,7 +755,7 @@ async fn configure(
         &registry,
         &workspace,
         &backend,
-        runner.runner.as_ref().map(|runner| &runner.placement),
+        runner.placement(),
         os.as_deref(),
         !binding.spawned_child,
         presentation.map(|presentation| construct::Coding {
@@ -783,7 +792,8 @@ async fn configure(
     let trigger = line.compaction_trigger_percent;
     // The tree enforces each topology call's grant; a fenced child's tier
     // keeps it from writing files.
-    let tool_policy = if binding.spawned_child {
+    // A legacy line keeps the policy and bounds its session was built with.
+    let tool_policy = if binding.spawned_child && !legacy {
         policy::tier_policy(binding.tier)
     } else {
         Arc::new(plakous::tools::AlwaysAllowPolicy)
@@ -795,8 +805,10 @@ async fn configure(
         .compaction_trigger_percent(Some(Arc::new(move || trigger)))
         .request_policy(policy)
         .runtime(runtime)
-        .clock(utc)
-        .job_config(job_config);
+        .clock(utc);
+    if !legacy {
+        builder = builder.job_config(job_config);
+    }
     if let Some(projection) = line_plan.projection {
         builder = builder
             .projection_admission(Arc::new(LineProjectionAdmission::new(projection.clone())))

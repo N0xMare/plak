@@ -5,6 +5,7 @@
 //! therefore reads the recorded answer, or replays its key so the runner
 //! returns the retained outcome and never runs it again.
 
+use plakous::model::Digest;
 use plakous::runner::protocol::{LineOwner, Request, RunnerFrame};
 
 use super::super::sql::{
@@ -122,6 +123,9 @@ pub struct CallRecord {
     pub acked: bool,
     /// Whether the tool returned the answer to its turn.
     pub consumed: bool,
+    /// The session's claim evidence for the tool call's effect, which
+    /// recovery offers back; `None` for a control or an unclaimed call.
+    pub claim: Option<Digest>,
 }
 
 impl CallRecord {
@@ -142,7 +146,8 @@ const COLUMNS: &str = concat!(
     ",answer,",
     sql_i64!("acked"),
     ",",
-    sql_i64!("consumed")
+    sql_i64!("consumed"),
+    ",claim"
 );
 
 fn optional(
@@ -179,11 +184,13 @@ fn read_rows<S: Sql>(
                 optional(row, 6)?,
                 row.i64(7)? != 0,
                 row.i64(8)? != 0,
+                optional(row, 9)?,
             ));
             Ok(())
         },
     )?;
-    for ([call, attempt, verb, request, runner], claimed_at, answer, acked, consumed) in rows {
+    for ([call, attempt, verb, request, runner], claimed_at, answer, acked, consumed, claim) in rows
+    {
         decoded.push(CallRecord {
             call,
             attempt,
@@ -196,6 +203,9 @@ fn read_rows<S: Sql>(
                 .transpose()?,
             acked,
             consumed,
+            claim: claim
+                .map(|claim| serde_json::from_str(&claim))
+                .transpose()?,
         });
     }
     Ok(decoded)
@@ -231,7 +241,8 @@ pub fn unsettled<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<Call
     )
 }
 
-/// Claims a call before it is sent. A second claim of the key is refused.
+/// Claims a call before it is sent, with the session's claim evidence for
+/// its tool call's effect. A second claim of the key is refused.
 ///
 /// # Errors
 /// Returns an error if SQL fails or the key was claimed.
@@ -241,9 +252,11 @@ pub fn claim<S: Sql>(
     request: &Request,
     runner: &str,
     now: i64,
+    evidence: Option<Digest>,
 ) -> Result<()> {
+    let evidence = evidence.as_ref().map(serde_json::to_string).transpose()?;
     protocol.sql().run(
-        "INSERT INTO line_runner_effect VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0)",
+        "INSERT INTO line_runner_effect VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0,?7)",
         &[
             Text(key.call),
             Text(key.attempt),
@@ -251,6 +264,7 @@ pub fn claim<S: Sql>(
             Text(&serde_json::to_string(request)?),
             Text(runner),
             I64(now),
+            evidence.as_deref().map_or(Null, Text),
         ],
     )?;
     Ok(())
@@ -363,6 +377,11 @@ pub struct HostRecord {
     pub woken: Vec<u32>,
     /// The job watch's current delay, in milliseconds; zero when unarmed.
     pub watch_ms: i64,
+    /// When the line last armed the watch for its running jobs, in Unix
+    /// milliseconds; zero when unknown.
+    pub watch_since: i64,
+    /// Consecutive job watch alarms whose runner read failed.
+    pub watch_failures: i64,
 }
 
 /// The line's frozen runner facts.
@@ -374,6 +393,10 @@ pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
         concat!(
             "SELECT descriptor,sources,accepted,watched,woken,",
             sql_i64!("watch_ms"),
+            ",",
+            sql_i64!("watch_since"),
+            ",",
+            sql_i64!("watch_failures"),
             " FROM line_runner_host WHERE singleton=1"
         ),
         &[],
@@ -381,11 +404,16 @@ pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
             Ok((
                 [optional(row, 0)?, optional(row, 1)?, optional(row, 2)?],
                 [row.text(3)?.to_owned(), row.text(4)?.to_owned()],
-                row.i64(5)?,
+                [row.i64(5)?, row.i64(6)?, row.i64(7)?],
             ))
         },
     )?;
-    let Some(([descriptor, sources, accepted], [watched, woken], watch_ms)) = row else {
+    let Some((
+        [descriptor, sources, accepted],
+        [watched, woken],
+        [watch_ms, watch_since, watch_failures],
+    )) = row
+    else {
         return Ok(HostRecord::default());
     };
     Ok(HostRecord {
@@ -401,6 +429,8 @@ pub fn host<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<HostRecord> {
         watched: serde_json::from_str(&watched)?,
         woken: serde_json::from_str(&woken)?,
         watch_ms,
+        watch_since,
+        watch_failures,
     })
 }
 
@@ -429,7 +459,7 @@ pub fn set_host<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &HostRecord
     let woken = serde_json::to_string(&record.woken[start..])?;
     let watched = serde_json::to_string(&record.watched)?;
     protocol.sql().run(
-        "INSERT OR REPLACE INTO line_runner_host VALUES(1,?1,?2,?3,?4,?5,?6)",
+        "INSERT OR REPLACE INTO line_runner_host VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8)",
         &[
             descriptor.as_deref().map_or(Null, Text),
             sources.as_deref().map_or(Null, Text),
@@ -437,6 +467,8 @@ pub fn set_host<S: Sql>(protocol: &ObjectTransaction<'_, S>, record: &HostRecord
             Text(&watched),
             Text(&woken),
             I64(record.watch_ms),
+            I64(record.watch_since),
+            I64(record.watch_failures),
         ],
     )?;
     Ok(())
