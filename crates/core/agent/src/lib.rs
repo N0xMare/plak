@@ -159,6 +159,16 @@ pub mod internal {
     ) -> AgentBuilder {
         builder.with_local_daemon(backend)
     }
+    /// A wasm32 host's runner backend, whose effects the agent awaits on
+    /// its scoped runtime, over the workspace the runner already validated.
+    #[cfg(target_arch = "wasm32")]
+    #[must_use]
+    pub fn select_runner_backend(
+        builder: AgentBuilder,
+        backend: std::sync::Arc<plakous_tools::internal::runner::RunnerBackend>,
+    ) -> AgentBuilder {
+        builder.with_runner_backend(backend)
+    }
     /// Explicit per-node runner backend and link executor.
     #[must_use]
     pub fn select_runner_services(

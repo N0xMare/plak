@@ -15,6 +15,8 @@ use plakous_model::{Digest, DigestDomain, ModelResponse, RunId, ValidatedRequest
 use plakous_tools::internal::runner::RunnerBackend;
 #[cfg(not(target_arch = "wasm32"))]
 use plakous_tools::internal::runner::runner_environment;
+#[cfg(target_arch = "wasm32")]
+use plakous_tools::internal::runner::runner_environment_validated;
 use plakous_tools::{
     EffectAuthorizationGrantSource, ExecutionEnvironment, ExecutionEnvironmentConfig,
     ExecutionEnvironmentScope, WorkspacePolicy,
@@ -22,6 +24,8 @@ use plakous_tools::{
 use std::sync::Arc;
 /// The run's environment: the local runner's host backend, or the runner
 /// backend the builder selected. A runner applies its own process options.
+/// A wasm32 host has no local backend: it runs on the selected runner over
+/// the workspace that runner already validated, or without tools.
 pub(super) fn run_environment(
     workspace: &WorkspacePolicy,
     run_id: RunId,
@@ -50,8 +54,17 @@ pub(super) fn run_environment(
     let scope = ExecutionEnvironmentScope::Run(run_id);
     #[cfg(target_arch = "wasm32")]
     let result = {
-        let _ = (workspace, host_process_options, runner);
-        ExecutionEnvironment::without_tools(scope, config)
+        drop(host_process_options);
+        match runner {
+            Some(backend) => runner_environment_validated(
+                scope,
+                workspace.root(),
+                workspace.cwd(),
+                config,
+                Arc::clone(backend),
+            ),
+            None => ExecutionEnvironment::without_tools(scope, config),
+        }
     };
     #[cfg(not(target_arch = "wasm32"))]
     let result = match runner {

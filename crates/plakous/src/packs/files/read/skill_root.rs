@@ -7,10 +7,13 @@
 //! canonical form must stay inside the same root, so a link never reads out of
 //! the root.
 
+#[cfg(unix)]
 use std::io::{Read as _, Seek as _};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags};
 
 use plakous_tools::{
@@ -29,6 +32,7 @@ pub struct SkillFileIdentity {
     modified_nanoseconds: i64,
 }
 
+#[cfg(unix)]
 fn file_identity(file: &std::fs::File) -> Result<SkillFileIdentity, ToolRuntimeError> {
     let metadata = file
         .metadata()
@@ -60,6 +64,7 @@ pub(super) fn containing_root<'a>(roots: &'a [PathBuf], path: &Path) -> Option<&
 /// Reads from the start of one skill file until `wanted_lines` lines are in
 /// hand, the file ends, or the workspace file bound is reached, in the same
 /// slices a workspace read takes. Returns the bytes and whether they reach EOF.
+#[cfg(unix)]
 pub(super) fn read_leading(
     root: &Path,
     path: &Path,
@@ -93,6 +98,7 @@ pub(super) fn read_leading(
     }
 }
 
+#[cfg(unix)]
 fn open_file(root: &Path, path: &Path) -> Result<std::fs::File, ToolRuntimeError> {
     let shown = path.display();
     if containing_root(&[root.to_path_buf()], path).is_none() {
@@ -137,6 +143,7 @@ fn open_file(root: &Path, path: &Path) -> Result<std::fs::File, ToolRuntimeError
     Ok(file)
 }
 
+#[cfg(unix)]
 pub(crate) fn read_slice(
     root: &Path,
     path: &Path,
@@ -163,6 +170,33 @@ pub(crate) fn read_slice(
         return Err(refusal("skill file changed during the read".into()));
     }
     Ok((bytes, complete, identity))
+}
+
+/// A host without a local filesystem reads skill files only on a runner.
+#[cfg(not(unix))]
+pub(super) fn read_leading(
+    _root: &Path,
+    path: &Path,
+    _wanted_lines: u64,
+) -> Result<(Vec<u8>, bool), ToolRuntimeError> {
+    Err(local_unsupported(path))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn read_slice(
+    _root: &Path,
+    path: &Path,
+    _offset: u64,
+) -> Result<(Vec<u8>, bool, SkillFileIdentity), ToolRuntimeError> {
+    Err(local_unsupported(path))
+}
+
+#[cfg(not(unix))]
+fn local_unsupported(path: &Path) -> ToolRuntimeError {
+    refusal(format!(
+        "skill files are read only on a runner on this host: {}",
+        path.display()
+    ))
 }
 
 pub(super) async fn read_on_runner(

@@ -63,7 +63,7 @@ pub mod exchange_observation {
 
 #[cfg(feature = "codemode")]
 pub mod codemode;
-#[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
+#[cfg(feature = "coding-tools")]
 mod coding;
 mod prompt_impl;
 
@@ -823,7 +823,6 @@ pub mod external_agents;
 /// Model Context Protocol client: a process-wide server pool, frozen tool
 /// listings and the MCP tool pack.
 pub mod mcp;
-#[cfg(not(target_arch = "wasm32"))]
 mod packs;
 /// Exact-origin OpenAI API-key execution and the separate Codex subscription integration.
 ///
@@ -1570,19 +1569,19 @@ pub mod openrouter {
 /// );
 /// ```
 pub mod tools {
-    #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
+    #[cfg(feature = "coding-tools")]
     pub use crate::coding::{
         CodingPresentationExt, process_presentation_candidate_v2,
         process_presentation_candidate_with_extensions_v2, standard_coding_menus,
         standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
         validate_process_presentation_candidate_v2,
     };
-    #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
+    #[cfg(feature = "coding-tools")]
     pub use crate::packs::files::{
         FilesToolPack, InMemoryPlanState, PlanItem, PlanItemStatus, PlanReplacement, PlanSnapshot,
         PlanState, PlanStateFuture, PlanToolPack, SearchToolPack, plan_restoration_note,
     };
-    #[cfg(all(not(target_arch = "wasm32"), feature = "coding-tools"))]
+    #[cfg(feature = "coding-tools")]
     pub use crate::packs::process::{
         PROCESS_PROJECTION_FAMILY, ProcessPackConfig, ProcessSessionTools, ProcessToolPack,
         ProcessToolProjectionKind,

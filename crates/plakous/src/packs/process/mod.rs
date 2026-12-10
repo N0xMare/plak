@@ -15,6 +15,7 @@ mod grok;
 #[cfg(all(test, unix))]
 #[path = "jobs_tests.rs"]
 mod jobs;
+mod ops;
 mod output;
 mod pack;
 mod pi;
@@ -41,9 +42,11 @@ pub use projection::{
 };
 pub use session::ProcessSessionTools;
 
+#[cfg(not(target_arch = "wasm32"))]
+use canonical::process_backend;
 use canonical::{
     CanonicalProcessTerminateRequest, await_process_change, classify_process_outcome,
-    execute_process_await, process_backend, process_observation_labels, raised_stop_result,
+    execute_process_await, process_observation_labels, raised_stop_result,
     validate_canonical_poll_shape,
 };
 use output::{

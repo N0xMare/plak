@@ -37,9 +37,9 @@ pub mod runner {
         decode_jobs_snapshot, decode_preempt, encode_preempt, environment_failure, hex,
         job_capacity, line_sessions, local_daemon_environment, lost_process_owner,
         operation_outcome_unknown, requested_workspace, runner_descriptor, runner_environment,
-        serve, serve_failure, serve_jobs_watch, serve_probe, serve_service_spawn,
-        serve_service_terminate, serve_sessions, service_spawned, terminated_service, unhex,
-        with_runner_secrets, workspace_refusal,
+        runner_environment_validated, serve, serve_failure, serve_jobs_watch, serve_probe,
+        serve_service_spawn, serve_service_terminate, serve_sessions, service_spawned,
+        terminated_service, unhex, with_runner_secrets, workspace_refusal,
     };
 }
 
@@ -521,6 +521,130 @@ pub fn join_observed_process(
     control: &crate::OperationContext,
 ) -> Result<crate::JoinedProcessStatus, crate::ExecutionBackendError> {
     sessions.join_observed(id, Some(control))
+}
+
+/// [`start_process_with_output_limit`], awaiting a runner service's start
+/// in place, for a host that cannot block on the runner. A local service
+/// starts inline, as the synchronous call does.
+///
+/// # Errors
+/// The start's refusal or failure.
+pub async fn start_process_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    request: crate::JoinedProcessStartRequest,
+    control: crate::OperationContext,
+    max_output_bytes: usize,
+) -> Result<crate::JoinedProcessSessionId, crate::ExecutionBackendError> {
+    sessions
+        .start_with_output_limit_async(request, control, max_output_bytes)
+        .await
+}
+
+/// [`crate::JoinedProcessSessions::write_stdin`], awaiting a runner in place.
+///
+/// # Errors
+/// The write's refusal or failure.
+pub async fn write_process_stdin_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+    bytes: &[u8],
+    disposition: crate::JoinedProcessInputDisposition,
+) -> Result<(), crate::ExecutionBackendError> {
+    sessions.write_stdin_async(id, bytes, disposition).await
+}
+
+/// [`observe_process_tail`], awaiting a runner in place.
+///
+/// # Errors
+/// The poll's refusal or failure.
+pub async fn observe_process_tail_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+    max_bytes: usize,
+    max_records: usize,
+    control: &crate::OperationContext,
+) -> Result<crate::JoinedProcessCursorPollResult, crate::ExecutionBackendError> {
+    sessions
+        .poll_tail_async(id, max_bytes, max_records, control)
+        .await
+}
+
+/// [`observe_process_from`], awaiting a runner in place.
+///
+/// # Errors
+/// The poll's refusal or failure.
+pub async fn observe_process_from_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+    cursor: crate::JoinedProcessOutputCursor,
+    max_bytes: usize,
+    max_records: usize,
+    control: &crate::OperationContext,
+) -> Result<crate::JoinedProcessCursorPollResult, crate::ExecutionBackendError> {
+    sessions
+        .poll_from_async(id, cursor, max_bytes, max_records, control)
+        .await
+}
+
+/// [`join_observed_process`], awaiting a runner in place.
+///
+/// # Errors
+/// A running process, or the join's failure.
+pub async fn join_observed_process_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+    control: &crate::OperationContext,
+) -> Result<crate::JoinedProcessStatus, crate::ExecutionBackendError> {
+    sessions.join_async(id, control).await
+}
+
+/// [`crate::JoinedProcessSessions::stop_with_grace`], awaiting a runner in
+/// place.
+///
+/// # Errors
+/// The stop's refusal or unresolved cleanup.
+pub async fn stop_process_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+    by: crate::JobStopReason,
+    grace: std::time::Duration,
+) -> Result<crate::JoinedProcessStatus, crate::ExecutionBackendError> {
+    sessions.stop_with_grace_async(id, by, grace).await
+}
+
+/// [`crate::JoinedProcessSessions::terminate`], awaiting a runner in place.
+///
+/// # Errors
+/// The stop's refusal or unresolved cleanup.
+pub async fn terminate_process_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+) -> Result<crate::JoinedProcessStatus, crate::ExecutionBackendError> {
+    sessions.terminate_async(id).await
+}
+
+/// [`promote`], awaiting a runner in place.
+///
+/// # Errors
+/// The promotion's refusal.
+pub async fn promote_awaited(
+    sessions: &crate::JoinedProcessSessions,
+    id: crate::JoinedProcessSessionId,
+) -> Result<(), crate::ExecutionBackendError> {
+    sessions.promote_async(id).await
+}
+
+/// Reads a runner service's line jobs from the runner and reports what
+/// changed, as one job event would; nothing for a local service. A host
+/// that follows no job events, such as a wasm32 Worker, calls it to learn
+/// of jobs that ended.
+///
+/// # Errors
+/// The runner did not answer.
+pub async fn refresh_runner_jobs(
+    sessions: &crate::JoinedProcessSessions,
+) -> Result<(), crate::ExecutionBackendError> {
+    sessions.refresh_runner_jobs_async().await
 }
 
 /// Subscribe before polling to observe output and status without lost wakeups.

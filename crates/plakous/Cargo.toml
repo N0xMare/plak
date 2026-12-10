@@ -45,7 +45,7 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:thiserror"]
 # The native coding tools: the files, search, plan and process packs and the
 # standard coding menus (`plakous::tools`). Off for hosts that present no local workspace tools.
-coding-tools = ["dep:diffy"]
+coding-tools = ["dep:diffy", "dep:tokio", "tokio/macros", "tokio/sync"]
 # External cloud agents (`plakous::external_agents`): the provider seam, the
 # Amp Threads API v2 client over the portable `HttpTransport` and the
 # `external_agent_*` tool pack; with `gateway-client`, Amp through a credential
@@ -111,6 +111,7 @@ all-features = true
 
 [dependencies]
 base64 = { workspace = true, optional = true }
+diffy = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["std"], optional = true }
 getrandom = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
@@ -133,7 +134,6 @@ libsqlite3-sys = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = ["backup", "hooks"] }
 tracing = { workspace = true, optional = true }
 thiserror.workspace = true
-diffy = { workspace = true, optional = true }
 htmd = { version = "0.5.6", optional = true }
 url = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"] }

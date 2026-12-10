@@ -265,12 +265,22 @@ impl std::fmt::Debug for FilesToolPack {
 }
 
 impl FilesToolPack {
+    /// A host without a local filesystem keeps no local skill root: its
+    /// skill files are read only through
+    /// [`FilesToolPack::with_runner_skill_roots`].
+    #[must_use]
+    #[cfg(not(unix))]
+    pub fn with_skill_roots(_roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self::default()
+    }
+
     /// A pack whose read also admits regular files under these user skill
     /// roots outside the workspace (spec 04 §2.1). Each root is canonicalized now; a root that does not
     /// exist as a directory now is dropped and stays unreadable for this pack.
     /// Reads under a root are read-only, follow no link out of their root and
     /// keep the workspace read's bounds and refusals.
     #[must_use]
+    #[cfg(unix)]
     pub fn with_skill_roots(roots: impl IntoIterator<Item = PathBuf>) -> Self {
         let mut canonical = Vec::new();
         for root in roots {

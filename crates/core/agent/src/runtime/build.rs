@@ -337,8 +337,9 @@ impl AgentBuilder {
     }
 
     /// Runs the agent's environment on `backend`'s runner instead of the
-    /// local runner, for backend reconstruction tests.
-    #[cfg(test)]
+    /// local runner: a wasm32 host's runner, which it awaits in place, and
+    /// backend reconstruction tests.
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn with_runner_backend(
         mut self,
         backend: Arc<plakous_tools::internal::runner::RunnerBackend>,
@@ -643,11 +644,10 @@ impl AgentBuilder {
 
     /// The executor this builder's agent runs on.
     pub(crate) fn executor(&self) -> Result<crate::executor::Executor, AgentError> {
-        // Wasm hosts run host-executed local tools without a workspace
-        // backend; jobs, runners and hosted tools stay native.
+        // Wasm hosts run host-executed local tools, and workspace tools on
+        // a selected runner; job hosts, daemons and hosted tools stay native.
         #[cfg(target_arch = "wasm32")]
         if self.job_host.is_some()
-            || self.runner_backend.is_some()
             || self.local_daemon.is_some()
             || !self
                 .provider_configuration
@@ -658,7 +658,7 @@ impl AgentBuilder {
         {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
-                "this host supports local tools without a workspace backend only",
+                "this host supports local tools and a selected runner's workspace only",
             ));
         }
         match &self.runtime {
@@ -1290,9 +1290,6 @@ fn attach_job_environment(
     let inspection = bootstrap.is_some_and(|bootstrap| bootstrap.inspection);
     // Verification has no process custody. In particular, a paired runner's
     // qualification link permits neither job reads nor job-watch streams.
-    #[cfg(target_arch = "wasm32")]
-    let fresh_sessions = plakous_tools::internal::inspection_process_sessions(&environment);
-    #[cfg(not(target_arch = "wasm32"))]
     let fresh_sessions = if inspection {
         plakous_tools::internal::inspection_process_sessions(&environment)
     } else {

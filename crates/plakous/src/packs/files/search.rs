@@ -209,6 +209,79 @@ fn execute_list_directory(
     })
 }
 
+/// `list_dir` through the environment's backend: one level, hidden entries
+/// left out, in the host listing's text and value shapes. The backend's walk
+/// applies the workspace-root ignore rules.
+async fn list_directory_on_backend(
+    context: &ToolContext,
+    args: &SearchArgs,
+    want_value: bool,
+) -> Result<ToolOutcome, ToolRuntimeError> {
+    context.check_cancelled()?;
+    let limits = RepositoryQueryLimits::new(
+        MAX_STANDARD_SEARCH_FILES,
+        STANDARD_SEARCH_TREE_ENTRIES,
+        STANDARD_SEARCH_FILE_BYTES,
+        STANDARD_SEARCH_FILE_BYTES,
+        MAX_STANDARD_SEARCH_MATCHES,
+        1,
+        STANDARD_SEARCH_RESULT_BYTES - 1024,
+    )
+    .map_err(backend_runtime_error)?;
+    let query = RepositoryQuery::list(query_root(context, &args.path)?, None, 1, limits)
+        .map_err(backend_runtime_error)?;
+    let result = context
+        .environment()
+        .query_repository(query, operation_context(context))
+        .await
+        .map_err(backend_runtime_error)?;
+    let mut listed = result
+        .matches()
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.path().file_name()?.to_string_lossy().into_owned();
+            (!name.starts_with('.')).then_some((name, entry))
+        })
+        .collect::<Vec<_>>();
+    listed.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let entries = listed
+        .iter()
+        .map(|(name, entry)| format!("{name}{}", if entry.is_directory() { "/" } else { "" }))
+        .collect::<Vec<_>>();
+    let stamp = generation_stamp_prefix(context);
+    let outcome = ToolOutcome::success_text(format!("{stamp}{}", entries.join("\n")))?;
+    if !want_value {
+        return Ok(outcome);
+    }
+    let mut path = args.path.display().to_string();
+    path.shrink_to_fit();
+    let count = bounded_value_count::<plakous_tools::ListedEntry>(
+        path.capacity(),
+        listed.iter().map(|(name, _)| name.len()),
+    );
+    let values = listed
+        .iter()
+        .take(count)
+        .map(|(name, entry)| plakous_tools::ListedEntry {
+            path: name.clone(),
+            kind: if entry.is_directory() {
+                plakous_tools::ListedEntryKind::Directory
+            } else {
+                plakous_tools::ListedEntryKind::File
+            },
+            size: entry.entry_size(),
+        })
+        .collect();
+    outcome.with_value(plakous_tools::ExecutionValue::Listing(
+        plakous_tools::ListingValue {
+            path,
+            entries: values,
+            entries_cut: (listed.len() - count) as u64,
+            incomplete: result.incomplete(),
+        },
+    ))
+}
+
 async fn execute_regex_search(
     context: &ToolContext,
     args: &SearchArgs,
@@ -791,6 +864,12 @@ impl ToolExecutor for SearchRepositoryTool {
                     .as_str(),
             );
             if args.list_directory.unwrap_or(false) {
+                // A runner's workspace, and every workspace of a wasm32
+                // host, is listed by its backend, never the host filesystem.
+                if context.environment().is_remote() || cfg!(target_arch = "wasm32") {
+                    return list_directory_on_backend(&context, &args, invocation.want_value())
+                        .await;
+                }
                 return execute_list_directory(&context, &args, invocation.want_value());
             }
             if args.use_regex.unwrap_or(false) {

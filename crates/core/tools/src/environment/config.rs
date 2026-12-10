@@ -1048,7 +1048,7 @@ impl ExecutionEnvironment {
         &self,
         candidate: &ExecutionEnvironmentDescriptor,
     ) -> Result<(), ExecutionEnvironmentError> {
-        if !self.is_remote() {
+        if !self.is_remote() || self.pins_runner_root() {
             return self.verify_descriptor(candidate);
         }
         let probe = self.runner_probe().ok_or_else(remote_root_unavailable)?;
@@ -1111,6 +1111,9 @@ impl ExecutionEnvironment {
     fn live_root_identity(
         &self,
     ) -> Result<HostFilesystemObjectIdentity, ExecutionEnvironmentError> {
+        if self.pins_runner_root() {
+            return Ok(self.descriptor.root_object);
+        }
         if self.is_remote() {
             use crate::WorkspaceProbe as _;
             return self
@@ -1124,6 +1127,14 @@ impl ExecutionEnvironment {
             return Ok(self.descriptor.root_object);
         }
         filesystem_object_identity(self.workspace.root())
+    }
+
+    /// A runner environment built from already-validated paths, with no
+    /// executor to wait on the runner's probe: its root identity is the pin.
+    fn pins_runner_root(&self) -> bool {
+        self.is_remote()
+            && self.runner_runtime.is_none()
+            && self.descriptor.root_object == super::runner::PINNED_RUNNER_ROOT
     }
 
     fn runner_probe(&self) -> Option<super::runner::RunnerWorkspaceProbe> {

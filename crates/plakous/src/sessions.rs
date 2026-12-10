@@ -298,6 +298,20 @@ impl SessionRuntimeBinding {
         self.builder = plakous_agent::internal::select_runner_services(self.builder, services);
         self
     }
+    /// Installs a wasm32 host's runner backend: this node's tools run on
+    /// that runner over the builder's workspace, whose root and cwd the
+    /// runner already validated as canonical. Each effect is awaited on the
+    /// agent's scoped runtime; no job events are followed off-turn.
+    #[cfg(target_arch = "wasm32")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_runner_backend(
+        mut self,
+        backend: Arc<plakous_tools::internal::runner::RunnerBackend>,
+    ) -> Self {
+        self.builder = plakous_agent::internal::select_runner_backend(self.builder, backend);
+        self
+    }
     /// Selects the host's home-local process transport, not a binding fact.
     #[doc(hidden)]
     #[must_use]

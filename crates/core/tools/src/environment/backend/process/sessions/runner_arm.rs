@@ -2,23 +2,37 @@
 //! operations run on another runner keeps this service for its job
 //! bookkeeping, and every process operation goes to one line's sessions on
 //! that runner (spec 01 §8.5). The local arm never reaches this module.
+//!
+//! Every effect is an async method that awaits the runner in place. A native
+//! synchronous caller waits for it on a thread of its own; a wasm32 host
+//! cannot block, so its callers await the async entries, it follows no job
+//! events in the background, and its background waits run on the agent's
+//! scoped runtime.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::JoinedProcessServiceInner;
 use super::{
     ExecutionBackendError, JoinedProcessCursorPollResult, JoinedProcessInputDisposition,
-    JoinedProcessOutputCursor, JoinedProcessPollResult, JoinedProcessServiceInner,
-    JoinedProcessSessionId, JoinedProcessSessions, JoinedProcessStartRequest, JoinedProcessStatus,
-    OperationContext, conflict_error, lock,
+    JoinedProcessOutputCursor, JoinedProcessPollResult, JoinedProcessSessionId,
+    JoinedProcessSessions, JoinedProcessStartRequest, JoinedProcessStatus, OperationContext,
+    conflict_error, lock,
 };
-use crate::environment::runner::{RunnerSessions, wait_on};
+#[cfg(target_arch = "wasm32")]
+use super::{ExecutionBackendErrorKind, backend_error};
+use crate::environment::runner::RunnerSessions;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::environment::runner::wait_on;
 use crate::internal::{ProcessQuietPollState, ProcessSessionProjectionState};
 use crate::{JobStatus, JobStopReason, JobView};
 
 #[cfg(feature = "test-support")]
 mod test_support;
+#[cfg(all(test, unix))]
+mod tests;
 #[cfg(not(feature = "test-support"))]
 mod test_support {
     pub(super) const fn acknowledged(_: &[u32]) {}
@@ -99,16 +113,53 @@ pub(in crate::environment::backend) struct RunnerArm {
     /// The runner's identity, named in what the arm reports of it.
     runner: String,
     sessions: Arc<RunnerSessions>,
+    /// The executor the link runs on: synchronous callers wait on it and
+    /// background waits run there.
+    #[cfg(not(target_arch = "wasm32"))]
     runtime: tokio::runtime::Handle,
     state: Mutex<ArmState>,
 }
 
 impl RunnerArm {
+    /// A synchronous caller's wait for one effect.
+    #[cfg(not(target_arch = "wasm32"))]
     fn wait<T: Send>(
         &self,
         effect: impl Future<Output = Result<T, ExecutionBackendError>> + Send,
     ) -> Result<T, ExecutionBackendError> {
         wait_on(&self.runtime, effect)?
+    }
+
+    /// A wasm32 host cannot block on the runner: a synchronous caller is
+    /// refused before anything is sent, and the async entries carry the
+    /// effect instead.
+    #[cfg(target_arch = "wasm32")]
+    #[expect(
+        clippy::unused_self,
+        reason = "keeps the native wait's signature for the shared callers"
+    )]
+    fn wait<T>(
+        &self,
+        effect: impl Future<Output = Result<T, ExecutionBackendError>>,
+    ) -> Result<T, ExecutionBackendError> {
+        drop(effect);
+        Err(backend_error(
+            ExecutionBackendErrorKind::Unsupported,
+            "this host awaits runner effects and cannot wait for one synchronously",
+        )
+        .with_proven_no_effect(true))
+    }
+
+    /// Runs background work beside the caller.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::unused_self, reason = "the scoped runtime is the agent's")
+    )]
+    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(self.runtime.spawn(task));
+        #[cfg(target_arch = "wasm32")]
+        spawn_scoped(task);
     }
 
     fn control() -> OperationContext {
@@ -152,10 +203,13 @@ impl JoinedProcessSessions {
     /// runner, over that runner's sessions of the environment's line, whose
     /// link runs on `runtime`. It reads the line's job events from the
     /// runner for as long as it lives.
+    ///
+    /// A wasm32 host has no runtime to name and follows no job events: it
+    /// reads the line's jobs with [`Self::refresh_runner_jobs_async`].
     pub(crate) fn runner(
         environment: &crate::ExecutionEnvironment,
         sessions: RunnerSessions,
-        runtime: &tokio::runtime::Handle,
+        #[cfg(not(target_arch = "wasm32"))] runtime: &tokio::runtime::Handle,
     ) -> Result<Self, ExecutionBackendError> {
         let service = Self::refusing(environment)?;
         let arm = Arc::new(RunnerArm {
@@ -164,23 +218,20 @@ impl JoinedProcessSessions {
                 .runner_id()
                 .map_or_else(String::new, |runner| runner.as_str().to_owned()),
             sessions: Arc::new(sessions),
+            #[cfg(not(target_arch = "wasm32"))]
             runtime: runtime.clone(),
             state: Mutex::default(),
         });
         let _ = service.inner.runner.set(Arc::clone(&arm));
-        let inner = Arc::downgrade(&service.inner);
-        runtime.spawn(watch_jobs(Arc::downgrade(&arm), inner));
+        #[cfg(not(target_arch = "wasm32"))]
+        runtime.spawn(watch_jobs(
+            Arc::downgrade(&arm),
+            Arc::downgrade(&service.inner),
+        ));
         Ok(service)
     }
 
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(clippy::unused_self, reason = "no runner arm exists on wasm32")
-    )]
     pub(super) fn runner_arm(&self) -> Option<&Arc<RunnerArm>> {
-        #[cfg(target_arch = "wasm32")]
-        return None;
-        #[cfg(not(target_arch = "wasm32"))]
         self.inner.runner.get()
     }
 
@@ -200,12 +251,155 @@ impl JoinedProcessSessions {
     ///
     /// The runner did not answer: a restore against what it does not know
     /// would report its jobs twice or not at all.
+    ///
+    /// A wasm32 host cannot wait here: the restore matches what the mirror
+    /// holds, and the host reads the jobs with
+    /// [`Self::refresh_runner_jobs_async`].
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::unnecessary_wraps, reason = "only the native read can fail")
+    )]
     pub(crate) fn refresh_runner_jobs(&self) -> Result<(), ExecutionBackendError> {
         if let Some(arm) = self.runner_arm() {
+            #[cfg(not(target_arch = "wasm32"))]
             arm.refresh()?;
             arm.on_jobs(self, &arm.sessions.cached_jobs());
         }
         Ok(())
+    }
+
+    /// Reads the line's jobs from the runner and, once the restore settled,
+    /// reports what changed, as one job event would. Nothing for a local
+    /// service. A host that follows no job events calls it to learn of jobs
+    /// that ended.
+    ///
+    /// # Errors
+    ///
+    /// The runner did not answer.
+    pub(crate) async fn refresh_runner_jobs_async(&self) -> Result<(), ExecutionBackendError> {
+        if let Some(arm) = self.runner_arm() {
+            arm.refresh_async().await?;
+            arm.on_jobs(self, &arm.sessions.cached_jobs());
+        }
+        Ok(())
+    }
+
+    /// [`Self::start_with_output_limit`], awaiting a runner in place. A
+    /// local service starts inline, as the synchronous call does.
+    pub(crate) async fn start_with_output_limit_async(
+        &self,
+        mut request: JoinedProcessStartRequest,
+        control: OperationContext,
+        max_output_bytes: usize,
+    ) -> Result<JoinedProcessSessionId, ExecutionBackendError> {
+        request.output_spool_threshold = Some(max_output_bytes);
+        match self.runner_arm() {
+            Some(arm) => arm.start_async(request, control).await,
+            None => self.start(request, control),
+        }
+    }
+
+    /// [`Self::write_stdin`], awaiting a runner in place.
+    pub(crate) async fn write_stdin_async(
+        &self,
+        id: JoinedProcessSessionId,
+        bytes: &[u8],
+        disposition: JoinedProcessInputDisposition,
+    ) -> Result<(), ExecutionBackendError> {
+        match self.arm_for(id) {
+            Some(arm) => arm.write_stdin_async(id, bytes, disposition).await,
+            None => self.write_stdin(id, bytes, disposition),
+        }
+    }
+
+    /// A tool call's [`Self::poll_tail`], awaiting a runner in place.
+    pub(crate) async fn poll_tail_async(
+        &self,
+        id: JoinedProcessSessionId,
+        max_bytes: usize,
+        max_records: usize,
+        observer: &OperationContext,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        match self.arm_for(id) {
+            Some(arm) => {
+                arm.poll_tail_async(id, max_bytes, max_records, Some(observer))
+                    .await
+            }
+            None => self.poll_tail(id, max_bytes, max_records, Some(observer)),
+        }
+    }
+
+    /// A tool call's [`Self::poll_from`], awaiting a runner in place.
+    pub(crate) async fn poll_from_async(
+        &self,
+        id: JoinedProcessSessionId,
+        cursor: JoinedProcessOutputCursor,
+        max_bytes: usize,
+        max_records: usize,
+        observer: &OperationContext,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        match self.arm_for(id) {
+            Some(arm) => {
+                arm.poll_from_async(id, cursor, max_bytes, max_records, Some(observer))
+                    .await
+            }
+            None => self.poll_from_observed(id, cursor, max_bytes, max_records, Some(observer)),
+        }
+    }
+
+    /// A tool call's [`Self::join`], awaiting a runner in place.
+    pub(crate) async fn join_async(
+        &self,
+        id: JoinedProcessSessionId,
+        observer: &OperationContext,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        match self.arm_for(id) {
+            Some(arm) => arm.join_async(id, Some(observer)).await,
+            None => self.join_observed(id, Some(observer)),
+        }
+    }
+
+    /// [`Self::stop_with_grace`], awaiting a runner in place.
+    pub(crate) async fn stop_with_grace_async(
+        &self,
+        id: JoinedProcessSessionId,
+        by: JobStopReason,
+        grace: Duration,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        match self.arm_for(id) {
+            Some(arm) => {
+                let stopped = arm.stop_with_grace_async(id, by, grace).await;
+                arm.report_async(self).await;
+                stopped
+            }
+            None => self.stop_with_grace(id, by, grace),
+        }
+    }
+
+    /// [`Self::terminate`], awaiting a runner in place.
+    pub(crate) async fn terminate_async(
+        &self,
+        id: JoinedProcessSessionId,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        match self.arm_for(id) {
+            Some(arm) => {
+                let stopped = arm.terminate_async(id).await;
+                arm.report_async(self).await;
+                stopped
+            }
+            None => self.terminate(id),
+        }
+    }
+
+    /// [`Self::promote`], awaiting a runner in place.
+    pub(crate) async fn promote_async(
+        &self,
+        id: JoinedProcessSessionId,
+    ) -> Result<(), ExecutionBackendError> {
+        match self.runner_arm() {
+            Some(arm) => arm.promote_async(self, id).await,
+            None => self.promote(id),
+        }
     }
 
     /// Lets the line's job events report once the restore is done. Nothing
@@ -219,6 +413,7 @@ impl JoinedProcessSessions {
 
 /// Follows the line's job events while the service lives, reopening the
 /// stream after a lost link.
+#[cfg(not(target_arch = "wasm32"))]
 async fn watch_jobs(arm: Weak<RunnerArm>, inner: Weak<JoinedProcessServiceInner>) {
     loop {
         let Some(sessions) = arm.upgrade().map(|arm| Arc::clone(&arm.sessions)) else {
@@ -237,7 +432,24 @@ async fn watch_jobs(arm: Weak<RunnerArm>, inner: Weak<JoinedProcessServiceInner>
         if inner.upgrade().is_none() {
             return;
         }
-        tokio::time::sleep(CHANGE_WAIT).await;
+        pause().await;
+    }
+}
+
+/// The pause before a background wait tries the runner again.
+async fn pause() {
+    #[cfg(not(target_arch = "wasm32"))]
+    tokio::time::sleep(CHANGE_WAIT).await;
+    #[cfg(target_arch = "wasm32")]
+    plakous_model::local_runtime::sleep(CHANGE_WAIT).await;
+}
+
+/// Runs `task` on the agent's scoped runtime. Outside an agent's scope there
+/// is nowhere to run it, and it is dropped before it sends anything.
+#[cfg(target_arch = "wasm32")]
+fn spawn_scoped(task: impl Future<Output = ()> + Send + 'static) {
+    if plakous_model::local_runtime::clock().is_some() {
+        drop(plakous_model::local_runtime::current().spawn(Box::pin(task)));
     }
 }
 
@@ -296,7 +508,11 @@ impl RunnerArm {
     /// Reads the line's jobs from the runner into the mirror, reporting
     /// nothing. A failed read leaves the mirror as the job events left it.
     pub(super) fn refresh(&self) -> Result<(), ExecutionBackendError> {
-        self.wait(self.sessions.jobs()).map(drop).map_err(|error| {
+        self.wait(self.refresh_async())
+    }
+
+    async fn refresh_async(&self) -> Result<(), ExecutionBackendError> {
+        self.sessions.jobs().await.map(drop).map_err(|error| {
             ExecutionBackendError::new(
                 error.kind(),
                 format!(
@@ -325,6 +541,14 @@ impl RunnerArm {
         }
         // A failed read leaves the stop's terminals to the next job event.
         let _ = self.refresh();
+        self.on_jobs(service, &self.sessions.cached_jobs());
+    }
+
+    async fn report_async(&self, service: &JoinedProcessSessions) {
+        if !lock(&self.state).settled {
+            return;
+        }
+        let _ = self.refresh_async().await;
         self.on_jobs(service, &self.sessions.cached_jobs());
     }
 
@@ -388,7 +612,7 @@ impl RunnerArm {
         }
         let sessions = Arc::clone(&self.sessions);
         let numbers = numbers.to_vec();
-        self.runtime.spawn(async move {
+        self.spawn(async move {
             for chunk in numbers.chunks(128) {
                 if sessions.acknowledge_jobs(chunk.to_vec()).await.is_ok() {
                     test_support::acknowledged(chunk);
@@ -457,7 +681,15 @@ impl RunnerArm {
         request: JoinedProcessStartRequest,
         control: OperationContext,
     ) -> Result<JoinedProcessSessionId, ExecutionBackendError> {
-        let id = self.wait(self.sessions.start(request, control))?;
+        self.wait(self.start_async(request, control))
+    }
+
+    async fn start_async(
+        &self,
+        request: JoinedProcessStartRequest,
+        control: OperationContext,
+    ) -> Result<JoinedProcessSessionId, ExecutionBackendError> {
+        let id = self.sessions.start(request, control).await?;
         lock(&self.state)
             .sessions
             .entry(id)
@@ -472,10 +704,18 @@ impl RunnerArm {
         bytes: &[u8],
         disposition: JoinedProcessInputDisposition,
     ) -> Result<(), ExecutionBackendError> {
-        self.wait(
-            self.sessions
-                .write_stdin(id, bytes, disposition, Self::control()),
-        )
+        self.wait(self.write_stdin_async(id, bytes, disposition))
+    }
+
+    async fn write_stdin_async(
+        &self,
+        id: JoinedProcessSessionId,
+        bytes: &[u8],
+        disposition: JoinedProcessInputDisposition,
+    ) -> Result<(), ExecutionBackendError> {
+        self.sessions
+            .write_stdin(id, bytes, disposition, Self::control())
+            .await
     }
 
     pub(super) fn poll_from(
@@ -486,14 +726,28 @@ impl RunnerArm {
         max_records: usize,
         observer: Option<&OperationContext>,
     ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
-        let result = self.wait(self.sessions.poll_from(
-            id,
-            cursor,
-            max_bytes,
-            max_records,
-            Duration::ZERO,
-            Self::observing(observer),
-        ))?;
+        self.wait(self.poll_from_async(id, cursor, max_bytes, max_records, observer))
+    }
+
+    async fn poll_from_async(
+        &self,
+        id: JoinedProcessSessionId,
+        cursor: JoinedProcessOutputCursor,
+        max_bytes: usize,
+        max_records: usize,
+        observer: Option<&OperationContext>,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        let result = self
+            .sessions
+            .poll_from(
+                id,
+                cursor,
+                max_bytes,
+                max_records,
+                Duration::ZERO,
+                Self::observing(observer),
+            )
+            .await?;
         self.update(id, result.status());
         Ok(result)
     }
@@ -541,6 +795,23 @@ impl RunnerArm {
         )
     }
 
+    async fn poll_tail_async(
+        &self,
+        id: JoinedProcessSessionId,
+        max_bytes: usize,
+        max_records: usize,
+        observer: Option<&OperationContext>,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        self.poll_from_async(
+            id,
+            JoinedProcessOutputCursor::new(0),
+            max_bytes,
+            max_records,
+            observer,
+        )
+        .await
+    }
+
     pub(super) fn projection_state(
         &self,
         id: JoinedProcessSessionId,
@@ -566,8 +837,7 @@ impl RunnerArm {
         let receiver = session.changes.subscribe();
         if !session.watching {
             session.watching = true;
-            let arm = Arc::downgrade(self);
-            self.runtime.spawn(watch_session(arm, id));
+            self.spawn(watch_session(Arc::downgrade(self), id));
         }
         receiver
     }
@@ -615,7 +885,16 @@ impl RunnerArm {
         by: JobStopReason,
         grace: Duration,
     ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
-        let status = self.wait(self.sessions.stop_with_grace(id, by, grace))?;
+        self.wait(self.stop_with_grace_async(id, by, grace))
+    }
+
+    async fn stop_with_grace_async(
+        &self,
+        id: JoinedProcessSessionId,
+        by: JobStopReason,
+        grace: Duration,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        let status = self.sessions.stop_with_grace(id, by, grace).await?;
         self.update(id, status);
         Ok(status)
     }
@@ -624,7 +903,15 @@ impl RunnerArm {
         &self,
         id: JoinedProcessSessionId,
     ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
-        self.stop_with_grace(id, JobStopReason::Model, STOP_GRACE)
+        self.wait(self.terminate_async(id))
+    }
+
+    async fn terminate_async(
+        &self,
+        id: JoinedProcessSessionId,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        self.stop_with_grace_async(id, JobStopReason::Model, STOP_GRACE)
+            .await
     }
 
     pub(super) fn join(
@@ -632,7 +919,17 @@ impl RunnerArm {
         id: JoinedProcessSessionId,
         observer: Option<&OperationContext>,
     ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
-        let polled = self.poll_from(id, JoinedProcessOutputCursor::new(0), 1, 1, observer)?;
+        self.wait(self.join_async(id, observer))
+    }
+
+    async fn join_async(
+        &self,
+        id: JoinedProcessSessionId,
+        observer: Option<&OperationContext>,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        let polled = self
+            .poll_from_async(id, JoinedProcessOutputCursor::new(0), 1, 1, observer)
+            .await?;
         if !polled.status().is_terminal() {
             return Err(conflict_error("process is still running"));
         }
@@ -644,11 +941,19 @@ impl RunnerArm {
         service: &JoinedProcessSessions,
         id: JoinedProcessSessionId,
     ) -> Result<(), ExecutionBackendError> {
-        self.wait(self.sessions.promote(id))?;
+        self.wait(self.promote_async(service, id))
+    }
+
+    async fn promote_async(
+        &self,
+        service: &JoinedProcessSessions,
+        id: JoinedProcessSessionId,
+    ) -> Result<(), ExecutionBackendError> {
+        self.sessions.promote(id).await?;
         if let Some(session) = lock(&self.state).sessions.get_mut(&id) {
             session.promoted = true;
         }
-        let jobs = self.wait(self.sessions.jobs())?;
+        let jobs = self.sessions.jobs().await?;
         // A turn may finish and release before the watch delivers this job.
         self.on_jobs(service, &jobs);
         Ok(())
@@ -712,7 +1017,7 @@ async fn watch_session(arm: Weak<RunnerArm>, id: JoinedProcessSessionId) {
             return;
         };
         let Ok(polled) = polled else {
-            tokio::time::sleep(CHANGE_WAIT).await;
+            pause().await;
             continue;
         };
         let advanced = polled.next_cursor().get() != cursor;

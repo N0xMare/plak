@@ -312,15 +312,23 @@ async fn promote_job(
     sessions: &JoinedProcessSessions,
     id: JoinedProcessSessionId,
 ) -> Result<Result<(), plakous_tools::ExecutionBackendError>, ToolRuntimeError> {
-    let reserving = sessions.clone();
-    let reservation =
-        process_backend(move || Ok(plakous_tools::internal::reserve_job_output(&reserving, id)))
-            .await?;
-    Ok(plakous_tools::internal::promote_reserved(
-        sessions,
-        id,
-        reservation,
-    ))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let reserving = sessions.clone();
+        let reservation = process_backend(move || {
+            Ok(plakous_tools::internal::reserve_job_output(&reserving, id))
+        })
+        .await?;
+        Ok(plakous_tools::internal::promote_reserved(
+            sessions,
+            id,
+            reservation,
+        ))
+    }
+    // A wasm32 host's only service is a runner's, which reserves no output
+    // file: the runner promotes, awaited in place.
+    #[cfg(target_arch = "wasm32")]
+    Ok(super::ops::promote(sessions, id).await)
 }
 
 /// What follows a refused promotion.
@@ -350,14 +358,8 @@ async fn after_refused_promotion(
     {
         return Ok(AfterRefusal::Stands);
     }
-    let backend = sessions.clone();
-    let observer = control.clone();
     Ok(
-        match process_backend(move || {
-            plakous_tools::internal::observe_process_tail(&backend, id, 1, 1, &observer)
-        })
-        .await
-        {
+        match super::ops::observe_tail(sessions, id, 1, 1, control).await {
             Ok(tail) if tail.status().is_terminal() => AfterRefusal::Ended,
             Ok(_) => AfterRefusal::Retry,
             Err(_) => AfterRefusal::Stands,
@@ -365,6 +367,7 @@ async fn after_refused_promotion(
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn process_backend<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, plakous_tools::ExecutionBackendError> + Send + 'static,
 ) -> Result<T, ToolRuntimeError> {
@@ -383,7 +386,7 @@ pub(crate) async fn process_backend<T: Send + 'static>(
 pub(crate) async fn await_process_change(
     changes: &mut tokio::sync::watch::Receiver<u64>,
     preempt: &mut tokio::sync::watch::Receiver<plakous_tools::ToolPreempt>,
-    deadline: tokio::time::Instant,
+    deadline: super::ops::Instant,
     control: &OperationContext,
 ) {
     // Some callers deliberately have no preempt sender. A closed watch must
@@ -393,7 +396,7 @@ pub(crate) async fn await_process_change(
         _ = changes.changed() => {}
         _ = preempt.changed(), if preempt_open => {}
         () = control.cancellation().cancelled() => {}
-        () = tokio::time::sleep_until(deadline) => {}
+        () = super::ops::sleep_until(deadline) => {}
     }
 }
 
@@ -482,7 +485,6 @@ impl ProcessSessionTools {
             .joined_process_sessions()
             .map_err(backend_runtime_error)?;
         let observation_control = control.clone();
-        let start_sessions = sessions.clone();
         let max_bytes = args
             .max_output_tokens
             .and_then(non_negative_f64_to_u64)
@@ -490,15 +492,7 @@ impl ProcessSessionTools {
             .and_then(|bytes| usize::try_from(bytes).ok())
             .unwrap_or(PROCESS_OBSERVATION_BYTES)
             .clamp(1, PROCESS_OBSERVATION_BYTES);
-        let id = process_backend(move || {
-            plakous_tools::internal::start_process_with_output_limit(
-                &start_sessions,
-                request,
-                control,
-                max_bytes,
-            )
-        })
-        .await?;
+        let id = super::ops::start(&sessions, request, control, max_bytes).await?;
         let mut guard = StartedProcessGuard::new(sessions.clone(), id);
         let handle = u64::from(JoinedProcessSessions::job_number(id));
         Self::session(environment, handle)?
@@ -527,12 +521,12 @@ impl ProcessSessionTools {
                 .as_ref()
                 .is_ok_and(|result| result.projection.session_id.is_some())
             {
-                let mut promotion = plakous_tools::internal::promote(&sessions, id);
+                let mut promotion = super::ops::promote(&sessions, id).await;
                 if let Err(failure) = &promotion
                     && after_refused_promotion(&sessions, id, &observation_control, failure).await?
                         == AfterRefusal::Retry
                 {
-                    promotion = plakous_tools::internal::promote(&sessions, id);
+                    promotion = super::ops::promote(&sessions, id).await;
                 }
                 promotion.map_err(backend_runtime_error)?;
                 if let Ok(result) = &mut result {
@@ -559,16 +553,12 @@ impl ProcessSessionTools {
         let args: CodexWriteArgs = serde_json::from_str(raw).map_err(projection_arguments)?;
         let session = Self::session(environment, args.session_id)?;
         if let Some(chars) = args.chars.as_deref().filter(|chars| !chars.is_empty()) {
-            let backend = session.sessions.clone();
-            let id = session.id;
-            let chars = chars.to_owned();
-            process_backend(move || {
-                backend.write_stdin(
-                    id,
-                    chars.as_bytes(),
-                    JoinedProcessInputDisposition::KeepOpen,
-                )
-            })
+            super::ops::write_stdin(
+                &session.sessions,
+                session.id,
+                chars.as_bytes().to_vec(),
+                JoinedProcessInputDisposition::KeepOpen,
+            )
             .await?;
         }
         let cursor = *lock_process_cursor(&session.cursor);
@@ -676,16 +666,12 @@ impl ProcessSessionTools {
             .joined_process_sessions()
             .map_err(backend_runtime_error)?;
         let observation_control = control.clone();
-        let start_sessions = sessions.clone();
-        let id = process_backend(move || {
-            plakous_tools::internal::start_process_with_output_limit(
-                &start_sessions,
-                request,
-                control
-                    .with_preempt(tokio::sync::watch::channel(plakous_tools::ToolPreempt::None).1),
-                max_output_bytes,
-            )
-        })
+        let id = super::ops::start(
+            &sessions,
+            request,
+            control.with_preempt(tokio::sync::watch::channel(plakous_tools::ToolPreempt::None).1),
+            max_output_bytes,
+        )
         .await?;
         let mut guard = StartedProcessGuard::new(sessions.clone(), id);
         let handle = u64::from(JoinedProcessSessions::job_number(id));
@@ -695,7 +681,7 @@ impl ProcessSessionTools {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .completion_notices = self.config.completion_notices;
         let result = async {
-            let observed_at = tokio::time::Instant::now();
+            let observed_at = super::ops::Instant::now();
             let mut result = Self::observe_summarized(
                 environment,
                 handle,
@@ -865,12 +851,13 @@ impl ProcessSessionTools {
         if !request.input.is_empty()
             || matches!(request.disposition, CanonicalProcessInputDisposition::Close)
         {
-            let sessions = session.sessions.clone();
-            let id = session.id;
-            let input = request.input.clone();
-            let disposition = request.disposition.into();
-            process_backend(move || sessions.write_stdin(id, input.as_bytes(), disposition))
-                .await?;
+            super::ops::write_stdin(
+                &session.sessions,
+                session.id,
+                request.input.clone().into_bytes(),
+                request.disposition.into(),
+            )
+            .await?;
         }
         // Reference `write_stdin` answers with the output that follows the
         // write, so the model does not need a second call to see it.
@@ -995,8 +982,7 @@ impl ProcessSessionTools {
         let cursor = lock_process_cursor(&session.cursor).get();
         let sessions = session.sessions.clone();
         let id = session.id;
-        let status =
-            process_backend(move || sessions.stop(id, plakous_tools::JobStopReason::Model)).await?;
+        let status = super::ops::stop(&sessions, id).await?;
         Ok(ProcessExecutionResult {
             skipped: 0,
             projection: ProcessProjectionResult {
@@ -1051,7 +1037,7 @@ impl ProcessSessionTools {
             .job_terminal_changes();
         let mut preempt = control.preempt().clone();
         let deadline =
-            tokio::time::Instant::now() + std::time::Duration::from_millis(request.yield_time_ms);
+            super::ops::Instant::now() + std::time::Duration::from_millis(request.yield_time_ms);
         loop {
             changes.borrow_and_update();
             if sessions.iter().any(|(_, session)| {
@@ -1091,7 +1077,7 @@ impl ProcessSessionTools {
                 None => sessions.iter().all(terminal),
             };
             if settled
-                || tokio::time::Instant::now() >= deadline
+                || super::ops::Instant::now() >= deadline
                 || matches!(
                     *control.preempt().borrow(),
                     plakous_tools::ToolPreempt::Steer | plakous_tools::ToolPreempt::Notice(_)
@@ -1119,19 +1105,14 @@ impl ProcessSessionTools {
                 tasks.push(task);
                 continue;
             };
-            let backend = session.sessions.clone();
             let id = session.id;
-            let max_records = request.max_output_records;
-            let observer = control.clone();
-            let poll = process_backend(move || {
-                plakous_tools::internal::observe_process_tail(
-                    &backend,
-                    id,
-                    page_budget,
-                    max_records,
-                    &observer,
-                )
-            })
+            let poll = super::ops::observe_tail(
+                &session.sessions,
+                id,
+                page_budget,
+                request.max_output_records,
+                control,
+            )
             .await?;
             let status = poll.status();
             if status.is_terminal() || !poll.records().is_empty() {
@@ -1150,12 +1131,7 @@ impl ProcessSessionTools {
             page.push(&String::from_utf8_lossy(&bytes));
             if status.is_terminal() {
                 if session.sessions.active_session_ids().contains(&session.id) {
-                    let backend = session.sessions.clone();
-                    let observer = control.clone();
-                    process_backend(move || {
-                        plakous_tools::internal::join_observed_process(&backend, id, &observer)
-                    })
-                    .await?;
+                    super::ops::join(&session.sessions, id, control).await?;
                 }
                 session
                     .quiet_polls

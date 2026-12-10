@@ -954,6 +954,73 @@ pub fn runner_environment(
     Ok(environment)
 }
 
+/// The root object identity a [`runner_environment_validated`] environment
+/// pins: a host that cannot wait on the runner's probe checks the paths, not
+/// the root's filesystem object.
+pub(in crate::environment) const PINNED_RUNNER_ROOT: crate::HostFilesystemObjectIdentity =
+    crate::HostFilesystemObjectIdentity {
+        device: 0,
+        inode: 0,
+    };
+
+/// An environment whose operations run through `backend`, over a workspace
+/// `root` and `cwd` the runner already validated as canonical, for a host
+/// that cannot block on the runner, such as a wasm32 Worker. Nothing is sent
+/// to construct it: the paths are checked only lexically, and the runner
+/// checks both against its own canonical workspace on every enveloped
+/// request. Its descriptor pins the root's object identity, so live checks
+/// compare the paths. Its process sessions are the line's sessions on the
+/// runner, awaited in place.
+///
+/// # Errors
+///
+/// Refuses a relative root, a cwd outside the root or with `..`, and paths
+/// that are not UTF-8.
+pub fn runner_environment_validated(
+    scope: ExecutionEnvironmentScope,
+    root: impl AsRef<Path>,
+    cwd: impl AsRef<Path>,
+    config: ExecutionEnvironmentConfig,
+    backend: Arc<RunnerBackend>,
+) -> Result<ExecutionEnvironment, ExecutionEnvironmentError> {
+    /// The runner's own answer, already in hand: each path is canonical.
+    struct Validated;
+    impl crate::WorkspaceProbe for Validated {
+        fn canonicalize(
+            &self,
+            path: &Path,
+        ) -> Result<Option<std::path::PathBuf>, crate::ProbeError> {
+            Ok(path.is_absolute().then(|| path.to_path_buf()))
+        }
+        fn is_file(&self, _path: &Path) -> Result<bool, crate::ProbeError> {
+            Err(crate::ProbeError::Unavailable)
+        }
+        fn tree_bytes(&self, _path: &Path) -> Result<Option<u64>, crate::ProbeError> {
+            Err(crate::ProbeError::Unavailable)
+        }
+    }
+    let (root, cwd) = (root.as_ref(), cwd.as_ref());
+    if [root, cwd].iter().any(|path| {
+        path.components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    }) {
+        return Err(workspace_refusal());
+    }
+    let workspace = crate::WorkspacePolicy::on_runner(root, cwd, &Validated)
+        .map_err(|_| workspace_refusal())?;
+    let link = backend.link();
+    let backend: Arc<dyn ExecutionBackend> = backend;
+    let mut environment = ExecutionEnvironment::from_workspace_backend_and_identity(
+        scope,
+        workspace,
+        config,
+        backend,
+        Some(PINNED_RUNNER_ROOT),
+    )?;
+    environment.runner_link = Some(link);
+    Ok(environment)
+}
+
 impl ExecutionEnvironment {
     /// Notifies runner transport only after the owning driver operation's
     /// terminal checkpoint is committed. Direct local execution needs no hook.
@@ -1112,6 +1179,7 @@ pub fn check_workspace(
 
 /// Waits for `effect` on a thread of its own, so a synchronous caller on
 /// any thread, async worker or not, gets the runner's answer.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn wait_on<T: Send>(
     runtime: &tokio::runtime::Handle,
     effect: impl Future<Output = T> + Send,
@@ -1123,21 +1191,26 @@ pub(crate) fn wait_on<T: Send>(
 /// `environment`'s process-session service on its runner, whose link runs
 /// on `runtime`, adopted as the environment's service, its job events
 /// reporting at once: a session on another runner without a durable restore.
+/// A wasm32 host names no runtime.
 ///
 /// # Errors
 ///
 /// The service could not be allocated.
 pub fn adopt_runner_process_sessions(
     environment: &ExecutionEnvironment,
-    runtime: &tokio::runtime::Handle,
+    #[cfg(not(target_arch = "wasm32"))] runtime: &tokio::runtime::Handle,
 ) -> Result<crate::JoinedProcessSessions, ExecutionBackendError> {
-    let sessions = environment.runner_process_sessions(runtime)?;
+    let sessions = environment.runner_process_sessions(
+        #[cfg(not(target_arch = "wasm32"))]
+        runtime,
+    )?;
     sessions.settle_runner_jobs();
     environment.adopt_joined_process_sessions(&sessions);
     Ok(sessions)
 }
 
 /// The error of a runner effect whose waiting thread failed: it may have run.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn waiter_failed() -> ExecutionBackendError {
     ExecutionBackendError::new(
         ExecutionBackendErrorKind::RecoveryRequired,

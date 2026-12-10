@@ -18,10 +18,9 @@ use super::{
     ToolRuntimeErrorKind, Utf8TextContractV1, append_output_file, await_process_change,
     backend_runtime_error, canonical_process_input_schema, classify_process_outcome,
     deserialize_semantic_u64, drain_process_utf8_bounded, execute_process_await, json,
-    lock_pending_process_utf8, lock_process_cursor, operation_context, process_backend,
-    process_observation_labels, process_session_active, process_session_joined,
-    process_status_label, projection_arguments, raised_stop_result, status_exit_code,
-    validate_canonical_poll_shape,
+    lock_pending_process_utf8, lock_process_cursor, operation_context, process_observation_labels,
+    process_session_active, process_session_joined, process_status_label, projection_arguments,
+    raised_stop_result, status_exit_code, validate_canonical_poll_shape,
 };
 
 pub(crate) struct ProcessExecutionResult {
@@ -273,9 +272,7 @@ impl StartedProcessGuard {
         if keep {
             return Ok(());
         }
-        let sessions = self.sessions.clone();
-        let id = self.session_id;
-        process_backend(move || sessions.terminate(id)).await?;
+        super::ops::terminate(&self.sessions, self.session_id).await?;
         Ok(())
     }
 }
@@ -283,14 +280,8 @@ impl StartedProcessGuard {
 impl Drop for StartedProcessGuard {
     fn drop(&mut self) {
         if self.armed {
-            let sessions = self.sessions.clone();
-            let id = self.session_id;
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                // Cancellation can drop the future before its explicit cleanup.
-                runtime.spawn_blocking(move || sessions.terminate(id));
-            } else {
-                let _ = sessions.terminate(id);
-            }
+            // Cancellation can drop the future before its explicit cleanup.
+            super::ops::terminate_detached(self.sessions.clone(), self.session_id);
         }
     }
 }
@@ -920,7 +911,7 @@ impl ProcessSessionTools {
         };
         terminals.borrow_and_update();
         let mut other_terminal = false;
-        let mut deadline = tokio::time::Instant::now()
+        let mut deadline = super::ops::Instant::now()
             .checked_add(std::time::Duration::from_millis(yield_time_ms))
             .ok_or_else(|| {
                 ToolRuntimeError::new(
@@ -944,7 +935,7 @@ impl ProcessSessionTools {
             changes.borrow_and_update();
             let remaining = u64::try_from(
                 deadline
-                    .saturating_duration_since(tokio::time::Instant::now())
+                    .saturating_duration_since(super::ops::Instant::now())
                     .as_millis(),
             )
             .unwrap_or(u64::MAX);
@@ -962,7 +953,9 @@ impl ProcessSessionTools {
             .await?;
             if let Some(gate) = &placement {
                 let elapsed = gate.held_elapsed();
-                deadline += elapsed.saturating_sub(excluded);
+                if let Some(later) = deadline.checked_add(elapsed.saturating_sub(excluded)) {
+                    deadline = later;
+                }
                 excluded = elapsed;
             }
             page.skip(result.skipped);
@@ -971,7 +964,7 @@ impl ProcessSessionTools {
             // backlog (bounded by the session window) before returning.
             let full = result.projection.output.len() + 4 >= PROCESS_OBSERVATION_BYTES;
             page.push(&result.projection.output);
-            if tokio::time::Instant::now() >= deadline {
+            if super::ops::Instant::now() >= deadline {
                 drained_after_deadline += 1;
             }
             if result.joined
@@ -983,7 +976,7 @@ impl ProcessSessionTools {
                     && !full)
                 || (repeat && (other_terminal || another_job_terminal()))
                 || wait.preempted(*control.preempt().borrow())
-                || (tokio::time::Instant::now() >= deadline
+                || (super::ops::Instant::now() >= deadline
                     && (!full || drained_after_deadline > MAX_DRAIN_READS))
             {
                 let truncated = page.omitted != 0;
@@ -1006,7 +999,7 @@ impl ProcessSessionTools {
                     wait,
                     ObservationWait::Output | ObservationWait::ExitOrOutput
                 ) {
-                    if tokio::time::Instant::now() >= deadline
+                    if super::ops::Instant::now() >= deadline
                         || other_terminal
                         || another_job_terminal()
                     {
@@ -1065,7 +1058,7 @@ impl ProcessSessionTools {
             plakous_tools::internal::process_session_changes(&session.sessions, session.id)
                 .map_err(backend_runtime_error)?;
         let mut preempt = control.preempt().clone();
-        let mut deadline = tokio::time::Instant::now()
+        let mut deadline = super::ops::Instant::now()
             .checked_add(std::time::Duration::from_millis(yield_time_ms))
             .ok_or_else(|| {
                 ToolRuntimeError::new(
@@ -1085,23 +1078,21 @@ impl ProcessSessionTools {
             changes.borrow_and_update();
             let remaining = max_bytes.saturating_sub(output.len());
             debug_assert_ne!(remaining, 0);
-            let backend = session.sessions.clone();
             let id = session.id;
-            let observer = control.clone();
-            let poll = process_backend(move || {
-                plakous_tools::internal::observe_process_from(
-                    &backend,
-                    id,
-                    cursor,
-                    remaining,
-                    max_records,
-                    &observer,
-                )
-            })
+            let poll = super::ops::observe_from(
+                &session.sessions,
+                id,
+                cursor,
+                remaining,
+                max_records,
+                control,
+            )
             .await?;
             if let Some(gate) = &placement {
                 let elapsed = gate.held_elapsed();
-                deadline += elapsed.saturating_sub(excluded);
+                if let Some(later) = deadline.checked_add(elapsed.saturating_sub(excluded)) {
+                    deadline = later;
+                }
                 excluded = elapsed;
             }
             let backend_terminal = poll.status().is_terminal() && !poll.more_output();
@@ -1138,12 +1129,7 @@ impl ProcessSessionTools {
                 }
             }
             if may_join && terminal {
-                let backend = session.sessions.clone();
-                let observer = control.clone();
-                let status = process_backend(move || {
-                    plakous_tools::internal::join_observed_process(&backend, id, &observer)
-                })
-                .await?;
+                let status = super::ops::join(&session.sessions, id, control).await?;
                 session
                     .quiet_polls
                     .lock()
@@ -1175,7 +1161,7 @@ impl ProcessSessionTools {
                 || output.len() == max_bytes
                 || buffered_without_text_progress
                 || !may_join
-                || (!poll.status().is_terminal() && tokio::time::Instant::now() >= deadline)
+                || (!poll.status().is_terminal() && super::ops::Instant::now() >= deadline)
             {
                 let mut active = active_process_result(session, handle, output, cursor);
                 active.skipped = skipped;
