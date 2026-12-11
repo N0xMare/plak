@@ -268,13 +268,32 @@ impl RunnerHost for RelayHost {
 
 /// Authenticated bytes held for the link reader.
 const INBOX_BYTES: usize = 4 * 1024 * 1024;
+/// Plaintext held before it is sealed. A request waits until nothing is
+/// unsent ([`RunnerChannel::writable`]), so this is one maximal runner frame
+/// and its header, plus room for the small frames sent without waiting
+/// (acknowledgements, cancels and preempts). More fails the channel.
+const UNSENT_BYTES: usize = plakous::runner::protocol::frame::MAX_FRAME_BYTES + 5 + UNWAITED_BYTES;
+/// Room for frames sent beside a queued request without waiting.
+const UNWAITED_BYTES: usize = 256 * 1024;
+/// Plaintext sealed at a time, as the leg's queue drains.
+const SEAL_BYTES: usize = 64 * 1024;
+/// Leg queue room one sealed slice needs: TLS adds a header and tag to each
+/// record.
+const SEALED_BYTES: usize = SEAL_BYTES + SEAL_BYTES / 64 + 1024;
 
 struct State {
     leg: Leg,
     carrier: Carrier,
     inbox: VecDeque<Vec<u8>>,
+    /// Plaintext not yet sealed, oldest first; `sealed` bytes of the first
+    /// are already sealed.
+    unsent: VecDeque<Vec<u8>>,
+    sealed: usize,
+    unsent_bytes: usize,
     closed: bool,
     waker: Option<Waker>,
+    /// Requests waiting for the unsent queue to empty.
+    writers: Vec<Waker>,
 }
 
 type Listeners = (Closure<dyn FnMut(JsValue)>, Closure<dyn FnMut()>);
@@ -293,8 +312,12 @@ impl Channel {
             leg: Leg::default(),
             carrier,
             inbox: VecDeque::new(),
+            unsent: VecDeque::new(),
+            sealed: 0,
+            unsent_bytes: 0,
             closed: false,
             waker: None,
+            writers: Vec::new(),
         }));
         let (on_socket, on_state) = (Rc::clone(&socket), Rc::clone(&state));
         let message = Closure::<dyn FnMut(JsValue)>::new(move |value: JsValue| {
@@ -313,6 +336,7 @@ impl Channel {
             if let Some(waker) = state.waker.take() {
                 waker.wake();
             }
+            state.writers.drain(..).for_each(Waker::wake);
         });
         socket.listen(&message, &closed);
         Rc::new(Self {
@@ -354,16 +378,42 @@ fn receive(state: &mut State, value: &JsValue) -> Result<(), HostError> {
     Ok(())
 }
 
-/// Moves sealed bytes onto the leg and sends what the window admits.
+/// Moves what the carrier wrote onto the leg, then seals unsent plaintext a
+/// slice at a time while the leg's queue has room for it, so a frame of any
+/// admitted size leaves as the relay window drains.
+fn seal(state: &mut State) -> Result<(), HostError> {
+    loop {
+        let outgoing = state.carrier.take_outgoing();
+        if !outgoing.is_empty() {
+            state.leg.send(&outgoing)?;
+        }
+        if state.unsent.is_empty() {
+            state.writers.drain(..).for_each(Waker::wake);
+            return Ok(());
+        }
+        if !state.carrier.established() || state.leg.room() < SEALED_BYTES {
+            return Ok(());
+        }
+        let Some(front) = state.unsent.front() else {
+            return Ok(());
+        };
+        let end = front.len().min(state.sealed + SEAL_BYTES);
+        state.carrier.send(&front[state.sealed..end])?;
+        state.unsent_bytes -= end - state.sealed;
+        if end == front.len() {
+            state.unsent.pop_front();
+            state.sealed = 0;
+        } else {
+            state.sealed = end;
+        }
+    }
+}
+
+/// Seals what the leg has room for and sends what the window admits.
 fn flush(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
     let messages = {
         let mut guard = state.borrow_mut();
-        let outgoing = guard.carrier.take_outgoing();
-        if outgoing.is_empty() || guard.leg.send(&outgoing).is_ok() {
-            Some(guard.leg.drain())
-        } else {
-            None
-        }
+        seal(&mut guard).is_ok().then(|| guard.leg.drain())
     };
     let Some(messages) = messages else {
         fail(socket, state);
@@ -382,6 +432,9 @@ fn fail(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
         let mut state = state.borrow_mut();
         state.closed = true;
         state.inbox.clear();
+        state.unsent.clear();
+        state.unsent_bytes = 0;
+        state.writers.drain(..).for_each(Waker::wake);
         state.waker.take()
     };
     socket.close();
@@ -392,22 +445,44 @@ fn fail(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
 
 impl RunnerChannel for Channel {
     fn send(&self, bytes: Vec<u8>) -> Result<(), HostError> {
-        let sealed = {
+        let admitted = {
             let mut state = self.state.borrow_mut();
             if state.closed {
                 return Err("runner channel closed".into());
             }
-            state.carrier.send(&bytes)
+            let admitted = state.unsent_bytes + bytes.len() <= UNSENT_BYTES;
+            if admitted && !bytes.is_empty() {
+                state.unsent_bytes += bytes.len();
+                state.unsent.push_back(bytes);
+            }
+            admitted
         };
-        if let Err(error) = sealed {
+        if !admitted {
             fail(&self.socket, &self.state);
-            return Err(error.into());
+            return Err("runner channel send queue exceeds its bound".into());
         }
         flush(&self.socket, &self.state);
         if self.state.borrow().closed {
             return Err("runner channel failed".into());
         }
         Ok(())
+    }
+
+    fn writable(&self) -> LocalFuture<'_, ()> {
+        Box::pin(std::future::poll_fn(move |context| {
+            let mut state = self.state.borrow_mut();
+            if state.closed || state.unsent.is_empty() {
+                return Poll::Ready(());
+            }
+            if !state
+                .writers
+                .iter()
+                .any(|writer| writer.will_wake(context.waker()))
+            {
+                state.writers.push(context.waker().clone());
+            }
+            Poll::Pending
+        }))
     }
 
     fn recv(&self) -> LocalFuture<'_, Option<Vec<u8>>> {

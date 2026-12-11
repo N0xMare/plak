@@ -85,6 +85,9 @@ keys=$(workerd test "$runner/keys.capnp" "config:keys:keys" 2>&1 | sed -n 's/^RU
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/runner.capnp" "$keys"
 "${PLAK_WASM_NODE:-node}" "$runner/runner-config.mjs" "$runner/vcs.capnp" "$keys"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:runner"
+# image_gen's 3 MB PNG written through the real relay, also across a reset after it was sent.
+rm -rf "$runner/durable" && mkdir "$runner/durable"
+workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:images"
 # A promoted job across eviction and lease lapse, its alarm wake and the user's stop through Home.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:jobs"

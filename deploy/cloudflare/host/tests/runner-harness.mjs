@@ -40,9 +40,9 @@ function frame(value) {
 
 export class FakeRunner extends DurableObject {
     #state = { accepted: null, holder: null, leaseUntil: 0, journal: new Map(), executions: [],
-        jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0,
+        jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0, leaseMs: LEASE_MS,
         capabilities: ["workspace-verbs"], listing: null, directories: [], reads: [], lineTable: null,
-        processes: new Map(), nextNumber: 1, sources: [], fenced: [], controls: [], acks: [], terminals: [],
+        processes: new Map(), nextNumber: 1, sources: [], fenced: [], controls: [], acks: [], terminals: [], writes: [],
         files: new Map(Object.entries(LINE_FILES).map(([path, text]) => [path, encoder.encode(text)])) };
     #primary;
     #key;
@@ -59,6 +59,23 @@ export class FakeRunner extends DurableObject {
     /** What later channels' Hello advertises. */
     advertise(capabilities) {
         this.#state.capabilities = capabilities;
+    }
+
+    /** The owner lease later transfers grant. */
+    lease(ms) {
+        this.#state.leaseMs = ms;
+    }
+
+    /** Stores a workspace file of `size` bytes that starts with `head`. */
+    seed(path, head, size) {
+        this.#state.files.set(path, encoder.encode(head + "x".repeat(size - head.length)));
+    }
+
+    /** A workspace file's size, its first bytes and how many mutations wrote it. */
+    file(path) {
+        const bytes = this.#state.files.get(path);
+        return { size: bytes?.length ?? null, head: decoder.decode(bytes?.subarray(0, 32) ?? new Uint8Array()),
+            writes: this.#state.writes.filter(written => written === path).length };
     }
 
     /** The payload that answers `workspace.directories`; `null` refuses the verb. */
@@ -226,17 +243,17 @@ export class FakeRunner extends DurableObject {
             }
             state.accepted = to;
             state.holder = instance;
-            state.leaseUntil = Date.now() + LEASE_MS;
+            state.leaseUntil = Date.now() + state.leaseMs;
             state.transfers.push({ instance, fence: to.fence });
             const unpromoted = [...state.processes.values()]
                 .filter(process => process.line === to.line && !process.promoted && this.#running(process))
                 .map(({ callKey, pid }) => ({ call_key: callKey, pid }));
-            return this.#send(conn, { kind: "transfer_accepted", control_id, owner_lease_ms: LEASE_MS,
+            return this.#send(conn, { kind: "transfer_accepted", control_id, owner_lease_ms: state.leaseMs,
                 stopped: [], unpromoted });
         }
         case "renew_owner_lease": {
             const renewed = this.#held(conn);
-            if (renewed) state.leaseUntil = Date.now() + LEASE_MS;
+            if (renewed) state.leaseUntil = Date.now() + state.leaseMs;
             state.renewals.push({ instance: conn.bound?.host_instance, renewed });
             return this.#send(conn, { kind: "owner_lease_renewed", nonce: message.nonce, renewed });
         }
@@ -382,7 +399,8 @@ export class FakeRunner extends DurableObject {
     }
 
     #output(process) {
-        return this.#running(process) ? new Uint8Array() : encoder.encode("out:" + process.command + "\n");
+        if (this.#running(process)) return new Uint8Array();
+        return encoder.encode("out:" + (process.large ? "y".repeat(2_500_000) : process.command) + "\n");
     }
 
     #terminal(process) {
@@ -430,7 +448,7 @@ export class FakeRunner extends DurableObject {
             const session = "a1b2c3d4e5f60718" + number.toString(16).padStart(16, "0");
             state.processes.set(number, { number, session, command, line: owner.line, generation: owner.generation,
                 callKey, pid: 1000 + number, promoted: false, acked: false, stopped: null, startedAt: Date.now(),
-                endsAt: Date.now() + runs });
+                endsAt: Date.now() + runs, large: state.mode.delete("large_output") });
             return { session, instance: INSTANCE };
         }
         case "process.write":
@@ -476,6 +494,7 @@ export class FakeRunner extends DurableObject {
                 const existed = state.files.has(path);
                 if (replacement.state === "missing") state.files.delete(path);
                 else state.files.set(path, unhexBytes(replacement.bytes));
+                state.writes.push(path);
                 return { path, disposition: replacement.state === "missing" ? "deleted"
                     : existed ? "updated" : "created" };
             });
@@ -531,7 +550,9 @@ export class FakeRunner extends DurableObject {
             renewals: state.renewals, closed: state.closed, notSeen: state.notSeen, lines: this.lines(),
             directories: state.directories, sources: state.sources, fenced: state.fenced, controls: state.controls,
             acks: state.acks, terminals: state.terminals,
-            files: Object.fromEntries([...state.files].map(([path, bytes]) => [path, decoder.decode(bytes)])),
+            // A large file is reported by its size; `file` reads it.
+            files: Object.fromEntries([...state.files].map(([path, bytes]) => [path,
+                bytes.length > 65_536 ? bytes.length + " bytes" : decoder.decode(bytes)])),
             processes: [...state.processes.values()].map(process => ({ number: process.number,
                 command: process.command, promoted: process.promoted, acked: process.acked,
                 stopped: process.stopped, running: this.#running(process), callKey: process.callKey })),
@@ -836,6 +857,9 @@ export const runner = {
         const executions = async command => (await fake.report()).executions.filter(run => run === command).length;
 
         await fake.start();
+        // Through the local relay the 5 MB answer below outlasts the
+        // fixture's 2 s owner lease; a real runner grants 300 s.
+        await fake.lease(60_000);
         check(applied(await tree.send(key, "create", {}, create(id, operation)))?.line === id, "create");
         await waitFor("created", async () => (await probe()).state.created);
 
@@ -866,6 +890,38 @@ export const runner = {
         check(await executions("echo one") === 1, "ran once", report);
         check((await counts()).toolResults.at(-1)?.includes("out:echo one"), "tool result reached the model", await counts());
         check(report.journal.every(entry => entry.acked), "answers acknowledged", report);
+
+        // A call over the relay leg's queue and an answer over the channel's
+        // inbox: an edit writes back a 700 KB file whole, also across a
+        // reset after it was sent, and a command prints 2.5 MB, also across
+        // a reset after its start was answered. The `images` stage writes a
+        // 3 MB PNG, a call over one SQL value.
+        const MB = 700_000;
+        for (const [n, cut] of [[1, undefined], [2, "runner_answered"]]) {
+            await fake.arm("large_output");
+            const printed = await turn(bash("echo large " + n), cut);
+            check(JSON.stringify(printed.outcome).includes("complet"), "large output turn " + n, printed.outcome);
+            check(await executions("echo large " + n) === 1, "the large command ran once " + n,
+                await executions("echo large " + n));
+            // The whole answer reaches the tool; the agent then withholds
+            // 2.5 MB from the model's context.
+            check((await counts()).toolResults.at(-1)?.includes('"exit_code":0'), "the large output completed " + n,
+                (await counts()).toolResults.at(-1)?.slice(0, 200));
+            if (cut) await turn("after the large output " + n);
+        }
+        await fake.lease(LEASE_MS);
+        for (const [n, cut] of [[1, undefined], [2, "runner_sent"]]) {
+            const path = "large-" + n + ".txt";
+            await fake.seed(path, "needle " + n + "\n", MB);
+            const edited = await turn("call:edit " + JSON.stringify({ path,
+                edits: [{ oldText: "needle " + n, newText: "pinned " + n }] }), cut);
+            check(JSON.stringify(edited.outcome).includes("complet"), "large edit turn " + n, edited.outcome);
+            const file = await fake.file(path);
+            check(file.size === MB && file.head.startsWith("pinned " + n) && file.writes === 1,
+                "the large file was written once " + n, { file, result: (await counts()).toolResults.at(-1) });
+            // A reset's late answer reaches the next turn as a steer.
+            if (cut) await turn("after the large edit " + n);
+        }
 
         // Cut before the runner accepts the job: the replay is not seen and nothing runs.
         await fake.arm("drop_before_accept");
@@ -924,6 +980,84 @@ export const runner = {
         check(state.runner.calls.every(call => call.answered || call.call === undefined), "journal settled", state.runner);
         console.log("runner link passed: " + JSON.stringify({ executions: report.executions.length,
             binds: report.binds.length, transfers: report.transfers.length, closed: report.closed }));
+    },
+};
+
+// image_gen on the OpenAI route writes the gateway's 3 MB PNG through the
+// real relay as one keyed mutation, over one SQL value and the relay leg's
+// queue: journaled whole and written once, also across a reset after the
+// write was sent.
+export const images = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:image:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName("tree:t1");
+        const fake = env.FAKE_RUNNER.getByName("machine");
+        const stub = () => env.LINE.getByName(key);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        await fake.start();
+        // The 6 MB write can outlast the fixture's 2 s owner lease.
+        await fake.lease(60_000);
+        const created = create(id, operation);
+        created.template = "tools_openai";
+        Object.assign(created.node, { account: "openai", tuple_id: "gpt-5.6-luna", effort: "low" });
+        check(applied(await tree.send(key, "create", {}, created))?.line === id, "image line created");
+        await waitFor("created", async () => {
+            try { return (await stub().testState()).state.created; } catch { return false; }
+        });
+        for (const [n, cut] of [[1, undefined], [2, "runner_sent"]]) {
+            if (cut) await stub().testCut(cut);
+            const command = "img-cmd-" + n;
+            const path = "fox-" + n + ".png";
+            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command,
+                "call:image_gen " + JSON.stringify({ prompt: "a red fox", path })))) === "accepted", command);
+            const [terminal] = await waitFor("terminal " + command, async () => {
+                const found = terminals(await tree.facts(), command);
+                return found.length > 0 && found;
+            }, 60_000).catch(async error => {
+                const { images, prompts, toolResults } = await counts();
+                throw new Error(error.message + " " + JSON.stringify({ images, prompts: prompts.slice(-2),
+                    result: toolResults.at(-1)?.slice(0, 300) }));
+            });
+            check(JSON.stringify(terminal.outcome).includes("complet"), "image turn " + n, terminal.outcome);
+            const image = await fake.file(path);
+            const result = (await counts()).toolResults.at(-1);
+            check(image.size === 3_000_000 && image.head.startsWith("\ufffdPNG") && image.writes === 1,
+                "the image was written once " + n, { image, result });
+            check(result?.includes("bytes=3000000"), "image_gen reported the write " + n, result);
+            // A reset's late answer reaches the next turn as a steer.
+            if (cut) {
+                const after = "img-after-" + n;
+                check(applied(await tree.send(key, after, { attempt: ATTEMPT }, submit(id, after, "after " + n)))
+                    === "accepted", after);
+                await waitFor("terminal " + after, async () => terminals(await tree.facts(), after).length > 0, 60_000);
+            }
+        }
+        // Three large writes requested in one round: each 6 MB call waits
+        // for the channel to take it and all complete.
+        const command = "img-cmd-3";
+        const paths = ["fox-3a.png", "fox-3b.png", "fox-3c.png"];
+        check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command,
+            "calls:" + JSON.stringify(paths.map(path => ["image_gen", { prompt: "a red fox", path }]))))) === "accepted",
+        command);
+        const [terminal] = await waitFor("terminal " + command, async () => {
+            const found = terminals(await tree.facts(), command);
+            return found.length > 0 && found;
+        }, 120_000);
+        check(JSON.stringify(terminal.outcome).includes("complet"), "three image turn", terminal.outcome);
+        const results = (await counts()).toolResults.slice(-3);
+        for (const path of paths) {
+            const image = await fake.file(path);
+            check(image.size === 3_000_000 && image.writes === 1, "the image was written once " + path,
+                { image, results });
+        }
+        check(results.length === 3 && results.every(result => result.includes("bytes=3000000")),
+            "image_gen reported each write", results);
+        check((await counts()).images === 5, "one image request per call", (await counts()).images);
+        console.log("runner images passed");
     },
 };
 

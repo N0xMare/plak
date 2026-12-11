@@ -1085,6 +1085,192 @@ fn runner_calls_are_claimed_answered_and_renewed_per_generation() {
 }
 
 #[test]
+fn runner_calls_over_one_sql_value_are_journaled_whole_across_restarts() {
+    use plakous::runner::protocol::{Operation, Request, RequestClass, RunnerFrame};
+
+    let mut line = Line::new();
+    line.create();
+    // Several SQL values' worth, with multi-byte text across every boundary.
+    let content = "é🦀x".repeat(900_000);
+    let request = Request {
+        request_id: "line:x:1.1".into(),
+        class: RequestClass::EffectCall {
+            call_id: "call".into(),
+            attempt_id: "attempt".into(),
+        },
+        owner: None,
+        deadline_ms: Some(1),
+        digest: "d".into(),
+        replay: false,
+        age_ms: None,
+        operation: Operation {
+            verb: "files.write".into(),
+            payload: serde_json::json!({ "path": "image.png", "content": content }),
+        },
+    };
+    let key = runner::Key {
+        call: "call",
+        attempt: "attempt",
+        verb: "files.write",
+    };
+    line.tx(|p| runner::claim(p, key, &request, "runner-1", 10, None));
+    // A reset between claim and answer replays the exact request.
+    line.restart(11);
+    let unsettled = line.tx(|p| runner::unsettled(p));
+    assert_eq!(unsettled.len(), 1);
+    // The list holds the stand-in; the call reads whole.
+    assert_eq!(unsettled[0].request.operation.payload, Value::Null);
+    assert_eq!(line.tx(|p| runner::call(p, key)).unwrap().request, request);
+    let answer = RunnerFrame::Result {
+        request_id: "line:x:1.1".into(),
+        payload: serde_json::json!({ "content": content.chars().rev().collect::<String>() }),
+    };
+    line.tx(|p| runner::answer(p, key, &answer));
+    // A later answer leaves the first, however large.
+    line.tx(|p| {
+        runner::answer(
+            p,
+            key,
+            &RunnerFrame::NotSeen {
+                request_id: "line:x:2.1".into(),
+            },
+        )
+    });
+    line.restart(12);
+    let record = line.tx(|p| runner::call(p, key)).unwrap();
+    assert_eq!((record.request, record.answer), (request, Some(answer)));
+    // Pruning a settled call removes all of it.
+    line.tx(|p| runner::acked(p, key));
+    line.tx(|p| runner::consumed(p, key));
+    for n in 0..=256 {
+        let attempt = format!("later-{n}");
+        let later = runner::Key {
+            attempt: &attempt,
+            ..key
+        };
+        let small = Request {
+            operation: Operation {
+                verb: "files.write".into(),
+                payload: Value::Null,
+            },
+            ..unsettled[0].request.clone()
+        };
+        line.tx(|p| runner::claim(p, later, &small, "runner-1", 20 + n, None));
+        line.tx(|p| {
+            runner::answer(
+                p,
+                later,
+                &RunnerFrame::Expired {
+                    request_id: "r".into(),
+                },
+            )
+        });
+        line.tx(|p| runner::acked(p, later));
+        line.tx(|p| runner::consumed(p, later));
+    }
+    assert_eq!(line.tx(|p| runner::call(p, key)), None);
+    let parts = line.tx(|p| {
+        Ok(p.sql()
+            .optional("SELECT count(*) FROM line_runner_part", &[], |row| {
+                row.i64(0)
+            })?)
+    });
+    assert_eq!(parts, Some(0));
+}
+
+#[test]
+fn settled_runner_calls_drop_their_large_payloads_and_recovery_reads_only_untaken_calls() {
+    use plakous::runner::protocol::{Operation, Request, RequestClass, RunnerFrame};
+
+    let mut line = Line::new();
+    line.create();
+    // Fifteen 3 MB image writes, each answered with 3 MB, then one more the
+    // reset left untaken: about 90 MB of request JSON if kept.
+    let large = "x".repeat(3_000_000);
+    let request = |attempt: &str| Request {
+        request_id: format!("line:x:{attempt}"),
+        class: RequestClass::EffectCall {
+            call_id: "call".into(),
+            attempt_id: attempt.into(),
+        },
+        owner: None,
+        deadline_ms: Some(1),
+        digest: format!("digest-{attempt}"),
+        replay: false,
+        age_ms: None,
+        operation: Operation {
+            verb: "files.write".into(),
+            payload: serde_json::json!({ "path": "fox.png", "content": large }),
+        },
+    };
+    let answer = |attempt: &str| RunnerFrame::Result {
+        request_id: format!("line:x:{attempt}"),
+        payload: serde_json::json!({ "output": large }),
+    };
+    let attempts: Vec<String> = (0..16).map(|n| format!("image-{n}")).collect();
+    for (at, attempt) in (10_i64..).zip(&attempts) {
+        let key = runner::Key {
+            call: "call",
+            attempt,
+            verb: "files.write",
+        };
+        line.tx(|p| runner::claim(p, key, &request(attempt), "runner-1", at, None));
+        line.tx(|p| runner::answer(p, key, &answer(attempt)));
+        line.tx(|p| runner::acked(p, key));
+        if attempt != "image-15" {
+            line.tx(|p| runner::consumed(p, key));
+        }
+    }
+    line.restart(100);
+    // A settled call keeps no part and no column over one inline value.
+    let (stray, largest) = line.tx(|p| {
+        let stray = p.sql().optional(
+            "SELECT count(*) FROM line_runner_part WHERE attempt<>'image-15'",
+            &[],
+            |row| row.i64(0),
+        )?;
+        let largest = p.sql().optional(
+            "SELECT max(length(request)+length(answer)) FROM line_runner_effect
+             WHERE consumed=1 AND acked=1",
+            &[],
+            |row| row.i64(0),
+        )?;
+        Ok((stray, largest))
+    });
+    assert_eq!(stray, Some(0), "settled calls kept their parts");
+    assert!(
+        largest.unwrap() < 4_096,
+        "a settled column kept {largest:?} bytes"
+    );
+    // Recovery reads only the untaken call, and only its stand-in.
+    let untaken = line.tx(|p| runner::untaken(p));
+    assert_eq!(untaken.len(), 1);
+    assert_eq!(untaken[0].attempt, "image-15");
+    assert_eq!(untaken[0].request.operation.payload, Value::Null);
+    assert!(matches!(untaken[0].answer, Some(RunnerFrame::Spent { .. })));
+    // Its whole call is still kept for its replay.
+    let key = |attempt| runner::Key {
+        call: "call",
+        attempt,
+        verb: "files.write",
+    };
+    let whole = line.tx(|p| runner::call(p, key("image-15"))).unwrap();
+    assert_eq!(
+        (whole.request, whole.answer),
+        (request("image-15"), Some(answer("image-15")))
+    );
+    // A settled key keeps its digest, and its replay returns Spent.
+    let settled = line.tx(|p| runner::call(p, key("image-3"))).unwrap();
+    assert_eq!(settled.request.digest, "digest-image-3");
+    assert_eq!(
+        settled.answer,
+        Some(RunnerFrame::Spent {
+            request_id: "line:x:image-3".into()
+        })
+    );
+}
+
+#[test]
 fn a_revision_one_store_migrates_to_the_runner_tables() {
     use crate::hosted::cloud::sql::Bind::U64;
 
@@ -1097,6 +1283,7 @@ fn a_revision_one_store_migrates_to_the_runner_tables() {
         p.sql().run("DROP TABLE line_compact", &[])?;
         p.sql().run("DROP TABLE line_queue", &[])?;
         p.sql().run("DROP TABLE line_steer", &[])?;
+        p.sql().run("DROP TABLE line_runner_part", &[])?;
         p.sql().run("DROP TABLE line_runner_effect", &[])?;
         p.sql().run("DROP TABLE line_runner_host", &[])?;
         p.sql().run("DROP TABLE line_runner", &[])?;
@@ -1136,6 +1323,7 @@ fn a_revision_five_store_moves_its_shell_calls_into_the_verb_journal() {
     .unwrap();
     let claim_text = serde_json::to_string(&claim).unwrap();
     line.tx(|p| {
+        p.sql().run("DROP TABLE line_runner_part", &[])?;
         p.sql().run("DROP TABLE line_runner_effect", &[])?;
         p.sql().run("DROP TABLE line_runner_host", &[])?;
         p.sql().run(CALL_SCHEMA[0].1, &[])?;

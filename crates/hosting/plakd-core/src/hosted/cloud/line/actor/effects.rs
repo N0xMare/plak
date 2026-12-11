@@ -845,7 +845,7 @@ impl<H: LineHost> LineActor<H> {
         // tool result: the model learns the answer as a steer instead.
         let now = self.host.now_ms();
         let steered = match self.transaction(|protocol| {
-            let late = journal::call(protocol, key)?
+            let late = journal::call_head(protocol, key)?
                 .filter(|record| record.consumed && record.answer.is_none());
             journal::answer(protocol, key, &answer)?;
             match late.and_then(|record| late_answer(&record, &answer)) {
@@ -901,7 +901,7 @@ impl<H: LineHost> LineActor<H> {
         let start = RunnerVerb::ProcessStart.as_str();
         let started = self
             .transaction(|protocol| {
-                journal::call(
+                journal::call_head(
                     protocol,
                     Key {
                         call,
@@ -957,7 +957,17 @@ impl<H: LineHost> LineActor<H> {
         let Ok(pending) = self.transaction(|protocol| journal::unsettled(protocol)) else {
             return;
         };
-        for record in pending {
+        for head in pending {
+            // One whole call at a time: the replay resends its request.
+            let record = match self.transaction(|protocol| journal::call(protocol, head.key())) {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.host
+                        .report(&format!("line runner reconciliation: {error:?}"));
+                    continue;
+                }
+            };
             let attempt = async {
                 let link = match self.owned_link(Some(owner)).await {
                     Ok(link) => link,
@@ -1009,12 +1019,8 @@ impl<H: LineHost> LineActor<H> {
             .find(|obligation| obligation.action() == SessionRecoveryAction::EffectEvidenceRequired)
             .ok_or(Error::Protocol("line session requires operator recovery"))?;
         let operation_id = obligation.operation_id();
-        let untaken = self.transaction(|protocol| journal::calls(protocol))?;
-        let mut claims: Vec<_> = untaken
-            .iter()
-            .filter(|record| !record.consumed)
-            .filter_map(|record| record.claim)
-            .collect();
+        let untaken = self.transaction(|protocol| journal::untaken(protocol))?;
+        let mut claims: Vec<_> = untaken.iter().filter_map(|record| record.claim).collect();
         claims.reverse();
         claims.dedup();
         let dispatched =
@@ -1062,10 +1068,14 @@ impl<H: LineHost> LineActor<H> {
         let now = self.host.now_ms();
         let steered = self.transaction(|protocol| {
             let mut steered = false;
-            for record in journal::calls(protocol)? {
-                if record.consumed {
+            for head in journal::untaken(protocol)? {
+                if head.answer.is_none() {
                     continue;
                 }
+                // The whole answer, one call at a time.
+                let Some(record) = journal::call(protocol, head.key())? else {
+                    continue;
+                };
                 if let Some((command, text)) = record
                     .answer
                     .as_ref()

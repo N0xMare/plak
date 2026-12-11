@@ -185,6 +185,7 @@ async fn revision_five_line(steps: Value) -> SessionLine {
     line.fixture
         .database
         .transaction(|tx| {
+            tx.run("DROP TABLE line_runner_part", &[])?;
             tx.run("DROP TABLE line_runner_effect", &[])?;
             tx.run("DROP TABLE line_runner_host", &[])?;
             tx.run(line::CALL_SCHEMA[0].1, &[])?;

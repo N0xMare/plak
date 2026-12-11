@@ -96,6 +96,12 @@ impl Leg {
         Ok(payload.to_vec())
     }
 
+    /// Bytes the queue still takes before [`Self::send`] fails the channel.
+    #[must_use]
+    pub const fn room(&self) -> usize {
+        QUEUE_BYTES - self.queued
+    }
+
     /// Queues bytes toward the peer in relay-sized chunks.
     ///
     /// # Errors
@@ -166,7 +172,9 @@ mod tests {
         let mut leg = Leg::default();
         assert!(leg.receive_text("edge-credit-v1").is_err());
         assert!(leg.receive_text("something-else").is_err());
+        assert_eq!(leg.room(), QUEUE_BYTES);
         assert_eq!(leg.send(&vec![0; QUEUE_BYTES]), Ok(()));
+        assert_eq!(leg.room(), 0);
         assert_eq!(leg.send(&[0]), Err(LegError::Backpressure));
     }
 }

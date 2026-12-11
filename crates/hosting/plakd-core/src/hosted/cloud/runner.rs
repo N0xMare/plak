@@ -38,6 +38,12 @@ pub const CONTROL_WINDOW_MS: u64 = 30_000;
 pub trait RunnerChannel {
     /// Queues bytes toward the runner. A full bounded queue fails the channel.
     fn send(&self, bytes: Vec<u8>) -> Result<(), HostError>;
+    /// Resolves once [`Self::send`] takes a frame of any size the runner
+    /// protocol admits, or the channel closed. A channel without a bounded
+    /// queue is always ready.
+    fn writable(&self) -> LocalFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
     /// The next bytes from the runner, or `None` once the channel closed.
     fn recv(&self) -> LocalFuture<'_, Option<Vec<u8>>>;
     /// Closes the channel and discards its queues.
@@ -408,6 +414,10 @@ impl Link {
             }
             _ => return Err(LinkError::Refused("frame has no answer")),
         };
+        // Calls run side by side: a request waits for the queue to take a
+        // whole frame instead of failing the channel. Nothing is awaited
+        // between the wait and the send.
+        self.channel.writable().await;
         let (sender, receiver) = oneshot::channel();
         self.waiters.borrow_mut().insert(key.clone(), sender);
         if let Err(error) = self.send(&frame) {

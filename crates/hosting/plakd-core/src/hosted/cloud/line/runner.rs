@@ -6,13 +6,14 @@
 //! returns the retained outcome and never runs it again.
 
 use plakous::model::Digest;
-use plakous::runner::protocol::{LineOwner, Request, RunnerFrame};
+use plakous::runner::protocol::{LineOwner, Operation, Request, RunnerFrame};
+use serde_json::Value;
 
 use super::super::sql::{
-    Bind::{I64, Null, Text},
+    Bind::{Blob, I64, Null, Text},
     Sql, sql_i64,
 };
-use super::super::{LocalTimerKind, ObjectTransaction, Result};
+use super::super::{Error, LocalTimerKind, ObjectTransaction, Result};
 use crate::orchestration::tree::NodeRecord;
 
 /// The renewal timer's key.
@@ -23,6 +24,19 @@ const JOB_WATCH: &str = "jobs";
 const WOKEN_KEPT: usize = 256;
 /// Answered, consumed calls kept after their acknowledgement.
 const SETTLED_CALLS_KEPT: i64 = 256;
+/// A journaled request or answer up to this many bytes is kept whole in its
+/// `line_runner_effect` column. A larger one, up to the runner frame bound,
+/// is kept whole in `line_runner_part` only while its call is unsettled; its
+/// column holds a stand-in, the request without its payload or a `Spent`
+/// answer, which is all a settled call keeps.
+const INLINE_BYTES: usize = 16 * 1024;
+/// The size of one `line_runner_part`, well under the platform's value
+/// bound.
+const PART_BYTES: usize = 1 << 20;
+/// The `line_runner_part` slot of a request.
+const REQUEST: &str = "request";
+/// The `line_runner_part` slot of an answer.
+const ANSWER: &str = "answer";
 
 /// Where the line's tools run.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -161,10 +175,20 @@ fn optional(
     })
 }
 
+/// Whether a read reassembles large requests and answers from their parts.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Payloads {
+    /// Each call as sent and answered.
+    Whole,
+    /// Each call's column: whole when small, else its stand-in.
+    Heads,
+}
+
 fn read_rows<S: Sql>(
     tx: &S,
     filter: &str,
     binds: &[super::super::sql::Bind<'_>],
+    payloads: Payloads,
 ) -> Result<Vec<CallRecord>> {
     let mut rows = Vec::new();
     let mut decoded = Vec::new();
@@ -191,16 +215,27 @@ fn read_rows<S: Sql>(
     )?;
     for ([call, attempt, verb, request, runner], claimed_at, answer, acked, consumed, claim) in rows
     {
+        let key = Key {
+            call: &call,
+            attempt: &attempt,
+            verb: &verb,
+        };
+        let request = serde_json::from_str(&whole(tx, key, REQUEST, request, payloads)?)?;
+        let answer = answer
+            .map(|answer| {
+                Ok::<_, Error>(serde_json::from_str(&whole(
+                    tx, key, ANSWER, answer, payloads,
+                )?)?)
+            })
+            .transpose()?;
         decoded.push(CallRecord {
             call,
             attempt,
             verb,
-            request: serde_json::from_str(&request)?,
+            request,
             runner,
             claimed_at,
-            answer: answer
-                .map(|answer| serde_json::from_str(&answer))
-                .transpose()?,
+            answer,
             acked,
             consumed,
             claim: claim
@@ -211,13 +246,112 @@ fn read_rows<S: Sql>(
     Ok(decoded)
 }
 
+/// The request a large request's column holds: itself without its payload,
+/// which keeps its key, class and digest.
+fn request_head(request: &Request) -> Request {
+    Request {
+        request_id: request.request_id.clone(),
+        class: request.class.clone(),
+        owner: request.owner.clone(),
+        deadline_ms: request.deadline_ms,
+        digest: request.digest.clone(),
+        replay: request.replay,
+        age_ms: request.age_ms,
+        operation: Operation {
+            verb: request.operation.verb.clone(),
+            payload: Value::Null,
+        },
+    }
+}
+
+/// The answer a large answer's column holds: what a replay of the settled
+/// call returns once the whole answer is dropped.
+fn answer_head(answer: &RunnerFrame) -> RunnerFrame {
+    let request_id = match answer {
+        RunnerFrame::Result { request_id, .. } | RunnerFrame::Error { request_id, .. } => {
+            request_id.clone()
+        }
+        _ => String::new(),
+    };
+    RunnerFrame::Spent { request_id }
+}
+
+/// Writes `json` as the key's ordered parts in `slot` when it is over one
+/// inline value.
+fn write_parts<S: Sql>(tx: &S, key: Key<'_>, slot: &str, json: &str) -> Result<()> {
+    if json.len() <= INLINE_BYTES {
+        return Ok(());
+    }
+    for (part, bytes) in json.as_bytes().chunks(PART_BYTES).enumerate() {
+        let part = i64::try_from(part).map_err(|_| Error::Protocol("too many call parts"))?;
+        tx.run(
+            "INSERT INTO line_runner_part VALUES(?1,?2,?3,?4,?5,?6)",
+            &[
+                Text(key.call),
+                Text(key.attempt),
+                Text(key.verb),
+                Text(slot),
+                I64(part),
+                Blob(bytes),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The JSON of `slot`: reassembled from its parts when they are kept and
+/// asked for, else the column.
+fn whole<S: Sql>(
+    tx: &S,
+    key: Key<'_>,
+    slot: &str,
+    column: String,
+    payloads: Payloads,
+) -> Result<String> {
+    if payloads == Payloads::Heads {
+        return Ok(column);
+    }
+    let mut bytes = Vec::new();
+    tx.visit(
+        "SELECT bytes FROM line_runner_part WHERE call=?1 AND attempt=?2 AND verb=?3
+         AND slot=?4 ORDER BY part",
+        &[
+            Text(key.call),
+            Text(key.attempt),
+            Text(key.verb),
+            Text(slot),
+        ],
+        |row| {
+            bytes.extend_from_slice(row.blob(0)?);
+            Ok(())
+        },
+    )?;
+    if bytes.is_empty() {
+        return Ok(column);
+    }
+    String::from_utf8(bytes).map_err(|_| Error::Protocol("journaled call parts are not UTF-8"))
+}
+
+/// Drops the parts of settled and pruned calls: nothing reads them again.
+fn drop_settled_parts<S: Sql>(tx: &S) -> Result<()> {
+    tx.run(
+        "DELETE FROM line_runner_part WHERE NOT EXISTS(SELECT 1 FROM line_runner_effect e
+         WHERE e.call=line_runner_part.call AND e.attempt=line_runner_part.attempt
+         AND e.verb=line_runner_part.verb AND NOT (e.consumed=1 AND e.acked=1))",
+        &[],
+    )?;
+    Ok(())
+}
+
 const WHERE_KEY: &str = "WHERE call=?1 AND attempt=?2 AND verb=?3";
 
 fn key_binds(key: Key<'_>) -> [super::super::sql::Bind<'_>; 3] {
     [Text(key.call), Text(key.attempt), Text(key.verb)]
 }
 
-/// The journaled call under this key.
+/// The journaled call under this key, whole: the request as sent and the
+/// recorded answer. A settled call's large request or answer is its
+/// stand-in, so a replay of its key returns `Spent`.
 ///
 /// # Errors
 /// Returns an error if SQL fails or a row does not decode.
@@ -225,11 +359,24 @@ pub fn call<S: Sql>(
     protocol: &ObjectTransaction<'_, S>,
     key: Key<'_>,
 ) -> Result<Option<CallRecord>> {
-    Ok(read_rows(protocol.sql(), WHERE_KEY, &key_binds(key))?.pop())
+    Ok(read_rows(protocol.sql(), WHERE_KEY, &key_binds(key), Payloads::Whole)?.pop())
+}
+
+/// The journaled call under this key with a large request or answer as its
+/// stand-in, for a caller that reads only its key and state.
+///
+/// # Errors
+/// Returns an error if SQL fails or a row does not decode.
+pub fn call_head<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    key: Key<'_>,
+) -> Result<Option<CallRecord>> {
+    Ok(read_rows(protocol.sql(), WHERE_KEY, &key_binds(key), Payloads::Heads)?.pop())
 }
 
 /// Calls the runner may still hold: unanswered, or answered and not yet
-/// acknowledged. They are the line's runner work after a reset.
+/// acknowledged. They are the line's runner work after a reset. A large
+/// request or answer is its stand-in; [`call`] reads one whole.
 ///
 /// # Errors
 /// Returns an error if SQL fails or a row does not decode.
@@ -238,6 +385,21 @@ pub fn unsettled<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<Call
         protocol.sql(),
         "WHERE answer IS NULL OR acked=0 ORDER BY claimed_at",
         &[],
+        Payloads::Heads,
+    )
+}
+
+/// Calls no turn has taken, oldest first: what recovery finalizes. A large
+/// request or answer is its stand-in; [`call`] reads one whole.
+///
+/// # Errors
+/// Returns an error if SQL fails or a row does not decode.
+pub fn untaken<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<CallRecord>> {
+    read_rows(
+        protocol.sql(),
+        "WHERE consumed=0 ORDER BY claimed_at",
+        &[],
+        Payloads::Heads,
     )
 }
 
@@ -255,19 +417,25 @@ pub fn claim<S: Sql>(
     evidence: Option<Digest>,
 ) -> Result<()> {
     let evidence = evidence.as_ref().map(serde_json::to_string).transpose()?;
+    let json = serde_json::to_string(request)?;
+    let column = if json.len() > INLINE_BYTES {
+        serde_json::to_string(&request_head(request))?
+    } else {
+        json.clone()
+    };
     protocol.sql().run(
         "INSERT INTO line_runner_effect VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0,?7)",
         &[
             Text(key.call),
             Text(key.attempt),
             Text(key.verb),
-            Text(&serde_json::to_string(request)?),
+            Text(&column),
             Text(runner),
             I64(now),
             evidence.as_deref().map_or(Null, Text),
         ],
     )?;
-    Ok(())
+    write_parts(protocol.sql(), key, REQUEST, &json)
 }
 
 /// Replaces a claimed call's claim evidence with that of the session
@@ -313,14 +481,22 @@ pub fn answer<S: Sql>(
     key: Key<'_>,
     answer: &RunnerFrame,
 ) -> Result<()> {
-    let answer = serde_json::to_string(answer)?;
+    let json = serde_json::to_string(answer)?;
+    let column = if json.len() > INLINE_BYTES {
+        serde_json::to_string(&answer_head(answer))?
+    } else {
+        json.clone()
+    };
     let [call, attempt, verb] = key_binds(key);
-    protocol.sql().run(
+    let recorded = protocol.sql().run(
         "UPDATE line_runner_effect SET answer=?4 WHERE call=?1 AND attempt=?2 AND verb=?3
          AND answer IS NULL",
-        &[call, attempt, verb, Text(&answer)],
+        &[call, attempt, verb, Text(&column)],
     )?;
-    Ok(())
+    if recorded == 0 {
+        return Ok(());
+    }
+    write_parts(protocol.sql(), key, ANSWER, &json)
 }
 
 /// Records that the runner was told it may forget the answer.
@@ -333,7 +509,7 @@ pub fn acked<S: Sql>(protocol: &ObjectTransaction<'_, S>, key: Key<'_>) -> Resul
          AND answer IS NOT NULL",
         &key_binds(key),
     )?;
-    Ok(())
+    drop_settled_parts(protocol.sql())
 }
 
 /// Records that the turn took the call's outcome, answered or unknown,
@@ -369,7 +545,7 @@ fn prune<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<()> {
          ORDER BY claimed_at DESC LIMIT 1 OFFSET ?1), -9223372036854775808)",
         &[I64(SETTLED_CALLS_KEPT)],
     )?;
-    Ok(())
+    drop_settled_parts(protocol.sql())
 }
 
 /// Arms this generation's next owner renewal.
@@ -384,9 +560,9 @@ pub fn arm_renewal<S: Sql>(protocol: &ObjectTransaction<'_, S>, at: i64) -> Resu
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostRecord {
     /// The runner's hello descriptor, frozen at the line's first configure.
-    pub descriptor: Option<serde_json::Value>,
+    pub descriptor: Option<Value>,
     /// The prompt sources discovered on the runner, frozen with it.
-    pub sources: Option<serde_json::Value>,
+    pub sources: Option<Value>,
     /// The owner the runner last accepted for this line.
     pub accepted: Option<LineOwner>,
     /// Jobs running when the line last settled a turn, which the job watch
@@ -509,10 +685,11 @@ pub fn cancel_job_watch<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<(
     protocol.cancel_timer(LocalTimerKind::JobWatch, JOB_WATCH)
 }
 
-/// Every journaled call, oldest first, for diagnostics.
+/// Every journaled call, oldest first, for diagnostics. A large request or
+/// answer is its stand-in.
 ///
 /// # Errors
 /// Returns an error if SQL fails or a row does not decode.
 pub fn calls<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<Vec<CallRecord>> {
-    read_rows(protocol.sql(), "ORDER BY claimed_at", &[])
+    read_rows(protocol.sql(), "ORDER BY claimed_at", &[], Payloads::Heads)
 }

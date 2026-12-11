@@ -59,8 +59,9 @@ pub const LINE_REVISION: u32 = 1;
 /// revision 5 adds the queue drain pause and host-instruction turns;
 /// revision 6 keys the runner journal by verb and freezes the line's runner
 /// facts; revision 7 journals each call's claim evidence and bounds the job
-/// watch. Earlier stores migrate in place at admission.
-pub const LINE_STORE_REVISION: u64 = 7;
+/// watch; revision 8 keeps an unsettled call's large request or answer in
+/// ordered parts. Earlier stores migrate in place at admission.
+pub const LINE_STORE_REVISION: u64 = 8;
 /// Maximum unsettled turns queued in `line_turn` (active turn + follow-ups),
 /// the native pending-prompt bound.
 const MAX_QUEUED_TURNS: usize = crate::hosted::sessions::MAX_PENDING_PROMPTS;
@@ -456,6 +457,16 @@ const CLAIM_SCHEMA: &[(&str, &str)] = &[
     ),
 ];
 
+/// The table revision 8 adds: the ordered parts of an unsettled call's large
+/// request or answer, whose `line_runner_effect` column holds its stand-in.
+const PART_SCHEMA: &[(&str, &str)] = &[(
+    "line_runner_part",
+    "CREATE TABLE line_runner_part(
+        call TEXT NOT NULL, attempt TEXT NOT NULL, verb TEXT NOT NULL, slot TEXT NOT NULL,
+        part INTEGER NOT NULL, bytes BLOB NOT NULL,
+        PRIMARY KEY(call,attempt,verb,slot,part)) WITHOUT ROWID",
+)];
+
 fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
     let added: &[&[(&str, &str)]] = match revision {
         1 => &[],
@@ -482,6 +493,14 @@ fn tables(revision: u64) -> Result<Vec<&'static (&'static str, &'static str)>> {
             QUEUE_SCHEMA,
             DRAIN_SCHEMA,
             CLAIM_SCHEMA,
+        ],
+        8 => &[
+            PLACEMENT_SCHEMA,
+            STEER_SCHEMA,
+            QUEUE_SCHEMA,
+            DRAIN_SCHEMA,
+            CLAIM_SCHEMA,
+            PART_SCHEMA,
         ],
         _ => return Err(Error::Protocol("unknown line store revision")),
     };
@@ -566,6 +585,11 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             )?;
             for (name, _) in CLAIM_SCHEMA {
                 tx.run(&format!("DROP TABLE {name}_v6"), &[])?;
+            }
+        }
+        SchemaStep::MigrateTo(8) => {
+            for (_, ddl) in PART_SCHEMA {
+                tx.run(ddl, &[])?;
             }
         }
         SchemaStep::Validate(revision) => {

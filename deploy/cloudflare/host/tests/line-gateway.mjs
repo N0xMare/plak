@@ -1,5 +1,5 @@
 // Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
-// Anthropic Messages, OpenAI and xAI Responses, the Claude, Codex and SuperGrok
+// Anthropic Messages, OpenAI and xAI Responses with OpenAI API images, the Claude, Codex and SuperGrok
 // subscription routes and an operator-configured OpenAI-compatible Chat
 // server on the LAN, over relay frames with a synthetic upstream, plus the
 // custodied `amp` token's Threads API v2 upstream. It is also the Lines'
@@ -212,6 +212,50 @@ function responsesEvents(model, text) {
     ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
 }
 
+// A Responses stream with one function call per `[name, args]`, for a
+// `call:<tool> <json>` or `calls:[[<tool>, <args>], ...]` prompt on a
+// Responses route.
+function responsesToolEvents(model, calls) {
+    const done = [];
+    const events = [
+        { type: "response.created", response: { id: "resp_tool", object: "response", status: "in_progress", model } },
+    ];
+    calls.forEach(([name, args], index) => {
+        const id = ++nextId;
+        const item = { id: "fc_" + id, type: "function_call", call_id: "call_" + id, name,
+            arguments: JSON.stringify(args) };
+        done.push({ ...item, status: "completed" });
+        events.push(
+            { type: "response.output_item.added", output_index: index, item: { ...item, arguments: "" } },
+            { type: "response.function_call_arguments.delta", item_id: item.id, output_index: index,
+                delta: item.arguments },
+            { type: "response.function_call_arguments.done", item_id: item.id, output_index: index,
+                arguments: item.arguments },
+            { type: "response.output_item.done", output_index: index, item: done.at(-1) },
+        );
+    });
+    events.push({ type: "response.completed", response: { id: "resp_tool", object: "response",
+        status: "completed", model, output: done, usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } });
+    return events.map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
+}
+
+// The PNG an OpenAI API images request returns: a valid header and
+// `IMAGE_BYTES` bytes in all, as large as a real 1024x1024 image.
+const IMAGE_BYTES = 3_000_000;
+function fixtureImage() {
+    const bytes = new Uint8Array(IMAGE_BYTES).fill(0x5a);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+        0, 0, 4, 0, 0, 0, 4, 0]);
+    let binary = "";
+    for (let at = 0; at < bytes.length; at += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    }
+    const body = JSON.stringify({ data: [{ b64_json: btoa(binary) }] });
+    const parts = [];
+    for (let at = 0; at < body.length; at += 65_536) parts.push(body.slice(at, at + 65_536));
+    return parts;
+}
+
 // A Responses stream the upstream ends incomplete for its content filter.
 function filteredEvents(model) {
     return [
@@ -406,6 +450,11 @@ export default {
             }
             return response(200, "application/json", [JSON.stringify(catalog)], false);
         }
+        // An images request is a side exchange of the turn's tool call.
+        if (envelope.account === "openai" && envelope.url === "https://api.openai.com/v1/images/generations") {
+            counts.images = (counts.images ?? 0) + 1;
+            return response(200, "application/json", fixtureImage(), false);
+        }
         const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");
         const reserved = reservations.get(id);
         if (seenInstance !== instance || !reserved || reserved.operation !== envelope.operation) {
@@ -446,6 +495,26 @@ export default {
             counts.models.push(selected.model);
             counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
             reservations.delete(id);
+            const responses = ["openai", "xai-api", "codex", "grok"].includes(envelope.account);
+            const input = selected.input ?? [];
+            if (responses && input.at(-1)?.type === "function_call_output") {
+                // Every result of the round, in order.
+                let first = input.length;
+                while (input[first - 1]?.type === "function_call_output") first--;
+                for (const { output } of input.slice(first)) {
+                    counts.toolResults.push(typeof output === "string" ? output : JSON.stringify(output));
+                }
+                return response(200, "text/event-stream", responsesEvents(selected.model, "tool done"), false);
+            }
+            if (responses && text.startsWith("call:")) {
+                const [, name, args] = /^call:(\S+) (.*)$/su.exec(text) ?? [];
+                return response(200, "text/event-stream", responsesToolEvents(selected.model, [[name, JSON.parse(args)]]),
+                    false);
+            }
+            if (responses && text.startsWith("calls:")) {
+                return response(200, "text/event-stream",
+                    responsesToolEvents(selected.model, JSON.parse(text.slice("calls:".length))), false);
+            }
             if (envelope.account === "openai-compat") {
                 return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
             }

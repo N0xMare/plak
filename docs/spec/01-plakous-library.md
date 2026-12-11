@@ -3819,6 +3819,19 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   unknown, then replays it after the newer-owner transfer; the runner's
   retained answer reaches the running turn, or else the next admitted
   turn, once as a steer. It is never a rerun and never starts a turn.
+- A hosted line carries every call and answer the frame bound admits. It
+  journals each whole while the call is unsettled: a large request or
+  answer is kept in ordered parts written in the claim's or answer's
+  transaction, so a replay sends the same bytes under the same key. Once
+  the turn took the call and the runner was acknowledged, the parts are
+  dropped and the call keeps only a stand-in: its request without its
+  payload, which keeps the key and digest, and for a large answer `Spent`,
+  which a later call under the settled key returns. Recovery and other
+  reads that do not resend a call or return its answer read only stand-ins.
+  The channel seals a queued frame in slices only while the relay leg has
+  room, and a request waits until nothing is unsent before it is queued, so
+  concurrent calls of any admitted size never fail the channel and memory
+  stays bounded by one frame plus the leg's window.
 - One service listens on a same-user socket (0600) under a private directory
   (0700), keyed by protocol version. Close connections from a peer with
   another user credential before reading its hello. Take the exclusive lifetime

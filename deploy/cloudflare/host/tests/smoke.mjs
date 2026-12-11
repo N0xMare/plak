@@ -245,10 +245,11 @@ function check(condition, message) {
 
 // Home is at revision 4 (lifecycle/usage/blobs, session history, then aged control fences
 // and durable wire tickets and uploads);
-// Line is at revision 7 (runner, steer, queue and compaction tables, then the
+// Line is at revision 8 (runner, steer, queue and compaction tables, then the
 // queue drain pause and host-instruction turns, then per-verb runner calls and
-// the job watch, then journaled claim evidence and the job watch's bounds).
-const storeOffset = name => (name === "LINE" ? 6n : name === "HOME" ? 3n : 0n);
+// the job watch, then journaled claim evidence and the job watch's bounds, then
+// runner calls kept in parts).
+const storeOffset = name => (name === "LINE" ? 7n : name === "HOME" ? 3n : 0n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {
