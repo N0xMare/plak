@@ -103,6 +103,51 @@ async fn reviewed_0177_catalog_extensions_do_not_change_enrollment() -> TestResu
     Ok(())
 }
 
+/// Semantic provider evidence identity of the Direct `gpt-5.6-luna` fixture
+/// row, printed by the build at `4b56e2dfe` (reference pin 0.173.0).
+const PIN_0173_LUNA_DIRECT_IDENTITY: &str =
+    "fa1e2968744885138f52f3e55bcce21bfc770878b42602e5273b0ac194c6ad84";
+
+async fn semantic_identity(row: serde_json::Value) -> TestResult<String> {
+    let slug = row["slug"].as_str().ok_or("row slug")?.to_owned();
+    let (_dir, resolver, _) = resolver_for_catalog_values("account-binding", vec![row]).await?;
+    let (_, evidence) = resolver.resolve_with_evidence(&slug)?;
+    Ok(evidence
+        .semantic_provider_evidence()?
+        .identity()
+        .to_string())
+}
+
+/// A Codex session freezes this provider evidence. Its value for a fixed row
+/// was recorded by the build at reference pin 0.173.0, so a reference-pin
+/// move leaves it, and the sessions bound to it, unchanged. Each mirrored
+/// behavior input still moves it.
+#[tokio::test]
+async fn codex_binding_ignores_the_reference_pin_and_binds_behavior() -> TestResult {
+    let base = || {
+        let mut row = catalog_model_value("gpt-5.6-luna");
+        row["tool_mode"] = serde_json::json!("direct");
+        row
+    };
+    let recorded = semantic_identity(base()).await?;
+    assert_eq!(recorded, PIN_0173_LUNA_DIRECT_IDENTITY);
+    for (field, value) in [
+        ("context_window", serde_json::json!(200_000)),
+        ("max_context_window", serde_json::json!(900_000)),
+        (
+            "supported_reasoning_levels",
+            serde_json::json!([{"effort": "medium"}]),
+        ),
+        ("tool_mode", serde_json::json!("code_mode_only")),
+        ("use_responses_lite", serde_json::json!(true)),
+    ] {
+        let mut row = base();
+        row[field] = value;
+        assert_ne!(semantic_identity(row).await?, recorded, "{field}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn catalog_drift_refuses_only_the_changed_enrolled_row() -> TestResult {
     for (field, value) in [

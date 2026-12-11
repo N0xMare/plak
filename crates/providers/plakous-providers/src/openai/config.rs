@@ -95,6 +95,20 @@ pub const OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str = "0.177.1";
 #[cfg(feature = "openai-native-auth")]
 pub(in crate::openai) const OPENAI_CODEX_CATALOG_SOURCE_REVISION: &str =
     "68bee04c62461278e97c4b88a9b04770aaa8539b";
+/// Reference labels a Codex session binding records in place of the pin.
+///
+/// Moving [`OPENAI_CODEX_REFERENCE_CLIENT_VERSION`] changes what Plak sends,
+/// not what a frozen session admitted, so the binding keeps these labels and
+/// existing sessions reopen. Mirrored behavior rotates the binding through
+/// its own inputs (adapter and profile revisions, catalog capacity, efforts,
+/// tool mode, Responses Lite and the row fingerprint). Change these only at a
+/// declared format cut.
+#[cfg(feature = "openai-native-auth")]
+pub(in crate::openai) const OPENAI_CODEX_BINDING_CLIENT_VERSION: &str = "0.173.0";
+/// Source-revision label paired with [`OPENAI_CODEX_BINDING_CLIENT_VERSION`].
+#[cfg(feature = "openai-native-auth")]
+pub(in crate::openai) const OPENAI_CODEX_BINDING_SOURCE_REVISION: &str =
+    "fcff6f6317b59220fa4a928b10c8f75cc706960d";
 /// Immutable native compatibility profile accepted by this revision.
 pub const OPENAI_CODEX_COMPATIBILITY_PROFILE_ID: &str = "openai.codex.compat.2026-07-31.r1";
 /// Official Codex source revision pinned by the native compatibility profile.

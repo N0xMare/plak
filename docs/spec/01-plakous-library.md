@@ -1992,7 +1992,12 @@ conservative; in-band `response.failed` error headers do not supply retry
 delay. Call and result identities persist. The OpenAI manifest and fixtures
 check API tool-mode enrollment against reviewed reference, authenticated or
 explicit API-only evidence, not OAuth facts alone. A reference pin move
-rotates Codex binding and needs a format cut (chapter 00, Persisted versions).
+changes the catalog `client_version` and the reviewed rows, not a frozen
+Codex binding: the binding records fixed reference labels that move only at
+a declared format cut (chapter 00, Persisted versions). Mirrored behavior
+rotates the binding through its own inputs: adapter and profile revisions,
+the row's capacity, efforts, tool mode, Responses Lite and catalog
+fingerprint. A pin move that changes none of them keeps sessions openable.
 
 A sampling `content_filter` incomplete is typed `ContentFilteredIncomplete`.
 Commit one user-role guidance instruction with turn-derived id and the

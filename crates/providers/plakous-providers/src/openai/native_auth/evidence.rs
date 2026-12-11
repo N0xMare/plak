@@ -193,9 +193,10 @@ impl CodexModelResolutionEvidence {
                 evidence_revision: self.evidence_revision,
                 adapter_revision: self.adapter_revision,
                 profile_revision: self.profile_revision,
-                reference_client_version: crate::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION,
+                reference_client_version:
+                    crate::openai::config::OPENAI_CODEX_BINDING_CLIENT_VERSION,
                 catalog_source_revision:
-                    crate::openai::config::OPENAI_CODEX_CATALOG_SOURCE_REVISION,
+                    crate::openai::config::OPENAI_CODEX_BINDING_SOURCE_REVISION,
                 capacity_facts: self.capacity_facts,
                 reasoning_efforts: self.reasoning_efforts.identity_byte(),
                 tool_mode: self.tool_mode,
