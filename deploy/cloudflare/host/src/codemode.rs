@@ -126,7 +126,9 @@ impl NestedCall for TopologyNested {
     }
 }
 
-/// The topology tool `definition`, called through `port`.
+/// The topology tool `definition`, called through `port`. It is replay-safe:
+/// the line records each topology reply under its call identity, so a call
+/// sent again after a reset is answered with the recorded reply.
 pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) -> NestedTool {
     NestedTool::from_definition(
         definition,
@@ -135,6 +137,7 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
             name: definition.name().as_str().to_owned(),
         }),
     )
+    .replay_safe()
 }
 
 /// The `code_js` and `code_py` registrations over `nested`, under the
