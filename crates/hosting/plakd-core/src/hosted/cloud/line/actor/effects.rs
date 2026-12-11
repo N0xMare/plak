@@ -680,6 +680,16 @@ impl<H: LineHost> LineActor<H> {
         if let Some(answer) = known.as_ref().and_then(|record| record.answer.as_ref()) {
             return answer_value(answer);
         }
+        // A call sent again under its key, as a Code Mode cell resends a
+        // nested call after a reset, belongs to the session operation now
+        // dispatching it: recovery must offer that operation's claim.
+        if let Some(known) = &known
+            && let Some(evidence) = call.claim_evidence()
+            && known.claim != Some(evidence)
+        {
+            self.transaction(|protocol| journal::reclaim(protocol, key, evidence))
+                .map_err(|error| store_failure(&error))?;
+        }
         if known.is_none() {
             // Nothing is sent before the claim: failures here prove no effect.
             let link = self.owned_link(Some(owner)).await?;

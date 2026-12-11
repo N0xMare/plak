@@ -41,6 +41,16 @@ pub mod runner {
         serve_service_spawn, serve_service_terminate, serve_sessions, service_spawned,
         terminated_service, unhex, with_runner_secrets, workspace_refusal,
     };
+
+    /// `operation` dispatched under the session's claim evidence `claim`,
+    /// as an executor's runner operation carries it.
+    #[must_use]
+    pub const fn with_operation_claim(
+        operation: crate::OperationContext,
+        claim: plakous_model::Digest,
+    ) -> crate::OperationContext {
+        operation.with_claim_evidence(Some(claim))
+    }
 }
 
 use plakous_model::{AttemptId, CancellationToken, Clock, Digest, RunId, Timestamp, TurnId};

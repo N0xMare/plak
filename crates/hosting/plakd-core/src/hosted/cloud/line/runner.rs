@@ -270,6 +270,25 @@ pub fn claim<S: Sql>(
     Ok(())
 }
 
+/// Replaces a claimed call's claim evidence with that of the session
+/// operation sending it again under its key.
+///
+/// # Errors
+/// Returns an error if SQL fails.
+pub fn reclaim<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    key: Key<'_>,
+    evidence: Digest,
+) -> Result<()> {
+    let evidence = serde_json::to_string(&evidence)?;
+    let [call, attempt, verb] = key_binds(key);
+    protocol.sql().run(
+        "UPDATE line_runner_effect SET claim=?4 WHERE call=?1 AND attempt=?2 AND verb=?3",
+        &[call, attempt, verb, Text(&evidence)],
+    )?;
+    Ok(())
+}
+
 /// Settles a call whose outcome this host can no longer learn: it was sent
 /// to another runner instance, outlived the runner's retention, or a newer
 /// owner holds its line. It records an unknown answer and stops being

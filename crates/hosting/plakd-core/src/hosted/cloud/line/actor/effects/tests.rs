@@ -23,7 +23,9 @@ use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use plakous::agent::AgentBuilder;
-use plakous::model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
+use plakous::model::{
+    AttemptId, BranchId, CallId, CancellationToken, Digest, DigestDomain, LineId, RunId,
+};
 use plakous::runner::protocol::{LineOwner, VersionTriple};
 use plakous::runner::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::sessions::{AgentSessions, OpenedSession, SessionBackend};
@@ -562,6 +564,30 @@ impl Fixture {
         })
     }
 
+    /// Tool call `call`'s process execution, dispatched under the claim
+    /// evidence `claim` of the session operation sending it.
+    fn claimed_call(&self, fence: u64, call: &str, claim: Digest) -> RunnerCall {
+        let call = call_id(call);
+        self.capture(|environment| async move {
+            environment
+                .execute_literal_process(
+                    LiteralProcessRequest::new(
+                        "/bin/sh",
+                        [
+                            "-c".to_owned(),
+                            "echo ran >> count; wc -l < count".to_owned(),
+                        ],
+                        ".",
+                        Vec::new(),
+                        LiteralProcessIntent::new(true, true),
+                    )
+                    .unwrap(),
+                    plakous::tools::runner::with_operation_claim(context(fence, &call), claim),
+                )
+                .await
+        })
+    }
+
     fn runs(&self) -> usize {
         std::fs::read_to_string(self.root.join("count")).map_or(0, |text| text.lines().count())
     }
@@ -874,6 +900,33 @@ fn a_retried_call_after_reset_replays_rather_than_running() {
         let retained = successor.dispatch(&call).await;
         assert_eq!(stdout(&retained).trim(), "1", "{}", text(&retained));
         assert_eq!(fixture.runs(), 1);
+    });
+}
+
+/// A Code Mode cell sends a nested call again under its key after a
+/// reset, from a later session operation: the call still runs once, and
+/// its journal row now carries the later operation's claim, the one
+/// recovery must offer.
+#[test]
+fn a_call_sent_again_carries_the_claim_of_the_operation_sending_it() {
+    local(async {
+        let first = Digest::sha256(DigestDomain::Snapshot, 1, &[b"exec-claim"]).unwrap();
+        let later = Digest::sha256(DigestDomain::Snapshot, 1, &[b"wait-claim"]).unwrap();
+        let fixture = Fixture::new();
+        let (actor, signal) = fixture.activate();
+        let call = fixture.claimed_call(1, "call-1", first);
+        run_until_cut(&actor, "runner_sent", signal, &call).await;
+        assert_eq!(journal_calls(&actor)[0].claim, Some(first));
+        drop(actor);
+        settle(&fixture, 1).await;
+        let (successor, _) = fixture.activate();
+        let call = fixture.claimed_call(2, "call-1", later);
+        let retained = successor.dispatch(&call).await;
+        assert_eq!(stdout(&retained).trim(), "1", "{}", text(&retained));
+        assert_eq!(fixture.runs(), 1);
+        let calls = journal_calls(&successor);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].claim, Some(later));
     });
 }
 
