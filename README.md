@@ -123,7 +123,7 @@ Third-party material keeps its upstream license:
   `crates/plakous/src/packs/process/grok.rs`.
 - [pi](https://github.com/earendil-works/pi) material uses the MIT License
   (the same terms as [LICENSE](LICENSE)):
-  - 1.8.0, Copyright (c) 2026 Earendil Inc.: the prompt in
+  - 1.9.1, Copyright (c) 2026 Earendil Inc.: the prompt in
     `crates/plakous/src/prompt_impl/bases/pi.rs` and the condensed descriptions
     in `crates/plakous/src/packs/files/mod.rs` and
     `crates/plakous/src/packs/process/text.rs`.

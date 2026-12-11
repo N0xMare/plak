@@ -1,4 +1,4 @@
-//! The pi pack's base instruction, in pi 1.8.0's structure.
+//! The pi pack's base instruction, in pi 1.9.1's structure.
 //!
 //! pi assembles its system prompt from a one-sentence preamble, a `<tools>`
 //! list of one-line snippets for the tools it presents, and `<rules>` drawn
