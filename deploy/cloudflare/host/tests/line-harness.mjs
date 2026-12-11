@@ -726,13 +726,18 @@ export const codemode_mcp = {
                     tail: result.slice(-200) });
         }
 
-        // A cell row no call owns is swept when the next activation admits.
+        // A row that is not the cell session's is swept when the next
+        // activation admits; the session's own rows are kept.
         await stub().testOrphanCell();
         check((await stub().testCells()).some(row => row.call === "orphan"), "orphan stored");
         try { await stub().testEvict(); } catch { /* The eviction ends this call. */ }
-        await waitFor("orphan swept", async () => {
-            try { return (await stub().testCells()).length === 0; } catch { return false; }
+        const swept = await waitFor("orphan swept", async () => {
+            try {
+                const rows = (await stub().testCells()).map(row => row.call);
+                return !rows.includes("orphan") && rows;
+            } catch { return false; }
         });
+        check(JSON.stringify(swept) === JSON.stringify(["index"]), "session rows kept", swept);
 
         // A server may not name the platform's own bindings or secrets.
         for (const [field, name] of [["bearer_secret", "GATEWAY_KEY"], ["binding", "GATEWAY"], ["binding", "HOME"]]) {

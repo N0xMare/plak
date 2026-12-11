@@ -402,9 +402,11 @@ is still current, a stop reaches the call, and its result is at most
 bytes in the object's `line_code_cells` table; it is restored from them
 once the calls answer, and its rows are removed when the call ends or is
 dropped. Nested calls run under call ids derived from the cell, so two calls
-of one tool in a cell are distinct. The session's index of cell ids and any
-rows an evicted activation left are removed at the next admission. The
-runner's `shell` tool is not offered to cells: each of its calls is a
+of one tool in a cell are distinct, and run under the line's tool policy;
+a fenced child's tier denies `code_js` and `code_py` themselves. The
+cell session's rows outlive an activation; a cell an evicted activation left
+is forgotten by the next `code_js` or `code_py` call, and any other row in
+the table is removed at the next admission. The runner's `shell` tool is not offered to cells: each of its calls is a
 durably claimed session effect, which a nested call has no claim for.
 
 With `external_agents`, a root line (never a spawned child) also registers

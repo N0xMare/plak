@@ -24,7 +24,7 @@ use plakd_core::hosted::line_settings::DEPLOYMENT_NAMES;
 use plakd_wire_types::hosted_settings::{HostedLineTools, HostedTemplateTools};
 use plakous::mcp::{McpClient, McpHttpEndpoint, McpToolPack, McpToolSelection};
 use plakous::model::Clock;
-use plakous::tools::{McpServerName, ToolPack as _, ToolRegistryBuilder};
+use plakous::tools::{McpServerName, ToolPack as _, ToolPolicy, ToolRegistryBuilder};
 use wasm_bindgen::prelude::*;
 
 use crate::codemode::{self, CellJournal, NestedTool};
@@ -192,13 +192,15 @@ impl LineTools {
     /// frozen tools, then the Code Mode cells when it enables them, whose
     /// nested calls reach those tools. A server that does not answer fails
     /// the configuration; a retry may succeed.
-    /// `nested` holds the line's other tools a cell may call.
+    /// `nested` holds the line's other tools a cell may call, each call
+    /// admitted under `policy` as the line's direct call of it is.
     pub(crate) async fn register(
         &self,
         template: Option<&str>,
         mut nested: Vec<NestedTool>,
         journal: impl FnOnce() -> Result<CellJournal, Box<dyn std::error::Error>>,
         clock: &Arc<dyn Clock>,
+        policy: &Arc<dyn ToolPolicy>,
         tools: &mut ToolRegistryBuilder,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some(enabled) = template.and_then(|template| self.templates.get(template)) else {
@@ -234,7 +236,7 @@ impl LineTools {
             }
         }
         if enabled.code_mode {
-            for registration in codemode::registrations(&journal()?, clock, nested)? {
+            for registration in codemode::registrations(&journal()?, clock, nested, policy)? {
                 tools.register(registration)?;
             }
         }

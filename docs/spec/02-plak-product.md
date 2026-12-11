@@ -1280,8 +1280,11 @@ actors and is not a second runtime.
   the object's Wasm under heap, fuel, output and running-time bounds, yield
   between fuel slices so a stop reaches them, and call the line's MCP and
   topology tools. A cell waiting on nested calls exists only as suspended
-  bytes in the line's storage and is restored when the calls answer; rows of
-  an evicted activation are removed at the next admission. The runner's
+  bytes in the line's storage and is restored when the calls answer. The cell
+  session's rows outlive an activation: a later call forgets a cell an
+  evicted activation left, and the next admission removes any other row.
+  Nested calls are admitted under the line's tool policy; a fenced child's
+  tier denies the Code Mode tools themselves. The runner's
   `shell` tool is not offered to cells, because each of its calls is a
   durably claimed session effect that a nested call has no claim for.
   External agent tools are offered only on a root line and relay through the

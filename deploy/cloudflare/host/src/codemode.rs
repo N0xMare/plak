@@ -12,11 +12,11 @@ use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
 pub(crate) use plakous::codemode::NestedTool;
 use plakous::codemode::{
-    CellStore, CellStoreError, CellValue, CodeModeToolOptions, NestedCall, NestedCallFuture,
-    NestedCallSite, code_mode_registrations,
+    CellStore, CellStoreError, CellValue, NestedCall, NestedCallFuture, NestedCallSite,
+    is_session_key,
 };
-use plakous::model::{Clock, ToolDefinition};
-use plakous::tools::{ToolContext, ToolOutcomeKind, ToolRegistration, ToolRuntimeError};
+use plakous::model::ToolDefinition;
+use plakous::tools::{ToolContext, ToolOutcomeKind};
 use serde_json::Value;
 
 use crate::database::DoDatabase;
@@ -27,7 +27,7 @@ const PART_BYTES: usize = 1024 * 1024;
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_code_cells(call TEXT NOT NULL, \
     part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(call, part)) STRICT";
 
-/// Suspended cells in the object's SQLite, by tool call.
+/// The cell session's records in the object's SQLite, by session key.
 #[derive(Clone)]
 pub(crate) struct CellJournal(Arc<DoDatabase>);
 
@@ -83,8 +83,10 @@ impl CellStore for CellJournal {
     }
 }
 
-/// Removes every stored cell. A cell never outlives its activation, so at
-/// admission any row left is an orphan of an eviction or a dropped call.
+/// Removes every stored row that is not the cell session's own, such as a
+/// row an earlier per-call journal left. The session's rows outlive the
+/// activation: a later `wait` restores a cell from them, and the session
+/// forgets a cell it no longer has a use for.
 pub(crate) fn sweep(database: &DoDatabase) -> Result<(), Error> {
     database.transaction(|tx| {
         let stored = tx.optional(
@@ -92,8 +94,22 @@ pub(crate) fn sweep(database: &DoDatabase) -> Result<(), Error> {
             &[],
             |_| Ok(()),
         )?;
-        if stored.is_some() {
-            tx.run("DELETE FROM line_code_cells", &[])?;
+        if stored.is_none() {
+            return Ok(());
+        }
+        let mut foreign = Vec::new();
+        tx.visit("SELECT DISTINCT call FROM line_code_cells", &[], |row| {
+            let call = row.text(0)?;
+            if !is_session_key(call) {
+                foreign.push(call.to_owned());
+            }
+            Ok(())
+        })?;
+        for call in &foreign {
+            tx.run(
+                "DELETE FROM line_code_cells WHERE call=?1",
+                &[Bind::Text(call)],
+            )?;
         }
         Ok(())
     })
@@ -141,14 +157,18 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
 }
 
 /// The `code_js` and `code_py` registrations over `nested`, under the
-/// hosted registry identity sessions already recorded.
+/// hosted registry identity sessions already recorded, with each nested
+/// call admitted under the line's `policy`.
 pub(crate) fn registrations(
     journal: &CellJournal,
-    clock: &Arc<dyn Clock>,
+    clock: &Arc<dyn plakous::model::Clock>,
     nested: Vec<NestedTool>,
-) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
+    policy: &Arc<dyn plakous::tools::ToolPolicy>,
+) -> Result<Vec<plakous::tools::ToolRegistration>, plakous::tools::ToolRuntimeError> {
+    use plakous::codemode::{CodeModeToolOptions, code_mode_registrations};
     let options = CodeModeToolOptions {
         id_prefix: "plak.hosted.code-mode".to_owned(),
+        policy: Arc::clone(policy),
         ..CodeModeToolOptions::default()
     };
     code_mode_registrations(

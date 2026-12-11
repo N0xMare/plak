@@ -636,6 +636,15 @@ async fn configure(
         .map_err(refused)?;
     }
     let ports = register_optional_tools(optional, account.vertical(), settings, &mut tools)?;
+    // The tree enforces each topology call's grant; a fenced child's tier
+    // keeps it from writing files.
+    // A cell's nested calls are admitted under the same policy.
+    // A legacy line keeps the policy and bounds its session was built with.
+    let tool_policy = if binding.spawned_child && !legacy {
+        policy::tier_policy(binding.tier)
+    } else {
+        Arc::new(plakous::tools::AlwaysAllowPolicy)
+    };
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
     line_tools
@@ -644,6 +653,7 @@ async fn configure(
             nested,
             || CellJournal::new(sql.clone()),
             &utc,
+            &tool_policy,
             &mut tools,
         )
         .await
@@ -772,14 +782,6 @@ async fn configure(
     .with_context_admission_requirement(effective.context_evidence_requirement);
     // The settings revision is pinned, so the trigger is fixed for the line.
     let trigger = line.compaction_trigger_percent;
-    // The tree enforces each topology call's grant; a fenced child's tier
-    // keeps it from writing files.
-    // A legacy line keeps the policy and bounds its session was built with.
-    let tool_policy = if binding.spawned_child && !legacy {
-        policy::tier_policy(binding.tier)
-    } else {
-        Arc::new(plakous::tools::AlwaysAllowPolicy)
-    };
     let mut builder = AgentBuilder::new(configured, registry, workspace)
         .tool_policy(tool_policy)
         .harness_plan(line_plan.plan)
