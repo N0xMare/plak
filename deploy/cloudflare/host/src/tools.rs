@@ -225,7 +225,7 @@ impl LineTools {
                 .freeze(server.allowlist.as_deref(), &McpToolSelection::All)
                 .await?;
             for record in listing.records() {
-                nested.push(NestedTool::mcp(&client, record));
+                nested.push(NestedTool::mcp(&client, record)?);
             }
             let pack = McpToolPack::new(client, listing.records().to_vec())?;
             // Code Mode nests them; the line's menu presents nested-eligible tools.

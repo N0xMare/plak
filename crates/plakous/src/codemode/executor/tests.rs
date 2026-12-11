@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use plakous_model::{
     AttemptId, CallId, CancellationToken, Clock, Digest, DigestDomain, FixedClock, RunId,
-    Timestamp, ToolCorrelation, ToolName, TurnId,
+    Timestamp, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect, ToolInputContract,
+    ToolName, ToolOutputContract, TurnId,
 };
 use plakous_tools::{
     EffectAuthorizationGrantSource, ExecutionEnvironment, ExecutionEnvironmentConfig,
@@ -69,18 +70,34 @@ impl NestedCall for Double {
                 sites.push(site);
             }
             let n = input["n"].as_i64().ok_or("n is not an integer")?;
+            if n < 0 {
+                return Err("n must not be negative".to_owned());
+            }
             Ok(CellValue::from(json!({ "doubled": n * 2 })))
         })
     }
 }
 
-fn nested(double: &Arc<Double>) -> NestedTool {
-    NestedTool::new(
-        "double",
+fn nested(double: &Arc<Double>) -> TestResult<NestedTool> {
+    let definition = ToolDefinition::new(
+        ToolName::new("double")?,
+        "test.v1",
         "Doubles n.",
-        json!({"type": "object", "properties": {"n": {"type": "integer"}}}),
+        ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::Mutating,
+    )?;
+    Ok(NestedTool::from_definition(
+        &definition,
         Arc::clone(double) as Arc<dyn NestedCall>,
-    )
+    ))
 }
 
 async fn execute(registry: &FrozenToolRegistry, tool: &str, code: &str) -> TestResult<ToolOutcome> {
@@ -140,7 +157,7 @@ fn registry(store: &Arc<Recording>, double: &Arc<Double>) -> TestResult<FrozenTo
     for registration in code_mode_registrations(
         &(Arc::clone(store) as Arc<dyn CellStore>),
         &clock,
-        vec![nested(double)],
+        vec![nested(double)?],
         &CodeModeToolOptions::default(),
     )? {
         builder.register(registration)?;
@@ -164,8 +181,8 @@ async fn a_cell_resumes_from_the_store_after_each_nested_call() -> TestResult {
     assert!(outcome.joined_text().contains("result 12"));
 
     // The cell went to the store before it ran and at each of its two
-    // waits, before the call it waits on was sent, with each answer after
-    // it; nothing of it is left once done.
+    // waits, before the call it waits on was marked sent and sent, with
+    // each answer after it; nothing of it is left once done.
     let saves = store.saves.lock().map_err(|_| "poisoned")?.clone();
     let cell_saves = saves
         .iter()
@@ -174,9 +191,17 @@ async fn a_cell_resumes_from_the_store_after_each_nested_call() -> TestResult {
         .collect::<Vec<_>>();
     assert_eq!(
         cell_saves,
-        ["cell:1", "cell:1", "answer:1:1", "cell:1", "answer:1:2"]
+        [
+            "cell:1",
+            "cell:1",
+            "sent:1:1",
+            "answer:1:1",
+            "cell:1",
+            "sent:1:2",
+            "answer:1:2"
+        ]
     );
-    for key in ["cell:1", "answer:1:1", "answer:1:2"] {
+    for key in ["cell:1", "answer:1:1", "answer:1:2", "sent:1:1", "sent:1:2"] {
         assert_eq!(store.load(key)?, None, "{key}");
     }
     // Each nested call runs under its own id, derived from the outer call.
@@ -206,13 +231,14 @@ async fn a_python_cell_reports_a_nested_error_and_forgets_its_store() -> TestRes
     let store = Arc::new(Recording::default());
     let double = Arc::new(Double::default());
     let registry = registry(&store, &double)?;
-    let outcome = execute(&registry, "code_py", "await double(n='x')").await?;
+    let outcome = execute(&registry, "code_py", "await double(n=-1)").await?;
     assert_eq!(outcome.kind(), ToolOutcomeKind::Failure);
-    assert!(outcome.joined_text().contains("n is not an integer"));
+    assert!(outcome.joined_text().contains("n must not be negative"));
     let saves = store.saves.lock().map_err(|_| "poisoned")?.clone();
     assert_eq!(saves.iter().filter(|key| *key == "cell:1").count(), 2);
     assert_eq!(store.load("cell:1")?, None);
     assert_eq!(store.load("answer:1:1")?, None);
+    assert_eq!(store.load("sent:1:1")?, None);
     Ok(())
 }
 
@@ -228,7 +254,7 @@ fn registrations_carry_the_configured_identity() -> TestResult {
     let registrations = code_mode_registrations(
         &(store as Arc<dyn CellStore>),
         &clock,
-        vec![nested(&double)],
+        vec![nested(&double)?],
         &options,
     )?;
     let names = registrations

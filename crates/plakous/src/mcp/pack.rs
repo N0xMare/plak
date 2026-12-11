@@ -126,18 +126,18 @@ impl ToolPack for McpToolPack {
     }
 }
 
-fn registration(
-    client: Option<&Arc<McpClient>>,
-    record: &McpToolRecord,
-) -> Result<ToolRegistration, ToolRuntimeError> {
-    let invalid = |error: &(dyn std::error::Error + 'static)| {
-        ToolRuntimeError::from_sensitive_source(
-            ToolRuntimeErrorKind::InvalidDefinition,
-            "mcp tool definition is invalid",
-            error,
-        )
-    };
-    let definition = ToolDefinition::new(
+fn invalid(error: &(dyn std::error::Error + 'static)) -> ToolRuntimeError {
+    ToolRuntimeError::from_sensitive_source(
+        ToolRuntimeErrorKind::InvalidDefinition,
+        "mcp tool definition is invalid",
+        error,
+    )
+}
+
+/// The definition the pack registers for `record`, also the one a Code Mode
+/// cell's nested call of it is admitted under.
+pub(crate) fn definition(record: &McpToolRecord) -> Result<ToolDefinition, ToolRuntimeError> {
+    ToolDefinition::new(
         record.exposed_name().clone(),
         MCP_TOOL_VERSION,
         record.description(),
@@ -147,7 +147,14 @@ fn registration(
         ToolConcurrency::Serial,
         ToolEffect::Mutating,
     )
-    .map_err(|error| invalid(&error))?;
+    .map_err(|error| invalid(&error))
+}
+
+fn registration(
+    client: Option<&Arc<McpClient>>,
+    record: &McpToolRecord,
+) -> Result<ToolRegistration, ToolRuntimeError> {
+    let definition = definition(record)?;
     let server = record.server().as_str();
     let exposed = record.exposed_name().as_str();
     let executor_id = ToolExecutorId::new(format!("plakous.mcp.{server}.{exposed}.v1"))?;

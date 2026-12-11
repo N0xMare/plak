@@ -19,9 +19,9 @@ use plakous_model::{
     ToolOutputContract,
 };
 use plakous_tools::{
-    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId,
-    ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration, ToolRuntimeError,
-    ToolRuntimeErrorKind,
+    AlwaysAllowPolicy, RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity,
+    ToolExecutorId, ToolFuture, ToolInvocation, ToolOutcome, ToolPolicy, ToolRegistration,
+    ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::{Value, json};
 
@@ -100,9 +100,11 @@ pub type NestedCallFuture<'a> =
 
 /// Runs one nested tool for a cell.
 pub trait NestedCall: Send + Sync {
-    /// Calls the tool with the cell's `input` under `context`: the outer
-    /// call's run, turn, attempt, cancellation, deadline and claim evidence,
-    /// under the nested call's own id.
+    /// Calls the tool with the cell's `input` under `context`: the run, turn
+    /// and attempt of the call that started the cell and the nested call's
+    /// own id, which together stay the same however often the call is sent,
+    /// with the deadline, preemption and claim evidence of the call driving
+    /// the cell and a cancellation that call's cancellation reaches.
     fn call<'a>(
         &'a self,
         input: Value,
@@ -113,65 +115,72 @@ pub trait NestedCall: Send + Sync {
 
 /// One tool a cell may call.
 pub struct NestedTool {
-    pub(super) name: String,
-    pub(super) description: String,
+    /// The definition its calls are admitted under, by the session's policy.
+    pub(super) definition: ToolDefinition,
+    /// The JSON input schema the cell is shown.
     pub(super) schema: Value,
     pub(super) target: Arc<dyn NestedCall>,
+    pub(super) replay_safe: bool,
 }
 
 impl NestedTool {
-    /// A tool named `name`, described to the cell by `description` and its
-    /// JSON input `schema`, run by `target`.
-    #[must_use]
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        schema: Value,
-        target: Arc<dyn NestedCall>,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            description: description.into(),
-            schema,
-            target,
-        }
-    }
-
-    /// A tool presented as `definition`; a free-text input is a string.
+    /// A tool presented as `definition` and run by `target`; a free-text
+    /// input is a string. It is not replay-safe.
     #[must_use]
     pub fn from_definition(definition: &ToolDefinition, target: Arc<dyn NestedCall>) -> Self {
         let schema = match definition.input() {
             ToolInputContract::Structured(schema) => schema.wire_document(),
             _ => json!({ "type": "string" }),
         };
-        Self::new(
-            definition.name().as_str(),
-            definition.description(),
+        Self {
+            definition: definition.clone(),
             schema,
             target,
-        )
+            replay_safe: false,
+        }
+    }
+
+    /// Marks the tool replay-safe: its target answers a call id it already
+    /// ran with that run's outcome instead of running it again. A cell
+    /// restored after a reset sends such a call again under the same id; a
+    /// call of any other tool that was sent but never answered answers the
+    /// cell that its outcome is unknown, and is not sent again.
+    #[must_use]
+    pub const fn replay_safe(mut self) -> Self {
+        self.replay_safe = true;
+        self
     }
 
     /// A frozen MCP tool, called on `client` with the checks of the MCP pack's
     /// own tool: its definition is current, cancellation reaches it, and its
-    /// result is bounded.
+    /// result is bounded. It is admitted under the pack's definition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-definition error when the record forms no valid
+    /// tool definition, as the pack's own registration would.
     #[cfg(feature = "mcp")]
-    #[must_use]
-    pub fn mcp(client: &Arc<crate::mcp::McpClient>, record: &crate::mcp::McpToolRecord) -> Self {
-        Self::new(
-            record.exposed_name().as_str(),
-            record.description(),
-            record.input_schema().wire_document(),
+    pub fn mcp(
+        client: &Arc<crate::mcp::McpClient>,
+        record: &crate::mcp::McpToolRecord,
+    ) -> Result<Self, ToolRuntimeError> {
+        Ok(Self::from_definition(
+            &crate::mcp::tool_definition(record)?,
             Arc::new(McpNested {
                 client: Arc::clone(client),
                 record: record.clone(),
             }),
-        )
+        ))
+    }
+
+    /// The tool's name.
+    pub(super) fn name(&self) -> &str {
+        self.definition.name().as_str()
     }
 
     /// The member and function name a cell calls this tool by.
     pub(super) fn member(&self) -> String {
-        self.name.replace('-', "_")
+        self.name().replace('-', "_")
     }
 }
 
@@ -215,8 +224,9 @@ impl NestedCall for McpNested {
     }
 }
 
-/// Bounds and identity of the `code_js` and `code_py` tools.
-#[derive(Clone, Debug)]
+/// Bounds, identity and nested-call policy of the `code_js` and `code_py`
+/// tools.
+#[derive(Clone)]
 pub struct CodeModeToolOptions {
     /// Engine bounds of one cell.
     pub limits: Limits,
@@ -232,6 +242,24 @@ pub struct CodeModeToolOptions {
     /// such as `plakous.code-mode`: `<prefix>.code_js.v1` and so on. It is
     /// part of the registry identity a session records.
     pub id_prefix: String,
+    /// The policy each nested call is admitted under, by the nested tool's
+    /// own definition, as a direct call of it would be.
+    pub policy: Arc<dyn ToolPolicy>,
+}
+
+impl std::fmt::Debug for CodeModeToolOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CodeModeToolOptions")
+            .field("limits", &self.limits)
+            .field("max_running", &self.max_running)
+            .field("max_nested", &self.max_nested)
+            .field("max_suspensions", &self.max_suspensions)
+            .field("max_result_bytes", &self.max_result_bytes)
+            .field("id_prefix", &self.id_prefix)
+            .field("policy", &self.policy.revision())
+            .finish()
+    }
 }
 
 impl Default for CodeModeToolOptions {
@@ -253,6 +281,9 @@ impl Default for CodeModeToolOptions {
             max_suspensions: 64,
             max_result_bytes: MAX_RESULT_BYTES,
             id_prefix: "plakous.code-mode".to_owned(),
+            // Every registered nested tool, as before nested calls were
+            // admitted; an embedder with a fenced policy passes it here.
+            policy: Arc::new(AlwaysAllowPolicy),
         }
     }
 }
@@ -276,6 +307,7 @@ pub fn code_mode_registrations(
         Arc::clone(store),
         Arc::clone(clock),
         nested,
+        Arc::clone(&options.policy),
         CellSessionOptions {
             javascript: options.limits,
             python: options.limits,
@@ -283,8 +315,9 @@ pub fn code_mode_registrations(
             max_suspensions: options.max_suspensions,
             max_cells: usize::MAX,
             retain_state: false,
+            ..CellSessionOptions::default()
         },
-    ));
+    )?);
     [Language::JavaScript, Language::Python]
         .into_iter()
         .map(|language| {
@@ -375,7 +408,7 @@ fn registration(executor: Executor, prefix: &str) -> Result<ToolRegistration, To
         executor.language.revision().as_bytes(),
     ];
     for tool in nested {
-        identity.push(tool.name.as_bytes());
+        identity.push(tool.name().as_bytes());
     }
     let binding = ToolExecutorBindingIdentity::new(1, &identity)?;
     Ok(ToolRegistration::new(
@@ -400,10 +433,16 @@ impl ToolExecutor for Executor {
                 .to_owned();
             let execution =
                 |error: String| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, error);
-            let cell = self
+            // No cell outlives its call here: any still open was left by
+            // an activation that ended.
+            self.session
+                .forget_orphans()
+                .map_err(|error| execution(error.to_string()))?;
+            let driving = self
                 .session
                 .open(self.language)
                 .map_err(|error| execution(error.to_string()))?;
+            let cell = driving.cell().to_owned();
             let _forget = Forget {
                 session: &self.session,
                 cell: &cell,
@@ -411,7 +450,7 @@ impl ToolExecutor for Executor {
             // No window: the cell runs to its end within this call.
             let observation = self
                 .session
-                .start(&cell, self.language, &code, None, &context)
+                .start(driving, self.language, &code, None, &context)
                 .await
                 .map_err(|error| execution(error.to_string()))?;
             match &observation.state {

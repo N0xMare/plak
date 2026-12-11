@@ -50,6 +50,8 @@ pub use lowering::SchemaRefusal;
 pub use naming::{MAX_EXPOSED_NAME_BYTES, exposed_tool_name};
 #[cfg(feature = "mcp")]
 pub use pack::McpToolPack;
+#[cfg(all(feature = "mcp", feature = "codemode"))]
+pub(crate) use pack::definition as tool_definition;
 #[cfg(feature = "mcp")]
 pub use protocol::{
     McpCallResult, McpContent, McpServerInfo, McpTool, OFFERED_PROTOCOL_VERSION,

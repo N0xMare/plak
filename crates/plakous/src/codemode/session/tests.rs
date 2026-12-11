@@ -1,75 +1,178 @@
-//! A cell session dropped and rebuilt over one store between every step, as
-//! a Durable Object reset leaves it.
+//! A cell session dropped and rebuilt over one store between steps, as a
+//! Durable Object reset leaves it. Each nested target counts the effects it
+//! runs, so a call sent twice shows as two executions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
 use plakous_model::{
     AttemptId, CallId, CancellationToken, Clock, Digest, DigestDomain, FixedClock, RunId,
-    Timestamp, TurnId,
+    Timestamp, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName,
+    ToolOutputContract, TurnId,
 };
 use plakous_tools::{
-    EffectAuthorizationGrantSource, ExecutionEnvironment, ExecutionEnvironmentConfig,
-    ExecutionEnvironmentScope, ProgressSink, ToolContext, ToolInvocationRequest,
-    ToolPolicyRevision,
+    AlwaysAllowPolicy, EffectAuthorizationGrantSource, ExecutionEnvironment,
+    ExecutionEnvironmentConfig, ExecutionEnvironmentScope, ProgressSink, ReadOnlyToolPolicy,
+    ToolContext, ToolInvocationRequest, ToolPolicy, ToolPolicyRevision,
 };
 use serde_json::{Value, json};
 
 use super::super::{
-    CellStore, CellValue, Completion, MemoryCellStore, NestedCall, NestedCallFuture,
-    NestedCallSite, NestedTool, OutputItem,
+    CellStore, CellStoreError, CellValue, Completion, NestedCall, NestedCallFuture, NestedCallSite,
+    NestedTool, OutputItem,
 };
 use super::*;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const OUTER_CALL: &str = "00000000-0000-0000-0000-000000000404";
+const RUN: &str = "00000000-0000-0000-0000-000000000401";
 const TURN: &str = "00000000-0000-0000-0000-000000000402";
+const ATTEMPT: &str = "00000000-0000-0000-0000-000000000403";
+const OUTER_CALL: &str = "00000000-0000-0000-0000-000000000404";
+/// A later call, in a later turn and attempt, that observes the cell.
+const LATER: Ids = Ids {
+    turn: "00000000-0000-0000-0000-000000000492",
+    attempt: "00000000-0000-0000-0000-000000000493",
+    call: "00000000-0000-0000-0000-000000000499",
+    tag: 2,
+};
+const ORIGIN: Ids = Ids {
+    turn: TURN,
+    attempt: ATTEMPT,
+    call: OUTER_CALL,
+    tag: 1,
+};
+
+/// A store a test can freeze: once frozen it keeps what it held and ignores
+/// every later write, as an activation that died leaves it.
+#[derive(Default)]
+struct Rows {
+    held: Mutex<BTreeMap<String, Vec<u8>>>,
+    /// Freeze after this many saves of `cell:` keys; 0 never.
+    freeze_after: AtomicUsize,
+    cell_saves: AtomicUsize,
+    frozen: AtomicBool,
+    /// Fail this numbered save of a `cell:` key; 0 never.
+    fail_cell_save: AtomicUsize,
+    /// Slow down index reads, to widen a read-modify-write race.
+    slow_index: AtomicBool,
+}
+
+impl Rows {
+    fn keys(&self) -> Vec<String> {
+        self.held.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.held.lock().unwrap().contains_key(key)
+    }
+
+    fn open_cells(&self) -> TestResult<Vec<String>> {
+        let Some(bytes) = self.load(INDEX)? else {
+            return Ok(Vec::new());
+        };
+        let index: Value = serde_json::from_slice(&bytes)?;
+        Ok(index["open"]
+            .as_array()
+            .ok_or("no open cells")?
+            .iter()
+            .filter_map(|open| open[0].as_str().map(str::to_owned))
+            .collect())
+    }
+}
+
+impl CellStore for Rows {
+    fn save(&self, key: &str, bytes: &[u8]) -> Result<(), CellStoreError> {
+        if self.frozen.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if key.starts_with("cell:") {
+            let n = self.cell_saves.fetch_add(1, Ordering::AcqRel) + 1;
+            if n == self.fail_cell_save.load(Ordering::Acquire) {
+                return Err("the store is unavailable".into());
+            }
+            if n == self.freeze_after.load(Ordering::Acquire) {
+                self.frozen.store(true, Ordering::Release);
+            }
+        }
+        self.held
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, CellStoreError> {
+        let bytes = self.held.lock().unwrap().get(key).cloned();
+        if key == INDEX && self.slow_index.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(bytes)
+    }
+
+    fn remove(&self, key: &str) {
+        if !self.frozen.load(Ordering::Acquire) {
+            self.held.lock().unwrap().remove(key);
+        }
+    }
+}
 
 /// What one nested call saw of its context.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Seen {
     site: NestedCallSite,
     call: CallId,
+    run: RunId,
     turn: TurnId,
+    attempt: AttemptId,
     claim: Option<Digest>,
     deadline: Option<Timestamp>,
-    cancellation: CancellationToken,
 }
 
-/// Doubles `n`, journaled by call id the way the line's runner journal keys
-/// a call: a call id it already answered gets the recorded answer and runs
-/// nothing. With `hang`, a call runs and records its answer and then never
-/// returns, as when the activation dies before the answer arrives.
+/// Doubles `n`, counting each time it does. A `keyed` target is
+/// replay-safe: it answers a call id it already ran from its record. With
+/// `hang` a call runs and then never returns, as when the activation dies
+/// before its answer arrives; with `hold` it waits for `release` (or its
+/// cancellation) before it runs.
 #[derive(Default)]
-struct Journal {
-    sent: Mutex<Vec<Seen>>,
-    answers: Mutex<HashMap<CallId, Value>>,
-    executions: Mutex<Vec<CallId>>,
+struct Target {
+    keyed: bool,
     hang: AtomicBool,
+    hold: AtomicBool,
+    release: tokio::sync::Notify,
+    saw_cancel: AtomicBool,
+    /// Cancels this token and returns an error, as a topology call does
+    /// when its caller is cancelled while it answers.
+    cancel_outer: Mutex<Option<CancellationToken>>,
+    sent: Mutex<Vec<Seen>>,
+    executions: Mutex<Vec<CallId>>,
+    answers: Mutex<HashMap<CallId, Value>>,
 }
 
-impl Journal {
+impl Target {
+    fn keyed() -> Self {
+        Self {
+            keyed: true,
+            ..Self::default()
+        }
+    }
+
     fn sent(&self) -> Vec<Seen> {
-        self.sent
-            .lock()
-            .map_or_else(|_| Vec::new(), |sent| sent.clone())
+        self.sent.lock().unwrap().clone()
     }
 
     fn executions(&self) -> Vec<CallId> {
-        self.executions
-            .lock()
-            .map_or_else(|_| Vec::new(), |executions| executions.clone())
+        self.executions.lock().unwrap().clone()
     }
 }
 
-impl NestedCall for Journal {
+impl NestedCall for Target {
     fn call<'a>(
         &'a self,
         input: Value,
@@ -78,34 +181,38 @@ impl NestedCall for Journal {
     ) -> NestedCallFuture<'a> {
         Box::pin(async move {
             let call = context.call_id();
-            if let Ok(mut sent) = self.sent.lock() {
-                sent.push(Seen {
-                    site,
-                    call,
-                    turn: context.turn_id(),
-                    claim: context.claim_evidence(),
-                    deadline: context.deadline(),
-                    cancellation: context.cancellation().clone(),
-                });
+            self.sent.lock().unwrap().push(Seen {
+                site,
+                call,
+                run: context.run_id(),
+                turn: context.turn_id(),
+                attempt: context.attempt_id(),
+                claim: context.claim_evidence(),
+                deadline: context.deadline(),
+            });
+            let outer = self.cancel_outer.lock().unwrap().take();
+            if let Some(outer) = outer {
+                outer.cancel();
+                return Err("topology call cancelled".to_owned());
             }
-            let recorded = self
-                .answers
-                .lock()
-                .ok()
-                .and_then(|answers| answers.get(&call).cloned());
-            let answer = if let Some(answer) = recorded {
-                answer
-            } else {
-                let n = input["n"].as_i64().ok_or("n is not an integer")?;
-                let answer = json!({ "doubled": n * 2 });
-                if let Ok(mut executions) = self.executions.lock() {
-                    executions.push(call);
+            if self.keyed
+                && let Some(answer) = self.answers.lock().unwrap().get(&call).cloned()
+            {
+                return Ok(CellValue::from(answer));
+            }
+            if self.hold.load(Ordering::Acquire) {
+                tokio::select! {
+                    () = self.release.notified() => {}
+                    () = context.cancellation().cancelled() => {
+                        self.saw_cancel.store(true, Ordering::Release);
+                        return Err("cancelled".to_owned());
+                    }
                 }
-                if let Ok(mut answers) = self.answers.lock() {
-                    answers.insert(call, answer.clone());
-                }
-                answer
-            };
+            }
+            let n = input["n"].as_i64().ok_or("n is not an integer")?;
+            let answer = json!({ "doubled": n * 2 });
+            self.executions.lock().unwrap().push(call);
+            self.answers.lock().unwrap().insert(call, answer.clone());
             if self.hang.load(Ordering::Acquire) {
                 std::future::pending::<()>().await;
             }
@@ -118,21 +225,67 @@ fn clock() -> TestResult<Arc<dyn Clock>> {
     Ok(Arc::new(FixedClock::new(Timestamp::new(71, 0)?)))
 }
 
-fn session(store: &Arc<MemoryCellStore>, journal: &Arc<Journal>) -> TestResult<CellSession> {
-    Ok(CellSession::new(
-        Arc::clone(store) as Arc<dyn CellStore>,
-        clock()?,
-        vec![NestedTool::new(
-            "double",
-            "Doubles n.",
-            json!({"type": "object", "properties": {"n": {"type": "integer"}}}),
-            Arc::clone(journal) as Arc<dyn NestedCall>,
-        )],
-        CellSessionOptions::default(),
+fn tool(name: &str, effect: ToolEffect, target: &Arc<Target>) -> TestResult<NestedTool> {
+    let definition = ToolDefinition::new(
+        ToolName::new(name)?,
+        "test.v1",
+        "Doubles n.",
+        ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        effect,
+    )?;
+    Ok(NestedTool::from_definition(
+        &definition,
+        Arc::clone(target) as Arc<dyn NestedCall>,
     ))
 }
 
-/// The outer tool call's context, with claim evidence and a deadline.
+fn session_with(
+    store: &Arc<Rows>,
+    nested: Vec<NestedTool>,
+    policy: Arc<dyn ToolPolicy>,
+    options: CellSessionOptions,
+) -> TestResult<CellSession> {
+    Ok(CellSession::new(
+        Arc::clone(store) as Arc<dyn CellStore>,
+        clock()?,
+        nested,
+        policy,
+        options,
+    )?)
+}
+
+/// A session over `store` whose cells may call `double` on `target`.
+fn session(store: &Arc<Rows>, target: &Arc<Target>, replay_safe: bool) -> TestResult<CellSession> {
+    let mut double = tool("double", ToolEffect::Mutating, target)?;
+    if replay_safe {
+        double = double.replay_safe();
+    }
+    session_with(
+        store,
+        vec![double],
+        Arc::new(AlwaysAllowPolicy),
+        CellSessionOptions::default(),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Ids {
+    turn: &'static str,
+    attempt: &'static str,
+    call: &'static str,
+    /// Distinguishes the call's claim evidence and deadline.
+    tag: u8,
+}
+
+/// A calling tool call's context, with claim evidence and a deadline.
 struct Outer {
     context: ToolContext,
     claim: Digest,
@@ -140,21 +293,21 @@ struct Outer {
     _workspace: tempfile::TempDir,
 }
 
-fn outer_call(call: &str) -> TestResult<Outer> {
+fn outer_call(ids: Ids) -> TestResult<Outer> {
     let workspace = tempfile::tempdir()?;
-    let run = RunId::from_str("00000000-0000-0000-0000-000000000401")?;
-    let turn = TurnId::from_str(TURN)?;
-    let attempt = AttemptId::from_str("00000000-0000-0000-0000-000000000403")?;
-    let call = CallId::from_str(call)?;
+    let run = RunId::from_str(RUN)?;
+    let turn = TurnId::from_str(ids.turn)?;
+    let attempt = AttemptId::from_str(ids.attempt)?;
+    let call = CallId::from_str(ids.call)?;
     let environment = Arc::new(ExecutionEnvironment::host(
         ExecutionEnvironmentScope::Run(run),
         workspace.path(),
         workspace.path(),
         ExecutionEnvironmentConfig::default(),
     )?);
-    let mut builder = plakous_tools::ToolRegistryBuilder::default();
+    let mut builder = ToolRegistryBuilder::default();
     for registration in super::super::code_mode_registrations(
-        &(Arc::new(MemoryCellStore::default()) as Arc<dyn CellStore>),
+        &(Arc::new(Rows::default()) as Arc<dyn CellStore>),
         &clock()?,
         Vec::new(),
         &super::super::CodeModeToolOptions::default(),
@@ -167,12 +320,12 @@ fn outer_call(call: &str) -> TestResult<Outer> {
         turn,
         attempt,
         call,
-        plakous_model::ToolName::new("code_js")?,
-        plakous_model::ToolCorrelation::default(),
+        ToolName::new("code_js")?,
+        ToolCorrelation::default(),
         Arc::<str>::from(r#"{"code":"text(1)"}"#),
     ))?;
     let intent = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-intent"])?;
-    let claim = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-claim"])?;
+    let claim = Digest::sha256(DigestDomain::Snapshot, 1, &[b"session-claim", &[ids.tag]])?;
     let invocation = plakous_tools::internal::bind_effect_dispatch(invocation, intent, claim);
     let binding = plakous_tools::internal::authorization_binding(
         &invocation,
@@ -184,7 +337,7 @@ fn outer_call(call: &str) -> TestResult<Outer> {
         EffectAuthorizationGrantSource::Policy,
     );
     let (progress, _receiver) = ProgressSink::channel(8, call, clock()?)?;
-    let deadline = Timestamp::new(9_000, 0)?;
+    let deadline = Timestamp::new(9_000 + u64::from(ids.tag), 0)?;
     let context = plakous_tools::internal::tool_context(
         run,
         turn,
@@ -208,25 +361,58 @@ fn texts(output: &[OutputItem]) -> Vec<String> {
     output
         .iter()
         .filter_map(|item| match item {
-            OutputItem::Text { text } => Some(text.trim_end().to_owned()),
+            OutputItem::Text { text } | OutputItem::Notify { text } => {
+                Some(text.trim_end().to_owned())
+            }
             _ => None,
         })
         .collect()
 }
 
-/// The cell records and nested answers the store still holds for the
-/// first few cells.
-fn cell_keys(store: &MemoryCellStore) -> Vec<String> {
-    (1..8)
-        .flat_map(|cell| {
-            std::iter::once(format!("cell:{cell}"))
-                .chain((0..8).map(move |ordinal| format!("answer:{cell}:{ordinal}")))
-        })
-        .filter(|key| matches!(store.load(key), Ok(Some(_))))
-        .collect()
+fn error(observation: &Observation) -> String {
+    match &observation.state {
+        CellState::Done(Completion { error, .. }) => error.clone().unwrap_or_default(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Polls `future` until `ready` holds, as an activation runs until it dies.
+async fn run_until<F: Future>(mut future: Pin<&mut F>, ready: impl Fn() -> bool) {
+    for _ in 0..1_000 {
+        if ready() {
+            return;
+        }
+        let done = std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx).is_ready()));
+        assert!(!done.await, "the call ended first");
+        tokio::task::yield_now().await;
+    }
+    panic!("never reached");
 }
 
 const ZERO: Option<Duration> = Some(Duration::ZERO);
+
+/// Waits on `cell` on fresh sessions until it ends; returns its output and
+/// completion.
+async fn wait_out(
+    store: &Arc<Rows>,
+    target: &Arc<Target>,
+    cell: &str,
+    mut delivered: Vec<String>,
+) -> TestResult<(Vec<String>, Completion)> {
+    let waiter = outer_call(LATER)?;
+    for _ in 0..20 {
+        let observed = session(store, target, false)?
+            .wait(cell, ZERO, false, &waiter.context)
+            .await?;
+        delivered.extend(texts(&observed.output));
+        match observed.state {
+            CellState::Running => {}
+            CellState::Done(completion) => return Ok((delivered, completion)),
+            other => return Err(format!("{other:?}").into()),
+        }
+    }
+    Err("the cell never finished".into())
+}
 
 /// Every `exec` and `wait` runs on a session built fresh over the store, so
 /// nothing but the store carries the cell from one step to the next: each
@@ -245,154 +431,267 @@ async fn a_cell_resumes_from_the_store_alone_after_a_reset_between_every_step() 
              b = await double(n=a['doubled'])\nprint(f\"b={b['doubled']}\")",
         ),
     ] {
-        let store = Arc::new(MemoryCellStore::default());
-        let journal = Arc::new(Journal::default());
-        let outer = outer_call(OUTER_CALL)?;
-        let first = session(&store, &journal)?
+        let store = Arc::new(Rows::default());
+        let target = Arc::new(Target::default());
+        let outer = outer_call(ORIGIN)?;
+        let first = session(&store, &target, false)?
             .exec(language, source, ZERO, &outer.context)
             .await?;
         assert_eq!(first.state, CellState::Running, "{language:?}");
-        let cell = first.cell.clone();
-        let mut delivered = texts(&first.output);
-        let mut steps = 1;
-        let completion = loop {
-            // The calling call of a later wait is another tool call.
-            let waiter = outer_call("00000000-0000-0000-0000-000000000499")?;
-            let observed = session(&store, &journal)?
-                .wait(&cell, ZERO, false, &waiter.context)
-                .await?;
-            steps += 1;
-            delivered.extend(texts(&observed.output));
-            match observed.state {
-                CellState::Running => assert!(steps < 20, "{language:?} never finished"),
-                CellState::Done(completion) => break completion,
-                other => panic!("{language:?}: {other:?}"),
-            }
-        };
+        let (delivered, completion) =
+            wait_out(&store, &target, &first.cell, texts(&first.output)).await?;
         assert_eq!(completion.error, None, "{language:?}");
         // Each output item is delivered exactly once across the resets.
         assert_eq!(delivered, ["a=6", "b=12"], "{language:?}");
-        assert!(steps >= 4, "{language:?} took {steps} steps");
 
         // Two calls of the same tool in one cell: two derived ids, each
-        // sent and executed once, both derived from the call that started
-        // the cell, not the one that observed it.
+        // sent and run once, both derived from the call that started the
+        // cell, not the ones that observed it.
         let origin = CallId::from_str(OUTER_CALL)?;
-        let sent = journal.sent();
-        let ids = sent.iter().map(|seen| seen.call).collect::<Vec<_>>();
-        assert_eq!(ids.len(), 2, "{language:?}");
-        assert_ne!(ids[0], ids[1], "{language:?}");
-        assert_ne!(ids[0], origin);
-        assert_eq!(journal.executions(), ids, "{language:?}");
-        for (seen, id) in sent.iter().zip(&ids) {
-            assert_eq!(seen.site.call, id.to_string());
-            assert_eq!(seen.site.turn, TURN);
-        }
-        let derived = [1, 2, 3, 4]
+        let ids = target
+            .sent()
+            .iter()
+            .map(|seen| seen.call)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                nested_call_id(origin, &first.cell, 1)?,
+                nested_call_id(origin, &first.cell, 2)?
+            ],
+            "{language:?}"
+        );
+        assert_eq!(target.executions(), ids, "{language:?}");
+        // Nothing of the cell is left in the store; the session's retained
+        // Python globals are.
+        let left = store
+            .keys()
             .into_iter()
-            .map(|ordinal| nested_call_id(origin, &cell, ordinal))
-            .collect::<Result<Vec<_>, _>>()?;
-        assert!(ids.iter().all(|id| derived.contains(id)), "{language:?}");
-        assert!(cell_keys(&store).is_empty(), "{:?}", cell_keys(&store));
+            .filter(|key| !key.starts_with("state:"))
+            .collect::<Vec<_>>();
+        assert_eq!(left, [INDEX], "{language:?}");
     }
     Ok(())
 }
 
+/// The nested call's key (run, turn, attempt, call id) is the starting
+/// call's however late it is sent; its claim evidence and deadline are
+/// those of the call sending it. A reset after a replay-safe call ran but
+/// before its answer arrived makes a `wait` in a later turn and attempt
+/// send it again under the same key, and the target answers from its
+/// record.
 #[tokio::test]
-async fn a_nested_call_inherits_the_outer_call_but_not_its_id() -> TestResult {
-    let store = Arc::new(MemoryCellStore::default());
-    let journal = Arc::new(Journal::default());
-    let outer = outer_call(OUTER_CALL)?;
-    let observed = session(&store, &journal)?
-        .exec(
-            Language::JavaScript,
-            "const a = await tools.double({n: 1}); const b = await tools.double({n: 2}); \
-             text(a.doubled + b.doubled);",
-            None,
-            &outer.context,
-        )
-        .await?;
-    assert!(matches!(
-        observed.state,
-        CellState::Done(Completion { error: None, .. })
-    ));
-    assert_eq!(texts(&observed.output), ["6"]);
-    let sent = journal.sent();
-    assert_eq!(sent.len(), 2);
-    for seen in &sent {
-        assert_ne!(seen.call, outer.context.call_id());
-        assert_eq!(seen.turn, outer.context.turn_id());
-        assert_eq!(seen.claim, Some(outer.claim));
-        assert_eq!(seen.deadline, Some(outer.deadline));
-    }
-    assert_ne!(sent[0].call, sent[1].call);
-    outer.context.cancellation().cancel();
-    assert!(sent.iter().all(|seen| seen.cancellation.is_cancelled()));
-    Ok(())
-}
-
-/// The activation dies after a nested call was sent, ran and was recorded
-/// by its target, but before its answer reached the cell. A `wait` on a new
-/// session restores the cell, sends the open request again under the same
-/// id and gets the recorded answer: the call ran once.
-#[tokio::test]
-async fn a_reset_between_send_and_answer_resends_under_the_same_id() -> TestResult {
-    let store = Arc::new(MemoryCellStore::default());
-    let journal = Arc::new(Journal::default());
-    let outer = outer_call(OUTER_CALL)?;
-    journal.hang.store(true, Ordering::Release);
+async fn a_resent_call_keeps_the_starting_calls_key_under_a_later_attempt() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::keyed());
+    let outer = outer_call(ORIGIN)?;
+    target.hang.store(true, Ordering::Release);
     let cell = {
-        let first = session(&store, &journal)?;
-        let mut exec = pin!(first.exec(
+        let first = session(&store, &target, true)?;
+        let exec = pin!(first.exec(
             Language::JavaScript,
             "const a = await tools.double({n: 5}); text(`a=${a.doubled}`);",
             None,
             &outer.context,
         ));
-        for _ in 0..1_000 {
-            if !journal.sent().is_empty() {
-                break;
-            }
-            let ready = std::future::poll_fn(|cx| Poll::Ready(exec.as_mut().poll(cx).is_ready()));
-            assert!(!ready.await, "the cell ended before its answer");
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(journal.sent().len(), 1);
-        // The exec call, and with it the session, dies here.
-        let index: Value = serde_json::from_slice(&store.load(INDEX)?.ok_or("no index")?)?;
-        index["open"][0][0]
-            .as_str()
-            .ok_or("no open cell")?
-            .to_owned()
+        run_until(exec, || !target.sent().is_empty()).await;
+        // The activation dies here.
+        store.open_cells()?.pop().ok_or("no open cell")?
     };
-    journal.hang.store(false, Ordering::Release);
-    let waiter = outer_call("00000000-0000-0000-0000-000000000499")?;
-    let observed = session(&store, &journal)?
+    target.hang.store(false, Ordering::Release);
+    let waiter = outer_call(LATER)?;
+    let observed = session(&store, &target, true)?
         .wait(&cell, None, false, &waiter.context)
         .await?;
-    assert!(matches!(
-        observed.state,
-        CellState::Done(Completion { error: None, .. })
-    ));
+    assert_eq!(error(&observed), "");
     assert_eq!(texts(&observed.output), ["a=10"]);
-    let sent = journal.sent();
+
+    let sent = target.sent();
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].call, sent[1].call);
     let origin = CallId::from_str(OUTER_CALL)?;
-    assert!(
-        (0..8).any(|ordinal| nested_call_id(origin, &cell, ordinal).ok() == Some(sent[0].call))
-    );
-    assert_eq!(journal.executions(), [sent[0].call]);
-    assert_eq!(cell_keys(&store), Vec::<String>::new());
+    for seen in &sent {
+        assert_eq!(seen.call, nested_call_id(origin, &cell, 1)?);
+        assert_eq!(seen.run, RunId::from_str(RUN)?);
+        assert_eq!(seen.turn, TurnId::from_str(TURN)?);
+        assert_eq!(seen.attempt, AttemptId::from_str(ATTEMPT)?);
+        assert_eq!(seen.site.turn, TURN);
+        assert_eq!(seen.site.call, seen.call.to_string());
+    }
+    assert_eq!(sent[0].claim, Some(outer.claim));
+    assert_eq!(sent[0].deadline, Some(outer.deadline));
+    assert_eq!(sent[1].claim, Some(waiter.claim));
+    assert_eq!(sent[1].deadline, Some(waiter.deadline));
+    assert_ne!(outer.claim, waiter.claim);
+    assert_eq!(target.executions().len(), 1);
+    assert_eq!(store.keys(), [INDEX]);
+    Ok(())
+}
+
+/// A call of a tool that is not replay-safe ran, and the activation died
+/// before its answer arrived: the restored cell is told its outcome is
+/// unknown and the call is never sent again.
+#[tokio::test]
+async fn a_sent_call_of_a_tool_that_is_not_replay_safe_is_not_sent_again() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    target.hang.store(true, Ordering::Release);
+    let cell = {
+        let first = session(&store, &target, false)?;
+        let exec = pin!(first.exec(
+            Language::JavaScript,
+            "const a = await tools.double({n: 5}); text(`a=${a.doubled}`);",
+            None,
+            &outer.context,
+        ));
+        run_until(exec, || !target.sent().is_empty()).await;
+        store.open_cells()?.pop().ok_or("no open cell")?
+    };
+    target.hang.store(false, Ordering::Release);
+    let waiter = outer_call(LATER)?;
+    let observed = session(&store, &target, false)?
+        .wait(&cell, None, false, &waiter.context)
+        .await?;
+    assert!(error(&observed).contains("outcome of this double call is unknown"));
+    assert_eq!(target.sent().len(), 1);
+    assert_eq!(target.executions().len(), 1);
+    assert_eq!(store.keys(), [INDEX]);
+    Ok(())
+}
+
+/// The calling call is cancelled while its nested call answers: the answer
+/// is not stored as the tool's, the cell stays open, and the call counts
+/// as sent.
+#[tokio::test]
+async fn a_cancelled_calls_answer_is_not_stored() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    *target.cancel_outer.lock().unwrap() = Some(outer.context.cancellation().clone());
+    let started = session(&store, &target, false)?
+        .exec(
+            Language::JavaScript,
+            "const a = await tools.double({n: 5}); text(`a=${a.doubled}`);",
+            None,
+            &outer.context,
+        )
+        .await;
+    assert!(matches!(started, Err(CellSessionError::Cancelled(_))));
+    let cell = store.open_cells()?.pop().ok_or("no open cell")?;
+    assert!(!store.has(&format!("answer:{cell}:1")));
+    assert!(store.has(&format!("sent:{cell}:1")));
+    let waiter = outer_call(LATER)?;
+    let observed = session(&store, &target, false)?
+        .wait(&cell, None, false, &waiter.context)
+        .await?;
+    let error = error(&observed);
+    assert!(!error.contains("topology call cancelled"), "{error}");
+    assert!(error.contains("unknown"), "{error}");
     Ok(())
 }
 
 #[tokio::test]
+async fn cancelling_the_calling_call_cancels_its_nested_call() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    target.hold.store(true, Ordering::Release);
+    let outer = outer_call(ORIGIN)?;
+    let session = session(&store, &target, false)?;
+    let exec = session.exec(
+        Language::JavaScript,
+        "await tools.double({n: 1});",
+        None,
+        &outer.context,
+    );
+    let cancel = async {
+        while target.sent().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        outer.context.cancellation().cancel();
+    };
+    let (started, ()) = tokio::join!(exec, cancel);
+    assert!(matches!(started, Err(CellSessionError::Cancelled(_))));
+    assert!(target.saw_cancel.load(Ordering::Acquire));
+    assert_eq!(target.executions(), Vec::<CallId>::new());
+    Ok(())
+}
+
+/// A window ends while a nested call runs: the cell is reported running
+/// with its output so far, and the next `wait` takes the same call's
+/// answer without sending it again.
+#[tokio::test]
+async fn a_window_ends_while_a_nested_call_runs() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    target.hold.store(true, Ordering::Release);
+    let outer = outer_call(ORIGIN)?;
+    let session = session(&store, &target, false)?;
+    let started = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.exec(
+            Language::JavaScript,
+            "text('before'); const a = await tools.double({n: 5}); text(`a=${a.doubled}`);",
+            Some(Duration::from_millis(50)),
+            &outer.context,
+        ),
+    )
+    .await??;
+    assert_eq!(started.state, CellState::Running);
+    assert_eq!(texts(&started.output), ["before"]);
+    assert_eq!(target.sent().len(), 1);
+    target.release.notify_one();
+    let waiter = outer_call(LATER)?;
+    let observed = session
+        .wait(&started.cell, None, false, &waiter.context)
+        .await?;
+    assert_eq!(error(&observed), "");
+    assert_eq!(texts(&observed.output), ["a=10"]);
+    assert_eq!(target.sent().len(), 1);
+    assert_eq!(target.executions().len(), 1);
+    Ok(())
+}
+
+/// Each nested call is admitted by the session's policy under the nested
+/// tool's own definition; a denied call is not sent and the cell sees why.
+#[tokio::test]
+async fn a_nested_call_the_policy_denies_is_not_sent() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let observed = session_with(
+        &store,
+        vec![
+            tool("peek", ToolEffect::ReadOnly, &target)?,
+            tool("double", ToolEffect::Mutating, &target)?,
+        ],
+        Arc::new(ReadOnlyToolPolicy),
+        CellSessionOptions::default(),
+    )?
+    .exec(
+        Language::JavaScript,
+        "const p = await tools.peek({n: 2}); text(`p=${p.doubled}`); \
+         await tools.double({n: 1}); text('never');",
+        None,
+        &outer.context,
+    )
+    .await?;
+    assert_eq!(texts(&observed.output), ["p=4"]);
+    assert!(
+        error(&observed).contains("double was denied"),
+        "{observed:?}"
+    );
+    assert_eq!(target.sent().len(), 1);
+    Ok(())
+}
+
+/// A cell computing when its activation ended is reported lost by the
+/// next `wait`, even after another cell opened first.
+#[tokio::test]
 async fn a_cell_computing_when_its_activation_ended_is_lost() -> TestResult {
-    let store = Arc::new(MemoryCellStore::default());
-    let journal = Arc::new(Journal::default());
-    let outer = outer_call(OUTER_CALL)?;
-    let first = session(&store, &journal)?;
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let first = session(&store, &target, false)?;
     let started = first
         .exec(
             Language::JavaScript,
@@ -411,12 +710,16 @@ async fn a_cell_computing_when_its_activation_ended_is_lost() -> TestResult {
     assert_eq!(texts(&still.output), Vec::<String>::new());
     drop(first);
 
-    let lost = session(&store, &journal)?
+    let other = session(&store, &target, false)?
+        .exec(Language::JavaScript, "text('other');", None, &outer.context)
+        .await?;
+    assert_eq!(texts(&other.output), ["other"]);
+    let lost = session(&store, &target, false)?
         .wait(&started.cell, ZERO, false, &outer.context)
         .await?;
     assert_eq!(lost.state, CellState::Lost);
-    assert_eq!(cell_keys(&store), Vec::<String>::new());
-    let again = session(&store, &journal)?
+    assert_eq!(store.keys(), [INDEX]);
+    let again = session(&store, &target, false)?
         .wait(&started.cell, ZERO, false, &outer.context)
         .await;
     assert_eq!(again, Err(CellSessionError::UnknownCell(started.cell)));
@@ -425,10 +728,10 @@ async fn a_cell_computing_when_its_activation_ended_is_lost() -> TestResult {
 
 #[tokio::test]
 async fn terminate_ends_a_waiting_cell_and_sends_nothing() -> TestResult {
-    let store = Arc::new(MemoryCellStore::default());
-    let journal = Arc::new(Journal::default());
-    let outer = outer_call(OUTER_CALL)?;
-    let started = session(&store, &journal)?
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let started = session(&store, &target, false)?
         .exec(
             Language::Python,
             "print('started')\nawait double(n=1)\nprint('never')",
@@ -438,20 +741,20 @@ async fn terminate_ends_a_waiting_cell_and_sends_nothing() -> TestResult {
         .await?;
     assert_eq!(started.state, CellState::Running);
     assert_eq!(texts(&started.output), ["started"]);
-    let ended = session(&store, &journal)?
+    let ended = session(&store, &target, false)?
         .wait(&started.cell, ZERO, true, &outer.context)
         .await?;
     assert_eq!(ended.state, CellState::Terminated);
-    assert!(journal.sent().is_empty());
-    assert_eq!(cell_keys(&store), Vec::<String>::new());
+    assert!(target.sent().is_empty());
+    assert_eq!(store.keys(), [INDEX]);
     Ok(())
 }
 
 #[tokio::test]
 async fn store_values_and_python_globals_outlive_their_cell() -> TestResult {
-    let store = Arc::new(MemoryCellStore::default());
-    let journal = Arc::new(Journal::default());
-    let outer = outer_call(OUTER_CALL)?;
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
     for (language, first, second, expected) in [
         (
             Language::JavaScript,
@@ -466,25 +769,167 @@ async fn store_values_and_python_globals_outlive_their_cell() -> TestResult {
             "42",
         ),
     ] {
-        let done = session(&store, &journal)?
+        let done = session(&store, &target, false)?
             .exec(language, first, None, &outer.context)
             .await?;
-        assert!(
-            matches!(&done.state, CellState::Done(Completion { error: None, .. })),
-            "{language:?}: {done:?}"
-        );
-        let later = session(&store, &journal)?
+        assert_eq!(error(&done), "", "{language:?}");
+        let later = session(&store, &target, false)?
             .exec(language, second, None, &outer.context)
             .await?;
-        assert!(
-            matches!(
-                &later.state,
-                CellState::Done(Completion { error: None, .. })
-            ),
-            "{language:?}: {later:?}"
-        );
+        assert_eq!(error(&later), "", "{language:?}");
         assert_eq!(texts(&later.output), [expected], "{language:?}");
     }
+    Ok(())
+}
+
+/// Retained state past its bound is not kept, and the cell that stored it
+/// still finishes with its result; earlier values stay.
+#[tokio::test]
+async fn state_past_its_bound_is_refused_and_the_cell_still_finishes() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let open = || {
+        session_with(
+            &store,
+            vec![tool("double", ToolEffect::Mutating, &target)?],
+            Arc::new(AlwaysAllowPolicy),
+            CellSessionOptions {
+                max_state_bytes: 64,
+                ..CellSessionOptions::default()
+            },
+        )
+    };
+    let small = open()?
+        .exec(Language::JavaScript, "store('k', 1);", None, &outer.context)
+        .await?;
+    assert_eq!(error(&small), "");
+    let big = open()?
+        .exec(
+            Language::JavaScript,
+            "store('big', 'x'.repeat(1000)); text('stored');",
+            None,
+            &outer.context,
+        )
+        .await?;
+    assert_eq!(error(&big), "");
+    let output = texts(&big.output);
+    assert_eq!(output[0], "stored");
+    assert!(output[1].contains("exceed 64 bytes"), "{output:?}");
+    let later = open()?
+        .exec(
+            Language::JavaScript,
+            "text(`${load('k')} ${load('big')}`);",
+            None,
+            &outer.context,
+        )
+        .await?;
+    assert_eq!(texts(&later.output), ["1 undefined"]);
+    Ok(())
+}
+
+/// The activation dies right after a cell's record is stored at a wait,
+/// before the answers that record replaced are removed; the cell's later
+/// records keep listing them until they are, so none outlives the cell.
+#[tokio::test]
+async fn rows_left_by_a_reset_before_their_removal_are_removed_later() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    let started = session(&store, &target, false)?
+        .exec(
+            Language::JavaScript,
+            "let n = 1; for (let i = 0; i < 3; i++) { n = (await tools.double({n})).doubled; } \
+             text(`n=${n}`);",
+            ZERO,
+            &outer.context,
+        )
+        .await?;
+    // Saves of the record so far: before it ran, at its first wait, and
+    // when the exec returned. The first `wait` answers the call and saves
+    // it again; the second resumes it and saves it at its second wait,
+    // where the activation dies.
+    store.freeze_after.store(
+        store.cell_saves.load(Ordering::Acquire) + 2,
+        Ordering::Release,
+    );
+    let waiter = outer_call(LATER)?;
+    for _ in 0..2 {
+        session(&store, &target, false)?
+            .wait(&started.cell, ZERO, false, &waiter.context)
+            .await?;
+    }
+    assert!(store.frozen.load(Ordering::Acquire));
+    assert!(store.has(&format!("answer:{}:1", started.cell)));
+    store.frozen.store(false, Ordering::Release);
+    store.freeze_after.store(0, Ordering::Release);
+
+    let (_, completion) = wait_out(&store, &target, &started.cell, Vec::new()).await?;
+    assert_eq!(completion.error, None);
+    assert_eq!(store.keys(), [INDEX]);
+    Ok(())
+}
+
+/// A cell whose record cannot be stored when its window ends is forgotten,
+/// not left open in the index.
+#[tokio::test]
+async fn a_cell_that_cannot_be_held_is_forgotten() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let outer = outer_call(ORIGIN)?;
+    // The record's second save is when the window ends.
+    store.fail_cell_save.store(2, Ordering::Release);
+    let session = session(&store, &target, false)?;
+    let started = session
+        .exec(
+            Language::JavaScript,
+            "let i = 0; while (i < 1e9) { i++; }",
+            ZERO,
+            &outer.context,
+        )
+        .await;
+    assert!(matches!(started, Err(CellSessionError::Failed(_))));
+    assert_eq!(store.open_cells()?, Vec::<String>::new());
+    assert_eq!(
+        session.wait("1", ZERO, false, &outer.context).await,
+        Err(CellSessionError::UnknownCell("1".to_owned()))
+    );
+    Ok(())
+}
+
+#[test]
+fn concurrent_opens_take_distinct_cell_ids() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    let session = session_with(
+        &store,
+        vec![tool("double", ToolEffect::Mutating, &target)?],
+        Arc::new(AlwaysAllowPolicy),
+        CellSessionOptions {
+            max_cells: usize::MAX,
+            ..CellSessionOptions::default()
+        },
+    )?;
+    store.slow_index.store(true, Ordering::Release);
+    let mut cells = std::thread::scope(|scope| {
+        let threads = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    session
+                        .open(Language::JavaScript)
+                        .map(|driving| driving.cell().to_owned())
+                })
+            })
+            .collect::<Vec<_>>();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    cells.sort();
+    cells.dedup();
+    assert_eq!(cells.len(), 8);
+    assert_eq!(store.open_cells()?.len(), 8);
     Ok(())
 }
 

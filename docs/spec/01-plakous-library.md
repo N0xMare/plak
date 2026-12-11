@@ -5466,20 +5466,43 @@ catchable `MemoryError`, and `RecursionError` bounds frame depth.
 A `CellSession` keeps cells by cell id in its embedder's `CellStore`, so a
 cell outlives the tool call that started it: `exec` starts a cell and runs it
 for a yield window, and `wait` runs it for another or terminates it, each
-returning only output not delivered before. `code_js` and `code_py` drive the
-same session with no window. A cell that waits on nested calls MUST be stored
-before any of those calls is sent, and each answer is stored as it arrives.
+returning only output not delivered before. `code_js` and `code_py` drive
+their own session with no window. A cell that waits on nested calls MUST be
+stored before any of those calls is sent; each call MUST be marked sent
+before it is sent, and its answer is stored as it arrives. A nested call
+still running when a window ends stays in memory and the cell is reported
+running; the next `wait` awaits the same call.
+
+Each nested call is admitted as a direct call of the nested tool would be:
+its input is validated against the tool's definition and the session's
+`ToolPolicy` evaluates it under that definition's name and effect. A denied
+call is not sent; the cell receives the denial.
+
 Each nested call runs under its own call id, derived from the call that
 started the cell, the cell id and the cell's request ordinal
-(`nested_call_id`), in a context that keeps the outer call's run, turn,
-attempt, cancellation, deadline, grant and claim evidence. A cell restored
-after a reset therefore sends an unanswered request again under the same id;
-a cell that was computing, not waiting, when its activation ended is reported
-lost. JavaScript `store` values and Python globals of finished cells persist
-when the session retains state. Heap and fuel bounds are session options
-(`CellSessionOptions`), not constants; a presentation that names a bound
-states the configured value. Both engines restore a cell's PRNG state from its
-snapshot; the clock a restored cell reads is the restoring host's.
+(`nested_call_id`), and under the starting call's run, turn and attempt,
+however late it is sent, so a target that keys effects by (call, attempt)
+sees one key per request. Cancellation, preemption and deadline are the
+calling call's, the one driving the cell. A nested call's claim evidence is
+also the calling call's: an effect the line journals is recovered against
+the session operation that was in flight when the line reset, and that
+operation is the calling call, not the one that started the cell. A nested
+call's cancellation answers the cell nothing; the call stays sent.
+
+A cell restored after a reset sends a request again under the same id only
+when its tool is replay-safe (`NestedTool::replay_safe`): its target answers
+an id it already ran with that run's outcome. A sent, unanswered call of any
+other tool answers the cell that its outcome is unknown and is never sent
+again. A cell computing between observations when its activation ended, or
+before its first wait, is reported lost by the next `wait`, and stays open
+until then; one that was computing after resuming from a stored snapshot
+resumes from that snapshot and its stored answers again. JavaScript `store`
+values and Python globals of finished cells persist when the session retains
+state, up to `max_state_bytes`; a cell whose state is not kept still finishes
+with its result and says so in its output. Heap and fuel bounds are session
+options (`CellSessionOptions`), not constants; a presentation that names a
+bound states the configured value. Both engines restore a cell's PRNG state
+from its snapshot; the clock a restored cell reads is the restoring host's.
 
 `plakous::codemode::presentation` holds the model-visible text of the cell
 presentations as pure text and schema over a catalog: Codex `exec`/`wait`,

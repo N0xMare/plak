@@ -12,28 +12,47 @@
 //!
 //! A cell that waits on nested calls is written to the [`CellStore`] under
 //! `cell:<id>` before any of those calls is sent: its snapshot, its
-//! undelivered output and how much output was delivered. Each answer is
-//! written under `answer:<id>:<ordinal>` as it arrives. Each nested call runs
-//! under a call id derived from the call that started the cell, the cell id
-//! and the cell's own request ordinal ([`nested_call_id`]), so a cell
-//! restored after a reset sends a request that was never answered again
-//! under the same id, and a target that journals by call id answers it from
-//! its record. Work a cell computed after its last snapshot is redone.
+//! undelivered output and how much output was delivered. Before each nested
+//! call is sent, `sent:<id>:<ordinal>` marks it sent; its answer is written
+//! under `answer:<id>:<ordinal>` as it arrives. Each nested call runs under a
+//! call id derived from the call that started the cell, the cell id and the
+//! cell's own request ordinal ([`nested_call_id`]), in a context with the
+//! starting call's run, turn and attempt, so a target sees the same key
+//! however often the call is sent.
+//!
+//! A cell restored after a reset sends a request that was never sent. One
+//! that was sent but never answered is sent again only when its tool is
+//! [replay-safe](NestedTool::replay_safe); any other tool's call answers the
+//! cell that its outcome is unknown, so no effect runs twice. Work a cell
+//! computed after its last snapshot is redone from that snapshot and the
+//! stored answers.
 //!
 //! A cell that is computing when its window ends stays in this session's
 //! memory and goes on at the next `wait`; its record then says it was
-//! computing, so a `wait` after a reset reports it lost. JavaScript `store`
-//! values and Python globals of finished cells are kept under `state:*`
-//! when [`CellSessionOptions::retain_state`] is set.
+//! computing, so a `wait` after a reset reports it lost. A nested call still
+//! running when a window ends stays in memory too and is awaited again by
+//! the next `wait`. JavaScript `store` values and Python globals of finished
+//! cells are kept under `state:*` when [`CellSessionOptions::retain_state`]
+//! is set, up to [`CellSessionOptions::max_state_bytes`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
-use plakous_model::{CallId, Clock};
-use plakous_tools::{ProgressSink, ToolContext};
+use plakous_model::{
+    AttemptId, CallId, CancellationToken, Clock, RunId, ToolCorrelation, ToolInputContract, TurnId,
+};
+use plakous_tools::{
+    EffectAuthorizationGrantSource, FrozenToolRegistry, ProgressSink, RegisteredToolId,
+    ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolExecutorId, ToolFuture,
+    ToolInvocation, ToolInvocationRequest, ToolPolicy, ToolPolicyDecision, ToolRegistration,
+    ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -45,6 +64,7 @@ use super::{
 };
 
 const INDEX: &str = "index";
+const SENT: &[u8] = b"sent";
 const JAVASCRIPT_STATE: &str = "state:javascript";
 const PYTHON_STATE: &str = "state:python";
 const RECORD_MAGIC: &[u8; 8] = b"PLKCSES\0";
@@ -66,6 +86,10 @@ pub struct CellSessionOptions {
     /// Keep JavaScript `store` values and Python globals of finished cells
     /// for later cells; at most one Python cell is then open at a time.
     pub retain_state: bool,
+    /// Most bytes of retained JavaScript `store` values, and of exported
+    /// Python globals. A finished cell whose state is larger keeps its
+    /// result; its output says the state was not kept.
+    pub max_state_bytes: u64,
 }
 
 impl Default for CellSessionOptions {
@@ -90,6 +114,7 @@ impl Default for CellSessionOptions {
             max_suspensions: 64,
             max_cells: 4,
             retain_state: true,
+            max_state_bytes: 1024 * 1024,
         }
     }
 }
@@ -103,7 +128,8 @@ pub enum CellState {
     Done(Completion),
     /// [`CellSession::wait`] terminated it.
     Terminated,
-    /// It was computing when its activation ended, so nothing of it is left.
+    /// It was computing between observations when its activation ended, so
+    /// nothing of it is left.
     Lost,
 }
 
@@ -180,9 +206,11 @@ pub fn nested_call_id(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Record {
     python: bool,
-    /// The turn and call that started the cell, which its nested call ids
-    /// derive from.
+    /// The run, turn, attempt and call that started the cell: the identity
+    /// its nested calls run under, and what their call ids derive from.
+    origin_run: String,
     origin_turn: String,
+    origin_attempt: String,
     origin_call: String,
     seed: u64,
     /// The snapshot stored with the record is current: the cell waits on
@@ -194,6 +222,8 @@ struct Record {
     delivered: u64,
     running_us: u64,
     suspensions: u32,
+    /// Request ordinals whose `answer:` or `sent:` rows may exist.
+    rows: Vec<u64>,
 }
 
 impl Record {
@@ -254,6 +284,107 @@ fn answer_key(cell: &str, ordinal: u64) -> String {
     format!("answer:{cell}:{ordinal}")
 }
 
+fn sent_key(cell: &str, ordinal: u64) -> String {
+    format!("sent:{cell}:{ordinal}")
+}
+
+/// The tool-call ordinals a snapshot waits on.
+fn tool_ordinals(snapshot: &SuspendedCell) -> Vec<u64> {
+    snapshot
+        .pending_requests()
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::Tool { call, .. } => Some(call),
+            Request::Timer { .. } => None,
+        })
+        .collect()
+}
+
+/// A nested call sent and not yet answered, kept in memory across a window.
+struct Flight {
+    ordinal: u64,
+    /// The nested call's own cancellation.
+    cancel: CancellationToken,
+    future: Pin<Box<dyn Future<Output = Result<CellValue, String>> + Send>>,
+}
+
+impl Flight {
+    /// Cancels the call and polls it once more, so a target that watches
+    /// its cancellation sees it before the call is dropped.
+    async fn cancel(mut self) {
+        self.cancel.cancel();
+        std::future::poll_fn(|context| {
+            let _ = self.future.as_mut().poll(context);
+            Poll::Ready(())
+        })
+        .await;
+    }
+}
+
+/// What became of one nested request this observation.
+enum Dispatch {
+    /// The cell's answer, without a call: refused, denied or unknown.
+    Answer(Result<CellValue, String>),
+    /// The call is on its way.
+    Flight(Flight),
+}
+
+enum Raced {
+    Answer(Result<CellValue, String>),
+    Cancelled,
+    Window,
+}
+
+/// Awaits `flight` until it answers, `cancellation` fires or `remaining`
+/// passes, whichever is first; the flight is polled first.
+async fn race(
+    flight: &mut Flight,
+    cancellation: &CancellationToken,
+    remaining: Option<Duration>,
+) -> Raced {
+    let mut cancelled = std::pin::pin!(cancellation.cancelled());
+    let mut timer = remaining.map(timer);
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(answer) = flight.future.as_mut().poll(context) {
+            return Poll::Ready(Raced::Answer(answer));
+        }
+        if cancelled.as_mut().poll(context).is_ready() {
+            return Poll::Ready(Raced::Cancelled);
+        }
+        if let Some(timer) = timer.as_mut()
+            && timer.as_mut().poll(context).is_ready()
+        {
+            return Poll::Ready(Raced::Window);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// A timer on the host's runtime: the scoped runtime on `wasm32`, Tokio
+/// elsewhere.
+fn timer(duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    #[cfg(target_arch = "wasm32")]
+    return Box::pin(plakous_model::local_runtime::sleep(duration));
+    #[cfg(not(target_arch = "wasm32"))]
+    Box::pin(tokio::time::sleep(duration))
+}
+
+/// The executor of the session's admission registry, which only prepares
+/// nested invocations for the policy; targets run them.
+struct Unrun;
+
+impl ToolExecutor for Unrun {
+    fn execute(self: Arc<Self>, _invocation: ToolInvocation, _context: ToolContext) -> ToolFuture {
+        Box::pin(async {
+            Err(ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Execution,
+                "a nested tool runs through its target",
+            ))
+        })
+    }
+}
+
 /// A cell kept in memory between observations: it was computing.
 struct Live {
     cell: Cell,
@@ -286,16 +417,31 @@ pub struct CellSession {
     store: Arc<dyn CellStore>,
     clock: Arc<dyn Clock>,
     nested: Arc<[NestedTool]>,
+    /// The nested tools' definitions, which prepare each nested call for
+    /// `policy` as a direct call is prepared.
+    admission: FrozenToolRegistry,
+    policy: Arc<dyn ToolPolicy>,
     options: CellSessionOptions,
     live: Mutex<HashMap<String, Live>>,
+    /// Nested calls in flight, by cell.
+    flights: Mutex<HashMap<String, Flight>>,
     /// Cells an `exec` or `wait` is driving now.
     driving: Mutex<HashSet<String>>,
+    /// Held across each read-modify-write of the index.
+    index_lock: Mutex<()>,
 }
 
 /// Marks a cell driven for as long as it lives.
-struct Driving<'a> {
+pub(super) struct Driving<'a> {
     session: &'a CellSession,
     cell: String,
+}
+
+impl Driving<'_> {
+    /// The driven cell's id.
+    pub(super) fn cell(&self) -> &str {
+        &self.cell
+    }
 }
 
 impl Drop for Driving<'_> {
@@ -305,23 +451,45 @@ impl Drop for Driving<'_> {
 }
 
 impl CellSession {
-    /// A session whose cells call `nested`, keep their records in `store`
+    /// A session whose cells call `nested`, each call admitted by `policy`
+    /// under the nested tool's own definition, keep their records in `store`
     /// and read wall time from `clock`.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns a registration error when the nested tools do not form a
+    /// valid registry: a duplicate name, or more tools or schema bytes than
+    /// a default registry admits.
     pub fn new(
         store: Arc<dyn CellStore>,
         clock: Arc<dyn Clock>,
         nested: Vec<NestedTool>,
+        policy: Arc<dyn ToolPolicy>,
         options: CellSessionOptions,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ToolRuntimeError> {
+        let mut admission = ToolRegistryBuilder::default();
+        for tool in &nested {
+            let name = tool.name();
+            admission.register(ToolRegistration::new(
+                RegisteredToolId::new(format!("plakous.code-mode.nested.{name}.v1"))?,
+                ToolExecutorId::new(format!("plakous.code-mode.nested.{name}.executor.v1"))?,
+                ToolExecutorBindingIdentity::new(1, &[name.as_bytes()])?,
+                tool.definition.clone(),
+                Arc::new(Unrun),
+            ))?;
+        }
+        Ok(Self {
             store,
             clock,
             nested: nested.into(),
+            admission: admission.freeze(),
+            policy,
             options,
             live: Mutex::new(HashMap::new()),
+            flights: Mutex::new(HashMap::new()),
             driving: Mutex::new(HashSet::new()),
-        }
+            index_lock: Mutex::new(()),
+        })
     }
 
     /// The tools its cells may call.
@@ -350,11 +518,13 @@ impl CellSession {
         window: Option<Duration>,
         context: &ToolContext,
     ) -> Result<Observation, CellSessionError> {
-        let cell = self.open(language)?;
-        self.start(&cell, language, source, window, context).await
+        let driving = self.open(language)?;
+        self.start(driving, language, source, window, context).await
     }
 
     /// Runs cell `cell` until it ends or `window` passes, or terminates it.
+    /// A nested call in flight when `window`, capped at `context`'s
+    /// deadline, passes goes on in memory and the cell stays running.
     ///
     /// # Errors
     ///
@@ -388,6 +558,9 @@ impl CellSession {
             },
         };
         if terminate {
+            if let Some(flight) = self.flights().remove(cell) {
+                flight.cancel.cancel();
+            }
             if let Some(mut live) = live {
                 match &mut live {
                     Cell::JavaScript(javascript) => {
@@ -422,22 +595,34 @@ impl CellSession {
         self.drive(cell, drive, context).await
     }
 
-    /// Forgets cell `cell` and its stored answers. Best effort.
+    /// Forgets cell `cell`, cancelling a nested call it has in flight, and
+    /// removes its rows. Best effort.
     pub fn forget(&self, cell: &str) {
-        self.live().remove(cell);
-        if let Ok(Some((_, Some(snapshot)))) = self.record(cell) {
-            for request in snapshot.pending_requests() {
-                self.store.remove(&answer_key(cell, request.call()));
-            }
+        if let Some(flight) = self.flights().remove(cell) {
+            flight.cancel.cancel();
         }
+        let mut rows = self
+            .live()
+            .remove(cell)
+            .map_or_else(Vec::new, |live| live.record.rows);
+        if let Ok(Some((record, _))) = self.record(cell) {
+            rows.extend(record.rows);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        self.remove_rows(cell, &rows);
         self.store.remove(&cell_key(cell));
         let _ = self.update_index(|index| index.open.retain(|(open, _)| open != cell));
     }
 
-    /// Opens a cell id for `language`, after forgetting open cells an
-    /// earlier activation left computing.
-    pub(super) fn open(&self, language: Language) -> Result<String, CellSessionError> {
-        let stale = {
+    /// Forgets every open cell no call of this session drives or keeps in
+    /// memory, for a presentation whose cells never outlive their call.
+    pub(super) fn forget_orphans(&self) -> Result<(), CellSessionError> {
+        let orphans = {
+            let _held = self
+                .index_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let index = self.index()?;
             let live = self.live();
             let driving = self.driving();
@@ -448,19 +633,30 @@ impl CellSession {
                 .map(|(cell, _)| cell)
                 .collect::<Vec<_>>()
         };
-        for cell in stale {
-            if !matches!(self.record(&cell), Ok(Some((record, _))) if record.waiting) {
-                self.forget(&cell);
-            }
+        for cell in orphans {
+            self.forget(&cell);
         }
+        Ok(())
+    }
+
+    /// Opens a cell id for `language`, driven from the moment it is open.
+    /// A cell an earlier activation left stays open until a `wait` reports
+    /// it.
+    pub(super) fn open(&self, language: Language) -> Result<Driving<'_>, CellSessionError> {
         let python = language == Language::Python;
         let exclusive = python && self.options.retain_state;
         let max = self.options.max_cells;
         let mut opened = Err(CellSessionError::Refused(String::new()));
         self.update_index(|index| {
             opened = if index.open.len() >= max {
+                let open = index
+                    .open
+                    .iter()
+                    .map(|(cell, _)| cell.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 Err(CellSessionError::Refused(format!(
-                    "{max} cells are open; wait on one or terminate it first"
+                    "{max} cells are open ({open}); wait on one or terminate it first"
                 )))
             } else if let Some((cell, _)) = index.open.iter().find(|(_, open)| exclusive && *open) {
                 Err(CellSessionError::Refused(format!(
@@ -470,25 +666,36 @@ impl CellSession {
                 index.next += 1;
                 let cell = index.next.to_string();
                 index.open.push((cell.clone(), python));
+                self.driving().insert(cell.clone());
                 Ok(cell)
             };
+        })
+        .inspect_err(|_| {
+            if let Ok(cell) = &opened {
+                self.driving().remove(cell);
+            }
         })?;
-        opened
+        Ok(Driving {
+            session: self,
+            cell: opened?,
+        })
     }
 
-    /// Starts opened cell `cell`.
+    /// Starts the cell `driving` opened.
     pub(super) async fn start(
         &self,
-        cell: &str,
+        driving: Driving<'_>,
         language: Language,
         source: &str,
         window: Option<Duration>,
         context: &ToolContext,
     ) -> Result<Observation, CellSessionError> {
-        let _driving = self.claim(cell)?;
+        let cell = driving.cell.as_str();
         let record = Record {
             python: language == Language::Python,
+            origin_run: context.run_id().to_string(),
             origin_turn: context.turn_id().to_string(),
+            origin_attempt: context.attempt_id().to_string(),
             origin_call: context.call_id().to_string(),
             seed: seed()?,
             waiting: false,
@@ -496,6 +703,7 @@ impl CellSession {
             delivered: 0,
             running_us: 0,
             suspensions: 0,
+            rows: Vec::new(),
         };
         let deadline = window.map(|window| self.now() + window);
         // Computing until it first waits: a reset before then loses it.
@@ -529,9 +737,13 @@ impl CellSession {
         let language = drive.record.language();
         match self.advance(cell, &mut drive, context).await {
             Ok(Some(completion)) => {
-                let finished = self.finish(cell, &mut drive, &completion);
+                if let Some(notice) = self.finish(&mut drive, &completion) {
+                    drive
+                        .record
+                        .output
+                        .push(OutputItem::Notify { text: notice });
+                }
                 self.forget(cell);
-                finished?;
                 Ok(Observation {
                     cell: cell.to_owned(),
                     language,
@@ -540,7 +752,13 @@ impl CellSession {
                 })
             }
             Ok(None) => {
-                let output = self.hold(cell, drive, true)?;
+                let output = match self.hold(cell, drive, true) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        self.forget(cell);
+                        return Err(error);
+                    }
+                };
                 Ok(Observation {
                     cell: cell.to_owned(),
                     language,
@@ -549,7 +767,9 @@ impl CellSession {
                 })
             }
             Err(error @ CellSessionError::Cancelled(_)) => {
-                let _ = self.hold(cell, drive, false);
+                if self.hold(cell, drive, false).is_err() {
+                    self.forget(cell);
+                }
                 Err(error)
             }
             Err(error) => {
@@ -602,11 +822,20 @@ impl CellSession {
                     )));
                 }
                 drive.record.waiting = true;
-                // Stored before any of its requests is sent.
+                let pending = tool_ordinals(&suspended);
+                let mut rows = std::mem::take(&mut drive.record.rows);
+                rows.append(&mut drive.consumed);
+                rows.extend(&pending);
+                rows.sort_unstable();
+                rows.dedup();
+                drive.record.rows.clone_from(&rows);
+                // Stored before any of its requests is sent, listing every
+                // row it may leave, so a reset before the removals below
+                // leaves none that `forget` does not find.
                 self.save(cell, &drive.record, Some(&suspended))?;
-                for ordinal in drive.consumed.drain(..) {
-                    self.store.remove(&answer_key(cell, ordinal));
-                }
+                rows.retain(|ordinal| !pending.contains(ordinal));
+                self.remove_rows(cell, &rows);
+                drive.record.rows = pending;
                 drive.snapshot = Some(suspended);
             }
             let Some(snapshot) = drive.snapshot.as_ref() else {
@@ -629,15 +858,51 @@ impl CellSession {
                     return Ok(None);
                 }
                 context.check_cancelled().map_err(cancelled)?;
-                let answer = self
-                    .call_nested(&drive.record, cell, ordinal, &tool, input, context)
-                    .await?;
-                let bytes = serde_json::to_vec(&answer).map_err(failed)?;
-                self.store
-                    .save(&answer_key(cell, ordinal), &bytes)
-                    .map_err(|error| failed(format!("the answer could not be stored: {error}")))?;
-                drive.progressed = true;
-                answers.push((ordinal, answer));
+                let held = self.flights().remove(cell);
+                let mut flight = match held {
+                    Some(flight) if flight.ordinal == ordinal => flight,
+                    stale => {
+                        if let Some(stale) = stale {
+                            stale.cancel.cancel();
+                        }
+                        match self
+                            .dispatch(&drive.record, cell, ordinal, &tool, input, context)
+                            .await?
+                        {
+                            Dispatch::Flight(flight) => flight,
+                            Dispatch::Answer(answer) => {
+                                self.journal(cell, ordinal, &answer)?;
+                                drive.progressed = true;
+                                answers.push((ordinal, answer));
+                                continue;
+                            }
+                        }
+                    }
+                };
+                match race(
+                    &mut flight,
+                    context.cancellation(),
+                    self.remaining(drive, context),
+                )
+                .await
+                {
+                    Raced::Answer(answer) => {
+                        // A call that returned because its caller was
+                        // cancelled has no answer to keep: it stays sent.
+                        context.check_cancelled().map_err(cancelled)?;
+                        self.journal(cell, ordinal, &answer)?;
+                        drive.progressed = true;
+                        answers.push((ordinal, answer));
+                    }
+                    Raced::Cancelled => {
+                        flight.cancel().await;
+                        return Err(cancelled("the calling tool call was cancelled"));
+                    }
+                    Raced::Window => {
+                        self.flights().insert(cell.to_owned(), flight);
+                        return Ok(None);
+                    }
+                }
             }
             if self.expired(drive) {
                 return Ok(None);
@@ -707,8 +972,10 @@ impl CellSession {
         }
     }
 
-    /// Runs one nested call under its own derived id and context.
-    async fn call_nested(
+    /// Sends nested request `ordinal` of `cell`, or answers it without a
+    /// call: an unknown tool, a policy denial, or a call that was sent
+    /// before a reset to a tool that is not replay-safe.
+    async fn dispatch(
         &self,
         record: &Record,
         cell: &str,
@@ -716,46 +983,163 @@ impl CellSession {
         tool: &str,
         input: Value,
         context: &ToolContext,
-    ) -> Result<Result<CellValue, String>, CellSessionError> {
-        let Some(nested) = self.nested.iter().find(|nested| nested.name == tool) else {
-            return Ok(Err(format!("no tool {tool}")));
+    ) -> Result<Dispatch, CellSessionError> {
+        let Some(nested) = self.nested.iter().find(|nested| nested.name() == tool) else {
+            return Ok(Dispatch::Answer(Err(format!("no tool {tool}"))));
         };
+        let sent = self
+            .store
+            .load(&sent_key(cell, ordinal))
+            .map_err(|error| failed(format!("the cell could not be read: {error}")))?
+            .is_some();
+        if sent && !nested.replay_safe {
+            return Ok(Dispatch::Answer(Err(format!(
+                "the outcome of this {tool} call is unknown: it was sent, and its answer \
+                 was lost when the session restarted; it was not sent again"
+            ))));
+        }
         let origin = CallId::from_str(&record.origin_call).map_err(failed)?;
         let id = nested_call_id(origin, cell, ordinal).map_err(failed)?;
-        let nested_context = self.nested_context(context, id)?;
+        let (nested_context, cancel) = match self.admit(record, nested, id, &input, context).await?
+        {
+            Ok(admitted) => admitted,
+            Err(refusal) => return Ok(Dispatch::Answer(Err(refusal))),
+        };
+        if !sent {
+            self.store
+                .save(&sent_key(cell, ordinal), SENT)
+                .map_err(|error| failed(format!("the call could not be marked sent: {error}")))?;
+        }
         let site = NestedCallSite {
             turn: record.origin_turn.clone(),
             call: id.to_string(),
         };
-        Ok(nested.target.call(input, site, &nested_context).await)
+        let target = Arc::clone(&nested.target);
+        Ok(Dispatch::Flight(Flight {
+            ordinal,
+            cancel,
+            future: Box::pin(async move { target.call(input, site, &nested_context).await }),
+        }))
     }
 
-    /// The context of nested call `call`: the calling tool call's run, turn,
-    /// attempt, cancellation, preemption, deadline, environment, grant and
-    /// claim evidence, under its own call id and progress sink.
-    fn nested_context(
+    /// Admits nested call `call` of `nested` as the agent runtime admits a
+    /// direct call: its input prepared under the tool's definition, then
+    /// evaluated by the session's policy. `Ok(Err)` is the refusal the cell
+    /// sees. An admitted call's context has the starting call's run, turn
+    /// and attempt and its own id, grant, cancellation and progress sink,
+    /// and takes the deadline, preemption, environment and claim evidence of
+    /// the calling call `context`.
+    async fn admit(
         &self,
-        context: &ToolContext,
+        record: &Record,
+        nested: &NestedTool,
         call: CallId,
-    ) -> Result<ToolContext, CellSessionError> {
+        input: &Value,
+        context: &ToolContext,
+    ) -> Result<Result<(ToolContext, CancellationToken), String>, CellSessionError> {
+        let run = RunId::from_str(&record.origin_run).map_err(failed)?;
+        let turn = TurnId::from_str(&record.origin_turn).map_err(failed)?;
+        let attempt = AttemptId::from_str(&record.origin_attempt).map_err(failed)?;
+        let tool = nested.name();
+        let raw = match (nested.definition.input(), input) {
+            (ToolInputContract::Utf8(_), Value::String(text)) => text.clone(),
+            _ => serde_json::to_string(input).map_err(failed)?,
+        };
+        let invocation = match self.admission.prepare(ToolInvocationRequest::new(
+            run,
+            turn,
+            attempt,
+            call,
+            nested.definition.name().clone(),
+            ToolCorrelation::default(),
+            raw,
+        )) {
+            Ok(invocation) => invocation,
+            Err(error) => return Ok(Err(format!("{tool}: {error}"))),
+        };
+        let revision = self.policy.revision();
+        let environment = Arc::clone(context.environment());
+        let binding = plakous_tools::internal::authorization_binding(
+            &invocation,
+            environment.descriptor().clone(),
+            revision.clone(),
+        )
+        .map_err(failed)?;
+        let request = plakous_tools::internal::policy_request(
+            invocation,
+            nested.definition.clone(),
+            Arc::clone(&environment),
+            revision,
+            binding.clone(),
+        );
+        match self.policy.evaluate(request).await.map_err(failed)? {
+            ToolPolicyDecision::Allowed => {}
+            ToolPolicyDecision::Denied(denial) => {
+                return Ok(Err(format!("{tool} was denied: {}", denial.reason())));
+            }
+            ToolPolicyDecision::DecisionRequired(_) => {
+                return Ok(Err(format!(
+                    "{tool} needs an operator decision, which a call from a cell cannot wait for"
+                )));
+            }
+            _ => return Ok(Err(format!("{tool} was not admitted"))),
+        }
+        let grant = plakous_tools::internal::authorization_grant(
+            binding,
+            EffectAuthorizationGrantSource::Policy,
+        );
+        let cancel = CancellationToken::new();
         let (progress, _receiver) =
             ProgressSink::channel(1, call, Arc::clone(&self.clock)).map_err(failed)?;
-        let nested = plakous_tools::internal::tool_context(
-            context.run_id(),
-            context.turn_id(),
-            context.attempt_id(),
-            context.cancellation().clone(),
+        let nested_context = plakous_tools::internal::tool_context(
+            run,
+            turn,
+            attempt,
+            cancel.clone(),
             context.deadline(),
             Arc::clone(&self.clock),
-            Arc::clone(context.environment()),
-            context.authorization_grant().clone(),
+            environment,
+            grant,
             progress,
         )
         .with_preempt(context.preempt().clone());
-        Ok(match context.claim_evidence() {
-            Some(claim) => plakous_tools::internal::bind_claim_evidence(nested, claim),
-            None => nested,
-        })
+        let nested_context = match context.claim_evidence() {
+            Some(claim) => plakous_tools::internal::bind_claim_evidence(nested_context, claim),
+            None => nested_context,
+        };
+        Ok(Ok((nested_context, cancel)))
+    }
+
+    /// Stores nested request `ordinal`'s answer.
+    fn journal(
+        &self,
+        cell: &str,
+        ordinal: u64,
+        answer: &Result<CellValue, String>,
+    ) -> Result<(), CellSessionError> {
+        let bytes = serde_json::to_vec(answer).map_err(failed)?;
+        self.store
+            .save(&answer_key(cell, ordinal), &bytes)
+            .map_err(|error| failed(format!("the answer could not be stored: {error}")))
+    }
+
+    /// Removes the answer and sent rows of `ordinals`.
+    fn remove_rows(&self, cell: &str, ordinals: &[u64]) {
+        for &ordinal in ordinals {
+            self.store.remove(&answer_key(cell, ordinal));
+            self.store.remove(&sent_key(cell, ordinal));
+        }
+    }
+
+    /// How long a nested call may hold this observation: until its window
+    /// ends, no later than the calling call's deadline. `None` without a
+    /// window.
+    fn remaining(&self, drive: &Drive, context: &ToolContext) -> Option<Duration> {
+        let mut deadline = drive.deadline?;
+        if let Some(call) = context.deadline() {
+            deadline = deadline.min(Duration::new(call.seconds(), call.nanoseconds()));
+        }
+        Some(deadline.saturating_sub(self.now()))
     }
 
     /// Keeps a cell whose window passed, or whose call was cancelled:
@@ -776,10 +1160,10 @@ impl CellSession {
         };
         if let Some(live) = drive.cell {
             drive.record.waiting = false;
+            drive.record.rows.append(&mut drive.consumed);
             self.save(cell, &drive.record, None)?;
-            for ordinal in drive.consumed {
-                self.store.remove(&answer_key(cell, ordinal));
-            }
+            self.remove_rows(cell, &drive.record.rows);
+            drive.record.rows.clear();
             self.live().insert(
                 cell.to_owned(),
                 Live {
@@ -793,33 +1177,53 @@ impl CellSession {
         Ok(output)
     }
 
-    /// Keeps a finished cell's retained state and drops its answers.
-    fn finish(
-        &self,
-        cell: &str,
-        drive: &mut Drive,
-        completion: &Completion,
-    ) -> Result<(), CellSessionError> {
-        for ordinal in drive.consumed.drain(..) {
-            self.store.remove(&answer_key(cell, ordinal));
-        }
+    /// Keeps a finished cell's retained state. Returns a notice for its
+    /// output when the state was not kept; the cell's result stands.
+    fn finish(&self, drive: &mut Drive, completion: &Completion) -> Option<String> {
         if !self.options.retain_state {
-            return Ok(());
+            return None;
         }
+        let max = self.options.max_state_bytes;
         match drive.cell.as_mut() {
             Some(Cell::JavaScript(_)) if !completion.stored.is_empty() => {
-                let mut stored = self.stored_values()?;
-                stored.extend(completion.stored.clone());
-                let bytes = serde_json::to_vec(&stored).map_err(failed)?;
-                self.store.save(JAVASCRIPT_STATE, &bytes).map_err(failed)
+                let kept = self.stored_values().and_then(|mut stored| {
+                    stored.extend(completion.stored.clone());
+                    serde_json::to_vec(&stored).map_err(failed)
+                });
+                let bytes = match kept {
+                    Ok(bytes) => bytes,
+                    Err(error) => return Some(format!("store() values were not kept: {error}")),
+                };
+                if bytes.len() as u64 > max {
+                    return Some(format!(
+                        "store() values were not kept: together they exceed {max} bytes; \
+                         earlier values stay"
+                    ));
+                }
+                self.store
+                    .save(JAVASCRIPT_STATE, &bytes)
+                    .err()
+                    .map(|error| format!("store() values were not kept: {error}"))
             }
             Some(Cell::Python(session)) if !session.is_poisoned() => {
-                let bytes = session
-                    .export_globals(self.options.python.memory_bytes)
-                    .map_err(failed)?;
-                self.store.save(PYTHON_STATE, &bytes).map_err(failed)
+                let kept = session
+                    .export_globals(max)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| {
+                        self.store
+                            .save(PYTHON_STATE, &bytes)
+                            .map_err(|error| error.to_string())
+                    });
+                kept.err().map(|error| {
+                    // Stale globals would be worse than none.
+                    self.store.remove(PYTHON_STATE);
+                    format!(
+                        "Python globals were not kept ({error}); the next cell starts \
+                         without them"
+                    )
+                })
             }
-            _ => Ok(()),
+            _ => None,
         }
     }
 
@@ -834,9 +1238,9 @@ impl CellSession {
                         .iter()
                         .map(|tool| JavaScriptTool {
                             name: tool.member(),
-                            tool: tool.name.clone(),
+                            tool: tool.name().to_owned(),
                             kind: JavaScriptToolKind::Function,
-                            description: tool.description.clone(),
+                            description: tool.definition.description().to_owned(),
                             input_schema: tool.schema.clone(),
                         })
                         .collect(),
@@ -863,7 +1267,7 @@ impl CellSession {
                     );
                     bindings.push(PythonBinding {
                         function: private,
-                        tool: tool.name.clone(),
+                        tool: tool.name().to_owned(),
                         input: PythonInput::Dictionary,
                     });
                 }
@@ -954,6 +1358,10 @@ impl CellSession {
     }
 
     fn update_index(&self, change: impl FnOnce(&mut Index)) -> Result<(), CellSessionError> {
+        let _held = self
+            .index_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut index = self.index()?;
         change(&mut index);
         let bytes = serde_json::to_vec(&index).map_err(failed)?;
@@ -962,6 +1370,10 @@ impl CellSession {
 
     fn live(&self) -> MutexGuard<'_, HashMap<String, Live>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn flights(&self) -> MutexGuard<'_, HashMap<String, Flight>> {
+        self.flights.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn driving(&self) -> MutexGuard<'_, HashSet<String>> {
@@ -1010,11 +1422,11 @@ async fn yield_to_host() {
         let mut yielded = false;
         std::future::poll_fn(|context| {
             if yielded {
-                std::task::Poll::Ready(())
+                Poll::Ready(())
             } else {
                 yielded = true;
                 context.waker().wake_by_ref();
-                std::task::Poll::Pending
+                Poll::Pending
             }
         })
         .await;
