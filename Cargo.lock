@@ -1661,6 +1661,7 @@ dependencies = [
  "micro-monty",
  "nix",
  "plakous-agent",
+ "plakous-codex-code-mode-protocol",
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
@@ -1705,6 +1706,14 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "plakous-codex-code-mode-protocol"
+version = "0.153.3"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -5463,6 +5463,14 @@ whose host diagnostic is cut at a UTF-8 boundary and marked truncated
 (`crates/plakous/src/codemode/python.rs`); charged heap exhaustion is a
 catchable `MemoryError`, and `RecursionError` bounds frame depth.
 
+`plakous::codemode::presentation` holds the model-visible text of the cell
+presentations as pure text and schema over a catalog: Codex `exec`/`wait`,
+`exec_js`/`wait_js`, `exec_py`/`wait_py` and `run_py`. The Codex `exec`
+wording adapts Codex `rust-v0.173.0`; its Lark grammar and pragma parser
+come from the vendored protocol snapshot (chapter 06 §7.3). The text MUST
+stay byte-identical to the 0.0.5 presentations unless a reviewed change
+regenerates its pins (chapter 05 §2.5).
+
 ### 9.2 Retired local composition
 
 The native agent has no programmatic-composition driver: every tool call is a

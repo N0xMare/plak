@@ -59,7 +59,8 @@ packages are not yanked. No retired `plak` alias or shim ships.
 
 Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
-nested exclusions; `.plak` is excluded. The facade's private coding menus
+nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
+metadata/lints and depends on no workspace crate. The facade's private coding menus
 may use packs; its prompt module depends on neither packs nor the coding
 menus. Product selection stays in the product. The facade re-exports no host
 authority. The host layer includes protocol contracts and `plakd-core`,
@@ -123,8 +124,9 @@ Features are additive; add a feature only for an independently useful
 capability or cost boundary. Build flags do not change serialized
 capability vocabulary or supply account readiness. The host owns route
 metadata and presentation. Native routes do not imply Code Mode. The
-`codemode` feature links only the in-process evaluator engines, no provider
-or credential, and also builds for `wasm32-unknown-unknown`. The neutral named-state
+`codemode` feature links only the in-process evaluator engines and the
+vendored Code Mode protocol, no provider or credential, and also builds for
+`wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
 implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
@@ -392,6 +394,13 @@ policy.
 Code Mode uses the facade's in-process djs and micro-monty evaluators. No
 upstream Codex remote client or official native host binary is part of this
 execution path.
+
+The Codex Code Mode grammar, pragma parser and description renderer come from
+`plakous-codex-code-mode-protocol`, a workspace path package under
+`crates/plakous/vendor/`, not a Git source. It is a reviewed Apache-2.0
+snapshot of upstream Codex that keeps the upstream `LICENSE` and `NOTICE`;
+its `PROVENANCE.md` records the upstream revision and the exact files and
+digests copied, and a re-vendor follows its update steps.
 
 ### 7.4 What is deliberately not depended on
 

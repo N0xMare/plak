@@ -1,0 +1,1417 @@
+{
+ "catalogs": {
+  "codex_exact": [
+   {
+    "description": "Run /bin/sh (tty:true: PTY; else pipes). Observation-only yield_time_ms. Head/tail output. `&` children survive shell exit as a job; redirect a service's output to a file. Hard runtime cap: 10 hours. A still-running command continues in the background with its session id after yield_time_ms; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "cmd": {
+       "description": "Shell command to execute.",
+       "type": "string"
+      },
+      "justification": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "type": "string"
+      },
+      "login": {
+       "description": "Whether to run the shell with login semantics. Defaults to true; false disables them.",
+       "type": "boolean"
+      },
+      "max_output_tokens": {
+       "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.",
+       "type": "number"
+      },
+      "prefix_rule": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "sandbox_permissions": {
+       "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
+       "enum": [
+        "use_default",
+        "require_escalated"
+       ],
+       "type": "string"
+      },
+      "shell": {
+       "description": "Shell binary to launch. The shell is /bin/sh.",
+       "enum": [
+        "/bin/sh"
+       ],
+       "type": "string"
+      },
+      "tty": {
+       "description": "True allocates a PTY for the command; false or omitted uses plain pipes.",
+       "type": "boolean"
+      },
+      "workdir": {
+       "description": "Working directory for the command. Workspace-relative only (never absolute); defaults to the turn cwd.",
+       "type": "string"
+      },
+      "yield_time_ms": {
+       "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+       "minimum": 0,
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ],
+     "type": "object"
+    },
+    "name": "exec_command",
+    "returns": "object"
+   },
+   {
+    "description": "Writes to exec_command's session_id and returns the output that follows. Omitted or empty chars polls, waiting 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000. Hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "chars": {
+       "description": "Bytes to write to stdin. Defaults to empty, which polls without writing.",
+       "type": "string"
+      },
+      "max_output_tokens": {
+       "maximum": 10000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "session_id": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "yield_time_ms": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "session_id"
+     ],
+     "type": "object"
+    },
+    "name": "write_stdin",
+    "returns": "object"
+   },
+   {
+    "description": "Supply a raw *** Begin Patch envelope, not JSON. Update File allows *** Move to: path after its header, with optional hunks; destination must be absent. Paths obey workspace policy. All-file preflight precedes per-file publication without rollback. Success: changed_files=N then A/M/D and each JSON-quoted relative changed path in lexical order; moves list both paths, unchanged files are omitted.",
+    "input": null,
+    "name": "apply_patch",
+    "returns": "unknown"
+   },
+   {
+    "description": "Replace the bounded task plan and return its new authoritative revision and statuses.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "plan": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "status": {
+          "enum": [
+           "pending",
+           "in_progress",
+           "completed"
+          ],
+          "type": "string"
+         },
+         "step": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "step",
+         "status"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "plan"
+     ],
+     "type": "object"
+    },
+    "name": "update_plan",
+    "returns": "unknown"
+   },
+   {
+    "description": "Read one workspace text file. path is workspace-relative or absolute inside the workspace; paths outside the workspace and `..` are refused, except exactly a path a process result or completion notice named on its `full output:` line. A `full output:` path issued by an earlier process (before a restart or reload) or another agent is refused. offset is a 1-indexed start line (default 1). limit is a maximum line count (default 200, max 2000). Returns a JSON string with content (the file text, preserving LF/CRLF and final newline), offset (1-indexed), lines, eof, and next_offset (null at EOF), plus optional workspace_generation. A page holds at most 256 KiB; continue from next_offset. A line over 2000 characters is clipped with a marker and counted in clipped_lines; invalid UTF-8 is replaced and marked lossy=true; binary files are refused. In JavaScript use JSON.parse(await tools.read_file({...})).content; in Python use json.loads(await read_file({...}))[\"content\"]. Metadata is not file content. Check eof before treating the result as the entire file.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "limit": {
+       "maximum": 2000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "offset": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "path": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "type": "object"
+    },
+    "name": "read_file",
+    "returns": "unknown"
+   },
+   {
+    "description": "Search regular UTF-8 files below one directory for a literal string in one bounded deterministic query. path is workspace-relative or absolute inside the workspace; paths outside the workspace and `..` are refused, except exactly a path a process result or completion notice named on its `full output:` line. A `full output:` path issued by an earlier process (before a restart or reload) or another agent is refused; an admitted one is searched whole, up to its 64 MiB bound. query is required for content search. Matching is ASCII-insensitive by default; set case_sensitive=true for exact byte matching. paths_only=true with filename_glob lists matching paths (query is still required but ignored). With use_regex, paths_only lists unique matching files and counts_only lists per-file match counts. head_limit caps returned matches (max 4096). offset skips that many matches before applying head_limit. Paths matched by .gitignore or .ignore are not searched, nor is .git; other dotfiles are. Content scans are bounded at 256 MiB and traversal at 10,000 entries; files over 1 MiB and binary files are skipped and counted. Incompleteness is reported on the first line with the bound and how to narrow path, filename_glob or query.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "after_context": {
+       "minimum": 0,
+       "type": "integer"
+      },
+      "before_context": {
+       "minimum": 0,
+       "type": "integer"
+      },
+      "case_sensitive": {
+       "type": "boolean"
+      },
+      "context": {
+       "minimum": 0,
+       "type": "integer"
+      },
+      "counts_only": {
+       "type": "boolean"
+      },
+      "filename_glob": {
+       "type": "string"
+      },
+      "head_limit": {
+       "maximum": 4096,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "list_directory": {
+       "type": "boolean"
+      },
+      "offset": {
+       "minimum": 0,
+       "type": "integer"
+      },
+      "path": {
+       "type": "string"
+      },
+      "paths_only": {
+       "type": "boolean"
+      },
+      "query": {
+       "type": "string"
+      },
+      "use_regex": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "path",
+      "query"
+     ],
+     "type": "object"
+    },
+    "name": "search_repository",
+    "returns": "unknown"
+   },
+   {
+    "description": "Inspect and return a PNG, JPEG, GIF, or WebP from the configured workspace, bounded to 196608 bytes.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "path": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "type": "object"
+    },
+    "name": "inspect_image",
+    "returns": "unknown"
+   }
+  ],
+  "codex_minimal": [
+   {
+    "description": "Run /bin/sh (tty:true: PTY; else pipes). Observation-only yield_time_ms. Head/tail output. `&` children survive shell exit as a job; redirect a service's output to a file. Hard runtime cap: 10 hours. A still-running command continues in the background with its session id after yield_time_ms; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "cmd": {
+       "description": "Shell command to execute.",
+       "type": "string"
+      },
+      "justification": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "type": "string"
+      },
+      "login": {
+       "description": "Whether to run the shell with login semantics. Defaults to true; false disables them.",
+       "type": "boolean"
+      },
+      "max_output_tokens": {
+       "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.",
+       "type": "number"
+      },
+      "prefix_rule": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "sandbox_permissions": {
+       "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
+       "enum": [
+        "use_default",
+        "require_escalated"
+       ],
+       "type": "string"
+      },
+      "shell": {
+       "description": "Shell binary to launch. The shell is /bin/sh.",
+       "enum": [
+        "/bin/sh"
+       ],
+       "type": "string"
+      },
+      "tty": {
+       "description": "True allocates a PTY for the command; false or omitted uses plain pipes.",
+       "type": "boolean"
+      },
+      "workdir": {
+       "description": "Working directory for the command. Workspace-relative only (never absolute); defaults to the turn cwd.",
+       "type": "string"
+      },
+      "yield_time_ms": {
+       "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+       "minimum": 0,
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ],
+     "type": "object"
+    },
+    "name": "exec_command",
+    "returns": "object"
+   },
+   {
+    "description": "Writes to exec_command's session_id and returns the output that follows. Omitted or empty chars polls, waiting 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000. Hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "chars": {
+       "description": "Bytes to write to stdin. Defaults to empty, which polls without writing.",
+       "type": "string"
+      },
+      "max_output_tokens": {
+       "maximum": 10000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "session_id": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "yield_time_ms": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "session_id"
+     ],
+     "type": "object"
+    },
+    "name": "write_stdin",
+    "returns": "object"
+   },
+   {
+    "description": "Supply a raw *** Begin Patch envelope, not JSON. Update File allows *** Move to: path after its header, with optional hunks; destination must be absent. Paths obey workspace policy. All-file preflight precedes per-file publication without rollback. Success: changed_files=N then A/M/D and each JSON-quoted relative changed path in lexical order; moves list both paths, unchanged files are omitted.",
+    "input": null,
+    "name": "apply_patch",
+    "returns": "unknown"
+   },
+   {
+    "description": "Replace the bounded task plan and return its new authoritative revision and statuses.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "plan": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "status": {
+          "enum": [
+           "pending",
+           "in_progress",
+           "completed"
+          ],
+          "type": "string"
+         },
+         "step": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "step",
+         "status"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "plan"
+     ],
+     "type": "object"
+    },
+    "name": "update_plan",
+    "returns": "unknown"
+   }
+  ],
+  "codex_minimal_extended": [
+   {
+    "description": "Run /bin/sh (tty:true: PTY; else pipes). Observation-only yield_time_ms. Head/tail output. `&` children survive shell exit as a job; redirect a service's output to a file. Hard runtime cap: 10 hours. A still-running command continues in the background with its session id after yield_time_ms; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "cmd": {
+       "description": "Shell command to execute.",
+       "type": "string"
+      },
+      "justification": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "type": "string"
+      },
+      "login": {
+       "description": "Whether to run the shell with login semantics. Defaults to true; false disables them.",
+       "type": "boolean"
+      },
+      "max_output_tokens": {
+       "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.",
+       "type": "number"
+      },
+      "prefix_rule": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "sandbox_permissions": {
+       "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
+       "enum": [
+        "use_default",
+        "require_escalated"
+       ],
+       "type": "string"
+      },
+      "shell": {
+       "description": "Shell binary to launch. The shell is /bin/sh.",
+       "enum": [
+        "/bin/sh"
+       ],
+       "type": "string"
+      },
+      "tty": {
+       "description": "True allocates a PTY for the command; false or omitted uses plain pipes.",
+       "type": "boolean"
+      },
+      "workdir": {
+       "description": "Working directory for the command. Workspace-relative only (never absolute); defaults to the turn cwd.",
+       "type": "string"
+      },
+      "yield_time_ms": {
+       "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+       "minimum": 0,
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ],
+     "type": "object"
+    },
+    "name": "exec_command",
+    "returns": "object"
+   },
+   {
+    "description": "Writes to exec_command's session_id and returns the output that follows. Omitted or empty chars polls, waiting 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000. Hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "chars": {
+       "description": "Bytes to write to stdin. Defaults to empty, which polls without writing.",
+       "type": "string"
+      },
+      "max_output_tokens": {
+       "maximum": 10000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "session_id": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "yield_time_ms": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "session_id"
+     ],
+     "type": "object"
+    },
+    "name": "write_stdin",
+    "returns": "object"
+   },
+   {
+    "description": "Supply a raw *** Begin Patch envelope, not JSON. Update File allows *** Move to: path after its header, with optional hunks; destination must be absent. Paths obey workspace policy. All-file preflight precedes per-file publication without rollback. Success: changed_files=N then A/M/D and each JSON-quoted relative changed path in lexical order; moves list both paths, unchanged files are omitted.",
+    "input": null,
+    "name": "apply_patch",
+    "returns": "unknown"
+   },
+   {
+    "description": "Replace the bounded task plan and return its new authoritative revision and statuses.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "plan": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "status": {
+          "enum": [
+           "pending",
+           "in_progress",
+           "completed"
+          ],
+          "type": "string"
+         },
+         "step": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "step",
+         "status"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "plan"
+     ],
+     "type": "object"
+    },
+    "name": "update_plan",
+    "returns": "unknown"
+   },
+   {
+    "description": "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk. path is an absolute path under the workspace root or a workspace-relative path without `..`; other paths are refused. PNG, JPEG, GIF and WebP are returned as an image. A model that does not accept image input is refused with the route and model named.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "path": {
+       "description": "Local filesystem path to an image file.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "type": "object"
+    },
+    "name": "view_image",
+    "returns": "unknown"
+   },
+   {
+    "description": "Call the mcp__everything__get-sum extension.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "value": {
+       "description": "The value.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "value"
+     ],
+     "type": "object"
+    },
+    "name": "mcp__everything__get-sum",
+    "returns": "unknown"
+   },
+   {
+    "description": "Call the spawn_agent extension.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "value": {
+       "description": "The value.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "value"
+     ],
+     "type": "object"
+    },
+    "name": "spawn_agent",
+    "returns": "unknown"
+   }
+  ],
+  "coding_claude": [
+   {
+    "description": "Executes a given command through a one-shot `/bin/sh -c` in the session cwd (`.`) and returns its output; cwd and environment do not persist. Use Read for file contents and Edit and Write, when presented, for file changes; search with grep, rg or find here. `timeout` is how long to block for the result, in ms, not a kill timer; it is clamped to 600000 ms and defaults to the construction-bound foreground budget (30000 ms). `run_in_background: true` returns after a 250 ms first observation. When a command moves to the background with an output file, its result and its completion notice carry a `full output: <path>` line; read that file with Read. Output over 30000 bytes keeps its beginning and end with the omitted byte count. `&` children survive shell exit as a job; redirect a service's output to a file. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours. A still-running command continues in the background with its session id after the foreground budget; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Wait by giving a long command a timeout long enough to finish; stop with TaskStop using task_id.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "command": {
+       "type": "string"
+      },
+      "description": {
+       "type": "string"
+      },
+      "run_in_background": {
+       "type": "boolean"
+      },
+      "timeout": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "command"
+     ],
+     "type": "object"
+    },
+    "name": "Bash",
+    "returns": "text"
+   },
+   {
+    "description": "Performs exact string replacement in a file.\n\n- `old_string` must be non-empty and match the file exactly, including indentation, and be unique — the edit fails otherwise.\n- `replace_all: true` replaces every occurrence instead.\n- Use Write to create a new file.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "file_path": {
+       "type": "string"
+      },
+      "new_string": {
+       "type": "string"
+      },
+      "old_string": {
+       "type": "string"
+      },
+      "replace_all": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "file_path",
+      "old_string",
+      "new_string"
+     ],
+     "type": "object"
+    },
+    "name": "Edit",
+    "returns": "text"
+   },
+   {
+    "description": "Read a UTF-8 workspace file using file_path, offset and limit. Returns a JSON string with content (exact file text including line endings), offset, lines, eof, next_offset (null at EOF), and optional workspace_generation. Use JSON.parse(await tools.Read({...})).content in JavaScript or json.loads(await Read({...}))[\"content\"] in Python. Metadata is not file content; reject observation_truncated=true and check eof before treating the result as the entire file.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "file_path": {
+       "type": "string"
+      },
+      "limit": {
+       "maximum": 2000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "offset": {
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "file_path"
+     ],
+     "type": "object"
+    },
+    "name": "Read",
+    "returns": "text"
+   },
+   {
+    "description": "Stop a running background task by ID. task_id is the process session_id Bash returned (N or pN). Send SIGTERM to the process group, then SIGKILL after a 2 second grace. Succeeds if the process stopped or had already exited. Processes only; agent tools, when presented, handle agents. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "task_id": {
+       "description": "The ID of the background process task to stop (the session_id Bash returned). Agents are not accepted.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id"
+     ],
+     "type": "object"
+    },
+    "name": "TaskStop",
+    "returns": "text"
+   },
+   {
+    "description": "Writes a file to the local filesystem.\n\n- Creates missing files and parent directories.\n- Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload.\n- Prefer Edit for partial changes.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "content": {
+       "type": "string"
+      },
+      "file_path": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "file_path",
+      "content"
+     ],
+     "type": "object"
+    },
+    "name": "Write",
+    "returns": "text"
+   }
+  ],
+  "coding_codex": [
+   {
+    "description": "Supply a raw *** Begin Patch envelope, not JSON. Update File allows *** Move to: path after its header, with optional hunks; destination must be absent. Paths obey workspace policy. All-file preflight precedes per-file publication without rollback. Success: changed_files=N then A/M/D and each JSON-quoted relative changed path in lexical order; moves list both paths, unchanged files are omitted.",
+    "input": null,
+    "name": "apply_patch",
+    "returns": "text"
+   },
+   {
+    "description": "Run /bin/sh (tty:true: PTY; else pipes). Observation-only yield_time_ms. Head/tail output. `&` children survive shell exit as a job; redirect a service's output to a file. Hard runtime cap: 10 hours. A still-running command continues in the background with its session id after yield_time_ms; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Wait/read: write_stdin with omitted or empty chars; stop: write_stdin with chars exactly \\u0003.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "cmd": {
+       "description": "Shell command to execute.",
+       "type": "string"
+      },
+      "justification": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "type": "string"
+      },
+      "login": {
+       "description": "Whether to run the shell with login semantics. Defaults to true; false disables them.",
+       "type": "boolean"
+      },
+      "max_output_tokens": {
+       "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.",
+       "type": "number"
+      },
+      "prefix_rule": {
+       "description": "Accepted for compatibility with require_escalated; ignored.",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "sandbox_permissions": {
+       "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
+       "enum": [
+        "use_default",
+        "require_escalated"
+       ],
+       "type": "string"
+      },
+      "shell": {
+       "description": "Shell binary to launch. The shell is /bin/sh.",
+       "enum": [
+        "/bin/sh"
+       ],
+       "type": "string"
+      },
+      "tty": {
+       "description": "True allocates a PTY for the command; false or omitted uses plain pipes.",
+       "type": "boolean"
+      },
+      "workdir": {
+       "description": "Working directory for the command. Workspace-relative only (never absolute); defaults to the turn cwd.",
+       "type": "string"
+      },
+      "yield_time_ms": {
+       "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+       "minimum": 0,
+       "type": "number"
+      }
+     },
+     "required": [
+      "cmd"
+     ],
+     "type": "object"
+    },
+    "name": "exec_command",
+    "returns": "object"
+   },
+   {
+    "description": "Replace the bounded task plan. Keep at most one in_progress step. Do not use this as a substitute for repository facts.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "plan": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "status": {
+          "enum": [
+           "pending",
+           "in_progress",
+           "completed"
+          ],
+          "type": "string"
+         },
+         "step": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "step",
+         "status"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "plan"
+     ],
+     "type": "object"
+    },
+    "name": "update_plan",
+    "returns": "text"
+   },
+   {
+    "description": "View a local image file from the filesystem when visual inspection is needed. Use this for images already available on disk. path is an absolute path under the workspace root or a workspace-relative path without `..`; other paths are refused. PNG, JPEG, GIF and WebP are returned as an image. A model that does not accept image input is refused with the route and model named.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "path": {
+       "description": "Local filesystem path to an image file.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "type": "object"
+    },
+    "name": "view_image",
+    "returns": "text"
+   },
+   {
+    "description": "Writes to exec_command's session_id and returns the output that follows. Omitted or empty chars polls, waiting 5000..300000 ms (default 5000); nonempty chars waits 250..30000 ms (default 250). max_output_tokens: 1..=10000. Hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "chars": {
+       "description": "Bytes to write to stdin. Defaults to empty, which polls without writing.",
+       "type": "string"
+      },
+      "max_output_tokens": {
+       "maximum": 10000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "session_id": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "yield_time_ms": {
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "session_id"
+     ],
+     "type": "object"
+    },
+    "name": "write_stdin",
+    "returns": "object"
+   }
+  ],
+  "coding_grok": [
+   {
+    "description": "Get the output so far and status of background processes. Pass task_ids returned by run_terminal_command (N or pN). Completion is reported automatically; pass a positive timeout_ms only when this turn needs the result, to await all requested processes finishing, clamped to 3600000 ms (1 hour). Omit timeout_ms or pass 0 for an immediate snapshot. A steer returns early without interrupting the processes. Results include each task id, output, status and exit code when done. Only terminal observations consume a completion notice; running snapshots do not. Processes only: agents and monitors are not accepted. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "task_ids": {
+       "description": "One or more process task IDs (N or pN). Agents and monitors are not accepted.",
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 128,
+       "minItems": 1,
+       "type": "array"
+      },
+      "timeout_ms": {
+       "description": "How long to await all requested processes finishing, in milliseconds; clamped to 3600000 (1 hour). Omit or pass 0 for an immediate snapshot.",
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "task_ids"
+     ],
+     "type": "object"
+    },
+    "name": "get_command_or_subagent_output",
+    "returns": "text"
+   },
+   {
+    "description": "Search file contents with regular expressions (ripgrep).\n\n- Full regex syntax, so escape literal special characters: `functionCall\\(`, or `interface\\{\\}` to find interface{} in Go.\n- Pass pattern as a raw regex string — no surrounding quotes.\n- Output is ripgrep-style: ':' marks match lines, '-' marks context lines, grouped by file. Large results are capped; head_limit may be at most 4096.\n- The type filter maps a closed set of names (`rust`, `py`, `js`, `ts`, `go`, `java`, `md`, `json`) to filename globs; unknown types fail.\n- path, when set, is workspace-relative or absolute inside the workspace; paths outside the workspace and `..` are refused, except exactly a path a run_terminal_command result or completion notice named on its `full output:` line. A `full output:` path issued by an earlier process (before a restart or reload) or another agent is refused; an admitted one is searched whole, up to its 64 MiB bound. Omit path to search the workspace root.\n- Paths matched by .gitignore or .ignore are not searched, nor is .git; other dotfiles are. Files over 1 MiB and binary files are skipped, scanned text is bounded at 256 MiB and traversal at 10,000 entries. The first result line reports skipped counts or an early stop, names the bound and suggests narrowing path or pattern only for an early stop.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "-A": {
+       "type": "integer"
+      },
+      "-B": {
+       "type": "integer"
+      },
+      "-C": {
+       "type": "integer"
+      },
+      "-i": {
+       "type": "boolean"
+      },
+      "glob": {
+       "type": "string"
+      },
+      "head_limit": {
+       "maximum": 4096,
+       "type": "integer"
+      },
+      "multiline": {
+       "type": "boolean"
+      },
+      "path": {
+       "type": "string"
+      },
+      "pattern": {
+       "type": "string"
+      },
+      "type": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "pattern"
+     ],
+     "type": "object"
+    },
+    "name": "grep",
+    "returns": "text"
+   },
+   {
+    "description": "Stop a background process by task_id returned by run_terminal_command (N or pN). Send SIGTERM to its process group, then SIGKILL after a 2 second grace. Succeeds if the process stopped or had already exited; a natural exit keeps its original status. Processes only: agents and monitors are not accepted. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "task_id": {
+       "description": "Process task ID (N or pN) to stop. Agents and monitors are not accepted.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "task_id"
+     ],
+     "type": "object"
+    },
+    "name": "kill_command_or_subagent",
+    "returns": "text"
+   },
+   {
+    "description": "Lists files and directories in a given path.\nThe target_directory parameter is workspace-relative or absolute inside the workspace (omit `.` for the root); paths outside the workspace and `..` are refused. A missing path fails with `path does not exist: <path>`.\n\nOther details:\n    - The result does not display dot-files and dot-directories.\n    - .gitignore filtering is not applied; all non-dot entries under the directory are listed.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "target_directory": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "target_directory"
+     ],
+     "type": "object"
+    },
+    "name": "list_dir",
+    "returns": "text"
+   },
+   {
+    "description": "Read a text file from a composition cell. target_file is workspace-relative or absolute inside the workspace; paths outside the workspace and `..` are refused, except exactly a path a run_terminal_command result or completion notice named on its `full output:` line. A `full output:` path issued by an earlier process (before a restart or reload) or another agent is refused. Default limit is 1000 lines; maximum limit is 2000 lines. Returns a JSON string with content (the file text, preserving LF/CRLF and final newline), offset (1-indexed), lines, eof, and next_offset (null at EOF), plus optional workspace_generation, clipped_lines and lossy. A page holds at most 256 KiB; continue from next_offset. A line over 2000 characters is clipped with a marker and counted in clipped_lines; invalid UTF-8 is replaced and marked lossy=true; binary files are refused. In JavaScript use JSON.parse(await tools.read_file({...})).content; in Python use json.loads(await read_file({...}))[\"content\"]. Metadata is not file content. Check eof before treating the result as the entire file.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "limit": {
+       "maximum": 2000,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "offset": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "target_file": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "target_file"
+     ],
+     "type": "object"
+    },
+    "name": "read_file",
+    "returns": "text"
+   },
+   {
+    "description": "Run a one-shot `/bin/sh -c` command in the session cwd (`.`); cwd and environment do not persist. block_until_ms is an observation hint, not a kill timer, clamped to 600000 ms. Without a hint, use the construction-bound foreground budget (30000 ms); 0 selects a 250 ms first observation. When a command moves to the background with an output file, its result and its completion notice carry a `full output: <path>` line; read that file with read_file. Output over 40000 bytes keeps its beginning and its end with the omitted byte count. Await or snapshot process output with get_command_or_subagent_output; stop with kill_command_or_subagent. `&` children survive shell exit as a job; redirect a service's output to a file. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours. A still-running command continues in the background with its session id after the foreground budget; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Read with get_command_or_subagent_output using timeout_ms: 0; wait with a positive timeout_ms; stop with kill_command_or_subagent using task_id.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "block_until_ms": {
+       "description": "How long to observe before moving the command to the background, in milliseconds. Default is the construction-bound foreground budget stated in the tool description; clamped to 600000. 0 selects a 250 ms first observation. Includes shell startup.",
+       "minimum": 0,
+       "type": "integer"
+      },
+      "command": {
+       "description": "The bash command to run.",
+       "type": "string"
+      },
+      "description": {
+       "description": "One short sentence that says what this command does and why you run it.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "command",
+      "description"
+     ],
+     "type": "object"
+    },
+    "name": "run_terminal_command",
+    "returns": "text"
+   },
+   {
+    "description": "Replace an exact string in a file.\n\n- `old_string` must match exactly one place in the file. If it appears more than once, add surrounding lines to make it unique, or set `replace_all` to change every occurrence (handy for renaming an identifier).\n- To create a new file, set `old_string` to an empty string. An empty old_string with replace_all overwrites only after an explicit text read in this session attachment, with unchanged content; read again after each change to that file or resume/reload.\n- file_path is workspace-relative or absolute inside the workspace; paths outside the workspace and `..` are refused.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "file_path": {
+       "type": "string"
+      },
+      "new_string": {
+       "type": "string"
+      },
+      "old_string": {
+       "type": "string"
+      },
+      "replace_all": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "file_path",
+      "old_string",
+      "new_string"
+     ],
+     "type": "object"
+    },
+    "name": "search_replace",
+    "returns": "text"
+   },
+   {
+    "description": "Create and manage a structured task list. The user sees this list live — it is your primary way to show progress.\n\nUse for any task with 3+ steps. Skip for trivial single-step work. Keep at most one in_progress item.\n\nWhen merge is true (default), merges the provided todos into the existing list by id — send only the items you are changing, and to flip status without changing content send just id + status. When false, the provided todos replace the existing list. Status cancelled removes the item from the list.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "merge": {
+       "type": "boolean"
+      },
+      "todos": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "content": {
+          "type": "string"
+         },
+         "id": {
+          "type": "string"
+         },
+         "status": {
+          "enum": [
+           "pending",
+           "in_progress",
+           "completed",
+           "cancelled"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "id"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "todos"
+     ],
+     "type": "object"
+    },
+    "name": "todo_write",
+    "returns": "text"
+   },
+   {
+    "description": "Create or overwrite a file.\n\n- Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload.\n- Missing parent directories are created.\n- file_path is workspace-relative or absolute inside the workspace (omit `.` for the root); paths outside the workspace and `..` are refused.\n- Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "content": {
+       "type": "string"
+      },
+      "file_path": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "file_path",
+      "content"
+     ],
+     "type": "object"
+    },
+    "name": "write",
+    "returns": "text"
+   }
+  ],
+  "coding_pi": [
+   {
+    "description": "Execute a command through a one-shot `/bin/sh -c` in the session cwd (`.`); cwd and environment do not persist. Returns stdout and stderr. `timeout` is how many seconds to wait for the result, not a kill timer: omit it for the construction-bound foreground budget (30 seconds), it is clamped to 600 seconds, and 0 starts the command in the background. When a command moves to the background with an output file, its result and its completion notice carry a `full output: <path>` line; read that file with read. Output over 40000 bytes keeps its beginning and end with the omitted byte count. `&` children survive shell exit as a job; redirect a service's output to a file. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours. A still-running command continues in the background with its session id after the foreground budget; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap. Wait with wait; stop with stop using the id.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "command": {
+       "description": "Shell command to execute",
+       "type": "string"
+      },
+      "timeout": {
+       "description": "Seconds to wait for the result before returning (not a kill timer); 0 starts the command in the background",
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "command"
+     ],
+     "type": "object"
+    },
+    "name": "bash",
+    "returns": "text"
+   },
+   {
+    "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. The edits apply together or not at all. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "edits": {
+       "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "newText": {
+          "description": "Replacement text for this targeted edit.",
+          "type": "string"
+         },
+         "oldText": {
+          "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
+          "type": "string"
+         }
+        },
+        "required": [
+         "oldText",
+         "newText"
+        ],
+        "type": "object"
+       },
+       "minItems": 1,
+       "type": "array"
+      },
+      "path": {
+       "description": "Path to the file to edit (relative or absolute)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "edits"
+     ],
+     "type": "object"
+    },
+    "name": "edit",
+    "returns": "text"
+   },
+   {
+    "description": "Read the contents of a text file; images and binary files are refused. Output is truncated to 2000 lines or 50 KiB (50 * 1024 bytes), whichever is hit first, and lines longer than 2000 characters are clipped. Use offset/limit for large files. When you need the full file, continue with offset until complete. path is relative to the workspace or absolute under it, or exactly a path a bash result or completion notice named on its `full output:` line.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "limit": {
+       "description": "Maximum number of lines to read",
+       "minimum": 1,
+       "type": "integer"
+      },
+      "offset": {
+       "description": "Line number to start reading from (1-indexed)",
+       "minimum": 1,
+       "type": "integer"
+      },
+      "path": {
+       "description": "Path to the file to read (relative or absolute)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path"
+     ],
+     "type": "object"
+    },
+    "name": "read",
+    "returns": "text"
+   },
+   {
+    "description": "Stop a background process by the id bash returned (N or pN). Sends SIGTERM to its process group, then SIGKILL after a 2 second grace. Succeeds if the process stopped or had already exited; a natural exit keeps its original status. Processes only: agents are not accepted. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "id": {
+       "description": "Process id returned by bash",
+       "type": "string"
+      }
+     },
+     "required": [
+      "id"
+     ],
+     "type": "object"
+    },
+    "name": "stop",
+    "returns": "text"
+   },
+   {
+    "description": "Wait for background processes started by bash. Pass ids (N or pN), or omit them for every unreported background process (one that already finished returns at once). Returns when the first of them finishes, a message steers you, or timeout_ms passes, with each process's status, exit code and output so far; an id already reported does not end the wait. Completion is reported automatically: use wait only when this turn needs a result. Only finished processes consume their completion notice. Processes only: agents are not accepted. Construction-bound foreground budget: 30 seconds (30000 ms); hard runtime cap: 10 hours.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "ids": {
+       "description": "Process ids returned by bash; omit for every unreported one",
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 128,
+       "minItems": 1,
+       "type": "array"
+      },
+      "timeout_ms": {
+       "description": "Omit for 300000; clamped to 3600000; 0 returns a snapshot",
+       "minimum": 0,
+       "type": "integer"
+      }
+     },
+     "required": [],
+     "type": "object"
+    },
+    "name": "wait",
+    "returns": "text"
+   },
+   {
+    "description": "Write content to a file. Creates missing files and parent directories. Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.",
+    "input": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "content": {
+       "description": "Content to write to the file",
+       "type": "string"
+      },
+      "path": {
+       "description": "Path to the file to write (relative or absolute)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "content"
+     ],
+     "type": "object"
+    },
+    "name": "write",
+    "returns": "text"
+   }
+  ]
+ },
+ "pragma": [
+  {
+   "input": "text('ok')",
+   "result": {
+    "code": "text('ok')",
+    "max_output_tokens": null,
+    "yield_time_ms": null
+   }
+  },
+  {
+   "input": "// @exec: {\"yield_time_ms\": 7, \"max_output_tokens\": 11}\ntext('ok')",
+   "result": {
+    "code": "text('ok')",
+    "max_output_tokens": 11,
+    "yield_time_ms": 7
+   }
+  },
+  {
+   "input": "  // @exec: {\"yield_time_ms\": 0}\r\ntext(1)\n",
+   "result": {
+    "code": "text(1)\n",
+    "max_output_tokens": null,
+    "yield_time_ms": 0
+   }
+  },
+  {
+   "input": "// @exec: {\"unknown\": 1}\ntext('x')",
+   "result": {
+    "error": "exec pragma only supports `yield_time_ms` and `max_output_tokens`; got `unknown`"
+   }
+  },
+  {
+   "input": "// @exec: not json\ntext('x')",
+   "result": {
+    "error": "exec pragma must be valid JSON with supported fields `yield_time_ms` and `max_output_tokens`: expected ident at line 1 column 2"
+   }
+  },
+  {
+   "input": "// @exec: {\"yield_time_ms\": -1}\ntext('x')",
+   "result": {
+    "error": "exec pragma fields `yield_time_ms` and `max_output_tokens` must be non-negative safe integers: invalid value: integer `-1`, expected u64"
+   }
+  },
+  {
+   "input": "// @exec: {\"max_output_tokens\": 1.5}\ntext('x')",
+   "result": {
+    "error": "exec pragma fields `yield_time_ms` and `max_output_tokens` must be non-negative safe integers: invalid type: floating point `1.5`, expected usize"
+   }
+  },
+  {
+   "input": "// @exec: {}\n",
+   "result": {
+    "error": "exec pragma must be followed by JavaScript source on subsequent lines"
+   }
+  },
+  {
+   "input": "// @exec: {\"yield_time_ms\": 7}",
+   "result": {
+    "error": "exec pragma must be followed by JavaScript source on subsequent lines"
+   }
+  },
+  {
+   "input": "",
+   "result": {
+    "error": "exec expects raw JavaScript source text (non-empty). Provide JS only, optionally with first-line `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 1000}`."
+   }
+  },
+  {
+   "input": "\n\n",
+   "result": {
+    "error": "exec expects raw JavaScript source text (non-empty). Provide JS only, optionally with first-line `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 1000}`."
+   }
+  },
+  {
+   "input": "// not a pragma\ntext(2)",
+   "result": {
+    "code": "// not a pragma\ntext(2)",
+    "max_output_tokens": null,
+    "yield_time_ms": null
+   }
+  },
+  {
+   "input": "```js\ntext(1)\n```",
+   "result": {
+    "code": "```js\ntext(1)\n```",
+    "max_output_tokens": null,
+    "yield_time_ms": null
+   }
+  }
+ ]
+}

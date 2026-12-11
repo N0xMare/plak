@@ -22,6 +22,7 @@
 
 mod executor;
 mod javascript;
+pub mod presentation;
 mod python;
 mod suspend;
 mod value;
