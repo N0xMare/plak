@@ -495,7 +495,8 @@ const SYSTEMD_RUN_CANDIDATES: &[&str] = &[
 
 fn systemd_run_program() -> PathBuf {
     let candidates: Vec<&Path> = SYSTEMD_RUN_CANDIDATES.iter().map(Path::new).collect();
-    resolve_systemd_run_in(&candidates, std::env::var_os("PATH").as_deref())
+    let path = crate::environment::inherited_path();
+    resolve_systemd_run_in(&candidates, path.as_deref().map(std::ffi::OsStr::new))
 }
 
 fn resolve_systemd_run_in(candidates: &[&Path], path: Option<&std::ffi::OsStr>) -> PathBuf {
