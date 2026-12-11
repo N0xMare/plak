@@ -956,8 +956,8 @@ configuration refuses every request with `503`.
   directory row, a child's line from the session's Tree, and pins every
   request to them. Each read binds the paired runner as an instance of its
   own, sends one unkeyed `BuildRead` request or one line-table question
-  (chapter 01 section 8.4) and closes the connection, within 2 s for file
-  reads and 5 s for changes and processes; nothing is kept between reads.
+  (chapter 01 section 8.4) and closes the connection, within 10 s for file
+  reads and 15 s for changes and processes; nothing is kept between reads.
   The routes and their JSON are those of `plakd_wire_types::workspace_view`:
   - `files/list` `{node?, path}` lists one level below `path` (`.` is the
     root), at most 1,000 entries, as `{entries: [{path, kind, size?}],

@@ -1323,7 +1323,7 @@ export const sessions = {
         let last = (await sent()).at(-1);
         check(last.verb === "repository.query" && last.payload.root === WORK && last.payload.cwd === WORK
             && last.payload.request.root === "" && last.payload.request.list_depth === 1 && last.owner === null
-            && last.replay === false && last.age === null && last.deadline === 2_000
+            && last.replay === false && last.age === null && last.deadline === 10_000
             && last.instance.startsWith("home:"), "one unkeyed read pinned to the session root", last);
 
         // Two pages of one revision; a third against a changed file is refused.
@@ -1370,7 +1370,7 @@ export const sessions = {
         const status = await read("changes/status", {});
         check(status.status === 200 && status.body.base === "work tree vs HEAD" && status.body.git_view === true
             && status.body.truncated === false && canonical(status.body.entries) === canonical(CHANGES)
-            && (await sent()).at(-1).deadline === 5_000, "the changes status", status);
+            && (await sent()).at(-1).deadline === 15_000, "the changes status", status);
         const echo = { repository: { ...status.body.repository, workspace: "/etc" },
             observation: status.body.observation, entry: status.body.entries[0] };
         const diff = await read("changes/diff", echo);
