@@ -18,8 +18,10 @@
 //!
 //! Usable ids are the grok-4.x reasoning models the existing platform profile
 //! already drives (`grok-4.3`, `grok-4.5`, `grok-4.6`, `grok-4.7`). A
-//! non-reasoning or multi-agent variant, and `grok-build-0.1` (no effort
-//! parameter), need review. Image and video ids are not coding models.
+//! non-reasoning or multi-agent variant and any `grok-build` id (no effort
+//! parameter) need review. `grok-4.7-build-fast` is Grok Build's own model,
+//! not served to API keys, so it is not in the table. Image and video ids are
+//! not coding models.
 
 use crate::exchange::family::Client;
 use crate::exchange::time::Instant;

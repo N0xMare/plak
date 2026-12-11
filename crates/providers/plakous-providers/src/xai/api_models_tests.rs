@@ -72,7 +72,7 @@ fn the_fixture_classifies_the_reviewed_family() {
     ));
     assert_eq!(
         bundled_table().unwrap().revision,
-        "xai.api-models.2026-11-15.v1"
+        "xai.api-models.2026-12-11.v1"
     );
 }
 
@@ -95,6 +95,31 @@ fn the_output_reserve_fits_the_shared_context_under_either_window() {
     ));
     assert!(!xai_platform_capacity_admitted("grok-4.7", 1, 128_001));
     assert!(!xai_platform_capacity_admitted("grok-build-0.1", 1, 1));
+}
+
+/// xAI retired `grok-build-0.1` from the API and serves Grok 4.7 Fast only
+/// through Grok Build, so a key listing either id leaves it unreviewed.
+#[test]
+fn retired_and_subscription_only_ids_are_not_reviewed_api_rows() {
+    let table = bundled_table().unwrap();
+    for id in ["grok-build-0.1", "grok-4.7-build-fast"] {
+        assert!(table.models.iter().all(|row| row.id != id), "{id}");
+    }
+    let listed = vec![XaiListedModel {
+        id: "grok-4.7-build-fast".to_owned(),
+        created: 1_788_307_200,
+        context_length: Some(500_000),
+        long_context_threshold: Some(200_000),
+        efforts: vec!["low".to_owned()],
+    }];
+    assert!(matches!(
+        xai_api_models(&listed).unwrap().remove(0).status(),
+        XaiApiModelStatus::NeedsReview(reason) if reason.contains("not in this build's reviewed")
+    ));
+    assert!(!xai_platform_effort_admitted(
+        "grok-4.7-build-fast",
+        ReasoningEffort::Low
+    ));
 }
 
 #[test]
