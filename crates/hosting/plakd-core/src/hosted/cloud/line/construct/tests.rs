@@ -18,6 +18,7 @@ use serde_json::json;
 
 use super::*;
 use crate::hosted::cloud::line::topology::{topology_port, topology_registrations};
+use crate::hosted::tool_plan::OptionalTool;
 use crate::orchestration::tree::tool_surface::ToolContract;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -233,7 +234,6 @@ fn instructions_on(
         None,
         false,
         CompositionSelection::Direct,
-        &[],
     )?;
     let surface = prompt_surface(registry, target()?, host_wakes, None)?;
     let profile = line.prompt_profile(
@@ -304,52 +304,114 @@ fn only_a_root_line_is_told_the_host_wakes_it() -> TestResult {
     Ok(())
 }
 
-/// The home's settings with one `lead` template on `account`, enabling
-/// `web_search`.
-fn web_settings(account: &str, model: &str) -> Result<HostedSettings, serde_json::Error> {
+/// The home's settings with one `lead` template on `account` listing
+/// `tools`, and a compatible Chat endpoint for the `openai-compat` route.
+fn tool_settings(
+    account: &str,
+    model: &str,
+    tools: &[&str],
+) -> Result<HostedSettings, serde_json::Error> {
     let mut value = serde_json::to_value(settings(true)?)?;
     let template = &mut value["templates"]["lead"];
     template["account"] = json!(account);
     template["model"] = json!(model);
     template["effort"] = json!(null);
-    template["tools"] = json!(["web_search"]);
+    template["tools"] = json!(tools);
+    value["openai_compat"] = json!({
+        "base_url": "http://192.168.50.3:8080/v1", "context_window": 32768
+    });
     serde_json::from_value(value)
 }
 
+/// What a hosted line on each route resolves for each optional tool, as the
+/// native host served it, written out here rather than read from the tables
+/// under test. A tool the route does not serve refuses the line by name.
 #[test]
-fn web_search_resolves_on_the_api_key_routes_only() -> TestResult {
-    for (account, model, carried) in [
-        ("anthropic", "claude-sonnet-4-6", true),
-        ("openai", "gpt-5.4", true),
-        ("xai-api", "grok-4", true),
-        ("openrouter", "openai/gpt-5.4", true),
-        ("codex", "gpt-5.4", false),
-    ] {
-        let settings = web_settings(account, model)?;
-        let binding = LineBinding {
-            account: account.to_owned(),
-            model: model.to_owned(),
-            settings_revision: 1,
-            template: Some("lead".into()),
-            runner: Some("mac".into()),
-            spawned_child: false,
-            effort: None,
-            tier: plakd_wire_types::topology::Tier::Mutate,
-            tools: Vec::new(),
-        };
-        match resolve(&settings, &binding, account.parse()?) {
-            Ok(line) => {
-                assert!(carried, "{account} carried web_search");
-                assert_eq!(line.optional_tools, [OptionalTool::WebSearch], "{account}");
-            }
-            Err(error) => {
-                assert!(!carried, "{account}: {error}");
-                assert!(
-                    error.to_string().contains("web_search"),
-                    "{account}: {error}"
-                );
+fn each_route_resolves_exactly_its_native_optional_tools() -> TestResult {
+    // web_search, web_fetch, x_search, fetch_url, image_gen
+    let matrix = [
+        (
+            "claude",
+            "claude-sonnet-5",
+            [true, true, false, true, false],
+        ),
+        (
+            "anthropic",
+            "claude-sonnet-4-6",
+            [true, true, false, true, false],
+        ),
+        ("codex", "gpt-5.4", [true, false, false, true, true]),
+        ("openai", "gpt-5.4", [true, false, false, true, true]),
+        ("grok", "grok-code", [true, false, true, true, true]),
+        ("xai-api", "grok-4", [true, false, true, true, true]),
+        (
+            "openrouter",
+            "openai/gpt-5.4",
+            [true, false, false, true, false],
+        ),
+        (
+            "openai-compat",
+            "qwen3-coder",
+            [false, false, false, true, false],
+        ),
+    ];
+    for (account, model, served) in matrix {
+        for (tool, served) in OptionalTool::ALL.into_iter().zip(served) {
+            let settings = tool_settings(account, model, &[tool.name()])?;
+            let binding = LineBinding {
+                account: account.to_owned(),
+                model: model.to_owned(),
+                settings_revision: 1,
+                template: Some("lead".into()),
+                runner: Some("mac".into()),
+                spawned_child: false,
+                effort: None,
+                tier: plakd_wire_types::topology::Tier::Mutate,
+                tools: Vec::new(),
+            };
+            match resolve(&settings, &binding, account.parse()?) {
+                Ok(line) => {
+                    assert!(served, "{account} resolved {}", tool.name());
+                    assert_eq!(line.optional_tools, [tool], "{account}");
+                }
+                Err(error) => {
+                    assert!(!served, "{account} refused {}: {error}", tool.name());
+                    assert_eq!(
+                        error,
+                        HostedSettingsError::Unsupported {
+                            feature: tool.name().into()
+                        },
+                        "{account}"
+                    );
+                }
             }
         }
     }
+    // Every tool a route serves resolves together, in the native plan order.
+    let settings = tool_settings(
+        "grok",
+        "grok-code",
+        &["image_gen", "fetch_url", "x_search", "web_search"],
+    )?;
+    let binding = LineBinding {
+        account: "grok".to_owned(),
+        model: "grok-code".to_owned(),
+        settings_revision: 1,
+        template: Some("lead".into()),
+        runner: Some("mac".into()),
+        spawned_child: false,
+        effort: None,
+        tier: plakd_wire_types::topology::Tier::Mutate,
+        tools: Vec::new(),
+    };
+    assert_eq!(
+        resolve(&settings, &binding, "grok".parse()?)?.optional_tools,
+        [
+            OptionalTool::WebSearch,
+            OptionalTool::XSearch,
+            OptionalTool::FetchUrl,
+            OptionalTool::ImageGen
+        ]
+    );
     Ok(())
 }

@@ -367,7 +367,6 @@ impl XaiPlatformModel {
     /// The session's image generation executor on this exact route, key
     /// and client.
     #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn images(self: &Arc<Self>) -> crate::xai::XaiImages {
         crate::xai::XaiImages::new(Arc::clone(self))
     }

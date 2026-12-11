@@ -14,9 +14,15 @@ pub static CLAUDE: RouteCapability = RouteCapability {
     usage_label: crate::hosted::account::Vertical::Claude.usage_label(),
 };
 
+// The same release-owned table the native vertical reports, whether or not
+// this build compiles that vertical.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "route registry uses the same optional signature for every route"
+)]
 #[cfg(not(target_arch = "wasm32"))]
 fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
-    NativeProvider::Claude.hosted_retrieval()
+    Some(plakous::anthropic::CLAUDE_OAUTH_HOSTED_RETRIEVAL)
 }
 
 #[allow(

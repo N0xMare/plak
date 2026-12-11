@@ -2,7 +2,7 @@
 //! resolve to at session bind.
 //!
 //! A template's `tools` list is parsed once into a [`TemplateToolSelection`].
-//! Hosted binding checks the exact gateway route's capabilities and emits the
+//! Hosted binding checks the exact route's qualification and emits the
 //! optional tools in a deterministic order.
 
 use std::collections::BTreeSet;
@@ -277,21 +277,19 @@ impl TemplateToolSelection {
             .collect()
     }
 
-    /// Plan the hosted line's optional tools in the same order as native.
-    /// `available` is the exact route's qualified gateway capabilities, not
-    /// configuration supplied by the operator.
+    /// Plan the hosted line's optional tools in the same order as native,
+    /// each one the route qualifies; nothing is left out silently.
     ///
     /// # Errors
-    /// Returns the first requested tool the hosted line cannot serve.
+    /// Returns the first requested tool the route does not qualify, and the
+    /// first `mcp:` entry, which a hosted line takes from its line tools.
     pub fn hosted_plan(
         &self,
         vertical: crate::hosted::account::Vertical,
-        available: &[OptionalTool],
     ) -> Result<Vec<OptionalTool>, &SelectedTool> {
         for entry in self.entries() {
             match entry {
-                SelectedTool::Optional(tool)
-                    if available.contains(tool) && route::qualifies(vertical, *tool) => {}
+                SelectedTool::Optional(tool) if route::qualifies(vertical, *tool) => {}
                 _ => return Err(entry),
             }
         }

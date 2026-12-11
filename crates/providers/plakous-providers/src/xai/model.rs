@@ -733,7 +733,6 @@ mod shared_host_model {
         /// The session's hosted web and X search side-request executor on
         /// this exact route, login, model and client, at the lowest effort
         /// the model's ladder admits.
-        #[cfg(not(target_arch = "wasm32"))]
         #[must_use]
         pub fn retrieval(self: &Arc<Self>) -> crate::xai::XaiRetrieval {
             let effort = crate::families::responses::lowest_responses_effort(
@@ -745,12 +744,10 @@ mod shared_host_model {
         }
 
         /// The session's image generation on the same login and client.
-        #[cfg(not(target_arch = "wasm32"))]
         pub fn images(self: &Arc<Self>) -> crate::xai::XaiImages {
             crate::xai::XaiImages::supergrok(Arc::clone(self))
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) const fn client(&self) -> &crate::exchange::family::Client {
             &self.client
         }
@@ -758,7 +755,6 @@ mod shared_host_model {
         /// Revalidates admission exactly as before a model round (renewing a
         /// stale receipt), then authorizes one physical side request
         /// carrying `body` on the current receipt.
-        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) async fn side_request(
             self: &Arc<Self>,
             body: &[u8],
@@ -772,7 +768,6 @@ mod shared_host_model {
         }
 
         /// [`Self::side_request`] to another `path` of the same origin.
-        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) async fn side_request_to(
             self: &Arc<Self>,
             path: &'static str,
@@ -793,7 +788,6 @@ mod shared_host_model {
         /// One claimed refresh of the session's login after a side
         /// request's HTTP 401, as a model round gets; `true` when the grant
         /// was renewed.
-        #[cfg(not(target_arch = "wasm32"))]
         pub(in crate::xai) async fn side_request_rejected(&self) -> bool {
             let Ok(target) = self.current_target() else {
                 return false;

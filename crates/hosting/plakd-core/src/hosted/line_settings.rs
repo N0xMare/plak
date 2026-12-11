@@ -517,7 +517,7 @@ impl LineSettings<'_> {
 
 /// Bind one template to the selected gateway account and runner reference.
 /// The caller verifies runner pairing and supplies the exact model's catalog
-/// composition and qualified optional tools from the gateway.
+/// composition; the route's qualification decides the optional tools.
 ///
 /// # Errors
 /// Refuses a wrong route, unsupported composition or tool, missing runner,
@@ -530,7 +530,6 @@ pub fn resolve_line<'a>(
     root_composition: Option<CompositionSelection>,
     spawned_child: bool,
     catalog_composition: CompositionSelection,
-    available_tools: &[OptionalTool],
 ) -> Result<LineSettings<'a>, HostedSettingsError> {
     use HostedSettingsError::{InvalidInput, RouteMismatch, Unsupported};
     if runner.is_empty() || runner == "local" {
@@ -611,7 +610,7 @@ pub fn resolve_line<'a>(
     let selection =
         TemplateToolSelection::parse(&template.tools).map_err(|error| error.to_string())?;
     let optional_tools = selection
-        .hosted_plan(vertical, available_tools)
+        .hosted_plan(vertical)
         .map_err(|tool| Unsupported {
             feature: tool.to_string(),
         })?;

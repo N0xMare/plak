@@ -700,10 +700,11 @@ impl XaiNativeAuthManager {
             .0)
     }
 
-    /// Resolves the model and its evidence as
-    /// [`Self::resolve_model_with_evidence`] does on a hosted line: inference
-    /// relays through the credential gateway's `transport`, whose custodian
-    /// injects the credential at dispatch.
+    /// Resolves the model, its evidence and its side-request executors as
+    /// [`Self::resolve_model_with_retrieval`] does on a hosted line:
+    /// inference and every side request relay through the credential
+    /// gateway's `transport`, whose custodian injects the credential at
+    /// dispatch.
     ///
     /// # Errors
     ///
@@ -715,13 +716,21 @@ impl XaiNativeAuthManager {
         requested_model: &str,
         transport: &crate::transport::RouteTransport,
         config: StandardXaiHttpConfig,
-    ) -> Result<(Arc<dyn LanguageModel>, XaiModelResolutionEvidence), XaiNativeAuthError> {
+    ) -> Result<
+        (
+            Arc<dyn LanguageModel>,
+            XaiModelResolutionEvidence,
+            crate::xai::XaiRetrieval,
+            crate::xai::XaiImages,
+        ),
+        XaiNativeAuthError,
+    > {
         let client = Client::relayed_route(
             transport,
             crate::transport::Limits::for_streaming_inference(),
         )
         .ok_or(XaiNativeAuthError::Custodied)?;
-        self.resolve_model_with_evidence(requested_model, client, config)
+        self.resolve_model_with_retrieval(requested_model, client, config)
             .await
     }
 
@@ -752,7 +761,6 @@ impl XaiNativeAuthManager {
         Ok((model, evidence))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// Resolves the model as [`Self::resolve_model_with_evidence`] does,
     /// with the hosted web and X search side-request executor on the same
     /// route, login, model and client.

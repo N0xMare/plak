@@ -25,7 +25,6 @@ pub use native_auth::usage_probe;
 #[cfg(feature = "xai-native-auth")]
 mod context;
 mod dialect;
-#[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod model;
 #[cfg(feature = "xai-native-auth")]
@@ -41,7 +40,6 @@ mod route;
 mod subscription_usage;
 mod upstream_pins;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::responses::{
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource,
 };
@@ -59,7 +57,6 @@ pub use api_models::{
 pub(in crate::xai) use api_models::{xai_platform_capacity_admitted, xai_platform_effort_admitted};
 pub use dialect::{XaiAccessMode, XaiDialect, XaiRouteKind};
 pub use hosted_support::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
-#[cfg(not(target_arch = "wasm32"))]
 pub use images::{XAI_IMAGE_EDITS_PATH, XAI_IMAGE_GENERATIONS_PATH, XAI_IMAGE_MODEL, XaiImages};
 pub use model::{GrokCodingProfile, XaiModel, XaiModelError, XaiResolvedModel};
 #[cfg(feature = "xai-native-auth")]

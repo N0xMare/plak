@@ -21,12 +21,11 @@ use plakous::tools::{
 
 use super::LineBinding;
 use super::runner::Placement;
-use crate::hosted::account::{AccountRef, Vertical};
+use crate::hosted::account::AccountRef;
 use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use crate::hosted::line_settings::{
     HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
 };
-use crate::hosted::tool_plan::OptionalTool;
 
 /// A construction failure.
 pub type ConstructError = Box<dyn std::error::Error>;
@@ -213,13 +212,6 @@ pub fn resolve<'a>(
             "the line's model is not its template's".into(),
         ));
     }
-    // The API-key routes carry hosted web search on their own retrieval.
-    let available: &[OptionalTool] = match account.vertical() {
-        Vertical::Anthropic | Vertical::OpenAi | Vertical::XaiApi | Vertical::OpenRouter => {
-            &[OptionalTool::WebSearch]
-        }
-        _ => &[],
-    };
     resolve_line(
         settings,
         template,
@@ -228,7 +220,6 @@ pub fn resolve<'a>(
         None,
         binding.spawned_child,
         CompositionSelection::Direct,
-        available,
     )
 }
 

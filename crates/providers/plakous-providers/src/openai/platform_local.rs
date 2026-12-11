@@ -405,7 +405,6 @@ impl OpenAiPlatformModel {
     /// The session's image generation executor on this exact route, key
     /// and client.
     #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn images(self: &Arc<Self>) -> crate::openai::OpenAiImages {
         crate::openai::OpenAiImages::new(Arc::clone(self))
     }

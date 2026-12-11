@@ -5,6 +5,8 @@ const config :Workerd.Config = (
         (name = "disk", disk = (path = "durable", writable = true)),
         (name = "host", worker = (
             compatibilityDate = "2026-11-29",
+            # The public web `fetch_url` reaches is the fixture's `docs.example`.
+            globalOutbound = "gateway",
             durableObjectStorage = (localDisk = "disk"),
             durableObjectNamespaces = [
                 (className = "TestLine", uniqueKey = "test-line-object", enableSql = true),

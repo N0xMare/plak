@@ -232,6 +232,14 @@ never the resolved addresses. Bound redirects, bytes, parsing and duration;
 never follow links from the fetched page. Result text is labeled untrusted data. Public URLs can still disclose
 anything put in their path or query.
 
+A hosted line fetches over the isolate's own Fetch, which reports no connect
+address. The pack refuses local and metadata names and every non-public
+literal address on each hop, redirects included, and the outbound refuses
+names that resolve to non-public addresses: Cloudflare's Fetch, and the
+self-hosted host's `internet` service, which allows `public` only
+(`deploy/cloudflare/host/local/plak-local.capnp`). That outbound reaches no
+service binding and never carries the gateway key.
+
 ### 2.9 Runners
 
 The native host does not listen publicly for runners. Over SSH the host

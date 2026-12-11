@@ -173,7 +173,6 @@ pub(in crate::anthropic) fn oauth_request_translator(
         .with_session_id(session_id)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ClaudeOAuthLanguageModel {
     /// Revalidates admission and authority exactly as before a model round,
     /// reserves and authorizes one inference permit, and returns the current
@@ -666,25 +665,29 @@ impl ClaudeNativeAuthManager {
         Ok((model, authority, descriptor))
     }
 
-    /// Resolves the model as [`Self::resolve_model`] does on a hosted line:
-    /// inference relays through the credential gateway's `transport`, whose
-    /// custodian injects the credential at dispatch.
+    /// Resolves the model and its hosted-retrieval port as
+    /// [`Self::resolve_model_with_retrieval`] does on a hosted line:
+    /// inference and every side request relay through the credential
+    /// gateway's `transport`, whose custodian injects the credential at
+    /// dispatch.
     ///
     /// # Errors
     ///
-    /// As [`Self::resolve_model`], and `NotReady` for a transport that is not
-    /// a gateway's.
+    /// As [`Self::resolve_model_with_retrieval`], and `NotReady` for a
+    /// transport that is not a gateway's.
     #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
     pub async fn resolve_model_with_gateway(
         &self,
         requested_model: &str,
         transport: &crate::transport::RouteTransport,
         lineage: SessionLineage,
+        session_id: plakous_model::SessionId,
     ) -> Result<
         (
             Arc<dyn LanguageModel>,
             RuntimeModelAuthority,
             ResolvedModelDescriptor,
+            crate::anthropic::AnthropicRetrieval,
         ),
         ClaudeNativeAuthError,
     > {
@@ -693,7 +696,8 @@ impl ClaudeNativeAuthManager {
             crate::transport::Limits::for_streaming_inference(),
         )
         .ok_or(ClaudeNativeAuthError::NotReady)?;
-        self.resolve_model(requested_model, client, lineage).await
+        self.resolve_model_with_retrieval(requested_model, client, lineage, session_id)
+            .await
     }
 
     /// Resolves the model as [`Self::resolve_model`] does, with the
@@ -703,7 +707,6 @@ impl ClaudeNativeAuthManager {
     /// # Errors
     ///
     /// Requires a Ready selected credential and an enrolled model id.
-    #[cfg(not(target_arch = "wasm32"))]
     pub async fn resolve_model_with_retrieval(
         &self,
         requested_model: &str,

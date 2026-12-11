@@ -228,7 +228,6 @@ impl CodexModelResolver {
         Ok((model, evidence))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// Resolves the model as [`Self::resolve_with_evidence`] does, with the
     /// hosted web search side-request executor and the image generation
     /// executor on the same route, login, model and client.

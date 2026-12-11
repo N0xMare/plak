@@ -69,13 +69,37 @@ const OPERATION = "tree:t1:root:create";
 const ATTEMPT = "c1-a1";
 const SEED_FIXTURE_DIGEST = "6355a77032bf3d44aff3e490d908cdb7194aaae2b194e8bf50b027843ef53a40";
 
-function template(account, model, effort) {
+function template(account, model, effort, tools = []) {
     return {
         account, model, ...(effort && { effort }), composition: "direct", protocol: "auto",
-        description: "Root", max_tier: "mutate", tools: [], spawns: [], may_adopt: false,
+        description: "Root", max_tier: "mutate", tools, spawns: [], may_adopt: false,
         delegation: "explicit", requires_native_mint: false, show_model: false,
     };
 }
+
+// The native 0.0.5 optional tools of each route, as a template lists them,
+// and the names its line offers the model in the route's vocabulary.
+const OPTIONAL_ROUTES = {
+    anthropic: { account: "anthropic", model: "claude-sonnet-5", effort: "low",
+        tools: ["web_search", "web_fetch", "fetch_url"], names: ["WebFetch", "WebSearch", "fetch_url"] },
+    claude: { account: "claude", model: "claude-sonnet-5", effort: "low",
+        tools: ["web_search", "web_fetch", "fetch_url"], names: ["WebFetch", "WebSearch", "fetch_url"] },
+    openai: { account: "openai", model: "gpt-5.6-luna", effort: "low",
+        tools: ["web_search", "fetch_url", "image_gen"], names: ["fetch_url", "image_gen", "web_search"] },
+    codex: { account: "codex", model: "gpt-5.6-luna", effort: "low",
+        tools: ["web_search", "fetch_url", "image_gen"], names: ["fetch_url", "image_gen", "web_search"] },
+    xai: { account: "xai-api", model: "grok-4.6", effort: "low",
+        tools: ["web_search", "x_search", "fetch_url", "image_gen"],
+        names: ["fetch_url", "image_gen", "web_search", "x_search"] },
+    grok: { account: "grok", model: "grok-4.6", effort: "low",
+        tools: ["web_search", "x_search", "fetch_url", "image_gen"],
+        names: ["fetch_url", "image_gen", "web_search", "x_search"] },
+    openrouter: { account: "openrouter", model: "vendor/model-wide",
+        tools: ["web_search", "fetch_url"], names: ["fetch_url", "web_search"] },
+    compat: { account: "openai-compat", model: "local-model", tools: ["fetch_url"], names: ["fetch_url"] },
+};
+// Every name an optional tool takes in any vocabulary.
+const OPTIONAL_NAMES = new Set(["WebFetch", "WebSearch", "fetch_url", "image_gen", "web_search", "x_search"]);
 
 // Home's settings revision 1, the only one the harness lines name.
 const SETTINGS = {
@@ -95,12 +119,20 @@ const SETTINGS = {
         codemode: template("openrouter", "vendor/model-v1"),
         // The fixture's wide-window model, so Amp tool results are not withheld.
         amp: template("openrouter", "vendor/model-wide"),
+        // Each route with every optional tool native `plakd` served on it.
+        ...Object.fromEntries(Object.entries(OPTIONAL_ROUTES).map(([name, route]) =>
+            ["tools_" + name, template(route.account, route.model, route.effort, route.tools)])),
+        // A tool each of these routes does not serve.
+        refuse_claude: template("claude", "claude-sonnet-5", "low", ["x_search"]),
+        refuse_anthropic: template("anthropic", "claude-sonnet-5", "low", ["image_gen"]),
+        refuse_openai: template("openai", "gpt-5.6-luna", "low", ["web_fetch"]),
+        refuse_compat: template("openai-compat", "local-model", undefined, ["web_search"]),
     },
     prompts: { variant: "parity" }, principals: [], subagents: false, max_model_rounds: 8,
     compaction_enabled: false,
     // An OpenAI-compatible server on the LAN, reached through the gateway.
     openai_compat: { base_url: "http://192.168.50.3:8080/v1", context_window: 16384, max_output_tokens: 512 },
-    tools: { web_search_max_uses: 1, web_search_allowed_domains: [], web_search_blocked_domains: [],
+    tools: { web_search_max_uses: 5, web_search_allowed_domains: [], web_search_blocked_domains: [],
         x_search_allowed_handles: [] },
 };
 
@@ -850,5 +882,93 @@ export const external_agents = {
         check(root.dispatches === 2 * turns, "two model rounds per root turn", root);
         await listing("amp-settings", "root", false, 2, true);
         console.log("line external agents passed: " + JSON.stringify({ turns, relayed }));
+    },
+};
+
+// Each route offers the model exactly the optional tools native `plakd`
+// served on it, in the route's vocabulary; `fetch_url` runs over the
+// isolate's own Fetch with the native pack's refusals; and a tool a route
+// does not serve refuses the line with its name, dispatching nothing.
+export const optional_tools = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const open = async (template, configures = true) => {
+            const operation = `tree:t1:${template}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            check(applied(await tree.send(key, "create", {}, create(id, operation, null, template)))?.line === id,
+                template + " create");
+            if (configures) {
+                await waitFor(template + " created", async () => {
+                    try { return (await env.LINE.getByName(key).testState()).state.created; } catch { return false; }
+                });
+            }
+            return { id, key };
+        };
+        let turns = 0;
+        const turn = async ({ id, key }, prompt) => {
+            const command = "cmd-tools-" + ++turns;
+            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, prompt)))
+                === "accepted", command);
+            const [terminal] = await waitFor(command + " terminal", async () => {
+                const found = terminals(await tree.facts(), command);
+                return found.length > 0 && found;
+            }, 30_000);
+            check(JSON.stringify(terminal.outcome).includes("completed"), command + " completed", terminal);
+            return terminal;
+        };
+
+        const lines = {};
+        for (const [name, route] of Object.entries(OPTIONAL_ROUTES)) {
+            lines[name] = await open("tools_" + name);
+            const prompt = "which tools on " + name;
+            await turn(lines[name], prompt);
+            const seen = (await counts()).tools.filter(entry => entry.prompt === prompt);
+            check(seen.length === 1 && seen[0].account === route.account, name + " dispatch", seen);
+            const offered = seen[0].names.filter(tool => OPTIONAL_NAMES.has(tool));
+            check(JSON.stringify(offered) === JSON.stringify(route.names), name + " offers its native tools",
+                { offered, expected: route.names });
+        }
+
+        // `fetch_url` fetches a public page over the isolate's Fetch and
+        // renders it; it refuses a redirect to a private address and a
+        // private literal without following or sending either.
+        const fetched = async url => {
+            await turn(lines.openrouter, "call:fetch_url " + JSON.stringify({ url }));
+            return (await counts()).toolResults.at(-1);
+        };
+        const page = await fetched("https://docs.example/page");
+        check(page.includes("Fixture page") && page.includes("Public fixture body."), "fetch_url page", page);
+        const hop = await fetched("https://docs.example/hop");
+        check(hop.includes("refused") && hop.includes("10.0.0.1"), "fetch_url refused the private redirect", hop);
+        const literal = await fetched("http://127.0.0.1/admin");
+        check(literal.includes("refused") && literal.includes("127.0.0.1"), "fetch_url refused the literal",
+            literal);
+        const pages = (await counts()).pages;
+        check(JSON.stringify(pages.map(entry => entry.url))
+            === JSON.stringify(["https://docs.example/page", "https://docs.example/hop"]),
+            "only the public hops left the isolate", pages);
+        check(pages.every(entry => /^plak\/\d+\.\d+\.\d+$/u.test(entry.agent ?? "")), "fetch_url names Plak",
+            pages);
+
+        // A tool the route does not serve refuses the line with its name.
+        const before = (await counts()).dispatches;
+        for (const [template, tool] of [["refuse_claude", "x_search"], ["refuse_anthropic", "image_gen"],
+            ["refuse_openai", "web_fetch"], ["refuse_compat", "web_search"]]) {
+            const line = await open(template, false);
+            // The line refuses at configure, before or after this submit lands.
+            await tree.send(line.key, "s", { attempt: ATTEMPT }, submit(line.id, "cmd-" + template, "never"));
+            const refusal = await waitFor(template + " refused", async () => (await tree.facts())
+                .find(body => body.kind === "line_refused" && body.line === line.id), 15_000);
+            check(refusal.reason.includes(`${tool} is unsupported on this hosted route`),
+                template + " names " + tool, refusal);
+        }
+        const final = await counts();
+        check(final.dispatches === before && final.invalid === 0, "refused lines dispatched nothing", final);
+        console.log("optional tools passed: " + JSON.stringify(Object.fromEntries(
+            Object.entries(OPTIONAL_ROUTES).map(([name, route]) => [name, route.names]))));
     },
 };

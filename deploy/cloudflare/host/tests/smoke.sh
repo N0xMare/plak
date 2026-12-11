@@ -44,6 +44,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:h
 # MCP over a service binding and Code Mode cells suspended to SQLite.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_mcp"
+# Each route's optional tools, `fetch_url` over Fetch, and refused tools.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:optional_tools"
 # A root line's Amp tools through the gateway's custodied `amp` token.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:external_agents"

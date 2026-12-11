@@ -68,6 +68,13 @@ const MCP: Port = Port {
     failure: "mcp server exchange failed",
 };
 
+const FETCH: Port = Port {
+    head: mcp_head,
+    chunk: mcp_chunk,
+    abort: abort_mcp,
+    failure: "the host's fetch failed",
+};
+
 /// Uses the deployment binding installed in `gateway.mjs`. No binding handle
 /// crosses into the Send custody client.
 pub struct GatewayBindingTransport;
@@ -108,6 +115,28 @@ impl HttpTransport for McpFetchTransport {
             )
             .map_err(|_| error(&MCP, Kind::InvalidRequest))?;
             respond(exchange, &MCP).await
+        })
+    }
+}
+
+/// `fetch_url`'s hops over the isolate's own Fetch with manual redirects,
+/// whose outbound reaches public addresses only: Cloudflare's, and the
+/// self-hosted host's `internet` service. No service binding is reachable.
+pub struct PublicFetchTransport;
+
+impl HttpTransport for PublicFetchTransport {
+    fn send(&self, request: HttpRequest) -> HttpResponseFuture {
+        Box::pin(async move {
+            let headers = fields(&request, &FETCH)?;
+            let exchange = prepare_mcp(
+                "",
+                request.method(),
+                request.url(),
+                &headers,
+                request.body_bytes(),
+            )
+            .map_err(|_| error(&FETCH, Kind::InvalidRequest))?;
+            respond(exchange, &FETCH).await
         })
     }
 }

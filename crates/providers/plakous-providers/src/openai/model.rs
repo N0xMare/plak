@@ -505,7 +505,6 @@ impl OpenAiLanguageModel {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// The session's hosted web search side-request executor on this exact
     /// route, login, model and client.
     #[must_use]
@@ -513,7 +512,6 @@ impl OpenAiLanguageModel {
         crate::openai::CodexRetrieval::new(Arc::clone(self))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// The session's image generation executor on this exact route, login
     /// and client.
     #[must_use]
@@ -521,17 +519,14 @@ impl OpenAiLanguageModel {
         crate::openai::CodexImages::new(Arc::clone(self))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openai) const fn client(&self) -> &crate::exchange::family::Client {
         &self.client
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::openai) const fn descriptor(&self) -> &ResolvedModelDescriptor {
         &self.descriptor
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// Revalidates admission exactly as before a model round (renewing a
     /// stale receipt), then authorizes one physical Codex search side
     /// request carrying `body` on the current receipt.
@@ -566,7 +561,6 @@ impl OpenAiLanguageModel {
         .await
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// One claimed refresh of the session's login after a side request's
     /// HTTP 401, as a model round gets; `true` when the grant was renewed.
     pub(in crate::openai) async fn codex_side_request_rejected(&self) -> bool {

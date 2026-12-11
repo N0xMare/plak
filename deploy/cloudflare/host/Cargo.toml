@@ -47,7 +47,7 @@ plakd-wire-types.workspace = true
 # `openai-compat` reaches the operator's own Chat server through the gateway.
 # `coding-tools` runs the files, search, plan and process packs on the
 # line's runner.
-plakous = { workspace = true, features = ["anthropic", "claude", "codex", "codemode", "coding-tools", "external-agents", "gateway-client", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "sessions-wasm-sql", "wasm-runtime", "xai"] }
+plakous = { workspace = true, features = ["anthropic", "claude", "codex", "codemode", "coding-tools", "external-agents", "gateway-client", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner-protocol", "sessions-wasm-sql", "wasm-runtime", "web-fetch", "xai"] }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.129"

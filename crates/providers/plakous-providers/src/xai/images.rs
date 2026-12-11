@@ -68,7 +68,7 @@ impl XaiImages {
         )
     }
 
-    fn client(&self) -> &crate::transport::Client {
+    fn client(&self) -> &crate::exchange::family::Client {
         match &self.executor {
             Executor::Api(model) => model.client(),
             #[cfg(feature = "xai-native-auth")]

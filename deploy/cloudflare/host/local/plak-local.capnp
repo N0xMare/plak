@@ -11,8 +11,14 @@ const config :Workerd.Config = (
     services = [
         (name = "disk", disk = (path = "durable", writable = true)),
         (name = "web", disk = (path = "web", writable = false)),
+        # The host's own Fetch reaches public addresses only, as Cloudflare's
+        # does: `fetch_url` and MCP servers without a binding resolve no
+        # loopback, LAN or metadata address (spec 04 §2.8). The gateway is
+        # reached through its binding below, never through this service.
+        (name = "internet", network = (allow = ["public"], tlsOptions = (trustBrowserCas = true))),
         (name = "host", worker = (
             compatibilityDate = "2026-11-29",
+            globalOutbound = "internet",
             durableObjectStorage = (localDisk = "disk"),
             durableObjectNamespaces = [
                 (className = "Home", uniqueKey = "plak-local-home", enableSql = true),

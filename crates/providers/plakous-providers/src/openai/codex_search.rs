@@ -335,7 +335,8 @@ struct CodexSideRequest<'a> {
 impl ResponsesRetrievalTransport for CodexSideRequest<'_> {
     fn authorize<'a>(&'a self, body: &'a [u8]) -> ResponsesRetrievalAuthorization<'a> {
         Box::pin(async move {
-            let deadline = std::time::Instant::now() + self.retrieval.limits.exchange_timeout;
+            let deadline =
+                crate::exchange::time::Instant::now() + self.retrieval.limits.exchange_timeout;
             let (request, guard) = self
                 .retrieval
                 .model

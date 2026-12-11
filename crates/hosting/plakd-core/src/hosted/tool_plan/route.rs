@@ -53,15 +53,20 @@ pub(super) const fn has_image_port(vertical: Vertical) -> bool {
     )
 }
 
+/// Whether `vertical` serves `tool`, as the native host qualified it: a
+/// hosted retrieval where the route's port issues that retrieval and the
+/// route's release-owned table supports it, `image_gen` where its row is
+/// supported and the route has an image port, and the Plak-run `fetch_url`
+/// on every route.
 pub(super) fn qualifies(vertical: Vertical, tool: OptionalTool) -> bool {
     let kind = match tool {
+        OptionalTool::FetchUrl => return true,
         OptionalTool::ImageGen => {
             return image_gen(vertical) == ImageGenRow::Supported && has_image_port(vertical);
         }
         OptionalTool::WebSearch => RetrievalKind::WebSearch,
+        OptionalTool::WebFetch => RetrievalKind::PageFetch,
         OptionalTool::XSearch => RetrievalKind::PostSearch,
-        // The preview excludes fetch even on routes qualified for it natively.
-        OptionalTool::WebFetch | OptionalTool::FetchUrl => return false,
     };
     retrieval_kinds(vertical).contains(&kind)
         && tool.hosted_retrieval().is_some_and(|tool| {

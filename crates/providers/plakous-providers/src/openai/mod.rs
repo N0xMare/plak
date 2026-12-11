@@ -35,11 +35,9 @@ pub use api_models::models_probe;
     not(target_arch = "wasm32")
 ))]
 pub use native_auth::catalog_probe;
-#[cfg(not(target_arch = "wasm32"))]
 mod codex_search;
 mod config;
 mod error;
-#[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod manifest;
 mod model;
@@ -53,7 +51,6 @@ mod subscription_usage;
 mod upstream_pins;
 
 pub use crate::families::responses::ResponsesProviderConfigurationError;
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::families::responses::{
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource,
 };
@@ -69,9 +66,8 @@ pub use api_models::{
     OpenAiApiModel, OpenAiApiModelStatus, OpenAiListedModel, accept_openai_listed_models,
     openai_api_bundled_listing, openai_api_key_fingerprint, openai_api_models,
 };
-#[cfg(all(feature = "openai-native-auth", not(target_arch = "wasm32")))]
+#[cfg(feature = "openai-native-auth")]
 pub use codex_search::CodexRetrieval;
-#[cfg(not(target_arch = "wasm32"))]
 pub use codex_search::{
     CODEX_SEARCH_PATH, CodexSearchRequest, classify_codex_search_body, decode_codex_search_response,
 };
@@ -92,9 +88,8 @@ pub use config::{
 };
 pub use error::{ErrorPhase, MAX_PROVIDER_REQUEST_ID_BYTES, OpenAiError, RetryClass};
 pub use hosted_support::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
-#[cfg(all(feature = "openai-native-auth", not(target_arch = "wasm32")))]
+#[cfg(feature = "openai-native-auth")]
 pub use images::CodexImages;
-#[cfg(not(target_arch = "wasm32"))]
 pub use images::{
     CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL,
     OPENAI_IMAGE_EDITS_PATH, OPENAI_IMAGE_GENERATIONS_PATH, OPENAI_IMAGE_MODEL, OpenAiImages,

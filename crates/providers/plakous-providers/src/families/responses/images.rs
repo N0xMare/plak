@@ -13,8 +13,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use crate::exchange::family::Client;
 use crate::exchange::side_request::{self, BodyCollector, Broken, Document, ResponseReader};
-use crate::transport::Client;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use plakous_model::CancellationToken;
@@ -338,7 +338,7 @@ struct ImageReader {
 struct ImageBody(Document);
 impl ResponseReader for ImageReader {
     type Collector = ImageBody;
-    fn start(&self, _: &crate::transport::Response) -> ImageBody {
+    fn start(&self, _: &crate::exchange::family::Response) -> ImageBody {
         ImageBody(Document::new(
             RESPONSES_IMAGE_MAX_RESPONSE_BYTES,
             "the images response exceeds 48 MiB",

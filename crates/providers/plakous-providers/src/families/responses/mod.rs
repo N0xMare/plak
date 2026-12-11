@@ -67,7 +67,6 @@ pub(in crate::families::responses) use stream::{
 
 mod attempt_host;
 mod canonical_host;
-#[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod model_host;
 #[cfg(all(
@@ -116,7 +115,6 @@ pub use canonical_host::{
     ResponsesCanonicalTool, ResponsesCanonicalToolKind, ResponsesCanonicalToolOwner,
     ResponsesHostedProgramContext, project_canonical_terminal_with_hosted_programs,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use images::{
     RESPONSES_IMAGE_EXCHANGE_TIMEOUT, ResponsesImageAuthorization, ResponsesImageEndpoint,
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesImageTransport,

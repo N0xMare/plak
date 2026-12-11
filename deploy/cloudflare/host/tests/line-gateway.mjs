@@ -1,10 +1,11 @@
 // Offline gateway v3 fixture for the Line object tests: OpenRouter Chat,
-// Anthropic Messages, xAI Responses, the Claude, Codex and SuperGrok
+// Anthropic Messages, OpenAI and xAI Responses, the Claude, Codex and SuperGrok
 // subscription routes and an operator-configured OpenAI-compatible Chat
 // server on the LAN, over relay frames with a synthetic upstream, plus the
-// custodied `amp` token's Threads API v2 upstream. Counters live in this
-// service, so they survive Line object resets. No real credential or network
-// is used.
+// custodied `amp` token's Threads API v2 upstream. It is also the Lines'
+// global outbound, serving `docs.example` as the public web `fetch_url`
+// reaches. Counters live in this service, so they survive Line object
+// resets. No real credential or network is used.
 const encoder = new TextEncoder();
 const json = value => encoder.encode(JSON.stringify(value));
 const instance = "00000000-0000-0000-0000-000000000001";
@@ -15,7 +16,7 @@ const model = "vendor/model-v1";
 const wide = "vendor/model-wide";
 const origin = "https://openrouter.ai/api/v1";
 const counts = { facts: 0, refreshes: 0, reservations: 0, dispatches: 0, cancelled: 0, invalid: 0, prompts: [], toolResults: [],
-    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [] };
+    notices: [], routes: [], models: [], amp: [], factsFor: [], filtered: [], tools: [], pages: [] };
 // OpenRouter catalog reads still to fail with 503, as a discovery outage.
 let catalogOutages = 0;
 // The `amp` token is unset until a test sets it, as on a fresh gateway.
@@ -25,6 +26,7 @@ const ampThreads = new Map();
 const inference = new Map([
     ["openrouter", origin + "/chat/completions"],
     ["anthropic", "https://api.anthropic.com/v1/messages"],
+    ["openai", "https://api.openai.com/v1/responses"],
     ["xai-api", "https://api.x.ai/v1/responses"],
     ["claude", "https://api.anthropic.com/v1/messages?beta=true"],
     ["codex", "https://chatgpt.com/backend-api/codex/responses"],
@@ -220,6 +222,25 @@ function filteredEvents(model) {
     ].map((event, index) => "data: " + JSON.stringify({ ...event, sequence_number: index }) + "\n\n");
 }
 
+// The tool names a Chat, Messages or Responses request offers the model.
+const toolNames = request => (request.tools ?? []).map(tool => tool.name ?? tool.function?.name ?? tool.type).sort();
+
+// The public web: `docs.example` serves a page and a redirect to a private
+// address that `fetch_url` must refuse to follow. Every request is recorded,
+// so a followed redirect shows.
+function publicWeb(request, url) {
+    counts.pages.push({ url: url.href, agent: request.headers.get("user-agent") });
+    if (url.origin !== "https://docs.example") return new Response("unreachable", { status: 502 });
+    if (url.pathname === "/page") {
+        return new Response("<html><body><h1>Fixture page</h1><p>Public fixture body.</p></body></html>",
+            { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (url.pathname === "/hop") {
+        return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/secret" } });
+    }
+    return new Response("not found", { status: 404 });
+}
+
 // The last user message's text in a Chat, Messages or Responses request.
 function userText(request) {
     const users = (request.messages ?? request.input ?? []).filter(item => item.role === "user");
@@ -311,6 +332,7 @@ function invalid(reason) {
 export default {
     async fetch(request) {
         const url = new URL(request.url);
+        if (url.origin !== "http://gateway.invalid") return publicWeb(request, url);
         if (url.origin !== "http://gateway.invalid" || request.headers.get("plak-gateway-key") !== caller) {
             return new Response(null, { status: 403 });
         }
@@ -396,7 +418,7 @@ export default {
             if (selected.stream !== true || typeof selected.model !== "string" || typeof text !== "string") {
                 return invalid(envelope.account + " lowering");
             }
-            if (["xai-api", "codex", "grok"].includes(envelope.account) && selected.store !== false) {
+            if (["openai", "xai-api", "codex", "grok"].includes(envelope.account) && selected.store !== false) {
                 return invalid(envelope.account + " storage");
             }
             if (["codex", "grok"].includes(envelope.account)) {
@@ -422,6 +444,7 @@ export default {
             counts.prompts.push(text);
             counts.routes.push(envelope.account);
             counts.models.push(selected.model);
+            counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
             reservations.delete(id);
             if (envelope.account === "openai-compat") {
                 return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
@@ -447,6 +470,7 @@ export default {
         if (!envelope.headers.some(([name]) => name === "http-referer")) return invalid("openrouter attribution");
         counts.dispatches++;
         counts.prompts.push(text);
+        counts.tools.push({ account: envelope.account, prompt: text, names: toolNames(selected) });
         // Each request's process notices, wherever the history carries them.
         counts.notices.push(selected.messages.map(message => typeof message.content === "string" ? message.content
             : message.content?.map(part => part.text ?? "").join("") ?? "")
@@ -467,6 +491,6 @@ export default {
             return response(200, "text/event-stream", chunks("streaming...").slice(0, 1), true);
         }
         reservations.delete(id);
-        return response(200, "text/event-stream", chunks("echo " + text), false);
+        return response(200, "text/event-stream", chunks("echo " + text, selected.model), false);
     },
 };

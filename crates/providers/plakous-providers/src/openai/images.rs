@@ -182,7 +182,8 @@ impl ResponsesImageTransport for CodexImageRequest<'_> {
             ResponsesImageEndpoint::Edits => CODEX_IMAGE_EDITS_PATH,
         };
         Box::pin(async move {
-            let deadline = std::time::Instant::now() + self.images.limits.exchange_timeout;
+            let deadline =
+                crate::exchange::time::Instant::now() + self.images.limits.exchange_timeout;
             let (request, guard) = self
                 .images
                 .model

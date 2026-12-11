@@ -35,7 +35,6 @@ fn check_line(
                 profile.root_composition,
                 false,
                 CompositionSelection::Direct,
-                &[],
             )?
             .prompt_profile(settings.subagents, surface, workspace)
         })

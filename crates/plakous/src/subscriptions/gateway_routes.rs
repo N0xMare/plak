@@ -6,7 +6,10 @@
 //! relayed exchange. Each constructor checks that the gateway login accepted
 //! the pinned compatibility notice, opens the custodied login, resolves the
 //! selected model over the gateway, and compiles the selected configuration
-//! against the resolved model's live authority.
+//! against the resolved model's live authority. Each also returns the route's
+//! hosted-retrieval port and, where the route has one, its image generation
+//! port, on the same model, login and gateway client: their side requests
+//! relay through the gateway as the model's rounds do.
 
 use std::sync::Arc;
 
@@ -86,6 +89,17 @@ fn responses_configuration(
 }
 
 type Result<T> = std::result::Result<T, GatewaySubscriptionError>;
+
+/// A configured gateway-custodied subscription route and the side-request
+/// ports bound to its model, login and gateway client.
+pub struct GatewaySubscriptionRoute {
+    /// The configured route.
+    pub configured: ConfiguredLanguageModel,
+    /// The route's hosted web search, page fetch or X search port.
+    pub retrieval: Arc<dyn plakous_tools::RetrievalPort>,
+    /// The route's image generation port, when the route has one.
+    pub image_gen: Option<Arc<dyn crate::packs::web::ImageGenPort>>,
+}
 
 /// The pinned route of `provider` with `model` requested: the route, its
 /// compatibility profile and its integration revision. The caller completes
@@ -224,7 +238,7 @@ pub async fn claude_with_gateway(
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
     lineage: plakous_model::SessionLineage,
-) -> Result<ConfiguredLanguageModel> {
+) -> Result<GatewaySubscriptionRoute> {
     use plakous_providers::anthropic::{
         ANTHROPIC_API_VERSION, ClaudeCompatibilityAcceptance, ClaudeNativeAuthManager,
         ClaudeSubscriptionIntegrationProfile, claude_oauth_beta_header,
@@ -247,11 +261,16 @@ pub async fn claude_with_gateway(
         accepted_at,
     )?;
     let model = selected.route().requested_model().as_str();
-    let (model, authority, descriptor) =
+    // Native resolution names each resolution's side requests by a fresh
+    // logical session.
+    let session_id =
+        plakous_model::SessionId::generate(clock.as_ref(), &plakous_model::SystemIdGenerator)
+            .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
+    let (model, authority, descriptor, retrieval) =
         ClaudeNativeAuthManager::custodied(gateway.custodian().clone(), slot, acceptance, clock)
             .await?
             .with_subscription_request_gate(request_gate.clone())
-            .resolve_model_with_gateway(model, &gateway.transport(), lineage)
+            .resolve_model_with_gateway(model, &gateway.transport(), lineage, session_id)
             .await?;
     let evidence = plakous_model::ProviderSemanticEvidence::new(
         1,
@@ -269,7 +288,13 @@ pub async fn claude_with_gateway(
         claude_oauth_beta_header(selected.route().requested_model().as_str()),
     )
     .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
-    configured(model, configuration, authority, request_gate)
+    Ok(GatewaySubscriptionRoute {
+        configured: configured(model, configuration, authority, request_gate)?,
+        retrieval: Arc::new(crate::anthropic_retrieval::AnthropicRetrievalPort::new(
+            retrieval,
+        )),
+        image_gen: None,
+    })
 }
 
 /// Configures `selected`, the catalog-admitted Codex subscription route of
@@ -288,7 +313,7 @@ pub async fn codex_with_gateway(
     account: &str,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
-) -> Result<ConfiguredLanguageModel> {
+) -> Result<GatewaySubscriptionRoute> {
     use plakous_providers::openai::{
         CodexCompatibilityAcceptance, CodexModelResolver, CodexSubscriptionCredentialManager,
         CodexSubscriptionIntegrationProfile, StandardOpenAiHttpConfig,
@@ -325,8 +350,8 @@ pub async fn codex_with_gateway(
         StandardOpenAiHttpConfig::default(),
     )?;
     resolver.refresh_catalog().await?;
-    let (model, evidence) =
-        resolver.resolve_with_evidence(selected.route().requested_model().as_str())?;
+    let (model, evidence, retrieval, images) =
+        resolver.resolve_with_retrieval(selected.route().requested_model().as_str())?;
     // As a native Codex resolution: a content-filtered round retries once
     // with the catalog's guidance.
     let model =
@@ -334,7 +359,15 @@ pub async fn codex_with_gateway(
     let authority = authority(&model, clock.as_ref()).await?;
     let configuration = compile_codex_subscription_configuration(selected, &authority, &evidence)
         .map_err(responses_configuration)?;
-    configured(model, configuration, authority, request_gate)
+    Ok(GatewaySubscriptionRoute {
+        configured: configured(model, configuration, authority, request_gate)?,
+        retrieval: Arc::new(crate::responses_retrieval::CodexRetrievalPort::new(
+            retrieval,
+        )),
+        image_gen: Some(Arc::new(crate::responses_images::CodexImagePort::new(
+            images,
+        ))),
+    })
 }
 
 /// Configures `selected`, the catalog-admitted SuperGrok subscription route
@@ -353,7 +386,7 @@ pub async fn grok_with_gateway(
     account: &str,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
-) -> Result<ConfiguredLanguageModel> {
+) -> Result<GatewaySubscriptionRoute> {
     use plakous_providers::xai::{
         StandardXaiHttpConfig, XaiCompatibilityAcceptance, XaiNativeAuthManager,
         XaiSubscriptionIntegrationProfile, compile_supergrok_subscription_configuration,
@@ -376,7 +409,7 @@ pub async fn grok_with_gateway(
         accepted_at,
     )?;
     let transport = gateway.transport();
-    let (model, evidence) = XaiNativeAuthManager::custodied(
+    let (model, evidence, retrieval, images) = XaiNativeAuthManager::custodied(
         gateway.custodian().clone(),
         slot,
         &transport,
@@ -395,5 +428,9 @@ pub async fn grok_with_gateway(
     let configuration =
         compile_supergrok_subscription_configuration(selected, &authority, &evidence)
             .map_err(responses_configuration)?;
-    configured(model, configuration, authority, request_gate)
+    Ok(GatewaySubscriptionRoute {
+        configured: configured(model, configuration, authority, request_gate)?,
+        retrieval: Arc::new(crate::responses_retrieval::XaiRetrievalPort::new(retrieval)),
+        image_gen: Some(Arc::new(crate::responses_images::XaiImagePort::new(images))),
+    })
 }

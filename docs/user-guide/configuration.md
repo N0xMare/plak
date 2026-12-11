@@ -82,7 +82,7 @@ range, and refuse the rest when the line is built.
 | `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `execute`, `mutate` | The template's capability ceiling. |
-| `tools` | array | Must be empty: hosted lines offer no optional tools from settings. MCP servers and Code Mode come from [`line_tools`](#top-level-keys) or `LINE_TOOLS` instead. |
+| `tools` | array | Optional tools the route serves: `web_search` on every route but `openai-compat`; `web_fetch` on `claude` and `anthropic`; `x_search` on `grok` and `xai-api`; `image_gen` on `codex`, `openai`, `grok` and `xai-api`; `fetch_url` on every route. Any other tool refuses the line. MCP servers and Code Mode come from [`line_tools`](#top-level-keys) or `LINE_TOOLS` instead. |
 | `spawns` | array of template names | What this template may spawn when it runs as a child. |
 | `runner` | runner name or `null` | For the root, it must match the session's runner if set. A child template must leave it `null`. |
 | `may_adopt` | bool | Recorded; hosted lines cannot adopt candidates. |

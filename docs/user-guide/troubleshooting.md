@@ -141,7 +141,7 @@ The reason names the cause:
 | `the gateway does not hold this home's openai_compat endpoint` | `gateway.toml` has no `[openai_compat]` table, or its `base_url` differs from the settings document's. Make them the same and restart the gateway. |
 | `model is not a reviewed OpenAI Platform model` (or Anthropic API, xAI API), `model is not an enrolled Claude subscription model`, `model is not an enrolled Grok subscription model` | Use a model from [the hosted routes](providers-and-accounts.md#hosted-routes). |
 | `this route requires a template effort the model publishes` | Set `effort` to one the model publishes. |
-| `<feature> is unsupported on this hosted route` | The template asks for a composition other than `direct`, an optional tool, or `requires_native_mint` on a child. |
+| `<feature> is unsupported on this hosted route` | The template asks for a composition other than `direct`, an optional tool its route does not serve (see [`tools`](configuration.md#templates)), a `web_search` option the route has no parameter for, or `requires_native_mint` on a child. |
 | `unknown template` | The frozen profile names a template the settings revision lacks. |
 
 A transient failure while building a line (settings read, gateway custody,

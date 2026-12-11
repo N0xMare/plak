@@ -60,13 +60,16 @@ use plakous::sessions::{
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    GatewaySubscriptionError, NativeProvider, TurnScopedSubscriptionRequestGate,
-    gateway_route_selection,
+    GatewaySubscriptionError, GatewaySubscriptionRoute, NativeProvider,
+    TurnScopedSubscriptionRequestGate, gateway_route_selection,
 };
-use plakous::tools::web::{RetrievalKind, RetrievalOptions, RetrievalPort, WebTool, WebToolPack};
+use plakous::tools::web::{
+    FetchUrlLimits, FetchUrlPack, ImageGenFuture, ImageGenPack, ImageGenPort, ImageGenRequest,
+    RetrievalKind, RetrievalOptions, RetrievalPort, WebTool, WebToolPack,
+};
 use plakous::tools::{
-    CodingPresentation, ExecutionBackendDescriptor, FilesToolPack, JobConfig, LocalJobHost,
-    ProbeError, ToolPack as _, ToolRegistryBuilder, WorkspacePolicy, WorkspaceProbe,
+    ExecutionBackendDescriptor, FilesToolPack, JobConfig, LocalJobHost, ProbeError, ToolPack as _,
+    ToolRegistryBuilder, WorkspacePolicy, WorkspaceProbe,
 };
 use plakous::xai::{
     XaiApiModel, XaiApiModelStatus, XaiPlatformApiKeyAuthority, XaiPlatformKeySource,
@@ -76,7 +79,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::codemode::CellJournal;
 use crate::database::DoDatabase;
-use crate::gateway::GatewayBindingTransport;
+use crate::gateway::{GatewayBindingTransport, PublicFetchTransport};
 use crate::runner::RunnerConfig;
 use crate::runtime::{UtcClock, WorkerRuntime};
 use crate::tools::{LineTools, Unresolved};
@@ -617,7 +620,7 @@ async fn configure(
             .register(shell.registration.clone())
             .map_err(transient)?;
     }
-    let web_search = !legacy && line.optional_tools.contains(&OptionalTool::WebSearch);
+    let optional: &[OptionalTool] = if legacy { &[] } else { &line.optional_tools };
     // A line on its runner gets the native coding tools, which run there,
     // in its route's vocabulary.
     let presentation = runner
@@ -631,26 +634,7 @@ async fn configure(
         )
         .map_err(refused)?;
     }
-    // Web search runs on the route's own retrieval, which exists only once
-    // the route is configured over the frozen registry.
-    let retrieval = Arc::new(DeferredRetrieval::default());
-    if web_search {
-        let options = RetrievalOptions {
-            web_search_max_uses: settings.tools.web_search_max_uses,
-            blocked_domains: settings.tools.web_search_blocked_domains.clone(),
-            ..RetrievalOptions::default()
-        };
-        let pack = WebToolPack::new(
-            presentation.unwrap_or(CodingPresentation::Pi),
-            [WebTool::WebSearch],
-            retrieval.clone(),
-        )
-        .map_err(refused)?
-        .with_options(options);
-        for registration in pack.registrations().map_err(refused)? {
-            tools.register(registration).map_err(refused)?;
-        }
-    }
+    let ports = register_optional_tools(optional, account.vertical(), settings, &mut tools)?;
     // MCP servers answer over the network, so their listing may recover; a
     // server definition no request can fix refuses the line.
     line_tools
@@ -699,7 +683,8 @@ async fn configure(
         tools: presented,
         subscription_gate,
         full_window: line.full_window,
-        retrieval: web_search,
+        retrieval: ports.retrieval.is_some(),
+        image_gen: ports.image_gen.is_some(),
         lineage: if binding.spawned_child {
             SessionLineage::SpawnedChild
         } else {
@@ -708,23 +693,19 @@ async fn configure(
     };
     // Each route refuses what the settings fix and defers what the gateway,
     // its custody or discovery may recover.
-    let (configured, port) = match account.vertical() {
+    let (configured, route_ports) = match account.vertical() {
         Vertical::OpenAi => openai(route).await,
         Vertical::Anthropic => anthropic(route).await,
         Vertical::XaiApi => xai(route).await,
-        Vertical::Claude => claude(route).await.map(|model| (model, None)),
-        Vertical::Codex => codex(route).await.map(|model| (model, None)),
-        Vertical::Grok => grok(route).await.map(|model| (model, None)),
+        Vertical::Claude => claude(route).await,
+        Vertical::Codex => codex(route).await,
+        Vertical::Grok => grok(route).await,
         Vertical::OpenRouter => openrouter(route).await,
         Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref())
             .await
-            .map(|model| (model, None)),
+            .map(|model| (model, RoutePorts::default())),
     }?;
-    if let Some(port) = port {
-        let _ = retrieval.port.set(port);
-    } else if web_search {
-        return Err(refused("this route has no hosted web search"));
-    }
+    ports.connect(route_ports)?;
     let (workspace, backend) = match &runner.runner {
         Some(runner) => (
             Arc::new(
@@ -848,16 +829,121 @@ impl WorkspaceProbe for RunnerValidated {
     }
 }
 
+/// Registers the line's planned optional tools as native `plakd` bound them:
+/// the hosted-retrieval wrappers in the route's vocabulary under the home's
+/// `[tools.web_search]` and `[tools.x_search]` options, then `fetch_url`
+/// over the isolate's public Fetch, then `image_gen`. The route's retrieval
+/// and image ports exist only once the route is configured over the frozen
+/// registry, so the wrappers and `image_gen` call through deferred ports the
+/// route connects.
+fn register_optional_tools(
+    optional: &[OptionalTool],
+    vertical: Vertical,
+    settings: &HostedSettings,
+    tools: &mut ToolRegistryBuilder,
+) -> Result<DeferredPorts, ConfigureFailure> {
+    let mut wrappers = Vec::new();
+    let mut fetch_url = false;
+    let mut image_gen = false;
+    for tool in optional {
+        match tool {
+            OptionalTool::WebSearch => wrappers.push(WebTool::WebSearch),
+            OptionalTool::WebFetch => wrappers.push(WebTool::WebFetch),
+            OptionalTool::XSearch => wrappers.push(WebTool::XSearch),
+            OptionalTool::FetchUrl => fetch_url = true,
+            OptionalTool::ImageGen => image_gen = true,
+        }
+    }
+    let mut ports = DeferredPorts::default();
+    if !wrappers.is_empty() {
+        let port = Arc::new(DeferredRetrieval {
+            kinds: wrappers.iter().map(|tool| tool.kind()).collect(),
+            port: std::sync::OnceLock::new(),
+        });
+        let options = RetrievalOptions {
+            web_search_max_uses: settings.tools.web_search_max_uses,
+            allowed_domains: settings.tools.web_search_allowed_domains.clone(),
+            blocked_domains: settings.tools.web_search_blocked_domains.clone(),
+            allowed_x_handles: settings.tools.x_search_allowed_handles.clone(),
+        };
+        let pack = WebToolPack::new(policy::presentation_for(vertical), wrappers, port.clone())
+            .map_err(refused)?
+            .with_options(options);
+        for registration in pack.registrations().map_err(refused)? {
+            tools.register(registration).map_err(refused)?;
+        }
+        ports.retrieval = Some(port);
+    }
+    if fetch_url {
+        let pack = FetchUrlPack::over_fetch(
+            FetchUrlLimits::default(),
+            &format!("plak/{}", plakous::VERSION),
+            Arc::new(PublicFetchTransport),
+        )
+        .map_err(refused)?;
+        for registration in pack.registrations().map_err(refused)? {
+            tools.register(registration).map_err(refused)?;
+        }
+    }
+    if image_gen {
+        let port = Arc::new(DeferredImage::default());
+        for registration in ImageGenPack::new(port.clone())
+            .registrations()
+            .map_err(refused)?
+        {
+            tools.register(registration).map_err(refused)?;
+        }
+        ports.image_gen = Some(port);
+    }
+    Ok(ports)
+}
+
+/// The deferred ports a line's optional tools call through.
+#[derive(Default)]
+struct DeferredPorts {
+    retrieval: Option<Arc<DeferredRetrieval>>,
+    image_gen: Option<Arc<DeferredImage>>,
+}
+
+impl DeferredPorts {
+    /// Connects the configured route's ports. A planned tool the route has
+    /// no port for refuses the line rather than leaving the tool dead.
+    fn connect(&self, route: RoutePorts) -> Result<(), ConfigureFailure> {
+        if let Some(deferred) = &self.retrieval {
+            let port = route
+                .retrieval
+                .filter(|port| {
+                    deferred
+                        .kinds
+                        .iter()
+                        .all(|kind| port.kinds().contains(kind))
+                })
+                .ok_or_else(|| {
+                    refused("this route has no hosted retrieval for the line's tools")
+                })?;
+            let _ = deferred.port.set(port);
+        }
+        if let Some(deferred) = &self.image_gen {
+            let port = route
+                .image_gen
+                .ok_or_else(|| refused("this route has no image generation"))?;
+            let _ = deferred.port.set(port);
+        }
+        Ok(())
+    }
+}
+
 /// The route's retrieval port, set once the route is configured; the web
 /// tools registered before it call through it.
-#[derive(Default)]
 struct DeferredRetrieval {
+    /// The retrievals the line's wrappers ask for.
+    kinds: Vec<RetrievalKind>,
     port: std::sync::OnceLock<Arc<dyn RetrievalPort>>,
 }
 
 impl RetrievalPort for DeferredRetrieval {
     fn kinds(&self) -> &[RetrievalKind] {
-        &[RetrievalKind::WebSearch]
+        &self.kinds
     }
 
     fn retrieve(
@@ -870,15 +956,55 @@ impl RetrievalPort for DeferredRetrieval {
             None => Box::pin(std::future::ready(Err(
                 plakous::tools::web::RetrievalError::new(
                     plakous::tools::web::RetrievalErrorKind::Unavailable,
-                    "the route's web search is not configured",
+                    "the route's hosted retrieval is not configured",
                 ),
             ))),
         }
     }
 }
 
-/// A configured route and, when the line uses web search, its retrieval.
-type Configured = (ConfiguredLanguageModel, Option<Arc<dyn RetrievalPort>>);
+/// The route's image port, set once the route is configured; `image_gen`,
+/// registered before it, reads its limits and calls through it.
+#[derive(Default)]
+struct DeferredImage {
+    port: std::sync::OnceLock<Arc<dyn ImageGenPort>>,
+}
+
+impl ImageGenPort for DeferredImage {
+    fn max_edit_images(&self) -> usize {
+        self.port.get().map_or(0, |port| port.max_edit_images())
+    }
+
+    fn takes_size(&self) -> bool {
+        self.port.get().is_some_and(|port| port.takes_size())
+    }
+
+    fn generate(
+        &self,
+        request: ImageGenRequest,
+        control: plakous::tools::OperationContext,
+    ) -> ImageGenFuture {
+        match self.port.get() {
+            Some(port) => port.generate(request, control),
+            None => Box::pin(std::future::ready(Err(
+                plakous::tools::web::RetrievalError::new(
+                    plakous::tools::web::RetrievalErrorKind::Unavailable,
+                    "the route's image generation is not configured",
+                ),
+            ))),
+        }
+    }
+}
+
+/// The ports a configured route serves the line's optional tools with.
+#[derive(Default)]
+struct RoutePorts {
+    retrieval: Option<Arc<dyn RetrievalPort>>,
+    image_gen: Option<Arc<dyn ImageGenPort>>,
+}
+
+/// A configured route and the ports the line asked it for.
+type Configured = (ConfiguredLanguageModel, RoutePorts);
 
 /// The exact route inputs shared by every hosted provider.
 struct Route<'a> {
@@ -898,8 +1024,10 @@ struct Route<'a> {
     /// `[api] full_window`: a direct API route binds its model's full
     /// input window instead of its working window.
     full_window: bool,
-    /// Whether the line uses the route's hosted web search.
+    /// Whether the line uses the route's hosted retrieval.
     retrieval: bool,
+    /// Whether the line uses the route's image generation.
+    image_gen: bool,
 }
 
 fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
@@ -922,6 +1050,7 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         tools,
         full_window,
         retrieval,
+        image_gen,
         ..
     } = route;
     let facts = OpenAiPlatformModelFacts::from_model_id(model)
@@ -987,15 +1116,15 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let selected = authority
         .selected_configuration(behavior)
         .map_err(refused)?;
-    if !retrieval {
+    if !retrieval && !image_gen {
         return plakous::openai::configured_with_gateway(gateway, utc, authority, selected)
             .await
-            .map(|model| (model, None))
+            .map(|model| (model, RoutePorts::default()))
             .map_err(transient);
     }
     let retrieval_effort =
         effort.and_then(|effort| plakous::openai::lowest_responses_effort(&[effort]));
-    let (model, port) = plakous::openai::configured_with_gateway_and_retrieval(
+    let (model, retrieval, images) = plakous::openai::configured_with_gateway_and_ports(
         gateway,
         utc,
         authority,
@@ -1004,7 +1133,13 @@ async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     )
     .await
     .map_err(transient)?;
-    Ok((model, Some(Arc::new(port))))
+    Ok((
+        model,
+        RoutePorts {
+            retrieval: Some(Arc::new(retrieval)),
+            image_gen: Some(Arc::new(images)),
+        },
+    ))
 }
 
 /// The reviewed xAI API model `id`, when it is usable.
@@ -1106,7 +1241,7 @@ async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
             gateway, utc, source, &authority, &model, &evidence, behavior, window,
         )
         .await
-        .map(|model| (model, None))
+        .map(|model| (model, RoutePorts::default()))
         .map_err(transient);
     }
     let (model, port) = plakous::anthropic::configured_with_gateway_and_retrieval(
@@ -1114,7 +1249,13 @@ async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     )
     .await
     .map_err(transient)?;
-    Ok((model, Some(Arc::new(port))))
+    Ok((
+        model,
+        RoutePorts {
+            retrieval: Some(Arc::new(port)),
+            image_gen: None,
+        },
+    ))
 }
 
 /// xAI Platform Responses for a reviewed model, stateless with encrypted
@@ -1131,6 +1272,7 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         tools,
         full_window,
         retrieval,
+        image_gen,
         ..
     } = route;
     let model = xai_model(model).ok_or_else(|| refused("model is not a reviewed xAI model"))?;
@@ -1178,16 +1320,16 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
         plakous::xai::xai_platform_selection_for(model.id(), behavior).map_err(refused)?;
     let evidence = binding_evidence(&model.facts_digest(), window);
     let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
-    if !retrieval {
+    if !retrieval && !image_gen {
         return plakous::xai::configured_with_gateway(
             gateway, utc, authority, source, window, selected, &evidence,
         )
         .await
-        .map(|model| (model, None))
+        .map(|model| (model, RoutePorts::default()))
         .map_err(transient);
     }
     let retrieval_effort = plakous::xai::lowest_responses_effort(model.efforts());
-    let (configured, port) = plakous::xai::configured_with_gateway_and_retrieval(
+    let (configured, retrieval, images) = plakous::xai::configured_with_gateway_and_ports(
         gateway,
         utc,
         authority,
@@ -1199,7 +1341,13 @@ async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     )
     .await
     .map_err(transient)?;
-    Ok((configured, Some(Arc::new(port))))
+    Ok((
+        configured,
+        RoutePorts {
+            retrieval: Some(Arc::new(retrieval)),
+            image_gen: Some(Arc::new(images)),
+        },
+    ))
 }
 
 /// The credential header names the gateway injects for each subscription
@@ -1272,6 +1420,18 @@ fn subscription_failure(error: GatewaySubscriptionError) -> ConfigureFailure {
     }
 }
 
+/// A configured subscription route and the retrieval and image ports its
+/// resolution built over the same login.
+fn subscription_ports(route: GatewaySubscriptionRoute) -> Configured {
+    (
+        route.configured,
+        RoutePorts {
+            retrieval: Some(route.retrieval),
+            image_gen: route.image_gen,
+        },
+    )
+}
+
 /// The dialect choices that differ between subscription routes.
 struct SubscriptionShape {
     summary: ReasoningSummaryDisposition,
@@ -1287,7 +1447,7 @@ struct SubscriptionShape {
 /// Claude subscription Messages for an enrolled model, with required prompt
 /// caching and parallel tool calls, bounded by the model's enrolled output
 /// limit.
-async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn claude(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -1328,12 +1488,13 @@ async fn claude(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFa
         lineage,
     )
     .await
+    .map(subscription_ports)
     .map_err(subscription_failure)
 }
 
 /// Codex subscription Responses for a catalog-admitted model, stateless with
 /// encrypted reasoning replay; the route carries no output bound.
-async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     let Route {
         gateway,
         utc,
@@ -1380,7 +1541,7 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFai
     )
     .await
     {
-        Ok(configured) => Ok(configured),
+        Ok(configured) => Ok(subscription_ports(configured)),
         Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
             let selected = build(true, tools)?;
             plakous::subscriptions::codex_with_gateway(
@@ -1391,6 +1552,7 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFai
                 &selected,
             )
             .await
+            .map(subscription_ports)
             .map_err(subscription_failure)
         }
         Err(error) => Err(subscription_failure(error)),
@@ -1399,7 +1561,7 @@ async fn codex(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFai
 
 /// `SuperGrok` subscription Responses for a catalog-admitted model, stateless
 /// with encrypted reasoning replay, bounded by its enrolled output limit.
-async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
+async fn grok(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
     /// The product's Responses output ceiling for subscription routes.
     const RESPONSE_OUTPUT_CEILING: u32 = 32_768;
     let Route {
@@ -1440,6 +1602,7 @@ async fn grok(route: Route<'_>) -> Result<ConfiguredLanguageModel, ConfigureFail
         &selected,
     )
     .await
+    .map(subscription_ports)
     .map_err(subscription_failure)
 }
 
@@ -1576,7 +1739,13 @@ async fn openrouter(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
             )
             .map_err(refused),
     }?;
-    Ok((configured, port))
+    Ok((
+        configured,
+        RoutePorts {
+            retrieval: port,
+            image_gen: None,
+        },
+    ))
 }
 
 /// Chat Completions on the home's operator-configured compatible server

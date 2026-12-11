@@ -685,7 +685,15 @@ selections the route or deployment does not support, a template without a
 paired runner, an `openai-compat` template in a home whose settings name no
 endpoint, and native mint configuration on a spawned
 child all refuse line settings rather than being skipped
-(`crates/hosting/plakd-core/src/hosted/line_settings.rs`). The settings
+(`crates/hosting/plakd-core/src/hosted/line_settings.rs`). A template's
+optional tools qualify per route as the native host's did
+(`crates/hosting/plakd-core/src/hosted/tool_plan/route.rs`): `web_search`
+everywhere but `openai-compat`, `web_fetch` on `claude` and `anthropic`,
+`x_search` on `grok` and `xai-api`, `image_gen` on `codex`, `openai`, `grok`
+and `xai-api`, and `fetch_url` everywhere. The hosted wrappers and
+`image_gen` call the configured route's own ports, which subscription routes
+relay through the gateway; `fetch_url` runs over the isolate's Fetch. The
+settings
 document's `line_tools`, else the deployment's `LINE_TOOLS` document, adds
 MCP servers, Code Mode and external agent tools per template (section 4.8).
 
@@ -1552,9 +1560,11 @@ family's vocabulary and lower it per name to canonical tools. Exact schemas
 and lowering live in `crates/core/tools/src/coding_presentation.rs` and the
 packs. API routes use the native vocabulary without subscription costume;
 OpenRouter and Compatible Chat use pi. A hosted line on a runner registers
-the coding packs in its route's vocabulary and presents its other tools
-(topology, MCP, Code Mode, history and web search) under their canonical
-names (`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`). A
+the coding packs in its route's vocabulary. Every hosted line presents its
+retrieval wrappers in its route's vocabulary, as native sessions did, and its
+other tools (topology, MCP, Code Mode, history, `fetch_url` and `image_gen`)
+under their canonical names
+(`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`). A
 line created before its runner facts were frozen keeps the one-command
 `shell` its session froze, under its exact executor binding, and no coding
 packs (`crates/hosting/plakd-core/src/hosted/cloud/line/shell.rs`).

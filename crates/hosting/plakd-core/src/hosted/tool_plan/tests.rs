@@ -5,14 +5,53 @@ use crate::hosted::account::Vertical;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// Every route's optional tools, as the native host qualified them, written
+/// out here rather than read from the tables under test: `web_search` where
+/// the route has hosted search, `web_fetch` on the Anthropic routes,
+/// `x_search` on the xAI routes, `image_gen` on the `OpenAI` and xAI routes,
+/// and the Plak-run `fetch_url` everywhere.
 #[test]
-fn hosted_plan_refuses_native_fetch_and_mcp_even_with_other_capabilities() -> TestResult {
-    for name in ["fetch_url", "web_fetch", "mcp:github"] {
-        let selection = TemplateToolSelection::parse(["web_search", name])?;
-        let refused = selection
-            .hosted_plan(Vertical::Anthropic, &OptionalTool::ALL)
-            .expect_err("native tool cannot bind on a hosted line");
-        assert_eq!(refused.to_string(), name);
+fn hosted_plan_serves_each_route_exactly_its_native_tools() -> TestResult {
+    use Vertical::{Anthropic, Claude, Codex, Grok, OpenAi, OpenAiCompat, OpenRouter, XaiApi};
+    // web_search, web_fetch, x_search, fetch_url, image_gen
+    let matrix = [
+        (Claude, [true, true, false, true, false]),
+        (Anthropic, [true, true, false, true, false]),
+        (Codex, [true, false, false, true, true]),
+        (OpenAi, [true, false, false, true, true]),
+        (Grok, [true, false, true, true, true]),
+        (XaiApi, [true, false, true, true, true]),
+        (OpenRouter, [true, false, false, true, false]),
+        (OpenAiCompat, [false, false, false, true, false]),
+    ];
+    for (vertical, served) in matrix {
+        for (tool, served) in OptionalTool::ALL.into_iter().zip(served) {
+            let selection = TemplateToolSelection::parse([tool.name()])?;
+            match selection.hosted_plan(vertical) {
+                Ok(plan) => assert!(served && plan == [tool], "{vertical:?} {tool:?}: {plan:?}"),
+                Err(refused) => {
+                    assert!(!served, "{vertical:?} refused {tool:?}");
+                    assert_eq!(refused, &SelectedTool::Optional(tool));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hosted_plan_refuses_the_first_unserved_entry_and_mcp_names() -> TestResult {
+    for (vertical, names, refused) in [
+        (Vertical::Anthropic, ["web_search", "x_search"], "x_search"),
+        (Vertical::Codex, ["fetch_url", "web_fetch"], "web_fetch"),
+        (Vertical::Claude, ["web_fetch", "image_gen"], "image_gen"),
+        (Vertical::Grok, ["x_search", "mcp:github"], "mcp:github"),
+    ] {
+        let selection = TemplateToolSelection::parse(names)?;
+        let entry = selection
+            .hosted_plan(vertical)
+            .expect_err("an unserved entry refuses the plan");
+        assert_eq!(entry.to_string(), refused, "{vertical:?}");
     }
     Ok(())
 }

@@ -237,7 +237,6 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
 fn full_window_reaches_the_line_from_the_api_settings() {
     let mut settings = settings();
     let template = settings.templates["lead"].clone();
-    let available = [OptionalTool::ImageGen, OptionalTool::WebSearch];
     let bind = |settings: &HostedSettings| {
         resolve_line(
             settings,
@@ -247,7 +246,6 @@ fn full_window_reaches_the_line_from_the_api_settings() {
             None,
             false,
             CompositionSelection::Direct,
-            &available,
         )
         .map(|line| line.full_window)
     };
@@ -263,8 +261,7 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
     let profile = resolve_profile(&settings, None).expect("default profile");
     let (name, template) = profile.root.expect("root");
     assert_eq!(name, "lead");
-    let available = [OptionalTool::ImageGen, OptionalTool::WebSearch];
-    let bind = |account: &str, runner, composition, tools: &[OptionalTool]| {
+    let bind = |account: &str, runner, composition| {
         resolve_line(
             &settings,
             template,
@@ -273,16 +270,9 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
             profile.root_composition,
             false,
             composition,
-            tools,
         )
     };
-    let line = bind(
-        "openai/work",
-        "build",
-        CompositionSelection::Direct,
-        &available,
-    )
-    .expect("hosted line");
+    let line = bind("openai/work", "build", CompositionSelection::Direct).expect("hosted line");
     assert_eq!(line.account.as_str(), "openai/work");
     assert_eq!(line.protocol, ResolvedProtocol::Responses);
     assert_eq!(line.effort, Some(ReasoningEffort::None));
@@ -290,41 +280,9 @@ fn exact_profile_and_line_preserve_account_wire_effort_and_tool_order() {
         line.optional_tools,
         [OptionalTool::WebSearch, OptionalTool::ImageGen]
     );
-    assert!(
-        bind(
-            "codex/work",
-            "build",
-            CompositionSelection::Direct,
-            &available
-        )
-        .is_err()
-    );
-    assert!(
-        bind(
-            "openai/work",
-            "local",
-            CompositionSelection::Direct,
-            &available
-        )
-        .is_err()
-    );
-    assert!(
-        bind(
-            "openai/work",
-            "build",
-            CompositionSelection::NativePtc,
-            &available
-        )
-        .is_err()
-    );
-    let error =
-        bind("openai/work", "build", CompositionSelection::Direct, &[]).expect_err("missing tool");
-    assert_eq!(
-        error,
-        HostedSettingsError::Unsupported {
-            feature: "image_gen".into()
-        }
-    );
+    assert!(bind("codex/work", "build", CompositionSelection::Direct).is_err());
+    assert!(bind("openai/work", "local", CompositionSelection::Direct).is_err());
+    assert!(bind("openai/work", "build", CompositionSelection::NativePtc).is_err());
 }
 
 #[test]
@@ -413,7 +371,6 @@ fn bind_compat<'a>(
         false,
         // A catalog composition never applies: the endpoint has no catalog.
         CompositionSelection::NativePtc,
-        &[],
     )
 }
 
@@ -576,7 +533,6 @@ fn bind_lead<'a>(
         None,
         false,
         CompositionSelection::Direct,
-        &[OptionalTool::ImageGen, OptionalTool::WebSearch],
     )
 }
 
