@@ -3,7 +3,7 @@ use crate::auth::oauth_pins::{
 };
 
 // Review date is the single release-cut input; the compatibility contract is unchanged.
-const CODEX_REVIEWED_AT_UNIX: u64 = 1_794_700_800;
+const CODEX_REVIEWED_AT_UNIX: u64 = 1_796_947_200;
 
 const CODEX_LOOPBACK_PORTS: &[u16] = &[1455, 1457];
 

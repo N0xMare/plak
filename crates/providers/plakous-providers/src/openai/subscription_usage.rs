@@ -17,8 +17,8 @@ pub(in crate::openai) const MAX_CODEX_SUBSCRIPTION_USAGE_BODY_BYTES: usize = 256
 struct UsagePayload {
     #[serde(default)]
     plan_type: Option<String>,
-    /// Account e-mail, when the wire carries one. The pinned 0.173.0 reference
-    /// client (source `rust-v0.173.0`) does not document this field, so it is
+    /// Account e-mail, when the wire carries one. The pinned 0.177.1 reference
+    /// client (source `rust-v0.177.1`) does not document this field, so it is
     /// optional and never inferred.
     #[serde(default)]
     email: Option<String>,

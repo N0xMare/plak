@@ -67,20 +67,38 @@ async fn mixed_jwks_ignores_other_algorithms_on_login_and_refresh() -> TestResul
 }
 
 #[tokio::test]
-async fn reviewed_0173_catalog_extensions_do_not_change_enrollment() -> TestResult {
+async fn reviewed_0177_catalog_extensions_do_not_change_enrollment() -> TestResult {
     let mut extended = catalog_model_value("gpt-5.6-luna");
-    extended["minimal_client_version"] = serde_json::json!("0.173.0");
+    extended["minimal_client_version"] = serde_json::json!("0.177.0");
     extended["web_search_provider"] = serde_json::json!("search_mcp");
     extended["multi_agent_tools_in_code_mode"] = serde_json::json!(true);
+    extended["deferred_message_user_tools"] = serde_json::json!(true);
+    extended["code_mode_all_tools_schema"] = serde_json::json!(true);
+    extended["compress_skill_paths"] = serde_json::json!(true);
     extended["model_messages"] = serde_json::json!({
         "apps": {"usage_instructions": "Unenrolled Apps wording"},
-        "plugins": {"usage_instructions": "Unenrolled plugin wording"}
+        "plugins": {"usage_instructions": "Unenrolled plugin wording"},
+        "persistent_turn_budget": {
+            "instructions": "Unenrolled persistent wording",
+            "deadline_template": "Finish by {{ deadline }}.",
+            "budget_seconds": 3600
+        }
     });
+    // The 0.177 server catalog can deliver a row the pinned release does not
+    // enroll, with an effort Plak does not know; it stays unselectable.
+    let mut unenrolled = catalog_model_value("gpt-6.3-astra");
+    unenrolled["minimal_client_version"] = serde_json::json!("0.177.0");
+    unenrolled["tool_mode"] = serde_json::json!("code_mode_only");
+    unenrolled["supported_reasoning_levels"] =
+        serde_json::json!([{"effort": "max"}, {"effort": "persistent"}]);
     let (_dir, resolver, catalog) =
-        resolver_for_catalog_values("account-extensions", vec![extended]).await?;
+        resolver_for_catalog_values("account-extensions", vec![extended, unenrolled]).await?;
     assert!(catalog.drifted_models().is_empty());
-    assert_eq!(catalog.entries().len(), 1);
     assert!(resolver.resolve("gpt-5.6-luna").is_ok());
+    assert!(matches!(
+        resolver.resolve("gpt-6.3-astra"),
+        Err(NativeCodexAuthError::Catalog)
+    ));
     assert!(resolver.resolve("gpt-6.1-terra").is_err());
     Ok(())
 }
@@ -88,7 +106,7 @@ async fn reviewed_0173_catalog_extensions_do_not_change_enrollment() -> TestResu
 #[tokio::test]
 async fn catalog_drift_refuses_only_the_changed_enrolled_row() -> TestResult {
     for (field, value) in [
-        ("minimal_client_version", serde_json::json!("0.174.0")),
+        ("minimal_client_version", serde_json::json!("0.178.0")),
         ("tool_mode", serde_json::json!("future_mode")),
         ("visibility", serde_json::json!("future_visibility")),
         ("use_responses_lite", serde_json::json!("future_wire")),
@@ -122,7 +140,7 @@ async fn catalog_drift_refuses_only_the_changed_enrolled_row() -> TestResult {
 #[tokio::test]
 async fn catalog_drift_refuses_route_when_no_enrolled_row_is_admissible() -> TestResult {
     let mut changed = catalog_model_value("gpt-5.6-luna");
-    changed["minimal_client_version"] = serde_json::json!("0.174.0");
+    changed["minimal_client_version"] = serde_json::json!("0.178.0");
     let failure = resolver_for_catalog_values("account-drift-only", vec![changed])
         .await
         .err()
