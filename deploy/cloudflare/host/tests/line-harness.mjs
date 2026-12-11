@@ -35,7 +35,9 @@ export class TestLine extends Line {
     testCells() {
         try {
             return [...this.ctx.storage.sql.exec(`SELECT call, count(*) AS parts, sum(length(bytes)) AS bytes,
-                hex(substr(max(CASE WHEN part = 0 THEN bytes END), 1, 10)) AS head
+                hex(substr(max(CASE WHEN part = 0 THEN bytes END), 1, 10)) AS head,
+                substr(hex(max(CASE WHEN part = 0 THEN bytes END)),
+                    instr(hex(max(CASE WHEN part = 0 THEN bytes END)), '504C4B43454C4C00'), 20) AS snapshot
                 FROM line_code_cells GROUP BY call`)];
         } catch {
             return [];
@@ -647,7 +649,10 @@ export const codemode_mcp = {
         const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
             headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
         const lebop = async (path, init) => (await env.LEBOP.fetch("https://lebop.example" + path, init)).json();
+        // A session cell record (`PLKCSES`) carries the engine's snapshot (`PLKCELL`).
+        const PLKCSES = "504C4B4353455300";
         const PLKCELL = "504C4B43454C4C0001";
+        const cellRows = async () => (await stub().testCells()).filter(row => row.call.startsWith("cell:"));
 
         check(applied(await tree.send(key, "create", {}, create(id, operation, null, "codemode")))?.line === id,
             "create");
@@ -678,13 +683,14 @@ export const codemode_mcp = {
         const cell = async (command, tool, engine, code, expected) => {
             await turn(command, `call:${tool} ` + JSON.stringify({ code }));
             await waitFor(command + " held call", async () => (await lebop("/fixture/state")).held === 1);
-            const cells = await stub().testCells();
-            check(cells.length === 1 && cells[0].head === PLKCELL + engine && cells[0].bytes > 10,
-                command + " suspended cell in SQLite", cells);
+            const cells = await cellRows();
+            check(cells.length === 1 && cells[0].head.startsWith(PLKCSES)
+                && cells[0].snapshot === PLKCELL + engine && cells[0].bytes > 10,
+                command + " suspended cell in SQLite", await stub().testCells());
             check((await lebop("/fixture/release", { method: "POST" })).released === 1, command + " release");
             const result = await finished(command);
             for (const text of expected) check(result.includes(text), command + " cell result", result);
-            check((await stub().testCells()).length === 0, command + " finished cell left storage");
+            check((await cellRows()).length === 0, command + " finished cell left storage");
             return cells[0];
         };
         const js = await cell("js", "code_js", "01", [
@@ -718,7 +724,7 @@ export const codemode_mcp = {
 
         // A cell row no call owns is swept when the next activation admits.
         await stub().testOrphanCell();
-        check((await stub().testCells()).length === 1, "orphan stored");
+        check((await stub().testCells()).some(row => row.call === "orphan"), "orphan stored");
         try { await stub().testEvict(); } catch { /* The eviction ends this call. */ }
         await waitFor("orphan swept", async () => {
             try { return (await stub().testCells()).length === 0; } catch { return false; }

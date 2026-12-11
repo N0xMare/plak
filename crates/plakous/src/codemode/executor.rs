@@ -1,14 +1,13 @@
-//! `code_js` and `code_py`: durable Code Mode tools over the in-process
-//! engines.
+//! `code_js` and `code_py`: durable Code Mode tools over a [`CellSession`].
 //!
-//! A cell calls the embedder's nested tools. Whenever it waits on them, its
-//! suspended bytes go to a [`CellStore`] and the cell is dropped; once the
-//! calls answer, the cell is restored from those bytes and resumes. Between
-//! fuel slices the cell yields to the host's event loop, so a stop reaches
-//! it. Any store works: a Durable Object's SQLite, a database row or
+//! Each call runs one cell to its end. Whenever the cell waits on nested
+//! calls, its suspended bytes go to a [`CellStore`] and the cell is dropped;
+//! once the calls answer, the cell is restored from those bytes and resumes.
+//! Between fuel slices the cell yields to the host's event loop, so a stop
+//! reaches it. Any store works: a Durable Object's SQLite, a database row or
 //! [`MemoryCellStore`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
@@ -24,21 +23,21 @@ use plakous_tools::{
     ToolFuture, ToolInvocation, ToolOutcome, ToolRegistration, ToolRuntimeError,
     ToolRuntimeErrorKind,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{
-    Cell, CellValue, Completion, JavaScriptCell, JavaScriptSetup, JavaScriptTool,
-    JavaScriptToolKind, Language, Limits, OutputItem, PythonBinding, PythonBootstrap, PythonInput,
-    PythonSession, Request, Settings, Status, SuspendedCell,
+    CellSession, CellSessionOptions, CellState, CellValue, Completion, Language, Limits, OutputItem,
 };
 
 /// Why a [`CellStore`] could not keep or return a suspended cell.
 pub type CellStoreError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Where suspended cells wait for their nested calls, by tool call key.
+/// Where a [`CellSession`] keeps its cells, their nested answers and its
+/// retained state, by key.
 ///
-/// A key is written when its cell suspends, read when it resumes, and removed
-/// however the call ends, a dropped call too.
+/// A cell's key is written before it first runs and whenever it suspends,
+/// read when it resumes, and removed once it ends, is terminated or is
+/// forgotten.
 pub trait CellStore: Send + Sync {
     /// Replaces the bytes stored under `key`.
     ///
@@ -83,13 +82,14 @@ impl CellStore for MemoryCellStore {
     }
 }
 
-/// Where in its call a cell made one nested call: the outer turn and a call
-/// id unique within it (the outer call id, a slash and the nested ordinal).
+/// Where a cell made one nested call: the turn of the call that started the
+/// cell and the nested call's own id ([`super::nested_call_id`]), which is
+/// the same however often the call is sent again after a restore.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NestedCallSite {
-    /// The outer call's turn id.
+    /// The turn of the call that started the cell.
     pub turn: String,
-    /// `<outer call id>/<ordinal>`, from 1.
+    /// The nested call's derived call id, as its context's call id.
     pub call: String,
 }
 
@@ -100,7 +100,9 @@ pub type NestedCallFuture<'a> =
 
 /// Runs one nested tool for a cell.
 pub trait NestedCall: Send + Sync {
-    /// Calls the tool with the cell's `input`, under the outer call's context.
+    /// Calls the tool with the cell's `input` under `context`: the outer
+    /// call's run, turn, attempt, cancellation, deadline and claim evidence,
+    /// under the nested call's own id.
     fn call<'a>(
         &'a self,
         input: Value,
@@ -111,10 +113,10 @@ pub trait NestedCall: Send + Sync {
 
 /// One tool a cell may call.
 pub struct NestedTool {
-    name: String,
-    description: String,
-    schema: Value,
-    target: Arc<dyn NestedCall>,
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) schema: Value,
+    pub(super) target: Arc<dyn NestedCall>,
 }
 
 impl NestedTool {
@@ -168,7 +170,7 @@ impl NestedTool {
     }
 
     /// The member and function name a cell calls this tool by.
-    fn member(&self) -> String {
+    pub(super) fn member(&self) -> String {
         self.name.replace('-', "_")
     }
 }
@@ -270,39 +272,50 @@ pub fn code_mode_registrations(
     options: &CodeModeToolOptions,
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     nested.truncate(options.max_nested);
-    let nested: Arc<[NestedTool]> = nested.into();
+    let session = Arc::new(CellSession::new(
+        Arc::clone(store),
+        Arc::clone(clock),
+        nested,
+        CellSessionOptions {
+            javascript: options.limits,
+            python: options.limits,
+            max_running: options.max_running,
+            max_suspensions: options.max_suspensions,
+            max_cells: usize::MAX,
+            retain_state: false,
+        },
+    ));
     [Language::JavaScript, Language::Python]
         .into_iter()
         .map(|language| {
-            registration(Executor {
-                language,
-                nested: Arc::clone(&nested),
-                store: Arc::clone(store),
-                clock: Arc::clone(clock),
-                options: options.clone(),
-            })
+            registration(
+                Executor {
+                    language,
+                    session: Arc::clone(&session),
+                    max_result_bytes: options.max_result_bytes,
+                },
+                &options.id_prefix,
+            )
         })
         .collect()
 }
 
-/// Removes a cell's stored bytes however its call ends, a dropped one too.
-struct StoredCell<'a> {
-    store: &'a dyn CellStore,
-    key: &'a str,
+/// Forgets a cell however its call ends, a dropped one too.
+struct Forget<'a> {
+    session: &'a CellSession,
+    cell: &'a str,
 }
 
-impl Drop for StoredCell<'_> {
+impl Drop for Forget<'_> {
     fn drop(&mut self) {
-        self.store.remove(self.key);
+        self.session.forget(self.cell);
     }
 }
 
 struct Executor {
     language: Language,
-    nested: Arc<[NestedTool]>,
-    store: Arc<dyn CellStore>,
-    clock: Arc<dyn Clock>,
-    options: CodeModeToolOptions,
+    session: Arc<CellSession>,
+    max_result_bytes: usize,
 }
 
 fn invalid(error: impl std::fmt::Display) -> ToolRuntimeError {
@@ -312,9 +325,9 @@ fn invalid(error: impl std::fmt::Display) -> ToolRuntimeError {
     )
 }
 
-fn registration(executor: Executor) -> Result<ToolRegistration, ToolRuntimeError> {
-    let names = executor
-        .nested
+fn registration(executor: Executor, prefix: &str) -> Result<ToolRegistration, ToolRuntimeError> {
+    let nested = executor.session.nested();
+    let names = nested
         .iter()
         .map(NestedTool::member)
         .collect::<Vec<_>>()
@@ -337,7 +350,6 @@ fn registration(executor: Executor) -> Result<ToolRegistration, ToolRuntimeError
             ),
         ),
     };
-    let prefix = &executor.options.id_prefix;
     let namespace = format!("{prefix}.v1");
     let definition = ToolDefinition::new(
         ToolName::new(name).map_err(invalid)?,
@@ -362,7 +374,7 @@ fn registration(executor: Executor) -> Result<ToolRegistration, ToolRuntimeError
         executor.language.engine().as_bytes(),
         executor.language.revision().as_bytes(),
     ];
-    for tool in executor.nested.iter() {
+    for tool in nested {
         identity.push(tool.name.as_bytes());
     }
     let binding = ToolExecutorBindingIdentity::new(1, &identity)?;
@@ -376,13 +388,6 @@ fn registration(executor: Executor) -> Result<ToolRegistration, ToolRuntimeError
     .nested_eligible())
 }
 
-/// Where a cell's drive stopped.
-enum Stop {
-    Done(Completion),
-    /// Suspended to storage, waiting on these tool calls.
-    Waiting(Vec<(u64, String, Value)>),
-}
-
 impl ToolExecutor for Executor {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
@@ -393,257 +398,30 @@ impl ToolExecutor for Executor {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let turn = invocation.turn_id().to_string();
-            let key = format!("{turn}:{}", invocation.call_id());
-            let mut output = Vec::new();
-            let stored = StoredCell {
-                store: self.store.as_ref(),
-                key: &key,
+            let execution =
+                |error: String| ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, error);
+            let cell = self
+                .session
+                .open(self.language)
+                .map_err(|error| execution(error.to_string()))?;
+            let _forget = Forget {
+                session: &self.session,
+                cell: &cell,
             };
-            let outcome = self.run(&code, &key, &turn, &context, &mut output).await;
-            drop(stored);
-            match outcome {
-                Ok(completion) => present(&output, &completion, self.options.max_result_bytes),
-                Err(error) => Err(ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Execution,
-                    error,
-                )),
+            // No window: the cell runs to its end within this call.
+            let observation = self
+                .session
+                .start(&cell, self.language, &code, None, &context)
+                .await
+                .map_err(|error| execution(error.to_string()))?;
+            match &observation.state {
+                CellState::Done(completion) => {
+                    present(&observation.output, completion, self.max_result_bytes)
+                }
+                _ => Err(execution("the cell did not finish".to_owned())),
             }
         })
     }
-}
-
-impl Executor {
-    fn settings(&self, seed: u64) -> Settings {
-        let clock = Arc::clone(&self.clock);
-        Settings {
-            limits: self.options.limits,
-            clock: Some(Arc::new(move || {
-                let now = clock.now();
-                Duration::new(now.seconds(), now.nanoseconds()).as_secs_f64() * 1000.0
-            })),
-            random_seed: seed,
-        }
-    }
-
-    /// Runs the cell to its end, through storage at every wait.
-    async fn run(
-        &self,
-        code: &str,
-        key: &str,
-        turn: &str,
-        context: &ToolContext,
-        output: &mut Vec<OutputItem>,
-    ) -> Result<Completion, String> {
-        let settings = self.settings(seed()?);
-        let mut answers: Vec<(u64, Result<CellValue, String>)> = Vec::new();
-        let mut nested_calls = 0_u64;
-        let mut running = Duration::ZERO;
-        for suspension in 0..=self.options.max_suspensions {
-            context
-                .check_cancelled()
-                .map_err(|error| error.to_string())?;
-            // The cell lives only inside this step; it never spans a nested
-            // call, only the drive's own yields between slices.
-            let cell = if suspension == 0 {
-                self.start(code, &settings)?
-            } else {
-                self.restore(key, &settings, answers.drain(..))?
-            };
-            let requests = match self.drive(cell, key, context, output, &mut running).await? {
-                Stop::Done(completion) => return Ok(completion),
-                Stop::Waiting(requests) => requests,
-            };
-            for (call, tool, input) in requests {
-                nested_calls += 1;
-                let answer = match self.nested.iter().find(|nested| nested.name == tool) {
-                    Some(nested) => {
-                        let site = NestedCallSite {
-                            turn: turn.to_owned(),
-                            call: format!("{}/{nested_calls}", context.call_id()),
-                        };
-                        nested.target.call(input, site, context).await
-                    }
-                    None => Err(format!("no tool {tool}")),
-                };
-                answers.push((call, answer));
-            }
-        }
-        Err(format!(
-            "the cell waited more than {} times",
-            self.options.max_suspensions
-        ))
-    }
-
-    /// The stored cell, given its nested calls' answers.
-    fn restore(
-        &self,
-        key: &str,
-        settings: &Settings,
-        answers: impl Iterator<Item = (u64, Result<CellValue, String>)>,
-    ) -> Result<Cell, String> {
-        let bytes = self
-            .store
-            .load(key)
-            .map_err(|error| format!("the suspended cell could not be read: {error}"))?
-            .filter(|bytes| !bytes.is_empty())
-            .ok_or_else(|| "the suspended cell is missing from storage".to_owned())?;
-        let mut cell = SuspendedCell::from_bytes(&bytes)
-            .and_then(|suspended| Cell::restore(&suspended, settings))
-            .map_err(|error| error.to_string())?;
-        for (call, answer) in answers {
-            cell.resolve(call, answer)
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(cell)
-    }
-
-    fn start(&self, code: &str, settings: &Settings) -> Result<Cell, String> {
-        let engine = |error: super::Error| error.to_string();
-        Ok(match self.language {
-            Language::JavaScript => {
-                let setup = JavaScriptSetup {
-                    tools: self
-                        .nested
-                        .iter()
-                        .map(|tool| JavaScriptTool {
-                            name: tool.member(),
-                            tool: tool.name.clone(),
-                            kind: JavaScriptToolKind::Function,
-                            description: tool.description.clone(),
-                            input_schema: tool.schema.clone(),
-                        })
-                        .collect(),
-                    stored: BTreeMap::new(),
-                    input: Value::Object(Map::new()),
-                };
-                Cell::JavaScript(Box::new(
-                    JavaScriptCell::start(code, &setup, settings.clone()).map_err(engine)?,
-                ))
-            }
-            Language::Python => {
-                let mut source = String::new();
-                let mut bindings = Vec::new();
-                for (index, tool) in self.nested.iter().enumerate() {
-                    let private = format!("_plakous_host_{index}");
-                    let _ = writeln!(
-                        source,
-                        "async def {}(*args, **kwargs):\n    return await {private}(*args, **kwargs)",
-                        tool.member()
-                    );
-                    bindings.push(PythonBinding {
-                        function: private,
-                        tool: tool.name.clone(),
-                        input: PythonInput::Dictionary,
-                    });
-                }
-                let mut session = PythonSession::new(
-                    Some(PythonBootstrap { source, bindings }),
-                    settings.clone(),
-                )
-                .map_err(engine)?;
-                session.start(code).map_err(engine)?;
-                Cell::Python(Box::new(session))
-            }
-        })
-    }
-
-    /// Runs `cell` until it ends, or until it waits only on tool calls; then
-    /// writes it to storage. Between slices it yields to the host's event
-    /// loop and stops once cancelled or past the running bound, so neither a
-    /// stop nor the host's other events wait on a busy cell.
-    async fn drive(
-        &self,
-        mut cell: Cell,
-        key: &str,
-        context: &ToolContext,
-        output: &mut Vec<OutputItem>,
-        running: &mut Duration,
-    ) -> Result<Stop, String> {
-        let mut waiting = Vec::new();
-        loop {
-            let started = self.now();
-            let status = cell.run();
-            *running += self.now().saturating_sub(started);
-            output.extend(cell.take_output());
-            let mut answered = false;
-            for request in cell.take_requests() {
-                match request {
-                    Request::Timer { call, .. } => {
-                        answered |= cell.resolve(call, Ok(CellValue::Null)).is_ok();
-                    }
-                    Request::Tool { call, tool, input } => waiting.push((call, tool, input)),
-                }
-            }
-            match status {
-                Status::Done(completion) => return Ok(Stop::Done(completion)),
-                Status::Yielded => {
-                    if let Cell::JavaScript(cell) = &mut cell {
-                        cell.resume_yield();
-                    }
-                }
-                Status::Running => {}
-                Status::Waiting if answered => {}
-                Status::Waiting if waiting.is_empty() => {
-                    return Err("the cell waits on requests nobody answers".to_owned());
-                }
-                Status::Waiting => {
-                    let suspended = cell.suspend().map_err(|error| error.to_string())?;
-                    self.store
-                        .save(key, &suspended.to_bytes())
-                        .map_err(|error| {
-                            format!("the suspended cell could not be stored: {error}")
-                        })?;
-                    return Ok(Stop::Waiting(waiting));
-                }
-            }
-            if *running > self.options.max_running {
-                return Err(format!(
-                    "cell stopped: it ran longer than {} s",
-                    self.options.max_running.as_secs()
-                ));
-            }
-            yield_to_host().await;
-            context
-                .check_cancelled()
-                .map_err(|error| error.to_string())?;
-        }
-    }
-
-    /// The wall clock as time since the epoch.
-    fn now(&self) -> Duration {
-        let now = self.clock.now();
-        Duration::new(now.seconds(), now.nanoseconds())
-    }
-}
-
-/// Lets the host's other work run between fuel slices.
-async fn yield_to_host() {
-    #[cfg(all(target_arch = "wasm32", feature = "wasm-runtime"))]
-    crate::runtime::yield_now().await;
-    // Elsewhere, wake at once and return pending, so the executor polls its
-    // other tasks before this one again.
-    #[cfg(not(all(target_arch = "wasm32", feature = "wasm-runtime")))]
-    {
-        let mut yielded = false;
-        std::future::poll_fn(|context| {
-            if yielded {
-                std::task::Poll::Ready(())
-            } else {
-                yielded = true;
-                context.waker().wake_by_ref();
-                std::task::Poll::Pending
-            }
-        })
-        .await;
-    }
-}
-
-/// A random seed from the platform's entropy.
-fn seed() -> Result<u64, String> {
-    let mut bytes = [0_u8; 8];
-    getrandom::fill(&mut bytes).map_err(|_| "no entropy for the cell".to_owned())?;
-    Ok(u64::from_le_bytes(bytes))
 }
 
 /// The cell's output and its end as the tool's result.

@@ -15,8 +15,12 @@
 //! Durable Object keeps across slow tool calls. [`run_to_completion`] answers
 //! every request at once for hosts whose tools finish synchronously.
 //!
-//! [`code_mode_registrations`] packages both engines as the durable `code_js`
-//! and `code_py` tools over an embedder's nested tools and [`CellStore`].
+//! A [`CellSession`] keeps cells by cell id in an embedder's [`CellStore`],
+//! so a cell outlives the tool call that started it: `exec` starts one and
+//! `wait` observes it in yield windows, and each nested call runs under its
+//! own derived call id ([`nested_call_id`]). [`code_mode_registrations`]
+//! packages the session as the durable `code_js` and `code_py` tools, and
+//! [`presentation`] holds the text of the `exec`/`wait` presentations.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +28,7 @@ mod executor;
 mod javascript;
 pub mod presentation;
 mod python;
+mod session;
 mod suspend;
 mod value;
 
@@ -41,6 +46,9 @@ pub use executor::{
 };
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
 pub use python::{PythonBinding, PythonBootstrap, PythonInput, PythonSession};
+pub use session::{
+    CellSession, CellSessionError, CellSessionOptions, CellState, Observation, nested_call_id,
+};
 pub use suspend::SuspendedCell;
 pub use value::{CellValue, MAX_CELL_VALUE_DEPTH, json_depth};
 

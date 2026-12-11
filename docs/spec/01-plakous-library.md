@@ -5463,6 +5463,24 @@ whose host diagnostic is cut at a UTF-8 boundary and marked truncated
 (`crates/plakous/src/codemode/python.rs`); charged heap exhaustion is a
 catchable `MemoryError`, and `RecursionError` bounds frame depth.
 
+A `CellSession` keeps cells by cell id in its embedder's `CellStore`, so a
+cell outlives the tool call that started it: `exec` starts a cell and runs it
+for a yield window, and `wait` runs it for another or terminates it, each
+returning only output not delivered before. `code_js` and `code_py` drive the
+same session with no window. A cell that waits on nested calls MUST be stored
+before any of those calls is sent, and each answer is stored as it arrives.
+Each nested call runs under its own call id, derived from the call that
+started the cell, the cell id and the cell's request ordinal
+(`nested_call_id`), in a context that keeps the outer call's run, turn,
+attempt, cancellation, deadline, grant and claim evidence. A cell restored
+after a reset therefore sends an unanswered request again under the same id;
+a cell that was computing, not waiting, when its activation ended is reported
+lost. JavaScript `store` values and Python globals of finished cells persist
+when the session retains state. Heap and fuel bounds are session options
+(`CellSessionOptions`), not constants; a presentation that names a bound
+states the configured value. Both engines restore a cell's PRNG state from its
+snapshot; the clock a restored cell reads is the restoring host's.
+
 `plakous::codemode::presentation` holds the model-visible text of the cell
 presentations as pure text and schema over a catalog: Codex `exec`/`wait`,
 `exec_js`/`wait_js`, `exec_py`/`wait_py` and `run_py`. The Codex `exec`

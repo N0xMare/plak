@@ -400,11 +400,12 @@ nested MCP call makes the line's own MCP tool checks: the tool's definition
 is still current, a stop reaches the call, and its result is at most
 1 MiB. While a cell waits on its nested calls it exists only as suspended
 bytes in the object's `line_code_cells` table; it is restored from them
-once the calls answer, and the rows are removed when the call ends or is
-dropped, and any left by an evicted activation are removed at the next
-admission. The runner's `shell` tool is not offered to cells: each of its
-calls is a durably claimed session effect, which a nested call has no claim
-for.
+once the calls answer, and its rows are removed when the call ends or is
+dropped. Nested calls run under call ids derived from the cell, so two calls
+of one tool in a cell are distinct. The session's index of cell ids and any
+rows an evicted activation left are removed at the next admission. The
+runner's `shell` tool is not offered to cells: each of its calls is a
+durably claimed session effect, which a nested call has no claim for.
 
 With `external_agents`, a root line (never a spawned child) also registers
 `external_agent_spawn`, `_list`, `_status`, `_read` and `_send`, which run

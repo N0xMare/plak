@@ -15,6 +15,8 @@ use plakous_tools::{
 };
 use serde_json::{Value, json};
 
+use crate::codemode::nested_call_id;
+
 use super::{
     CellStore, CellStoreError, CellValue, CodeModeToolOptions, MemoryCellStore, NestedCall,
     NestedCallFuture, NestedCallSite, NestedTool, code_mode_registrations,
@@ -161,21 +163,34 @@ async fn a_cell_resumes_from_the_store_after_each_nested_call() -> TestResult {
     assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
     assert!(outcome.joined_text().contains("result 12"));
 
-    let key = "00000000-0000-0000-0000-000000000302:00000000-0000-0000-0000-000000000304";
-    // The cell went to the store at each of its two waits and was removed once done.
-    assert_eq!(*store.saves.lock().map_err(|_| "poisoned")?, [key, key]);
-    assert_eq!(*store.removes.lock().map_err(|_| "poisoned")?, [key]);
-    assert_eq!(store.load(key)?, None);
+    // The cell went to the store before it ran and at each of its two
+    // waits, before the call it waits on was sent, with each answer after
+    // it; nothing of it is left once done.
+    let saves = store.saves.lock().map_err(|_| "poisoned")?.clone();
+    let cell_saves = saves
+        .iter()
+        .filter(|key| !key.as_str().eq("index"))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cell_saves,
+        ["cell:1", "cell:1", "answer:1:1", "cell:1", "answer:1:2"]
+    );
+    for key in ["cell:1", "answer:1:1", "answer:1:2"] {
+        assert_eq!(store.load(key)?, None, "{key}");
+    }
+    // Each nested call runs under its own id, derived from the outer call.
+    let outer = CallId::from_str("00000000-0000-0000-0000-000000000304")?;
     let sites = double.0.lock().map_err(|_| "poisoned")?;
     let calls = sites
         .iter()
-        .map(|site| site.call.as_str())
+        .map(|site| site.call.clone())
         .collect::<Vec<_>>();
     assert_eq!(
         calls,
         [
-            "00000000-0000-0000-0000-000000000304/1",
-            "00000000-0000-0000-0000-000000000304/2"
+            nested_call_id(outer, "1", 1)?.to_string(),
+            nested_call_id(outer, "1", 2)?.to_string(),
         ]
     );
     assert!(
@@ -194,8 +209,10 @@ async fn a_python_cell_reports_a_nested_error_and_forgets_its_store() -> TestRes
     let outcome = execute(&registry, "code_py", "await double(n='x')").await?;
     assert_eq!(outcome.kind(), ToolOutcomeKind::Failure);
     assert!(outcome.joined_text().contains("n is not an integer"));
-    assert_eq!(store.saves.lock().map_err(|_| "poisoned")?.len(), 1);
-    assert!(store.cells.load("missing")?.is_none());
+    let saves = store.saves.lock().map_err(|_| "poisoned")?.clone();
+    assert_eq!(saves.iter().filter(|key| *key == "cell:1").count(), 2);
+    assert_eq!(store.load("cell:1")?, None);
+    assert_eq!(store.load("answer:1:1")?, None);
     Ok(())
 }
 
