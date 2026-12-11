@@ -628,8 +628,9 @@ async fn configure(
         .as_ref()
         .map(|_| policy::presentation_for(account.vertical()));
     if presentation.is_some() {
-        plakous::tools::register_packs(
-            &construct::coding_packs(FilesToolPack::default()).map_err(refused)?,
+        construct::register_coding(
+            policy::registers_patch_envelope(account.vertical(), line.protocol),
+            FilesToolPack::default(),
             &mut tools,
         )
         .map_err(refused)?;

@@ -12,6 +12,7 @@ use plakous::tools::{
 };
 
 use crate::hosted::account::Vertical;
+use crate::hosted::binding::ResolvedProtocol;
 use plakd_wire_types::topology::Tier;
 
 /// Occupancy fence for a non-`mutate` tier: denies the workspace-mutating
@@ -129,6 +130,25 @@ pub const fn presentation_for(vertical: Vertical) -> CodingPresentation {
         Vertical::Claude | Vertical::Anthropic => CodingPresentation::Claude,
         Vertical::Grok | Vertical::XaiApi => CodingPresentation::Grok,
         Vertical::OpenRouter | Vertical::OpenAiCompat => CodingPresentation::Pi,
+    }
+}
+
+/// Whether a line on this route registers the Codex freeform patch envelope
+/// with its coding tools. Only the Codex vocabulary presents it. The xAI
+/// routes and `OpenRouter`'s Responses wire refuse a request that carries a
+/// freeform tool its projection does not cover, so their lines leave it out.
+/// The Messages and Chat wires offer only what the projection covers, so
+/// lines on them keep the envelope their sessions froze and never show it.
+#[must_use]
+pub const fn registers_patch_envelope(vertical: Vertical, protocol: ResolvedProtocol) -> bool {
+    match vertical {
+        Vertical::Grok | Vertical::XaiApi => false,
+        Vertical::OpenRouter => !matches!(protocol, ResolvedProtocol::Responses),
+        Vertical::Codex
+        | Vertical::OpenAi
+        | Vertical::Claude
+        | Vertical::Anthropic
+        | Vertical::OpenAiCompat => true,
     }
 }
 

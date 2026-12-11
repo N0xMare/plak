@@ -323,6 +323,78 @@ fn tool_settings(
     serde_json::from_value(value)
 }
 
+/// The xAI routes and `OpenRouter`'s Responses wire refuse a request that
+/// carries a freeform tool its projection does not cover, so a line on one
+/// registers none. Every other line keeps the full pack registry its
+/// sessions froze.
+#[test]
+fn a_route_that_refuses_freeform_tools_registers_none_it_does_not_present() -> TestResult {
+    use ResolvedProtocol::{Chat, Messages, Responses};
+
+    use crate::hosted::account::Vertical;
+    use crate::hosted::cloud::line::policy::{presentation_for, registers_patch_envelope};
+    let uncovered = |vertical, protocol| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let presentation = presentation_for(vertical);
+        let mut builder = ToolRegistryBuilder::default();
+        register_coding(
+            registers_patch_envelope(vertical, protocol),
+            plakous::tools::FilesToolPack::default(),
+            &mut builder,
+        )?;
+        let registry = builder.freeze();
+        let surface = prompt_surface(
+            &registry,
+            target()?,
+            false,
+            Some(Coding {
+                presentation,
+                sources: &[],
+                job_config: JobConfig::default(),
+            }),
+        )?;
+        let view = surface.projection().compile_request_view_v2()?;
+        Ok(registry
+            .definitions()
+            .iter()
+            .filter(|definition| {
+                matches!(
+                    definition.input(),
+                    plakous::model::ToolInputContract::Utf8(_)
+                )
+            })
+            .map(plakous::model::ToolDefinition::name)
+            .filter(|name| {
+                !view
+                    .definitions()
+                    .iter()
+                    .any(|entry| entry.covers_canonical_name(name))
+            })
+            .map(|name| name.as_str().to_owned())
+            .collect())
+    };
+    let none: Vec<String> = Vec::new();
+    let frozen = vec!["patch_envelope".to_owned()];
+    for (vertical, protocol, expected) in [
+        (Vertical::Grok, Responses, &none),
+        (Vertical::XaiApi, Responses, &none),
+        (Vertical::OpenRouter, Responses, &none),
+        (Vertical::Codex, Responses, &none),
+        (Vertical::OpenAi, Responses, &none),
+        (Vertical::OpenRouter, Chat, &frozen),
+        (Vertical::OpenRouter, Messages, &frozen),
+        (Vertical::OpenAiCompat, Chat, &frozen),
+        (Vertical::Claude, Messages, &frozen),
+        (Vertical::Anthropic, Messages, &frozen),
+    ] {
+        assert_eq!(
+            &uncovered(vertical, protocol)?,
+            expected,
+            "{vertical:?} {protocol:?}"
+        );
+    }
+    Ok(())
+}
+
 /// What a hosted line on each route resolves for each optional tool, as the
 /// native host served it, written out here rather than read from the tables
 /// under test. A tool the route does not serve refuses the line by name.
