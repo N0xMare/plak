@@ -175,37 +175,61 @@ fn bundled_table_agrees_with_the_historical_live_fixture() -> TestResult {
     // The October 9 authenticated capture predates Fable 5.2. Keep it as
     // captured: the new row has its own authored listing and source review.
     bundled.retain(|model| model.id() != "claude-fable-5-2");
+    // It also predates Opus 4.5's November 23 deprecation, which only the
+    // bundled row carries.
+    let opus45 = bundled
+        .iter_mut()
+        .find(|model| model.id() == "claude-opus-4-5-20251101")
+        .ok_or("Opus 4.5 is bundled")?;
+    assert!(opus45.deprecation.take().is_some());
     let live = live()?;
     assert_eq!(bundled, live);
     Ok(())
 }
 
 #[test]
-fn bundled_sonnet_4_5_is_deprecated_until_its_retirement() -> TestResult {
+fn bundled_claude_4_5_rows_are_deprecated_until_their_retirement() -> TestResult {
     let listed = anthropic_api_bundled_listing()?;
-    let row = listed
-        .iter()
-        .find(|row| row.id == "claude-sonnet-4-5-20250929")
-        .ok_or("Sonnet 4.5 is bundled")?;
-    assert_eq!(row.lifecycle.as_deref(), Some("deprecated"));
-    assert_eq!(row.deprecated_at.as_deref(), Some("2026-09-30T00:00:00Z"));
-    assert_eq!(row.retires_at.as_deref(), Some("2026-11-30T00:00:00Z"));
-    let retires = 1_795_996_800;
-    let before = anthropic_api_models(&listed, retires - 1)?;
-    let sonnet = find(&before, "claude-sonnet-4-5-20250929");
-    assert!(matches!(
-        sonnet.status(),
-        AnthropicApiModelStatus::NeedsReview(_)
-    ));
-    assert_eq!(
-        sonnet.deprecation(),
-        Some("deprecated by Anthropic; retires 2026-11-30T00:00:00Z")
-    );
-    let after = anthropic_api_models(&listed, retires)?;
-    assert!(matches!(
-        find(&after, "claude-sonnet-4-5-20250929").status(),
-        AnthropicApiModelStatus::Retired(_)
-    ));
+    for (id, deprecated_at, retires_at, retires) in [
+        (
+            "claude-sonnet-4-5-20250929",
+            "2026-09-30T00:00:00Z",
+            "2026-11-30T00:00:00Z",
+            1_795_996_800,
+        ),
+        (
+            "claude-opus-4-5-20251101",
+            "2026-11-23T00:00:00Z",
+            "2027-01-22T00:00:00Z",
+            1_800_576_000,
+        ),
+    ] {
+        let row = listed
+            .iter()
+            .find(|row| row.id == id)
+            .ok_or("row is bundled")?;
+        assert_eq!(row.lifecycle.as_deref(), Some("deprecated"), "{id}");
+        assert_eq!(row.deprecated_at.as_deref(), Some(deprecated_at), "{id}");
+        assert_eq!(row.retires_at.as_deref(), Some(retires_at), "{id}");
+        let before = anthropic_api_models(&listed, retires - 1)?;
+        let model = find(&before, id);
+        assert!(
+            matches!(model.status(), AnthropicApiModelStatus::NeedsReview(_)),
+            "{id}"
+        );
+        assert_eq!(
+            model.deprecation(),
+            Some(format!("deprecated by Anthropic; retires {retires_at}").as_str())
+        );
+        let after = anthropic_api_models(&listed, retires)?;
+        assert!(
+            matches!(
+                find(&after, id).status(),
+                AnthropicApiModelStatus::Retired(_)
+            ),
+            "{id}"
+        );
+    }
     Ok(())
 }
 
