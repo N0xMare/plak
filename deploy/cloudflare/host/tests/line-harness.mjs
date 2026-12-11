@@ -690,7 +690,11 @@ export const codemode_mcp = {
             check((await lebop("/fixture/release", { method: "POST" })).released === 1, command + " release");
             const result = await finished(command);
             for (const text of expected) check(result.includes(text), command + " cell result", result);
-            check((await cellRows()).length === 0, command + " finished cell left storage");
+            // Only the session's index outlives a finished cell: no record,
+            // answer, sent mark or retained state.
+            const left = (await stub().testCells()).map(row => row.call);
+            check(JSON.stringify(left) === JSON.stringify(["index"]), command + " finished cell left storage",
+                left);
             return cells[0];
         };
         const js = await cell("js", "code_js", "01", [
