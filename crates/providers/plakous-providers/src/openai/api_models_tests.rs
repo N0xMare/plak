@@ -261,6 +261,39 @@ fn bundled_listing_admits_luna_low_and_medium() -> TestResult {
     Ok(())
 }
 
+/// GPT-6.3 Astra carries its model-page facts but no platform profile until a
+/// profile review admits it; the 2026-12-11 shutdowns leave the table.
+#[test]
+fn gpt63_astra_is_reviewed_data_without_a_profile_and_shut_down_ids_are_gone() -> TestResult {
+    let models = openai_api_models(&openai_api_bundled_listing()?)?;
+    let astra = find(&models, "gpt-6.3-astra");
+    let OpenAiApiModelStatus::NeedsReview(reason) = astra.status() else {
+        panic!("gpt-6.3-astra must need review");
+    };
+    assert!(
+        reason.contains("no reviewed OpenAI platform profile"),
+        "{reason}"
+    );
+    assert_eq!(astra.profile(), None);
+    assert_eq!(astra.max_input_tokens(), 922_000);
+    assert_eq!(astra.max_tokens(), 128_000);
+    assert_eq!(astra.price_threshold_input_tokens(), Some(272_000));
+    assert_eq!(
+        astra.efforts(),
+        [
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ]
+    );
+    for id in ["gpt-5", "gpt-5-mini", "o3"] {
+        assert!(models.iter().all(|model| model.id() != id), "{id}");
+    }
+    Ok(())
+}
+
 #[test]
 fn an_unknown_effort_or_hosted_feature_in_a_table_row_is_a_table_error() {
     assert!(parse_table(BUNDLED_TABLE).is_some());
