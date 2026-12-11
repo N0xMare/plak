@@ -47,7 +47,8 @@ pub use executor::{
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
 pub use python::{PythonBinding, PythonBootstrap, PythonInput, PythonSession};
 pub use session::{
-    CellSession, CellSessionError, CellSessionOptions, CellState, Observation, nested_call_id,
+    CellSession, CellSessionError, CellSessionOptions, CellState, Observation, is_session_key,
+    nested_call_id,
 };
 pub use suspend::SuspendedCell;
 pub use value::{CellValue, MAX_CELL_VALUE_DEPTH, json_depth};

@@ -65,6 +65,9 @@ use super::{
 
 const INDEX: &str = "index";
 const SENT: &[u8] = b"sent";
+/// A sent call whose answer was dropped because its driving call was
+/// cancelled.
+const CANCELLED: &[u8] = b"cancelled";
 const JAVASCRIPT_STATE: &str = "state:javascript";
 const PYTHON_STATE: &str = "state:python";
 const RECORD_MAGIC: &[u8; 8] = b"PLKCSES\0";
@@ -276,6 +279,17 @@ struct Index {
     open: Vec<(String, bool)>,
 }
 
+/// Whether `key` is one a [`CellSession`] writes in its [`CellStore`]: its
+/// index, cell records, nested answers, sent marks and retained state. A
+/// host sweeping the store leaves these to the session.
+#[must_use]
+pub fn is_session_key(key: &str) -> bool {
+    key == INDEX
+        || ["cell:", "answer:", "sent:", "state:"]
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+}
+
 fn cell_key(cell: &str) -> String {
     format!("cell:{cell}")
 }
@@ -311,13 +325,10 @@ struct Flight {
 impl Flight {
     /// Cancels the call and polls it once more, so a target that watches
     /// its cancellation sees it before the call is dropped.
-    async fn cancel(mut self) {
+    fn cancel(mut self) {
         self.cancel.cancel();
-        std::future::poll_fn(|context| {
-            let _ = self.future.as_mut().poll(context);
-            Poll::Ready(())
-        })
-        .await;
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let _ = self.future.as_mut().poll(&mut context);
     }
 }
 
@@ -559,7 +570,7 @@ impl CellSession {
         };
         if terminate {
             if let Some(flight) = self.flights().remove(cell) {
-                flight.cancel.cancel();
+                flight.cancel();
             }
             if let Some(mut live) = live {
                 match &mut live {
@@ -599,7 +610,7 @@ impl CellSession {
     /// removes its rows. Best effort.
     pub fn forget(&self, cell: &str) {
         if let Some(flight) = self.flights().remove(cell) {
-            flight.cancel.cancel();
+            flight.cancel();
         }
         let mut rows = self
             .live()
@@ -863,7 +874,7 @@ impl CellSession {
                     Some(flight) if flight.ordinal == ordinal => flight,
                     stale => {
                         if let Some(stale) = stale {
-                            stale.cancel.cancel();
+                            stale.cancel();
                         }
                         match self
                             .dispatch(&drive.record, cell, ordinal, &tool, input, context)
@@ -889,13 +900,17 @@ impl CellSession {
                     Raced::Answer(answer) => {
                         // A call that returned because its caller was
                         // cancelled has no answer to keep: it stays sent.
-                        context.check_cancelled().map_err(cancelled)?;
+                        if let Err(error) = context.check_cancelled() {
+                            self.mark_cancelled(cell, ordinal)?;
+                            return Err(cancelled(error));
+                        }
                         self.journal(cell, ordinal, &answer)?;
                         drive.progressed = true;
                         answers.push((ordinal, answer));
                     }
                     Raced::Cancelled => {
-                        flight.cancel().await;
+                        flight.cancel();
+                        self.mark_cancelled(cell, ordinal)?;
                         return Err(cancelled("the calling tool call was cancelled"));
                     }
                     Raced::Window => {
@@ -987,15 +1002,21 @@ impl CellSession {
         let Some(nested) = self.nested.iter().find(|nested| nested.name() == tool) else {
             return Ok(Dispatch::Answer(Err(format!("no tool {tool}"))));
         };
-        let sent = self
+        let mark = self
             .store
             .load(&sent_key(cell, ordinal))
-            .map_err(|error| failed(format!("the cell could not be read: {error}")))?
-            .is_some();
+            .map_err(|error| failed(format!("the cell could not be read: {error}")))?;
+        let sent = mark.is_some();
         if sent && !nested.replay_safe {
+            let why = if mark.as_deref() == Some(CANCELLED) {
+                "the call driving the cell was cancelled while it ran, so its answer was \
+                 not kept"
+            } else {
+                "its answer was lost when the session restarted"
+            };
             return Ok(Dispatch::Answer(Err(format!(
-                "the outcome of this {tool} call is unknown: it was sent, and its answer \
-                 was lost when the session restarted; it was not sent again"
+                "the outcome of this {tool} call is unknown: it was sent, and {why}; it was \
+                 not sent again"
             ))));
         }
         let origin = CallId::from_str(&record.origin_call).map_err(failed)?;
@@ -1108,6 +1129,14 @@ impl CellSession {
             None => nested_context,
         };
         Ok(Ok((nested_context, cancel)))
+    }
+
+    /// Records that request `ordinal` was sent and its answer dropped by a
+    /// cancelled driving call.
+    fn mark_cancelled(&self, cell: &str, ordinal: u64) -> Result<(), CellSessionError> {
+        self.store
+            .save(&sent_key(cell, ordinal), CANCELLED)
+            .map_err(|error| failed(format!("the call could not be marked sent: {error}")))
     }
 
     /// Stores nested request `ordinal`'s answer.

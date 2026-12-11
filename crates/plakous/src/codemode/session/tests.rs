@@ -552,7 +552,12 @@ async fn a_sent_call_of_a_tool_that_is_not_replay_safe_is_not_sent_again() -> Te
     let observed = session(&store, &target, false)?
         .wait(&cell, None, false, &waiter.context)
         .await?;
-    assert!(error(&observed).contains("outcome of this double call is unknown"));
+    let error = error(&observed);
+    assert!(
+        error.contains("outcome of this double call is unknown"),
+        "{error}"
+    );
+    assert!(error.contains("lost when the session restarted"), "{error}");
     assert_eq!(target.sent().len(), 1);
     assert_eq!(target.executions().len(), 1);
     assert_eq!(store.keys(), [INDEX]);
@@ -587,6 +592,7 @@ async fn a_cancelled_calls_answer_is_not_stored() -> TestResult {
     let error = error(&observed);
     assert!(!error.contains("topology call cancelled"), "{error}");
     assert!(error.contains("unknown"), "{error}");
+    assert!(error.contains("was cancelled while it ran"), "{error}");
     Ok(())
 }
 
@@ -648,6 +654,35 @@ async fn a_window_ends_while_a_nested_call_runs() -> TestResult {
     assert_eq!(texts(&observed.output), ["a=10"]);
     assert_eq!(target.sent().len(), 1);
     assert_eq!(target.executions().len(), 1);
+    Ok(())
+}
+
+/// Terminating a cell whose nested call is still in flight cancels that
+/// call, and the target sees the cancellation before the call is dropped.
+#[tokio::test]
+async fn terminate_cancels_a_nested_call_in_flight() -> TestResult {
+    let store = Arc::new(Rows::default());
+    let target = Arc::new(Target::default());
+    target.hold.store(true, Ordering::Release);
+    let outer = outer_call(ORIGIN)?;
+    let session = session(&store, &target, false)?;
+    let started = session
+        .exec(
+            Language::JavaScript,
+            "await tools.double({n: 5});",
+            Some(Duration::from_millis(20)),
+            &outer.context,
+        )
+        .await?;
+    assert_eq!(started.state, CellState::Running);
+    assert!(!target.saw_cancel.load(Ordering::Acquire));
+    let ended = session
+        .wait(&started.cell, None, true, &outer.context)
+        .await?;
+    assert_eq!(ended.state, CellState::Terminated);
+    assert!(target.saw_cancel.load(Ordering::Acquire));
+    assert_eq!(target.executions(), Vec::<CallId>::new());
+    assert_eq!(store.keys(), [INDEX]);
     Ok(())
 }
 

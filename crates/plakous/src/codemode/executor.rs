@@ -174,7 +174,8 @@ impl NestedTool {
     }
 
     /// The tool's name.
-    pub(super) fn name(&self) -> &str {
+    #[must_use]
+    pub fn name(&self) -> &str {
         self.definition.name().as_str()
     }
 
