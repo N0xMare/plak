@@ -933,6 +933,11 @@ pub(super) struct ResolvedCatalog {
 /// catalog admission all read it. Window and effort facts come from the
 /// authenticated catalog, never from here.
 pub const RELEASE_ENROLLED_CODEX_MODELS: &[(&str, CodexCatalogToolMode)] = &[
+    // Server-delivered to client_version 0.177.1, which bakes no row for it.
+    // Tool mode from that authenticated catalog (2026-12-11), matching the
+    // rust-v0.177.3 (58a34cde) models.json row. Its `persistent` effort and
+    // turn budget are not carried.
+    ("gpt-6.3-astra", CodexCatalogToolMode::CodeModeOnly),
     ("gpt-6.2-sol", CodexCatalogToolMode::CodeModeOnly),
     ("gpt-6.2-astra", CodexCatalogToolMode::CodeModeOnly),
     ("gpt-6-astra", CodexCatalogToolMode::CodeModeOnly),

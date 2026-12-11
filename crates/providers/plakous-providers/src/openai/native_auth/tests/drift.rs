@@ -84,9 +84,9 @@ async fn reviewed_0177_catalog_extensions_do_not_change_enrollment() -> TestResu
             "budget_seconds": 3600
         }
     });
-    // The 0.177 server catalog can deliver a row the pinned release does not
-    // enroll, with an effort Plak does not know; it stays unselectable.
-    let mut unenrolled = catalog_model_value("gpt-6.3-astra");
+    // The 0.177 server catalog delivers rows this build does not enroll
+    // (`gpt-reserve` in the 2026-12-11 cache); they stay unselectable.
+    let mut unenrolled = catalog_model_value("gpt-reserve");
     unenrolled["minimal_client_version"] = serde_json::json!("0.177.0");
     unenrolled["tool_mode"] = serde_json::json!("code_mode_only");
     unenrolled["supported_reasoning_levels"] =
@@ -96,10 +96,91 @@ async fn reviewed_0177_catalog_extensions_do_not_change_enrollment() -> TestResu
     assert!(catalog.drifted_models().is_empty());
     assert!(resolver.resolve("gpt-5.6-luna").is_ok());
     assert!(matches!(
-        resolver.resolve("gpt-6.3-astra"),
+        resolver.resolve("gpt-reserve"),
         Err(NativeCodexAuthError::Catalog)
     ));
     assert!(resolver.resolve("gpt-6.1-terra").is_err());
+    Ok(())
+}
+
+/// The `gpt-6.3-astra` row the server delivered to a 0.177.1 client on
+/// 2026-12-11 (`~/.codex/models_cache.json`, sanitized to the admitted
+/// fields). Its seventh level, `persistent`, and its audio input are carried
+/// by no Plak capability; the named levels and Code Mode only are.
+fn gpt63_astra_live_row() -> serde_json::Value {
+    serde_json::json!({
+        "slug": "gpt-6.3-astra",
+        "visibility": "list",
+        "priority": 1,
+        "supported_in_api": true,
+        "minimal_client_version": "0.177.0",
+        "tool_mode": "code_mode_only",
+        "use_responses_lite": true,
+        "apply_patch_tool_type": "freeform",
+        "shell_type": "unified_exec",
+        "input_modalities": ["text", "image", "audio"],
+        "supports_parallel_tool_calls": true,
+        "context_window": 272_000,
+        "max_context_window": 872_000,
+        "effective_context_window_percent": 95,
+        "default_reasoning_level": "medium",
+        "supported_reasoning_levels": [
+            {"effort": "low"}, {"effort": "medium"}, {"effort": "high"},
+            {"effort": "xhigh"}, {"effort": "max"}, {"effort": "ultra"},
+            {"effort": "persistent", "description": "Keep working on long-running tasks"}
+        ],
+        "model_messages": {
+            "persistent_turn_budget": {
+                "instructions": "Unenrolled persistent wording",
+                "budget_seconds": 86_400,
+                "refresh_interval_seconds": 43_200
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn gpt63_astra_live_row_is_admitted_with_its_named_levels() -> TestResult {
+    let rows = vec![gpt63_astra_live_row(), catalog_model_value("gpt-6.2-sol")];
+    let (_dir, resolver, catalog) = resolver_for_catalog_values("account-astra-63", rows).await?;
+    assert!(catalog.drifted_models().is_empty());
+    let entry = catalog
+        .entries()
+        .iter()
+        .find(|entry| entry.model_id() == "gpt-6.3-astra")
+        .ok_or("gpt-6.3-astra is listed")?;
+    assert_eq!(entry.tool_mode(), Some(CodexCatalogToolMode::CodeModeOnly));
+    assert!(entry.uses_responses_lite());
+    assert_eq!(
+        entry.reasoning_effort_options(),
+        [
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::XHigh,
+            ReasoningEffort::Max,
+        ]
+    );
+    // Ultra is admitted but, as on every Codex row, not a picker option.
+    assert!(entry.supports_reasoning_effort(ReasoningEffort::Ultra));
+    assert_eq!(
+        entry.default_reasoning_effort(),
+        Some(ReasoningEffort::Medium)
+    );
+    let (_, evidence) = resolver.resolve_with_evidence("gpt-6.3-astra")?;
+    assert_eq!(
+        evidence.tool_mode(),
+        Some(CodexCatalogToolMode::CodeModeOnly)
+    );
+    let capacity = evidence.capacity_facts();
+    assert_eq!(
+        capacity.context_window().map(NonZeroU32::get),
+        Some(272_000)
+    );
+    assert_eq!(
+        capacity.max_context_window().map(NonZeroU32::get),
+        Some(872_000)
+    );
     Ok(())
 }
 
