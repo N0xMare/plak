@@ -1,21 +1,31 @@
 //! `fetch_url`: one Plak-run HTTPS GET of a URL the model chose.
 //!
-//! Plak itself fetches; no provider is involved. Every hop, redirects
-//! included, goes through one client whose [`AddressPolicy::public_only`]
-//! is checked on the exact address then connected, so a model-chosen URL
-//! never reaches loopback, private, link-local or metadata addresses.
+//! Plak itself fetches; no provider is involved. Natively every hop,
+//! redirects included, goes through one client whose
+//! [`AddressPolicy::public_only`] is checked on the exact address then
+//! connected, so a model-chosen URL never reaches loopback, private,
+//! link-local or metadata addresses. On wasm32 every hop goes through the
+//! host's Fetch port instead, whose outbound must admit public addresses
+//! only; the pack itself refuses the reserved names and every non-public
+//! literal address before the port sees the hop.
 
 mod content;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+#[cfg(target_arch = "wasm32")]
+use plakous_model::local_runtime::Instant;
+#[cfg(any(test, target_arch = "wasm32"))]
+use plakous_model::{HttpBody, HttpRequest, HttpTransport, HttpTransportError};
 use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
+use plakous_providers::transport::{AddressPolicy, HeaderValue, StatusCode};
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_providers::transport::{
-    AddressPolicy, Bytes, Client, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
-    HeaderValue, Limits, Method, Origin, Request, Response, StatusCode,
+    Bytes, Client, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName, Limits, Method,
+    Origin, Request, Response, ResponseBody,
 };
 use plakous_tools::{
     CodingPresentation, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId, ToolContext,
@@ -24,6 +34,8 @@ use plakous_tools::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 use url::Url;
 
 use crate::packs::web::text::PLAKOUS_WEB_FETCH_URL_DESCRIPTION;
@@ -40,6 +52,7 @@ const ACCEPT: &str =
     "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.5, */*;q=0.1";
 /// Conversion walks the HTML tree recursively; it runs on its own thread
 /// with this stack, and the tree depth is bounded before the walk.
+#[cfg(not(target_arch = "wasm32"))]
 const RENDER_STACK_BYTES: usize = 32 * 1024 * 1024;
 
 /// The `fetch_url` tool: one registration, appended after the core menu in
@@ -58,6 +71,7 @@ impl FetchUrlPack {
     ///
     /// Refuses a user agent that is not a valid header value, and a client
     /// that cannot be built.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(limits: FetchUrlLimits, user_agent: &str) -> Result<Self, ToolRuntimeError> {
         let client = Client::new(Limits::default())
             .map_err(registration_error("fetch_url client could not be built"))?
@@ -65,8 +79,35 @@ impl FetchUrlPack {
         Self::with_client(client, limits, user_agent)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn with_client(
         client: Client,
+        limits: FetchUrlLimits,
+        user_agent: &str,
+    ) -> Result<Self, ToolRuntimeError> {
+        Self::over(Network::Client(client), limits, user_agent)
+    }
+
+    /// Binds `fetch_url` under `limits`, sending `user_agent` on every
+    /// request, over a host's Fetch `transport`. The transport's outbound
+    /// must connect to public addresses only, checking every address a
+    /// name resolves to, and must not follow redirects; the pack refuses
+    /// the reserved names and every non-public literal address itself.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a user agent that is not a valid header value.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn over_fetch(
+        limits: FetchUrlLimits,
+        user_agent: &str,
+        transport: Arc<dyn HttpTransport + Send + Sync>,
+    ) -> Result<Self, ToolRuntimeError> {
+        Self::over(Network::Port(transport), limits, user_agent)
+    }
+
+    fn over(
+        network: Network,
         limits: FetchUrlLimits,
         user_agent: &str,
     ) -> Result<Self, ToolRuntimeError> {
@@ -75,7 +116,7 @@ impl FetchUrlPack {
         Ok(Self {
             image_results: true,
             fetcher: Arc::new(Fetcher {
-                client,
+                network,
                 limits,
                 user_agent,
             }),
@@ -165,7 +206,7 @@ struct Arguments {
 }
 
 /// One validated call: the URL to request first and its body cap.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Call {
     url: Url,
     max_bytes: usize,
@@ -233,9 +274,34 @@ fn host(url: &Url) -> &str {
 
 /// The shared state of every call in one session.
 struct Fetcher {
-    client: Client,
+    network: Network,
     limits: FetchUrlLimits,
     user_agent: HeaderValue,
+}
+
+/// Where one session's hops go.
+enum Network {
+    /// A public-only HTTPS client, checked on every connect address.
+    #[cfg(not(target_arch = "wasm32"))]
+    Client(Client),
+    /// A host's Fetch port whose outbound admits public addresses only.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    Port(Arc<dyn HttpTransport + Send + Sync>),
+}
+
+/// One hop's response head and its unread body.
+struct Hop {
+    status: StatusCode,
+    location: Option<String>,
+    content_type: Option<String>,
+    body: HopBody,
+}
+
+enum HopBody {
+    #[cfg(not(target_arch = "wasm32"))]
+    Client(Box<ResponseBody>),
+    #[cfg(any(test, target_arch = "wasm32"))]
+    Port(HttpBody),
 }
 
 /// A response the call settled on: the last hop, with at most its cap of
@@ -273,11 +339,19 @@ pub(crate) enum FetchError {
     Timeout {
         seconds: u16,
     },
+    #[cfg(not(target_arch = "wasm32"))]
     Transport {
         host: String,
         failure: Failure,
     },
+    /// The host's Fetch port failed the hop.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    Port {
+        host: String,
+        failure: HttpTransportError,
+    },
     /// The URL could not be expressed as one request.
+    #[cfg(not(target_arch = "wasm32"))]
     Unrequestable,
 }
 
@@ -307,11 +381,17 @@ impl FetchError {
                 format!("fetch_url stopped after {MAX_FETCH_REDIRECTS} redirects")
             }
             Self::Timeout { seconds } => format!("fetch_url timed out after {seconds} s"),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Transport { host, failure } => match failure.kind() {
                 ErrorKind::Resolution => format!("fetch_url could not resolve {host}"),
                 ErrorKind::Tls => format!("fetch_url could not establish TLS with {host}"),
                 _ => format!("fetch_url could not fetch from {host}: {failure}"),
             },
+            #[cfg(any(test, target_arch = "wasm32"))]
+            Self::Port { host, failure } => {
+                format!("fetch_url could not fetch from {host}: {failure}")
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Unrequestable => String::from("fetch_url cannot request this URL"),
         }
     }
@@ -324,10 +404,14 @@ impl Fetcher {
         let mut current = call.url.clone();
         let mut redirects = 0;
         loop {
-            let response = self.exchange(&current, deadline).await?;
-            let status = response.status();
-            if status.is_redirection()
-                && let Some(location) = header_text(&response, "location")
+            let hop = match &self.network {
+                #[cfg(not(target_arch = "wasm32"))]
+                Network::Client(client) => self.exchange(client, &current, deadline).await?,
+                #[cfg(any(test, target_arch = "wasm32"))]
+                Network::Port(port) => self.port_exchange(port, &current, deadline).await?,
+            };
+            if hop.status.is_redirection()
+                && let Some(location) = hop.location
             {
                 if redirects == MAX_FETCH_REDIRECTS {
                     return Err(FetchError::TooManyRedirects);
@@ -336,18 +420,17 @@ impl Fetcher {
                 current = redirect_target(&current, &location)?;
                 continue;
             }
-            let content_type = header_text(&response, "content-type");
-            let cap = if status.as_u16() >= 400 {
+            let cap = if hop.status.as_u16() >= 400 {
                 content::ERROR_BODY_BYTES
             } else {
                 call.max_bytes
             };
-            let (body, truncated) = self.read_body(response, cap, &current).await?;
+            let (body, truncated) = self.read_body(hop.body, cap, &current, deadline).await?;
             return Ok(Fetched {
                 requested: call.url.clone(),
                 final_url: current,
-                status,
-                content_type,
+                status: hop.status,
+                content_type: hop.content_type,
                 body,
                 truncated,
                 max_bytes: call.max_bytes,
@@ -355,7 +438,13 @@ impl Fetcher {
         }
     }
 
-    async fn exchange(&self, url: &Url, deadline: Instant) -> Result<Response, FetchError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn exchange(
+        &self,
+        client: &Client,
+        url: &Url,
+        deadline: Instant,
+    ) -> Result<Hop, FetchError> {
         let host_text = host(url);
         let origin = match url.port() {
             Some(port) => format!("https://{host_text}:{port}/"),
@@ -381,35 +470,129 @@ impl Fetcher {
             &url[url::Position::BeforePath..url::Position::AfterQuery],
             headers,
             Bytes::new(),
-            self.client.limits(),
+            client.limits(),
         )
         .map_err(|_| FetchError::Unrequestable)?;
-        self.client
+        let response = client
             .execute(request, ExchangeControl::new(deadline))
             .await
-            .map_err(|failure| self.failure(url, failure))
+            .map_err(|failure| self.failure(url, failure))?;
+        Ok(Hop {
+            status: response.status(),
+            location: header_text(&response, "location"),
+            content_type: header_text(&response, "content-type"),
+            body: HopBody::Client(Box::new(response.into_body())),
+        })
+    }
+
+    /// One hop over the host's Fetch port. The port cannot report the
+    /// address it connects, so the reserved names and every non-public
+    /// literal address are refused here; the port's own outbound refuses
+    /// a name that resolves to no public address.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    async fn port_exchange(
+        &self,
+        port: &Arc<dyn HttpTransport + Send + Sync>,
+        url: &Url,
+        deadline: Instant,
+    ) -> Result<Hop, FetchError> {
+        let host_text = host(url);
+        let policy = AddressPolicy::public_only();
+        let local_name = policy.refuses_host_name(host_text);
+        let literal = match url.host() {
+            Some(url::Host::Ipv4(address)) => Some(std::net::IpAddr::V4(address)),
+            Some(url::Host::Ipv6(address)) => Some(std::net::IpAddr::V6(address)),
+            _ => None,
+        };
+        if local_name || literal.is_some_and(|address| !policy.admits(address)) {
+            return Err(FetchError::Refused {
+                host: host_text.to_owned(),
+                local_name,
+            });
+        }
+        let request = HttpRequest::new("GET", url.as_str())
+            .header("accept", ACCEPT)
+            .header("accept-encoding", "identity")
+            .header("user-agent", self.user_agent.as_bytes());
+        let port_failure = |failure| FetchError::Port {
+            host: host_text.to_owned(),
+            failure,
+        };
+        let response = before(deadline, port.send(request))
+            .await
+            .ok_or_else(|| self.timeout())?
+            .map_err(port_failure)?;
+        let status = StatusCode::from_u16(response.status()).map_err(|_| {
+            port_failure(HttpTransportError::new(
+                plakous_model::HttpTransportErrorKind::Exchange,
+                "the response status is invalid",
+            ))
+        })?;
+        let field = |name: &str| {
+            response
+                .headers()
+                .iter()
+                .find(|(field, _)| field.eq_ignore_ascii_case(name))
+                .and_then(|(_, value)| std::str::from_utf8(value).ok())
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        Ok(Hop {
+            status,
+            location: field("location"),
+            content_type: field("content-type"),
+            body: HopBody::Port(response.into_body()),
+        })
     }
 
     async fn read_body(
         &self,
-        response: Response,
+        body: HopBody,
         cap: usize,
         url: &Url,
+        deadline: Instant,
     ) -> Result<(Vec<u8>, bool), FetchError> {
-        let mut body = response.into_body();
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        let _ = deadline;
         let mut bytes = Vec::new();
-        while let Some(chunk) = body.next_chunk().await {
-            let chunk = chunk.map_err(|failure| self.failure(url, failure))?;
-            let room = cap - bytes.len();
-            if chunk.len() > room {
-                bytes.extend_from_slice(&chunk[..room]);
-                return Ok((bytes, true));
+        match body {
+            #[cfg(not(target_arch = "wasm32"))]
+            HopBody::Client(mut body) => {
+                while let Some(chunk) = body.next_chunk().await {
+                    let chunk = chunk.map_err(|failure| self.failure(url, failure))?;
+                    if fill(&mut bytes, &chunk, cap) {
+                        return Ok((bytes, true));
+                    }
+                }
             }
-            bytes.extend_from_slice(&chunk);
+            #[cfg(any(test, target_arch = "wasm32"))]
+            HopBody::Port(mut body) => {
+                use futures_util::StreamExt as _;
+                while let Some(chunk) = before(deadline, body.next())
+                    .await
+                    .ok_or_else(|| self.timeout())?
+                {
+                    let chunk = chunk.map_err(|failure| FetchError::Port {
+                        host: host(url).to_owned(),
+                        failure,
+                    })?;
+                    if fill(&mut bytes, &chunk, cap) {
+                        return Ok((bytes, true));
+                    }
+                }
+            }
         }
         Ok((bytes, false))
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
+    const fn timeout(&self) -> FetchError {
+        FetchError::Timeout {
+            seconds: self.limits.timeout_seconds(),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn failure(&self, url: &Url, failure: Failure) -> FetchError {
         let host = host(url).to_owned();
         match failure.kind() {
@@ -425,6 +608,32 @@ impl Fetcher {
     }
 }
 
+/// Appends `chunk` to `bytes` up to `cap`; `true` when the chunk ran past it.
+fn fill(bytes: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
+    let room = cap - bytes.len();
+    if chunk.len() > room {
+        bytes.extend_from_slice(&chunk[..room]);
+        return true;
+    }
+    bytes.extend_from_slice(chunk);
+    false
+}
+
+/// `future`'s output, or `None` once `deadline` passes first.
+#[cfg(any(test, target_arch = "wasm32"))]
+async fn before<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let output = tokio::time::timeout_at(deadline.into(), future).await;
+    #[cfg(target_arch = "wasm32")]
+    let output = plakous_model::local_runtime::timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        future,
+    )
+    .await;
+    output.ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn header_text(response: &Response, name: &'static str) -> Option<String> {
     response
         .headers()
@@ -477,7 +686,7 @@ impl ToolExecutor for FetchUrlTool {
             let fetched = tokio::select! {
                 biased;
                 () = context.cancellation().cancelled() => return Err(cancelled()),
-                fetched = self.fetcher.fetch(&call, deadline) => fetched,
+                fetched = run(&self.fetcher, &call, deadline) => fetched?,
             };
             let fetched = match fetched {
                 Ok(fetched) => fetched,
@@ -490,13 +699,39 @@ impl ToolExecutor for FetchUrlTool {
             let accepts_images = self.image_results
                 && plakous_tools::internal::visual_read(context.environment())
                     .is_some_and(plakous_tools::internal::VisualReadSession::accepts_images);
+            #[cfg(not(target_arch = "wasm32"))]
             let rendered = tokio::select! {
                 biased;
                 () = context.cancellation().cancelled() => return Err(cancelled()),
                 rendered = render_off_thread(fetched, sessions, deadline, self.fetcher.limits, accepts_images) => rendered,
             }?;
+            // A Worker isolate has no threads: conversion runs on the call's
+            // own stack, bounded by the depth check before the walk.
+            #[cfg(target_arch = "wasm32")]
+            let rendered = content::render(&fetched, &mut spiller(sessions), accepts_images)?;
             Ok(rendered.with_presentation_subject(subject))
         })
+    }
+}
+
+/// One call's fetch. On wasm32 the host's Fetch futures are `!Send`, so
+/// the fetch runs detached on the local runtime and only its owned result
+/// crosses back; dropping the call aborts it.
+async fn run(
+    fetcher: &Arc<Fetcher>,
+    call: &Call,
+    deadline: Instant,
+) -> Result<Result<Fetched, FetchError>, ToolRuntimeError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return Ok(fetcher.fetch(call, deadline).await);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (fetcher, call) = (Arc::clone(fetcher), call.clone());
+        crate::runtime::detached(async move { fetcher.fetch(&call, deadline).await })
+            .await
+            .ok_or_else(|| {
+                ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, "fetch_url did not finish")
+            })
     }
 }
 
@@ -504,8 +739,22 @@ fn cancelled() -> ToolRuntimeError {
     ToolRuntimeError::new(ToolRuntimeErrorKind::Cancelled, "fetch_url was cancelled")
 }
 
+/// Spills oversized text into an issued job-output file, when the session
+/// has a jobs root.
+fn spiller(
+    sessions: Option<plakous_tools::JoinedProcessSessions>,
+) -> impl FnMut(&[u8]) -> Option<String> {
+    move |bytes: &[u8]| {
+        sessions
+            .as_ref()
+            .and_then(|sessions| sessions.spill_output(bytes))
+            .map(|file| file.path)
+    }
+}
+
 /// Converts and renders on a dedicated thread, bounded by the call's
 /// deadline. Spilling walks the jobs root, so it runs there too.
+#[cfg(not(target_arch = "wasm32"))]
 async fn render_off_thread(
     fetched: Fetched,
     sessions: Option<plakous_tools::JoinedProcessSessions>,
@@ -518,13 +767,11 @@ async fn render_off_thread(
         .name(String::from("fetch_url-render"))
         .stack_size(RENDER_STACK_BYTES)
         .spawn(move || {
-            let mut spill = |bytes: &[u8]| {
-                sessions
-                    .as_ref()
-                    .and_then(|sessions| sessions.spill_output(bytes))
-                    .map(|file| file.path)
-            };
-            let _ = sender.send(content::render(&fetched, &mut spill, accepts_images));
+            let _ = sender.send(content::render(
+                &fetched,
+                &mut spiller(sessions),
+                accepts_images,
+            ));
         })
         .map_err(|error| {
             ToolRuntimeError::from_sensitive_source(

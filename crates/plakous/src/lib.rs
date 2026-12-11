@@ -1655,9 +1655,10 @@ pub mod tools {
     /// Hosted retrieval: the neutral port a route implements and the local
     /// wrapper tools that call it, one isolated side request per call.
     pub mod web {
-        /// The Plak-run `fetch_url` tool, selected independently of providers.
-        /// Native only: Plak itself fetches the page.
-        #[cfg(all(feature = "web-fetch", not(target_arch = "wasm32")))]
+        /// The Plak-run `fetch_url` tool, selected independently of providers:
+        /// Plak itself fetches the page, natively over its public-only client
+        /// and on wasm32 over the host's Fetch port.
+        #[cfg(feature = "web-fetch")]
         pub use crate::packs::web::FetchUrlPack;
         /// The `image_gen` execution pack, selected by provider routes, not MCP
         /// or the independent local page fetcher.

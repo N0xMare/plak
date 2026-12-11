@@ -19,6 +19,7 @@ use super::protocol::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::stdio::{McpStdioServer, StdioLink};
+use crate::runtime::detached;
 
 /// Default bound on connecting and `initialize`.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -482,44 +483,4 @@ async fn within<F: Future>(limit: Duration, future: F) -> Result<F::Output, ()> 
     return plakous_model::local_runtime::timeout(limit, future)
         .await
         .map_err(drop);
-}
-
-/// Runs `work` to completion. Natively it is awaited in place; on `wasm32`
-/// the fetch future is `!Send`, so it runs on the scoped local runtime and
-/// only its owned result crosses back, keeping callers' futures `Send`.
-/// Dropping the caller aborts the work. `None` is work that never finished.
-#[cfg(not(target_arch = "wasm32"))]
-async fn detached<T>(work: impl Future<Output = T>) -> Option<T> {
-    Some(work.await)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn detached<T: Send + 'static>(
-    work: impl Future<Output = T> + 'static,
-) -> impl Future<Output = Option<T>> + Send {
-    use futures_util::future::{AbortHandle, Abortable};
-    struct AbortOnDrop(AbortHandle);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let (abort, registration) = AbortHandle::new_pair();
-    let guard = AbortOnDrop(abort);
-    let task = Abortable::new(
-        async move {
-            let _ = sender.send(work.await);
-        },
-        registration,
-    );
-    drop(
-        plakous_model::local_runtime::current().spawn(Box::pin(async move {
-            let _ = task.await;
-        })),
-    );
-    async move {
-        let _guard = guard;
-        receiver.await.ok()
-    }
 }

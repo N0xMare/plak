@@ -36,7 +36,7 @@ gateway = ["gateway-client", "plakous-providers/auth-refresh", "plakous-provider
 gateway-client = ["auth", "dep:futures-util", "dep:thiserror", "plakous-providers/auth-gateway"]
 anthropic = ["plakous-providers/anthropic", "dep:futures-util"]
 auth = ["dep:plakous-providers", "plakous-providers/auth"]
-web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-util"]
+web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-util", "dep:tokio", "tokio/macros", "tokio/sync"]
 # The in-process Code Mode engines (`plakous::codemode`): djs for JavaScript and
 # TypeScript, micro-monty for Python. Pure Rust, `wasm32-unknown-unknown`
 # compatible, with durable suspend and resume of a cell waiting on tool calls.
@@ -126,6 +126,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 plakous-tools.workspace = true
 plakous-runner = { workspace = true, optional = true }
+# `web-fetch` converts fetched HTML on every target.
+htmd = { version = "0.5.6", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-channel = { workspace = true, optional = true }
@@ -134,7 +136,6 @@ libsqlite3-sys = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = ["backup", "hooks"] }
 tracing = { workspace = true, optional = true }
 thiserror.workspace = true
-htmd = { version = "0.5.6", optional = true }
 url = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

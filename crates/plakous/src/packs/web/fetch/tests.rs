@@ -20,6 +20,7 @@ use url::Url;
 use super::content::{MAX_HTML_DEPTH, bounded, html_to_markdown, render};
 use super::*;
 
+mod port;
 mod turn;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -288,10 +289,10 @@ fn tool_image_route_policy_is_bound_into_the_fetch_executor() -> TestResult {
 #[test]
 fn the_pack_registers_one_read_only_parallel_nested_tool_in_every_vocabulary() -> TestResult {
     let pack = FetchUrlPack::new(FetchUrlLimits::default(), UA)?;
-    assert_eq!(
-        pack.fetcher.client.address_policy(),
-        Some(AddressPolicy::public_only())
-    );
+    let Network::Client(client) = &pack.fetcher.network else {
+        return Err("the native pack fetches over its own client".into());
+    };
+    assert_eq!(client.address_policy(), Some(AddressPolicy::public_only()));
     let registrations = pack.registrations()?;
     let [registration] = registrations.as_slice() else {
         return Err("one registration".into());

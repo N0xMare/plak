@@ -2,7 +2,7 @@
 
 use crate::packs::web::{ISSUER, ToolExecutorBindingIdentity, ToolRuntimeError, WebTool};
 
-#[cfg(all(feature = "web-fetch", not(target_arch = "wasm32")))]
+#[cfg(feature = "web-fetch")]
 pub(crate) fn fetch(images: bool) -> Result<ToolExecutorBindingIdentity, ToolRuntimeError> {
     ToolExecutorBindingIdentity::new(2, &[ISSUER, b"fetch_url", &[u8::from(images)]])
 }

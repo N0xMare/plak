@@ -16,7 +16,6 @@ accepting any request byte is replaced once by a fresh one. An optional
 //! (byte stream → complete messages); it does not interpret provider event
 //! types, sequences, or `[DONE]` markers.
 
-#[cfg(not(target_arch = "wasm32"))]
 mod address;
 mod control;
 #[cfg(any(
@@ -65,7 +64,6 @@ pub fn retry_disabled(headers: &Headers) -> bool {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use address::AddressPolicy;
 pub use bytes::Bytes;
 pub use control::{CancellationToken, ExchangeControl};

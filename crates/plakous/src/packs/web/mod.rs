@@ -20,7 +20,7 @@
 )]
 
 mod binding;
-#[cfg(all(feature = "web-fetch", not(target_arch = "wasm32")))]
+#[cfg(feature = "web-fetch")]
 mod fetch;
 mod fetch_limits;
 #[cfg(any(
@@ -40,7 +40,7 @@ mod text;
 mod web_fetch;
 mod x_search;
 #[doc(hidden)]
-#[cfg(all(feature = "web-fetch", not(target_arch = "wasm32")))]
+#[cfg(feature = "web-fetch")]
 pub use fetch::FetchUrlPack;
 pub use fetch_limits::{
     DEFAULT_FETCH_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_SECONDS, FetchUrlLimits, MAX_FETCH_MAX_BYTES,

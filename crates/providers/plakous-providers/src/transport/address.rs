@@ -56,6 +56,7 @@ impl AddressPolicy {
         host == "localhost" || host.ends_with(".localhost") || host == "metadata.google.internal"
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::transport) fn identity_label(self) -> &'static [u8] {
         match self.0 {
             PolicyKind::PublicOnly => b"address-policy-public-only",
