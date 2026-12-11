@@ -28,15 +28,24 @@ const fn api(method: &'static str, path: &'static str) -> UpstreamPin {
 pub const XAI_API_UPSTREAM_PINS: &[UpstreamPin] = &[
     api("POST", XAI_PLATFORM_RESPONSES_PATH).pooled(),
     api("GET", crate::xai::api_models::XAI_MODELS_PATH),
-    #[cfg(not(target_arch = "wasm32"))]
     api("POST", crate::xai::images::XAI_IMAGE_GENERATIONS_PATH),
-    #[cfg(not(target_arch = "wasm32"))]
     api("POST", crate::xai::images::XAI_IMAGE_EDITS_PATH),
 ];
 
-/// SuperGrok rows: Responses with the bearer alone; the catalog and the
-/// credits billing read with the subject as well. OAuth, device, JWKS and
-/// userinfo are never relayed.
+const fn supergrok_images(path: &'static str) -> UpstreamPin {
+    UpstreamPin {
+        origin: SUPERGROK_RESPONSES_ORIGIN,
+        method: "POST",
+        path: PinPath::Exact(path),
+        query: PinQuery::None,
+        credential_headers: &["authorization"],
+        pool_inference: false,
+    }
+}
+
+/// SuperGrok rows: Responses and images with the bearer alone; the catalog
+/// and the credits billing read with the subject as well. OAuth, device,
+/// JWKS and userinfo are never relayed.
 pub const SUPERGROK_UPSTREAM_PINS: &[UpstreamPin] = &[
     UpstreamPin {
         origin: SUPERGROK_RESPONSES_ORIGIN,
@@ -46,6 +55,8 @@ pub const SUPERGROK_UPSTREAM_PINS: &[UpstreamPin] = &[
         credential_headers: &["authorization"],
         pool_inference: true,
     },
+    supergrok_images(crate::xai::images::XAI_IMAGE_GENERATIONS_PATH),
+    supergrok_images(crate::xai::images::XAI_IMAGE_EDITS_PATH),
     UpstreamPin {
         origin: SUPERGROK_RESPONSES_ORIGIN,
         method: "GET",
@@ -123,6 +134,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(responses.credential_headers, ["authorization"]);
+        for path in ["/v1/images/generations", "/v1/images/edits"] {
+            let images = pinned(
+                SUPERGROK_UPSTREAM_PINS,
+                "POST",
+                SUPERGROK_RESPONSES_ORIGIN,
+                path,
+            )
+            .unwrap();
+            assert_eq!(images.credential_headers, ["authorization"]);
+            assert!(
+                pinned(
+                    SUPERGROK_UPSTREAM_PINS,
+                    "GET",
+                    SUPERGROK_RESPONSES_ORIGIN,
+                    path
+                )
+                .is_none()
+            );
+            assert!(
+                pinned(
+                    SUPERGROK_UPSTREAM_PINS,
+                    "POST",
+                    SUPERGROK_RESPONSES_ORIGIN,
+                    &format!("{path}?n=2")
+                )
+                .is_none()
+            );
+        }
         assert!(
             pinned(
                 XAI_API_UPSTREAM_PINS,
