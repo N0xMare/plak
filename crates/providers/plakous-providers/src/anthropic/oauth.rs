@@ -2,7 +2,7 @@
 //!
 //! This is the Messages-family OAuth *route* costume, not Claude Code's product
 //! loop. Login/token shapes match the documented Claude Code OAuth contract.
-//! Inference pins the reviewed Claude Code 2.1.336 Messages costume (HTTP
+//! Inference pins the reviewed Claude Code 2.1.341 Messages costume (HTTP
 //! attribution plus `system[0]` billing with native `cch` attestation and
 //! `system[1]` gateway identity).
 //! The Plak product prompt remains a later system block.
@@ -92,7 +92,7 @@ const fn claude(
 
 /// Every enrolled Claude coding model, in picker order.
 ///
-/// Every row is reviewed against its own 2.1.336 native capture (low effort);
+/// Every row is reviewed against its own 2.1.341 native capture (low effort);
 /// Fable 5.2 was also captured at max under 2.1.325. Fable 5.1 takes 64000 request tokens,
 /// Fable 5.2 takes 128000; both use the non-Haiku 16-beta header. Haiku is the only
 /// row whose id puts `claude-code-20250219` after the prefix (fifth).
@@ -243,7 +243,7 @@ pub(in crate::anthropic) const CLAUDE_OAUTH_NOTICE_REVISION: &str =
 pub const CLAUDE_OAUTH_KILL_SWITCH_REVISION: &str = "anthropic.claude.oauth.kill.2026-08-20.r1";
 /// UTC review time for the Claude OAuth pin table.
 #[cfg(feature = "anthropic-native-auth")]
-pub(in crate::anthropic) const CLAUDE_OAUTH_REVIEWED_AT_UNIX: u64 = 1_796_342_400;
+pub(in crate::anthropic) const CLAUDE_OAUTH_REVIEWED_AT_UNIX: u64 = 1_796_947_200;
 /// Advisory review due date for the Claude OAuth pin table.
 #[cfg(feature = "anthropic-native-auth")]
 pub(in crate::anthropic) const CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX: u64 =
@@ -267,7 +267,7 @@ const OAUTH_BETA_HAIKU_TOOLS: &str = "oauth-2025-04-20,interleaved-thinking-2025
 const OAUTH_BETA_HAIKU_PER_TURN: &str = "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,claude-code-20250219,per-turn-control-2026-07-01,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07";
 const OAUTH_BETA_HAIKU_BOTH: &str = "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,claude-code-20250219,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07";
 
-/// Header order from Claude Code 2.1.336: the prefix, then `claude-code` when
+/// Header order from Claude Code 2.1.341: the prefix, then `claude-code` when
 /// the model id is Haiku, then `per-turn-control` for `per_turn_effort`, then
 /// `mid-conversation-tool-changes` for `mid_conv_tool_change`, then
 /// `tool-provenance-2026-10-26` and the invariant tail.
@@ -315,19 +315,19 @@ pub fn claude_oauth_request_max_tokens(model: &str) -> Option<u32> {
 /// Observed Claude Code second system block (gateway identity).
 pub const CLAUDE_OAUTH_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 
-/// Claude Code 2.1.336 Messages `User-Agent` (edge costume, not token exchange).
-pub const CLAUDE_OAUTH_MESSAGES_USER_AGENT: &str = "claude-cli/2.1.336 (external, cli)";
+/// Claude Code 2.1.341 Messages `User-Agent` (edge costume, not token exchange).
+pub const CLAUDE_OAUTH_MESSAGES_USER_AGENT: &str = "claude-cli/2.1.341 (external, cli)";
 /// Stainless `x-stainless-lang` observed on Claude Code 2.1.270 Messages.
 pub const CLAUDE_OAUTH_STAINLESS_LANG: &str = "js";
-/// Stainless package version observed on Claude Code 2.1.336 Messages.
+/// Stainless package version observed on Claude Code 2.1.341 Messages.
 pub const CLAUDE_OAUTH_STAINLESS_PACKAGE_VERSION: &str = "0.128.0";
 /// Stainless runtime observed on Claude Code 2.1.270 Messages.
 pub const CLAUDE_OAUTH_STAINLESS_RUNTIME: &str = "node";
-/// Stainless runtime version observed on Claude Code 2.1.336 Messages.
+/// Stainless runtime version observed on Claude Code 2.1.341 Messages.
 pub const CLAUDE_OAUTH_STAINLESS_RUNTIME_VERSION: &str = "v26.12.1";
 /// Stainless retry count observed on a first Claude Code Messages attempt.
 pub const CLAUDE_OAUTH_STAINLESS_RETRY_COUNT: &str = "0";
-/// Stainless timeout seconds observed on Claude Code 2.1.336 Messages.
+/// Stainless timeout seconds observed on Claude Code 2.1.341 Messages.
 pub const CLAUDE_OAUTH_STAINLESS_TIMEOUT: &str = "600";
 
 /// Stainless arch label matching the official CLI (`x64` / `arm64`).

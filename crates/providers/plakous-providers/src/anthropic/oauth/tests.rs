@@ -121,11 +121,11 @@ fn compatibility_envelope_is_pinned_to_claude_code_messages_costume() {
     assert_eq!(CLAUDE_OAUTH_STAINLESS_PACKAGE_VERSION, "0.128.0");
     assert_eq!(
         CLAUDE_OAUTH_MESSAGES_USER_AGENT,
-        "claude-cli/2.1.336 (external, cli)"
+        "claude-cli/2.1.341 (external, cli)"
     );
     assert_eq!(
         crate::anthropic::cch::CLAUDE_OAUTH_BILLING_HEADER,
-        "x-anthropic-billing-header: cc_version=2.1.336.dd5; cc_entrypoint=cli; cch=00000;"
+        "x-anthropic-billing-header: cc_version=2.1.341.f6f; cc_entrypoint=cli; cch=00000;"
     );
     assert_eq!(
         CLAUDE_OAUTH_IDENTITY,
