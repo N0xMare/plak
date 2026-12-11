@@ -33,7 +33,7 @@ pub(in crate::xai) const SUPERGROK_MODELS_PATH: &str = "/v1/models";
 /// Exact SuperGrok Responses resource path.
 pub const SUPERGROK_RESPONSES_PATH: &str = "/v1/responses";
 /// Reviewed native reference version sent in subscription request headers.
-pub const SUPERGROK_REFERENCE_CLIENT_VERSION: &str = "1.0.100";
+pub const SUPERGROK_REFERENCE_CLIENT_VERSION: &str = "1.0.106";
 /// Stable request/adapter revision retained by admission and recovery facts.
 pub const XAI_RESPONSES_ADAPTER_REVISION: &str =
     supergrok_tool_image_adapter_revision(SUPERGROK_ALLOW_TOOL_RESULT_IMAGES);

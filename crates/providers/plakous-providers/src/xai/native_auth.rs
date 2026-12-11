@@ -420,7 +420,7 @@ const HEADER_GROK_CONV_ID: HeaderName = HeaderName::from_static("x-grok-conv-id"
 const HEADER_X_USER_ID: HeaderName = HeaderName::from_static("x-userid");
 const XAI_TOKEN_AUTH_VALUE: &str = "xai-grok-cli";
 const AUTHENTICATE_RESPONSE_VALUE: &str = "authenticate-response";
-// A local mock capture of Grok Build 1.0.100 (a43f92cc35ed) confirms
+// A local mock capture of Grok Build 1.0.106 (f5c6f2a85b5a) confirms
 // this version-gate header on the subscription Responses request.
 // Product identity stays separate: Plakous does not claim grok-shell.
 const SUPERGROK_CLIENT_COMPATIBILITY_VERSION: &str = crate::xai::SUPERGROK_REFERENCE_CLIENT_VERSION;
