@@ -465,7 +465,13 @@ fn start_managed_edge_daemon(
     home: &RunnerHome,
     daemon: &std::process::Command,
 ) -> std::io::Result<()> {
-    let mut child = managed_edge_command(home, daemon).spawn()?;
+    let mut manager = managed_edge_command(home, daemon);
+    let mut child = manager.spawn().inspect_err(|error| {
+        eprintln!(
+            "runner edge: failed to spawn user service manager {}: {error}",
+            manager.as_std().get_program().to_string_lossy()
+        );
+    })?;
     tokio::spawn(async move {
         match tokio::time::timeout(START_WAIT, child.wait()).await {
             Ok(Ok(status)) if status.success() => {}
@@ -480,6 +486,35 @@ fn start_managed_edge_daemon(
     Ok(())
 }
 
+/// System locations for `systemd-run` across FHS Linux and NixOS.
+const SYSTEMD_RUN_CANDIDATES: &[&str] = &[
+    "/usr/bin/systemd-run",
+    "/run/current-system/sw/bin/systemd-run",
+    "/bin/systemd-run",
+];
+
+fn systemd_run_program() -> PathBuf {
+    let candidates: Vec<&Path> = SYSTEMD_RUN_CANDIDATES.iter().map(Path::new).collect();
+    resolve_systemd_run_in(&candidates, std::env::var_os("PATH").as_deref())
+}
+
+fn resolve_systemd_run_in(candidates: &[&Path], path: Option<&std::ffi::OsStr>) -> PathBuf {
+    for candidate in candidates {
+        if candidate.is_file() {
+            return (*candidate).to_path_buf();
+        }
+    }
+    if let Some(path) = path {
+        for dir in std::env::split_paths(path) {
+            let candidate = dir.join("systemd-run");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    PathBuf::from("/usr/bin/systemd-run")
+}
+
 fn managed_edge_command(
     home: &RunnerHome,
     daemon: &std::process::Command,
@@ -489,7 +524,7 @@ fn managed_edge_command(
     let unit = format!("plak-edge-runner-{}", crate::edge::hex_digest(&hash[..16]));
     // A separate transient service, not a process group in the uplink unit.
     // An unavailable manager is not permission to start in the uplink cgroup.
-    let mut manager = tokio::process::Command::new("/usr/bin/systemd-run");
+    let mut manager = tokio::process::Command::new(systemd_run_program());
     manager.env_clear();
     #[cfg(not(target_os = "macos"))]
     manager.envs(crate::environment::user_manager_environment());

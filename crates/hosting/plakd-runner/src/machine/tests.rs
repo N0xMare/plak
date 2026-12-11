@@ -39,6 +39,41 @@ fn managed_edge_daemon_is_a_separate_user_service_with_a_clean_environment() {
     );
 }
 
+#[test]
+fn systemd_run_resolution_prefers_system_locations_including_nixos_then_path() {
+    let root = tempfile::tempdir().unwrap();
+    let fhs = root.path().join("usr/bin/systemd-run");
+    let nixos = root.path().join("run/current-system/sw/bin/systemd-run");
+    let extra_dir = root.path().join("custom/bin");
+    let extra = extra_dir.join("systemd-run");
+    std::fs::create_dir_all(nixos.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&extra_dir).unwrap();
+    std::fs::write(&nixos, "#!/bin/sh\n").unwrap();
+    std::fs::write(&extra, "#!/bin/sh\n").unwrap();
+
+    // On NixOS (no /usr/bin/systemd-run), picks /run/current-system/sw/bin/systemd-run
+    // ahead of PATH entries.
+    assert_eq!(
+        resolve_systemd_run_in(&[&fhs, &nixos], Some(extra_dir.as_os_str())),
+        nixos
+    );
+
+    // When no standard system location exists, falls back to PATH.
+    std::fs::remove_file(&nixos).unwrap();
+    assert_eq!(
+        resolve_systemd_run_in(&[&fhs, &nixos], Some(extra_dir.as_os_str())),
+        extra
+    );
+
+    // When /usr/bin/systemd-run exists, it wins first.
+    std::fs::create_dir_all(fhs.parent().unwrap()).unwrap();
+    std::fs::write(&fhs, "#!/bin/sh\n").unwrap();
+    assert_eq!(
+        resolve_systemd_run_in(&[&fhs, &nixos], Some(extra_dir.as_os_str())),
+        fhs
+    );
+}
+
 /// A stand-in login shell: `body` is its whole script, whatever arguments
 /// it is given.
 fn shell(root: &Path, name: &str, body: &str) -> String {
