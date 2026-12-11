@@ -238,7 +238,10 @@ literal address on each hop, redirects included, and the outbound refuses
 names that resolve to non-public addresses: Cloudflare's Fetch, and the
 self-hosted host's `internet` service, which allows `public` only
 (`deploy/cloudflare/host/local/plak-local.capnp`). That outbound reaches no
-service binding and never carries the gateway key.
+service binding and never carries the gateway key. The Cloudflare deployment
+sets `global_fetch_strictly_public`, so a URL on the deployment's own zone
+enters through Cloudflare's front door under the zone's Access and security
+settings; without it Fetch would reach that zone's origin behind them.
 
 ### 2.9 Runners
 

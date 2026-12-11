@@ -165,6 +165,10 @@ def render(values: dict[str, str], bundle: Path) -> str:
         f"name = {quote(production['NAME'])}",
         f"main = {quote(str(bundle / 'worker.mjs'))}",
         f'compatibility_date = "{COMPATIBILITY_DATE}"',
+        # `fetch_url` takes its destination from model input: a same-zone URL
+        # must enter through Cloudflare's front door, never reach the zone's
+        # origin behind its Access and security settings (spec 04 section 2.8).
+        'compatibility_flags = ["global_fetch_strictly_public"]',
     ]
     lines += block(production, "")
     preview = settings(values, "preview")
