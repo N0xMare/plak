@@ -66,7 +66,7 @@ use crate::openai::{
     ConfigError, CredentialReference, EndpointOrigin, OPENAI_PLATFORM_ORIGIN, OpenAiKeySource,
     OpenAiPlatformRouteConfig, OpenAiTarget, PlatformStoragePolicy,
     manifest::OPENAI_GPT_6_PLATFORM_PROFILE_ID, manifest::OPENAI_GPT_56_PLATFORM_PROFILE_ID,
-    manifest::OPENAI_GPT_62_PLATFORM_PROFILE_ID,
+    manifest::OPENAI_GPT_62_PLATFORM_PROFILE_ID, manifest::OPENAI_GPT_63_PLATFORM_PROFILE_ID,
 };
 
 const DEFAULT_OPENAI_OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
@@ -210,6 +210,8 @@ pub enum StandardOpenAiHttpBuildError {
 /// Closed literal model selection admitted by the reviewed Platform table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenAiPlatformModelFacts {
+    /// `gpt-6.3-astra`.
+    Gpt63Astra,
     /// `gpt-6.2-sol`.
     Gpt62Sol,
     /// `gpt-6.2-astra`.
@@ -228,7 +230,8 @@ pub enum OpenAiPlatformModelFacts {
 
 impl OpenAiPlatformModelFacts {
     /// Every model the reviewed Platform table admits, in listing order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::Gpt63Astra,
         Self::Gpt62Sol,
         Self::Gpt62Astra,
         Self::Gpt6Luna,
@@ -263,6 +266,7 @@ impl OpenAiPlatformModelFacts {
     #[must_use]
     pub const fn profile_id(self) -> &'static str {
         match self {
+            Self::Gpt63Astra => OPENAI_GPT_63_PLATFORM_PROFILE_ID,
             Self::Gpt62Sol | Self::Gpt62Astra => OPENAI_GPT_62_PLATFORM_PROFILE_ID,
             Self::Gpt6Sol | Self::Gpt6Luna => OPENAI_GPT_6_PLATFORM_PROFILE_ID,
             Self::Gpt56Sol | Self::Gpt56Terra | Self::Gpt56Luna => {
@@ -275,6 +279,7 @@ impl OpenAiPlatformModelFacts {
     #[must_use]
     pub const fn model_id(self) -> &'static str {
         match self {
+            Self::Gpt63Astra => "gpt-6.3-astra",
             Self::Gpt62Sol => "gpt-6.2-sol",
             Self::Gpt62Astra => "gpt-6.2-astra",
             Self::Gpt6Sol => "gpt-6-sol",
@@ -289,6 +294,7 @@ impl OpenAiPlatformModelFacts {
         let model = ModelId::new(self.model_id())
             .unwrap_or_else(|error| unreachable!("static model ID is valid: {error}"));
         let family_id = match self {
+            Self::Gpt63Astra => "gpt-6.3",
             Self::Gpt62Sol | Self::Gpt62Astra => "gpt-6.2",
             Self::Gpt6Sol | Self::Gpt6Luna => "gpt-6",
             Self::Gpt56Sol | Self::Gpt56Terra | Self::Gpt56Luna => "gpt-5.6",

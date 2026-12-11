@@ -19,6 +19,9 @@ pub(in crate::openai) const OPENAI_GPT_6_PLATFORM_PROFILE_ID: &str =
 /// Reviewed GPT-6.2 Sol/Astra Responses profile.
 pub(in crate::openai) const OPENAI_GPT_62_PLATFORM_PROFILE_ID: &str =
     "openai.platform.gpt-6.2.2026-11-17.r1";
+/// Reviewed GPT-6.3 Astra Responses profile.
+pub(in crate::openai) const OPENAI_GPT_63_PLATFORM_PROFILE_ID: &str =
+    "openai.platform.gpt-6.3.2026-12-11.r1";
 /// UTC second at which the official model documentation was reviewed.
 pub(in crate::openai) const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEWED_AT_UNIX_SECONDS: u64 =
     1_794_873_600;
@@ -31,6 +34,9 @@ pub const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS: u64 =
 const GPT_56_FAMILY_ID: &str = "gpt-5.6";
 const GPT_6_FAMILY_ID: &str = "gpt-6";
 const GPT_62_FAMILY_ID: &str = "gpt-6.2";
+const GPT_63_FAMILY_ID: &str = "gpt-6.3";
+/// UTC second of the GPT-6.3 Astra model-page review (2026-12-11).
+const GPT_63_FACTS_REVIEWED_AT_UNIX_SECONDS: u64 = 1_796_947_200;
 /// Reviewed maximum output tokens for every Platform row.
 pub(in crate::openai) const OPENAI_PLATFORM_MAX_OUTPUT_TOKENS: u32 = 128_000;
 
@@ -41,13 +47,19 @@ pub(in crate::openai) const OPENAI_PLATFORM_MAX_OUTPUT_TOKENS: u32 = 128_000;
 //   /api/docs/models/gpt-6-{sol,luna} pages
 // - https://developers.openai.com/api/docs/models/gpt-6.2-sol
 // - https://developers.openai.com/api/docs/models/gpt-6.2-astra
+// - https://developers.openai.com/api/docs/models/gpt-6.3-astra (2026-12-11)
 // - https://developers.openai.com/api/docs/guides/reasoning
 // - https://developers.openai.com/api/docs/guides/conversation-state
 // - https://platform.openai.com/docs/models/default-usage-policies-by-endpoint
 //
 // Portable ReasoningEffort includes Ultra for subscription/Codex routes. The
 // Platform rows admit only the current documented named GPT-5.6 efforts.
-const REVIEWED_ROWS: [ReviewedPlatformRow; 7] = [
+const REVIEWED_ROWS: [ReviewedPlatformRow; 8] = [
+    ReviewedPlatformRow::new(
+        "gpt-6.3-astra",
+        GPT_63_FAMILY_ID,
+        OPENAI_GPT_63_PLATFORM_PROFILE_ID,
+    ),
     ReviewedPlatformRow::new(
         "gpt-6.2-sol",
         GPT_62_FAMILY_ID,
@@ -108,6 +120,7 @@ impl ReviewedPlatformRow {
     fn facts_reviewed_at(self) -> u64 {
         // A new row's review does not change the provenance of unchanged rows.
         match self.family {
+            GPT_63_FAMILY_ID => GPT_63_FACTS_REVIEWED_AT_UNIX_SECONDS,
             GPT_62_FAMILY_ID => OPENAI_PLATFORM_MODEL_MANIFEST_REVIEWED_AT_UNIX_SECONDS,
             _ => 1_794_700_800,
         }

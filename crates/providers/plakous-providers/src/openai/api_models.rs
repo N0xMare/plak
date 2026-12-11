@@ -50,6 +50,7 @@ const EFFORT_LADDER: &[(&str, ReasoningEffort)] = &[
 ];
 /// Closed profiles [`crate::openai::OpenAiPlatformModelFacts`] already drives.
 const REVIEWED_PROFILES: &[&str] = &[
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
     "gpt-6-luna",
