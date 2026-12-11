@@ -156,9 +156,16 @@ pub(crate) fn topology_tool(definition: &ToolDefinition, port: &TopologyPort) ->
     .replay_safe()
 }
 
+#[cfg(feature = "runner-fixture")]
+mod fixture;
+
+#[cfg(feature = "runner-fixture")]
+pub(crate) use fixture::registrations;
+
 /// The `code_js` and `code_py` registrations over `nested`, under the
 /// hosted registry identity sessions already recorded, with each nested
 /// call admitted under the line's `policy`.
+#[cfg(not(feature = "runner-fixture"))]
 pub(crate) fn registrations(
     journal: &CellJournal,
     clock: &Arc<dyn plakous::model::Clock>,

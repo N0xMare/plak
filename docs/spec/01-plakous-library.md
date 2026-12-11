@@ -5476,7 +5476,10 @@ their own session with no window. A cell that waits on nested calls MUST be
 stored before any of those calls is sent; each call MUST be marked sent
 before it is sent, and its answer is stored as it arrives. A nested call
 still running when a window ends stays in memory and the cell is reported
-running; the next `wait` awaits the same call.
+running; a later `wait` in the same activation awaits the same call. An
+activation that ends meanwhile, as a hosted line's does once its turn
+settles, loses the call, and the next `wait` treats it as sent and
+unanswered.
 
 Each nested call is admitted as a direct call of the nested tool would be:
 its input is validated against the tool's definition and the session's

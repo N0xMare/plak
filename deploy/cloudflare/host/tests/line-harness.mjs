@@ -51,6 +51,11 @@ export class TestLine extends Line {
         this.ctx.storage.sql.exec("INSERT INTO line_code_cells VALUES('orphan', 0, x'00')");
     }
 
+    /** Whether this object holds an admitted activation. */
+    testActive() {
+        return this[lineHooks.held]() !== undefined;
+    }
+
     /** Evicts the object as the platform would; the next call recreates it. */
     testEvict() {
         this.ctx.abort("line test eviction");
@@ -119,6 +124,8 @@ const SETTINGS = {
         compat: template("openai-compat", "local-model"),
         // `LINE_TOOLS` gives this template the lebop MCP server and Code Mode.
         codemode: template("openrouter", "vendor/model-v1"),
+        // Code Mode across activations, with room for the cells' results.
+        cells: template("openrouter", "vendor/model-wide"),
         // The fixture's wide-window model, so Amp tool results are not withheld.
         amp: template("openrouter", "vendor/model-wide"),
         // Each route with every optional tool native `plakd` served on it.
@@ -190,7 +197,19 @@ export class TreeDriver extends DurableObject {
     }
 
     deliverFacts(stream, batch, ack) {
-        return JSON.stringify(this.deliver(stream, JSON.parse(batch), ack));
+        const parsed = JSON.parse(batch);
+        // A held topology call is not applied; the line retries it later.
+        if (this.holdTopology && parsed.some(envelope => envelope.body?.kind === "topology")) {
+            this.heldTopology = (this.heldTopology ?? 0) + 1;
+            return { kind: "retry_later" };
+        }
+        return JSON.stringify(this.deliver(stream, parsed, ack));
+    }
+
+    /** Holds every topology call a line delivers until released. */
+    testHoldTopology(hold) {
+        this.holdTopology = hold;
+        return this.heldTopology ?? 0;
     }
 
     // The Line's committed facts, applied once per sequence with a stored receipt.
@@ -209,8 +228,12 @@ export class TreeDriver extends DurableObject {
                 replies.push({ kind: "gap", body: { expected: last + 1 } });
                 continue;
             }
+            // A topology call is answered with the agents it may see.
+            const body = envelope.body?.kind === "topology"
+                ? { kind: "completed", result: { agents: [{ agent_id: "root" }], call: envelope.body.call } }
+                : null;
             const receipt = { proto: envelope.proto, admitted_revision: 1, stream, seq: envelope.seq,
-                msg_id: envelope.msg_id, settlement: { kind: "applied", body: null } };
+                msg_id: envelope.msg_id, settlement: { kind: "applied", body } };
             this.ctx.storage.transactionSync(() => {
                 sql.exec("INSERT INTO facts VALUES(?,?,?)", stream.src, envelope.seq, JSON.stringify(envelope.body));
                 sql.exec("INSERT INTO receipts VALUES(?,?,?)", stream.src, envelope.seq, JSON.stringify(receipt));
@@ -762,6 +785,138 @@ export const codemode_mcp = {
         check(final.invalid === 0 && final.dispatches === 2 * turns, "two model rounds per turn", final);
         console.log("line code mode and mcp passed: " + JSON.stringify({
             turns, js: { parts: js.parts, bytes: js.bytes }, py: { parts: py.parts, bytes: py.bytes }, rpcs }));
+    },
+};
+
+// Code Mode cells across activations, over the test build's `exec_js` and
+// `wait_js` (`runner-fixture`), which take a yield window. A cell outlives
+// the call that started it and the line's reset; a nested topology call
+// sent before a reset is sent again under its own id after it and the tree
+// runs it once; a nested MCP call in flight when the line releases its
+// activation is not kept, so its cell is told the outcome is unknown; and a
+// fenced child's tier denies it the cell tool.
+export const codemode_cells = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const lebop = async (path, init) => (await env.LEBOP.fetch("https://lebop.example" + path, init)).json();
+        // A Code Mode line granted `list_agents`, one per part.
+        const open = async (label, tier = null) => {
+            const operation = `tree:t1:${label}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            const stub = () => env.LINE.getByName(key);
+            const created = create(id, operation, null, "cells");
+            if (tier) {
+                created.node.agent_id = "child";
+                created.node.parent_agent_id = "root";
+                created.node.depth = 1;
+                created.node.tier = tier;
+            }
+            created.tools = [{ name: "list_agents", description: "Lists the tree's agents.",
+                schema: { $schema: "https://json-schema.org/draft/2020-12/schema", type: "object",
+                    properties: {}, required: [], additionalProperties: false } }];
+            check(applied(await tree.send(key, "create", {}, created))?.line === id, label + " create");
+            await waitFor(label + " created", async () => {
+                try { return (await stub().testState()).state.created; } catch { return false; }
+            });
+            const stored = async () => {
+                try { return (await stub().testCells()).map(row => row.call); } catch { return null; }
+            };
+            const turn = async (command, tool, input) => {
+                // A send racing a reset is delivered again under its sequence.
+                const { seq } = await tree.send(key, command, { attempt: ATTEMPT },
+                    submit(id, "cmd-" + command, `call:${tool} ` + JSON.stringify(input)));
+                const reply = await waitFor(command + " sent", async () => {
+                    const sent = await tree.resend(key, seq);
+                    return sent.delivery && sent;
+                });
+                check(applied(reply) === "accepted", command, reply);
+            };
+            return { stub, stored, turn };
+        };
+        const settled = async command => {
+            const [terminal] = await waitFor(command + " terminal", async () => {
+                const found = terminals(await tree.facts(), "cmd-" + command);
+                return found.length > 0 && found;
+            }, 30_000);
+            return terminal;
+        };
+        const finished = async command => {
+            const terminal = await settled(command);
+            check(JSON.stringify(terminal.outcome).includes("completed"), command + " completed", terminal);
+            return (await counts()).toolResults.at(-1);
+        };
+
+        // The cell sends a topology call the tree holds, and the line resets.
+        const topoLine = await open("cells-topo");
+        check(await tree.testHoldTopology(true) === 0, "nothing held yet");
+        await topoLine.turn("topo", "exec_js", { yield_ms: 20_000, code: [
+            "const agents = await tools.list_agents({});",
+            "text(`agents ${JSON.stringify(agents)}`);",
+        ].join("\n") });
+        await waitFor("topology call held", async () => await tree.testHoldTopology(true) > 0);
+        const [cell] = (await topoLine.stored()).filter(call => call.startsWith("cell:"))
+            .map(call => call.slice(5));
+        check(cell !== undefined, "suspended cell stored", await topoLine.stored());
+        try { await topoLine.stub().testEvict(); } catch { /* The eviction ends this call. */ }
+        // The next activation keeps the session's rows.
+        const kept = await waitFor("readmitted", topoLine.stored);
+        check(kept.includes("cell:" + cell) && kept.some(call => call.startsWith("sent:" + cell + ":")),
+            "cell survives the reset", kept);
+        const held = await tree.testHoldTopology(false);
+        const topo = await settled("topo");
+        // The restored cell sends its call again under the same id; the line
+        // answers it with the reply the tree recorded once.
+        await topoLine.turn("topo_wait", "wait_js", { cell_id: cell, yield_ms: 20_000 });
+        const resumed = await finished("topo_wait");
+        const ran = (await tree.facts()).filter(body => body.kind === "topology");
+        check(ran.length === 1 && ran[0].tool?.name === "list_agents", "the tree ran the call once", ran);
+        check(resumed.includes(`agents {"agents":[{"agent_id":"root"}],"call":"${ran[0].call}"}`),
+            "the restored cell got the recorded reply", resumed);
+        check(JSON.stringify(await topoLine.stored()) === JSON.stringify(["index"]),
+            "finished cell left storage", await topoLine.stored());
+
+        // An MCP call is in flight when the `exec` window ends; the cell is
+        // kept and the turn settles.
+        const heldLine = await open("cells-held");
+        await heldLine.turn("held", "exec_js", { yield_ms: 300, code: [
+            "const found = await tools.mcp__lebop__search({ q: \"hold-cell\" });",
+            "text(`held ${found.hits.join(\",\")}`);",
+        ].join("\n") });
+        const running = await finished("held");
+        const [heldCell] = (await heldLine.stored()).filter(call => call.startsWith("cell:"))
+            .map(call => call.slice(5));
+        check(running.includes("Script running with cell ID " + heldCell), "the window ended", running);
+        check((await lebop("/fixture/state")).held === 1, "the mcp call is in flight");
+        // The settled line releases its activation, and the flight with it.
+        await waitFor("activation released", async () => !(await heldLine.stub().testActive()));
+        await heldLine.turn("held_wait", "wait_js", { cell_id: heldCell, yield_ms: 5_000 });
+        const after = await finished("held_wait");
+        check(after.includes("the outcome of this mcp__lebop__search call is unknown")
+            && after.includes("lost when the session restarted"), "the flight was not kept", after);
+        check((await lebop("/fixture/release", { method: "POST" })).released === 1, "release the stale call");
+        const calls = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
+        check(calls.length === 1, "the mcp call was sent once", calls);
+        check(JSON.stringify(await heldLine.stored()) === JSON.stringify(["index"]), "lost cell left storage",
+            await heldLine.stored());
+
+        // A fenced child's tier denies the cell tool itself, as it denies
+        // `code_js` and `code_py`: no cell runs and nothing reaches the
+        // server. Its nested calls would be fenced too, under the same policy.
+        const fenced = await open("cells-fenced", "read_only");
+        await fenced.turn("fenced", "exec_js", { yield_ms: 20_000,
+            code: "await tools.mcp__lebop__search({ q: \"fenced\" }); text(\"allowed\");" });
+        const refused = await finished("fenced");
+        check(refused.includes("occupancy fence denies") && !refused.includes("allowed"),
+            "the fence denies the cell", refused);
+        check(JSON.stringify(await fenced.stored()) === "[]", "no cell was opened", await fenced.stored());
+        const afterFence = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
+        check(afterFence.length === 1, "the fenced child sent nothing", afterFence);
+        console.log("line code mode cells passed: " + JSON.stringify({
+            cell, held, topo: topo.outcome, resumed, heldCell, after, refused }));
     },
 };
 

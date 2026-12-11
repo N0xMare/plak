@@ -57,11 +57,21 @@ rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:e2e"
 
 # The Line's coding tools against a fake runner through the real relay object,
-# with connection cuts and object resets. The fixture build adds only the
-# fake runner's carrier end; it generates this run's endpoint keys.
+# with connection cuts and object resets. The fixture build adds the fake
+# runner's carrier end and, in place of `code_js` and `code_py`, Code Mode's
+# windowed `exec_js` and `wait_js`; it generates this run's endpoint keys.
 runner=$(mktemp -d)
 trap 'rm -rf -- "$bundle" "$line" "$runner"' EXIT
 PLAK_CLOUDFLARE_FEATURES=runner-fixture sh "$host/build.sh" "$runner"
+# Code Mode cells across a line reset and a released activation.
+cells=$(mktemp -d)
+trap 'rm -rf -- "$bundle" "$line" "$runner" "$cells"' EXIT
+cp "$runner"/*.mjs "$runner"/*.js "$runner"/*.wasm "$cells/"
+mkdir -p "$cells/src" "$cells/durable"
+cp "$runner"/src/*.mjs "$cells/src/"
+cp "$host/tests/line.capnp" "$host/tests/line-harness.mjs" "$host/tests/line-gateway.mjs" \
+    "$host/tests/lebop-mcp.mjs" "$cells/"
+workerd test --verbose -d "disk=$cells/durable" "$cells/line.capnp" "config:host:codemode_cells"
 mkdir -p "$runner/durable"
 cp "$host/tests/runner.capnp" "$host/tests/runner-harness.mjs" "$host/tests/line-harness.mjs" \
     "$host/tests/line-gateway.mjs" "$host/tests/keys.capnp" "$host/tests/runner-keys.mjs" \

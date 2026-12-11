@@ -25,7 +25,13 @@ async function call(params) {
             isError: true };
     }
     const q = String(params?.arguments?.q ?? "");
-    if (q.startsWith("hold")) await new Promise(resolve => held.push(resolve));
+    // A held call keeps a timer armed, so workerd does not cancel it as hung
+    // while no other request reaches this server.
+    if (q.startsWith("hold")) {
+        const alive = setInterval(() => {}, 1000);
+        await new Promise(resolve => held.push(resolve));
+        clearInterval(alive);
+    }
     return { content: [{ type: "text", text: JSON.stringify({ hits: [q + "-a", q + "-b"] }) }] };
 }
 
