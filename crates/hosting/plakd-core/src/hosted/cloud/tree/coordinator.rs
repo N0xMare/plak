@@ -215,7 +215,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             TreeRequest::SeedRefused {
                 line: refusing_line,
-                ..
+                reason,
             } => {
                 if line != refusing_line {
                     return refusal(
@@ -223,11 +223,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         "seed refusal names another line",
                     );
                 }
-                self.refuse_seed(tx, tree, &line, &frame.msg_id, now)
+                self.refuse_seed(tx, tree, &line, &reason, &frame.msg_id, now)
             }
             TreeRequest::LineRefused {
                 line: refusing_line,
-                ..
+                reason,
             } => {
                 if line != refusing_line {
                     return refusal(
@@ -235,7 +235,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         "line refusal names another line",
                     );
                 }
-                self.refuse_line(tx, tree, &line, &frame.msg_id, now)
+                self.refuse_line(tx, tree, &line, &reason, &frame.msg_id, now)
             }
             TreeRequest::LineRecovered {
                 line: recovered_line,

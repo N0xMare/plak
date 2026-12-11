@@ -1197,3 +1197,50 @@ export const e2e = {
         await forkScenario(home);
     },
 };
+
+// A root line whose configure is refused: the prompt ends in a failed turn
+// that names the refusal, the session goes idle, and it can be deleted.
+export const refused = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const settings = { ...SETTINGS,
+            profiles: { ...SETTINGS.profiles, broken: { root: "badxai", working_set: [] } },
+            templates: { ...SETTINGS.templates, badxai: { ...template("Unreviewed xAI model", []),
+                account: "xai-api", model: "grok-not-reviewed" } } };
+        const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(settings)).body);
+        check(put.status === 204, "settings pushed", put.status);
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(), profile: "broken",
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created", created);
+        client.req(2, { op: "attach", node: created.node });
+        const attachment = (await client.read(frame => frame.id === 2, "attach")).outcome.ok.attachment;
+        client.req(3, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+            intent: { kind: "prompt", body: { text: "hello refused", images: [] } } });
+        check((await client.read(frame => frame.id === 3, "prompt receipt")).outcome.ok?.answer === "accepted",
+            "prompt accepted");
+        const reason = "prompt was not admitted: model is not a reviewed xAI API model";
+        const failed = await client.read(frame => rowsOf(frame).some(item => item.row?.text === reason),
+            "the refusal in the transcript", 60_000);
+        const row = rowsOf(failed).find(item => item.row?.text === reason).row;
+        check(row.kind === "notice" && row.tone === "error" && row.scope === "turn"
+            && row.remedy?.code === "recover_session", "the refused turn's error row", row);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "refused turn idle");
+        let deleted;
+        for (const end = Date.now() + 30_000; ; await sleep(250)) {
+            client.req(4, { op: "delete_session", session: created.session });
+            deleted = (await client.read(frame => frame.id === 4, "delete receipt")).outcome;
+            if (deleted.ok || Date.now() > end) break;
+        }
+        check(deleted.ok?.answer === "deleted", "the refused session is deleted", deleted);
+        client.socket.close(1000);
+        console.log("e2e: a refused root line failed its turn visibly and its session was deleted");
+    },
+};

@@ -247,12 +247,17 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
             .map_err(tree_error)
     }
 
+    /// Rejects a root command the line can no longer start. A command the
+    /// line already acknowledged keeps that receipt.
     pub(crate) fn reject_unready_root(
         &self,
         command: &str,
         receipt_id: &str,
     ) -> std::result::Result<(), TreeStoreError> {
         let session = self.root_session_id()?;
+        if effects::receipted(&self.sql, &self.tree.tree_id, command).map_err(tree_error)? {
+            return Ok(());
+        }
         let effect = self.command_effect(command, Some(&session))?;
         self.acknowledge_effect(&effect, receipt_id, EffectOutcome::Rejected)?;
         Ok(())

@@ -58,6 +58,18 @@ pub fn line_object(line: &NodeLineId) -> String {
     format!("line:{}", line.as_str())
 }
 
+/// Whether the command's delivery receipt is bound.
+pub(super) fn receipted(db: &impl Sql, tree: &str, command_id: &str) -> Result<bool> {
+    Ok(db
+        .one(
+            "SELECT 1 FROM identity_bindings WHERE identity=?1 AND kind='delivery' AND owner_session_id=?2",
+            params![format!("plak:effect-receipt:{command_id}"), tree],
+            |row| row.get::<i64>(0),
+        )
+        .optional()?
+        .is_some())
+}
+
 pub(super) fn receipt(
     db: &impl Sql,
     tree: &str,

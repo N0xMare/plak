@@ -55,6 +55,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:e
 cp "$host/tests/e2e.capnp" "$host/tests/e2e.mjs" "$host/tests/e2e-gateway.mjs" "$line/"
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:e2e"
+# A root line whose configure is refused fails its prompt visibly and deletes.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:refused"
 
 # The Line's coding tools against a fake runner through the real relay object,
 # with connection cuts and object resets. The fixture build adds the fake

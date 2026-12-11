@@ -703,7 +703,12 @@ without recording it is retried with exponential backoff, or after the
 session is released and reopened when the driver shut down, and is
 re-issued under the same command id. After a bounded number of consecutive
 refused starts without a retry hint, the line settles `refused` and reports
-`TreeRequest::LineRefused`; the tree holds the node for recovery. A transient
+`TreeRequest::LineRefused` with its reason; the tree holds the node for
+recovery. For a root, the tree withdraws every root command the line had
+not settled, keeping a receipt the line already gave, and posts one error
+row naming the reason with the recover remedy; no feed fact is fabricated.
+The session is then idle and deletable, and the root takes no command until
+the operator's recover reopens its line. A transient
 configure failure (settings read, gateway custody, discovery) backs off
 without counting toward that bound; a deterministic configure refusal
 refuses the line at once. A reset after dispatch reopens the session, which

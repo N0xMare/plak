@@ -228,6 +228,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
     let tree = reopen(dir, 10);
     create(&tree, None);
     drain(&tree, dir, 10);
+    drop(tree);
     let tree = reopen(dir, 20);
     let receipt = tool(&tree, 1, "spawn", spawn());
     assert!(
@@ -519,6 +520,7 @@ fn conflicting_resubmit_does_not_disable_root_line() {
     drain(&tree, dir, 10);
     send(&tree, "home", 2, root_submission("original", "first"), 11);
     drain(&tree, dir, 11);
+    drop(tree);
     let tree = reopen(dir, 20);
     assert!(matches!(
         send(&tree, "home", 3, root_submission("original", "different"), 21).settlement,
@@ -809,6 +811,7 @@ fn seed_refusal_replays_after_the_create_reservation_and_tree_reset() {
         line,
         reason: "source head is not exportable".to_owned(),
     };
+    drop(tree);
     let tree = reopen(dir, 20);
     assert!(!tree.has_line(&src).unwrap());
     assert_eq!(tree.alarm(20).unwrap(), []);
@@ -861,6 +864,7 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
         })).unwrap(),
         vec![],
     );
+    drop(tree);
     let tree = reopen(dir, 20);
     let fact = TreeRequest::Facts(LineFacts {
         records: vec![created],
@@ -894,6 +898,7 @@ fn interrupt_and_close_before_genesis_never_start_the_child() {
     create(&tree, None);
     drain(&tree, dir, 10);
     tool(&tree, 1, "spawn", spawn());
+    drop(tree);
     let tree = reopen(dir, 20);
     tool(&tree, 2, "interrupt", TopologyTool::InterruptAgent(scope()));
     assert_eq!(
@@ -2423,6 +2428,63 @@ fn a_recovered_root_line_takes_submissions_again() {
     assert_eq!(
         send(&tree, "home", 3, root_submission("second", "go"), 24).settlement,
         Settlement::Applied(json!("second"))
+    );
+}
+
+#[test]
+fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
+    use crate::orchestration::protocol::NodeStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    send(&tree, "home", 2, root_submission("first", "go"), 11);
+    // The line accepted the turn before its configure was refused.
+    drain(&tree, dir, 11);
+    assert!(
+        !tree.close_for_delete(12).unwrap(),
+        "the accepted turn is open"
+    );
+    let line = line_for_node(ID, ID).unwrap();
+    let refuse = |tree: &TreeCoordinator<NativeDatabase>, now| {
+        send(
+            tree,
+            &line_object(&line),
+            1,
+            TreeRequest::LineRefused {
+                line: line.clone(),
+                reason: "model is not a reviewed xAI API model".to_owned(),
+            },
+            now,
+        )
+        .settlement
+    };
+    let refused = refuse(&tree, 20);
+    assert!(
+        matches!(&refused, Settlement::Applied(body) if body["kind"] != "refused"),
+        "{refused:?}"
+    );
+    assert_eq!(status(&tree, ID), NodeStatus::RecoveryRequired);
+    // The line resends the same message when its reply was lost, also to a
+    // reopened tree: the recorded settlement answers it and posts nothing.
+    drop(tree);
+    let tree = reopen(dir, 20);
+    assert_eq!(refuse(&tree, 20), refused);
+    let notices = root_intents(&tree).notices;
+    let posted = notices
+        .iter()
+        .filter(|notice| {
+            serde_json::to_string(&notice.row)
+                .unwrap()
+                .contains("prompt was not admitted: model is not a reviewed xAI API model")
+        })
+        .count();
+    assert_eq!(posted, 1, "{notices:?}");
+    assert!(
+        tree.close_for_delete(21).unwrap(),
+        "the session is not busy"
     );
 }
 

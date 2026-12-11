@@ -605,7 +605,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     .and_then(|installed| installed.head.parse::<SessionLocator>().ok())
                     .filter(|head| head.branch_id().to_string() == line.as_str());
                 let Some(head) = head else {
-                    return self.refuse_creation(tx, tree, &node.agent_id, &frame.msg_id, now);
+                    return self.refuse_creation(
+                        tx,
+                        tree,
+                        &node.agent_id,
+                        None,
+                        &frame.msg_id,
+                        now,
+                    );
                 };
                 if seed.is_some() {
                     // W12 acknowledges the reservation before installing the
@@ -665,6 +672,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
+        reason: &str,
         receipt_id: &str,
         now: i64,
     ) -> Result<Value> {
@@ -678,17 +686,19 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             );
         }
         let id = node.agent_id.clone();
-        self.refuse_creation(tx, tree, &id, receipt_id, now)?;
+        self.refuse_creation(tx, tree, &id, Some(reason), receipt_id, now)?;
         encode(ControlReply::Accepted)
     }
 
     /// A line that gave up holds its node for recovery; root commands that
-    /// cannot start are rejected and waits settle.
+    /// cannot start are settled, the reason reaches the root's transcript
+    /// and waits settle.
     pub(super) fn refuse_line(
         &self,
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         line: &NodeLineId,
+        reason: &str,
         receipt_id: &str,
         now: i64,
     ) -> Result<Value> {
@@ -696,7 +706,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             return refusal(TopologyErrorCode::GrantDenied, "unbound line");
         };
         let id = node.agent_id.clone();
-        self.refuse_creation(tx, tree, &id, receipt_id, now)?;
+        self.refuse_creation(tx, tree, &id, Some(reason), receipt_id, now)?;
         encode(ControlReply::Accepted)
     }
 
@@ -705,6 +715,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &mut ProductAgentTree,
         id: &str,
+        reason: Option<&str>,
         receipt_id: &str,
         now: i64,
     ) -> Result<()> {
@@ -716,9 +727,30 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .filter(|command| command.recipient == id && command.unresolved())
                 .map(|command| command.command_id.clone())
                 .collect();
+            let withdrew = !commands.is_empty();
             for command in commands {
                 ProductTransaction::new(tx, tree).reject_unready_root(&command, receipt_id)?;
                 tree.withdraw_command(&command);
+            }
+            // No runtime turn ran, so no feed fact will carry the refusal:
+            // the host writes it as the root's failed-turn row.
+            if let Some(reason) = reason {
+                let product = ProductTransaction::new(tx, tree);
+                let session = product.root_session_id()?;
+                let text = if withdrew {
+                    format!(
+                        "{}: {reason}",
+                        crate::hosted::projection_text::PROMPT_NOT_ADMITTED
+                    )
+                } else {
+                    format!("plakd: the session's line stopped: {reason}")
+                };
+                product.post_notice(
+                    &session,
+                    TranscriptRow::error(NoticeScope::Turn, text).with_remedy(
+                        plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {},
+                    ),
+                )?;
             }
         }
         self.settle_waits(tx, tree, now)

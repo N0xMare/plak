@@ -132,7 +132,10 @@ not the template's, or an `accounts` entry is of another kind or repeats one.
 ## A line refuses to start
 
 A line that cannot be built settles `refused`, and the tree holds the node.
-The reason names the cause:
+For a session's root, the prompt that was waiting ends with an error row
+`prompt was not admitted: <reason>`, and the session is idle and can be
+deleted. It takes no further prompt until you recover it, which builds the
+line again. The reason names the cause:
 
 | Reason | Fix |
 | --- | --- |
