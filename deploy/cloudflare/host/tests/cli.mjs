@@ -216,6 +216,11 @@ const listed = cli(["ls", "--json"]).lines();
 check(listed.length >= 4 && listed.some(row => row.session === first && row.machine === "fake"
     && row.activity === "idle" && row.workspace === "/work"), "ls lists the sessions", listed);
 const prefix = first.slice(0, 8);
+// -v shows only what the wait brings, never an earlier turn's tool row.
+const progressed = cli(["send", "-v", prefix, "progress check"]);
+expectExit(progressed, 0, "send -v");
+check(/completed in/.test(progressed.stderr) && !progressed.stderr.includes("echo cli-one"),
+    "send -v shows no earlier turn's tool row as progress", progressed.stderr);
 const sent = cli(["send", prefix, "second prompt"]);
 expectExit(sent, 0, "send");
 check(sent.stdout === "echo second prompt\n", "send prints the answer", sent.stdout);

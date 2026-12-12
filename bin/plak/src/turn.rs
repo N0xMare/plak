@@ -623,11 +623,12 @@ async fn finish(
 ) -> Result<Exit, Failure> {
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
     let delivered = sent.is_some();
-    // Progress shows only what appears after the wait begins.
-    let mut shown: HashSet<String> = view
-        .rows()
-        .filter_map(|row| progress_line(&row.row, &mut HashSet::new()))
-        .collect();
+    // Progress shows only what appears after the wait begins: the rows
+    // already held fill `shown` as printing them would.
+    let mut shown = HashSet::new();
+    for row in view.rows() {
+        progress_line(&row.row, &mut shown);
+    }
     let mut progress = |view: &View| {
         if out.progress && !out.json {
             for row in view.rows() {
