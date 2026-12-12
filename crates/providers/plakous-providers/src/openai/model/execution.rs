@@ -150,7 +150,7 @@ impl LanguageModel for OpenAiLanguageModel {
                     ) => {}
                     Err(error) => return Err(error),
                 }
-                tokio::time::sleep(delay).await;
+                crate::exchange::time::sleep(delay).await;
                 delay = (delay * 2).min(Duration::from_secs(2));
             }
         })

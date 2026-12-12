@@ -1083,7 +1083,7 @@ mod shared_host_model {
                         ) => {}
                         Err(error) => return Err(error),
                     }
-                    tokio::time::sleep(delay).await;
+                    crate::exchange::time::sleep(delay).await;
                     delay = (delay * 2).min(Duration::from_secs(2));
                 }
             })

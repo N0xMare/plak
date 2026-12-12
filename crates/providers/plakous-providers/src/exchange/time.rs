@@ -1,4 +1,34 @@
-//! Monotonic timing for shared family operations.
+//! Monotonic timing and detached tasks for shared family operations.
+
+/// Runs `work` as its own task and awaits its output. Dropping the caller
+/// detaches the task instead of cancelling it, so a started credential claim
+/// still completes and records its outcome. `None` is a task that ended
+/// without output.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn detached<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    tokio::spawn(work).await.ok()
+}
+
+/// Runs `work` as its own task on the scoped host runtime, which has no Tokio
+/// executor, and awaits its output. Dropping the caller detaches the task.
+/// `None` is a task that ended without output.
+///
+/// # Panics
+/// Outside an agent runtime scope.
+#[cfg(target_arch = "wasm32")]
+pub async fn detached<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    drop(
+        plakous_model::local_runtime::current().spawn(Box::pin(async move {
+            let _ = sender.send(work.await);
+        })),
+    );
+    receiver.await.ok()
+}
 
 #[cfg(target_arch = "wasm32")]
 pub use Instant as FamilyInstant;

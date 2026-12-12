@@ -440,7 +440,7 @@ async fn refresh_detached(
     account: AccountBinding,
     selection_epoch: Digest,
 ) -> Result<(), NativeCodexAuthError> {
-    tokio::spawn(async move {
+    crate::exchange::time::detached(async move {
         let _lifecycle = manager.lifecycle.lock().await;
         manager
             .refresh_locked_with_force(
@@ -455,7 +455,7 @@ async fn refresh_detached(
             .await
     })
     .await
-    .map_err(|_| NativeCodexAuthError::Coordination)?
+    .ok_or(NativeCodexAuthError::Coordination)?
 }
 
 fn renewal_error(error: NativeCodexAuthError) -> RuntimeModelAuthorityError {

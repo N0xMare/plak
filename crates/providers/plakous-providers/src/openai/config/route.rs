@@ -222,13 +222,13 @@ impl OpenAiRoute {
                 // 30 s refresh deadline and records its outcome.
                 let authority = super::Arc::clone(authority);
                 let rejected = rejected.clone();
-                tokio::spawn(async move {
+                crate::exchange::time::detached(async move {
                     authority
                         .refresh_after_rejection(&rejected, selection_epoch)
                         .await
                 })
                 .await
-                .map_err(|_| AuthError::SourceFailure)?
+                .ok_or(AuthError::SourceFailure)?
             }
             RouteAuth::Platform { .. } => Err(AuthError::BindingMismatch),
         }
