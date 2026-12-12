@@ -1,6 +1,7 @@
 // The `plak` command line against a running CLI-stage host (tests/cli.sh):
 // pushes settings, pairs the fake runner, then runs the built binary through
-// create, prompt, tool call, wait, log and delete, and checks its stdout,
+// create, prompt, tool call, wait, log, queue, controls, catalog and delete,
+// and checks its stdout,
 // stderr and exit codes, including a refusal, a timeout and a failed connect.
 // Usage: node cli.mjs <plak> <origin> <control origin> <work dir> <keys JSON>
 import { spawnSync } from "node:child_process";
@@ -67,6 +68,17 @@ async function setUp() {
     check(pair.status === 200, "the fake runner paired", { status: pair.status, body: await pair.text() });
 }
 
+/** Polls `plak log --full` until it shows `text`; returns the log. */
+async function logShows(session, text, ms = 60_000) {
+    const until = Date.now() + ms;
+    for (;;) {
+        const log = cli(["log", session, "--full"]).stdout;
+        if (log.includes(text)) return log;
+        check(Date.now() < until, "the log shows " + JSON.stringify(text), log);
+        await sleep(1000);
+    }
+}
+
 const report = async () => (await fetch(control + "/report")).json();
 const bash = command => "call:bash " + JSON.stringify({ command });
 
@@ -109,6 +121,9 @@ check(plain.stdout === "echo hello plain\n" && plain.stderr === "", "run prints 
 const piped = cli(["run", "-"], { input: "from stdin\n" });
 expectExit(piped, 0, "run -");
 check(piped.stdout === "echo from stdin\n", "run reads the prompt from stdin", piped.stdout);
+// The directory orders by its one-second `updated_at`; the next run is the
+// most recently active.
+await sleep(1100);
 const verbose = cli(["run", "-v", bash("echo cli-two")]);
 expectExit(verbose, 0, "run -v");
 check(verbose.stdout === "tool done\n" && /^session [0-9a-f-]{36}$/m.test(verbose.stderr)
@@ -146,9 +161,9 @@ check(!after.stdout.includes("echo cli-one") && after.stdout.endsWith("echo seco
 const waited = cli(["wait", first]);
 expectExit(waited, 0, "wait");
 check(waited.stdout === "echo second prompt\n", "wait prints the last answer", waited.stdout);
-// The newest session by creation is the `-v` run's.
+// The most recently active session is the `-v` run's.
 const newest = cli(["wait", "--last"]);
-check(newest.code === 0 && newest.stdout === "tool done\n", "wait --last is the newest session", newest);
+check(newest.code === 0 && newest.stdout === "tool done\n", "wait --last is the most recently active", newest);
 
 // A turn that outlasts --timeout: exit 5, and the session keeps running.
 // The fake runner runs `sleep 30` for 30 seconds.
@@ -171,6 +186,100 @@ check(refused.stderr.includes("session_lifecycle_refused") && refused.stderr.inc
     && refused.stderr.includes("; try: plak interrupt"), "the refusal names itself and the next step", refused.stderr);
 const waitShort = cli(["wait", stall[0].session, "--timeout", "1s"]);
 expectExit(waitShort, 5, "wait --timeout on a busy session");
+const shown = cli(["show", stall[0].session, "--json"]).lines()[0];
+check(shown.busy === true && shown.agents.length === 1 && shown.agents[0].parent === null, "show a busy session", shown);
+
+// Interrupt the stalled turn, then delete it once it is idle.
+const interrupted = cli(["interrupt", stall[0].session]);
+expectExit(interrupted, 0, "interrupt");
+check(interrupted.stdout === `interrupted ${stall[0].session}\n`, "interrupt reports itself", interrupted.stdout);
+const removedLater = cli(["rm", stall[0].session, "--wait", "--timeout", "30s"]);
+expectExit(removedLater, 0, "rm --wait");
+
+// Stop a running turn.
+const running = cli(["run", "--detach", bash("sleep 30")]);
+expectExit(running, 0, "run --detach");
+const runningId = running.stdout.trim();
+await sleep(2000);
+expectExit(cli(["stop", runningId]), 0, "stop");
+const stopped = cli(["wait", runningId, "--timeout", "30s"]);
+check(stopped.code === 0 || stopped.code === 4, "a stopped turn ends interrupted or idle", stopped);
+
+// Queued follow-ups: listed, then edited behind two long ones, so each
+// edit lands while its item still waits. A fresh attach receives the queue
+// with the session's next transcript commit.
+expectExit(cli(["send", runningId, "--detach", bash("sleep 4")]), 0, "send --detach");
+for (const text of [bash("sleep 8"), bash("sleep 9"), "queued two", "queued three"]) {
+    expectExit(cli(["send", runningId, "--queue", "--detach", text]), 0, "send --queue");
+}
+const queued = cli(["queue", runningId, "--json"]);
+expectExit(queued, 0, "queue ls");
+const items = queued.lines();
+const two = items.find(item => item.text === "queued two");
+const three = items.find(item => item.text === "queued three");
+check(two && three && items.every(item => Number.isSafeInteger(item.revision)), "queue ls lists the follow-ups", items);
+expectExit(cli(["queue", runningId, "rm", two.id]), 0, "queue rm");
+const edited = cli(["queue", runningId, "edit", three.id.slice(0, 8), "queued three edited"]);
+expectExit(edited, 0, "queue edit");
+check(edited.stdout === `edited ${three.id}\n`, "queue edit reports the item", edited.stdout);
+const moved = cli(["queue", runningId, "mv", three.id, "1", "--json"]);
+expectExit(moved, 0, "queue mv");
+check(moved.lines()[0].edit === "moved", "queue mv reports the move", moved.stdout);
+const queueLog = await logShows(runningId, "> queued three edited\necho queued three edited\n");
+check(!queueLog.includes("> queued two"), "the removed follow-up did not run", queueLog);
+
+// Mail to the root starts a turn; the hosted host refuses mail to anyone else.
+const agents = cli(["agents", runningId, "--json"]).lines();
+check(agents.length === 1 && agents[0].type === "agent" && agents[0].parent === null, "agents lists the root", agents);
+expectExit(cli(["agents", runningId, "mail", "root", "by mail"]), 0, "agents mail root");
+await logShows(runningId, "> by mail\necho by mail\n");
+expectExit(cli(["agents", runningId, "close", "nobody"]), 2, "agents close of an unknown agent");
+
+// Directory changes.
+const created = cli(["new"]);
+expectExit(created, 0, "new");
+const fresh = created.stdout.trim();
+check(/^[0-9a-f-]{36}$/.test(fresh), "new prints the session", created.stdout);
+expectExit(cli(["rename", fresh, "--title", "cli title"]), 0, "rename");
+check(cli(["ls"]).stdout.includes(`${fresh}  idle  fake  cli title\n`), "ls shows the title");
+expectExit(cli(["archive", fresh]), 0, "archive");
+check(!cli(["ls"]).stdout.includes(fresh) && cli(["ls", "--all"]).stdout.includes(`${fresh}  idle archived`),
+    "an archived session is listed only with --all");
+expectExit(cli(["archive", fresh, "--undo"]), 0, "archive --undo");
+const forked = cli(["fork", runningId, "--json"]);
+expectExit(forked, 0, "fork");
+const fork = forked.lines()[0];
+check(fork.type === "forked" && fork.session === runningId
+    && cli(["ls", "--json"]).lines().some(row => row.session === fork.fork), "fork names a listed session", fork);
+// A fresh fork has nothing new to compact; the session with turns has.
+expectExit(cli(["compact", runningId]), 0, "compact");
+
+// What the host offers.
+const machines = cli(["machines", "--json"]).lines();
+check(machines.length === 1 && machines[0].name === "fake" && machines[0].online === true, "machines", machines);
+expectExit(cli(["machines", "dirs", "fake"]), 0, "machines dirs");
+expectExit(cli(["machines", "dirs", "nosuch"]), 3, "machines dirs of an unpaired machine");
+const profiles = cli(["profiles"]);
+expectExit(profiles, 0, "profiles");
+check(profiles.stdout.includes("* profile main  openrouter/vendor/model-wide\n"), "profiles", profiles.stdout);
+// The fixture gateway answers but refuses its account list.
+const accounts = cli(["accounts"]);
+expectExit(accounts, 3, "accounts on a refusing gateway");
+oneLine(accounts, "the gateway refusal");
+const read = cli(["settings", "get", "--json"]);
+expectExit(read, 0, "settings get");
+const document = read.lines()[0];
+check(document.revision === "1" && document.document.default_profile.root === "coder", "settings get", document);
+writeFileSync(`${work}/settings.json`, read.stdout);
+const put = cli(["settings", "put", `${work}/settings.json`]);
+expectExit(put, 0, "settings put");
+check(put.stdout === "settings revision 2\n", "settings put names the new revision", put.stdout);
+const stale = cli(["settings", "put", `${work}/settings.json`]);
+expectExit(stale, 3, "settings put over a stale revision");
+check(stale.stderr.includes("HTTP 412"), "a stale put says why", stale.stderr);
+const schema = cli(["wire", "schema", "--json"]).lines()[0];
+check(schema.$schema.includes("2020-12") && schema.binary_id.startsWith("plak/"), "wire schema", Object.keys(schema));
+check(cli(["skill"]).stdout.startsWith("---\nname: plak\n"), "skill prints the skill");
 
 // Delete an idle session.
 const removed = cli(["rm", first]);
@@ -206,6 +315,6 @@ expectExit(denied, 6, "a wrong credential");
 check(denied.stderr.includes("refused the credentials"), "the auth failure says so", denied.stderr);
 expectExit(cli(["host", "rm", "down"]), 0, "host rm");
 
-console.log("PASS cli: run, send, wait, log, ls, rm, status, host, refusal, timeout and connect failures");
+console.log("PASS cli: every command, a refusal, a timeout and connect failures");
 console.log("TRANSCRIPT plak run --json " + JSON.stringify(bash("echo cli-one")));
 process.stdout.write(readFileSync(`${work}/run.jsonl`, "utf8"));

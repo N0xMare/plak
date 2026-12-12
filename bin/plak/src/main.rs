@@ -9,11 +9,13 @@ use std::time::Duration;
 use clap::{Args, Parser, Subcommand};
 use plak_client::{Config, Connection, Error, Host};
 
+mod catalog;
+mod control;
 mod directory;
 mod turn;
 
 /// The build ID sent in Hello.
-const BINARY_ID: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
+pub const BINARY_ID: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Parser)]
 #[command(
@@ -63,12 +65,65 @@ enum Command {
     /// Delete a session.
     #[command(after_help = "Example: plak rm 9f2c --wait")]
     Rm(directory::RmArgs),
+    /// Create a session and print its ID.
+    #[command(after_help = "Example: plak new --machine tars1 --workspace /src/app")]
+    New(turn::NewArgs),
+    /// Show a session's state, queue, agents and usage.
+    #[command(after_help = "Example: plak show 9f2c")]
+    Show(Target),
+    /// Interrupt the root turn.
+    #[command(after_help = "Example: plak interrupt --last")]
+    Interrupt(Target),
+    /// Stop the turn, its processes and its subagents.
+    #[command(after_help = "Example: plak stop 9f2c")]
+    Stop(Target),
+    /// Compact an idle session's history.
+    #[command(after_help = "Example: plak compact 9f2c")]
+    Compact(Target),
+    /// Copy an idle session into a new one and print its ID.
+    #[command(after_help = "Example: plak fork 9f2c")]
+    Fork(Target),
+    /// Set or clear a session's title.
+    #[command(after_help = "Example: plak rename 9f2c --title \"build fix\"")]
+    Rename(control::RenameArgs),
+    /// Archive a session, or restore it with --undo.
+    #[command(after_help = "Example: plak archive 9f2c --undo")]
+    Archive(control::ArchiveArgs),
+    /// List or edit a session's queued prompts.
+    #[command(after_help = "Example: plak queue 9f2c mv 4b1e 1")]
+    Queue(control::QueueArgs),
+    /// List a session's agents, or interrupt, close or mail one.
+    #[command(after_help = "Example: plak agents 9f2c interrupt a1")]
+    Agents(control::AgentsArgs),
+    /// List paired machines, or directories on one.
+    #[command(after_help = "Example: plak machines dirs tars1 /home/me/dev")]
+    Machines {
+        #[command(subcommand)]
+        command: Option<catalog::MachinesCommand>,
+    },
+    /// List the profiles, templates and accounts a new session can use.
+    #[command(after_help = "Example: plak profiles")]
+    Profiles,
+    /// Show account readiness and usage limits.
+    #[command(after_help = "Example: plak accounts refresh")]
+    Accounts {
+        #[command(subcommand)]
+        command: Option<catalog::AccountsCommand>,
+    },
+    /// Read or push the host's settings document.
+    #[command(subcommand)]
+    Settings(catalog::SettingsCommand),
     /// Show the host's protocol, build, gateway and machines.
     #[command(after_help = "Example: plak status")]
     Status,
     /// Manage configured hosts.
     #[command(subcommand)]
     Host(directory::HostCommand),
+    /// The wire protocol this build speaks.
+    #[command(subcommand)]
+    Wire(catalog::WireCommand),
+    /// Print the agent skill for this build.
+    Skill,
 }
 
 /// A session named by ID, unique ID prefix, or `--last`.
@@ -77,7 +132,7 @@ pub struct Target {
     /// Session ID or a unique prefix of one.
     #[arg(value_name = "SESSION")]
     pub session: Option<String>,
-    /// The newest active session.
+    /// The most recently active session.
     #[arg(long)]
     pub last: bool,
 }
@@ -314,8 +369,24 @@ fn main() -> ExitCode {
             Command::Log(args) => turn::log(&out, host, args).await,
             Command::Ls(args) => directory::ls(&out, host, args).await,
             Command::Rm(args) => directory::rm(&out, host, args).await,
+            Command::New(args) => control::new(&out, host, args).await,
+            Command::Show(target) => control::show(&out, host, target).await,
+            Command::Interrupt(target) => control::interrupt(&out, host, target).await,
+            Command::Stop(target) => control::stop(&out, host, target).await,
+            Command::Compact(target) => control::compact(&out, host, target).await,
+            Command::Fork(target) => control::fork(&out, host, target).await,
+            Command::Rename(args) => control::rename(&out, host, args).await,
+            Command::Archive(args) => control::archive(&out, host, args).await,
+            Command::Queue(args) => control::queue(&out, host, args).await,
+            Command::Agents(args) => control::agents(&out, host, args).await,
+            Command::Machines { command } => catalog::machines(&out, host, command).await,
+            Command::Profiles => catalog::profiles(&out, host).await,
+            Command::Accounts { command } => catalog::accounts(&out, host, command).await,
+            Command::Settings(command) => catalog::settings(&out, host, command).await,
             Command::Status => directory::status(&out, host).await,
             Command::Host(command) => directory::host_command(&out, command),
+            Command::Wire(catalog::WireCommand::Schema) => Ok(catalog::schema(&out)),
+            Command::Skill => Ok(catalog::skill(&out)),
         }
     });
     match result {

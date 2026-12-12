@@ -1,0 +1,326 @@
+//! What a host offers: machines, profiles, accounts and settings, plus the
+//! protocol schema and the agent skill this build carries.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use clap::Subcommand;
+use plak_client::routes;
+use serde_json::{Value, json};
+
+use crate::{Exit, Failure, Out};
+
+/// The `plak` agent skill, compiled in so it matches this build.
+const SKILL: &str = include_str!("../skills/plak/SKILL.md");
+
+#[derive(Subcommand)]
+pub enum MachinesCommand {
+    /// List directories on a machine to find a workspace.
+    #[command(after_help = "Example: plak machines dirs tars1 /home/me/dev")]
+    Dirs {
+        machine: String,
+        /// An absolute path inside one of its roots; none lists every root.
+        #[arg(value_parser = crate::absolute)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AccountsCommand {
+    /// Refresh due subscription tokens, then read again.
+    #[command(after_help = "Example: plak accounts refresh claude")]
+    Refresh { account: Option<String> },
+}
+
+#[derive(Subcommand)]
+pub enum SettingsCommand {
+    /// Print `{"revision", "document"}`.
+    #[command(after_help = "Example: plak settings get > settings.json")]
+    Get,
+    /// Push a file in the same shape; refused if the revision moved.
+    #[command(after_help = "Example: plak settings put settings.json")]
+    Put { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+pub enum WireCommand {
+    /// Print the protocol 14 JSON Schema of this build.
+    Schema,
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or_default().to_owned()
+}
+
+pub async fn machines(
+    out: &Out,
+    host: Option<&str>,
+    command: Option<MachinesCommand>,
+) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    if let Some(MachinesCommand::Dirs { machine, path }) = command {
+        let body = path.map_or_else(|| json!({}), |path| json!({"prefix": path}));
+        let listing = routes::post(&host, &format!("/api/runners/{machine}/dirs"), &body)
+            .await
+            .map_err(|error| {
+                Failure::from_error("list directories", &error).hint("plak machines")
+            })?;
+        for entry in listing["entries"].as_array().into_iter().flatten() {
+            if out.json {
+                out.object(entry);
+            } else {
+                let vcs = [("git", "is_git"), ("jj", "is_jj")]
+                    .iter()
+                    .filter(|(_, key)| entry[*key] == true)
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.line(format!("{}  {vcs}", text(entry, "path")).trim_end());
+            }
+        }
+        if listing["truncated"] == true {
+            out.note("the listing was truncated; give a deeper PATH");
+        }
+        return Ok(Exit::Completed);
+    }
+    let status = routes::get(&host, "/api/runners/status")
+        .await
+        .map_err(|error| Failure::from_error("read the machines", &error))?;
+    for runner in status["runners"].as_array().into_iter().flatten() {
+        if out.json {
+            out.object(runner);
+            continue;
+        }
+        let presence = match runner["online"].as_bool() {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "unknown",
+        };
+        let roots = runner["roots"].as_array().map_or_else(
+            || "roots unknown".to_owned(),
+            |roots| {
+                let roots: Vec<&str> = roots.iter().filter_map(Value::as_str).collect();
+                format!("roots {}", roots.join(", "))
+            },
+        );
+        out.line(&format!("{}  {presence}  {roots}", text(runner, "name")));
+    }
+    Ok(Exit::Completed)
+}
+
+pub async fn profiles(out: &Out, host: Option<&str>) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let mut connection = crate::connect(&host).await?;
+    let options = connection
+        .options()
+        .await
+        .map_err(|error| Failure::from_error("read the session options", &error))?;
+    connection.close().await;
+    let current = options.profiles.current.as_deref();
+    for profile in &options.profiles.rows {
+        let root = &profile.root;
+        if out.json {
+            let mut object = serde_json::to_value(profile).unwrap_or_default();
+            object["type"] = "profile".into();
+            object["current"] = (current == Some(profile.id.as_str())).into();
+            out.object(&object);
+        } else {
+            let mark = if current == Some(profile.id.as_str()) {
+                "*"
+            } else {
+                " "
+            };
+            out.line(&format!(
+                "{mark} profile {}  {}/{}",
+                profile.id, root.account, root.model
+            ));
+        }
+    }
+    for template in &options.templates {
+        let readiness =
+            crate::turn::tag(serde_json::to_value(&template.readiness).unwrap_or_default());
+        if out.json {
+            let mut object = serde_json::to_value(template).unwrap_or_default();
+            object["type"] = "template".into();
+            out.object(&object);
+        } else {
+            out.line(&format!(
+                "  template {}  {}/{}  {readiness}",
+                template.name, template.account, template.model
+            ));
+        }
+    }
+    for kind in &options.accounts {
+        for account in &kind.rows {
+            if out.json {
+                out.object(&json!({"type": "account", "kind": kind.kind,
+                    "account": account.account, "ready": account.ready}));
+            } else {
+                let ready = if account.ready { "ready" } else { "not ready" };
+                out.line(&format!(
+                    "  account {}={}  {ready}",
+                    kind.kind, account.account
+                ));
+            }
+        }
+    }
+    if !options.profiles.diagnostics.is_empty() && !out.json {
+        for diagnostic in &options.profiles.diagnostics {
+            out.note(diagnostic);
+        }
+    }
+    Ok(Exit::Completed)
+}
+
+/// One account row with its allowance meters.
+fn account_line(row: &Value) -> String {
+    let ready = if row["ready"] == true {
+        "ready"
+    } else {
+        "not ready"
+    };
+    let mut line = format!(
+        "{}  {}  {}  {ready}",
+        text(row, "account"),
+        text(row, "provider"),
+        text(row, "status")
+    );
+    for meter in row["allowance"]["meters"].as_array().into_iter().flatten() {
+        let _ = write!(line, "  {}", text(meter, "label"));
+        if let Some(used) = meter["percent_used"].as_u64() {
+            let _ = write!(line, " {used}% used");
+        }
+        if let Some(resets) = meter["resets_at"].as_str() {
+            let _ = write!(line, " resets {resets}");
+        }
+    }
+    line
+}
+
+pub async fn accounts(
+    out: &Out,
+    host: Option<&str>,
+    command: Option<AccountsCommand>,
+) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    let (reply, rows) = match command {
+        None => {
+            let reply = routes::get(&host, "/api/gateway/status").await;
+            let reply = reply.map_err(|error| Failure::from_error("read the accounts", &error))?;
+            let rows = reply["accounts"].as_array().cloned();
+            (reply, rows)
+        }
+        Some(AccountsCommand::Refresh { account: None }) => {
+            let reply = routes::post(&host, "/api/gateway/status", &json!({})).await;
+            let reply =
+                reply.map_err(|error| Failure::from_error("refresh the accounts", &error))?;
+            let rows = reply["accounts"].as_array().cloned();
+            (reply, rows)
+        }
+        Some(AccountsCommand::Refresh {
+            account: Some(account),
+        }) => {
+            let path = format!("/api/gateway/account/{account}");
+            let reply = routes::post(&host, &path, &json!({}))
+                .await
+                .map_err(|error| {
+                    Failure::from_error(&format!("refresh {account}"), &error).hint("plak accounts")
+                })?;
+            let rows = reply.get("account").map(|row| vec![row.clone()]);
+            (reply, rows)
+        }
+    };
+    let Some(rows) = rows else {
+        let error = reply["accounts_error"]
+            .as_str()
+            .or_else(|| reply["error"].as_str())
+            .unwrap_or("unavailable");
+        // A reachable gateway that refuses the read is a refusal, not a
+        // failed connection.
+        let gateway = reply["gateway"].as_str().unwrap_or("unreachable");
+        let exit = if gateway == "reachable" {
+            Exit::Refused
+        } else {
+            Exit::Connect
+        };
+        return Err(Failure {
+            refusal: (exit == Exit::Refused).then(|| error.to_owned()),
+            ..Failure::new(
+                exit,
+                format!("the gateway is {gateway} and listed no accounts: {error}"),
+            )
+            .hint("plak status")
+        });
+    };
+    for row in &rows {
+        if out.json {
+            out.object(row);
+        } else {
+            out.line(&account_line(row));
+        }
+    }
+    Ok(Exit::Completed)
+}
+
+pub async fn settings(
+    out: &Out,
+    host: Option<&str>,
+    command: SettingsCommand,
+) -> Result<Exit, Failure> {
+    let host = crate::host(host)?;
+    match command {
+        SettingsCommand::Get => {
+            let settings = routes::settings(&host)
+                .await
+                .map_err(|error| Failure::from_error("read the settings", &error))?;
+            if out.json {
+                out.object(&settings);
+            } else {
+                out.answer(&serde_json::to_string_pretty(&settings).unwrap_or_default());
+            }
+        }
+        SettingsCommand::Put { file } => {
+            let read = std::fs::read_to_string(&file)
+                .map_err(|error| Failure::usage(format!("read {}: {error}", file.display())))?;
+            let settings: Value = serde_json::from_str(&read)
+                .map_err(|error| Failure::usage(format!("{}: {error}", file.display())))?;
+            let revision = match &settings["revision"] {
+                Value::String(revision) => revision.clone(),
+                Value::Number(revision) => revision.to_string(),
+                _ => {
+                    return Err(Failure::usage(format!(
+                        "{} has no revision; it holds what plak settings get prints",
+                        file.display()
+                    ))
+                    .hint("plak settings get > FILE"));
+                }
+            };
+            let revision = routes::put_settings(&host, &revision, &settings["document"])
+                .await
+                .map_err(|error| {
+                    Failure::from_error("push the settings", &error).hint("plak settings get")
+                })?;
+            if out.json {
+                out.object(&json!({"type": "settings", "revision": revision}));
+            } else {
+                out.line(&format!("settings revision {revision}"));
+            }
+        }
+    }
+    Ok(Exit::Completed)
+}
+
+pub fn schema(out: &Out) -> Exit {
+    let schema = plakd_wire_types::v14::schema(Some(crate::BINARY_ID));
+    if out.json {
+        out.object(&schema);
+    } else {
+        out.answer(&serde_json::to_string_pretty(&schema).unwrap_or_default());
+    }
+    Exit::Completed
+}
+
+pub fn skill(out: &Out) -> Exit {
+    out.answer(SKILL);
+    Exit::Completed
+}

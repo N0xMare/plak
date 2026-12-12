@@ -10,6 +10,7 @@ use plakd_wire_types::v14::{
     self, HistoryCursor, HostFrame, HostFrameV14, ObservationV14, OpV14, SessionRow,
     TranscriptStream,
 };
+use plakd_wire_types::views::TreeView;
 use plakd_wire_types::views::transcript::{RowKey, TranscriptRow, TranscriptScope};
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
 use serde::Serialize;
@@ -313,7 +314,7 @@ pub struct NewSession {
 }
 
 impl Connection {
-    /// The session directory, newest first.
+    /// The session directory, most recently active first.
     pub async fn sessions(&mut self, include_archived: bool) -> Result<Vec<SessionRow>> {
         match self
             .call(wire::Op::ListSessions {
@@ -329,14 +330,15 @@ impl Connection {
     }
 
     /// The session `arg` names: a full ID, a unique prefix of one, or
-    /// `@last` for the newest active session.
+    /// `@last` for the most recently active unarchived session. The
+    /// directory has one-second resolution; a tie goes to the later created.
     pub async fn resolve(&mut self, arg: &str) -> Result<SessionRow> {
         if arg == "@last" {
             return self
                 .sessions(false)
                 .await?
                 .into_iter()
-                .next()
+                .max_by_key(|row| (row.updated_at, row.created_at))
                 .ok_or_else(|| Error::Config("there is no session; try: plak run PROMPT".into()));
         }
         let mut matches: Vec<SessionRow> = self
@@ -359,16 +361,21 @@ impl Connection {
         }
     }
 
-    /// The paired runner `name` (or alias) as `session_options` names it.
-    pub async fn runner(&mut self, name: &str) -> Result<wire::RunnerLabel> {
-        let options = match self
+    /// The machines, profiles, templates and accounts a new session can use.
+    pub async fn options(&mut self) -> Result<v14::SessionOptions> {
+        match self
             .call(wire::Op::SessionOptions { workspace: None })
             .await?
         {
-            Answer::V14(v14::AnswerV14::Options { options }) => options,
-            other => return Err(unexpected("session_options", &other)),
-        };
-        options
+            Answer::V14(v14::AnswerV14::Options { options }) => Ok(*options),
+            other => Err(unexpected("session_options", &other)),
+        }
+    }
+
+    /// The paired runner `name` (or alias) as `session_options` names it.
+    pub async fn runner(&mut self, name: &str) -> Result<wire::RunnerLabel> {
+        self.options()
+            .await?
             .runners
             .into_iter()
             .find(|row| {
@@ -718,6 +725,77 @@ impl Connection {
                 return Ok(value);
             }
         }
+    }
+}
+
+impl Connection {
+    /// Sends a control intent that answers `accepted` or `stopped`.
+    pub async fn control(&mut self, view: &mut View, intent: SessionIntent) -> Result<()> {
+        match self
+            .intent(view, intent, Some(ClientDraftId::new()), Vec::new())
+            .await?
+        {
+            Answer::Wire(wire::Answer::Accepted { .. } | wire::Answer::Stopped { .. }) => Ok(()),
+            other => Err(unexpected("intent", &other)),
+        }
+    }
+
+    /// Forks the idle root into a new session; returns its root node.
+    pub async fn fork(&mut self, view: &mut View, account: Option<String>) -> Result<NodeAddress> {
+        let intent = SessionIntent::ForkSession {
+            account,
+            compact: false,
+        };
+        match self
+            .intent(view, intent, Some(ClientDraftId::new()), Vec::new())
+            .await?
+        {
+            Answer::Wire(wire::Answer::Moved { node }) => Ok(node),
+            other => Err(unexpected("fork", &other)),
+        }
+    }
+
+    /// The session's agent tree, read fresh.
+    pub async fn topology(&mut self, view: &mut View) -> Result<TreeView> {
+        self.control(view, SessionIntent::RefreshTopologyTree)
+            .await?;
+        let deadline = Instant::now() + ATTACH_WAIT;
+        self.observe(
+            view,
+            deadline,
+            "the agent tree",
+            &mut |observed| match observed {
+                SessionObservation::TopologyNavigatorSnapshot(tree) => Some(Ok(tree.clone())),
+                SessionObservation::TopologyNavigatorUnavailable { reason } => Some(Err(
+                    Error::Protocol(format!("the agent tree is unavailable: {reason}")),
+                )),
+                _ => None,
+            },
+        )
+        .await?
+    }
+
+    /// Applies a queue edit to item `id`; returns whether the host applied
+    /// it. A stale revision is refused, not applied.
+    pub async fn edit_queue(
+        &mut self,
+        view: &mut View,
+        intent: SessionIntent,
+        id: &str,
+    ) -> Result<bool> {
+        self.control(view, intent).await?;
+        let deadline = Instant::now() + ATTACH_WAIT;
+        self.observe(
+            view,
+            deadline,
+            "the queue verdict",
+            &mut |observed| match observed {
+                SessionObservation::QueueEditApplied { id: edited } if edited == id => Some(true),
+                SessionObservation::QueueEditRefused { id: edited } if edited == id => Some(false),
+                _ => None,
+            },
+        )
+        .await
     }
 }
 

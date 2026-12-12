@@ -76,7 +76,7 @@ pub struct HostAdd {
 }
 
 /// The fields of a directory row a listing shows.
-fn row_object(row: &SessionRow) -> Value {
+pub fn row_object(row: &SessionRow) -> Value {
     json!({"session": row.session, "title": row.title,
         "activity": row.activity, "residency": row.residency, "machine": row.runner.name,
         "workspace": row.workspace, "profile": row.profile, "archived": row.archived,

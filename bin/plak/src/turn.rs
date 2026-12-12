@@ -77,7 +77,7 @@ pub struct SendArgs {
     pub session: Option<String>,
     /// The prompt; `-` or nothing reads it from stdin.
     pub prompt: Option<String>,
-    /// The newest active session.
+    /// The most recently active session.
     #[arg(long)]
     pub last: bool,
     /// Queue a follow-up behind the running turn.
@@ -596,7 +596,7 @@ fn progress_line(row: &TranscriptRow, shown: &mut HashSet<String>) -> Option<Str
 }
 
 /// An enum's wire name: a bare string, or a tagged object's first key.
-fn tag(value: Value) -> String {
+pub fn tag(value: Value) -> String {
     match value {
         Value::String(text) => text,
         Value::Object(fields) => fields.keys().next().cloned().unwrap_or_default(),
@@ -618,7 +618,7 @@ fn tool_summary(tool: &plakd_wire_types::views::transcript::ToolItem) -> String 
     line
 }
 
-fn one_line(text: &str, max: usize) -> String {
+pub fn one_line(text: &str, max: usize) -> String {
     let line = text.lines().next().unwrap_or_default();
     let mut cut: String = line.chars().take(max).collect();
     if cut.len() < line.len() || text.lines().nth(1).is_some() {
