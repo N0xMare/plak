@@ -157,6 +157,12 @@ const SETTINGS = {
         // cells' results; `LINE_TOOLS` gives them the lebop MCP server.
         cells: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
         cells_py: { ...template("openrouter", "vendor/model-wide"), composition: "py-ptc" },
+        // PTC templates a line refuses: `LINE_TOOLS` gives the first the
+        // external agent tools and the second `code_mode`; the third
+        // selects `image_gen`.
+        cells_amp: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        cells_code: { ...template("openrouter", "vendor/model-wide"), composition: "js-ptc" },
+        cells_image: { ...template("openai", "gpt-5.6-luna", "low", ["image_gen"]), composition: "js-ptc" },
         // The fixture's wide-window model, so Amp tool results are not withheld.
         amp: template("openrouter", "vendor/model-wide"),
         // Each route with every optional tool native `plakd` served on it.
@@ -1005,7 +1011,7 @@ export const codemode_cells = {
             && after.includes("stopped before it answered"), "the flight was not kept", after);
         check((await lebop("/fixture/release", { method: "POST" })).released === 1, "release the stale call");
         const calls = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
-        check(calls.length === 2, "the mcp call was sent once", calls);
+        check(calls.length === sameCalls.length + 1, "the held mcp call was sent once", calls);
         check(JSON.stringify(await heldLine.stored()) === JSON.stringify(["index"]), "lost cell left storage",
             await heldLine.stored());
 
@@ -1026,7 +1032,7 @@ export const codemode_cells = {
         check(JSON.stringify(await fenced.stored()) === JSON.stringify(["index"]), "the fenced cell finished",
             await fenced.stored());
         const afterFence = (await lebop("/fixture/state")).seen.filter(entry => entry.rpc === "tools/call");
-        check(afterFence.length === 2, "the fenced child sent nothing", afterFence);
+        check(afterFence.length === calls.length, "the fenced child sent nothing", afterFence);
 
         // A `py-ptc` line: the cell's keyword call of the held topology tool
         // survives the reset, `wait_py` resumes it with the recorded reply,
@@ -1073,6 +1079,39 @@ export const codemode_cells = {
         console.log("line code mode cells passed: " + JSON.stringify({
             cell, held, topo: topo.outcome, resumed, same, heldCell, after, refused, pyCell, pyResumed,
             heapJs, heapPy }));
+    },
+};
+
+// A PTC template that also names a tool a cell cannot serve refuses its
+// line at configure, with the reason, and dispatches nothing.
+export const codemode_refused = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const tree = env.TREE.getByName(TREE);
+        const counts = async () => (await env.GATEWAY.fetch("http://gateway.invalid/fixture-counts", {
+            headers: { "plak-gateway-key": "offline-line-gateway" } })).json();
+        const reasons = {};
+        for (const [name, reason] of [
+            ["cells_amp", "a js-ptc template cannot enable the external agent tools: a cell cannot call them yet"],
+            ["cells_image", "a js-ptc template cannot select image_gen: a cell cannot receive images yet"],
+            ["cells_code", "a js-ptc template cannot also enable code_mode"],
+        ]) {
+            const operation = `tree:t1:${name}:create`;
+            const id = line_for_operation(operation);
+            const key = "line:" + id;
+            check(applied(await tree.send(key, "create", {}, create(id, operation, null, name)))?.line === id,
+                name + " create");
+            // The line configures at its first turn, or already did and
+            // refused; either way the turn never runs.
+            await tree.send(key, "s", { attempt: ATTEMPT }, submit(id, "cmd-" + name, "never"));
+            const refusal = await waitFor(name + " refused", async () => (await tree.facts())
+                .find(body => body.kind === "line_refused" && body.line === id), 15_000);
+            check(refusal.reason === reason, name + " is refused with its reason", refusal);
+            check((await env.LINE.getByName(key).testState()).state.phase === "Refused", name + " line refused");
+            reasons[name] = refusal.reason;
+        }
+        check((await counts()).dispatches === 0, "a refused line dispatches nothing", await counts());
+        console.log("line code mode refusals passed: " + JSON.stringify(reasons));
     },
 };
 

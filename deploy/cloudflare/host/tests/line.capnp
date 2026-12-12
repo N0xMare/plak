@@ -19,9 +19,9 @@ const config :Workerd.Config = (
                 (name = "HOME", durableObjectNamespace = "SettingsHome"),
                 (name = "GATEWAY", service = "gateway"),
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
-                # MCP for the `codemode`, `cells` and `cells_py` templates, Code Mode for `codemode`; the
-                # external agent tools for the `amp` template only.
-                (name = "LINE_TOOLS", text = "{\"templates\":{\"amp\":{\"external_agents\":true},\"codemode\":{\"code_mode\":true,\"mcp\":[\"lebop\"]},\"cells\":{\"mcp\":[\"lebop\"]},\"cells_py\":{\"mcp\":[\"lebop\"]}},\"mcp\":{\"lebop\":{\"url\":\"https://lebop.example/mcp\",\"binding\":\"LEBOP\",\"bearer_secret\":\"LEBOP_TOKEN\",\"headers\":{\"X-Lebop-Workspace\":\"ws-1\"}}}}"),
+                # MCP for the `codemode`, `cells` and `cells_py` templates, Code Mode for `codemode` and
+                # `cells_code`; the external agent tools for the `amp` and `cells_amp` templates.
+                (name = "LINE_TOOLS", text = "{\"templates\":{\"amp\":{\"external_agents\":true},\"codemode\":{\"code_mode\":true,\"mcp\":[\"lebop\"]},\"cells\":{\"mcp\":[\"lebop\"]},\"cells_py\":{\"mcp\":[\"lebop\"]},\"cells_amp\":{\"external_agents\":true},\"cells_code\":{\"code_mode\":true}},\"mcp\":{\"lebop\":{\"url\":\"https://lebop.example/mcp\",\"binding\":\"LEBOP\",\"bearer_secret\":\"LEBOP_TOKEN\",\"headers\":{\"X-Lebop-Workspace\":\"ws-1\"}}}}"),
                 # A JavaScript cell heap below the default; Python keeps its own.
                 (name = "CODE_MODE_HEAP_MIB", text = "{\"javascript\":8}"),
                 (name = "LEBOP", service = "lebop"),

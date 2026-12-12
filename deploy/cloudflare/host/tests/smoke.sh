@@ -47,6 +47,9 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:c
 # `js-ptc` and `py-ptc` cells across a line reset and a released activation.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_cells"
+# A PTC template that names external agents, `image_gen` or `code_mode` refuses its line.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_refused"
 # Each route's optional tools, `fetch_url` over Fetch, and refused tools.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:optional_tools"
