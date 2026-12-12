@@ -184,23 +184,36 @@ impl FamilyArtifactProducerFacts {
         let source_projection = request
             .input()
             .canonical_item_prefix_identity(request.input().items().len())
-            .map_err(|_| FamilyArtifactError::ForeignProducerFacts)?;
-        if self.request != request.identity()
-            || self.model_input != request.model_input_identity()
-            || self.plan != plan.digest()
-            || self.run != metadata.run_id()
-            || self.root != metadata.root()
-            || self.attempt != metadata.attempt_id()
-            || self.source_projection != source_projection.identity()
-            || usize::try_from(self.source_projection_items).ok()
-                != Some(request.input().items().len())
-            || self.covered_projection != covered_projection.identity()
-            || usize::try_from(self.covered_projection_items).ok()
-                != Some(covered_projection.item_count())
-        {
-            return Err(FamilyArtifactError::ForeignProducerFacts);
+            .map_err(|_| FamilyArtifactError::ForeignProducerFacts {
+                fact: "source projection",
+            })?;
+        let foreign = [
+            ("request", self.request != request.identity()),
+            (
+                "model input",
+                self.model_input != request.model_input_identity(),
+            ),
+            ("plan", self.plan != plan.digest()),
+            ("run", self.run != metadata.run_id()),
+            ("root", self.root != metadata.root()),
+            ("attempt", self.attempt != metadata.attempt_id()),
+            (
+                "source projection",
+                self.source_projection != source_projection.identity()
+                    || usize::try_from(self.source_projection_items).ok()
+                        != Some(request.input().items().len()),
+            ),
+            (
+                "covered projection",
+                self.covered_projection != covered_projection.identity()
+                    || usize::try_from(self.covered_projection_items).ok()
+                        != Some(covered_projection.item_count()),
+            ),
+        ];
+        match foreign.into_iter().find(|(_, differs)| *differs) {
+            Some((fact, _)) => Err(FamilyArtifactError::ForeignProducerFacts { fact }),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Returns the exact complete request identity.
@@ -527,8 +540,11 @@ pub enum FamilyArtifactError {
     #[error("family artifact integrity construction failed")]
     IntegrityConstruction,
     /// Producer facts belonged to another admitted request or projection.
-    #[error("family artifact producer facts belong to another operation")]
-    ForeignProducerFacts,
+    #[error("family artifact producer {fact} differs")]
+    ForeignProducerFacts {
+        /// The first producer fact that differs, such as `covered projection`.
+        fact: &'static str,
+    },
     /// A terminal response carried a candidate for another request plan.
     #[error("family artifact candidate belongs to another response plan")]
     ForeignResponsePlan,

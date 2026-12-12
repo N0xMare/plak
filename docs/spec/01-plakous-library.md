@@ -3210,9 +3210,11 @@ name and owner; unresolved registrations are Local. The serialized
 owner and name are covered by family-artifact identity. Artifact
 mismatch fails closed rather than rewriting it. Protocols that can
 produce artifacts on tool rounds therefore stamp the configured owner
-at parse time. Responses also pre-resolves the canonical name of each
-single-operation V2 exposure; multi-operation exposures resolve by
-arguments at landing.
+at parse time. Responses also records each V2 exposure's declared
+canonical name at parse time. Landing resolves a multi-operation
+exposure by its arguments: a call that lowers to the declared operation,
+or does not prepare, lands unchanged, and one that lowers to another
+operation on an artifact round fails closed.
 
 The request carries this authority from the frozen registry:
 `ConfiguredTool::with_mcp_owner` sets the server and

@@ -1057,6 +1057,20 @@ export const images = {
         check(results.length === 3 && results.every(result => result.includes("bytes=3000000")),
             "image_gen reported each write", results);
         check((await counts()).images === 5, "one image request per call", (await counts()).images);
+        // The OpenAI route's Codex shell runs on the runner from a Responses
+        // round that carries a family artifact: `exec_command` covers more
+        // than one canonical operation, so it resolves by its arguments when
+        // the call lands, and the round still commits.
+        const shell = "img-shell";
+        check(applied(await tree.send(key, shell, { attempt: ATTEMPT }, submit(id, shell,
+            "call:exec_command " + JSON.stringify({ cmd: "rm fox-1.png" })))) === "accepted", shell);
+        const [shellTerminal] = await waitFor("terminal " + shell, async () => {
+            const found = terminals(await tree.facts(), shell);
+            return found.length > 0 && found;
+        }, 60_000);
+        check(JSON.stringify(shellTerminal.outcome).includes("complet"), "exec_command turn", shellTerminal.outcome);
+        check((await counts()).toolResults.at(-1)?.includes("out:rm fox-1.png"), "exec_command ran on the runner",
+            (await counts()).toolResults.at(-1));
         console.log("runner images passed");
     },
 };

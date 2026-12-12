@@ -56,20 +56,20 @@ pub fn canonical_local_tools(request: &ModelRequest) -> Vec<ResponsesCanonicalTo
             .definitions()
             .iter()
             .map(|entry| {
-                let tool = tool(
+                // Landing resolves an exposure covering several operations by
+                // its arguments, to the exposure's declared canonical name for
+                // every call that lowers to it or does not prepare. The
+                // protocol cannot read arguments, so it records that name: an
+                // artifact's covered projection then binds the name landing
+                // commits. The exposed name is never a landed name.
+                tool(
                     entry.exposed_name(),
                     matches!(
                         entry.presentation(),
                         plakous_model::ProjectedToolPresentationV2::CustomUtf8 { .. }
                     ),
-                );
-                // An exposure covering several operations resolves by its
-                // arguments at landing; the protocol cannot, so it records
-                // only an argument-free resolution.
-                match entry.covered_canonical_names() {
-                    [canonical] => tool.with_canonical_name(canonical.clone()),
-                    _ => tool,
-                }
+                )
+                .with_canonical_name(entry.canonical_name().clone())
             })
             .collect();
     }

@@ -1128,7 +1128,7 @@ fn neutral_candidate_rejects_foreign_facts_and_corruption() {
             now,
         ),
         Err(ResponsesProjectError::FamilyArtifact(
-            plakous_model::FamilyArtifactError::ForeignProducerFacts
+            plakous_model::FamilyArtifactError::ForeignProducerFacts { .. }
         ))
     ));
 
@@ -1150,7 +1150,9 @@ fn neutral_candidate_rejects_foreign_facts_and_corruption() {
             now,
         ),
         Err(ResponsesProjectError::FamilyArtifact(
-            plakous_model::FamilyArtifactError::ForeignProducerFacts
+            plakous_model::FamilyArtifactError::ForeignProducerFacts {
+                fact: "covered projection"
+            }
         ))
     ));
 

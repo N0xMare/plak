@@ -2084,6 +2084,12 @@ async fn foreign_family_artifact_coverage_rejects_without_canonical_promotion() 
         return Err("foreign family artifact unexpectedly committed".into());
     };
     assert_eq!(error.kind(), AgentErrorKind::Model);
+    // The transcript names the producer fact that differs.
+    assert_eq!(
+        error.message(),
+        "family artifact does not match the provider response: \
+         family artifact producer covered projection differs"
+    );
     let items = result.conversation().items();
     assert_eq!(items.len(), 2);
     assert!(text_of(&items[1]).starts_with("the turn handling the request above failed ("));

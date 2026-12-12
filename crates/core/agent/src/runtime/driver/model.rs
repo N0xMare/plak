@@ -161,10 +161,10 @@ impl Driver {
             })?;
         candidate
             .validate_for_commit(plan, covered_projection, response.output().len())
-            .map_err(|_| {
+            .map_err(|error| {
                 AgentError::new(
                     AgentErrorKind::Model,
-                    "family artifact does not match the provider response",
+                    format!("family artifact does not match the provider response: {error}"),
                 )
             })?;
         FamilyArtifact::from_candidate(candidate)

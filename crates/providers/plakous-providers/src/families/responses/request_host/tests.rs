@@ -1345,6 +1345,69 @@ fn mixed_v2_projection_lowers_explicit_function_and_custom_presentations() -> Te
     Ok(())
 }
 
+/// A call to an exposure covering several operations records the exposure's
+/// declared canonical name, which landing resolves the call to. Recording the
+/// exposed name made every such call on an artifact round fail its covered
+/// projection once landing renamed it.
+#[test]
+fn a_multi_operation_exposure_records_its_declared_canonical_name() -> TestResult {
+    let base = builder(vec![user(92, "run it")?])?
+        .tools(vec![
+            tool("run_process", false)?,
+            tool("poll_process", false)?,
+        ])
+        .resolved_harness_plan_identity(harness_plan_identity()?)
+        .build()?;
+    let (protocol, family, model) = target_values()?;
+    let schema = plakous_model::PortableToolSchemaV2::new(json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
+        "properties":{"cmd":{"type":"string"}}, "required":["cmd"], "additionalProperties":false
+    }))?;
+    let output = plakous_model::PortableToolSchemaV2::new(json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
+        "properties":{"output":{"type":"string"}}, "required":["output"], "additionalProperties":false
+    }))?;
+    let source = Digest::sha256(DigestDomain::ToolDefinition, 2, &[b"multi-operation"])?;
+    let target = plakous_model::ToolProjectionTargetV2::new(
+        plakous_model::IntegrationClass::Standard,
+        protocol.as_str(),
+        "openai.responses",
+        "openai.responses.r1",
+        family.as_str(),
+        model.as_str(),
+        model.as_str(),
+        base.effective_provider_configuration_id(),
+        1,
+    )?;
+    let projection = CompiledToolProjectionV2::new(
+        target,
+        source,
+        source,
+        vec![ProjectedToolDefinitionV2::new(
+            ToolName::new("run_process")?,
+            vec![
+                ToolName::new("poll_process")?,
+                ToolName::new("run_process")?,
+            ],
+            ToolName::new("exec_command")?,
+            "run a command",
+            schema,
+            output,
+            source,
+        )?],
+    )?;
+    let prefix = base.stable_prefix().with_tool_projection(projection)?;
+    let request = ModelRequest::from_parts(prefix, base.input().clone(), base.metadata())?;
+    assert_eq!(
+        canonical_local_tools(&request),
+        vec![
+            ResponsesCanonicalTool::local_function(ToolName::new("exec_command")?)
+                .with_canonical_name(ToolName::new("run_process")?),
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn ordinary_tool_is_not_projected_by_provider_or_model_name() -> TestResult {
     let request = builder(vec![user(91, "run it")?])?
