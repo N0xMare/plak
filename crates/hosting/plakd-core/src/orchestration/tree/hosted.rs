@@ -305,6 +305,13 @@ impl ProductAgentTree {
         }
     }
 
+    /// A host notice was posted to or removed from the root's transcript
+    /// with no other change to the tree: the revision attachments read at
+    /// moves, so they re-read the transcript.
+    pub(crate) fn hosted_notices_changed(&mut self) {
+        self.bump();
+    }
+
     /// A refused root line the operator reopened can take commands again.
     /// Returns whether the root was held for recovery.
     pub(crate) fn hosted_line_recovered(&mut self, node: &str) -> bool {

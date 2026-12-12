@@ -409,6 +409,13 @@ impl HomeActivation {
         Ok(wire::queue_snapshot(attachment, seq, items)?)
     }
 
+    pub fn wire_prompt_correlation_reset(
+        attachment: u64,
+        seq: u64,
+    ) -> std::result::Result<String, JsError> {
+        Ok(wire::prompt_correlation_reset(attachment, seq)?)
+    }
+
     pub fn wire_queue_edit(
         attachment: u64,
         seq: u64,

@@ -335,6 +335,17 @@ pub enum TreeRequest {
         /// The follow-up's command id.
         command: String,
     },
+    /// A line's unstarted turn waits on a configure or session open that
+    /// backs off a transient failure, such as a credential gateway outage.
+    /// Sent once per command.
+    LineDeferred {
+        /// The waiting line.
+        line: NodeLineId,
+        /// The unstarted turn's command id.
+        command: String,
+        /// Redacted reason of the latest failure.
+        reason: String,
+    },
 }
 
 /// An attachment baseline or a latest-wins frame. A skipped revision is

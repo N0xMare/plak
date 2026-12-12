@@ -297,6 +297,75 @@ async fn transient_configure_failures_back_off_and_never_refuse() {
     assert_eq!(last - previous.unwrap(), super::super::LINE_RETRY_MS.1);
 }
 
+/// A prompt that waits on a failing configure tells the tree once, with
+/// the reason, however often the line retries; the operator's withdraw
+/// then drops it unstarted and the tree hears it as a withdrawal.
+#[tokio::test(flavor = "current_thread")]
+async fn a_waiting_prompt_is_reported_once_and_withdraws_unstarted() {
+    let (open, gate) = oneshot::channel();
+    drop(open);
+    let actor = actor(gate);
+    let envelope = Envelope {
+        proto: LINE_REVISION,
+        stream: Stream {
+            src: TREE.to_owned(),
+            dst: line_object(&line_id()),
+        },
+        seq: 2,
+        msg_id: "cmd-1".to_owned(),
+        expect: crate::hosted::cloud::line::tests::expect("c1-a1", None),
+        body: crate::hosted::cloud::line::tests::submit("cmd-1", "hello"),
+    };
+    actor.receive(&envelope, 0).unwrap();
+    let kinds = |actor: &LineActor<FakeHost>, kind: &str| -> Vec<serde_json::Value> {
+        actor
+            .host()
+            .bodies
+            .borrow()
+            .iter()
+            .filter(|body| body["kind"] == kind)
+            .cloned()
+            .collect()
+    };
+    for _ in 0..5 {
+        actor
+            .host()
+            .now
+            .set(actor.host().now.get() + super::super::LINE_RETRY_MS.1);
+        actor.drive().await;
+        actor.flush().await;
+    }
+    assert_eq!(actor.host().configures.get(), 5);
+    let deferred = kinds(&actor, "line_deferred");
+    assert_eq!(deferred.len(), 1, "{deferred:?}");
+    assert_eq!(deferred[0]["command"], "cmd-1");
+    assert_eq!(deferred[0]["reason"], "gateway unreachable");
+
+    assert!(
+        actor
+            .edit_queue(&super::super::QueueEdit::Withdraw)
+            .unwrap()
+    );
+    // The withdrawal is due at once, without waiting out the backoff.
+    actor.drive().await;
+    actor.flush().await;
+    assert_eq!(
+        actor.host().configures.get(),
+        5,
+        "a withdrawn prompt configured"
+    );
+    assert!(actor.state().unwrap().unwrap().turn.is_none());
+    let withdrawn = kinds(&actor, "queue_withdrawn");
+    assert_eq!(withdrawn.len(), 1, "{withdrawn:?}");
+    assert_eq!(withdrawn[0]["command"], "cmd-1");
+    // Nothing is left to withdraw.
+    assert!(
+        !actor
+            .edit_queue(&super::super::QueueEdit::Withdraw)
+            .unwrap()
+    );
+}
+
 /// The transcript the tree projects from every facts frame the line
 /// delivered so far, in delivery order.
 fn projected(

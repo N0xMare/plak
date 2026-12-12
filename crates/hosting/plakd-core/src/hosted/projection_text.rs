@@ -333,6 +333,13 @@ pub const RECOVERED_COMPLETED_STEERING_NOTICE: &str =
 /// The lead of every definite admission refusal's line, live and projected.
 pub(crate) const PROMPT_NOT_ADMITTED: &str = "prompt was not admitted";
 
+/// The lead of the notice for a root prompt whose line retries a transient
+/// configure or open failure before it can start the turn.
+pub(crate) const PROMPT_WAITING: &str = "prompt has not started";
+
+/// The notice for a root prompt the operator interrupted before it started.
+pub(crate) const PROMPT_WITHDRAWN: &str = "prompt was withdrawn before it started";
+
 /// The clause an abandonment's recovery line appends when it settled
 /// accepted steering unapplied.
 pub(crate) const STEERING_NOT_APPLIED_CLAUSE: &str =

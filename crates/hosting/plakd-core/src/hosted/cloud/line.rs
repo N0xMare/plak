@@ -1499,12 +1499,17 @@ pub fn back_off<S: Sql>(
 /// Backs a transient configure failure off without counting it toward the
 /// refusal bound: an outage of the settings read, gateway or discovery never
 /// ends a line. The delay doubles up to `LINE_RETRY_MS.1`, and the drive
-/// timer and the earliest next attempt move together.
+/// timer and the earliest next attempt move together. An unstarted turn
+/// that waits on it is reported to the tree once, with `reason`.
 ///
 /// # Errors
 /// Returns an error if the line is not created or SQL fails.
-pub fn defer_configure<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<i64> {
-    require_state(protocol)?;
+pub fn defer_configure<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    reason: &str,
+    now: i64,
+) -> Result<i64> {
+    let state = require_state(protocol)?;
     let tx = protocol.sql();
     let attempts = tx
         .optional(
@@ -1528,7 +1533,93 @@ pub fn defer_configure<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) ->
         &[I64(attempts), I64(at)],
     )?;
     defer_drive(protocol, at)?;
+    if let Some(turn) = state.turn.filter(waiting_to_start) {
+        let request = TreeRequest::LineDeferred {
+            line: state.line.clone(),
+            command: turn.command.clone(),
+            reason: reason.to_owned(),
+        };
+        // One notice per command: a later retry finds the message pending
+        // or recently settled.
+        match protocol.enqueue(
+            &state.tree,
+            &format!("line-deferred:{}", turn.command),
+            Expectations::default(),
+            now + FIRST_RETRY_MS,
+            |_| Ok(serde_json::to_value(&request)?),
+        ) {
+            Ok(_) | Err(Error::MessageIdInUse) => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(at)
+}
+
+/// Whether the runtime has not started `turn` as far as the line knows: no
+/// start was acknowledged, no feed fact names it, and no operator holds or
+/// withdrew it.
+const fn waiting_to_start(turn: &ActiveTurn) -> bool {
+    turn.turn.is_none() && turn.fact.is_none() && !turn.held && !turn.interrupt
+}
+
+/// Asks the drive to withdraw the active turn before it starts: the
+/// operator interrupted a prompt that has not started. The drive withdraws
+/// it at once, but only once the session's feed shows that no start was
+/// recorded; a configure backoff keeps its schedule. Returns false when the
+/// line has no such turn.
+fn request_withdrawal<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result<bool> {
+    let Some(state) = state(protocol)? else {
+        return Ok(false);
+    };
+    let Some(turn) = state.turn.filter(waiting_to_start) else {
+        return Ok(false);
+    };
+    if state.phase != Phase::Open {
+        return Ok(false);
+    }
+    let tx = protocol.sql();
+    tx.run(
+        "UPDATE line_turn SET interrupt=1 WHERE command=?1",
+        &[Text(&turn.command)],
+    )?;
+    arm_drive(protocol, now)?;
+    Ok(true)
+}
+
+/// Withdraws the active turn the operator interrupted before it started,
+/// once the published feed shows the runtime recorded no start for it, and
+/// tells the tree. Returns false when the turn is not that turn.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn withdraw_unstarted<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    command: &str,
+    now: i64,
+) -> Result<bool> {
+    let state = require_state(protocol)?;
+    let withdrawing = state.turn.is_some_and(|turn| {
+        turn.command == command && turn.interrupt && turn.turn.is_none() && turn.fact.is_none()
+    });
+    if !withdrawing {
+        return Ok(false);
+    }
+    let tx = protocol.sql();
+    tx.run("DELETE FROM line_turn WHERE command=?1", &[Text(command)])?;
+    tx.run("DELETE FROM line_queue WHERE command=?1", &[Text(command)])?;
+    // The tree withdraws it as it does a deleted follow-up.
+    let request = TreeRequest::QueueWithdrawn {
+        line: state.line.clone(),
+        command: command.to_owned(),
+    };
+    protocol.enqueue(
+        &state.tree,
+        &format!("queue-withdrawn:{command}"),
+        Expectations::default(),
+        now + FIRST_RETRY_MS,
+        |_| Ok(serde_json::to_value(&request)?),
+    )?;
+    Ok(true)
 }
 
 /// The earliest time the next configure may run after a transient failure.
@@ -1786,6 +1877,7 @@ pub fn publish_feed<S: Sql>(
     let genesis = state.genesis;
     let active = state.turn.as_ref().map(|turn| turn.command.as_str());
     let mut fact = None;
+    let mut accepted = None;
     let mut incomplete = false;
     let mut head = state.head;
     let mut seq = state.feed_seq;
@@ -1813,6 +1905,15 @@ pub fn publish_feed<S: Sql>(
         }
         for item in record.facts() {
             match item {
+                // A start an earlier activation sent: the turn is the
+                // runtime's now, even if its acknowledgement was lost.
+                FeedFact::CommandAccepted {
+                    command_id,
+                    turn_id: Some(turn_id),
+                    ..
+                } if Some(command_id.as_str()) == active => {
+                    accepted = Some(turn_id.to_string());
+                }
                 FeedFact::CommandRejected { command_id, .. }
                     if Some(command_id.as_str()) == active =>
                 {
@@ -1866,6 +1967,12 @@ pub fn publish_feed<S: Sql>(
     }
     if !batch.records.is_empty() {
         queue_facts(protocol, &state.tree, genesis, batch, now)?;
+    }
+    if let (Some(turn), Some(command)) = (accepted, active) {
+        protocol.sql().run(
+            "UPDATE line_turn SET turn=?2 WHERE command=?1 AND settled=0 AND turn IS NULL",
+            &[Text(command), Text(&turn)],
+        )?;
     }
     if let (Some(fact), Some(command)) = (fact, active) {
         protocol.sql().run(
@@ -2220,6 +2327,9 @@ pub enum QueueEdit {
     /// The operator's `Recover`: reopen a refused line in place, or retry a
     /// line backing off a failed start or reopen now.
     Recover,
+    /// The operator's interrupt of a prompt the line has not started:
+    /// withdraw it instead of starting it.
+    Withdraw,
 }
 
 impl QueueEdit {
@@ -2231,7 +2341,7 @@ impl QueueEdit {
             | Self::Delete { id, .. }
             | Self::SendNow { id, .. }
             | Self::Move { id, .. } => id,
-            Self::Resume | Self::Recover => "",
+            Self::Resume | Self::Recover | Self::Withdraw => "",
         }
     }
 
@@ -2241,7 +2351,7 @@ impl QueueEdit {
             | Self::Delete { revision, .. }
             | Self::SendNow { revision, .. }
             | Self::Move { revision, .. } => *revision,
-            Self::Resume | Self::Recover => 0,
+            Self::Resume | Self::Recover | Self::Withdraw => 0,
         }
     }
 }
@@ -2320,6 +2430,7 @@ pub fn edit_queue<S: Sql>(
     match edit {
         QueueEdit::Resume => return resume_drain(protocol, now),
         QueueEdit::Recover => return recover_line(protocol, now),
+        QueueEdit::Withdraw => return request_withdrawal(protocol, now),
         _ => {}
     }
     let Some(state) = state(protocol)? else {
@@ -2369,7 +2480,7 @@ pub fn edit_queue<S: Sql>(
         }
         QueueEdit::SendNow { .. } => Some(0),
         QueueEdit::Move { new_index, .. } => Some((*new_index).min(queued.len() - 1)),
-        QueueEdit::Resume | QueueEdit::Recover => return Ok(false),
+        QueueEdit::Resume | QueueEdit::Recover | QueueEdit::Withdraw => return Ok(false),
     };
     if let Some(position) = order {
         let item = queued.remove(index);

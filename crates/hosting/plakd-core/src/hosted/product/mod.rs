@@ -438,6 +438,17 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         id: &str,
         row: crate::hosted::sessions::TranscriptRow,
     ) -> std::result::Result<(), TreeStoreError> {
+        self.post_named_notice(id, None, row)
+    }
+
+    /// Posts a notice like [`Self::post_notice`] under `notice_id`, so that
+    /// [`Self::remove_notice`] can find it; `None` names it by its slot.
+    pub(crate) fn post_named_notice(
+        &self,
+        id: &str,
+        notice_id: Option<&str>,
+        row: crate::hosted::sessions::TranscriptRow,
+    ) -> std::result::Result<(), TreeStoreError> {
         let (anchor, last) = self
             .sql
             .one(
@@ -457,12 +468,35 @@ impl<'a, T: HostedSql> ProductTransaction<'a, T> {
         self.notice(
             id,
             &OperatorNotice {
-                notice_id: format!("plak:host-notice:{anchor}:{ordinal}"),
+                notice_id: notice_id.map_or_else(
+                    || format!("plak:host-notice:{anchor}:{ordinal}"),
+                    str::to_owned,
+                ),
                 anchor,
                 ordinal,
                 row,
             },
         )
+    }
+
+    /// The ids of session `id`'s notices that start with `prefix`.
+    pub(crate) fn notice_ids(
+        &self,
+        id: &str,
+        prefix: &str,
+    ) -> std::result::Result<Vec<String>, TreeStoreError> {
+        intents::notice_ids(&self.sql, id, prefix).map_err(tree_error)
+    }
+
+    /// Removes a notice that stood only while a state lasted. The
+    /// transcript merges notices when it is read, so the next attachment
+    /// frame no longer shows it.
+    pub(crate) fn remove_notice(
+        &self,
+        id: &str,
+        notice_id: &str,
+    ) -> std::result::Result<(), TreeStoreError> {
+        intents::remove_notice(&self.sql, id, notice_id).map_err(tree_error)
     }
 
     /// Appends host controls only at the observed projection cursor.

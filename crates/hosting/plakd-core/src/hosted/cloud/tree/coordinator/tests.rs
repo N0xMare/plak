@@ -2493,6 +2493,73 @@ fn a_root_line_refused_after_accepting_a_turn_settles_it_and_can_be_deleted() {
     );
 }
 
+/// A root prompt its line holds through an outage shows one waiting notice,
+/// however often the line reports it; the notice goes once the prompt
+/// starts, and a withdrawal replaces it and leaves the session deletable.
+#[test]
+fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 10);
+    let line = line_for_node(ID, ID).unwrap();
+    let src = line_object(&line);
+    let rows = |tree: &TreeCoordinator<NativeDatabase>, text: &str| {
+        root_intents(tree)
+            .notices
+            .into_iter()
+            .filter(|notice| serde_json::to_string(&notice.row).unwrap().contains(text))
+            .count()
+    };
+    let deferred = |command: &str| TreeRequest::LineDeferred {
+        line: line.clone(),
+        command: command.to_owned(),
+        reason: "credential gateway unreachable".to_owned(),
+    };
+    let waiting = "prompt has not started: credential gateway unreachable";
+
+    let first = "00000000-0000-4000-8000-0000000000d1";
+    send(&tree, "home", 2, root_submission(first, "go"), 11);
+    drain(&tree, dir, 11);
+    let before = tree.attach(ID, None).unwrap().unwrap().sequence;
+    for seq in 1..=3 {
+        let reply = send(&tree, &src, seq, deferred(first), 12).settlement;
+        assert_eq!(reply, Settlement::Applied(json!("accepted")));
+    }
+    assert_eq!(rows(&tree, waiting), 1);
+    // Attachments re-read the transcript once: the notice moved the cursor
+    // they read at, and a repeated report posts nothing.
+    let posted = tree
+        .attach(ID, Some(before))
+        .unwrap()
+        .expect("the notice moved no cursor");
+    assert_eq!(posted.sequence, before + 1);
+    // The line starts the prompt once the gateway is back.
+    let started = facts(
+        ID,
+        1,
+        vec![accepted(first, turn(1)), ended(first, turn(1), completed())],
+    );
+    send(&tree, &src, 4, started, 13);
+    assert_eq!(rows(&tree, waiting), 0, "the started prompt still waits");
+
+    let second = "00000000-0000-4000-8000-0000000000d2";
+    send(&tree, "home", 3, root_submission(second, "again"), 14);
+    drain(&tree, dir, 14);
+    send(&tree, &src, 5, deferred(second), 15);
+    assert_eq!(rows(&tree, waiting), 1);
+    assert!(!tree.close_for_delete(15).unwrap(), "the prompt is open");
+    let withdrawn = TreeRequest::QueueWithdrawn {
+        line: line.clone(),
+        command: second.to_owned(),
+    };
+    send(&tree, &src, 6, withdrawn, 16);
+    assert_eq!(rows(&tree, waiting), 0);
+    assert_eq!(rows(&tree, "prompt was withdrawn before it started"), 1);
+    assert!(tree.close_for_delete(17).unwrap(), "the session is busy");
+}
+
 #[test]
 fn a_child_at_its_max_turns_ends_blocked_and_takes_no_further_turn() {
     use crate::orchestration::protocol::{

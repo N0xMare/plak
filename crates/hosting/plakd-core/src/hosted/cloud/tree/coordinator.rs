@@ -1,3 +1,4 @@
+use plakous::sessions::feed::FeedFact;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -200,7 +201,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         else {
             return refusal(TopologyErrorCode::GrantDenied, "unknown tree stream source");
         };
-        match request {
+        let reply = match request {
             // A child's result or question, or the root going idle with
             // either unread, wakes the root.
             TreeRequest::Topology(call) => {
@@ -209,6 +210,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(reply)
             }
             TreeRequest::Facts(facts) => {
+                let starting: Vec<&str> = facts
+                    .records
+                    .iter()
+                    .flat_map(plakous::sessions::feed::FeedRecord::facts)
+                    .filter_map(|fact| match fact {
+                        FeedFact::CommandAccepted { command_id, .. }
+                        | FeedFact::CommandRejected { command_id, .. } => Some(command_id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                Self::clear_prompt_waiting(tx, tree, &starting)?;
                 let reply = self.project(tx, tree, &line, &facts, now)?;
                 self.wake_root(tx, tree, now)?;
                 Ok(reply)
@@ -271,8 +283,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 tree.withdraw_command(&command);
                 encode(ControlReply::Accepted)
             }
+            TreeRequest::LineDeferred {
+                line: waiting,
+                command,
+                reason,
+            } => Self::line_deferred(tx, tree, &line, &waiting, &command, &reason),
             _ => refusal(TopologyErrorCode::GrantDenied, "Line sent a Home request"),
-        }
+        }?;
+        // A refusal, withdrawal or fact may have ended a prompt's wait.
+        Self::clear_prompt_waiting(tx, tree, &[])?;
+        Ok(reply)
     }
 
     fn submit(
@@ -714,6 +734,17 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             Ok(tree.as_ref().and_then(|tree| {
                 tree.hosted_active_turn(&tree.root_agent_id)
                     .map(str::to_owned)
+            }))
+        })
+    }
+
+    /// The root's line object, for a delete that first withdraws the
+    /// root's unstarted prompt.
+    pub fn root_line(&self) -> Result<Option<String>> {
+        self.store.coordinate(|_, tree| {
+            Ok(tree.as_ref().and_then(|tree| {
+                let root = tree.node(&tree.root_agent_id).ok()?;
+                root.line_id.as_ref().map(line_object)
             }))
         })
     }

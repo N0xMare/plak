@@ -19,7 +19,8 @@ pub use directory::{DirectoryRead, DirectoryWatch, list, options, watch};
 pub(in crate::hosted::cloud) use viewport::{AgentCursor, Viewport};
 pub use viewport::{
     AgentRead, AgentView, AttachmentRead, AttachmentView, LineDelta, LiveText, body_mut,
-    call_detail, draft_accepted, live, live_text, queue_edit, queue_snapshot, topology_snapshot,
+    call_detail, draft_accepted, live, live_text, prompt_correlation_reset, queue_edit,
+    queue_snapshot, topology_snapshot,
 };
 pub use wire::WorkspaceProbe;
 

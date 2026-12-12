@@ -109,6 +109,10 @@ impl TreeBinding {
         encode(self.current()?.fork_source()?)
     }
 
+    pub fn root_line(&self) -> Result<Option<String>, JsError> {
+        Ok(self.current()?.root_line()?)
+    }
+
     pub fn close_for_delete(&self, now: i64) -> Result<bool, JsError> {
         Ok(self.current()?.close_for_delete(now)?)
     }

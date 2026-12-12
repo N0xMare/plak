@@ -700,6 +700,15 @@ impl<H: LineHost> LineActor<H> {
             Phase::Open if state.created && state.compaction.is_some() => {
                 self.compact(&state).await
             }
+            // The operator interrupted a turn that has not started: it is
+            // withdrawn before anything configures or opens for it.
+            Phase::Open
+                if state.turn.as_ref().is_some_and(|turn| {
+                    turn.interrupt && !turn.held && turn.turn.is_none() && turn.fact.is_none()
+                }) =>
+            {
+                self.withdraw(&state).await
+            }
             // A follow-up the paused drain holds waits for the operator.
             _ if !state.created || state.turn.as_ref().is_some_and(|turn| !turn.held) => {
                 let reopened = self.session.borrow().is_none();
@@ -723,6 +732,23 @@ impl<H: LineHost> LineActor<H> {
             Phase::Closing => self.close().await,
             Phase::Open => Ok(Step::Idle),
         }
+    }
+
+    /// Withdraws the interrupted turn unless the session's feed shows the
+    /// runtime recorded its start, say before a reset: then the turn is
+    /// left to run, and its interrupt cancels it once it starts.
+    async fn withdraw(&self, state: &LineState) -> Result<Step> {
+        let Some(command) = state.turn.as_ref().map(|turn| turn.command.clone()) else {
+            return Ok(Step::Progress);
+        };
+        if state.created {
+            self.publish_feed().await?;
+        }
+        let now = self.host.now_ms();
+        if self.transaction(|protocol| super::withdraw_unstarted(protocol, &command, now))? {
+            self.host.delete_command_images(&command);
+        }
+        Ok(Step::Progress)
     }
 
     async fn ensure_session(&self, state: &LineState) -> Result<Ensured> {
@@ -1194,7 +1220,8 @@ impl<H: LineHost> LineActor<H> {
             Err(ConfigureFailure::Transient(error)) => {
                 self.host.report(&format!("line configure: {error}"));
                 let now = self.host.now_ms();
-                self.transaction(|protocol| super::defer_configure(protocol, now))?;
+                let reason = error.to_string();
+                self.transaction(|protocol| super::defer_configure(protocol, &reason, now))?;
                 Ok(Err(Step::Deferred))
             }
         }
@@ -1216,7 +1243,7 @@ impl<H: LineHost> LineActor<H> {
         // it defers like a configure and never counts toward refusal.
         if error.authority_unavailable() && !open_is_final(error) {
             let now = self.host.now_ms();
-            self.transaction(|protocol| super::defer_configure(protocol, now))?;
+            self.transaction(|protocol| super::defer_configure(protocol, &reason, now))?;
             return Ok(Step::Deferred);
         }
         if !open_is_final(error) {

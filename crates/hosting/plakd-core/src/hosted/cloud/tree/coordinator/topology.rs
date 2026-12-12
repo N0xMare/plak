@@ -27,6 +27,9 @@ use super::{
 
 pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
 
+/// The id prefix of a root prompt's waiting notice; the command id follows.
+const PROMPT_WAITING_NOTICE: &str = "prompt-waiting:";
+
 /// The host's instruction when child results arrive at an idle root.
 pub(super) const WAKE_PROMPT: &str = "Background processes finished or sub-agent results arrived while you were idle; continue the current task, or reply briefly if nothing remains.";
 
@@ -708,6 +711,111 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let id = node.agent_id.clone();
         self.refuse_creation(tx, tree, &id, Some(reason), receipt_id, now)?;
         encode(ControlReply::Accepted)
+    }
+
+    /// A root line's unstarted prompt waits on a transient failure: the
+    /// root's transcript says why and that the line keeps retrying. The
+    /// line sends this once per command; a child's waits silently.
+    pub(super) fn line_deferred(
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        line: &NodeLineId,
+        waiting: &NodeLineId,
+        command: &str,
+        reason: &str,
+    ) -> Result<Value> {
+        let Some(node) = Self::line_command_node(tree, line, waiting, command) else {
+            return refusal(
+                TopologyErrorCode::GrantDenied,
+                "deferral names another line's command",
+            );
+        };
+        let waiting = tree
+            .command(command)
+            .is_some_and(|known| known.unresolved() && known.turn_id.is_none());
+        if node == tree.root_agent_id && waiting {
+            let product = ProductTransaction::new(tx, tree);
+            let session = product.root_session_id()?;
+            let notice_id = format!("{PROMPT_WAITING_NOTICE}{command}");
+            if product
+                .notice_ids(&session, &notice_id)?
+                .contains(&notice_id)
+            {
+                return encode(ControlReply::Accepted);
+            }
+            product.post_named_notice(
+                &session,
+                Some(&notice_id),
+                TranscriptRow::warning(
+                    NoticeScope::Retry,
+                    format!(
+                        "{}: {reason}. plak keeps retrying and starts it once it can; \
+                         interrupt withdraws it",
+                        crate::hosted::projection_text::PROMPT_WAITING
+                    ),
+                ),
+            )?;
+            tree.hosted_notices_changed();
+        }
+        encode(ControlReply::Accepted)
+    }
+
+    /// Removes the root's waiting notices whose prompt no longer waits: its
+    /// command is resolved, withdrawn or has a turn, or is named in
+    /// `starting`, the commands the facts about to be projected accept or
+    /// reject. Removing them before that projection keeps them out of the
+    /// transcript bound, as a rebuild would. A withdrawn prompt's notice is
+    /// replaced by one that says so.
+    pub(super) fn clear_prompt_waiting(
+        tx: &D::Tx<'_>,
+        tree: &mut ProductAgentTree,
+        starting: &[&str],
+    ) -> Result<()> {
+        let product = ProductTransaction::new(tx, tree);
+        let Ok(session) = product.root_session_id() else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for notice_id in product.notice_ids(&session, PROMPT_WAITING_NOTICE)? {
+            let command = &notice_id[PROMPT_WAITING_NOTICE.len()..];
+            let waiting = !starting.contains(&command)
+                && tree
+                    .command(command)
+                    .is_some_and(|known| known.unresolved() && known.turn_id.is_none());
+            if waiting {
+                continue;
+            }
+            product.remove_notice(&session, &notice_id)?;
+            changed = true;
+            // The operator interrupted the prompt before it started.
+            if tree.command(command).is_some_and(|known| known.withdrawn) {
+                product.post_notice(
+                    &session,
+                    TranscriptRow::info(
+                        NoticeScope::Queue,
+                        crate::hosted::projection_text::PROMPT_WITHDRAWN,
+                    ),
+                )?;
+            }
+        }
+        if changed {
+            tree.hosted_notices_changed();
+        }
+        Ok(())
+    }
+
+    /// The node of `line` when it sent this message about its own command.
+    fn line_command_node(
+        tree: &ProductAgentTree,
+        line: &NodeLineId,
+        named: &NodeLineId,
+        command: &str,
+    ) -> Option<String> {
+        let node = tree.hosted_line_node(line)?;
+        let owned = tree
+            .command(command)
+            .is_some_and(|known| known.recipient == node.agent_id);
+        (line == named && owned).then(|| node.agent_id.clone())
     }
 
     fn refuse_creation(

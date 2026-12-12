@@ -784,6 +784,12 @@ pub fn queue_edit(
     )
 }
 
+/// The prompts this composer sent are no longer pending: the root's
+/// unstarted prompt was withdrawn, so no row will answer them.
+pub fn prompt_correlation_reset(attachment: AttachmentId, seq: u64) -> Result<String, WireError> {
+    event(attachment, seq, SessionObservation::PromptCorrelationReset)
+}
+
 /// The committed tree for the navigator, re-sent on an explicit refresh.
 pub fn topology_snapshot(
     attachment: AttachmentId,

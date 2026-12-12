@@ -32,6 +32,24 @@ export class Line extends WorkerLine {
     }
 
     stored() { return stored(this.ctx); }
+
+    /**
+     * Makes a backed-off configure and the drive due now and runs the
+     * alarm, as the line would once its backoff elapsed. Returns the
+     * configure attempts recorded so far.
+     */
+    async testRetryNow() {
+        const sql = this.ctx.storage.sql;
+        const attempts = () => [...sql.exec("SELECT attempts FROM line_configure_retry")][0]?.attempts ?? 0;
+        const before = attempts();
+        sql.exec("UPDATE line_configure_retry SET not_before = 0");
+        sql.exec("UPDATE object_protocol_timer SET deadline = 0 WHERE kind = 'line_drive'");
+        await this.alarm();
+        for (const end = Date.now() + 10_000; attempts() === before && Date.now() < end;) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return attempts();
+    }
 }
 
 const owner = () => ({ principal: "e2e-owner", exp: Math.floor(Date.now() / 1000) + 600 });
@@ -1242,5 +1260,129 @@ export const refused = {
         check(deleted.ok?.answer === "deleted", "the refused session is deleted", deleted);
         client.socket.close(1000);
         console.log("e2e: a refused root line failed its turn visibly and its session was deleted");
+    },
+};
+
+// A credential gateway outage longer than the line's refusal bound holds a
+// root prompt without refusing the line: the transcript shows one waiting
+// notice however often the line retries, interrupt withdraws the prompt,
+// a prompt starts by itself once the gateway is back, and a session whose
+// prompt waits deletes. The test advances each backoff instead of waiting.
+export const outage = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const gateway = down => env.GATEWAY.fetch("http://gateway.invalid/fixture-outage", {
+            method: "POST", headers: { "plak-gateway-key": "offline-e2e-gateway" }, body: JSON.stringify({ down }),
+        });
+        check((await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+            new Response(JSON.stringify(SETTINGS)).body)).status === 204, "settings pushed");
+        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome", "welcome");
+        await gateway(true);
+        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+        check(created?.answer === "created", "session created during the outage", created);
+        let id = 10;
+        let session = created;
+        const attach = async () => {
+            client.req(++id, { op: "attach", node: session.node });
+            const at = id;
+            return (await client.read(frame => frame.id === at, "attach")).outcome.ok.attachment;
+        };
+        let attachment = await attach();
+        // The session's root line, once its object has started: the first
+        // session's, or the next one's.
+        let first = null;
+        const line = async () => {
+            if (session === created && first) return env.LINE.getByName(first);
+            const name = () => [...lineNames].find(name => name !== first);
+            for (const end = Date.now() + 30_000; !name() && Date.now() < end;) await sleep(50);
+            const found = name();
+            check(found, "the root line started", [...lineNames]);
+            if (session === created) first = found;
+            return env.LINE.getByName(found);
+        };
+        const prompt = async text => {
+            client.req(++id, { op: "intent", attachment, client_id: crypto.randomUUID(), blobs: [],
+                intent: { kind: "prompt", body: { text, images: [] } } });
+            const at = id;
+            check((await client.read(frame => frame.id === at, text + " receipt")).outcome.ok?.answer === "accepted",
+                text + " accepted");
+        };
+        const waiting = "prompt has not started: ";
+        const waitingKeys = () => new Set(client.all.flatMap(frame => frame === "pong" ? [] : rowsOf(frame))
+            .filter(item => item.row?.text?.startsWith(waiting)).map(item => JSON.stringify(item.key)));
+        // Whether a fresh attachment's first page shows a row starting with `text`.
+        const shows = async text => {
+            attachment = await attach();
+            const snapshot = await client.read(frame => frame.frame === "snapshot" && frame.attachment === attachment,
+                "snapshot");
+            return (snapshot.items ?? []).some(item => item.row?.text?.startsWith(text));
+        };
+        const refusal = () => client.all.some(frame => frame !== "pong"
+            && rowsOf(frame).some(item => item.row?.text?.startsWith("prompt was not admitted")));
+
+        // Longer than the refusal bound of eight failures: each due retry
+        // fails again, and the prompt keeps waiting with one notice.
+        await prompt("hello outage");
+        let attempts = 0;
+        for (let retry = 0; retry < 10; retry++) attempts = await (await line()).testRetryNow();
+        check(attempts >= 10, "every due retry configured", attempts);
+        const notice = await client.read(frame => rowsOf(frame).some(item => item.row?.text?.startsWith(waiting)),
+            "the waiting notice");
+        const row = rowsOf(notice).find(item => item.row?.text?.startsWith(waiting)).row;
+        check(row.kind === "notice" && row.tone === "warning" && row.scope === "retry"
+            && row.text.includes("plak keeps retrying"), "the waiting notice row", row);
+        check(waitingKeys().size === 1, "one waiting notice for the prompt", [...waitingKeys()]);
+        check(!refusal(), "the outage refused the line");
+
+        // Interrupt withdraws the prompt that never started.
+        client.req(++id, { op: "intent", attachment, intent: { kind: "interrupt" }, blobs: [] });
+        const interrupt = id;
+        check((await client.read(frame => frame.id === interrupt, "interrupt")).outcome.ok?.answer === "accepted",
+            "interrupt accepted");
+        await client.read(frame => frame.observation?.kind === "prompt_correlation_reset", "composer reset");
+        await client.read(frame => rowsOf(frame).some(item =>
+            item.row?.text === "prompt was withdrawn before it started"), "the withdrawal notice");
+        check(!await shows(waiting), "the withdrawn prompt still shows as waiting");
+
+        // A prompt during the outage starts by itself once the gateway is back.
+        await prompt("after the outage");
+        for (let retry = 0; retry < 2; retry++) await (await line()).testRetryNow();
+        await client.read(frame => rowsOf(frame).some(item => item.row?.text?.startsWith(waiting)),
+            "the second prompt's waiting notice");
+        await gateway(false);
+        await (await line()).testRetryNow();
+        await client.read(frame => rowsOf(frame).some(item => item.row?.kind === "assistant"),
+            "the second prompt's reply", 60_000);
+        await client.read(frame => frame.observation?.kind === "set_busy" && frame.observation.body === false,
+            "the second prompt settled", 60_000);
+        check(!await shows(waiting), "the started prompt still shows as waiting");
+        check(!refusal(), "the outage refused the line");
+
+        // A session whose only open prompt waits on the outage deletes.
+        await gateway(true);
+        client.req(++id, { op: "new_session", request_id: crypto.randomUUID(),
+            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+        const second = id;
+        session = (await client.read(frame => frame.id === second, "second created")).outcome.ok;
+        check(session?.answer === "created", "second session created during the outage", session);
+        attachment = await attach();
+        await prompt("deleted while waiting");
+        await (await line()).testRetryNow();
+        await client.read(frame => rowsOf(frame).some(item => item.row?.text?.startsWith(waiting)),
+            "the third prompt's waiting notice");
+        client.req(++id, { op: "delete_session", session: session.session });
+        const deletion = id;
+        const deleted = (await client.read(frame => frame.id === deletion, "delete receipt")).outcome;
+        check(deleted.ok?.answer === "deleted", "the waiting session is deleted", deleted);
+        client.socket.close(1000);
+        await gateway(false);
+        console.log("e2e: a gateway outage held root prompts without refusal; interrupt withdrew one, "
+            + "one started once the gateway returned, and a waiting session deleted");
     },
 };

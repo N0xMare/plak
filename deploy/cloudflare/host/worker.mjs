@@ -166,6 +166,13 @@ export class Tree extends DurableObject {
         return JSON.parse(tree.fork_source());
     }
 
+    /** The root's line object, or null before the root has one. */
+    async rootLine() {
+        const { tree, admission } = await this.#ready;
+        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return tree.root_line() ?? null;
+    }
+
     async closeForDelete() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") throw new Error("Tree not admitted");

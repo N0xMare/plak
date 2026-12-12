@@ -41,6 +41,27 @@ pub(super) fn insert_notice(db: &impl Sql, id: &str, notice: &OperatorNotice) ->
     Ok(())
 }
 
+pub(super) fn notice_ids(db: &impl Sql, id: &str, prefix: &str) -> Result<Vec<String>> {
+    db.scan(
+        "SELECT notice_id FROM operator_notices WHERE session_id=?1 AND substr(notice_id,1,length(?2))=?2",
+        params![id, prefix],
+        |row| row.get(0),
+    )?
+    .into_iter()
+    .collect()
+}
+
+pub(super) fn remove_notice(db: &impl Sql, id: &str, notice_id: &str) -> Result<()> {
+    if db.run(
+        "DELETE FROM operator_notices WHERE session_id=?1 AND notice_id=?2",
+        params![id, notice_id],
+    )? == 1
+    {
+        db.clear_cell_row("operator_notices", Bind::Text(&encode(&(id, notice_id))?))?;
+    }
+    Ok(())
+}
+
 pub(super) fn cursor_slot(db: &impl Sql, id: &str) -> Result<Option<(i64, u32)>> {
     let Some((anchor, last)) = db.one(
         projection!(

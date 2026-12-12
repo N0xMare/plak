@@ -18,6 +18,8 @@ const stalls = new Set();
 // turn's last round after its first text chunk. Each held stream polls this in its
 // own request: workerd drops a promise settled from another request.
 let hold = null;
+// Whether the fixture plays a gateway outage (`/fixture-outage`).
+let down = false;
 let nextId = 0;
 
 function frame(kind, payload) {
@@ -227,6 +229,15 @@ export default {
             const { held } = await request.json();
             hold = held === "all" || held === "final" || held === "tools" ? held : null;
             return Response.json({ held: hold });
+        }
+        if (url.pathname === "/fixture-outage") {
+            down = (await request.json()).down === true;
+            return Response.json({ down });
+        }
+        // While the gateway is down every call fails as a lost connection.
+        if (down) {
+            counts.outage = (counts.outage ?? 0) + 1;
+            throw new Error("connection refused");
         }
         // The read-only status call Home makes: one row per account the
         // caller key may relay, or only the one account it names, with

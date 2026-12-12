@@ -355,7 +355,8 @@ stops no work and repeats as a no-op. Directory reads omit archived
 sessions unless the request includes them.
 
 Delete refuses `busy_session` while Home still has undelivered requests for
-the tree, or while the tree does not agree to close for deletion. Once
+the tree, or while the tree does not agree to close for deletion. A root
+prompt its line has not started is withdrawn first (section 4.1). Once
 both pass, Home commits the deletion, removing the session's directory row,
 history and lifecycle state. Only after that commit does Home
 ask the tree to forget itself, which erases the tree and its lines. If that
@@ -721,7 +722,13 @@ open refused only because the selected credential cannot produce fresh
 runtime authority now (awaiting the credential, unavailable, timed out or
 stale), with no changed binding input or account, is an outage of the
 credential's authority: it backs off as a transient configure failure does
-and never counts toward the bound. Any other open failure, including one of
+and never counts toward the bound. While a root's unstarted prompt waits on
+such a backoff, the line reports it to the tree once per command, and the
+root's transcript shows one retry notice that gives the redacted reason and
+says plak keeps retrying; the notice goes when the prompt starts, settles
+or is withdrawn. An interrupt while no root turn runs withdraws that prompt
+unless the session's feed recorded its start, and the tree withdraws it as
+a deleted follow-up. Any other open failure, including one of
 the line's own session store, backs off and counts toward that bound. A
 reset after dispatch reopens the session, which
 reattaches to the gateway v3 response journal (chapter 01 section 5.5);

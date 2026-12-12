@@ -727,9 +727,24 @@ export class WireSockets {
                     return;
                 }
                 const tree = this.#tree(tree_id);
-                const closed = typeof tree.closeForDelete === "function"
+                let closed = typeof tree.closeForDelete === "function"
                     ? await tree.closeForDelete()
                     : (await tree.rootTurn()) === null;
+                // A root prompt its line has not started, say while a
+                // gateway outage holds it, is withdrawn so the session closes.
+                if (!closed && typeof tree.rootLine === "function") {
+                    const line = await tree.rootLine();
+                    // A line that cannot answer leaves the session busy.
+                    const withdrawn = line
+                        ? await objectStub(this.env.LINE, line).editQueue({ op: "withdraw" }).catch(() => null)
+                        : null;
+                    if (withdrawn?.kind === "edited" && withdrawn.applied) {
+                        for (const end = Date.now() + 5_000; !closed && Date.now() < end;) {
+                            await new Promise(resolve => setTimeout(resolve, 100));
+                            closed = await tree.closeForDelete();
+                        }
+                    }
+                }
                 if (!closed) {
                     reply("busy_session", { session: op.session });
                     return;
@@ -838,7 +853,7 @@ export class WireSockets {
                 if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
                 if (op.target === attached.tree_id) {
                     // The root's own turn keeps its exact-turn interrupt.
-                    if (attached.turn === null) reply("accepted");
+                    if (attached.turn === null) await this.#withdraw(attached, reply, send);
                     else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
                     break;
                 }
@@ -920,7 +935,7 @@ export class WireSockets {
             }
             case "interrupt":
                 if (attached.tree_id !== attached.agent_id) reply("unsupported");
-                else if (attached.turn === null) reply("accepted");
+                else if (attached.turn === null) await this.#withdraw(attached, reply, send);
                 else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
                 break;
             case "stop_processes": {
@@ -1090,6 +1105,21 @@ export class WireSockets {
             if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text, mode))) {
                 attached.seq = seq;
             }
+        }
+    }
+
+    /**
+     * An interrupt while no root turn runs withdraws the prompt the root's
+     * line has not started; the composer stops showing it as sending.
+     */
+    async #withdraw(attached, reply, send) {
+        const result = attached.line
+            ? await objectStub(this.env.LINE, attached.line).editQueue({ op: "withdraw" }).catch(() => null)
+            : null;
+        if (!reply("accepted") || result?.kind !== "edited" || !result.applied) return;
+        const seq = attached.seq + 1;
+        if (send(this.Binding.wire_prompt_correlation_reset(BigInt(attached.attachment), BigInt(seq)))) {
+            attached.seq = seq;
         }
     }
 
