@@ -39,7 +39,8 @@ function frame(value) {
 }
 
 export class FakeRunner extends DurableObject {
-    #state = { accepted: null, holder: null, leaseUntil: 0, journal: new Map(), executions: [],
+    // Each line's accepted owner, the instance holding it and its lease.
+    #state = { owners: new Map(), journal: new Map(), executions: [],
         jobs: [], binds: [], transfers: [], renewals: [], closed: 0, mode: new Set(), notSeen: 0, leaseMs: LEASE_MS,
         capabilities: ["workspace-verbs"], listing: null, directories: [], reads: [], lineTable: null,
         processes: new Map(), nextNumber: 1, sources: [], fenced: [], controls: [], acks: [], terminals: [], writes: [],
@@ -212,13 +213,14 @@ export class FakeRunner extends DurableObject {
 
     // The rules below mirror plakous-runner's state.rs: the holder fence,
     // `held_elsewhere`, the stale-owner CAS and the replay holder check.
-    #adopted() {
-        const state = this.#state;
-        return state.holder !== null && Date.now() < state.leaseUntil;
+    #owner(line) {
+        let owner = this.#state.owners.get(line);
+        if (!owner) this.#state.owners.set(line, owner = { accepted: null, holder: null, leaseUntil: 0 });
+        return owner;
     }
 
-    #held(conn) {
-        return this.#state.holder === conn.bound?.host_instance && this.#adopted();
+    #adopted(owner) {
+        return owner.holder !== null && Date.now() < owner.leaseUntil;
     }
 
     #handle(conn, message) {
@@ -235,15 +237,16 @@ export class FakeRunner extends DurableObject {
         case "transfer_owner": {
             const { control_id, from, to } = message;
             const instance = conn.bound.host_instance;
-            const current = state.accepted;
-            const heldElsewhere = current !== null && state.holder !== instance;
+            const line = this.#owner(to.line);
+            const current = line.accepted;
+            const heldElsewhere = current !== null && line.holder !== instance;
             if (current !== null && !(same(current, to) && !heldElsewhere)
                 && (same(current, to) || !newer(to, current) || !same(from, current))) {
                 return this.#send(conn, { kind: "stale_owner", request_id: null, control_id, current });
             }
-            state.accepted = to;
-            state.holder = instance;
-            state.leaseUntil = Date.now() + state.leaseMs;
+            line.accepted = to;
+            line.holder = instance;
+            line.leaseUntil = Date.now() + state.leaseMs;
             state.transfers.push({ instance, fence: to.fence });
             const unpromoted = [...state.processes.values()]
                 .filter(process => process.line === to.line && !process.promoted && this.#running(process))
@@ -252,8 +255,11 @@ export class FakeRunner extends DurableObject {
                 stopped: [], unpromoted });
         }
         case "renew_owner_lease": {
-            const renewed = this.#held(conn);
-            if (renewed) state.leaseUntil = Date.now() + state.leaseMs;
+            // The lease is the instance's: it renews every line it holds.
+            const held = [...state.owners.values()]
+                .filter(owner => owner.holder === conn.bound?.host_instance && this.#adopted(owner));
+            for (const owner of held) owner.leaseUntil = Date.now() + state.leaseMs;
+            const renewed = held.length > 0;
             state.renewals.push({ instance: conn.bound?.host_instance, renewed });
             return this.#send(conn, { kind: "owner_lease_renewed", nonce: message.nonce, renewed });
         }
@@ -271,9 +277,10 @@ export class FakeRunner extends DurableObject {
         case "job_terminals": {
             // A read of the accepted owner's ended jobs; it consumes nothing.
             const { request_id, owner, after } = message;
-            if (!state.accepted || !same(state.accepted, owner)) {
+            const { accepted } = this.#owner(owner.line);
+            if (!accepted || !same(accepted, owner)) {
                 return this.#send(conn, { kind: "stale_owner", request_id, control_id: null,
-                    current: state.accepted ?? owner });
+                    current: accepted ?? owner });
             }
             const jobs = [...state.processes.values()]
                 .filter(process => process.line === owner.line && process.promoted && !process.acked
@@ -328,16 +335,17 @@ export class FakeRunner extends DurableObject {
         if (!owner) throw new Error("unexpected ownerless request " + operation.verb);
         const refused = () => this.#send(conn, { kind: "refused", request_id: id,
             refusal: { refusal: "owner_not_transferred" } });
-        const holder = state.accepted?.line === owner.line ? state.holder : null;
+        const line = this.#owner(owner.line);
+        const holder = line.holder;
         const fenced = () => {
-            const current = state.accepted;
+            const current = line.accepted;
             if (current !== null && JSON.stringify(current) !== JSON.stringify(owner)) {
                 const newer = owner.line === current.line && (owner.generation > current.generation
                     || (owner.generation === current.generation && owner.fence > current.fence));
                 if (!newer) return this.#send(conn, { kind: "stale_owner", request_id: id, control_id: null, current }), false;
             }
             if (current === null || JSON.stringify(current) !== JSON.stringify(owner)
-                || !this.#adopted() || holder !== instance) return refused(), false;
+                || !this.#adopted(line) || holder !== instance) return refused(), false;
             return true;
         };
         // A read under the line's owner: fenced, never journaled.
@@ -533,11 +541,12 @@ export class FakeRunner extends DurableObject {
 
     lines() {
         const state = this.#state;
-        if (!state.accepted) return [];
-        const owner = state.accepted;
-        return [{ host_id: this.env.HOME_ID, line: owner.line, owner, adopted: this.#adopted(),
-            jobs: this.#snapshot(owner), foreground: [...state.processes.values()]
-                .some(process => process.line === owner.line && !process.promoted && this.#running(process)) }];
+        return [...state.owners.values()].filter(({ accepted }) => accepted).map(line => {
+            const owner = line.accepted;
+            return { host_id: this.env.HOME_ID, line: owner.line, owner, adopted: this.#adopted(line),
+                jobs: this.#snapshot(owner), foreground: [...state.processes.values()]
+                    .some(process => process.line === owner.line && !process.promoted && this.#running(process)) };
+        });
     }
 
     arm(mode) {
