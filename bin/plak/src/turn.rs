@@ -816,3 +816,20 @@ fn print_capped(out: &Out, lines: &[String], max: Option<usize>) {
         out.line(line);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use plakd_wire_types::views::transcript::{Lane, RowKey};
+
+    use super::{key_text, parse_key};
+
+    #[test]
+    fn row_keys_round_trip_exactly_above_2_pow_53() {
+        let key = RowKey::new((1 << 63) + 1, Lane::Product, 7);
+        assert_eq!(key_text(key), "9223372036854775809:product:7");
+        assert!(matches!(parse_key(&key_text(key)), Ok(parsed) if parsed == key));
+        for bad in ["1:runtime", "1:other:0", "x:runtime:0", "1:runtime:0:0"] {
+            assert!(parse_key(bad).is_err(), "{bad}");
+        }
+    }
+}

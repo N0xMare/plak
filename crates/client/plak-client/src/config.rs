@@ -214,3 +214,103 @@ fn read_private(path: &Path) -> Result<String> {
     }
     std::fs::read_to_string(path).map_err(|error| failed(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn host(config: HostConfig) -> Host {
+        Host::new("test".into(), config).expect("a valid host")
+    }
+
+    fn file(dir: &Path, name: &str, text: &str, mode: u32) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        path
+    }
+
+    #[test]
+    fn credential_files_must_be_private_and_well_formed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = "http://127.0.0.1:8788".to_owned();
+        let bearer = file(dir.path(), "bearer", "tok-en\n", 0o600);
+        let headers = host(HostConfig {
+            url: url.clone(),
+            bearer_file: Some(bearer),
+            ..HostConfig::default()
+        })
+        .credentials()
+        .expect("a private bearer file");
+        assert_eq!(headers, [("authorization", "Bearer tok-en".to_owned())]);
+
+        let shared = file(dir.path(), "shared", "tok-en\n", 0o640);
+        let refused = host(HostConfig {
+            url: url.clone(),
+            bearer_file: Some(shared),
+            ..HostConfig::default()
+        })
+        .credentials();
+        assert!(matches!(refused, Err(Error::Config(text)) if text.contains("chmod 600")));
+
+        let access = file(dir.path(), "access", "id.access\n secret \n", 0o600);
+        let headers = host(HostConfig {
+            url: url.clone(),
+            access_file: Some(access),
+            ..HostConfig::default()
+        })
+        .credentials()
+        .expect("an access file");
+        assert_eq!(
+            headers,
+            [
+                ("cf-access-client-id", "id.access".to_owned()),
+                ("cf-access-client-secret", "secret".to_owned()),
+            ]
+        );
+
+        let half = file(dir.path(), "half", "id.access\n", 0o600);
+        let refused = host(HostConfig {
+            url,
+            access_file: Some(half),
+            ..HostConfig::default()
+        })
+        .credentials();
+        assert!(matches!(refused, Err(Error::Config(text)) if text.contains("two lines")));
+    }
+
+    #[test]
+    fn a_host_url_is_an_origin() {
+        for url in ["https://plak.example.com", "http://127.0.0.1:8788/"] {
+            assert!(
+                Host::new(
+                    "h".into(),
+                    HostConfig {
+                        url: url.into(),
+                        ..HostConfig::default()
+                    }
+                )
+                .is_ok()
+            );
+        }
+        for url in [
+            "https://plak.example.com/wire",
+            "ftp://plak.example.com",
+            "https://x.example?a=1",
+        ] {
+            assert!(
+                Host::new(
+                    "h".into(),
+                    HostConfig {
+                        url: url.into(),
+                        ..HostConfig::default()
+                    }
+                )
+                .is_err(),
+                "{url}"
+            );
+        }
+    }
+}

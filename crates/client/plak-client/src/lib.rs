@@ -8,6 +8,11 @@
 //! snapshot pages, and a reconnect is a new attach that never resends a
 //! prompt.
 
+#![cfg_attr(
+    test,
+    allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")
+)]
+
 pub mod config;
 pub mod routes;
 pub mod session;

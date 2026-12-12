@@ -811,3 +811,114 @@ fn check_ended(view: &View, frame: &HostFrame) -> Result<()> {
 fn unexpected(operation: &str, answer: &Answer) -> Error {
     Error::Protocol(format!("unexpected answer to {operation}: {answer:?}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use plakd_wire_types::observation::ObservationClass;
+    use plakd_wire_types::views::transcript::Lane;
+    use plakd_wire_types::wire::FramedTranscriptRow;
+
+    use super::*;
+
+    fn key(anchor: u64) -> RowKey {
+        RowKey::new(anchor, Lane::Runtime, 0)
+    }
+
+    fn page(attachment: u64, part: u32, last: bool, rows: &[(u64, &str)]) -> HostFrame {
+        HostFrame::Draft(Box::new(HostFrameV14::Snapshot(v14::Baseline {
+            attachment,
+            scope: TranscriptScope::Root,
+            revision: v14::RetainedRevision {
+                host_generation: 1,
+                revision: 1,
+                token: "token".into(),
+            },
+            part,
+            last,
+            items: rows
+                .iter()
+                .map(|(anchor, text)| v14::PageItem {
+                    key: key(*anchor),
+                    row: FramedTranscriptRow(TranscriptRow::Assistant {
+                        text: (*text).into(),
+                    }),
+                    truncated_bytes: None,
+                })
+                .collect(),
+            has_older: false,
+            older_rows: 0,
+            older_bytes: 0,
+            older_cursor: None,
+            live_rows: Vec::new(),
+        })))
+    }
+
+    fn stream(anchor: u64, offset: u64, text: &str) -> HostFrame {
+        HostFrame::Draft(Box::new(HostFrameV14::Event {
+            attachment: 1,
+            seq: 1,
+            class: ObservationClass::State,
+            observation: Box::new(v14::Observation::Draft(ObservationV14::TranscriptStream(
+                TranscriptStream {
+                    row: key(anchor),
+                    offset,
+                    end: offset + text.len() as u64,
+                    text: text.into(),
+                },
+            ))),
+            client_id: None,
+            blobs: Vec::new(),
+        }))
+    }
+
+    fn texts(view: &View) -> Vec<String> {
+        view.rows()
+            .map(|row| match &row.row {
+                TranscriptRow::Assistant { text } => text.clone(),
+                other => panic!("unexpected row {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_baseline_replaces_the_rows_only_with_its_last_part() {
+        let mut view = View::new(
+            1,
+            NodeAddress {
+                tree_id: "t".into(),
+                agent_id: "t".into(),
+            },
+        );
+        view.apply(&page(1, 0, false, &[(1, "one")]));
+        assert!(!view.paged && texts(&view).is_empty());
+        // Another attachment's page is not this view's.
+        view.apply(&page(2, 1, true, &[(9, "other")]));
+        assert!(!view.paged);
+        view.apply(&page(1, 1, true, &[(2, "two")]));
+        assert!(view.paged);
+        assert_eq!(texts(&view), ["one", "two"]);
+        // A later single-part baseline replaces every row.
+        view.apply(&page(1, 0, true, &[(3, "three")]));
+        assert_eq!(texts(&view), ["three"]);
+    }
+
+    #[test]
+    fn live_text_appends_only_the_unseen_suffix() {
+        let mut view = View::new(
+            1,
+            NodeAddress {
+                tree_id: "t".into(),
+                agent_id: "t".into(),
+            },
+        );
+        view.apply(&page(1, 0, true, &[(1, "hel")]));
+        view.apply(&stream(1, 0, "hello"));
+        assert_eq!(texts(&view), ["hello"]);
+        // A repeat, and a delta past a gap, add nothing.
+        view.apply(&stream(1, 3, "lo"));
+        view.apply(&stream(1, 7, "x"));
+        assert_eq!(texts(&view), ["hello"]);
+        view.apply(&stream(1, 5, " world"));
+        assert_eq!(texts(&view), ["hello world"]);
+    }
+}
