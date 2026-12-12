@@ -51,10 +51,18 @@ impl Script {
     }
 
     fn builder(&self, extensions: Vec<ToolRegistration>) -> AgentBuilder {
+        self.builder_with(Arc::clone(&self.plan), extensions)
+    }
+
+    fn builder_with(
+        &self,
+        plan: Arc<ScriptPlan>,
+        extensions: Vec<ToolRegistration>,
+    ) -> AgentBuilder {
         scripted_agent_builder_with_extensions(
             self.workspace.path(),
             self.controller.clone(),
-            Arc::clone(&self.plan),
+            plan,
             Arc::clone(&self.cursor),
             extensions,
         )
@@ -286,6 +294,63 @@ fn a_reopen_consumes_the_calls_a_settled_turn_left_untaken() {
             lost.consumed && lost.acked && lost.answer.is_some(),
             "{lost:?}"
         );
+    });
+}
+
+#[test]
+fn a_session_whose_model_changed_since_it_was_recorded_refuses_its_line() {
+    local(async {
+        let line = SessionLine::new(json!([
+            {"output": {"text": "hello"}},
+            {"output": {"text": "never"}}
+        ]));
+        let script = Rc::clone(&line.script);
+        let first: Build = Box::new(move |_| Ok(script.builder(Vec::new())));
+        let actor = line.activate(first);
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "hello");
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(state.created && state.turn.is_none(), "{state:?}");
+        actor.drop_session().await;
+        drop(actor);
+        // The served model's context window changed, as a provider's model
+        // row can at any time: the recorded session no longer reopens.
+        let script = Rc::clone(&line.script);
+        let changed: Build = Box::new(move |_| {
+            let mut plan = (*script.plan).clone();
+            plan.maximum_projected_input /= 2;
+            Ok(script.builder_with(Arc::new(plan), Vec::new()))
+        });
+        let actor = line.activate(changed);
+        line.submit(&actor, "cmd-2", "again");
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert_eq!(state.phase, line::Phase::Refused, "the line kept retrying");
+        // One refusal reaches the tree, naming what changed.
+        let refusals: Vec<_> = actor
+            .transaction(|protocol| protocol.pending(TREE, 32))
+            .unwrap()
+            .into_iter()
+            .filter(|frame| frame.msg_id.starts_with("line-refused"))
+            .collect();
+        assert_eq!(refusals.len(), 1);
+        let body = refusals[0].body.to_string();
+        assert!(
+            body.contains("its model capability binding")
+                && body.contains("changed since it was recorded"),
+            "{body}"
+        );
+        // A second drive changes nothing.
+        actor.drive().await;
+        let again = actor
+            .transaction(|protocol| protocol.pending(TREE, 32))
+            .unwrap()
+            .into_iter()
+            .filter(|frame| frame.msg_id.starts_with("line-refused"))
+            .count();
+        assert_eq!(again, 1);
     });
 }
 

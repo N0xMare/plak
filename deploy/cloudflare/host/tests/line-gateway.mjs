@@ -390,6 +390,11 @@ export default {
             catalogOutages = Number(url.searchParams.get("count"));
             return Response.json({ outages: catalogOutages });
         }
+        if (request.method === "POST" && url.pathname === "/fixture-codex-window") {
+            // OpenAI changes the served model row: its context window.
+            codexCatalog.models[0].context_window = Number(url.searchParams.get("tokens"));
+            return Response.json({ context_window: codexCatalog.models[0].context_window });
+        }
         if (request.method === "POST" && url.pathname === "/fixture-amp") {
             ampReady = true;
             return Response.json({ ready: ampReady });

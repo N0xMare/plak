@@ -146,6 +146,7 @@ line again. The reason names the cause:
 | `this route requires a template effort the model publishes` | Set `effort` to one the model publishes. |
 | `<feature> is unsupported on this hosted route` | The template asks for a composition other than `direct`, an optional tool its route does not serve (see [`tools`](configuration.md#templates)), a `web_search` option the route has no parameter for, or `requires_native_mint` on a child. |
 | `unknown template` | The frozen profile names a template the settings revision lacks. |
+| `the session cannot be reopened: its <input> changed since it was recorded`, or `... was created by an incompatible build` | The session froze its model and provider configuration when it was created, and they no longer match, for example because the provider changed the model's context window. Recover tries again and refuses again until they match. Fork the session to continue its history in a new one, or start a new session. |
 
 A transient failure while building a line (settings read, gateway custody,
 discovery) backs off for up to five minutes and does not refuse the line.

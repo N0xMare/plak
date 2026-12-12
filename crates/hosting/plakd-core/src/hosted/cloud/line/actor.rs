@@ -28,9 +28,9 @@ use plakous::model::{ModelEvent, TurnId};
 use plakous::runner::protocol::LineOwner;
 use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq, FeedSubscription};
 use plakous::sessions::{
-    AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
-    CompactSessionRequest, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest,
-    OpenedSession, SessionLocator, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CompactReason,
+    CompactSessionOutcome, CompactSessionRequest, CreateSessionOutcome, OpenSessionOutcome,
+    OpenSessionRequest, OpenedSession, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use serde_json::json;
 
@@ -206,6 +206,31 @@ fn redelivery_delay_ms(failures: u32) -> i64 {
     first
         .saturating_mul(1_i64 << failures.saturating_sub(1).min(16))
         .min(cap)
+}
+
+/// Whether no retry can open the session: it names a frozen binding input
+/// this build reconstructs differently or another provider account, or its
+/// kind is one that holds until something outside the line changes. Busy,
+/// ownership, quiescence, storage and plain revalidation failures may pass
+/// on a later attempt.
+fn open_is_final(error: &AgentSessionsError) -> bool {
+    use AgentSessionsErrorKind as Kind;
+    error.binding_change().is_some()
+        || error.account_changed()
+        || matches!(
+            error.kind(),
+            Kind::InvalidInput
+                | Kind::NotFound
+                | Kind::Pruned
+                | Kind::IdentityConflict
+                | Kind::NotLineHead
+                | Kind::LineEnded
+                | Kind::BootstrapRequired
+                | Kind::UnsafeStorePath
+                | Kind::Integrity
+                | Kind::IncompatibleBuild
+                | Kind::Internal
+        )
 }
 
 /// Why the line's agent could not be configured.
@@ -798,7 +823,7 @@ impl<H: LineHost> LineActor<H> {
                 self.object.generation()
             ))
             .map_err(failure)?;
-            let outcome = self
+            let outcome = match self
                 .sessions()
                 .open(OpenSessionRequest::new(
                     operation,
@@ -806,7 +831,10 @@ impl<H: LineHost> LineActor<H> {
                     SessionRuntimeBinding::new(builder),
                 ))
                 .await
-                .map_err(failure)?;
+            {
+                Ok(outcome) => outcome,
+                Err(error) => return self.open_failed(&error).map(Opened::Step),
+            };
             match outcome {
                 // A quiescent session ran its last turn to the end, so no
                 // tool can still take a journaled call: a call the reset or
@@ -1174,6 +1202,24 @@ impl<H: LineHost> LineActor<H> {
 
     /// Retries with exponential backoff, or at the bound records a typed
     /// refusal for the tree and stops driving. The count is durable.
+    /// A refused open. One no retry can change refuses the line now, with
+    /// its reason; any other backs off within the line's failure bound.
+    fn open_failed(&self, error: &AgentSessionsError) -> Result<Step> {
+        let reason = match error.binding_change() {
+            Some(change) => format!(
+                "the session cannot be reopened: its {change} changed since it was recorded"
+            ),
+            None => format!("the session cannot be reopened: {error}"),
+        };
+        self.host.report(&format!("line open: {reason}"));
+        if !open_is_final(error) {
+            return self.back_off(&reason);
+        }
+        let now = self.host.now_ms();
+        self.transaction(|protocol| super::refuse_line(protocol, &reason, now))?;
+        Ok(Step::Progress)
+    }
+
     fn back_off(&self, reason: &str) -> Result<Step> {
         let now = self.host.now_ms();
         Ok(

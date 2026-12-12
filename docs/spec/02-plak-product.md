@@ -711,7 +711,13 @@ The session is then idle and deletable, and the root takes no command until
 the operator's recover reopens its line. A transient
 configure failure (settings read, gateway custody, discovery) backs off
 without counting toward that bound; a deterministic configure refusal
-refuses the line at once. A reset after dispatch reopens the session, which
+refuses the line at once. A refused session open refuses the line at once
+when no retry can change it: it names a frozen binding input the current
+configuration reconstructs differently or another provider account, or its
+kind holds until something outside the line changes (invalid input, not
+found, pruned, identity conflict, not the line head, line ended, bootstrap
+required, unsafe store path, integrity, incompatible build, internal). Any
+other open failure backs off and counts toward that bound. A reset after dispatch reopens the session, which
 reattaches to the gateway v3 response journal (chapter 01 section 5.5);
 without journal evidence the round settles as an abandoned model request.
 It is never redispatched.

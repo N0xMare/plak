@@ -578,6 +578,26 @@ export const providers = {
         check(after.outages === 2 && after.prompts.at(-1) === "after the outage", "configure retried the outage", after);
         check(!(await tree.facts()).some(body => body.kind === "line_refused" && body.line === outageId),
             "an outage never refuses the line");
+
+        // OpenAI changes the Codex model's served context window: the
+        // recorded session no longer reopens (here the runtime names the
+        // harness plan), so its line refuses once with that reason instead of
+        // retrying the open forever.
+        const codexLine = () => env.LINE.getByName(codex);
+        await waitFor("codex quiet", async () => await codexLine().testQuiet());
+        try { await codexLine().testEvict(); } catch { /* The eviction breaks this call. */ }
+        await env.GATEWAY.fetch("http://gateway.invalid/fixture-codex-window?tokens=200000", { method: "POST",
+            headers: { "plak-gateway-key": "offline-line-gateway" } });
+        const sent = (await counts()).dispatches;
+        check(applied(await tree.send(codex, "s", { attempt: ATTEMPT }, submit(codex.slice(5), "cmd-codex-rebound",
+            "after the model row changed"))) === "accepted", "codex rebound submit");
+        const rebound = await waitFor("codex rebound refused", async () => (await tree.facts())
+            .find(body => body.kind === "line_refused" && body.line === codex.slice(5)), 30_000);
+        check(rebound.reason.startsWith("the session cannot be reopened: "), "the refusal names the cause", rebound);
+        check((await codexLine().testState()).state.phase === "Refused", "codex line refused");
+        check((await counts()).dispatches === sent, "the rebound line dispatches nothing");
+        check((await tree.facts()).filter(body => body.kind === "line_refused" && body.line === codex.slice(5))
+            .length === 1, "one refusal");
     },
 };
 
