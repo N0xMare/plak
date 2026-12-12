@@ -273,25 +273,32 @@ fn bootstrap_bindings(
 /// # Errors
 /// Rejects reserved/invalid Python exports and catalog or source bounds.
 pub fn python_bootstrap(tools: &[CatalogTool]) -> Result<Option<PythonBootstrap>, String> {
-    bootstrap_bindings(
-        tools
-            .iter()
-            .map(|tool| {
-                (
-                    normalize_python_identifier(&tool.name),
-                    BootstrapTool {
-                        tool_name: tool.name.clone(),
-                        input_kind: if tool.input == CatalogInput::Text {
-                            PythonInput::String
-                        } else {
-                            PythonInput::Dictionary
-                        },
-                        signature: tool_signature(tool),
-                    },
-                )
-            })
-            .collect(),
-    )
+    let mut bindings = BTreeMap::new();
+    for tool in tools {
+        let name = normalize_python_identifier(&tool.name);
+        if let Some(earlier) = bindings
+            .get(&name)
+            .map(|earlier: &BootstrapTool| &earlier.tool_name)
+        {
+            return Err(format!(
+                "tools {earlier} and {} both take the Python name {name}",
+                tool.name
+            ));
+        }
+        bindings.insert(
+            name,
+            BootstrapTool {
+                tool_name: tool.name.clone(),
+                input_kind: if tool.input == CatalogInput::Text {
+                    PythonInput::String
+                } else {
+                    PythonInput::Dictionary
+                },
+                signature: tool_signature(tool),
+            },
+        );
+    }
+    bootstrap_bindings(bindings)
 }
 
 #[cfg(test)]
@@ -304,6 +311,24 @@ mod tests {
             input_kind: PythonInput::Dictionary,
             signature: "async def tool() -> str".into(),
         }
+    }
+
+    #[test]
+    fn two_tools_that_normalize_to_one_python_name_are_refused() {
+        let named = |name: &str| CatalogTool {
+            name: name.to_owned(),
+            description: String::new(),
+            input: CatalogInput::Text,
+            returns: CatalogReturns::Unknown,
+        };
+        let Err(refused) = python_bootstrap(&[named("mcp__a-b"), named("mcp__a_b")]) else {
+            panic!("two tools that take one Python name were accepted");
+        };
+        assert_eq!(
+            refused,
+            "tools mcp__a-b and mcp__a_b both take the Python name mcp__a_b"
+        );
+        assert!(python_bootstrap(&[named("mcp__a-b"), named("mcp__a_c")]).is_ok());
     }
 
     #[test]

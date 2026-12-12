@@ -1745,7 +1745,9 @@ tools; a root line's profile composition is not read. A `js-ptc` or
 `py-ptc` line presents only its cells' `exec` and `wait` tools
 (`plakous::codemode`, chapter 01 section 9.1) and registers every other tool
 it has, the runner coding tools in the route's vocabulary among them, as the
-cells' nested catalog, which the PTC base instruction lists. A Codex model's
+cells' nested catalog, which the PTC base instruction lists. A `py-ptc`
+catalog holds at most 64 tools, and two tool names that map to one Python
+identifier refuse the line with both names. A Codex model's
 catalog row admits that Direct presentation when the route configures:
 `direct` and `code_mode_only` rows admit it, a `code_mode` row refuses it.
 A cell calls the topology and MCP tools as a `code_js` cell does and gets
