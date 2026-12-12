@@ -419,3 +419,46 @@ async fn an_unseen_name_needing_a_newer_client_is_drift() -> TestResult {
     assert!(resolver.resolve("gpt-5.6-luna").is_ok());
     Ok(())
 }
+
+/// Semantic provider evidence identity of the live hidden row shape
+/// (`hide`, `code_mode_only`, `unified_exec`), printed at `2d59c5b99`.
+const HIDDEN_REVIEWED_ROW_IDENTITY: &str =
+    "20ee9df854518077d8578d5b27421ab5e81862c321679cf0a84ae7f2a7eeb30a";
+
+/// The live catalog serves the reviewed `gpt-5.6-sol` and `gpt-5.6-terra` as
+/// `hide` rows (2026-12-12). Sessions and templates that name them resolve
+/// them by exact id, unlisted, and keep a binding that sessions reopen under.
+#[tokio::test]
+async fn hidden_reviewed_rows_resolve_by_exact_id() -> TestResult {
+    let hidden = |slug: &str| {
+        let mut row = catalog_model_value(slug);
+        row["visibility"] = serde_json::json!("hide");
+        row["tool_mode"] = serde_json::json!("code_mode_only");
+        row["shell_type"] = serde_json::json!("unified_exec");
+        row
+    };
+    for slug in ["gpt-5.6-sol", "gpt-5.6-terra"] {
+        let (_dir, resolver, catalog) = resolver_for_catalog_values(
+            "account-hidden",
+            vec![hidden(slug), catalog_model_value("gpt-6.2-sol")],
+        )
+        .await?;
+        let entry = catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.model_id() == slug)
+            .ok_or("hidden row admitted")?;
+        assert_eq!(entry.visibility(), Some(CodexCatalogVisibility::Hide));
+        let (_, evidence) = resolver.resolve_with_evidence(slug)?;
+        assert_eq!(
+            evidence.tool_mode(),
+            Some(CodexCatalogToolMode::CodeModeOnly)
+        );
+        assert_eq!(
+            semantic_identity(hidden(slug)).await?,
+            HIDDEN_REVIEWED_ROW_IDENTITY,
+            "{slug}"
+        );
+    }
+    Ok(())
+}
