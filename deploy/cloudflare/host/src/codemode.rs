@@ -10,20 +10,20 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use js_sys::Function;
-use plakd_core::hosted::binding::CompositionSelection;
 use plakd_core::hosted::cloud::line::cell_heap::CellHeap;
+use plakd_core::hosted::cloud::line::policy::CELL_TOOL_ID_PREFIX;
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::sql::{Bind, Database as _, Error, Sql as _};
 pub(crate) use plakous::codemode::NestedTool;
 use plakous::codemode::{
-    CellSession, CellSessionOptions, CellStore, CellStoreError, CellValue, NestedCall,
-    NestedCallFuture, NestedCallSite, Ptc, PtcCells, is_session_key, presentation, ptc_custom,
-    ptc_pack, ptc_registrations,
+    CellSession, CellSessionOptions, CellStore, CellStoreError, NestedCall, NestedCallFuture,
+    NestedCallSite, Ptc, PtcCells, cell_value, is_session_key, presentation, ptc_custom, ptc_pack,
+    ptc_registrations,
 };
 use plakous::model::{Clock, ToolDefinition};
 use plakous::tools::{
-    CodingPresentation, CompiledSurface, FrozenToolRegistry, ToolContext, ToolOutcomeKind,
-    ToolPack, ToolPolicy, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
+    CodingPresentation, CompiledSurface, FrozenToolRegistry, ToolContext, ToolPack, ToolPolicy,
+    ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 use serde_json::Value;
 
@@ -141,11 +141,7 @@ impl NestedCall for TopologyNested {
             let outcome = topology::call_nested(&self.port, &self.name, &input, identity, context)
                 .await
                 .map_err(|error| error.to_string())?;
-            let text = outcome.joined_text();
-            if outcome.kind() != ToolOutcomeKind::Success {
-                return Err(text);
-            }
-            Ok(serde_json::from_str::<Value>(&text).map_or(CellValue::Str(text), CellValue::from))
+            cell_value(&outcome, true)
         })
     }
 }
@@ -183,7 +179,7 @@ pub(crate) fn registrations(
 ) -> Result<Vec<ToolRegistration>, ToolRuntimeError> {
     use plakous::codemode::{CodeModeToolOptions, code_mode_registrations};
     let options = CodeModeToolOptions {
-        id_prefix: "plak.hosted.code-mode".to_owned(),
+        id_prefix: CELL_TOOL_ID_PREFIX.trim_end_matches('.').to_owned(),
         policy: Arc::clone(policy),
         ..CodeModeToolOptions::default()
     };
@@ -215,8 +211,8 @@ pub(crate) struct PtcLine {
 }
 
 impl PtcLine {
-    /// The cells of a line resolved to `composition`, or `None` for a
-    /// Direct line. `presentation` is the route's coding vocabulary;
+    /// The cells of a line of composition `ptc`. `presentation` is the
+    /// route's coding vocabulary;
     /// `heap` the deployment's heap bounds, in bytes, of a JavaScript cell
     /// and a Python session. Each nested call is admitted under `policy`.
     /// A cell calls `direct` by their own names; it calls every other tool
@@ -226,7 +222,7 @@ impl PtcLine {
         reason = "each input is one distinct fact of the line's cells"
     )]
     pub(crate) fn new(
-        composition: CompositionSelection,
+        ptc: Ptc,
         presentation: CodingPresentation,
         journal: CellJournal,
         clock: &Arc<dyn Clock>,
@@ -234,17 +230,12 @@ impl PtcLine {
         heap: CellHeap,
         replay_safe: BTreeSet<String>,
         direct: Vec<NestedTool>,
-    ) -> Option<Self> {
-        let ptc = match composition {
-            CompositionSelection::JsPtc => Ptc::JavaScript,
-            CompositionSelection::PyPtc => Ptc::Python,
-            _ => return None,
-        };
+    ) -> Self {
         let mut options = CellSessionOptions::default();
         options.javascript.memory_bytes = heap.javascript;
         options.python.memory_bytes = heap.python;
         options.python.output_bytes = presentation::PYTHON_MAX_OUTPUT_BYTES;
-        Some(Self {
+        Self {
             ptc,
             custom: ptc_custom(ptc, presentation),
             cells: PtcCells::default(),
@@ -254,7 +245,7 @@ impl PtcLine {
             options,
             replay_safe,
             direct: Mutex::new(direct),
-        })
+        }
     }
 
     /// The line's `exec` and `wait` registrations, whose binding identity
@@ -267,7 +258,7 @@ impl PtcLine {
             self.ptc,
             self.custom,
             &self.cells,
-            "plak.hosted.code-mode",
+            CELL_TOOL_ID_PREFIX.trim_end_matches('.'),
             &nested.registry_identity_digest()?.identity_bytes(),
         )
     }

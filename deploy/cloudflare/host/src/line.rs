@@ -34,6 +34,7 @@ use plakd_wire_types::HostedSettings;
 use plakous::agent::{AgentBuilder, AgentRequestPolicy};
 use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
 use plakous::api_key::CredentialProviderTag;
+use plakous::codemode::Ptc;
 use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::mcp::{McpError, McpErrorKind};
@@ -579,23 +580,24 @@ async fn configure(
     let external_agents = !binding.spawned_child && line_tools.external_agents(template);
     // A `js-ptc` or `py-ptc` line presents only its cells' `exec` and
     // `wait`; every tool its cells call registers apart, in `cell_tools`.
-    let ptc = matches!(
-        line.composition,
-        CompositionSelection::JsPtc | CompositionSelection::PyPtc
-    );
-    if ptc && external_agents {
+    let ptc = match line.composition {
+        CompositionSelection::JsPtc => Some(Ptc::JavaScript),
+        CompositionSelection::PyPtc => Some(Ptc::Python),
+        _ => None,
+    };
+    if ptc.is_some() && external_agents {
         return Err(refused(format!(
             "a {} template cannot enable the external agent tools: a cell cannot call them yet",
             line.composition.as_str()
         )));
     }
-    if ptc && line.optional_tools.contains(&OptionalTool::ImageGen) {
+    if ptc.is_some() && line.optional_tools.contains(&OptionalTool::ImageGen) {
         return Err(refused(format!(
             "a {} template cannot select image_gen: a cell cannot receive images yet",
             line.composition.as_str()
         )));
     }
-    if ptc && line_tools.code_mode(template) {
+    if ptc.is_some() && line_tools.code_mode(template) {
         return Err(refused(format!(
             "a {} template cannot also enable code_mode",
             line.composition.as_str()
@@ -608,7 +610,11 @@ async fn configure(
     // record after a reset: the topology and runner coding tools.
     let mut replay_safe = std::collections::BTreeSet::new();
     let mut coding = std::collections::BTreeSet::new();
-    let line_registry = if ptc { &mut cell_tools } else { &mut tools };
+    let line_registry = if ptc.is_some() {
+        &mut cell_tools
+    } else {
+        &mut tools
+    };
     for registration in
         topology::topology_registrations(&binding.tools, topology).map_err(refused)?
     {
@@ -702,7 +708,7 @@ async fn configure(
             _ => transient(&error),
         })?;
     // The cells bind once their tools' surface compiles with the route.
-    let cells = if ptc {
+    let cells = if let Some(ptc) = ptc {
         // A cell calls the topology and MCP tools as `code_js` does; it
         // calls the coding tools under the route's names.
         let direct = nested
@@ -710,7 +716,7 @@ async fn configure(
             .filter(|tool| !coding.contains(tool.name()))
             .collect();
         let cells = crate::codemode::PtcLine::new(
-            line.composition,
+            ptc,
             policy::presentation_for(account.vertical()),
             CellJournal::new(sql.clone()).map_err(transient)?,
             &utc,
@@ -718,8 +724,7 @@ async fn configure(
             line_tools.cell_heap(),
             replay_safe,
             direct,
-        )
-        .ok_or_else(|| refused("the line's composition has no cells"))?;
+        );
         let cell_registry = cell_tools.freeze();
         for registration in cells.registrations(&cell_registry).map_err(refused)? {
             tools.register(registration).map_err(refused)?;
@@ -807,13 +812,9 @@ async fn configure(
         None => Vec::new(),
     };
     let job_config = JobConfig::default();
-    let bind_cells = |surface: &plakous::tools::CompiledSurface| match &cells {
-        Some((cells, _)) => cells.bind(surface),
-        None => Err(plakous::tools::ToolRuntimeError::new(
-            plakous::tools::ToolRuntimeErrorKind::Registration,
-            "the line has no cells",
-        )),
-    };
+    let bind_cells = cells
+        .as_ref()
+        .map(|(cells, _)| |surface: &plakous::tools::CompiledSurface| cells.bind(surface));
     let line_plan = construct::harness_plan(
         &line,
         settings.subagents,
@@ -829,10 +830,10 @@ async fn configure(
             sources: &sources,
             job_config,
         }),
-        cells.as_ref().map(|(_, registry)| construct::Cells {
-            registry,
-            bind: &bind_cells,
-        }),
+        cells
+            .as_ref()
+            .zip(bind_cells.as_ref())
+            .map(|((_, registry), bind)| construct::Cells { registry, bind }),
     )
     .map_err(refused)?;
     let effective = configured.configuration().effective();

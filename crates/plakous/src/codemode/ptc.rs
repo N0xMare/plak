@@ -25,6 +25,7 @@ use plakous_tools::{
 };
 use serde_json::Value;
 
+use super::executor::{cell_result, cut_to, item_text};
 use super::presentation::{
     self, CatalogTool, ContentItem, DEFAULT_OUTPUT_TOKENS, DEFAULT_YIELD_MS,
     JAVASCRIPT_WAIT_DESCRIPTION, PYTHON_CUSTOM_EXEC_GRAMMAR, PYTHON_MAX_OUTPUT_BYTES,
@@ -388,16 +389,8 @@ fn javascript_result(
     let failed = error.is_some();
     let mut items = output
         .into_iter()
-        .map(|item| match item {
-            OutputItem::Text { text } | OutputItem::Notify { text } => {
-                ContentItem::InputText { text }
-            }
-            OutputItem::Image { .. } => ContentItem::InputText {
-                text: "[image omitted]".to_owned(),
-            },
-            OutputItem::Audio { .. } => ContentItem::InputText {
-                text: "[audio omitted]".to_owned(),
-            },
+        .map(|item| ContentItem::InputText {
+            text: item_text(item),
         })
         .collect::<Vec<_>>();
     if let Some(error) = error {
@@ -407,7 +400,7 @@ fn javascript_result(
     }
     let seconds = (wall.as_secs_f64() * 10.0).round() / 10.0;
     let mut text = format!("{status}\nWall time {seconds:.1} seconds\nOutput:\n");
-    // Each item was its own result part in 0.0.5; one text separates them.
+    // One text holds every item, each starting on its own line.
     let header = text.len();
     for item in presentation::truncate_content_items(items, max_tokens) {
         if let ContentItem::InputText { text: part } = item {
@@ -417,11 +410,7 @@ fn javascript_result(
             text.push_str(&part);
         }
     }
-    if failed {
-        ToolOutcome::failure_text(text)
-    } else {
-        ToolOutcome::success_text(text)
-    }
+    cell_result(text, failed)
 }
 
 /// The Python PTC result grammar: a status line, then the output bounded
@@ -463,10 +452,11 @@ fn python_result(
     let failed = error.is_some();
     let mut body = String::new();
     for item in output {
-        match item {
-            OutputItem::Text { text } | OutputItem::Notify { text } => body.push_str(&text),
-            OutputItem::Image { .. } => body.push_str("[image omitted]\n"),
-            OutputItem::Audio { .. } => body.push_str("[audio omitted]\n"),
+        // Printed text keeps its own line ends; a placeholder ends its line.
+        let media = !matches!(item, OutputItem::Text { .. } | OutputItem::Notify { .. });
+        body.push_str(&item_text(item));
+        if media {
+            body.push('\n');
         }
     }
     for line in value.into_iter().chain(error) {
@@ -475,18 +465,9 @@ fn python_result(
         }
         let _ = writeln!(body, "{line}");
     }
-    if body.len() > max_bytes {
-        let mut cut = max_bytes;
-        while !body.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        body.truncate(cut);
+    if cut_to(&mut body, max_bytes) {
         let _ = write!(body, "\n[output truncated at {max_bytes} bytes]");
     }
     let text = format!("{status}\n{body}");
-    if failed {
-        ToolOutcome::failure_text(text)
-    } else {
-        ToolOutcome::success_text(text)
-    }
+    cell_result(text, failed)
 }

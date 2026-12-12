@@ -1033,9 +1033,7 @@ impl CellSession {
                 "the call driving the cell was cancelled while it ran, so its answer was \
                  not kept"
             } else {
-                // The host ended or unloaded the process holding the call
-                // between observations: a reset, an eviction, or a line
-                // unloaded once its turn settled.
+                // The process holding the call ended between observations.
                 "the host running the cell stopped before it answered, so its answer was \
                  not kept"
             };

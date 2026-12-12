@@ -43,7 +43,7 @@ use serde_json::Value;
 
 pub use executor::{
     CellStore, CellStoreError, CodeModeToolOptions, MemoryCellStore, NestedCall, NestedCallFuture,
-    NestedCallSite, NestedTool, code_mode_registrations,
+    NestedCallSite, NestedTool, cell_value, code_mode_registrations,
 };
 pub use javascript::{JavaScriptCell, JavaScriptSetup, JavaScriptTool, JavaScriptToolKind};
 pub use ptc::{Ptc, PtcCells, ptc_custom, ptc_pack, ptc_registrations};

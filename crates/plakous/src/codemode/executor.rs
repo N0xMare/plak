@@ -314,6 +314,59 @@ impl NestedTool {
     }
 }
 
+/// A nested tool's `outcome` as the cell receives it: its text as the error
+/// the cell sees unless it succeeded; else, with `json`, the value that text
+/// holds when it is JSON; else the text.
+///
+/// # Errors
+///
+/// Returns the outcome's text when it did not succeed.
+pub fn cell_value(outcome: &ToolOutcome, json: bool) -> Result<CellValue, String> {
+    let text = outcome.joined_text();
+    if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
+        return Err(text);
+    }
+    if json {
+        return Ok(
+            serde_json::from_str::<Value>(&text).map_or(CellValue::Str(text), CellValue::from)
+        );
+    }
+    Ok(CellValue::Str(text))
+}
+
+/// What an output item shows as text: its own, or a placeholder for media
+/// a tool result does not carry.
+pub(super) fn item_text(item: OutputItem) -> String {
+    match item {
+        OutputItem::Text { text } | OutputItem::Notify { text } => text,
+        OutputItem::Image { .. } => "[image omitted]".to_owned(),
+        OutputItem::Audio { .. } => "[audio omitted]".to_owned(),
+    }
+}
+
+/// Cuts `text` to at most `max` bytes at a character boundary; returns
+/// whether it cut.
+pub(super) fn cut_to(text: &mut String, max: usize) -> bool {
+    if text.len() <= max {
+        return false;
+    }
+    let mut at = max;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text.truncate(at);
+    true
+}
+
+/// `text` as a cell tool's result: a failure when the cell failed.
+pub(super) fn cell_result(text: String, failed: bool) -> Result<ToolOutcome, ToolRuntimeError> {
+    if failed {
+        ToolOutcome::failure_text(text)
+    } else {
+        ToolOutcome::success_text(text)
+    }
+}
+
 /// A presented tool lowered through its projection to the canonical tool
 /// that runs it.
 struct ProjectedNested {
@@ -359,10 +412,10 @@ impl NestedCall for ProjectedNested {
                 .execute(invocation, context.clone())
                 .await
                 .map_err(|error| error.to_string())?;
-            // As v0.0.5's nested lineage raised it: the canonical text, which
-            // a cell need not unwrap from a `{"result": ...}` envelope, and
-            // no images; an object where the projection returns one to
-            // programs, and model content as a direct call raises it.
+            // The canonical text, which a cell need not unwrap from a
+            // `{"result": ...}` envelope, and no images; an object where the
+            // projection returns one to programs, and model content as a
+            // direct call raises it.
             let outcome = match receipt {
                 Some(receipt) if self.object || self.content => self
                     .projection
@@ -377,15 +430,7 @@ impl NestedCall for ProjectedNested {
                 }
                 _ => outcome,
             };
-            let text = outcome.joined_text();
-            if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
-                return Err(text);
-            }
-            if self.object {
-                return Ok(serde_json::from_str::<Value>(&text)
-                    .map_or(CellValue::Str(text), CellValue::from));
-            }
-            Ok(CellValue::Str(text))
+            cell_value(&outcome, self.object)
         })
     }
 }
@@ -431,11 +476,7 @@ impl NestedCall for RegisteredNested {
                 .execute(invocation, context.clone())
                 .await
                 .map_err(|error| error.to_string())?;
-            let text = outcome.joined_text();
-            if outcome.kind() != plakous_tools::ToolOutcomeKind::Success {
-                return Err(text);
-            }
-            Ok(serde_json::from_str::<Value>(&text).map_or(CellValue::Str(text), CellValue::from))
+            cell_value(&outcome, true)
         })
     }
 }
@@ -709,9 +750,9 @@ impl ToolExecutor for Executor {
                 .start(driving, self.language, &code, None, &context)
                 .await
                 .map_err(|error| execution(error.to_string()))?;
-            match &observation.state {
+            match observation.state {
                 CellState::Done(completion) => {
-                    present(&observation.output, completion, self.max_result_bytes)
+                    present(observation.output, &completion, self.max_result_bytes)
                 }
                 _ => Err(execution("the cell did not finish".to_owned())),
             }
@@ -721,21 +762,16 @@ impl ToolExecutor for Executor {
 
 /// The cell's output and its end as the tool's result.
 fn present(
-    output: &[OutputItem],
+    output: Vec<OutputItem>,
     completion: &Completion,
     max_bytes: usize,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     let mut text = String::new();
     for item in output {
-        match item {
-            OutputItem::Text { text: part } | OutputItem::Notify { text: part } => {
-                text.push_str(part);
-                if !part.ends_with('\n') {
-                    text.push('\n');
-                }
-            }
-            OutputItem::Image { .. } => text.push_str("[image omitted]\n"),
-            OutputItem::Audio { .. } => text.push_str("[audio omitted]\n"),
+        let part = item_text(item);
+        text.push_str(&part);
+        if !part.ends_with('\n') {
+            text.push('\n');
         }
     }
     if let Some(value) = &completion.value {
@@ -744,22 +780,13 @@ fn present(
     if let Some(error) = &completion.error {
         let _ = writeln!(text, "{error}");
     }
-    if text.len() > max_bytes {
-        let mut cut = max_bytes;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text.truncate(cut);
+    if cut_to(&mut text, max_bytes) {
         text.push_str("\n[output truncated]");
     }
     if text.is_empty() {
         text.push_str("(no output)");
     }
-    if completion.error.is_some() {
-        ToolOutcome::failure_text(text)
-    } else {
-        ToolOutcome::success_text(text)
-    }
+    cell_result(text, completion.error.is_some())
 }
 
 #[cfg(all(test, unix))]
