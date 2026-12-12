@@ -819,6 +819,10 @@ fn failure_error(failure: RunnerFailure) -> ExecutionBackendError {
                 format!("the runner operation's outcome is unknown: {detail}"),
             )
         }
+        // Every `Spent` names a key that ran and was answered: a runner's
+        // key whose answer its host acknowledged, or a host journal's settled
+        // call whose large answer it dropped. A key that never ran answers
+        // `NotSeen` or `Expired` instead.
         RunnerFailure::Spent => ExecutionBackendError::new(
             ExecutionBackendErrorKind::RecoveryRequired,
             "this call already ran and was not run again; its output was not kept, so it \
