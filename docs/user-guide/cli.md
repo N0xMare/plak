@@ -2,9 +2,10 @@
 
 `plak` drives sessions on a Plak host from a shell, a script or an agent. It
 speaks wire protocol 14 like any other client (see [Integrating](integrating.md))
-and reaches every operation the host serves to a browser principal. Its
-output is short by default: `plak run`, `plak send` and `plak wait` print
-only the final answer on stdout.
+and covers the commands below; it has no command for call detail, attachment
+status, releasing a session or stopping its processes alone. Its output is
+short by default: `plak run`, `plak send` and `plak wait` print only the
+answer of the prompt's own turn on stdout.
 
 ## Install
 
@@ -33,14 +34,15 @@ plak status
 ```
 
 For a Cloudflare host, use an Access service token: its client ID and secret
-on two lines of a `0600` file given with `--access-file`, or in
-`PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`. The host admits a
+on two lines of a `0600` file given with `--access-file`, or, for a host added
+with `--access-env`, in `PLAK_ACCESS_CLIENT_ID` and `PLAK_ACCESS_CLIENT_SECRET`. The host admits a
 service token as a browser principal only when the deployment names it in
 `ACCESS_BROWSER_SERVICE_CLIENT_ID`, which only a preview deployment may do
 (see [Configuration](configuration.md#deployment-variables)). The principal is
 then `service:<client id>`, and the settings document must list it.
 
-`plak` refuses a credential file that others can read. `plak host ls`,
+`plak` refuses a credential file that others can read, a host URL with a
+user name or password, and plain `http` to anything but a loopback address. `plak host ls`,
 `plak host use NAME` and `plak host rm NAME` manage the list; `--host NAME`
 picks one for a single command.
 
@@ -49,7 +51,7 @@ picks one for a single command.
 ```sh
 answer=$(plak run "run the tests and summarize failures")
 plak run --machine build --workspace /src/app --profile main - < prompt.txt
-plak run --detach "long task"      # prints the session ID once accepted
+plak run --detach "long task"      # prints the session ID once the turn is admitted
 plak send 9f2c "now add a test"    # SESSION is an ID, a unique prefix or --last
 plak send 9f2c --queue "then update the changelog"
 plak send 9f2c --steer "skip the slow suite"
@@ -59,12 +61,22 @@ plak wait 9f2c --timeout 30m
 `run` creates a session, sends the prompt and waits for the root turn to end.
 `--template T --model ACCOUNT=MODEL` replaces a profile,
 `--account KIND=ACCOUNT` chooses an account, `--image FILE` attaches an image,
-`--title` names the session and `--rm` deletes it afterwards. Creation is
-idempotent on `--request-id UUID`.
+`--title` names the session and `--rm` deletes it once the turn ends,
+however it ends. Creation is idempotent on `--request-id UUID`.
+
+A plain `send` to a busy session exits 3 without sending anything; `--queue`
+and `--steer` wait for the turn the prompt joins. A prompt the session
+refuses before its turn starts exits 3 with the host's notice.
+
+`wait` on an idle session reports how the last turn ended as its rows show
+it: an interruption exits 4 and an error notice 1. An outcome the rows do not
+show, such as a turn that needs recovery, exits 0.
 
 Progress (each tool call and subagent event) goes to stderr only on a
-terminal or with `-v`. If the connection drops, `plak` attaches again and
-reports what the transcript shows. It never sends a prompt twice.
+terminal or with `-v`. If the connection drops while `plak` waits, it
+attaches again and reports what the transcript shows. It never sends a
+prompt twice: when the connection fails after the prompt may have reached
+the host and cannot be restored, `plak` exits 7 and names `plak log`.
 
 `--last` names the most recently active unarchived session. The directory
 orders sessions by their last change, to the second.
@@ -126,5 +138,6 @@ refused, and the command to try next. With `--json` it is also a
 | 2 | Bad arguments, or no such session |
 | 3 | The host refused the request |
 | 4 | The turn was interrupted or stopped |
-| 5 | `--timeout` passed; the session keeps running and its ID is printed |
-| 6 | Could not connect or authenticate |
+| 5 | `--timeout` passed, or a queue or attach wait timed out; the session keeps running and its ID is printed |
+| 6 | Could not connect or authenticate; nothing was sent |
+| 7 | Outcome unknown: the prompt may have been delivered; do not resend it, read `plak log SESSION` |

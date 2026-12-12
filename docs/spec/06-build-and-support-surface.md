@@ -101,9 +101,9 @@ by their external consumer fixtures. The facade pins its curated SDK;
 agent pins typed construction, turns, control and observations, not
 store/host authority; model and tools pin Custom construction and
 registration. Being public outside these inventories is not support.
-The host pins its wire protocol 14 schema; `plak-gateway`,
-`plak-runner` and `plak` pin their command lines and exit behavior, not
-their direct Rust libraries.
+The host pins its wire protocol 14 schema; `plak-gateway` and
+`plak-runner` pin their command lines and exit behavior, not their direct
+Rust libraries. `plak` pins its exit codes; its command set is not pinned.
 
 ### 3.2 Withheld authority
 

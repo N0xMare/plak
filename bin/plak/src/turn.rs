@@ -61,10 +61,10 @@ pub struct RunArgs {
     /// Stop waiting after this long; the session keeps running.
     #[arg(long, value_parser = crate::duration, value_name = "DUR")]
     pub timeout: Option<Duration>,
-    /// Return once the host accepts the prompt.
+    /// Return once the turn is admitted or the prompt refused.
     #[arg(long, conflicts_with = "rm")]
     pub detach: bool,
-    /// Delete the session after the turn ends.
+    /// Delete the session after the turn ends, however it ends.
     #[arg(long)]
     pub rm: bool,
 }
@@ -80,7 +80,8 @@ pub struct SendArgs {
     /// The most recently active session.
     #[arg(long)]
     pub last: bool,
-    /// Queue a follow-up behind the running turn.
+    /// Queue a follow-up behind the running turn. Without it or --steer, a
+    /// busy session is refused before anything is sent.
     #[arg(long, conflicts_with = "steer")]
     pub queue: bool,
     /// Steer the running turn.
@@ -92,7 +93,7 @@ pub struct SendArgs {
     /// Stop waiting after this long; the session keeps running.
     #[arg(long, value_parser = crate::duration, value_name = "DUR")]
     pub timeout: Option<Duration>,
-    /// Return once the host accepts the prompt.
+    /// Return once the turn is admitted or the prompt refused.
     #[arg(long)]
     pub detach: bool,
 }
@@ -575,11 +576,20 @@ fn failure(outcome: &Outcome, session: &str, timeout: Option<Duration>) -> Failu
         Outcome::Rejected(notice) => format!("the session refused the prompt: {notice}"),
         Outcome::Withdrawn => "the prompt was withdrawn before it started".to_owned(),
         Outcome::Ended {
+            phase,
             model_error_kind,
             seen,
-            ..
         } => {
-            let mut message = format!("the turn ended {name}");
+            let mut message = match phase {
+                TurnPhase::Cancelled => "the turn was interrupted",
+                TurnPhase::Refused => "the session refused the turn",
+                TurnPhase::RecoveryRequired => "the turn needs recovery",
+                TurnPhase::Failed => "the turn failed",
+                TurnPhase::Completed | TurnPhase::Admitted | TurnPhase::Unresolved => {
+                    "the turn's outcome is unresolved"
+                }
+            }
+            .to_owned();
             if let Some(kind) = model_error_kind {
                 let _ = write!(message, " ({kind})");
             }

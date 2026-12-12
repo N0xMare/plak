@@ -56,7 +56,10 @@ enum Command {
     #[command(after_help = "Example: plak send 9f2c \"now add a test\"")]
     Send(turn::SendArgs),
     /// Wait until a session is idle, then print its last answer.
-    #[command(after_help = "Example: plak wait --last --timeout 10m")]
+    #[command(after_help = "On an idle session the exit code is what the last turn's rows show: \
+                            an interruption exits 4, an error notice 1, and an outcome the rows \
+                            do not show exits 0.\n\
+                            Example: plak wait --last --timeout 10m")]
     Wait(turn::WaitArgs),
     /// Print a session's last turn, one line per tool call.
     #[command(after_help = "Example: plak log 9f2c --full --max-bytes 20000")]
